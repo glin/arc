@@ -207,7 +207,7 @@
   "extension/src/timeline-renderer.browser.test.ts": {
     "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction.",
     "cases": 74,
-    "matricesSha256": "9a0cbff051a8cb2807ce73c66322a65c1d5fdade2c2228a8a5d4e4019005cb2e"
+    "matricesSha256": "5b1b94f4f9090c7594c4a77fba196338d429ca9d6f84ede1938d9b818bdaabc3"
   },
   "extension/src/timelinecheck.test.ts": {
     "reason": "Npm and extension-directory invocations must inspect the caller project through the real command environment.",
