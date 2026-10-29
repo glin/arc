@@ -22,7 +22,7 @@
   "cli/test/smoke.bundled-c.test.mjs": {
     "reason": "Compiled CLI commands must preserve window routing, turn limits, and terminal ownership under real IPC.",
     "cases": 17,
-    "matricesSha256": "5c78eaa16b7932df336d86a84500d6d3131bb24a1b93851ba6a73845631beed6"
+    "matricesSha256": "9adf21df1dfbba9f831e83076016e28f89b228d8cbcbf6ab3e76cd248011fb53"
   },
   "cli/test/smoke.test.mjs": {
     "reason": "Installed skill directories must preserve foreign files and ownership across executable command and filesystem boundaries. Bundled commands must update personal copies from every supported artifact layout. A detached run started through the editor launcher must run arc from its worker.",
@@ -207,7 +207,7 @@
   "extension/src/timeline-renderer.browser.test.ts": {
     "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable.",
     "cases": 75,
-    "matricesSha256": "fbec17cfd9bb0880bd1131e7ff2cc4b717600546c72acae33ca6507be1d714d7"
+    "matricesSha256": "cb165f2a78a3e1b6331374887b66e9e406cb498941c991e437c1ccf9f0d8f6fd"
   },
   "extension/src/timelinecheck.test.ts": {
     "reason": "Npm and extension-directory invocations must inspect the caller project through the real command environment.",
