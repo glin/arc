@@ -210,7 +210,7 @@
     "matricesSha256": "7b791b039599324c620c810b586922d381efd9b58c7e24facb36e7dab4e2e2f0"
   },
   "extension/src/timeline-renderer.browser.test.ts": {
-    "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership.",
+    "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership. A pinned popover's View more expander must keep its Tab stop.",
     "cases": 77,
     "matricesSha256": "46d83b6b245e9b2e58dcebf7aebb1700cf3b2ef1a6856bf6777221afd0a9791a"
   },
