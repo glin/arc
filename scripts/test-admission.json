@@ -221,8 +221,8 @@
   },
   "extension/src/timeline-renderer.browser.test.ts": {
     "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership. A pinned popover's View more expander must keep its Tab stop.",
-    "cases": 77,
-    "matricesSha256": "46d83b6b245e9b2e58dcebf7aebb1700cf3b2ef1a6856bf6777221afd0a9791a"
+    "cases": 79,
+    "matricesSha256": "95bc093484f9a89674d566ac9059efd52a6a2cd9e67c31e4cb55f3df1b6633a5"
   },
   "extension/src/timelinecheck.test.ts": {
     "reason": "Npm and extension-directory invocations must inspect the caller project through the real command environment.",
