@@ -60,6 +60,6 @@ Use the shared relative-age formatter. Show full local time in a native tooltip 
 
 Order and word a context menu entry by the convention in `docs/panel-navigation.md`'s "Context menus and copy" section.
 
-Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers, except inside a control with a panel hint. Do not put native `title` on a button. Drop a hint that repeats visible control text.
+Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers, except inside an element with a panel hint or on an element that holds one. Do not put native `title` on a button. Drop a hint that repeats visible control text.
 
 In user-facing copy, never say chip. Say Compact for the Card layout setting, or name the figure.

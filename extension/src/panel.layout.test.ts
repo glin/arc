@@ -840,7 +840,7 @@ test(
           [CARD_ACTIONS.subagentRecord, REVIEW_CHILD_HINT, null],
           [CARD_ACTIONS.subagentRecord, '2 tools', null],
           [CARD_ACTIONS.subagentRecord, null, null],
-          [CARD_ACTIONS.subagentRecord, '4 tools', null],
+          [CARD_ACTIONS.subagentRecord, 'Quiet child\n4 tools', null],
           [CARD_ACTIONS.subagentRecord, null, null],
           [CARD_ACTIONS.subagentRecord, null, null],
           [CARD_ACTIONS.subagentRecord, null, null],
@@ -1046,7 +1046,8 @@ test(
         { type: 'showSession', session: 'child-session' },
       );
 
-      // A row without a session link exposes its run hint through keyboard focus.
+      // A row without a session link exposes its run hint through keyboard focus. The hint names the
+      // child first, and focus hears only the run detail, because the row text holds the name.
 
       const quiet = page.locator('#chippop .agentrow[tabindex="0"]');
       await quiet.focus();
@@ -1056,9 +1057,10 @@ test(
           await page.locator('#hintpop .hinttitle').textContent(),
           await page.locator('#hintpop .hintdetail').textContent(),
           await quiet.getAttribute('aria-describedby'),
+          await page.locator('#hintdescription').textContent(),
           await quiet.evaluate((node) => node === document.activeElement),
         ],
-        [false, CARD_ACTIONS.subagentRecord, '4 tools', 'hintdetail', true],
+        [false, CARD_ACTIONS.subagentRecord, 'Quiet child\n4 tools', 'hintdescription', '4 tools', true],
         'the row with no session to open keeps its record from the keyboard',
       );
 

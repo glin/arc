@@ -2339,7 +2339,8 @@ button.sessionparent:focus-visible .sessionparenttitle {
   row-gap: 0;
   align-items: baseline;
 }
-.commitrow > .sha {
+.commitrow > .sha,
+.commitrow > .commitsha {
   grid-column: 1;
   grid-row: 1;
 }
@@ -4183,9 +4184,11 @@ button.cctx:hover {
 }
 /* A detail drawn as several lines, which the anchor asks for with `data-hint-lines`. Every
    other detail is one line of the panel's own words, and a detail carrying a reader's text
-   could hold a break the reader never meant as one. */
+   could hold a break the reader never meant as one. A reader's text can also hold a word longer
+   than the hint, so the detail breaks it. */
 .hintdetail.lines {
   white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 /* The card a compact rail row shows on hover, drawn into the hint box in place of its title
    and detail. Wider than a plain hint so a name wraps at a readable measure, and never wider

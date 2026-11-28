@@ -495,6 +495,15 @@ export function AgentRow({
   // A linked name carries the run detail. Without that link, the row itself takes its focus stop.
   // Individual figure hints describe only their own totals.
   const rowStop = !link && !!agent.hintDetail;
+  // An unlinked name has no tooltip of its own, so the row hint names the full description first.
+  // Focus on the row hears only the run detail, because the row text already holds the description.
+  const rowRecord = link
+    ? record
+    : {
+        'data-hint-detail': [agent.description, agent.hintDetail].filter(Boolean).join('\n'),
+        'data-hint-lines': '',
+        'data-hint-description': agent.hintDetail,
+      };
   // Dismiss the current figure's record before moving focus to the next figure.
   const crossFigures = (event: KeyboardEvent) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
@@ -525,7 +534,7 @@ export function AgentRow({
       'data-kind': agent.kind ?? 'subagent',
       'data-state': agent.state,
       'data-hint': agent.kind === 'dispatch' ? CARD_ACTIONS.dispatchedRecord : CARD_ACTIONS.subagentRecord,
-      ...record,
+      ...rowRecord,
       ...(rowStop ? { tabIndex: 0 } : {}),
     },
     [
@@ -558,10 +567,7 @@ export function AgentRow({
                   h('span', { class: 'sr-only' }, ' session,'),
                 ],
               )
-            : h('span', { class: 'name', title: agent.description }, [
-                agent.description,
-                h('span', { class: 'sr-only' }, ','),
-              ]),
+            : h('span', { class: 'name' }, [agent.description, h('span', { class: 'sr-only' }, ',')]),
           agent.model || agent.effort || agent.speed
             ? h(
                 'span',
@@ -593,6 +599,9 @@ export function AgentRow({
   );
 }
 
+// The read-only parts of a commit row that carry its tooltip when a maker link opens a panel hint.
+export const COMMIT_TITLED = '.commitsha[title], .name[title], .commitnums[title], .commitmakerword[title]';
+
 // Format a commit row's tooltip from its detail and full local time.
 // `commitRowSpoken` supplies the corresponding accessible time. Clock updates reuse both functions.
 // Landing tooltips name the source branch when recorded and state its absence otherwise.
@@ -616,6 +625,9 @@ export function commitRowSpoken(commit: CommitRowView): string {
 
 // Draw the hash, subject and counts on one line. Group headings carry the branch and worktree.
 // The tooltip contains the full subject and time. Hidden text supplies the accessible time.
+// A maker link opens its own panel hint, so the row then puts the tooltip on its read-only text
+// outside the link, and the link's hint detail repeats it. A span around the hash carries it for
+// the hash, because a button takes no native title. `COMMIT_TITLED` names those places.
 // A maker line opens the subagent session when identified. A landing's second line says `merged in`.
 // Unknown counts leave the count cell empty. Recorded zeros draw both zero counts.
 export function CommitRow({ cardKey, commit, post }: { cardKey: string; commit: CommitRowView; post: RowPost }) {
@@ -628,9 +640,13 @@ export function CommitRow({ cardKey, commit, post }: { cardKey: string; commit: 
       ? h('span', {}, [h('span', { class: 'add' }, '+0'), ' ', h('span', { class: 'del' }, '−0')])
       : null;
   const session = commit.madeBySession;
+  const title = commitRowTitle(commit);
+  // Only a commit with a maker name has a maker session, and a landing has neither.
+  const linked = !!session;
+  const titled = linked ? { title } : {};
   const maker = commit.madeBy
     ? h('span', { class: 'commitmaker' }, [
-        h('span', { class: 'commitmakerword' }, 'made by'),
+        h('span', { class: 'commitmakerword', ...titled }, 'made by'),
         ' ',
         session
           ? h(
@@ -639,6 +655,8 @@ export function CommitRow({ cardKey, commit, post }: { cardKey: string; commit: 
                 class: 'commitmakerlink',
                 'data-control': `session:${cardKey}:${session}`,
                 'data-hint': openMakerSession(commit.madeBy),
+                'data-hint-detail': title,
+                'data-hint-lines': '',
                 onClick(event: MouseEvent) {
                   stop(event);
                   post({ type: 'showSession', session });
@@ -677,14 +695,14 @@ export function CommitRow({ cardKey, commit, post }: { cardKey: string; commit: 
       class: 'row commitrow',
       'data-commit': commit.sha,
       'data-record': commit.key,
-      title: commitRowTitle(commit),
+      ...(linked ? {} : { title }),
     },
     [
-      sha,
+      linked ? h('span', { class: 'commitsha', title }, sha) : sha,
       ' ',
-      h('span', { class: 'name' }, commit.subject),
+      h('span', { class: 'name', ...titled }, commit.subject),
       ' ',
-      h('span', { class: 'commitnums' }, counts),
+      h('span', { class: 'commitnums', ...titled }, counts),
       h('span', { class: 'sr-only commitwhen' }, commitRowSpoken(commit)),
       facts
         ? h(Fragment, {}, [' ', h('span', { class: 'commitfacts' }, h('span', { class: 'commitwords' }, facts))])

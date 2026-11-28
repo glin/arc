@@ -27,6 +27,7 @@ import {
   commitGrouping,
   commitHeadingFact,
   commitRowSpoken,
+  COMMIT_TITLED,
   commitRowTitle,
   DetailRowList,
   detailRowsFor,
@@ -2047,8 +2048,14 @@ function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefi
       continue;
     }
     const title = commitRowTitle(commit);
-    if (row.title !== title) {
-      row.title = title;
+    for (const node of [row, ...row.querySelectorAll<HTMLElement>(COMMIT_TITLED)]) {
+      if (node.hasAttribute('title') && node.title !== title) {
+        node.title = title;
+      }
+    }
+    const maker = row.querySelector<HTMLElement>('.commitmakerlink[data-hint-detail]');
+    if (maker && maker.dataset.hintDetail !== title) {
+      maker.dataset.hintDetail = title;
     }
     const spoken = row.querySelector('.commitwhen');
     const words = commitRowSpoken(commit);
