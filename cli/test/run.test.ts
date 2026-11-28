@@ -6653,7 +6653,8 @@ test(
 );
 
 // Publishes `prefix` to the requested log of a print producer, then denies the log and ends the worker with
-// ` final` left to copy. The fake clock advances with the timers. `denied` lists the times of denied alias opens.
+// ` final` left to copy. The fake clock advances with the timers. `denied` lists the times of denied alias opens, and
+// `gate.denial` runs after each one.
 // After the denial starts, `fault` also denies the queue file, makes every write find the lock busy, or makes every
 // write after the first denial wait without a cause. `gate.busy` makes that many writes find the lock busy.
 // `combined` starts from a combined checkpoint. `running` leaves the worker running until `end` runs.
@@ -6674,7 +6675,13 @@ async function deniedPrintDrain(
   const child = providerChild();
   vi.mocked(childProcess.spawn).mockReturnValue(child);
   const alias = launch.standalone!.logAlias!;
-  const gate = { blocked: false, busy: 0, denied: [] as number[], open: undefined as (() => void) | undefined };
+  const gate = {
+    blocked: false,
+    busy: 0,
+    denied: [] as number[],
+    denial: undefined as (() => void) | undefined,
+    open: undefined as (() => void) | undefined,
+  };
   const queue = receipts.artifact(id, 'capture-queue.log');
   const open = fs.openSync;
   vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
@@ -6685,6 +6692,7 @@ async function deniedPrintDrain(
         opened();
       } else {
         gate.denied.push(Date.now());
+        gate.denial?.();
         throw Object.assign(new Error('Alias unavailable'), { code: 'EPERM' });
       }
     } else if (gate.blocked && fault === 'queue' && String(file) === queue)
@@ -6868,6 +6876,64 @@ test('ended print producer ends a denied log copy 60 s after its start with a bu
   assert.equal(drain.gate.denied.at(-1)! - first, 60_000);
 });
 
+test('ended print producer ends a denied log copy at once when its minute ends between the expiry check and the pause', async () => {
+  const drain = await deniedPrintDrain(86_400_000);
+  await vi.advanceTimersByTimeAsync(100);
+  const first = drain.gate.denied[0];
+  // The turn at 60 s reads the delivered bytes after its denial. From then, the clock reads 2 ms slow and catches up
+  // 1 ms on each reading, so the expiry check of that turn finds 59,999 ms and its pause finds the minute gone.
+  const clock = Date.now.bind(Date);
+  let lag = 0;
+  let reads: number | undefined;
+  vi.spyOn(Date, 'now').mockImplementation(() => {
+    if (reads !== undefined && drain.counts.reads > reads) {
+      reads = undefined;
+      lag = -2;
+    }
+    const time = clock() + lag;
+    lag = Math.min(0, lag + 1);
+    return time;
+  });
+  drain.gate.denial = () => {
+    if (drain.gate.denied.at(-1)! - first < 60_000) return;
+    drain.gate.denial = undefined;
+    reads = drain.counts.reads;
+  };
+  await vi.advanceTimersByTimeAsync(first + 59_000 - Date.now());
+  assert.equal(drain.owner().state, 'capturing');
+  await vi.advanceTimersByTimeAsync(1_010);
+  assert.equal(drain.owner().state, 'unavailable');
+  await drain.pending;
+  // The turn at 60 s continues past the expiry check, and the next turn follows without a pause.
+  const [check, last, ...rest] = drain.gate.denied.filter((time) => time - first >= 59_000);
+  assert.equal(check - first, 60_000);
+  assert.ok(last - check < 50, `The last attempt came ${last - check} ms after the turn at 60 s.`);
+  assert.equal(rest.length, 0);
+});
+
+test('ended print producer keeps pausing on busy turns past the end of the minute', async () => {
+  const drain = await deniedPrintDrain(86_400_000);
+  await vi.advanceTimersByTimeAsync(100);
+  const first = drain.gate.denied[0];
+  await vi.advanceTimersByTimeAsync(first + 30_000 - Date.now());
+  // From the turn at 51.15 s, every write finds the write lock busy.
+  drain.gate.busy = Infinity;
+  await vi.advanceTimersByTimeAsync(first + 60_000 - Date.now());
+  const writes = drain.counts.writes;
+  // The busy turns at 90, 120, 150 and 180 s each try one write. A pause of 0 would try thousands.
+  await vi.advanceTimersByTimeAsync(120_000);
+  const tried = drain.counts.writes - writes;
+  assert.ok(tried >= 3 && tried <= 4, `The producer tried ${tried} writes in 120 s.`);
+  assert.equal(drain.owner().state, 'capturing');
+  // The next turn that finds the log fault ends the drain.
+  drain.gate.busy = 0;
+  await vi.advanceTimersByTimeAsync(30_000);
+  const owner = drain.owner();
+  assert.equal(owner.state, 'unavailable');
+  await drain.pending;
+  assert.match(owner.reason, /The requested log is incomplete/);
+});
+
 test.each(['busy', 'queue', 'causeless'] as const)(
   'ended print producer keeps a %s fault on the outer deadline past 60 s',
   async (fault) => {
@@ -6907,6 +6973,28 @@ test('running print producer reads the checkpoint once for each busy turn', asyn
   assert.ok(writes >= 10, `The producer tried ${writes} writes in 1 s.`);
   // Each busy turn tries one write and reads the committed positions once, at its start.
   assert.equal(drain.counts.reads - start.reads, writes);
+  drain.gate.blocked = false;
+  drain.end();
+  await vi.runAllTimersAsync();
+  await drain.pending;
+  assert.equal(drain.owner().state, 'finished');
+  assert.equal(fs.readFileSync(drain.alias, 'utf8'), 'prefix final');
+});
+
+test('running print producer reads no checkpoint file to place a denied log tail', async () => {
+  const drain = await deniedPrintDrain(86_400_000, undefined, { running: true });
+  drain.gate.blocked = false;
+  await vi.advanceTimersByTimeAsync(100);
+  assert.equal(fs.readFileSync(drain.alias, 'utf8'), 'prefix final');
+  // A tail past the delivered bytes waits for a trim that the denied log blocks.
+  fs.appendFileSync(drain.alias, ' tail');
+  drain.gate.blocked = true;
+  const checkpoint = drain.receipts.artifact(drain.id, 'capture.json');
+  const readFile = vi.spyOn(fs, 'readFileSync');
+  const denials = drain.gate.denied.length;
+  await vi.advanceTimersByTimeAsync(1_000);
+  assert.ok(drain.gate.denied.length - denials >= 10, 'The producer stopped trying to trim the log.');
+  assert.equal(readFile.mock.calls.filter(([file]) => String(file) === checkpoint).length, 0);
   drain.gate.blocked = false;
   drain.end();
   await vi.runAllTimersAsync();
