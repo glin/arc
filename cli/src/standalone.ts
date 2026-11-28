@@ -39,6 +39,8 @@ const REPORT_BYTES = 8 * 1024 * 1024;
 const REGISTRY_IDLE_MS = 45_000;
 const FRAME_BYTES = 49 * 1024 * 1024;
 const READ_BYTES = 64 * 1024;
+// After the worker ends, a requested log that cannot be opened, written or trimmed this long ends the print drain.
+const LOG_STALL_MS = 60_000;
 type ReadBounds = { frameBytes: number; readBytes: number; workBytes?: number };
 interface ObservationRuntime {
   wait?: (milliseconds: number) => Promise<void>;
@@ -1627,7 +1629,11 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
   const progress = () =>
     sources.reduce((total, source) => total + capture.cursor(source.name).offset, capture.delivered());
   const sourceAllowance = (bytes: number) => sources.map(() => bytes);
+  // True when the last flush stopped only because the requested log could not be opened, written or trimmed, with
+  // every boundary saved. A busy lock, a receipt fault or a held boundary leaves it false.
+  let logStalled = false;
   const flush = (bytes: number, allowance?: number[]) => {
+    logStalled = false;
     const remaining = sources.map((_, index) => Math.min(bytes, allowance ? allowance[index] : bytes));
     const queue = (from: number, failedEnd = Infinity) =>
       capture.defer(
@@ -1655,11 +1661,19 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
         if (!(error instanceof CapturePublicationPending)) throw error;
         // The output this flush read joins the queue ahead of later channels, as a healthy flush would publish it.
         queue(index, size);
+        // A cause names the failed alias open or write. Without one, the slice waits behind an earlier slice or a
+        // held boundary. A deferral that returns has saved every held boundary.
+        logStalled = error.cause !== undefined;
         return false;
       }
       return true;
     };
-    const finish = () => !capture.flushAlias() && sourceComplete();
+    const finish = () => {
+      // True means that the alias tail could not be opened or trimmed.
+      const tail = capture.flushAlias();
+      logStalled = tail;
+      return !tail && sourceComplete();
+    };
     // A failed marker lookup holds the new output, and the saved queue still publishes in its known order.
     if (capture.pendingSources().length)
       try {
@@ -1692,6 +1706,7 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
     progress,
     queued,
     exhausted,
+    logStalled: () => logStalled,
     close: capture.close,
   };
 }
@@ -1843,6 +1858,18 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
   let progressAt = Date.now();
   let drainDeadline: number | undefined;
   let waits = Math.ceil(options.deadlineMs / 50);
+  // After the worker ends, each stalled or busy turn doubles the pause up to 30 s, and committed progress resets it.
+  let delay = 50;
+  // The first turn of an unbroken run of requested log stalls after the worker ended.
+  let logStalledAt: number | undefined;
+  const rest = () => {
+    if (drainDeadline === undefined) return pause(50);
+    const next = Math.min(drainDeadline, (logStalledAt ?? Infinity) + LOG_STALL_MS);
+    const wait = Math.max(0, Math.min(delay, next - Date.now()));
+    delay = Math.min(delay * 2, 30_000);
+    return pause(wait);
+  };
+  const incomplete = () => new Error('The requested log is incomplete. Private output remains available.');
   try {
     while (true) {
       if (ended && drainDeadline === undefined) {
@@ -1851,12 +1878,12 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
       }
       let complete: boolean;
       let stalled = false;
+      let before: number | undefined;
       try {
-        const before = capture.progress();
+        before = capture.progress();
         complete = capture.flush(capture.sourceComplete() ? 0 : READ_BYTES);
         stalled = !complete && capture.progress() <= before;
-        if (ended && stalled && !capture.sourceComplete() && !capture.queued())
-          throw new Error('The requested log is incomplete. Private output remains available.');
+        if (ended && stalled && !capture.sourceComplete() && !capture.queued()) throw incomplete();
         progressAt = Date.now();
         if (!ended) waits = Math.ceil(options.deadlineMs / 50);
       } catch (error) {
@@ -1866,15 +1893,29 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
           waits-- <= 0
         )
           throw error;
-        await pause(50);
+        // A busy turn breaks a run of log stalls. A flush that committed output before it failed resets the pause.
+        logStalledAt = undefined;
+        try {
+          if (before !== undefined && capture.progress() > before) delay = 50;
+        } catch {
+          /* The next turn reads the checkpoint again. */
+        }
+        await rest();
         continue;
       }
       if (ended && complete) break;
       if (ended) {
-        if (Date.now() >= drainDeadline! || (stalled && waits-- <= 0))
-          throw new Error('The requested log is incomplete. Private output remains available.');
+        if (!stalled) {
+          delay = 50;
+          logStalledAt = undefined;
+        } else if (!capture.logStalled()) logStalledAt = undefined;
+        else if (logStalledAt === undefined) logStalledAt = Date.now();
+        // The turn that reaches the end of the allowance is the last attempt.
+        else if (Date.now() - logStalledAt >= LOG_STALL_MS) throw incomplete();
+        if (Date.now() >= drainDeadline! || (stalled && waits-- <= 0)) throw incomplete();
       }
-      if (stalled || (!ended && complete)) await pause(50);
+      if (stalled) await rest();
+      else if (!ended && complete) await pause(50);
       else await OBSERVATION_RUNTIME.yield();
     }
     save('finished');

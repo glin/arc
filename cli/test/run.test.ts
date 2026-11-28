@@ -6651,6 +6651,145 @@ test(
   },
 );
 
+// Publishes `prefix` to the requested log of a print producer, then denies the log and ends the worker with
+// ` final` left to copy. The fake clock advances with the timers. `denied` lists the times of denied alias opens.
+// After the denial starts, `fault` also denies the queue file or makes every write find the lock busy.
+async function deniedPrintDrain(deadlineMs: number, fault?: 'busy' | 'queue') {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'setImmediate', 'Date'] });
+  if (process.send) vi.spyOn(process, 'send').mockImplementation(() => true);
+  vi.spyOn(process, 'disconnect').mockImplementation(() => {});
+  const { receipts, launch } = workerFixture('', deadlineMs, false, true);
+  const id = launch.launchId;
+  const stdout = receipts.artifact(id, 'stdout.log');
+  fs.writeFileSync(stdout, 'prefix');
+  fs.writeFileSync(receipts.artifact(id, 'stderr.log'), '');
+  const child = providerChild();
+  vi.mocked(childProcess.spawn).mockReturnValue(child);
+  const alias = launch.standalone!.logAlias!;
+  const gate = { blocked: false, denied: [] as number[], open: undefined as (() => void) | undefined };
+  const queue = receipts.artifact(id, 'capture-queue.log');
+  const open = fs.openSync;
+  vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
+    if (gate.blocked && String(file) === alias) {
+      if (gate.open) {
+        const opened = gate.open;
+        gate.open = undefined;
+        opened();
+      } else {
+        gate.denied.push(Date.now());
+        throw Object.assign(new Error('Alias unavailable'), { code: 'EPERM' });
+      }
+    } else if (gate.blocked && fault === 'queue' && String(file) === queue)
+      throw Object.assign(new Error('Queue unavailable'), { code: 'EPERM' });
+    return Reflect.apply(open, fs, [file, ...args]);
+  });
+  if (fault === 'busy')
+    interceptCaptures(receipts, (capture) => {
+      const write = capture.write;
+      capture.write = (...args) => {
+        if (gate.blocked) throw new Error('Another process holds this dispatch write.');
+        return write(...args);
+      };
+    });
+  const owner = () => artifactJson(receipts, id, 'output-owner.json');
+  const directory = path.dirname(receipts.artifact(id, 'capture.json'));
+  const released = () =>
+    fs.readdirSync(directory).filter((name) => name.startsWith('capture-write.') && name.endsWith('.released')).length;
+  const pending = produceStandaloneOutput(receipts, id);
+  await vi.waitFor(() => {
+    assert.ok(child.listenerCount('close') > 0);
+    assert.equal(fs.readFileSync(alias, 'utf8'), 'prefix');
+  });
+  child.emit('spawn');
+  gate.blocked = true;
+  fs.appendFileSync(stdout, ' final');
+  const endedAt = Date.now();
+  child.emit('close', 0, null);
+  return { receipts, id, stdout, alias, gate, owner, released, pending, endedAt };
+}
+
+test('ended print producer backs off a denied log and resets the pause after committed progress', async () => {
+  const drain = await deniedPrintDrain(86_400_000);
+  await vi.advanceTimersByTimeAsync(800);
+  const first = drain.gate.denied[0];
+  assert.deepEqual(
+    drain.gate.denied.map((time) => time - first),
+    [0, 50, 150, 350, 750],
+  );
+  // The next attempt copies ` final` and stalls on ` more`, so the pause starts again at 50 ms.
+  drain.gate.open = () => fs.appendFileSync(drain.stdout, ' more');
+  await vi.advanceTimersByTimeAsync(1_600);
+  assert.equal(fs.readFileSync(drain.alias, 'utf8'), 'prefix final');
+  // The turn with progress denies ` more` at 1,550 ms, and the next turn follows at once.
+  const [progress, restart] = drain.gate.denied.slice(5, 7);
+  assert.equal(progress - first, 1_550);
+  assert.ok(restart - progress <= 1);
+  assert.deepEqual(
+    drain.gate.denied.slice(6, 9).map((time) => time - restart),
+    [0, 50, 150],
+  );
+  drain.gate.blocked = false;
+  await vi.runAllTimersAsync();
+  await drain.pending;
+  assert.equal(drain.owner().state, 'finished');
+  assert.equal(fs.readFileSync(drain.alias, 'utf8'), 'prefix final more');
+});
+
+test.each([
+  { lift: undefined, end: 60_000 },
+  { lift: 55_000, end: 120_000 },
+])(
+  'ended print producer ends a denied log copy 60 s after its last progress, lifted at $lift',
+  async ({ lift, end }) => {
+    const drain = await deniedPrintDrain(86_400_000);
+    await vi.advanceTimersByTimeAsync(100);
+    const first = drain.gate.denied[0];
+    const before = drain.released();
+    const acquired = () => drain.released() - before;
+    // A stalled turn takes the write lock three times. The turns from 150 ms to 6.35 s take it 18 times, where a
+    // pause of 50 ms would take it about 600 times.
+    await vi.advanceTimersByTimeAsync(first + 10_000 - Date.now());
+    assert.ok(acquired() <= 18, `The drain took the write lock ${acquired()} times in 10 s.`);
+    if (lift !== undefined) {
+      await vi.advanceTimersByTimeAsync(first + lift - Date.now());
+      // The attempt at 60 s copies ` final`, and the next attempt stalls on ` more`.
+      drain.gate.open = () => fs.appendFileSync(drain.stdout, ' more');
+    }
+    await vi.advanceTimersByTimeAsync(first + end - 1_000 - Date.now());
+    assert.equal(drain.owner().state, 'capturing');
+    await vi.advanceTimersByTimeAsync(2_000);
+    const owner = drain.owner();
+    assert.equal(owner.state, 'unavailable');
+    await drain.pending;
+    assert.match(owner.reason, /The requested log is incomplete/);
+    // The stall starts at the first turn after the last progress, which follows at once.
+    const restart = lift === undefined ? first : drain.gate.denied.find((time) => time > first + 60_000)!;
+    assert.ok(restart - first <= end - 60_000 + 1);
+    assert.equal(drain.gate.denied.at(-1)! - restart, 60_000);
+    assert.equal(fs.readFileSync(drain.alias, 'utf8'), lift === undefined ? 'prefix' : 'prefix final');
+    assert.equal(fs.readFileSync(drain.stdout, 'utf8'), lift === undefined ? 'prefix final' : 'prefix final more');
+    // A minute of stalled turns takes the write lock at most 36 times.
+    assert.ok(acquired() <= (end / 60_000) * 36, `The drain took the write lock ${acquired()} times.`);
+  },
+);
+
+test.each(['busy', 'queue'] as const)(
+  'ended print producer keeps a %s fault on the outer deadline past 60 s',
+  async (fault) => {
+    const deadlineMs = 300_000;
+    const drain = await deniedPrintDrain(deadlineMs, fault);
+    // Output on the other channel needs a queue record behind the pending stdout slice.
+    if (fault === 'queue') fs.appendFileSync(drain.receipts.artifact(drain.id, 'stderr.log'), 'tail');
+    await vi.advanceTimersByTimeAsync(deadlineMs - 10_000);
+    assert.equal(drain.owner().state, 'capturing');
+    await vi.advanceTimersByTimeAsync(20_000);
+    assert.equal(drain.owner().state, 'unavailable');
+    await drain.pending;
+    assert.ok(Date.now() - drain.endedAt >= deadlineMs);
+    assert.equal(fs.readFileSync(drain.alias, 'utf8'), 'prefix');
+  },
+);
+
 test.each([false, true])(
   'print log continues after observation without recovery, stderr ending %s',
   { tags: ['subprocess'] },
