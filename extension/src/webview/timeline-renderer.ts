@@ -230,16 +230,18 @@ function setShownTurns(
   }
 }
 
-// Rewords the Shift line in each drawn turn head of a session after one turn opened or closed,
-// without drawing the cards again.
-function syncShownLines(cards: CardView[], hosts: Map<string, CardHost>, open: Set<string>): void {
+// Rewords the Shift line in each drawn turn head hint and description of a session after one turn
+// opened or closed, without drawing the cards again.
+export function syncShownLines(cards: CardView[], hosts: Map<string, CardHost>, open: Set<string>): void {
   const everyOpen = allOpen(cards, open);
   const line = shownTurnsDetail(everyOpen);
   const stale = shownTurnsDetail(!everyOpen);
   for (const card of cards) {
     const head = hosts.get(card.key)?.querySelector<HTMLElement>('.cardheading > button.head');
-    const detail = head?.dataset.hintDetail;
-    if (head && detail?.endsWith(stale)) head.dataset.hintDetail = detail.slice(0, -stale.length) + line;
+    for (const name of ['hintDetail', 'hintDescription'] as const) {
+      const text = head?.dataset[name];
+      if (head && text?.endsWith(stale)) head.dataset[name] = text.slice(0, -stale.length) + line;
+    }
   }
 }
 

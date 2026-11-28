@@ -56,10 +56,10 @@ Size text-related elements in `em`. Use `px` for hairlines, radii, and decorativ
 
 Use the `panel-mockup` skill for a mockup or panel review. It starts with headless shots of the built panel and uses the panel stylesheet.
 
-Use the shared relative-age formatter. Show full local time in a native tooltip and accessible name. Show time for today and a short date for earlier days when calendar context matters.
+Use the shared relative-age formatter. Show full local time in a native tooltip and accessible name, or in the panel hint of a control that holds the time. Show time for today and a short date for earlier days when calendar context matters.
 
 Order and word a context menu entry by the convention in `docs/panel-navigation.md`'s "Context menus and copy" section.
 
-Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers. Do not put native `title` on a button. Drop a hint that repeats visible control text.
+Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers, except inside a control with a panel hint. Do not put native `title` on a button. Drop a hint that repeats visible control text.
 
 In user-facing copy, never say chip. Say Compact for the Card layout setting, or name the figure.

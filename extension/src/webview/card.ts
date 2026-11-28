@@ -1682,6 +1682,35 @@ export function shownTurnsDetail(everyOpen: boolean): string {
   return everyOpen ? cardWords().collapseShownDetail : cardWords().expandShownDetail;
 }
 
+// The turn head hint's line for the clock times the head draws only as ages.
+function headTimeLine(card: CardView): string {
+  if (card.kind === 'compaction') return card.durationDetail;
+  return `${card.durationDetail}, ${cardWords().lastActive.toLowerCase()} ${card.lastAbsolute}`;
+}
+
+// The time line of the turn head description, which a screen reader hears after the accessible name.
+// A turn's accessible name holds its start time, so the description names the last activity alone.
+function headSpokenTimeLine(card: CardView): string {
+  if (card.kind === 'compaction') return card.durationDetail;
+  return `${cardWords().lastActive} ${card.lastAbsolute}`;
+}
+
+// Swaps the time line of a turn head hint detail and keeps the lines around it, because other
+// writers keep the status and Shift lines current. A detail without the old line gets the new
+// one before its Shift line.
+function withHeadTimeLine(detail: string, was: string, line: string): string {
+  const lines = detail ? detail.split('\n') : [];
+  const at = was ? lines.lastIndexOf(was) : -1;
+  if (at >= 0) {
+    lines.splice(at, 1, ...(line ? [line] : []));
+  } else if (line) {
+    const last = lines.at(-1);
+    const shift = last === shownTurnsDetail(true) || last === shownTurnsDetail(false);
+    lines.splice(shift ? lines.length - 1 : lines.length, 0, line);
+  }
+  return lines.join('\n');
+}
+
 // Attach the card's record arrays to the chip detail list without a second host payload copy.
 function withRecordRows(card: CardView, chip: ChipView): ChipView {
   const rows = chip.detailList ? detailRowsFor(card, chip.detailList.layout) : null;
@@ -1703,12 +1732,15 @@ function Card({
   openState,
   options,
   updates,
+  clocks,
 }: {
   card: CardView;
   host: CardHost;
   openState: CardOpenState;
   options: CardRenderOptions;
   updates: WeakMap<CardHost, () => void>;
+  // The newest clock fields per host, which arrive without a redraw.
+  clocks: WeakMap<CardHost, CardView>;
 }) {
   const [, setRevision] = useState(0);
   const repaint = useCallback(() => {
@@ -1780,18 +1812,20 @@ function Card({
   };
 
   const whenAt = compaction ? card.at : card.endedAt;
+  // Read-only text inside a head with a panel hint has no native title, so one hover shows one tooltip.
+  // The hint carries the clock times instead.
   const timing = [
     h(
       'span',
       {
         class: 'when',
-        title: compaction ? card.absolute : card.lastAbsolute,
+        title: expandable ? undefined : compaction ? card.absolute : card.lastAbsolute,
         'data-at': String(whenAt),
       },
       compaction ? card.relative : card.lastRelative,
     ),
     card.duration
-      ? h('span', { class: 'durationfact', title: card.durationDetail }, [
+      ? h('span', { class: 'durationfact', title: expandable ? undefined : card.durationDetail }, [
           h('span', { class: 'durationword' }, `${card.durationWord} `),
           h(
             'span',
@@ -1807,8 +1841,11 @@ function Card({
   const status = options.readonlyBody ? card.statusWord : options.comments!.headTitle(card);
   const toggleShown = !options.readonlyBody && expandable ? openState.toggleShown : undefined;
   const shownLine = toggleShown ? shownTurnsDetail(openState.everyShownOpen?.() ?? false) : '';
-  // A turn head that opens is a button, so its status and its two presses go in the panel hint.
-  // The hint names the plain press first, then the status and the Shift press on their own lines.
+  const clock = clocks.get(host) ?? card;
+  const timeLine = expandable ? headTimeLine(clock) : '';
+  const spokenTimeLine = expandable ? headSpokenTimeLine(clock) : '';
+  // A turn head that opens is a button, so its status, its clock times and its two presses go in the panel hint.
+  // The hint names the plain press first, then the status, the clock times and the Shift press on their own lines.
   const headProps = {
     class: expandable ? 'head' : 'head statichead',
     ref: head,
@@ -1818,7 +1855,8 @@ function Card({
     'aria-expanded': expandable ? String(expanded) : undefined,
     'data-control': expandable ? `card:${card.key}` : undefined,
     'data-hint': expandable ? (expanded ? cardWords().collapseTurn : cardWords().expandTurn) : undefined,
-    'data-hint-detail': expandable ? [status, shownLine].filter(Boolean).join('\n') : undefined,
+    'data-hint-detail': expandable ? [status, timeLine, shownLine].filter(Boolean).join('\n') : undefined,
+    'data-hint-description': expandable ? [status, spokenTimeLine, shownLine].filter(Boolean).join('\n') : undefined,
     'data-hint-lines': expandable ? '' : undefined,
     onClick: expandable
       ? (event: MouseEvent) => {
@@ -1877,7 +1915,12 @@ function Card({
         card.model
           ? h(
               'span',
-              { class: 'model', title: [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' ') },
+              {
+                class: 'model',
+                title: expandable
+                  ? undefined
+                  : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
+              },
               card.model,
             )
           : null,
@@ -1937,10 +1980,24 @@ function Card({
   ]);
 }
 
+// Swaps the time line `was` for `line` in one turn head hint attribute.
+function writeHeadTimeLine(head: Element, name: string, was: string | undefined, line: string): void {
+  const text = head.getAttribute(name);
+  if (text === null || line === was) return;
+  const next = withHeadTimeLine(text, was ?? '', line);
+  if (next !== text) head.setAttribute(name, next);
+}
+
 // Update clock-derived labels, tooltips and timestamp attributes without redrawing the card.
 // The content fingerprint excludes clock-derived fields so poll updates preserve text selections.
-function writeCardClock(host: CardHost, card: CardView): void {
+// `prior` holds the clock fields that the head hint detail shows now.
+function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefined): void {
   const head = host.querySelector('.head');
+  const hinted = !!head?.hasAttribute('data-hint');
+  if (head && hinted) {
+    writeHeadTimeLine(head, 'data-hint-detail', prior && headTimeLine(prior), headTimeLine(card));
+    writeHeadTimeLine(head, 'data-hint-description', prior && headSpokenTimeLine(prior), headSpokenTimeLine(card));
+  }
   if (head && card.label && head.getAttribute('aria-label') !== card.label) {
     head.setAttribute('aria-label', card.label);
   }
@@ -1952,14 +2009,14 @@ function writeCardClock(host: CardHost, card: CardView): void {
   const when = host.querySelector<HTMLElement>('.when');
   const whenAbsolute = card.kind === 'compaction' ? card.absolute : card.lastAbsolute;
   const whenAt = card.kind === 'compaction' ? card.at : card.endedAt;
-  if (when && whenAbsolute && when.title !== whenAbsolute) {
+  if (when && !hinted && whenAbsolute && when.title !== whenAbsolute) {
     when.title = whenAbsolute;
   }
   if (when && whenAt !== undefined && when.dataset.at !== String(whenAt)) {
     when.dataset.at = String(whenAt);
   }
   const duration = host.querySelector<HTMLElement>('.durationfact');
-  if (duration && card.durationDetail && duration.title !== card.durationDetail) {
+  if (duration && !hinted && card.durationDetail && duration.title !== card.durationDetail) {
     duration.title = card.durationDetail;
   }
   const rows = (card.activity ?? []).flatMap((row) => [row, ...(row.steps ?? [])]);
@@ -2048,18 +2105,21 @@ export interface CardRenderer {
 
 export function createCardRenderer(options: CardRenderOptions): CardRenderer {
   const updates = new WeakMap<CardHost, () => void>();
+  const clocks = new WeakMap<CardHost, CardView>();
   return {
     draw(host, card, openState) {
       host.className = card.kind === 'compaction' ? 'compaction' : `turn ${card.status}`;
       host.dataset.key = card.key;
       host.dataset.session = card.sessionId;
-      render(h(Card, { key: card.key, card, host, openState, options, updates }), host);
+      clocks.set(host, card);
+      render(h(Card, { key: card.key, card, host, openState, options, updates, clocks }), host);
     },
     refresh(host) {
       updates.get(host)?.();
     },
     refreshClock(host, card) {
-      writeCardClock(host, card);
+      writeCardClock(host, card, clocks.get(host));
+      clocks.set(host, card);
     },
     remove(host) {
       render(null, host);
