@@ -54,7 +54,7 @@ File totals retain counted lines alongside unknown-count evidence. The footer ex
 
 `FilesRows` in [`webview/card-rows.ts`](../extension/src/webview/card-rows.ts) owns file batching and expansion. Keep capped card sections and uncapped popovers on the same row component. The expansion button stays mounted to retain focus.
 
-`groupCommitRows` groups commits by branch within repository. The wire array remains flat. Host headings carry branch facts. The browser supplies times through `writeCardClock`.
+`groupCommitRows` groups commits by branch within repository. The wire array remains flat. Host headings carry branch facts. The browser supplies times through `writeCardClock`. It also rewrites the copies of a commit's details and time in the native titles and the maker link hint, which the [hint rule](panel-accessibility.md#hints) places.
 
 ## Subagent and dispatched rows
 

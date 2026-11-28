@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import { Fragment, h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { test } from 'vitest';
-import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS } from '../view/timeline-layout.ts';
+import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS, type CardLayout } from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
 import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
@@ -1600,18 +1600,21 @@ test('a long subagent name keeps its complete hover and accessible text', () => 
       sessionId,
       figures: [],
     };
-    const row = h(AgentRow, { cardKey: 'k', agent, post: () => {} });
-    const name = findNode(row, (node) => (node.props?.class ?? '').split(' ').includes('name'));
-    assert.ok(name);
+    const drawn = h(AgentRow, { cardKey: 'k', agent, post: () => {} });
+    const row = findNode(drawn, (node) => (node.props?.class ?? '').split(' ').includes('agentrow'));
+    const name = findNode(drawn, (node) => (node.props?.class ?? '').split(' ').includes('name'));
+    assert.ok(row && name);
     assert.ok(drawnText(name).includes(description));
+    assert.equal(name.props?.title, undefined);
     if (sessionId) {
       assert.equal(name.type, 'button');
       assert.equal(name.props?.['data-hint'], `${description}: ${CARD_ACTIONS.openSubagentSession}`);
       assert.equal(name.props?.['data-hint-detail'], '23 tools');
-      assert.equal(name.props?.title, undefined);
+      assert.equal(row.props?.['data-hint-detail'], '23 tools');
     } else {
       assert.equal(name.type, 'span');
-      assert.equal(name.props?.title, description);
+      assert.equal(row.props?.['data-hint-detail'], `${description}\n23 tools`);
+      assert.equal(row.props?.['data-hint-description'], '23 tools', 'focus on the row hears the description twice');
     }
   }
 });
@@ -1912,11 +1915,11 @@ function headCard(overrides: Partial<CardView> = {}): CardView {
 }
 
 // Draw cards through the interactive renderer the timeline uses. `everyOpen` says whether every shown turn is open.
-function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }) {
+function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }, cardLayout: CardLayout = 'compact') {
   const noop = () => {};
   const renderer = createCardRenderer({
     post: noop,
-    layout: () => ({ cardLayout: 'compact', promptPosition: 'above' }),
+    layout: () => ({ cardLayout, promptPosition: 'above' }),
     read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
     comments: {
       subscribe: () => noop,
@@ -1943,13 +1946,19 @@ function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }) {
   return { renderer, draw };
 }
 
-// Each element under a panel hint anchor that also carries a native title, named by its class.
-function titlesUnderHints(node: FakeElement, inHint = false): string[] {
+// Each titled element that is or sits under a panel hint anchor, and each panel hint anchor under a
+// titled element, named by its class. Either pair opens two tooltips from one hover.
+function titlesUnderHints(node: FakeElement, inHint = false, inTitle = false): string[] {
+  const name = node.attributes.get('class') ?? node.tagName;
   const hinted = inHint || node.attributes.has('data-hint');
-  const own = inHint && node.attributes.has('title') ? [node.attributes.get('class') ?? node.tagName] : [];
+  const titled = inTitle || node.attributes.has('title');
+  const own = [
+    ...(hinted && node.attributes.has('title') ? [name] : []),
+    ...(inTitle && node.attributes.has('data-hint') ? [`${name} in a titled element`] : []),
+  ];
   return [
     ...own,
-    ...node.children.flatMap((child) => (child instanceof FakeElement ? titlesUnderHints(child, hinted) : [])),
+    ...node.children.flatMap((child) => (child instanceof FakeElement ? titlesUnderHints(child, hinted, titled) : [])),
   ];
 }
 
@@ -2012,6 +2021,123 @@ test('nothing inside a turn, compaction or live response head with a panel hint 
     const live = liveHost.querySelector('button.head');
     assert.equal(live?.getAttribute('data-hint-detail'), 'Sent 5:12 AM');
     assert.equal(live?.getAttribute('data-hint-description'), '', 'a screen reader hears the sent time twice');
+  });
+});
+
+// A finished turn at the commit time `absolute`. Its record lists two unlinked subagents, one without run
+// detail, and a linked one. It lists a commit with a maker link, one without, and a maker-linked commit
+// with no folder to open, whose detail differs from its subject.
+function recordCard(absolute: string): CardView {
+  const agent = (description: string, sessionId: string | null, hintDetail = '23 tools'): AgentRowView => ({
+    description,
+    state: 'done',
+    stateWord: '',
+    since: null,
+    hintDetail,
+    model: null,
+    effort: null,
+    sessionId,
+    figures: [],
+  });
+  const commit = (sha: string, madeBy: string | null, madeBySession: string | null, dir: string | null = 'c:/repo') =>
+    ({
+      kind: 'commit',
+      key: `commit:${sha}`,
+      sha,
+      subject: `Write ${sha}`,
+      repository: null,
+      branch: 'main',
+      headKind: 'branch',
+      madeBy,
+      madeBySession,
+      dir,
+      where: null,
+      detail: dir ? `Write ${sha}` : `Write ${sha}\n\nKeep one tooltip per hover`,
+      added: 1,
+      removed: 0,
+      at: 1_500,
+      absolute,
+    }) as CommitRowView;
+  return headCard({
+    agents: [
+      agent('Review the parser', null),
+      agent('Sketch the quiet fold', null, ''),
+      agent('Open child', 'child-session'),
+    ],
+    commits: [
+      commit('a1b2c3d', 'Worker', 'child-session'),
+      commit('e4f5a6b', null, null),
+      commit('c7d8e9f', 'Worker', 'child-session', null),
+    ],
+  });
+}
+
+// The commit row drawn for `sha`.
+function commitRowOf(host: FakeElement, sha: string): FakeElement {
+  const row = host.querySelectorAll('.commitrow').find((one) => one.getAttribute('data-commit') === sha);
+  assert.ok(row, `no commit row for ${sha}`);
+  return row;
+}
+
+test('nothing inside a subagent row or a commit maker link carries a native title, and no titled element holds a hint', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'one-column');
+    const host = await draw(recordCard('2:26 PM'));
+    const rows = host.querySelectorAll('.agentrow[data-hint]');
+    assert.equal(rows.length, 3, 'the subagent rows carry no panel hint');
+    const stop = (row: FakeElement) => row.hasAttribute('tabIndex') || row.hasAttribute('tabindex');
+    const [described, quiet] = rows;
+    assert.equal(described.getAttribute('data-hint-detail'), 'Review the parser\n23 tools');
+    assert.ok(stop(described), 'the unlinked row with run detail lost its Tab stop');
+    assert.equal(quiet.getAttribute('data-hint-detail'), 'Sketch the quiet fold', 'the hint omits the description');
+    assert.ok(!stop(quiet), 'the unlinked row without run detail gained a Tab stop');
+    assert.ok(host.querySelector('.commitmakerlink[data-hint]'), 'the commit row drew no maker link');
+    assert.deepEqual(titlesUnderHints(host), [], 'one hover opens a native tooltip beside a panel hint');
+    const made = commitRowOf(host, 'a1b2c3d');
+    const shown = 'Write a1b2c3d\nCommitted 2:26 PM';
+    assert.equal(made.getAttribute('title'), null);
+    assert.equal(made.querySelector('.name')?.getAttribute('title'), shown);
+    assert.equal(
+      made.querySelector('.commitsha')?.getAttribute('title'),
+      shown,
+      'a pointer over the hash shows no tooltip',
+    );
+    assert.equal(made.querySelector('.commitsha .commitmakerlink'), null, 'the hash tooltip covers the maker link');
+    assert.equal(made.querySelector('.commitmakerlink')?.getAttribute('data-hint-detail'), shown);
+    assert.equal(
+      commitRowOf(host, 'e4f5a6b').getAttribute('title'),
+      'Write e4f5a6b\nCommitted 2:26 PM',
+      'a row without a maker link lost its title',
+    );
+  });
+});
+
+test('a clock update rewrites the commit time in the row text titles and the maker link hint', async () => {
+  await withFakeDocument(async (doc) => {
+    const { renderer, draw } = drawHeads(doc, { value: false }, 'one-column');
+    const host = await draw(recordCard('2:26 PM'));
+    renderer.refreshClock(host as unknown as CardHost, recordCard('Nov 27 2:26 PM'));
+    const made = commitRowOf(host, 'a1b2c3d');
+    const shown = 'Write a1b2c3d\nCommitted Nov 27 2:26 PM';
+    assert.equal(made.getAttribute('title'), null, 'the clock update gave the maker row a native title');
+    const button = made.querySelector('button.sha');
+    assert.ok(button, 'the hash opens no commit');
+    assert.equal(button.getAttribute('title'), null, 'the hash button carries a native title');
+    for (const part of ['.commitsha', '.name', '.commitnums', '.commitmakerword']) {
+      assert.equal(made.querySelector(part)?.getAttribute('title'), shown, `the ${part} title kept the old time`);
+    }
+    assert.equal(made.querySelector('.commitmakerlink')?.getAttribute('data-hint-detail'), shown);
+    // A hash with no folder to open is read-only text inside the same titled span.
+    const still = commitRowOf(host, 'c7d8e9f');
+    const detailed = 'Write c7d8e9f\n\nKeep one tooltip per hover\nCommitted Nov 27 2:26 PM';
+    assert.equal(still.querySelector('button.sha'), null, 'a hash with no folder opens a commit');
+    const text = still.querySelector('.commitsha > span.sha');
+    assert.ok(text, 'the read-only hash sits outside the titled span');
+    assert.equal(text.getAttribute('title'), null);
+    assert.equal(still.querySelector('.commitsha')?.getAttribute('title'), detailed);
+    assert.equal(still.querySelector('.commitmakerlink')?.getAttribute('data-hint-detail'), detailed);
+    assert.equal(commitRowOf(host, 'e4f5a6b').getAttribute('title'), 'Write e4f5a6b\nCommitted Nov 27 2:26 PM');
+    assert.deepEqual(titlesUnderHints(host), []);
   });
 });
 

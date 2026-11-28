@@ -166,6 +166,7 @@ const LONG_CARD_HEAD = `#list [data-key="${turnKey(FIXTURE_TURNS[LONG_TURN_INDEX
 const LONG_CARD_FILES_CHIP = `#list [data-key="${turnKey(FIXTURE_TURNS[LONG_TURN_INDEX])}"] .statchip[data-metric="files"]`;
 const LONG_CARD_AGENTS_CHIP = `#list [data-key="${turnKey(FIXTURE_TURNS[LONG_TURN_INDEX])}"] .statchip[data-metric="agents"]`;
 const LONG_CARD_COST_CHIP = `#list [data-key="${turnKey(FIXTURE_TURNS[LONG_TURN_INDEX])}"] .statchip[data-metric="cost"]`;
+const LONG_CARD_COMMITS_CHIP = `#list [data-key="${turnKey(FIXTURE_TURNS[LONG_TURN_INDEX])}"] .statchip[data-metric="commits"]`;
 
 export const SHOTS: Shot[] = [
   { name: 'wide', width: 1350 },
@@ -431,6 +432,32 @@ export const SHOTS: Shot[] = [
     click: LONG_CARD_AGENTS_CHIP,
     hover: '#chippop .agentrow .namelink',
   },
+  // A finished subagent without a session link names its description in the row hint, and a
+  // subagent's commit names the commit in its maker link hint, at both widths.
+  ...[1350, 340].flatMap((width): Shot[] => {
+    const size = width === 1350 ? 'wide' : 'narrow';
+    const height = width === 1350 ? 1650 : 2650;
+    return [
+      {
+        name: `${size}-long-card-unlinked-agent-hint`,
+        width,
+        height,
+        escape: true,
+        openCard: LONG_CARD_HEAD,
+        click: LONG_CARD_AGENTS_CHIP,
+        hover: '#chippop .agentrow[data-state="done"]:not(:has(.namelink)) .name',
+      },
+      {
+        name: `${size}-long-card-maker-hint`,
+        width,
+        height,
+        escape: true,
+        openCard: LONG_CARD_HEAD,
+        click: LONG_CARD_COMMITS_CHIP,
+        hover: '#chippop .commitmakerlink',
+      },
+    ];
+  }),
   // Close the wide capture's popover before pressing the same chip. Pressing an open chip closes its popover.
   {
     name: 'narrow-long-card-agents',
