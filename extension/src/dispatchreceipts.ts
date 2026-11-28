@@ -1315,6 +1315,10 @@ export class DispatchReceipts {
     let heldAt = 0;
     const hold: LockHold = { keep: () => held.length > 0 };
     const capture = {
+      // The route that initialization selected from the accepted checkpoint.
+      get sourceFiles() {
+        return true as const;
+      },
       delivered: () => load().aliasBytes ?? 0,
       pendingSources: () => load().pending ?? [],
       // Output that arrives behind an unpublished slice joins its queue, so recovery keeps the arrival order of both channels.
@@ -1754,6 +1758,10 @@ export class DispatchReceipts {
       }
     }
     return {
+      // The route that initialization selected from the accepted checkpoint.
+      get sourceFiles() {
+        return false as const;
+      },
       flushAlias,
       pendingSources: () => [],
       defer: (_limits: readonly (readonly [name: 'stdout.log' | 'stderr.log', limit: number, end?: number])[]) => {},

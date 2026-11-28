@@ -1632,17 +1632,6 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
   // True when the last flush stopped only because the requested log could not be opened, written or trimmed, and its
   // deferral returned. A busy lock, a receipt fault, a held boundary or a combined checkpoint leaves it false.
   let logStalled = false;
-  // A source checkpoint names its route. A combined checkpoint reports a failed read of the private `worker.log` as a
-  // pending alias tail too, so only a source checkpoint ties that result to the requested log.
-  let sourceRoute: boolean | undefined;
-  const sourceCheckpoint = () => {
-    try {
-      sourceRoute ??= JSON.parse(fs.readFileSync(receipts.artifact(id, 'capture.json'), 'utf8')).sourceFiles === true;
-    } catch {
-      /* The next pending alias tail reads the checkpoint again. */
-    }
-    return sourceRoute === true;
-  };
   const flush = (bytes: number, allowance?: number[]) => {
     logStalled = false;
     const remaining = sources.map((_, index) => Math.min(bytes, allowance ? allowance[index] : bytes));
@@ -1673,19 +1662,21 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
         // The output this flush read joins the queue ahead of later channels, as a healthy flush would publish it.
         queue(index, size);
         // A cause names the failed alias open or write. Without one, the slice waits behind an earlier slice or a
-        // held boundary. A deferral that returns has written the boundaries that it could place. With
-        // `capture-write.lost` present, it places no boundary of later output, and that output never publishes.
-        // Held boundaries come from a failed queue file write or marker lookup. The deferral above either writes
-        // them or throws, so a stall without a cause lasts one turn unless another capture changes the saved queue.
+        // held boundary. A deferral that returns has saved the boundaries that it placed. With `capture-write.lost`
+        // present, it skips later boundaries, and that output never publishes. Held boundaries come from a failed
+        // queue file write or marker lookup. The deferral above either saves them or throws, so a stall without a
+        // cause lasts one turn unless another capture changes the saved queue.
         logStalled = error.cause !== undefined;
         return false;
       }
       return true;
     };
     const finish = () => {
-      // On a source checkpoint, true means that the alias tail could not be opened or trimmed.
+      // On a source checkpoint, true means that the alias tail could not be opened or trimmed. A combined checkpoint
+      // reports a failed read of the private `worker.log` as a pending alias tail too, so only the source route that
+      // the capture selected ties that result to the requested log.
       const tail = capture.flushAlias();
-      logStalled = tail && sourceCheckpoint();
+      logStalled = tail && capture.sourceFiles;
       return !tail && sourceComplete();
     };
     // A failed marker lookup holds the new output, and the saved queue still publishes in its known order.
@@ -1879,12 +1870,13 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
   // The committed positions that the last readable checkpoint showed. Output that another capture commits between two
   // turns advances them.
   let seen: number | undefined;
-  const rest = () => {
+  const rest = (busy: boolean) => {
     if (drainDeadline === undefined) return pause(50);
     const now = Date.now();
-    // After busy turns pass the end of the minute, the next turn that finds the log fault ends the drain.
+    // A busy turn past the end of the minute keeps its pause, and the next turn that finds the log fault ends the
+    // drain. A log stall turn at or past the end of its minute makes the last attempt with no pause.
     const stallEnd = logStalledAt === undefined ? Infinity : logStalledAt + LOG_STALL_MS;
-    const wait = Math.min(delay, drainDeadline - now, stallEnd > now ? stallEnd - now : Infinity);
+    const wait = Math.min(delay, drainDeadline - now, busy && stallEnd <= now ? Infinity : stallEnd - now);
     delay = Math.min(delay * 2, 30_000);
     return wait > 0 ? pause(wait) : OBSERVATION_RUNTIME.yield();
   };
@@ -1935,7 +1927,7 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
             logStalledAt = undefined;
           }
         }
-        await rest();
+        await rest(true);
         continue;
       }
       if (ended && complete) break;
@@ -1947,7 +1939,7 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
         else if (Date.now() - logStalledAt >= LOG_STALL_MS) throw incomplete();
         if (Date.now() >= drainDeadline! || (stalled && waits-- <= 0)) throw incomplete();
       }
-      if (stalled) await rest();
+      if (stalled) await rest(false);
       else if (!ended && complete) await pause(50);
       else await OBSERVATION_RUNTIME.yield();
     }
