@@ -1874,6 +1874,7 @@ import {
   renameAgentSession,
 } from './agenthost.ts';
 import { USAGE_AGENT_ORDER, UsageBook, usageBar } from './usageview.ts';
+import { ClaudeProfileReader } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
 import { STORED_STATE_KEYS } from './identity.ts';
@@ -17834,18 +17835,35 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
   book.resolveDiscovery('codex', 1, revision, false);
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const statement = statementFrom(source, source.indexOf('const publishUsage ='));
+  const startup = source.slice(source.indexOf(statement) + statement.length);
+  assert.ok(
+    startup.slice(0, startup.indexOf('panel.setUsage(usage.usages());')).includes('refreshClaudeTier();'),
+    'startup publishes restored usage before it reads the Claude plan name',
+  );
   const saved: unknown[] = [];
   const posted: unknown[] = [];
   const code = esbuild.transformSync(statement + '\nreturn publishUsage;', { loader: 'ts' }).code;
-  const publish = new Function('usage', 'panel', 'scheduleUsageReset', 'usageWrites', 'context', 'USAGE_KEY', code)(
+  let tierReads = 0;
+  const publish = new Function(
+    'usage',
+    'panel',
+    'scheduleUsageReset',
+    'usageWrites',
+    'context',
+    'USAGE_KEY',
+    'refreshClaudeTier',
+    code,
+  )(
     book,
     { setUsage: (value: unknown) => posted.push(value) },
     () => {},
     { write: (write: () => unknown) => Promise.resolve(write()) },
     { workspaceState: { update: (_key: string, value: unknown) => saved.push(value) } },
     'usage',
+    () => tierReads++,
   );
   publish();
+  assert.equal(tierReads, 1, 'a usage publication left the Claude plan name unread');
   assert.deepEqual(posted, [book.usages()]);
   assert.deepEqual(saved, [book.usages()]);
   assert.deepEqual(
@@ -18015,6 +18033,51 @@ test('manual usage terminal failures and empty answers retain previous reading t
     assert.equal(fixture.usageResults[0].phase, failure === 'empty' ? 'empty' : 'failed');
     fixture.usageReads.dispose();
   }
+});
+
+test('the Claude profile tier reaches the usage heading the host posts, and saved usage keeps the reported plan', async () => {
+  const home = tempDir('claude-profile-host-');
+  fs.writeFileSync(
+    path.join(home, '.claude.json'),
+    JSON.stringify({ oauthAccount: { organizationRateLimitTier: 'default_claude_max_20x', userRateLimitTier: null } }),
+  );
+  const now = Date.now();
+  const window = {
+    window: 'five_hour',
+    utilization: 0.31,
+    resetsAtSeconds: Math.round(now / 1000) + 3600,
+    status: '',
+    group: '',
+    scope: '',
+    readAt: now,
+  };
+  const readings = [
+    { agent: 'claude', plan: 'max', windows: [window], spend: null, creditResetsAtSeconds: null, checkedAt: now },
+  ];
+  const posted: Array<{ type: string; usage: { bar: { groups: Array<{ label: string; plan: string }> } } }> = [];
+  const provider = Object.assign(Object.create(PanelProvider.prototype), {
+    usage: [],
+    usageRefresh: null,
+    recentProfiles: [],
+    models: {},
+    pinnedSetups: [],
+    composerState: () => null,
+    post: (message: (typeof posted)[number]) => {
+      posted.push(message);
+      return Promise.resolve();
+    },
+  }) as PanelProviderType;
+  const heading = () => posted.at(-1)!.usage.bar.groups.map((group) => `${group.label} ${group.plan}`);
+  provider.setUsage(readings);
+  assert.deepEqual(heading(), ['Claude Max plan']);
+  await new ClaudeProfileReader({ home }).refresh({}, (tier) => provider.setClaudeTier(tier));
+  assert.deepEqual(heading(), ['Claude Ultra plan'], 'the profile tier did not reach the posted heading');
+  assert.equal(readings[0].plan, 'max', 'the tier changed the saved reading');
+  const count = posted.length;
+  provider.setClaudeTier('default_claude_max_20x');
+  assert.equal(posted.length, count, 'an unchanged tier posted the usage payload again');
+  provider.setUsage(readings);
+  assert.deepEqual(heading(), ['Claude Ultra plan'], 'a new reading dropped the Ultra name');
 });
 
 test('transient usage progress posts to the panel without persisting readings or account history', () => {

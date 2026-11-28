@@ -377,9 +377,42 @@ test('an agent that named no plan says nothing where the plan goes', () => {
   assert.equal(bar?.groups[0].plan, '', 'a plan nobody reported was invented for the heading');
 });
 
-test('Claude Max reads as Max plan, with no tier multiplier beside it', () => {
-  const bar = usageBar([usage({ plan: 'max' })], NOW);
-  assert.equal(bar?.groups[0].plan, 'Max plan');
+test('Claude Max on the 20x profile tier reads as Ultra plan, with no multiplier beside it', () => {
+  const bar = usageBar([usage({ plan: 'max' })], NOW, null, 'default_claude_max_20x');
+  assert.equal(bar?.groups[0].plan, 'Ultra plan', 'the Ultra account heading named the old Max plan');
+});
+
+test('Claude Max reads as Max plan on the 5x tier, an unknown tier, or with no profile tier', () => {
+  for (const tier of ['default_claude_max_5x', 'default_claude_pro', '', undefined]) {
+    const bar = usageBar([usage({ plan: 'max' })], NOW, null, tier);
+    assert.equal(bar?.groups[0].plan, 'Max plan', `tier ${tier} renamed the Max plan`);
+  }
+});
+
+test('a profile tier that names Ultra, or a reported ultra plan, reads as Ultra plan', () => {
+  const tier = usageBar([usage({ plan: 'max' })], NOW, null, 'default_claude_ULTRA');
+  const reported = usageBar([usage({ plan: 'ultra' })], NOW);
+  assert.equal(tier?.groups[0].plan, 'Ultra plan');
+  assert.equal(reported?.groups[0].plan, 'Ultra plan');
+});
+
+test('Claude Pro, Team, and Enterprise read capitalized, and a max profile tier leaves a Team seat alone', () => {
+  const plans = ['pro', 'team', 'enterprise', 'custom', 'constructor'].map(
+    (plan) => usageBar([usage({ plan })], NOW, null, 'default_claude_max_20x')?.groups[0].plan,
+  );
+  assert.deepEqual(plans, ['Pro plan', 'Team plan', 'Enterprise plan', 'custom plan', 'constructor plan']);
+});
+
+test('the Claude profile tier never renames a Codex plan', () => {
+  const bar = usageBar([usage({ agent: 'codex', plan: 'max' })], NOW, null, 'default_claude_max_20x');
+  assert.equal(bar?.groups[0].plan, 'max plan');
+});
+
+test('a mid-turn reading after a complete Ultra reading keeps Ultra plan', () => {
+  const complete = { plan: 'max', limits: [limit()], complete: true, spend: null, readAt: NOW };
+  const partial = foldUsage(foldUsage(null, 'claude', complete), 'claude', limitReading(limit(), NOW + 1));
+  const bar = usageBar([partial], NOW + 1, null, 'default_claude_max_20x');
+  assert.equal(bar?.groups[0].plan, 'Ultra plan', 'a mid-turn event dropped the Ultra name');
 });
 
 test('Codex capitalizes Pro and leaves opaque plan names as reported', () => {

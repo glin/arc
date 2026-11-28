@@ -118,6 +118,7 @@ import {
 } from './composerview';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
 import { AgentUsage, UsageBook, UsageResetTimer, UsageWriteQueue, USAGE_AGENT_ORDER } from './usageview';
+import { ClaudeProfileReader } from './claudeprofile';
 import { UsageRecorder, USAGE_STORE_DIRECTORY } from './usagerecord';
 import { sameSkillList, withDirectorySkills } from './domain/claude-skills';
 import { normalizeWorkspace } from './projectspend';
@@ -420,12 +421,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       scheduleUsageReset();
     });
   };
+  // The Claude plan name comes from the current local login's profile. Saved usage never carries it.
+  const claudeProfile = new ClaudeProfileReader();
+  const refreshClaudeTier = () => void claudeProfile.refresh(process.env, (tier) => panel.setClaudeTier(tier));
   const publishUsage = () => {
     const snapshot = usage.usages();
     panel.setUsage(snapshot);
+    refreshClaudeTier();
     scheduleUsageReset();
     void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
   };
+  refreshClaudeTier();
   panel.setUsage(usage.usages());
   scheduleUsageReset();
   context.subscriptions.push(usageResetTimer);

@@ -124,6 +124,8 @@ export function fixtureClock(realNow: number): number {
 export const FIXTURE_CLOCK = fixtureClock(Date.now());
 
 export const NOW = FIXTURE_CLOCK - NEWEST_TURN_AGE;
+// The local Claude profile tier of an Ultra account.
+const CLAUDE_TIER = 'default_claude_max_20x';
 
 // This long path exercises horizontal overflow when a flex item cannot shrink below its content width.
 export const LONG_PATH =
@@ -1335,7 +1337,7 @@ export function renderPayload(
     iconFonts: [],
     projectSpend: PROJECT_SPEND,
     usage: {
-      bar: usageBar(usage, NOW),
+      bar: usageBar(usage, NOW, null, CLAUDE_TIER),
       // Build settings and server menus from the prompt box state.
       // Remove empty menus, including the server menu when no servers exist.
       menus: Object.fromEntries(
