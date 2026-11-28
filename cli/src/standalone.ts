@@ -1874,7 +1874,7 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
     if (drainDeadline === undefined) return pause(50);
     const now = Date.now();
     // A busy turn past the end of the minute keeps its pause, and the next turn that finds the log fault ends the
-    // drain. A log stall turn at or past the end of its minute makes the last attempt with no pause.
+    // drain. If the minute expires before a log-stall pause starts, the producer retries without a pause.
     const stallEnd = logStalledAt === undefined ? Infinity : logStalledAt + LOG_STALL_MS;
     const wait = Math.min(delay, drainDeadline - now, busy && stallEnd <= now ? Infinity : stallEnd - now);
     delay = Math.min(delay * 2, 30_000);
