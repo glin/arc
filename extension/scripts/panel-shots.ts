@@ -364,6 +364,9 @@ export const SHOTS: Shot[] = [
   // A press pins the whole name open. A second press closes it before the next state.
   { name: 'narrow-session-heading-pinned', width: 340, longName: true, click: '.session', after: '.session' },
   { name: 'wide-session-heading-pinned', width: 1350, longName: true, click: '.session', after: '.session' },
+  // The pointer rests on the latest activity time of a turn head that opens.
+  { name: 'narrow-turn-head-hint', width: 340, hover: '#list .turn:not(.clive) .cardheading > button.head .when' },
+  { name: 'wide-turn-head-hint', width: 1350, hover: '#list .turn:not(.clive) .cardheading > button.head .when' },
   { name: 'wide-rail-hint', hover: '.railrow .railhide' },
   { name: 'wide-launcher-menu-hint', hover: '#rail .railnewmenu' },
   { name: 'wide-project-cost', click: '.projectspendrailhost .projectspendbutton' },

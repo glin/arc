@@ -4924,7 +4924,13 @@ test('turn menus cover static and compaction headings while Codex retains comple
     payload.cards = [
       base,
       { ...base, key: 's1:missing-model', model: null, headingAgent: 'Codex' },
-      { ...base, key: 's1:other-agent', agent: 'Claude', headingAgent: 'Claude' },
+      {
+        ...base,
+        key: 's1:other-agent',
+        agent: 'Claude',
+        headingAgent: 'Claude',
+        label: 'Claude GPT-6.1-Terra-Codex ultra Fast',
+      },
       {
         ...base,
         key: 's1:static',
@@ -4951,11 +4957,15 @@ test('turn menus cover static and compaction headings while Codex retains comple
       );
       assert.equal(await host.locator('.agent').count(), card.headingAgent ? 1 : 0);
       if (card.model) {
+        const identity = `${card.agent} ${card.model} ultra Fast`;
         assert.equal(await host.locator('.head > .model').textContent(), card.model);
-        assert.equal(
-          await host.locator('.head > .model').getAttribute('title'),
-          `${card.agent} ${card.model} ultra Fast`,
-        );
+        // A head that opens has a panel hint, so its model has no native title, and its accessible name keeps the identity.
+        if (await host.locator('.head').evaluate((node) => node.hasAttribute('data-hint'))) {
+          assert.equal(await host.locator('.head > .model').getAttribute('title'), null);
+          assert.ok((await host.locator('.head').getAttribute('aria-label'))?.includes(identity));
+        } else {
+          assert.equal(await host.locator('.head > .model').getAttribute('title'), identity);
+        }
       }
     }
     assert.equal(await page.locator('[data-key="s1:static"] .head').evaluate((node) => node.tagName), 'SPAN');

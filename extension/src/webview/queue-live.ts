@@ -147,7 +147,7 @@ function QueueCard(props: {
   );
 }
 
-function LiveCard(props: {
+export function LiveCard(props: {
   session: string;
   live: ComposerLive;
   open: boolean;
@@ -159,7 +159,12 @@ function LiveCard(props: {
   const bodyId = `live-response:${encodeURIComponent(liveIdentity(props.session, live))}`;
   const heading = [
     h('span', { class: 'glyph', 'aria-hidden': 'true' }, props.glyphs[live.tone]),
-    h('span', { class: 'when', title: live.absolute, 'data-at': String(live.at) }, live.relative),
+    // A head that opens has a panel hint, which carries the sent time, so the time has no native title.
+    h(
+      'span',
+      { class: 'when', title: live.reply ? undefined : live.absolute, 'data-at': String(live.at) },
+      live.relative,
+    ),
     live.agent ? h('span', { class: 'agent' }, live.agent) : null,
     live.model ? h('span', { class: 'model' }, live.model) : null,
     live.speed ? h('span', { class: 'speed' }, live.speed) : null,
@@ -182,6 +187,9 @@ function LiveCard(props: {
               ? `${live.headline ? `${live.headline} ` : ''}${live.label}. ${live.absolute}. ${props.open ? 'Collapse' : 'Expand'} response`
               : live.label,
             'data-hint': live.reply ? `${props.open ? 'Collapse' : 'Expand'} response` : undefined,
+            'data-hint-detail': live.reply ? `Sent ${live.absolute}` : undefined,
+            // The accessible name already holds the sent time.
+            'data-hint-description': live.reply ? '' : undefined,
             'aria-controls': live.reply ? bodyId : undefined,
             'aria-expanded': live.reply ? String(props.open) : undefined,
             'data-control': live.reply ? `live:${liveIdentity(props.session, live)}:open` : undefined,

@@ -521,9 +521,9 @@ export interface TurnCard {
   absolute: string; // "Aug 23 2:32 PM", the start time carried on the duration hover
   duration: string;
   durationWord: string; // the word in front of the duration, which the status decides
-  durationDetail: string; // the start time revealed when the duration is hovered
+  durationDetail: string; // the start time revealed by the turn head's hover
   lastRelative: string; // when the turn last moved, drawn first on the card
-  lastAbsolute: string; // the same moment as a clock time, carried on its hover
+  lastAbsolute: string; // the same moment as a clock time, carried on the turn head's hover
   label: string; // what the head row is announced by, since a glyph says nothing
   agent: string; // which agent recorded the turn, in words
   headingAgent: string | null; // visible agent name beside the model

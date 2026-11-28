@@ -5,7 +5,10 @@ import { test } from 'vitest';
 import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS } from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
-import { recordSectionLabel, recordSections } from './card.ts';
+import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
+import { LiveCard } from './queue-live.ts';
+import type { ComposerLive } from './protocol.ts';
+import { syncShownLines } from './timeline-renderer.ts';
 import {
   AgentRow,
   agentFigureRecord,
@@ -88,6 +91,91 @@ class FakeElement extends FakeNode {
 
   removeAttribute(name: string): void {
     this.attributes.delete(name);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
+  // The title property reflects its attribute, as in the browser, so a property write is visible to attribute reads.
+  get title(): string {
+    return this.attributes.get('title') ?? '';
+  }
+
+  set title(value: string) {
+    this.attributes.set('title', value);
+  }
+
+  // Data attributes under their camel-case names, as the browser exposes them.
+  get dataset(): Record<string, string | undefined> {
+    const key = (name: string) => `data-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+    return new Proxy<Record<string, string | undefined>>(
+      {},
+      {
+        get: (_target, name) => (typeof name === 'string' ? this.attributes.get(key(name)) : undefined),
+        set: (_target, name, value) => {
+          this.attributes.set(key(String(name)), String(value));
+          return true;
+        },
+      },
+    );
+  }
+
+  readonly classList = {
+    contains: (name: string): boolean => (this.attributes.get('class') ?? '').split(' ').includes(name),
+    toggle: (name: string, on: boolean): void => {
+      const names = (this.attributes.get('class') ?? '').split(' ').filter((part) => part && part !== name);
+      this.attributes.set('class', (on ? [...names, name] : names).join(' '));
+    },
+  };
+
+  // Answers the selector forms the card renderer uses: a tag, classes and attribute names in one
+  // compound, joined by descendant spaces or child arrows, in a comma list.
+  matches(selector: string): boolean {
+    return selector.split(',').some((one) => {
+      const parts = one
+        .trim()
+        .split(/\s*(>)\s*|\s+/)
+        .filter(Boolean);
+      const compound = (node: FakeElement, part: string): boolean => {
+        const [, tag, classes, attributes] = /^([\w-]*)((?:\.[\w-]+)*)((?:\[[\w-]+\])*)$/.exec(part) ?? [];
+        if (tag === undefined) throw new Error(`the fake DOM cannot read the selector ${part}`);
+        return (
+          (!tag || node.tagName === tag) &&
+          classes.split('.').every((name) => !name || node.classList.contains(name)) &&
+          [...attributes.matchAll(/\[([\w-]+)\]/g)].every(([, name]) => node.attributes.has(name))
+        );
+      };
+      const from = (node: FakeElement | null, at: number): boolean => {
+        if (!node || !compound(node, parts[at])) return false;
+        if (at === 0) return true;
+        if (parts[at - 1] === '>') return from(node.parentNode, at - 2);
+        for (let up = node.parentNode; up; up = up.parentNode) if (from(up, at - 1)) return true;
+        return false;
+      };
+      return from(this, parts.length - 1);
+    });
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement) => {
+      for (const child of node.children) {
+        if (!(child instanceof FakeElement)) continue;
+        if (child.matches(selector)) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
   }
 
   addEventListener(type: string, listener: (event: FakeClickEvent) => void): void {
@@ -1792,4 +1880,236 @@ test('commit buttons open complete printed identities behind identical display h
       beside: false,
     })),
   );
+});
+
+// A finished turn whose head opens, with the clock times a host update carries.
+function headCard(overrides: Partial<CardView> = {}): CardView {
+  return {
+    kind: 'turn',
+    key: 'head-card',
+    sessionId: 'head-session',
+    status: 'done',
+    statusWord: 'finished',
+    at: 1_000,
+    startedAt: 1_000,
+    endedAt: 2_000,
+    relative: '6 hours ago',
+    absolute: '5:01 AM',
+    lastRelative: '6 hours ago',
+    lastAbsolute: '5:10 AM',
+    duration: '9m',
+    durationWord: 'ran in',
+    durationDetail: 'Started 5:01 AM',
+    label: 'Turn finished, 6 hours ago, ran in 9m, started 5:01 AM, Claude opus high',
+    headline: 'Wrote the change',
+    errorText: 'The run stopped',
+    agent: 'Claude',
+    model: 'opus',
+    effort: 'high',
+    chips: [],
+    ...overrides,
+  } as CardView;
+}
+
+// Draw cards through the interactive renderer the timeline uses. `everyOpen` says whether every shown turn is open.
+function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }) {
+  const noop = () => {};
+  const renderer = createCardRenderer({
+    post: noop,
+    layout: () => ({ cardLayout: 'compact', promptPosition: 'above' }),
+    read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
+    comments: {
+      subscribe: () => noop,
+      connectCard: noop,
+      writeContext: noop,
+      renderAnnotations: noop,
+      refreshSelection: noop,
+      headTitle: (card: CardView) => card.statusWord,
+    },
+  } as never);
+  const draw = async (card: CardView) => {
+    const host = doc.createElement('div');
+    await act(() =>
+      renderer.draw(host as unknown as CardHost, card, {
+        isExpanded: () => false,
+        setExpanded: noop,
+        expandedChanged: noop,
+        toggleShown: noop,
+        everyShownOpen: () => everyOpen.value,
+      }),
+    );
+    return host;
+  };
+  return { renderer, draw };
+}
+
+// Each element under a panel hint anchor that also carries a native title, named by its class.
+function titlesUnderHints(node: FakeElement, inHint = false): string[] {
+  const hinted = inHint || node.attributes.has('data-hint');
+  const own = inHint && node.attributes.has('title') ? [node.attributes.get('class') ?? node.tagName] : [];
+  return [
+    ...own,
+    ...node.children.flatMap((child) => (child instanceof FakeElement ? titlesUnderHints(child, hinted) : [])),
+  ];
+}
+
+test('nothing inside a turn, compaction or live response head with a panel hint carries a native title', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false });
+    const turnHost = await draw(headCard());
+    const compactionHost = await draw(
+      headCard({
+        kind: 'compaction',
+        key: 'head-compaction',
+        statusWord: 'compaction',
+        relative: '2 hours ago',
+        absolute: '9:00 AM',
+        durationDetail: 'Compacted 9:00 AM',
+        summaryHtml: '<p>What carried over</p>',
+        errorText: undefined,
+      }),
+    );
+    const liveHost = doc.createElement('div');
+    await act(() =>
+      render(
+        h(LiveCard, {
+          session: 'head-session',
+          live: {
+            kind: 'prompt',
+            tone: 'running',
+            relative: 'now',
+            absolute: '5:12 AM',
+            agent: 'Claude',
+            model: 'opus',
+            label: 'Response running',
+            headline: 'Fix the hint',
+            status: 'Claude is answering',
+            reply: 'Working on it',
+            at: 3_000,
+            since: 3_000,
+            files: [],
+          } as unknown as ComposerLive,
+          open: false,
+          toggle: () => {},
+          glyphs: { running: '*' },
+          sendToHost: () => {},
+        }),
+        liveHost as unknown as HTMLElement,
+      ),
+    );
+    for (const [name, host] of [
+      ['turn', turnHost],
+      ['compaction', compactionHost],
+      ['live response', liveHost],
+    ] as const) {
+      assert.ok(host.querySelector('[data-hint]'), `the ${name} head carries no panel hint`);
+      assert.deepEqual(titlesUnderHints(host), [], `the ${name} head opens a native tooltip beside its panel hint`);
+    }
+    assert.equal(
+      compactionHost.querySelector('button.head')?.getAttribute('data-hint-detail'),
+      ['compaction', 'Compacted 9:00 AM', shownTurnsDetail(false)].join('\n'),
+    );
+    const live = liveHost.querySelector('button.head');
+    assert.equal(live?.getAttribute('data-hint-detail'), 'Sent 5:12 AM');
+    assert.equal(live?.getAttribute('data-hint-description'), '', 'a screen reader hears the sent time twice');
+  });
+});
+
+test('a turn head with no panel hint keeps the native titles on its times', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false });
+    const host = await draw(headCard({ errorText: undefined }));
+    assert.equal(host.querySelector('.head')?.hasAttribute('data-hint'), false);
+    assert.equal(host.querySelector('.when')?.getAttribute('title'), '5:10 AM');
+    assert.equal(host.querySelector('.durationfact')?.getAttribute('title'), 'Started 5:01 AM');
+  });
+});
+
+test('the turn head hint names its times between the status and the Shift line', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false });
+    const head = (await draw(headCard())).querySelector('button.head');
+    assert.equal(
+      head?.getAttribute('data-hint-detail'),
+      ['finished', 'Started 5:01 AM, last active 5:10 AM', shownTurnsDetail(false)].join('\n'),
+    );
+  });
+});
+
+// How often `text` occurs in what a screen reader hears on focus: the accessible name, then the description.
+function spokenCount(head: FakeElement, text: string): number {
+  const spoken = `${head.getAttribute('aria-label')}\n${head.getAttribute('data-hint-description')}`;
+  return spoken.split(text).length - 1;
+}
+
+test('keyboard focus on a turn head hears its start and last activity times once each, before and after a clock update', async () => {
+  await withFakeDocument(async (doc) => {
+    const { renderer, draw } = drawHeads(doc, { value: false });
+    const host = await draw(headCard());
+    const head = host.querySelector('.cardheading > button.head')!;
+    assert.equal(
+      head.getAttribute('data-hint-description'),
+      ['finished', 'Last active 5:10 AM', shownTurnsDetail(false)].join('\n'),
+    );
+    assert.equal(spokenCount(head, '5:01 AM'), 1, 'the start time');
+    assert.equal(spokenCount(head, '5:10 AM'), 1, 'the last activity time');
+
+    renderer.refreshClock(
+      host as unknown as CardHost,
+      headCard({
+        lastAbsolute: 'Nov 27 5:10 AM',
+        durationDetail: 'Started Nov 27 5:01 AM',
+        label: 'Turn finished, 1 day ago, ran in 9m, started Nov 27 5:01 AM, Claude opus high',
+      }),
+    );
+    assert.equal(
+      head.getAttribute('data-hint-description'),
+      ['finished', 'Last active Nov 27 5:10 AM', shownTurnsDetail(false)].join('\n'),
+    );
+    assert.equal(spokenCount(head, 'Nov 27 5:01 AM'), 1, 'the new start time');
+    assert.equal(spokenCount(head, 'Nov 27 5:10 AM'), 1, 'the new last activity time');
+    assert.equal(spokenCount(head, '5:01 AM'), 1, 'the old start time stays beside the new one');
+    assert.equal(spokenCount(head, '5:10 AM'), 1, 'the old last activity time stays beside the new one');
+  });
+});
+
+test('a host update to the turn times rewrites the head hint, and later Shift line writers keep the new time', async () => {
+  await withFakeDocument(async (doc) => {
+    const everyOpen = { value: false };
+    const { renderer, draw } = drawHeads(doc, everyOpen);
+    const host = await draw(headCard());
+    const head = host.querySelector('.cardheading > button.head')!;
+    const later = headCard({ lastAbsolute: 'Nov 27 5:10 AM', durationDetail: 'Started Nov 27 5:01 AM' });
+    const times = 'Started Nov 27 5:01 AM, last active Nov 27 5:10 AM';
+    const spoken = 'Last active Nov 27 5:10 AM';
+    renderer.refreshClock(host as unknown as CardHost, later);
+    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(false)].join('\n'));
+    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(false)].join('\n'));
+    assert.equal(
+      host.querySelector('.when')?.getAttribute('title'),
+      null,
+      'the clock update gave the time a native title',
+    );
+    assert.equal(
+      host.querySelector('.durationfact')?.getAttribute('title'),
+      null,
+      'the clock update gave the duration a native title',
+    );
+
+    // A press on every shown turn opens them and redraws the head from the card it last drew. The session
+    // heading then rewords the Shift lines.
+    const hosts = new Map([[later.key, host as unknown as CardHost]]);
+    everyOpen.value = true;
+    await act(() => renderer.refresh(host as unknown as CardHost));
+    syncShownLines([later], hosts, new Set([later.key]));
+    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(true)].join('\n'));
+    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(true)].join('\n'));
+
+    // Another turn closed, which rewords the Shift line without a redraw.
+    everyOpen.value = false;
+    syncShownLines([later], hosts, new Set());
+    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(false)].join('\n'));
+    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(false)].join('\n'));
+    assert.equal(head.querySelector('.when')?.getAttribute('title'), null);
+  });
 });
