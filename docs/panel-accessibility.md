@@ -48,13 +48,13 @@ The Activity word controls disclosure. Message counts filter, and tool-category 
 
 ### Hints
 
-Pressable controls use panel hints when they need information beyond visible text. Read-only text and rows inside open popovers use native titles. A hint gives the action and optional key, followed by its effect when available. Only an available detail receives `aria-describedby`. Session-specific controls include the session title in their accessible names.
+Pressable controls use panel hints when they need information beyond visible text. Read-only text and rows inside open popovers use native titles. The times and the model inside a turn or live response head that opens have no native titles. A hint gives the action and optional key, followed by its effect when available. Only an available detail receives `aria-describedby`. Session-specific controls include the session title in their accessible names.
 
 Plain pointer hints wait 300 ms. Compact card hints wait 500 ms on Windows and Linux, or 1500 ms on macOS. Moving between open plain hints opens the next immediately. Entering a compact card closes any open hint, including a keyboard hint, and waits its full delay. Keyboard focus opens hints immediately. Pointer leave, focus leave, Escape, a press, session list scrolling, resizing, or control removal closes them.
 
 The session name hint gives the full name, then the full local activity time when available. Another registered starting checkout adds `Started in`. Its hover shows plain worktree text. Its pinned name links the worktree and shows the complete selectable destination. The default checkout, ordinary subfolders, and unknown opening identities add no line. Name hints retain closing parentheses and break paths after internal slashes or backslashes. Their regular-weight name stops at eight lines.
 
-Turn head hints give the plain action, status, then describe Shift+click or Shift+Enter for every shown turn. Shift+Space performs that same action.
+Turn head hints give the plain action, the status, and the clock times, then describe Shift+click or Shift+Enter for every shown turn. Shift+Space performs that same action. A turn's clock times are its start and last activity. A compaction gives its compaction time. Keyboard focus reads a turn's accessible name, which holds the start time, then the status, last activity, and Shift lines of its hint. A live response hint gives the time its prompt was sent. Focus reads only its accessible name, which holds that time.
 
 ### Label editor
 

@@ -3628,7 +3628,7 @@ test(
           painted,
           when: when ? when.textContent : '',
           duration: duration ? duration.textContent.replace(/s+/g, ' ').trim() : '',
-          durationTitle: duration ? duration.title : '',
+          headDetail: head ? head.getAttribute('data-hint-detail') || '' : '',
           gap: a && b ? b.left - a.right : -1,
           headFont: headStyle ? headStyle.fontSize : '',
           whenFont: whenStyle ? whenStyle.fontSize : '',
@@ -3641,7 +3641,7 @@ test(
       })()`)) as {
           when: string;
           duration: string;
-          durationTitle: string;
+          headDetail: string;
           gap: number;
           headFont: string;
           whenFont: string;
@@ -3660,9 +3660,9 @@ test(
           `the second time is not a complete duration phrase at ${width}px`,
         );
         assert.match(
-          seen.durationTitle,
-          /^Started /,
-          `the duration hover does not reveal the start time at ${width}px`,
+          seen.headDetail,
+          /^Started .+, last active /m,
+          `the head hint does not reveal the start time at ${width}px`,
         );
         assert.ok(seen.gap >= 6, `the latest activity and duration run together at ${width}px`);
         assert.equal(
@@ -3686,6 +3686,13 @@ test(
 
         assert.equal(seen.painted, null, `the head row paints ${seen.painted} at ${width}px`);
       }
+
+      // A pointer over the latest activity opens the head's panel hint with the clock time, and no native tooltip beside it.
+      const when = page.locator('#list .turn:not(.clive) .cardheading > button.head .when').first();
+      await when.hover();
+      await page.waitForFunction(() => document.getElementById('hintpop')?.hidden === false);
+      assert.match((await page.locator('#hintdetail').textContent()) ?? '', /last active \d/);
+      assert.equal(await when.getAttribute('title'), null, 'the latest activity opens a native tooltip over the hint');
     } finally {
       await browser.close();
     }

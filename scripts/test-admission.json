@@ -97,7 +97,7 @@
   "extension/src/panel.layout.cards.test.ts": {
     "reason": "Turn-card browser interactions must preserve disclosure, keyboard, selection, and scrolling behavior.",
     "cases": 49,
-    "matricesSha256": "716827f083e8b689f383bbddc7d866c21a6a54807d7eebcf496d1504bfbff249"
+    "matricesSha256": "756572f654581481a2932a6a8fd6bc82c9df52d3696ae5396b59f465a617b0b1"
   },
   "extension/src/panel.layout.comments.test.ts": {
     "reason": "Comment controls must preserve native selection, focus, and saved comment interaction. A triple-click paragraph selection must reach comment actions across a card boundary. Saved comments must retain repeated response and subagent-row anchors across recorded speed changes. Speed-only comments must retain their row through elapsed-time, figure and completion updates.",
