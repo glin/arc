@@ -309,14 +309,30 @@ export function foldUsage(current: AgentUsage | null, agent: string, reading: Us
   };
 }
 
-export function usagePlanLabel(usage: AgentUsage | undefined): string {
+const CLAUDE_PLAN_NAMES = new Map([
+  ['pro', 'Pro plan'],
+  ['max', 'Max plan'],
+  ['ultra', 'Ultra plan'],
+  ['team', 'Team plan'],
+  ['enterprise', 'Enterprise plan'],
+]);
+
+// Claude's usage response reports `max` for both Max and Ultra. The local profile's rate limit tier tells them
+// apart. A tier that contains `max_20x` or `ultra` names Ultra. The tier refines `max` only, so a Team or
+// Enterprise seat with a max-like tier keeps its own plan name.
+export function usagePlanLabel(usage: AgentUsage | undefined, claudeTier = ''): string {
   if (!usage?.plan) {
     return '';
   }
-  // Claude's usage control response and status output do not confirm the local credential hint.
-  // Max is the most specific plan label supported by those sources.
-  if (usage.agent === 'claude' && usage.plan === 'max') {
-    return 'Max plan';
+  if (usage.agent === 'claude') {
+    const tier = claudeTier.toLowerCase();
+    if (usage.plan === 'max' && (tier.includes('max_20x') || tier.includes('ultra'))) {
+      return 'Ultra plan';
+    }
+    const name = CLAUDE_PLAN_NAMES.get(usage.plan);
+    if (name) {
+      return name;
+    }
   }
   if (usage.agent === 'codex' && usage.plan === 'pro') {
     return 'Pro plan';
@@ -404,7 +420,13 @@ function agentOrder(agents: Iterable<string>): string[] {
 
 // Prepares the usage bar for all supplied agents with a displayed window or spend cap.
 // Returns null when no groups remain. Session selection does not narrow account usage.
-export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefresh | null): UsageBar | null {
+// `claudeTier` is the local Claude profile's rate limit tier, which only names the Claude plan.
+export function usageBar(
+  usages: AgentUsage[],
+  now: number,
+  refresh?: UsageRefresh | null,
+  claudeTier = '',
+): UsageBar | null {
   const byAgent = new Map(usages.map((u) => [u.agent, u]));
   const briefs: UsageBrief[] = [];
   const groups: UsageGroup[] = [];
@@ -511,7 +533,7 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
     groups.push({
       agent,
       label,
-      plan: usage ? usagePlanLabel(usage) : '',
+      plan: usage ? usagePlanLabel(usage, claudeTier) : '',
       age:
         Number.isFinite(agentReadAt) && now - agentReadAt > USAGE_FRESH_MS
           ? `${lengthWord(now - agentReadAt)} ago`

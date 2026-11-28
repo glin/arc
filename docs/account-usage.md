@@ -22,7 +22,7 @@ Without a reported credit reset, the cap uses the next month boundary at midnigh
 
 Named Codex model buckets never replace account figures. Both usage faces omit them. The complete per-limit inventory remains unread until the server actively publishes a bucket.
 
-Claude's unnamed `seven_day_overage_included` bucket is omitted. Named account-response model limits remain available. Arc adds no tier modifier or multiplier. `usagePlanLabel` owns plan spelling.
+Claude's unnamed `seven_day_overage_included` bucket is omitted. Named account-response model limits remain available. The rate limit tier of the local Claude profile tells the Max plan from the Ultra plan. Only the drawn heading applies the tier, so saved readings and usage history keep the reported plan. Arc shows no usage multiplier. `usagePlanLabel` owns plan spelling.
 
 ## Refresh contracts
 

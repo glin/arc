@@ -116,7 +116,7 @@ An empty permission value means no Arc override. A live selection retires every 
 
 ### Account reads
 
-Usage and rate limits are provider snapshots, separate from local turn totals. Claude account resets use ISO timestamps. Live rate-limit resets use Unix seconds. The monthly money cap has no reset. Idle children cannot read another process's response headers. Claude reports Max without its multiplier, because Arc does not read the local auth profile. Persist live reset windows in workspace state until their reset times pass. Codex model-bucket names remain part of limit identity, separate from account aggregates.
+Usage and rate limits are provider snapshots, separate from local turn totals. Claude account resets use ISO timestamps. Live rate-limit resets use Unix seconds. The monthly money cap has no reset. Idle children cannot read another process's response headers. Claude's usage response reports `max` for both the Max and Ultra plans. Persist live reset windows in workspace state until their reset times pass. Codex model-bucket names remain part of limit identity, separate from account aggregates.
 
 Serialize account reads per agent. Share requests only for the same session or draft MCP owner. Start selected-owner reads in its recorded directory. Codex caches account eligibility per process. Explicit Read again rediscovers eligibility before supported managed-auth renewal. Fresh idle children also renew on supported explicit reads. Long-lived children retain their opening credentials.
 

@@ -4,6 +4,7 @@ import { act } from 'preact/test-utils';
 import { test } from 'vitest';
 import type { UsageBar, UsageGroup } from '../view/usage.ts';
 import { UsageOpenView } from './composer-controls.ts';
+import { usageBar } from '../usageview.ts';
 
 class FakeText {
   readonly nodeType = 3;
@@ -84,6 +85,27 @@ const group = (over: Partial<UsageGroup> = {}): UsageGroup => ({
   status: '',
   lines: [],
   ...over,
+});
+
+test('an Ultra account, reported as max with the 20x profile tier, draws its heading as Claude Ultra plan', async () => {
+  const now = new Date(2026, 10, 28, 12, 0, 0).getTime();
+  const window = {
+    window: 'five_hour',
+    utilization: 0.31,
+    resetsAtSeconds: Math.round(now / 1000) + 3600,
+    status: '',
+    group: '',
+    scope: '',
+    readAt: now,
+  };
+  const reported = { agent: 'claude', plan: 'max', windows: [window], spend: null, creditResetsAtSeconds: null };
+  const bar = usageBar([{ ...reported, checkedAt: now }], now, null, 'default_claude_max_20x');
+  const root = await usageView(bar!.groups);
+  assert.deepEqual(
+    root.byClass('sbhead').map((head) => head.textContent),
+    ['Claude Ultra plan'],
+    'the Ultra account heading named the old Max plan',
+  );
 });
 
 test('usage headings place plans and ages separately and expose the exact reading time', async () => {

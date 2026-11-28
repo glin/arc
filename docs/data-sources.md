@@ -15,6 +15,7 @@ Root selection follows [Environment overrides](development.md#environment-overri
 | Codex account capability | Non-refreshing `account/read` on the selected app-server process | `account.type: amazonBedrock` excludes subscription usage. Missing accounts, unknown types, and discovery failures establish no exclusion |
 | Claude context summary | `get_context_usage` with `detail: summary` on the selected connected child | Estimated content categories, optional message partitions, occupied tokens, accounting window, free space, and compaction reserve from one response |
 | Codex retained context | The selected rollout's newest complete replacement history or opening, plus subsequent response items and request usage | Locally estimated text categories, retained checkpoint tool text, and an explicit unattributed remainder, without attaching to a saved session |
+| Claude account profile | `oauthAccount` in `.claude.json` inside the editor's `CLAUDE_CONFIG_DIR`, or in `~/.claude.json` when the variable is empty or unset. A relative `CLAUDE_CONFIG_DIR` names no profile. Arc accepts a regular file of at most 4 MiB | The rate limit tier of the current local login, `userRateLimitTier` before `organizationRateLimitTier`, which tells a Claude Max plan from Ultra |
 | Claude status-line JSON | CLI stdin | Current Claude status and usage. [`status.ts`](../cli/src/status.ts) owns the fields |
 | CLI transcript target | `arc cost` path or session id | Windowed request usage and list-price cost for one session and its children |
 | Window registry | `${ARC_HOME:-~/.arc}/hosts/<host-id>.json` | Window discovery and authentication. [`sessionrequests.ts`](../extension/src/sessionrequests.ts) defines the registration |
@@ -72,7 +73,7 @@ Exclusive slot ownership spans payload writes, sync, close, and committed-prefix
 
 Terminal host shutdown closes recording admission synchronously and waits for active work to settle. Unowned preparation starts no further filesystem operation after closure, except closing acquired handles. Owned slot operations finish while retaining their lock. Closing a panel tab leaves recording active. Hosts running the legacy recorder append legacy history until they stop. The bounded recorder leaves that file unchanged. `arc usage` reads the committed prefix of each slot. Historical analysis has no panel surface.
 
-Usage payloads name the plan without identifying the account or organization. Readings from accounts on the same machine can therefore mix.
+Usage payloads name the plan without identifying the account or organization. Readings from accounts on the same machine can therefore mix. The Claude profile tier also names only the current local login. After a login switch, a `max` reading from the earlier login can take the new login's plan name.
 
 ## Snapshot storage
 
