@@ -1629,9 +1629,20 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
   const progress = () =>
     sources.reduce((total, source) => total + capture.cursor(source.name).offset, capture.delivered());
   const sourceAllowance = (bytes: number) => sources.map(() => bytes);
-  // True when the last flush stopped only because the requested log could not be opened, written or trimmed, with
-  // every boundary saved. A busy lock, a receipt fault or a held boundary leaves it false.
+  // True when the last flush stopped only because the requested log could not be opened, written or trimmed, and its
+  // deferral returned. A busy lock, a receipt fault, a held boundary or a combined checkpoint leaves it false.
   let logStalled = false;
+  // A source checkpoint names its route. A combined checkpoint reports a failed read of the private `worker.log` as a
+  // pending alias tail too, so only a source checkpoint ties that result to the requested log.
+  let sourceRoute: boolean | undefined;
+  const sourceCheckpoint = () => {
+    try {
+      sourceRoute ??= JSON.parse(fs.readFileSync(receipts.artifact(id, 'capture.json'), 'utf8')).sourceFiles === true;
+    } catch {
+      /* The next pending alias tail reads the checkpoint again. */
+    }
+    return sourceRoute === true;
+  };
   const flush = (bytes: number, allowance?: number[]) => {
     logStalled = false;
     const remaining = sources.map((_, index) => Math.min(bytes, allowance ? allowance[index] : bytes));
@@ -1662,16 +1673,19 @@ function logCapture(receipts: DispatchReceipts, id: string, bounds: ReadBounds) 
         // The output this flush read joins the queue ahead of later channels, as a healthy flush would publish it.
         queue(index, size);
         // A cause names the failed alias open or write. Without one, the slice waits behind an earlier slice or a
-        // held boundary. A deferral that returns has saved every held boundary.
+        // held boundary. A deferral that returns has written the boundaries that it could place. With
+        // `capture-write.lost` present, it places no boundary of later output, and that output never publishes.
+        // Held boundaries come from a failed queue file write or marker lookup. The deferral above either writes
+        // them or throws, so a stall without a cause lasts one turn unless another capture changes the saved queue.
         logStalled = error.cause !== undefined;
         return false;
       }
       return true;
     };
     const finish = () => {
-      // True means that the alias tail could not be opened or trimmed.
+      // On a source checkpoint, true means that the alias tail could not be opened or trimmed.
       const tail = capture.flushAlias();
-      logStalled = tail;
+      logStalled = tail && sourceCheckpoint();
       return !tail && sourceComplete();
     };
     // A failed marker lookup holds the new output, and the saved queue still publishes in its known order.
@@ -1860,14 +1874,19 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
   let waits = Math.ceil(options.deadlineMs / 50);
   // After the worker ends, each stalled or busy turn doubles the pause up to 30 s, and committed progress resets it.
   let delay = 50;
-  // The first turn of an unbroken run of requested log stalls after the worker ended.
+  // The first turn of a run of requested log stalls after the worker ended. Busy turns inside the run keep it.
   let logStalledAt: number | undefined;
+  // The committed positions that the last readable checkpoint showed. Output that another capture commits between two
+  // turns advances them.
+  let seen: number | undefined;
   const rest = () => {
     if (drainDeadline === undefined) return pause(50);
-    const next = Math.min(drainDeadline, (logStalledAt ?? Infinity) + LOG_STALL_MS);
-    const wait = Math.max(0, Math.min(delay, next - Date.now()));
+    const now = Date.now();
+    // After busy turns pass the end of the minute, the next turn that finds the log fault ends the drain.
+    const stallEnd = logStalledAt === undefined ? Infinity : logStalledAt + LOG_STALL_MS;
+    const wait = Math.min(delay, drainDeadline - now, stallEnd > now ? stallEnd - now : Infinity);
     delay = Math.min(delay * 2, 30_000);
-    return pause(wait);
+    return wait > 0 ? pause(wait) : OBSERVATION_RUNTIME.yield();
   };
   const incomplete = () => new Error('The requested log is incomplete. Private output remains available.');
   try {
@@ -1878,11 +1897,21 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
       }
       let complete: boolean;
       let stalled = false;
-      let before: number | undefined;
+      let advanced = false;
+      // Committed progress resets the pause and ends a run of log stalls.
+      const observe = (committed: number) => {
+        if (seen !== undefined && committed > seen) advanced = true;
+        seen = committed;
+      };
       try {
-        before = capture.progress();
+        const before = capture.progress();
+        observe(before);
         complete = capture.flush(capture.sourceComplete() ? 0 : READ_BYTES);
-        stalled = !complete && capture.progress() <= before;
+        if (!complete) {
+          const after = capture.progress();
+          observe(after);
+          stalled = after <= before;
+        }
         if (ended && stalled && !capture.sourceComplete() && !capture.queued()) throw incomplete();
         progressAt = Date.now();
         if (!ended) waits = Math.ceil(options.deadlineMs / 50);
@@ -1893,23 +1922,27 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
           waits-- <= 0
         )
           throw error;
-        // A busy turn breaks a run of log stalls. A flush that committed output before it failed resets the pause.
-        logStalledAt = undefined;
-        try {
-          if (before !== undefined && capture.progress() > before) delay = 50;
-        } catch {
-          /* The next turn reads the checkpoint again. */
+        // After the worker ended, a busy turn keeps a run of log stalls, and output that its flush committed before it
+        // failed resets the pause.
+        if (ended) {
+          try {
+            observe(capture.progress());
+          } catch {
+            /* The next readable checkpoint shows the same positions. */
+          }
+          if (advanced) {
+            delay = 50;
+            logStalledAt = undefined;
+          }
         }
         await rest();
         continue;
       }
       if (ended && complete) break;
       if (ended) {
-        if (!stalled) {
-          delay = 50;
-          logStalledAt = undefined;
-        } else if (!capture.logStalled()) logStalledAt = undefined;
-        else if (logStalledAt === undefined) logStalledAt = Date.now();
+        if (!stalled || advanced) delay = 50;
+        if (!stalled || !capture.logStalled()) logStalledAt = undefined;
+        else if (advanced || logStalledAt === undefined) logStalledAt = Date.now();
         // The turn that reaches the end of the allowance is the last attempt.
         else if (Date.now() - logStalledAt >= LOG_STALL_MS) throw incomplete();
         if (Date.now() >= drainDeadline! || (stalled && waits-- <= 0)) throw incomplete();
