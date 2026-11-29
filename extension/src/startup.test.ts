@@ -350,7 +350,7 @@ import {
 } from './composerview';
 import { countedDispatchedCosts, pendingAskPosition, toCard, TURN_QUIET_MS } from './turncard';
 import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
-import { RepositoryCommits } from './gitcommits';
+import { RepositoryCommits, intentKey } from './gitcommits';
 import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
 import {
@@ -16692,6 +16692,42 @@ test('the commit-repositories refresh draws an expired repository check and queu
   }
 });
 
+test('saved commit repository rows mark the derived cache and leave its checkpoint to the spaced redraw', async () => {
+  const { provider, file, releaseAll, runs, update } = cardRefreshHarness('commit-repositories');
+  const commits = provider.cache.get(file).read.turns[0].commits;
+  for (let i = 1; i < 4; i++) {
+    const sha = `abc1234${5 + i}`;
+    commits.push({ ...commits[0], sha, printedSha: sha, at: commits[0].at + i });
+  }
+  const inner = provider.commitRepositories.runner;
+  provider.commitRepositories.runner = {
+    run: async (dir: string, args: string[]) => {
+      const answer = await inner.run(dir, args);
+      if (args[0] !== 'log') return answer;
+      return answer.replace(/^\x1e[a-f0-9]{40}/, `\x1e${args[4].slice(0, 8).padEnd(40, '0')}`);
+    },
+  };
+  await releaseAll(provider.refresh(true));
+  const events: string[] = [];
+  provider.derivedCacheCheckpointState = { markChanged: () => events.push('mark') };
+  provider.checkpointDerivedCache = () => events.push('checkpoint');
+  const refresh = provider.refresh;
+  provider.refresh = (...args: unknown[]) => {
+    events.push('refresh');
+    return refresh.apply(provider, args);
+  };
+  await update();
+  for (const run of runs) await releaseAll(run);
+  await provider.commitRepositories.work;
+  assert.ok(
+    commits.every((commit: any) => commit.dir),
+    'a commit stayed unproven after its capture',
+  );
+  const round = events.slice(0, events.indexOf('refresh'));
+  // A busy cache lock fails each attempt, so one checkpoint for each saved row would be one write attempt for each row.
+  assert.deepEqual(round, ['mark', 'mark', 'mark', 'mark', 'checkpoint'], events.join(', '));
+});
+
 test('commit-repositories redraws merged with a poll stay 5 s apart across three expiry periods', async () => {
   let now = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -17257,6 +17293,73 @@ test('two unchanged polls after a refresh count one quiet poll and run one refre
     await poll();
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a recovered row whose proof expired keeps polls from standing in until a poll checks it', async () => {
+  const { start, poll, settle, counters, provider, parent, project } = quietPollHarness();
+  try {
+    await start();
+    await poll();
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
+    // A row recovered from the saved cache holds no current check, so its proof is out of date.
+    const identity = (dir: string) => {
+      const real = fs.realpathSync(dir);
+      const revision = fileRevisionOf(fs.statSync(real, { bigint: true }));
+      return { path: normalizeFsPath(real), dev: String(revision.dev), ino: String(revision.ino) };
+    };
+    const stamp = commitSourceStamp(parent)!;
+    const intent = { dir: project, from: 1, to: 2, expected: 1, source: { file: parent, stamp } };
+    let checks = 0;
+    const proofs = new CommitRepositories(
+      {
+        run: async () => {
+          checks++;
+          return null;
+        },
+      },
+      () => {},
+    );
+    proofs.load([
+      {
+        version: 2,
+        file: parent,
+        stamp,
+        occurrence: '0'.repeat(64),
+        dir: project,
+        sha: 'abc12345'.padEnd(40, '0'),
+        root: identity(project),
+        common: identity(project),
+        command: identity(project),
+        recovered: {
+          intent: intentKey(intent),
+          commit: { sha: 'abc12345', subject: 'Recovered', head: null, files: 1, added: 1, removed: 0, at: 1 },
+        },
+      },
+    ]);
+    assert.equal(proofs.snapshot().length, 1);
+    provider.commitRepositories = proofs;
+    // The collection restores the recovered row as the commit reader does, with the policy of the refresh.
+    provider.collect = (_sessions: unknown, _now: unknown, _children: unknown, checkCommits = true) => {
+      proofs.restore(intent, parent, [], checkCommits);
+      return [];
+    };
+    provider.refreshFrom('commit-repositories', true, true);
+    await settle();
+    await (proofs as unknown as { work: Promise<void> }).work;
+    assert.equal(proofs.heldChecks, 1, 'the end-of-round refresh did not skip the expired check');
+    assert.equal(checks, 0);
+    // The next poll refreshes for a reason that checks, and that refresh queues the check with no file change.
+    await poll();
+    await (proofs as unknown as { work: Promise<void> }).work;
+    assert.ok(checks > 0, 'the poll after a skipped check queued no check');
+    // With the check queued, a later unchanged poll stands in for its refresh again.
+    await poll();
+    await poll();
+    assert.equal(quietPolls(counters)['poll:quiet'], 2, JSON.stringify(quietPolls(counters)));
   } finally {
     vi.useRealTimers();
   }

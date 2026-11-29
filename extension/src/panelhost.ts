@@ -1780,15 +1780,18 @@ export class PanelProvider implements vscode.Disposable {
   private repositoryCommits = new RepositoryCommits(nodeGitRunner(), () =>
     this.refreshFrom('repository-commits', true, true),
   );
-  // The end of a round of checks redraws as `commit-repositories`, and that refresh queues no check. A request merged with
-  // another reason runs as `coalesced` and queues expired checks. `CommitRepositories` spaces the redraws at least 5 s apart.
+  // The end of a round of checks requests a `commit-repositories` refresh. An unmerged refresh of that reason skips the
+  // validation of proofs that went out of date. Capture and rebind still run. A request merged with another reason runs
+  // as `coalesced` and validates them. `CommitRepositories` spaces redraw requests at least 5 s apart.
+  // Each saved row only marks the derived cache changed. The spaced redraw requests the checkpoint, so a busy cache lock
+  // costs one write attempt for each redraw. The shutdown write saves a marked cache.
   private commitRepositories = new CommitRepositories(
     nodeGitRunner(),
-    () => this.refreshFrom('commit-repositories', true, true),
     () => {
-      this.derivedCacheCheckpointState.markChanged();
       this.checkpointDerivedCache();
+      this.refreshFrom('commit-repositories', true, true);
     },
+    () => this.derivedCacheCheckpointState.markChanged(),
   );
   // Set when a `commit-repositories` refresh left an expired check unqueued. It keeps the quiet basis from standing, and the
   // next refresh for another reason collects the rows and queues that check.
@@ -12405,8 +12408,11 @@ export class PanelProvider implements vscode.Disposable {
         liveChildren,
         checkCommits,
       );
-      if (checkCommits) this.commitChecksSkipped = false;
-      else if (this.commitRepositories.heldChecks !== heldChecks) this.commitChecksSkipped = true;
+      // A full collection with checks enabled queues every expired check of the shown rows, also when it collects no cached
+      // row. A selection collects only its scope, so it leaves the flag as it was. A refresh that exits before this point
+      // leaves the flag armed: the skipped check is still unqueued, and the flag forces the next refresh to collect.
+      if (checkCommits && !selectionScope) this.commitChecksSkipped = false;
+      else if (!checkCommits && this.commitRepositories.heldChecks !== heldChecks) this.commitChecksSkipped = true;
       // An accepted selected window can replace a live prompt with its recorded turn here.
       this.dropSpentPresses();
       const gained = agentsWithNewTurns(this.seenTurns, this.turnMarks);
@@ -18327,7 +18333,8 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // With `checkCommits` false, the commit rows draw their held repository checks and queue no check.
+  // With `checkCommits` false, a commit row whose proof went out of date draws its held result and queues no validation.
+  // Capture and rebind still run.
   private readFor(session: SessionFile, maxTurns: number, _tailBytes: number, checkCommits = true): WindowRead {
     const hit = this.cache.get(session.file);
     if (!hit) {
