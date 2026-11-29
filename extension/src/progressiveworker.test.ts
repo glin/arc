@@ -721,7 +721,16 @@ async function settledReceiptView(
   );
   try {
     const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
-    const result = await completeDiscovery(worker, request, 1, new AbortController().signal);
+    // The counts of every reply of the pass, since a pass can take more than one reply.
+    const counts = { receiptLaunchesRead: 0, receiptLaunchesRejectedAtRequester: 0, receiptLaunchesSkippedByScope: 0 };
+    let result: ProgressiveResult | null = null;
+    for (let pass = 0; pass < 100; pass++) {
+      result = await worker.run(request, 1, new AbortController().signal);
+      const charges = (result?.value as { charges?: Partial<typeof counts> } | undefined)?.charges;
+      for (const key of Object.keys(counts) as Array<keyof typeof counts>) counts[key] += charges?.[key] ?? 0;
+      if (result?.value.kind === 'claude-children' && result.value.continuation) continue;
+      if (result?.value.kind !== 'claude-children-progress') break;
+    }
     if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
     if (options.indexed) await indexedReceiptKeys(home, options.indexed);
     const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
@@ -735,6 +744,7 @@ async function settledReceiptView(
         proved: result.value.receiptRevision !== undefined,
       },
       result: result.value,
+      counts,
     };
   } finally {
     worker.stop();
@@ -760,7 +770,7 @@ test('a launch of a cataloged requester whose working folder lies in another rep
   assert.deepEqual(after.view, before.view);
   assert.ok(!JSON.stringify(after.result).includes(dispatched.sessionId), 'the reply names the dispatched session');
   // The read of the launch reached the lookup of its dispatched session and stopped there.
-  assert.equal(after.result.charges!.receiptLaunchesRead, before.result.charges!.receiptLaunchesRead! + 1);
+  assert.equal(after.counts.receiptLaunchesRead, before.counts.receiptLaunchesRead + 1);
 });
 
 // A linked worktree of repository B that sits inside the open folder of repository A lies in the window's repository scope,
@@ -781,9 +791,9 @@ test('a launch in a worktree of another repository inside the open folder links 
   ageReceiptStore(fx);
   // The first worker reads the launch, which the key index lacks, and the second one has its key.
   for (const indexed of [[launchId], undefined]) {
-    const { result } = await settledReceiptView(fx.home, [...fx.catalog, dispatched], [a], { indexed });
+    const { result, counts } = await settledReceiptView(fx.home, [...fx.catalog, dispatched], [a], { indexed });
     assert.equal(sessionParentIndex(result.references).get(dispatched.sessionId)?.parent, fx.parent.sessionId);
-    assert.equal(result.charges!.receiptLaunchesSkippedByScope, 0);
+    assert.equal(counts.receiptLaunchesSkippedByScope, 0);
   }
 });
 
@@ -805,7 +815,7 @@ const receiptParents = (references: import('./transcript').ClaudeChildSessionRef
 
 test('a launch that the key index lacks is read in full and gets its entry', async () => {
   const two = twoRepositoryReceipts('receipt-keys-unknown-');
-  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
+  const { result, counts } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
     indexed: [two.launchA, two.launchB],
   });
   assert.deepEqual(
@@ -815,7 +825,7 @@ test('a launch that the key index lacks is read in full and gets its entry', asy
       [two.inB.sessionId, two.fx.parent.sessionId],
     ].sort(),
   );
-  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 0);
+  assert.equal(counts.receiptLaunchesSkippedByScope, 0);
   const index = await indexedReceiptKeys(two.fx.home, [two.launchA, two.launchB]);
   const paths = (launchId: string) => {
     const entry = index.launches[launchId];
@@ -829,7 +839,7 @@ test('once the key index holds two repositories, a scan of one makes no file cal
   const two = twoRepositoryReceipts('receipt-keys-two-');
   await settledReceiptView(two.fx.home, two.catalog, [two.a], { indexed: [two.launchA, two.launchB] });
   const touched: string[] = [];
-  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
+  const { result, counts } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
     code: fileCallProbe(two.launchB),
     heard: (message) => {
       if (message.startsWith('touched ')) touched.push(message);
@@ -837,7 +847,7 @@ test('once the key index holds two repositories, a scan of one makes no file cal
   });
   assert.deepEqual(touched, []);
   assert.deepEqual(receiptParents(result.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
-  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 1);
+  assert.equal(counts.receiptLaunchesSkippedByScope, 1);
 });
 
 test('a window that opened only a linked worktree reads the launches of its main checkout and its sibling worktree', async () => {
@@ -862,7 +872,7 @@ test('a window that opened only a linked worktree reads the launches of its main
   ageReceiptStore(fx);
   const catalog = [fx.parent, inMain, inSibling, inOther];
   await settledReceiptView(fx.home, catalog, [opened], { indexed: launches });
-  const { result } = await settledReceiptView(fx.home, catalog, [opened]);
+  const { result, counts } = await settledReceiptView(fx.home, catalog, [opened]);
   assert.deepEqual(
     receiptParents(result.references),
     [
@@ -870,7 +880,7 @@ test('a window that opened only a linked worktree reads the launches of its main
       [inSibling.sessionId, fx.parent.sessionId],
     ].sort(),
   );
-  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 1);
+  assert.equal(counts.receiptLaunchesSkippedByScope, 1);
 });
 
 test.each(['kept', 'open'] as const)(
@@ -975,10 +985,10 @@ test('a forged key index entry gives no link', async () => {
     ),
     true,
   );
-  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a]);
+  const { result, counts } = await settledReceiptView(two.fx.home, two.catalog, [two.a]);
   assert.deepEqual(receiptParents(result.references), []);
-  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 2);
-  assert.equal(result.charges!.receiptLaunchesRejectedAtRequester, 1, 'the unmatched launch was not read');
+  assert.equal(counts.receiptLaunchesSkippedByScope, 2);
+  assert.equal(counts.receiptLaunchesRejectedAtRequester, 1, 'the unmatched launch was not read');
 });
 
 // The receipt scan resumes across continuations, so the step allowance of one request sets how many replies one scan takes.

@@ -348,8 +348,9 @@ interface ReceiptScan {
   reuseClasses: Map<string, boolean>;
   // Each launch that the scope of the scan skipped without a read. A scope change reads again each one that it no longer skips.
   skipped: Set<string>;
-  // The repository key and the folder of each repository root of the scan, in key form.
+  // The repository key and the folder of each repository root of the scan, in key form, and those roots as JSON.
   scopeKeys: string[];
+  scopeRoots: string;
   // The skips since the consumer last counted them.
   skips: number;
   // The listing whose names `rootNames` holds. Only a complete listing drops a launch from the key index.
@@ -388,8 +389,11 @@ function skipReceiptLaunch(scan: ReceiptScan, launchId: string): void {
   for (const held of [scan.owed, scan.visited, scan.read, scan.cacheLaunches]) held.delete(launchId);
 }
 // Sets the scope of a scan from repository roots. Each skipped launch that the new scope does not skip is read again before
-// the scan completes.
+// the scan completes. The same roots keep the scope with no file call.
 function rescopeReceiptScan(scan: ReceiptScan, roots: readonly string[]): void {
+  const json = JSON.stringify(roots);
+  if (json === scan.scopeRoots) return;
+  scan.scopeRoots = json;
   scan.scopeKeys = repositoryScopeKeys(roots, scan.store.platform);
   for (const launchId of [...scan.skipped]) {
     if (receiptLaunchSkipped(scan, launchId)) continue;
@@ -1958,6 +1962,7 @@ async function execute(
           reuseClasses: new Map(),
           skipped: new Set(),
           scopeKeys: repositoryScopeKeys(epoch.repositoryRoots, store.platform),
+          scopeRoots: JSON.stringify(epoch.repositoryRoots),
           skips: 0,
           rootListing: listing,
         };
