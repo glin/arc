@@ -24591,7 +24591,7 @@ test('showing one session stages that session ahead of retained recent data', ()
   );
   sourceMatch(
     panelHostSource,
-    /private readFor\(session: SessionFile, maxTurns: number, _tailBytes: number\): WindowRead \{\s*const hit = this\.cache\.get\(session\.file\);/,
+    /private readFor\(session: SessionFile, maxTurns: number, _tailBytes: number, checkCommits = true\): WindowRead \{\s*const hit = this\.cache\.get\(session\.file\);/,
     'the host parses selected data instead of reading an accepted worker window',
   );
   sourceMatch(
@@ -30044,6 +30044,8 @@ export function browserPainted(host: any, generation: number, stage: any, usable
       recordRowsGap() {},
       recordStartup() {},
     },
+    // The first list paint starts the saved compressed load, which this test does not cover.
+    maybeStartCompressedLoad() {},
   };
   assert.equal(module.exports.panelSession.call(host, 'source', browser), 'successor');
   module.exports.browserPainted.call(host, browser, 7, 'railReady');
@@ -37147,6 +37149,7 @@ test.each([false, true])('the first reader child selection includes its parent (
       recordRefresh() {},
       recordStartup() {},
     },
+    commitRepositories: new CommitRepositories({ run: async () => null }, () => {}),
     shownSessions: () => [],
     activityFor: () => 1,
     outcomesFor: () => new Map(),
