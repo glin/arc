@@ -17184,8 +17184,9 @@ function pollWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
     });
     await settle();
   };
-  const start = async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+  // `timeouts` fakes the timeout functions too, so no walk or refresh deadline runs on a real timer.
+  const start = async (timeouts = false) => {
+    vi.useFakeTimers({ toFake: timeouts ? ['Date', 'setTimeout', 'clearTimeout'] : ['Date'] });
     at(now);
     provider.refreshFrom('startup', true);
     await settle();
@@ -18346,8 +18347,8 @@ function foreignWritesHarness(build: typeof pollWalkHarness = pollWalkHarness) {
   provider.drawnDispatchFiguresRevision = 0;
   const send = provider.sendToHost;
   provider.sendToHost = (...args: unknown[]) => Promise.resolve(send.apply(provider, args)).then(() => true);
-  const start = async () => {
-    await harness.start();
+  const start = async (timeouts = false) => {
+    await harness.start(timeouts);
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
   };
   // An append and its watcher batch, with no wait for the refresh that the batch may start.
@@ -18674,7 +18675,7 @@ test('a serving refresh whose render post throws leaves the walk owed, and a lat
 async function undeliveredRender(post: () => Promise<boolean>) {
   const { provider, foreign, start, append, settle, at } = foreignWritesHarness();
   try {
-    await start();
+    await start(true);
     append(foreign);
     await settle();
     at(Date.now() + POLL_BACKSTOP_WALK_MS);
@@ -18714,7 +18715,7 @@ test('a serving refresh whose render post reports no delivery leaves the walk ow
 test('a content search that completes the listing after an incomplete serving walk leaves the walk owed', async () => {
   const { provider, foreign, start, append, settle, until, at, control, search } = foreignWritesHarness();
   try {
-    await start();
+    await start(true);
     append(foreign);
     await settle();
     at(Date.now() + POLL_BACKSTOP_WALK_MS);
