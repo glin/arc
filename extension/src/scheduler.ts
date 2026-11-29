@@ -262,6 +262,8 @@ export interface WatcherWakeBatch {
   // when no file moved.
   drawRequired: boolean;
   reasons: WatcherWakeReason[];
+  // The spellings of each changed path as the watcher joined them, keyed by the changed path. Activity paths have none.
+  rawPaths?: Record<string, string[]>;
 }
 
 // The listed transcripts of the named sessions, or null when a session has no listed transcript.
@@ -285,6 +287,7 @@ export class PendingWatcherWake {
   private readonly changedPaths = new Set<string>();
   private readonly createdPaths = new Set<string>();
   private readonly compressedPaths = new Set<string>();
+  private readonly rawPaths = new Map<string, Set<string>>();
   private broadRequired = false;
   private readonly broadReasons = new Set<WatcherBroadReason>();
   private drawRequired = false;
@@ -308,8 +311,12 @@ export class PendingWatcherWake {
       this.broadReasons.add('missingFilename');
       return true;
     }
-    const file = normalize(path.join(directory, filename));
+    const raw = path.join(directory, filename);
+    const file = normalize(raw);
     this.changedPaths.add(file);
+    const spellings = this.rawPaths.get(file);
+    if (spellings) spellings.add(raw);
+    else this.rawPaths.set(file, new Set([raw]));
     if (kind !== 'change') {
       this.createdPaths.add(file);
     }
@@ -354,6 +361,7 @@ export class PendingWatcherWake {
       broadReasons: [...this.broadReasons].sort(),
       drawRequired: this.drawRequired,
       reasons: [...this.reasons].sort(),
+      rawPaths: Object.fromEntries([...this.rawPaths].map(([file, spellings]) => [file, [...spellings].sort()])),
     };
   }
 
@@ -363,6 +371,7 @@ export class PendingWatcherWake {
     this.changedPaths.clear();
     this.createdPaths.clear();
     this.compressedPaths.clear();
+    this.rawPaths.clear();
     this.broadRequired = false;
     this.broadReasons.clear();
     this.drawRequired = false;
@@ -484,6 +493,98 @@ export function unknownPathExtension(file: string): '.jsonl' | 'other' {
   return path.extname(file).toLowerCase() === '.jsonl' ? '.jsonl' : 'other';
 }
 
+// The listing state that lets a watcher batch leave its walk to the poll. Every field must hold: the last walk listed the
+// current roots, scope is ready with roots, both source enumerations are complete, and the Codex enumeration came from a
+// traversal of the rollout tree, not from saved names. No catalog walk, Codex priming, cold pass or waiting refresh runs.
+export interface BackstopListingState {
+  walkedCatalogCurrent: boolean;
+  scopeReady: boolean;
+  roots: readonly string[];
+  claudeComplete: boolean;
+  codexComplete: boolean;
+  codexSeeded: boolean;
+  codexPhysical: boolean;
+  walkRunning: boolean;
+  priming: boolean;
+  coldPass: boolean;
+  refreshPending: boolean;
+}
+
+export function backstopListingReady(state: BackstopListingState): boolean {
+  return (
+    state.walkedCatalogCurrent &&
+    state.scopeReady &&
+    state.roots.length > 0 &&
+    state.claudeComplete &&
+    state.codexComplete &&
+    !state.codexSeeded &&
+    state.codexPhysical &&
+    !state.walkRunning &&
+    !state.priming &&
+    !state.coldPass &&
+    !state.refreshPending
+  );
+}
+
+// Answers whether a changed path is a rollout of another folder that the last walk enumerated. The path's one spelling
+// must match exactly one raw entry of `files`. On Windows, `normalize` decides the match. On POSIX, the spelling must
+// equal the entry, so `a\b.jsonl` never matches an entry `a/b.jsonl`. The entry's held working folder must be outside the
+// roots, and `kept` must not name the entry. The returned function builds its index on its first call and keeps it.
+export function foreignRolloutPaths(
+  files: readonly string[],
+  normalize: (file: string) => string,
+  posix: boolean,
+  workingFolder: (file: string) => string | null | undefined,
+  inRoots: (cwd: string) => boolean,
+  kept: (file: string) => boolean,
+): (file: string, spellings: readonly string[]) => boolean {
+  let entries: Map<string, string[]> | null = null;
+  return (file, spellings) => {
+    if (!entries) {
+      entries = new Map();
+      for (const raw of files) {
+        const key = normalize(raw);
+        const held = entries.get(key);
+        if (held) held.push(raw);
+        else entries.set(key, [raw]);
+      }
+    }
+    if (spellings.length !== 1 || normalize(spellings[0]) !== file) return false;
+    const raws = entries.get(file);
+    if (raws?.length !== 1) return false;
+    const raw = raws[0];
+    if (posix && raw !== spellings[0]) return false;
+    const cwd = workingFolder(raw);
+    return !!cwd && !inRoots(cwd) && !kept(raw);
+  };
+}
+
+// The evidence for a batch whose walk the poll serves. `compressedAdded` is true when the batch's compressed names moved
+// the held set. `listingReady` is the result of `backstopListingReady`. `foreign` is the result of `foreignRolloutPaths`.
+export interface BackstopOnlyEvidence {
+  compressedAdded: boolean;
+  listingReady: boolean;
+  foreign: (file: string, spellings: readonly string[]) => boolean;
+}
+
+// True when a batch that decided `unknownPath` alone leaves its walk to the poll. The batch has the `transcript` reason
+// alone, no draw, no created or renamed path and no new compressed name. Each distinct changed path decided
+// `unknownPath`, the listing is ready and each path is a rollout of another folder.
+function backstopOnlyBatch(batch: WatcherWakeBatch, unknownPaths: string[], evidence: BackstopOnlyEvidence): boolean {
+  return (
+    batch.reasons.length === 1 &&
+    batch.reasons[0] === 'transcript' &&
+    !batch.broadRequired &&
+    !batch.drawRequired &&
+    batch.createdPaths.length === 0 &&
+    batch.broadReasons.length === 0 &&
+    !evidence.compressedAdded &&
+    unknownPaths.length === new Set(batch.changedPaths).size &&
+    evidence.listingReady &&
+    unknownPaths.every((file) => evidence.foreign(file, batch.rawPaths?.[file] ?? []))
+  );
+}
+
 // The decision names why it walks, so a counter can say which cause keeps the catalog walking. A path outside the held
 // catalog that a listed session's directory holds, such as a new child transcript, revalidates that session's files
 // instead. The refresh that follows still sends child discovery, which lists a child that its parent records.
@@ -494,20 +595,24 @@ export function unknownPathExtension(file: string): '.jsonl' | 'other' {
 // the read that finds additions, removals and replacements. A delete or rename of a listed rollout whose compressed twin
 // exists is a form change, which `formChange` decides, and it takes no walk. A broad batch runs its walk and decides no
 // form change.
+// A batch that `backstopOnly` admits decides `backstopOnly` in place of `unknownPath`. It starts no refresh and leaves one
+// broad walk owed, which the poll serves. `backstopOnlyPaths` names its paths. Any other batch decides as above, whole.
 export function watcherRefreshDecision(
   batch: WatcherWakeBatch,
   knownPath: (file: string) => boolean,
   ownersOf: (file: string) => string[] | null = () => null,
   walkListed: (file: string) => boolean = () => false,
   formChange: (file: string) => boolean = () => false,
+  backstopOnly?: BackstopOnlyEvidence,
 ): {
-  kind: 'broad' | 'targeted';
+  kind: 'broad' | 'targeted' | 'backstopOnly';
   changedPaths: string[];
   broadReasons: WatcherBroadReason[];
   ownedPaths: number;
   walkListedPaths: number;
   unknownPaths: string[];
   formChanges?: string[];
+  backstopOnlyPaths?: string[];
 } {
   const created = new Set(batch.createdPaths);
   const owned = new Map<string, string[] | null>();
@@ -564,6 +669,22 @@ export function watcherRefreshDecision(
       broadReasons.add('unknownPath');
       unknownPaths.push(file);
     }
+  }
+  if (
+    backstopOnly &&
+    broadReasons.size === 1 &&
+    broadReasons.has('unknownPath') &&
+    backstopOnlyBatch(batch, unknownPaths, backstopOnly)
+  ) {
+    return {
+      kind: 'backstopOnly',
+      changedPaths: [],
+      broadReasons: [],
+      ownedPaths: 0,
+      walkListedPaths: 0,
+      unknownPaths: [],
+      backstopOnlyPaths: unknownPaths,
+    };
   }
   if (broadReasons.size) {
     return {
@@ -685,7 +806,8 @@ export function childEventRefreshes(kind: string): boolean {
 export const COLD_PASS_PAINT_LIMIT_MS = 5_000;
 
 // How long after the last catalog walk started the poll walks with no moved directory. The walk finds growth in a
-// directory that no watcher covers, and a new file in a directory that the stat list misses.
+// directory that no watcher covers, and a new file in a directory that the stat list misses. A walk that watcher batches
+// left owed waits as long after its oldest batch.
 export const POLL_BACKSTOP_WALK_MS = 60_000;
 
 // The most directories one poll stats. Past it, the poll stats the child directories, and then every directory, in

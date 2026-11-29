@@ -15,6 +15,11 @@ import {
   unknownPathExtension,
   unknownPathShapes,
   watcherRefreshDecision,
+  backstopListingReady,
+  foreignRolloutPaths,
+  type BackstopListingState,
+  type BackstopOnlyEvidence,
+  type WatcherWakeBatch,
 } from './scheduler.ts';
 import * as path from 'node:path';
 import { normalizeFsPath } from './transcript.ts';
@@ -449,6 +454,237 @@ test('a broad batch walks and decides no form change, and an unlisted delete wal
     ).broadReasons,
     ['createOrRename'],
   );
+});
+
+// Appends to rollouts of other folders that the last walk enumerated, with every condition of the class holding. The
+// batch is built whole, so its spellings stay the same on every host.
+function backstopFixture() {
+  const directory = '/codex/sessions/2026/11/29';
+  const first = `${directory}/rollout-first.jsonl`;
+  const second = `${directory}/rollout-second.jsonl`;
+  const mine = `${directory}/rollout-mine.jsonl`;
+  const cwds = new Map([
+    [first, '/work/other'],
+    [second, '/work/other'],
+    [mine, '/work/repo'],
+  ]);
+  const batch = (files: string[], extra: Partial<WatcherWakeBatch> = {}): WatcherWakeBatch => ({
+    eventCount: files.length,
+    changedPaths: [...files].sort(),
+    createdPaths: [],
+    compressedPaths: [],
+    broadRequired: false,
+    broadReasons: [],
+    drawRequired: false,
+    reasons: ['transcript'],
+    rawPaths: Object.fromEntries(files.map((file) => [file, [file]])),
+    ...extra,
+  });
+  const listing: BackstopListingState = {
+    walkedCatalogCurrent: true,
+    scopeReady: true,
+    roots: ['/work/repo'],
+    claudeComplete: true,
+    codexComplete: true,
+    codexSeeded: false,
+    codexPhysical: true,
+    walkRunning: false,
+    priming: false,
+    coldPass: false,
+    refreshPending: false,
+  };
+  const evidence = (
+    change: {
+      files?: string[];
+      cwds?: Map<string, string>;
+      kept?: string[];
+      listing?: Partial<BackstopListingState>;
+      compressedAdded?: boolean;
+    } = {},
+  ): BackstopOnlyEvidence => ({
+    compressedAdded: change.compressedAdded ?? false,
+    listingReady: backstopListingReady({ ...listing, ...change.listing }),
+    foreign: foreignRolloutPaths(
+      change.files ?? [first, second, mine],
+      (file) => file.replace(/\\/g, '/'),
+      true,
+      (file) => (change.cwds ?? cwds).get(file),
+      (cwd) => cwd === '/work/repo' || cwd.startsWith('/work/repo/'),
+      (file) => (change.kept ?? []).includes(file),
+    ),
+  });
+  return { first, second, mine, batch, listing, evidence };
+}
+
+test('appends to rollouts of other folders leave their walk to the poll', () => {
+  const { first, second, batch, evidence } = backstopFixture();
+  const decision = watcherRefreshDecision(
+    batch([first, second], { eventCount: 5 }),
+    () => false,
+    undefined,
+    undefined,
+    undefined,
+    evidence(),
+  );
+  assert.deepEqual(decision, {
+    kind: 'backstopOnly',
+    changedPaths: [],
+    broadReasons: [],
+    ownedPaths: 0,
+    walkListedPaths: 0,
+    unknownPaths: [],
+    backstopOnlyPaths: [first, second],
+  });
+});
+
+test('a batch that breaks one condition of the class takes the present decision', () => {
+  const { first, second, mine, batch, listing, evidence } = backstopFixture();
+  const cases: [string, WatcherWakeBatch, BackstopOnlyEvidence, (file: string) => boolean][] = [
+    ['an activity reason', batch([first], { reasons: ['activity-fallback', 'transcript'] }), evidence(), () => false],
+    ['a draw', batch([first], { drawRequired: true }), evidence(), () => false],
+    ['a created path', batch([first], { createdPaths: [first] }), evidence(), () => false],
+    [
+      'a missing filename',
+      batch([first], { broadRequired: true, broadReasons: ['missingFilename'] }),
+      evidence(),
+      () => false,
+    ],
+    ['a new compressed name', batch([first]), evidence({ compressedAdded: true }), () => false],
+    ['a held path beside it', batch([first, second]), evidence(), (file) => file === second],
+    ...Object.keys(listing).map(
+      (field): [string, WatcherWakeBatch, BackstopOnlyEvidence, (file: string) => boolean] => {
+        const value = listing[field as keyof BackstopListingState];
+        const broken = typeof value === 'boolean' ? !value : [];
+        return [`the listing field ${field}`, batch([first]), evidence({ listing: { [field]: broken } }), () => false];
+      },
+    ),
+    ['a path the enumeration lacks', batch([first]), evidence({ files: [second] }), () => false],
+    [
+      'two spellings of one path',
+      batch([first], { rawPaths: { [first]: [first, first.replaceAll('/', '\\')] } }),
+      evidence(),
+      () => false,
+    ],
+    [
+      'two enumeration entries for one key',
+      batch([first]),
+      evidence({ files: [first, first.replaceAll('/', '\\')] }),
+      () => false,
+    ],
+    [
+      'a spelling that differs from its entry',
+      batch([first], { rawPaths: { [first]: [first.replace('/rollout-', '\\rollout-')] } }),
+      evidence(),
+      () => false,
+    ],
+    ['no held working folder', batch([first]), evidence({ cwds: new Map() }), () => false],
+    ['a working folder inside the roots', batch([mine]), evidence(), () => false],
+    ['a kept source', batch([first, second]), evidence({ kept: [second] }), () => false],
+  ];
+  for (const [name, broken, brokenEvidence, known] of cases) {
+    const present = watcherRefreshDecision(broken, known);
+    const decision = watcherRefreshDecision(broken, known, undefined, undefined, undefined, brokenEvidence);
+    assert.notEqual(decision.kind, 'backstopOnly', name);
+    assert.deepEqual(decision, present, name);
+  }
+  // The batch of each case without its break is in the class, so each case tests its own condition.
+  assert.equal(
+    watcherRefreshDecision(batch([first, second]), () => false, undefined, undefined, undefined, evidence()).kind,
+    'backstopOnly',
+  );
+});
+
+test('a batch with a path of this window and a rollout of another folder walks with the present paths', () => {
+  const { first, batch, evidence } = backstopFixture();
+  const listed = '/projects/repo/listed.jsonl';
+  const mixed = batch([listed, first]);
+  const known = (file: string) => file === listed;
+  const decision = watcherRefreshDecision(mixed, known, undefined, undefined, undefined, evidence());
+  assert.deepEqual(decision, {
+    kind: 'broad',
+    changedPaths: [],
+    broadReasons: ['unknownPath'],
+    ownedPaths: 0,
+    walkListedPaths: 0,
+    unknownPaths: [first],
+  });
+  assert.deepEqual(decision, watcherRefreshDecision(mixed, known));
+  // A path that a listed session's directory owns, and a path that the last walk listed, also keep the whole batch.
+  const owned = watcherRefreshDecision(
+    mixed,
+    () => false,
+    (file) => (file === listed ? [listed] : null),
+    undefined,
+    undefined,
+    evidence(),
+  );
+  assert.deepEqual([owned.kind, owned.unknownPaths], ['broad', [first]]);
+  const walked = watcherRefreshDecision(
+    mixed,
+    () => false,
+    undefined,
+    (file) => file === listed,
+    undefined,
+    evidence(),
+  );
+  assert.deepEqual([walked.kind, walked.unknownPaths], ['broad', [first]]);
+});
+
+test('a rollout of another folder matches its entry under the path rule of each platform', () => {
+  const windows = 'C:\\Users\\Me\\.codex\\sessions\\2026\\11\\29';
+  const posix = '/Users/Me/.codex/sessions/2026/11/29';
+  // Each spelling is a raw event path, and the expectation says whether it matches exactly one entry of the walk.
+  const fixtures = {
+    win32: {
+      files: [`${windows}\\Rollout-A.jsonl`, `${windows}\\Rollout-B.jsonl`, `${windows}\\rollout-b.jsonl`],
+      spellings: {
+        [`${windows}\\Rollout-A.jsonl`]: true,
+        ['c:/users/me/.codex/sessions/2026/11/29/rollout-a.jsonl']: true,
+        [`${windows}\\Rollout-B.jsonl`]: false,
+        [`${windows}\\Rollout-C.jsonl`]: false,
+      },
+    },
+    darwin: {
+      files: [`${posix}/Rollout-A.jsonl`, `${posix}/Rollout-B.jsonl`, `${posix}/rollout-b.jsonl`, `${posix}/a/b.jsonl`],
+      spellings: {
+        [`${posix}/Rollout-A.jsonl`]: true,
+        [`${posix}/rollout-a.jsonl`]: false,
+        [`${posix}/Rollout-B.jsonl`]: true,
+        [`${posix}/rollout-b.jsonl`]: true,
+        [`${posix}/a\\b.jsonl`]: false,
+      },
+    },
+    linux: {
+      files: [`${posix}/Rollout-A.jsonl`, `${posix}/Rollout-B.jsonl`, `${posix}/rollout-b.jsonl`, `${posix}/a/b.jsonl`],
+      spellings: {
+        [`${posix}/Rollout-A.jsonl`]: true,
+        [`${posix}/rollout-a.jsonl`]: false,
+        [`${posix}/Rollout-B.jsonl`]: true,
+        [`${posix}/rollout-b.jsonl`]: true,
+        [`${posix}/a\\b.jsonl`]: false,
+      },
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  for (const [platform, { files, spellings }] of Object.entries(fixtures)) {
+    Object.defineProperty(process, 'platform', { ...original, value: platform });
+    try {
+      const foreign = foreignRolloutPaths(
+        files,
+        normalizeFsPath,
+        platform !== 'win32',
+        () => '/elsewhere',
+        () => false,
+        () => false,
+      );
+      const matched = Object.fromEntries(
+        Object.keys(spellings).map((spelling) => [spelling, foreign(normalizeFsPath(spelling), [spelling])]),
+      );
+      assert.deepEqual(matched, spellings, platform);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  }
 });
 
 test('only a lower-case compressed rollout name joins a batch, on every platform', () => {
