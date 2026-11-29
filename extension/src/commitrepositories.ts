@@ -245,9 +245,9 @@ export class CommitRepositories {
   }
 
   // A row keeps the result of its last check while its source revision and directories match. With `check` false, `apply`
-  // skips the validation of saved proofs, and capture and rebind still queue Git work. The redraw at the end of a round
-  // draws with `check` false. A checking draw queues an out-of-date row once in each round of checks. A failed check
-  // joins its round once more.
+  // skips the validation of saved proofs, and capture and rebind still queue Git work. An unmerged `commit-repositories`
+  // refresh at the end of a round draws with `check` false. A redraw request merged with another reason checks. A
+  // checking draw queues an out-of-date row once in each round of checks. A failed check joins its round once more.
   apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
