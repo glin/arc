@@ -36,14 +36,17 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      FIXTURE: ${{ runner.temp }}/arc-fixture
-      REPORT: ${{ runner.temp }}/arc-compare
-      # The run directories go under the system temporary directory. Keeping it on the fixture's volume lets the
-      # runner link the transcripts instead of copying them.
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     steps:
+      # The run directories go under the system temporary directory. Keeping it on the fixture's volume lets the
+      # runner link the transcripts instead of copying them. The runner context is not available in a job-level
+      # `env`, so this step sets the paths for the later steps.
+      - name: Set the work paths
+        shell: pwsh
+        run: |
+          "FIXTURE=$env:RUNNER_TEMP/arc-fixture" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "REPORT=$env:RUNNER_TEMP/arc-compare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
