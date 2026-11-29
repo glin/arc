@@ -2774,8 +2774,14 @@ export class PanelProvider implements vscode.Disposable {
     foreign: (file: string, spellings: readonly string[]) => boolean;
   } | null = null;
   // The broad walk that watcher batches of rollouts of other folders left owed. `since` is the monotonic time of the oldest
-  // batch that no walk served, and `batches` counts the owed batches.
-  private owedWalk: { since: number; batches: number; serving: OwedWalkServe | null } | null = null;
+  // batch that no walk served, and `batches` counts the owed batches. `attempted` is the monotonic start of the last refresh
+  // walk that could serve them.
+  private owedWalk: {
+    since: number;
+    batches: number;
+    attempted: number | null;
+    serving: OwedWalkServe | null;
+  } | null = null;
   // The existing-session list from the last payload that completed discovery and required
   // metadata. A working catalog can move while that work is still in flight. Local drafts
   // compose with this accepted list, or with no existing rows before the first publication.
@@ -4477,8 +4483,10 @@ export class PanelProvider implements vscode.Disposable {
     if (this.pollInFlight) {
       // Stats that never answer, such as on a lost network share, still leave the backstop walk.
       const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
-      if (!this.catalogWalkRunning && !this.codexPriming && since(this.pollInFlight)) {
-        if (since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt)) this.refreshFrom('poll:backstop');
+      // The owed walk follows its own clock, so a stat that has not answered yet does not delay it.
+      if (!this.catalogWalkRunning && !this.codexPriming) {
+        if (since(this.pollInFlight) && since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt))
+          this.refreshFrom('poll:backstop');
         else if (this.owedWalkDue()) {
           this.performanceCounters.recordWork('poll:owedWalk');
           this.refreshFrom('poll:backstop');
@@ -4533,11 +4541,14 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
-  // True when the oldest owed batch waited `POLL_BACKSTOP_WALK_MS`, a target for the poll and not a deadline. A running
-  // refresh whose walk started after the last owed batch serves it when it ends, and so does a waiting walk request.
+  // True when the oldest owed batch waited `POLL_BACKSTOP_WALK_MS`, a target for the poll and not a deadline. The last
+  // refresh walk that could serve it must also have started that long before. A running refresh whose walk started after
+  // the last owed batch serves it when it ends, and so does a waiting walk request.
   private owedWalkDue(): boolean {
     const owed = this.owedWalk;
-    if (!owed || performance.now() - owed.since < POLL_BACKSTOP_WALK_MS) return false;
+    const now = performance.now();
+    if (!owed || now - owed.since < POLL_BACKSTOP_WALK_MS) return false;
+    if (owed.attempted !== null && now - owed.attempted < POLL_BACKSTOP_WALK_MS) return false;
     if (owed.serving?.through === owed.batches && owed.serving.controller === this.refreshController) return false;
     const pending = this.pendingRefresh;
     return !(pending && !pending.reuseCatalog && !pending.changedPaths?.length);
@@ -4548,23 +4559,27 @@ export class PanelProvider implements vscode.Disposable {
     const now = performance.now();
     const owed = this.owedWalk;
     if (!owed) {
-      this.owedWalk = { since: now, batches: 1, serving: null };
+      this.owedWalk = { since: now, batches: 1, attempted: null, serving: null };
       return;
     }
     owed.batches++;
     if (owed.serving && owed.serving.next === null) owed.serving.next = now;
   }
 
-  // A refresh that walked the rollout tree, ran the discovery checks of a walk and ended serves the batches before its
-  // walk. A later batch stays owed from its own time. A walk that listed an incomplete enumeration serves nothing.
-  private serveOwedWalk(serving: OwedWalkServe): void {
+  // A refresh that walked the rollout tree, ran the discovery checks of a walk and reached the end of its enrichment serves
+  // the batches before its walk. The refresh must still hold the slot and its generation, unaborted. A later batch stays
+  // owed from its own time. A walk that listed an incomplete enumeration serves nothing.
+  private serveOwedWalk(serving: OwedWalkServe, generation: number): void {
     const owed = this.owedWalk;
     const enumerations = this.sourceEnumerations;
     if (owed?.serving !== serving) return;
+    const { controller } = serving;
+    if (this.refreshController !== controller || generation !== this.refreshGeneration || controller.signal.aborted)
+      return;
     if (enumerations?.claude.status !== 'complete' || enumerations.codex.status !== 'complete') return;
     this.owedWalk =
       owed.batches > serving.through
-        ? { since: serving.next ?? performance.now(), batches: owed.batches, serving: null }
+        ? { since: serving.next ?? performance.now(), batches: owed.batches, attempted: owed.attempted, serving: null }
         : null;
   }
 
@@ -4754,8 +4769,8 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The evidence that lets a watcher batch of rollouts of other folders leave its walk to the poll. It reads held fields
-  // and maps, and no file. The path check keeps its index while the Codex enumeration, the roots, the collisions and the
-  // dispatch references stay the same objects.
+  // and maps, and no file. The path check keeps its index while the Codex enumeration, the collisions and the dispatch
+  // references stay the same objects and the roots keep their values.
   private backstopOnlyEvidence(compressedAdded: boolean): BackstopOnlyEvidence {
     const enumerations = this.sourceEnumerations;
     const roots = this.repositoryScopeRoots ?? [];
@@ -4773,7 +4788,8 @@ export class PanelProvider implements vscode.Disposable {
       refreshPending: !!this.pendingRefresh,
     });
     if (!listingReady || !enumerations) return { compressedAdded, listingReady: false, foreign: () => false };
-    const inputs = [enumerations.codex, roots, this.enumeratedCollisions, this.claudeChildReferences];
+    // Each catalog listing installs a new roots array, so the index compares the roots by value.
+    const inputs = [enumerations.codex, JSON.stringify(roots), this.enumeratedCollisions, this.claudeChildReferences];
     const held = this.foreignRolloutIndex;
     if (held && held.inputs.every((input, index) => input === inputs[index])) {
       return { compressedAdded, listingReady, foreign: held.foreign };
@@ -11931,8 +11947,10 @@ export class PanelProvider implements vscode.Disposable {
       // A held catalog listed above without an await. Every other listing runs the walk in slices.
       if (!selectedOnly && deferredWalk.needed) {
         // A walk of the rollout tree serves the owed batches that came before its start.
-        if (!primedEnumeration && this.owedWalk)
+        if (!primedEnumeration && this.owedWalk) {
           owedServing = this.owedWalk.serving = { through: this.owedWalk.batches, next: null, controller };
+          this.owedWalk.attempted = performance.now();
+        }
         const walked = await this.walkCatalog(controller.signal, generation, enumerationParts, primedEnumeration);
         if (!walked) return;
         all = walked;
@@ -12491,10 +12509,7 @@ export class PanelProvider implements vscode.Disposable {
                 now,
               )
             : undefined;
-        if (!selectedOnly) {
-          if (owedServing) this.serveOwedWalk(owedServing);
-          this.performanceCounters.recordRefreshStage('unchanged');
-        }
+        if (!selectedOnly) this.performanceCounters.recordRefreshStage('unchanged');
         if (!selectedOnly && this.repositoryScopeReady) this.onSessionRowsRefreshed?.();
         if (!selectedOnly && this.repositoryScopeReady) this.onDispatchEvidence?.();
         if (!selectedOnly && this.repositoryScopeReady && this.saved.agentRead?.length) this.restoreAgentReads();
@@ -12512,6 +12527,7 @@ export class PanelProvider implements vscode.Disposable {
             this.refreshFrom('enrichment', enrichment.changed, true, enrichment.stale.length ? enrichment.stale : null);
           } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
           recordStage('enrichment', performance.now() - enrichmentStarted);
+          if (owedServing) this.serveOwedWalk(owedServing, generation);
         }
         return;
       }
@@ -12673,7 +12689,6 @@ export class PanelProvider implements vscode.Disposable {
       // Resource URIs and icon fonts are resolved separately for each host.
       const light = isLightColourTheme();
       if (!selectedOnly) {
-        if (owedServing) this.serveOwedWalk(owedServing);
         this.performanceCounters.recordRefreshStage('rendered');
         // A render post counts its caller, the refresh reason, and each session list input that differs from the last render
         // or session list post, in the style of `railPost:`.
@@ -13017,6 +13032,7 @@ export class PanelProvider implements vscode.Disposable {
         } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
       }
       recordStage('enrichment', performance.now() - enrichmentStarted);
+      if (owedServing) this.serveOwedWalk(owedServing, generation);
     } catch (error) {
       // A computation that stopped part way leaves no state that a selection can extend.
       this.selectionBasis = undefined;
