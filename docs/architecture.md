@@ -1,10 +1,10 @@
 # Architecture
 
-The topic guides hold behavior, and [`design-goals.md`](design-goals.md) holds product intent.
+The topic guides describe Arc's behavior. [`design-goals.md`](design-goals.md) explains what the product must do.
 
 ## Reading guide
 
-Read the routes for every subsystem a change reaches. Source paths below are relative to `extension/src/`, except paths beginning with `cli/`, `scripts/`, `plugins/`, or `extension/`. [Components](components.md) lists each source component's responsibility. [Glossary](glossary.md) defines product and domain names.
+Read the guide for each subsystem your change affects. Source paths below are relative to `extension/src/`, except paths beginning with `cli/`, `scripts/`, `plugins/`, or `extension/`. [Components](components.md) lists each source component's responsibility. [Glossary](glossary.md) defines product and domain names.
 
 | Change | Owning guide and source |
 | --- | --- |

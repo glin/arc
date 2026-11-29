@@ -4,7 +4,7 @@
 
 ## Runtime shape
 
-Arc-owned children receive their immutable private CLI launcher directory before inherited PATH. Windows preserves the inherited PATH key's casing. `ARC_WINDOW` names the current activation when its channel exists. Otherwise remove it. `ARC_EDITOR_EXECUTABLE` names the editor binary. Each child that `AgentSession` spawns receives a fresh `ARC_SESSION_NONCE`, which `arc compact request` sends back to name the session. Its subagents and background commands inherit it. Every other Arc CLI environment drops each inherited case variant. `arc run` and standalone starts drop every inherited case variant of `ARC_WINDOW`, `ARC_EDITOR_EXECUTABLE`, and `ARC_SESSION_NONCE`, so a standalone worker cannot compact the session that started it.
+Arc prepends the immutable private CLI launcher directory to the PATH it gives its children. Windows preserves the inherited PATH key's casing. `ARC_WINDOW` names the current activation when its channel exists. Otherwise remove it. `ARC_EDITOR_EXECUTABLE` names the editor binary. Each child that `AgentSession` spawns receives a fresh `ARC_SESSION_NONCE`, which `arc compact request` sends back to name the session. Its subagents and background commands inherit it. Every other Arc CLI environment drops each inherited case variant. `arc run` and standalone starts drop every inherited case variant of `ARC_WINDOW`, `ARC_EDITOR_EXECUTABLE`, and `ARC_SESSION_NONCE`, so a standalone worker cannot compact the session that started it.
 
 Arc checks Claude's session skill and snapshot hooks separately. Each accepted plugin adds one `--plugin-dir` argument to the Claude command. Arc still launches the provider directly. [Session tools](native-skills.md#checks-before-startup-and-input) describes the checks before startup and input.
 
@@ -12,7 +12,7 @@ Preparing Claude's session components preserves an unset or empty `CLAUDE_CONFIG
 
 Both private launchers set `ELECTRON_RUN_AS_NODE=1` and run their release's `cli/arc.cjs` with that binary. Extensionless `arc` serves POSIX shells and Git Bash. `arc.cmd` serves Windows command shells. Every Arc-owned child uses this environment through `childEnv` in [`agenthost.ts`](../extension/src/agenthost.ts).
 
-Unavailable private tools refuse launch. Trusted remote children use commands on their execution host. Untrusted windows refuse launch. Watch builds supply development launchers without immutable package identity. [Bundled tools](installation.md#bundled-tools) defines complete development builds.
+Arc refuses to launch if its private tools are unavailable or the window is untrusted. Trusted remote children use commands on their execution host. Watch builds supply development launchers without immutable package identity. [Bundled tools](installation.md#bundled-tools) defines complete development builds.
 
 ## Launch selection
 
@@ -73,8 +73,8 @@ Read `ARC_CLAUDE_BILLING_LABEL` from the extension host environment for each new
 | `claude-vscode` | `claude-vscode`          | `1`                              |
 | `omit`          | `sdk-cli`                | `0`                              |
 
-Unset, empty, whitespace-only, unsupported, and missing-file values select `omit`. Other file-read errors prevent launch. Selector names accept case variants. Launch variables cannot select attribution. Remove every variant of both vendor keys before setting canonical names. Codex retains its launch values.
+Unset, empty, whitespace-only, unsupported, and missing-file values select `omit`. Other file-read errors prevent launch. Selector names accept case variants. Launch variables cannot select attribution. Remove every case variant of both vendor keys before setting the uppercase names in the table. Codex retains its launch values.
 
-Metadata children use the same selection. Existing children retain their captured environment, including reused provisional children. Changing the host environment requires restarting the relevant editor processes. A terminal environment change does not update a running editor. Attribution supplies no subscription-rate guarantee.
+Arc makes the same selection for metadata children. Existing children keep the environment they started with, including provisional children that Arc reuses. Changing the host environment requires restarting the relevant editor processes. A terminal environment change does not update a running editor. Attribution supplies no subscription-rate guarantee.
 
 Delegated Claude launches default to five-minute prompt-cache lifetime unless an explicit environment value exists. Ordinary reader launches keep the provider default. [`claudeCacheLifetime`](../extension/src/launchpolicy.ts) owns explicit lifetime selection.

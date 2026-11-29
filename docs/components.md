@@ -8,14 +8,14 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | --- | --- | --- |
 | `bundledtools.ts` | Package validation, admitted software roots, immutable release publication, configuration catalogs, completion, installed command activation and unused release collection | no |
 | `bundledsetup.ts` | Source-build entry for the shared command and snapshot installer | no |
-| `toolownership.ts` | Canonical paths, redirected ancestor admission, exclusive setup ownership and wrapped uncertainty | no |
+| `toolownership.ts` | Resolves tool paths, rejects redirected ancestors, and provides exclusive setup locks and errors that preserve uncertain ownership | no |
 | `toolpath.ts` | Private terminal environment lifetime, PATH admission, current child CLI selection, and canonical session skill release selection | no |
 | `sessionskills.ts` | Separate read-only checks for session skills and snapshot hooks, bounded settings and plugin reads, retained release identity, raw Codex skill validation, and the withheld-component record with its deferred diagnostics log writer | no |
 | `claudeplugin.ts` | Consented Claude plugin detection, local source admission, bounded subprocess lifetime, scope and byte checks, and configuration ownership | no |
 | `extension.ts` | Activation, local window channel lifetime, watcher registration, commands, editor integration, and the agent host | yes |
 | `configwatch.ts` | Non-recursive applied-defaults configuration watches for queried folders and their ancestors, with directory checks and watch lifecycle | no |
 | `identity.ts` | Re-exports product identifiers and owns measurement environment names, saved-state keys, and the multi-root spend workspace path | no |
-| `projectsetups.ts` | Canonical setup project identity, project-entry normalization, one-time legacy pin import, and serialized pin and accepted-profile persistence | no |
+| `projectsetups.ts` | Identifies setup projects from resolved paths, normalizes project entries, imports legacy pins once, and serializes pin and accepted-profile saves | no |
 | `sessiondetails.ts` | Filters cards to the displayed session | no |
 | `panelhost.ts` | Extension-host side of the panel webview, window state publication, per-host readiness, retained session list payloads, selection scopes over the last computation of every listed session, polls that stand in for an unchanged refresh of the held catalog, durable initial catalog demand, staged loading, discovery walk comparison with a full request age bound, accepted progressive reader state, startup counters and sparse history, reader metadata read intent, and reader-started parent ownership, and context-detail acceptance, plus host-owned initial-name persistence and lifecycle cancellation | yes |
 | `timelinestate.ts` | Combines accepted tail, lifetime, and parsed outcomes, assembles child write and work times and live child IDs, caches child work by file version, projects session-list status and counts, and exposes the card's carried-subagent count | no |
@@ -140,7 +140,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `dispatchreceipts.ts` | Launch-private receipts, immutable report events, authoritative file identity checks, and read-only receipt relationship scans and root listings. The receipt root directory revision that a settled discovery holds for later walks, shared verification checkpoints, and bounded cache pruning. Retained claims, durable consumption dispositions, standalone capture checkpoints, and log alias publication | no |
 | `dispatchhost.ts` | Exact hosted submission observation, native ending and saved-response agreement, and finite lifecycle waits | no |
 | `terminalownership.ts` | Bounded process ancestry, current terminal membership comparison, and independent process identity checks | no |
-| `windowpipe.ts` | Host-lifetime Windows pipe bridge, shared native executable resolution, connected-server identity checks, and bounded stdio | no |
+| `windowpipe.ts` | Runs the Windows pipe bridge for the host's lifetime, resolves the shared native executable, checks the connected server's identity, and limits stdio | no |
 | `windowpipe-source.ts` | Native Windows pipe access rules, overlapped transport source, and separate read-only ancestry query | no |
 | `claudecoststate.ts` | Captures cumulative Claude accounting snapshots, reconciles native child usage under bounded background budgets, and allocates supplemental lifetime and Project cost | no |
 | `projectspendstate.ts` | Runtime validation for persisted project-spend records and resumable parser checkpoints | no |
@@ -150,7 +150,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `sessionrename.ts` | Owns durable initial-name transitions and readiness-driven recovery, cleans a session name before either agent renames it, confirms a Claude rename from its saved title file, and builds the rename editor's opening message and the answer every rename request gets | no |
 | `atomicfile.ts` | Replaces a stored file through a named temporary, and sweeps the temporaries an abandoned writer left | no |
 | `scheduler.ts` | Bounded trailing scheduling, aggregation of pending watcher events and of the transcripts a live-activity fallback names, the targeted or broad wake decision, the poll's directory check, and which live child events refresh and name files | no |
-| `performancediagnostics.ts` | Redacted performance-snapshot projection, the file a capture is written to, message budgets, and monotonic host and panel counters | no |
+| `performancediagnostics.ts` | Builds redacted performance snapshots, chooses the capture file, applies message budgets, and tracks monotonic counters for the host and panel | no |
 | `railpublication-measure.ts` | Session list publication measurement over a generated list: input gate passes, snapshot, delta and query context posts with their bytes, the context posts of one coverage flip, bytes by field, rows carried, and bytes per simulated minute | no |
 | `diagnosticslog.ts` | Per-host JSON-line diagnostics, startup thresholds, asynchronous startup history, and bounded durable host health, lifecycle and action evidence independent of detailed logging | no |
 | `sessionloadingline.ts` | Decides what the session-list loading line publishes, holds it hidden for the scope roots that completed the list, and writes each change of the line to the diagnostics log under fixed line budgets | no |

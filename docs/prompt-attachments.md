@@ -4,11 +4,11 @@
 
 ## Storage and acceptance
 
-Attachments use session-scoped staged copies under extension global storage. Descriptors include a SHA-256 digest. Arc never changes or deletes source files. A missing, changed, or non-regular staged copy blocks the whole prompt until removed or replaced.
+Arc stages a copy of each attachment for its session under extension global storage. Descriptors include a SHA-256 digest. Arc never changes or deletes source files. A missing, changed, or non-regular staged copy blocks the whole prompt until removed or replaced.
 
-The shared staging root has no global unreferenced-file sweep. Copies with lost descriptors can remain until extension storage is cleared.
+Arc does not sweep the shared staging root for files without references. Copies with lost descriptors can remain until the extension storage is cleared.
 
-Refusal retains draft descriptors. Acceptance removes them and retains staged bytes until their accepted turn ends. Codex can finish before acceptance returns, so cleanup also checks completion when acceptance finishes. Provisional-to-durable adoption moves attachment state.
+If the agent refuses a prompt, Arc keeps the attachment descriptors in its draft. If the agent accepts the prompt, Arc removes those descriptors and keeps the staged files until the turn ends. Codex can finish before acceptance returns, so cleanup also checks completion when acceptance finishes. When Arc replaces a provisional session with its durable session, it transfers the attachment state.
 
 Drop deletes staged data only after drafts, queues, and handoffs release every reference.
 
@@ -34,7 +34,7 @@ Capture browser files and drag values during the event, before awaiting reads. E
 
 VS Code delivers webview drops only while Shift is held and can consume drags first. Drop is therefore an additional attachment route.
 
-File-URI drags take priority even when Files is also present. OS file-manager drags containing only Files stage bytes. Web links without file URIs retain normal text-drop behavior.
+Arc uses file URIs first, even when the drag also contains Files. When a file manager provides only Files, Arc stages their bytes. Web links without file URIs retain normal text-drop behavior.
 
 [`droppeduris.ts`](../extension/src/droppeduris.ts) owns path insertion, quoting, image selection, and Add to Arc selection rules. [`panelhost.ts`](../extension/src/panelhost.ts)'s `stageImagePaths` checks count and size limits before reading image bytes.
 
@@ -44,8 +44,8 @@ Known filename extensions determine media type. Unknown extensions use normalize
 
 Send waits during staging, except for Codex `/rename` and Claude `/remote-control` or `/rc`. Those controls carry no attachment. A second paste or drop receives an inline refusal.
 
-An incompatible attachment blocks a draft's agent change without removing the file. Send and session-opening continuations recheck compatibility and staged contents.
+If an attachment is incompatible with the new agent, Arc keeps the file and blocks the change. Send and session-opening continuations recheck compatibility and staged contents.
 
 Live cards build attachment chips from submission assets. Recorded cards show no attachment chips, because the transcript readers keep no vendor attachment records. Chips disappear when a recorded card replaces its live card.
 
-Only one attachment-bearing prompt per session can await acceptance. Overlapping sends restore text only if no newer edit replaced it. Completed reads follow provisional adoption and recheck the selected agent before merging descriptors. Stop cancels Claude attachment preparation before the user message reaches the wire.
+Only one attachment-bearing prompt per session can await acceptance. Overlapping sends restore text only if no newer edit replaced it. If Arc adopts a provisional session during a read, the result follows the adopted session. Arc checks the selected agent again before it adds the attachment descriptors. Stop cancels Claude attachment preparation before the user message reaches the wire.

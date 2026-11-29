@@ -8,7 +8,9 @@ Read [session queries](session-queries.md#session-query-syntax) for matching, [p
 
 `turnrail.ts` projects session rows. Pinned sessions lead, and active work rises without reordering existing sessions on each activity event. Agent runs and archived sessions have separate buckets. Presentation changes do not determine transcript discovery.
 
-A non-archived agent run that is pinned or carries a label files and counts as the reader's session. It leaves Run by agents and counts under Running, Active, Unread, and Needs input. Every pin and label counts, whoever applied it. Removing the pin and every label files the session as an agent run again. Prompt box input or a Remote Control connection keeps it the reader's own, as [card sources](timeline.md#card-sources) defines. A saved view that matches an unpinned, unlabelled agent run still draws it, and the counts still leave it out. `panelAgentRun` in `domain/session-query.ts` owns the rule. A pinned agent run still shows "run by an agent", which reads the classification.
+When a non-archived agent run has a pin or label, the panel lists it as the reader's session. It leaves Run by agents and counts under Running, Active, Unread, and Needs input. Pins and labels count regardless of who applied them. Removing the pin and every label returns the session to Run by agents. Prompt box input or a Remote Control connection makes it the reader's own, as [card sources](timeline.md#card-sources) defines.
+
+A saved view still shows a matching agent run with no pin or label. The counts still exclude that session. `panelAgentRun` in `domain/session-query.ts` owns the rule. A pinned agent run still shows "run by an agent" because that wording follows the underlying classification.
 
 Use session IDs for actions and saved state. Titles are mutable display text.
 
@@ -120,7 +122,7 @@ The extension owns views and preserves them when accepting panel state saves. Sa
 
 `domain/read.ts` owns stable turn keys, explicit read marks, and session watermarks. `turnread.ts` projects unread counts. Cards alone receive the unread state. Session headings draw no unread count.
 
-A refresh shares one observation clock and live child IDs across its render decision, turn cards, and session list status. When a listed child reaches its quiet limit during the refresh, the session list status derives its children again at a later clock.
+A refresh uses the same clock and live child IDs to decide whether to render and to draw turn cards and session list status. If a listed child reaches its quiet limit during that refresh, the session list checks its children again with a later clock.
 
 Status combines the newest parsed turn with active child state. Error, completion, and explicit interruption take precedence, in that order. A durable Claude process end stops every other unfinished turn. An unfinished nonlatest turn is stopped. Without an earlier outcome, an unfinished latest turn stops after more than one hour since a positive `endedAt`. Without an earlier outcome, a latest turn with nonpositive `endedAt` retains running status. Full parsing, metadata, and lifetime indexing must agree. The metadata read can lack an outcome, for example when it misses the opening prompt of the newest turn. The session row then uses the later of the lifetime and parsed outcomes. A tie keeps the lifetime outcome. The metadata read can also lag the file and hold an earlier turn. When the later of the lifetime and parsed outcomes starts a newer turn than the metadata outcome, the session row uses it in the same way. Open children that only an older lifetime record holds do not carry over. Process shutdown must not change activity recency. Running belongs to each session.
 

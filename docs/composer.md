@@ -8,7 +8,7 @@
 
 VS Code can replay focus to its outer webview after a window-activation click. The prompt text field restores that click's caret or selection once. Native context menus, Control-click, keyboard menu chords, another pointer press, and activation expiry cancel restoration.
 
-The live DOM supplies text during typing. Normalized extension state recovers drafts after panel restoration. Unsafe drafts are dropped whole, never truncated.
+While you type, Arc reads text from the live field. When restoring a panel, Arc recovers drafts from normalized extension state. It discards an unsafe draft in full.
 
 [`turnview.ts`](../extension/src/turnview.ts) bounds draft storage at 10,000,000 total characters and each session's queue at 1,280,000. A submission that exceeds remaining queue capacity stays in the prompt box.
 
@@ -16,7 +16,7 @@ The live DOM supplies text during typing. Normalized extension state recovers dr
 
 The browser saves the latest five workspace submissions before clearing or dispatching them. Prompts, drafts, and queued submissions each accept up to 1,048,576 characters. Excess length or browser-save failure leaves text visible and sends nothing.
 
-Full-text recovery is independent of the 4,000-character recorded-history recall limit. Workspace storage confirms retention before dispatch. Successful agent delivery records acceptance separately.
+The 4,000-character limit applies to recall from recorded history. Recovery can restore the whole submitted prompt. Workspace storage confirms it saved the text before dispatch. Agent delivery records its acceptance separately.
 
 [`webview/state.ts`](../extension/src/webview/state.ts) joins browser and workspace recovery by immutable attempt identity. Host receipts preserve order and confirmed destinations through stale browser imports.
 
@@ -36,7 +36,7 @@ Confirmed destinations own browser submissions. Before confirmation, source sess
 
 Comments-only detection in [`turncomments.ts`](../extension/src/turncomments.ts) requires a bold turn heading and parenthesized time before the first blank line. A heading containing only time remains recallable. Skip oversized entries before applying history limits so smaller prompts remain recallable.
 
-Recall uses a separate polite region from agent requests because text-field updates announce nothing. Clear it before deferred announcements. Held arrow keys announce only the final position. Announcement truncation is independent of visual wrapping.
+Recall uses a polite ARIA live region separate from agent request announcements because updates to the prompt text field make no announcement. Clear it before a deferred announcement. Holding an arrow key announces only the final position. Visual wrapping does not change where the announcement truncates.
 
 ## Box height
 

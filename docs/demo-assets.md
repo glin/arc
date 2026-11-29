@@ -14,7 +14,7 @@ One positional destination retains the full matrix outside plan directories:
 npm --prefix extension run shots -- /path/to/shots
 ```
 
-Destinations reject adjacent `.claude/plans` components without case on Windows, macOS, and Linux. Redirected or unreadable ancestors refuse before browser launch or writes. Default `shoot` and `writeLosslessWebp` also check the target's parent and reject existing file links. Shot names reaching plan directories refuse before replacement or page setup. These checks provide no sandbox against concurrent path replacement.
+The command rejects adjacent `.claude/plans` path components, ignoring case on Windows, macOS, and Linux. If any ancestor redirects the path or cannot be read, the command stops before it launches a browser or writes. The default `shoot` and `writeLosslessWebp` writers also check the target's parent and reject links at existing file paths. The command rejects shot names that reach plan directories before replacing a file or setting up the page. These checks cannot prevent another process from replacing a path concurrently.
 
 Explicit owner options select bounded capture through the checkout-local adapter:
 
@@ -60,7 +60,7 @@ Mouse Back and Forward navigate sessions. Keyboard shortcuts leave editable fiel
 | macOS    | Ctrl+-     | Ctrl+Shift+- |
 | Linux    | Ctrl+Alt+- | Ctrl+Shift+- |
 
-The context menu stand-in leaves New session with the same labels and both Send entries inert. Run the boundary check:
+The context menu stand-in keeps the New session labels and leaves both Send entries inactive. Run the browser boundary check:
 
 ```bash
 node extension/test.mjs browser src/web-demo.browser.test.ts

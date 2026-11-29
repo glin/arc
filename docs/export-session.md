@@ -16,13 +16,13 @@ Arc creates an `arc-session-<random ID>/site` directory inside the chosen folder
 
 The page embeds scripts and captured data but loads an adjacent stylesheet. Publish the whole `site` directory. Local files, HTTP roots, and nested HTTP directories use the same relative assets.
 
-Relative ages use capture time and do not prove continued process activity. Cost details and rows under **Subagents** and **Dispatched** name models by the [card naming rules](turn-cards.md#card-sources), with the [display names](data-sources.md#source-catalog) from the model lists the window held when the export started. Missing or ambiguous linked evidence leaves relationship coverage partial.
+Arc calculates relative ages at capture time. They do not show whether a process is still active. Cost details and rows under **Subagents** and **Dispatched** name models by the [card naming rules](turn-cards.md#card-sources), with the [display names](data-sources.md#source-catalog) from the model lists the window held when the export started. Missing or ambiguous linked evidence leaves relationship coverage partial.
 
 The export starts no agent. [`webview/export-model.ts`](../extension/src/webview/export-model.ts)'s `EXPORT_HOST_POLICY` admits only local read-only actions. Markdown links and images remain inert. Recorded text can still contain private paths, addresses, or secrets. Review the complete directory before sharing it.
 
 Capture excludes raw tool arguments and results, hidden reasoning, patches, attachments, comments, drafts, queues, resume data, and absolute metadata paths. It reads only verified reachable sessions from configured provider roots and saved reader-started links. A reader-started relationship adds navigation without adding delegated cost.
 
-[`domain/export-limits.ts`](../extension/src/domain/export-limits.ts) owns admission limits. A capture admits at most 128 sessions, 20,000 turns, 4,096 relationships, and 1 GiB of source records. Per-source, record, and turn limits are 256 MiB, 8 MiB, and 16 MiB. Overflow stops publication without shortening recorded text. The stylesheet admits at most 2 MiB.
+[`domain/export-limits.ts`](../extension/src/domain/export-limits.ts) owns admission limits. A capture admits at most 128 sessions, 20,000 turns, 4,096 relationships, and 1 GiB of source records. Per-source, record, and turn limits are 256 MiB, 8 MiB, and 16 MiB. If the capture exceeds a limit, Arc stops publication without shortening the recorded text. The stylesheet admits at most 2 MiB.
 
 [`exportsite.ts`](../extension/src/exportsite.ts) streams encoded card blocks into HTML. [`webview/export-host.ts`](../extension/src/webview/export-host.ts) decodes only the selected page range. Initial selection and each Older turns request admit at most 20 cards. Loaded cards remain within a 32 MiB decoded-data target. A single admitted card exceeding that target occupies a page alone and retains its complete text.
 
@@ -36,7 +36,7 @@ Version-1 exports optionally capture catalog labels for represented normalized m
 
 [`exportdata.ts`](../extension/src/exportdata.ts) captures semantic pages at one graph revision. The host snapshots archive and retained launch membership before native export choices. Capture keeps provider and parent identities mapped to artifact keys through retries. Participating name sources remain frozen until publication.
 
-Provider classifiers consume the numeric read to classify agent runs and reader participation. Retained launch ownership and provider evidence pass through reader overrides. A dispatch relationship alone supplies no run evidence. Both static render phases retain archive membership, including the selected root.
+Provider classifiers use the numeric read to identify agent runs and reader participation. Retained launch ownership and provider evidence pass through reader overrides. A dispatch link alone does not classify a session as an agent run. Both static render phases retain archive membership, including the selected root.
 
 Relationship capture hashes the bytes supplied to parsing and retains admitted fragments in capture-owned cursors. Source digests, opening identities, child metadata, and directory listings establish the final publication revision. Incomplete Codex terminal framing stops publication. A changed graph restarts capture and projection once. Filesystem checks establish observed agreement, not an atomic snapshot.
 

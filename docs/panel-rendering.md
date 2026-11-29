@@ -50,26 +50,30 @@ Before workspace catalog publication, selection supplies only selected-session d
 
 ### Completion and failures
 
-The loading line follows session list discovery alone. Selected newest-turn loading belongs in the timeline. Read failures never appear in the line. Names, metadata, turn starts, recovery reads, Project cost hydration, and running agents do not keep it loading.
+The loading line shows discovery for the session list. The timeline shows loading for the selected session's newest turns. The line never shows read failures. Reading names, metadata, turn starts, or recovery data does not keep it visible. Neither do loading Project cost data or running agents.
 
-Completion requires a published catalog built from a complete discovery reply under current repository scope roots. A complete reply's follow-up pass does not delay completion. A reply received without catalog publication completes the next same-scope publication only when it answered every listed session. Unanswered sessions keep loading and trigger discovery again.
+The session list finishes loading when Arc publishes a catalog from a complete discovery reply for the current repository scope roots. The follow-up pass for a complete reply never delays this. If Arc receives a reply without publishing a catalog, the reply can establish completion at the next publication for the same roots. To do so, the reply must cover every listed session. Unanswered sessions keep loading and trigger another discovery pass.
 
 Reusing a catalog after incomplete discovery retains its prior completion. Scope changes clear completion, so returning roots require another complete reply. A row awaiting its name shows a short ID and can move when its name arrives.
 
-Failed metadata, turn-start, enrichment, and recovery reads retain prior facts. A turn-start read that fails or that the host refuses drops the turn starts that a grown file carries from its earlier revision. A failed or rejected read of one session does not stop the reads of later sessions in the same pass. `sessionReadFailed` logs once per file and read kind until that kind succeeds or workspace folders change. Canceled refresh reads log nothing.
+Arc keeps the information it already has when a metadata, turn-start, enrichment, or recovery read fails. If a file has grown and Arc fails or refuses to read its turn starts, Arc drops the turn starts it kept from before the file grew. Arc still reads later sessions in the same pass. It logs `sessionReadFailed` once per file and read kind, until a read of that kind succeeds for that file or the workspace folders change. Arc logs nothing for canceled refresh reads.
 
-Only discovery or catalog-refresh failures fail work. Failure hides the line for that generation and clears the placeholder before first render. Every subsequent status in that generation remains failed. Before first completion, the next refresh generation can show loading again.
+Only a discovery or catalog refresh failure marks the work as failed. That failure hides the loading line for the current generation. If the first render has yet to arrive, the failure also clears the placeholder. All later statuses in that generation stay failed. Before the first completion, the next refresh generation can show loading again.
 
-Render and progress share the refresh generation. Completion rejects delayed progress from the same generation. Progress uses the generation string as its lifecycle epoch, independently of discovery checkpoint epochs.
+Render and progress messages share a refresh generation. After the panel marks loading complete for a generation, it ignores delayed progress messages for that generation. Progress uses the generation string as its lifecycle epoch. Discovery checkpoints use independent epochs.
 
 ### Source counts
 
-Pending renders and loading posts repeat the latest accepted discovery checkpoint's source count, including counts whose progress post was throttled. The count persists between generations until a newer checkpoint replaces it. Ignore counts from other repository scope roots. Session list completion ends the count across panels, and workspace folder changes drop it. One panel's pending newest turns never change it.
+Pending renders and loading posts repeat the source count from the latest accepted discovery checkpoint. They use that count even when Arc throttles the checkpoint's progress post. The count carries across generations until a newer checkpoint replaces it. Arc ignores counts from other repository scope roots.
+
+When the session list finishes loading or the workspace folders change, Arc clears the count in every panel. Loading the newest turns in one panel leaves the count unchanged.
 
 ### Holding the line hidden
 
-First completion holds the line hidden for its repository scope roots across refresh generations. Only completion under the authoritative catalog's listed roots starts this hold. Selection rendering an earlier scope's catalog cannot start it.
+When the session list first finishes loading, Arc keeps the line hidden for those repository scope roots across refresh generations. Arc starts the hold only when those roots exactly match the authoritative catalog's roots. Rendering a selection from an earlier scope's catalog cannot start the hold.
 
 Held scopes publish no discovery progress. Pending render, selection, and loading posts retain their own state and carry `held`. The panel hides their line without treating them as complete. `completeRender` acknowledgement and startup history's `background-complete` still require a complete post. Live appends, new sessions, continuations, failures, and newest-turn reads continue without showing loading.
 
-Workspace folder changes release the hold. Repository scope changes release it when roots add one outside the held scope. Removing roots preserves the hold. Completion under a smaller scope keeps the original held roots, so returning removed roots stay held. A new extension host starts without one. Other scope changes hold nothing until a catalog listed under those roots completes. Before first completion, each post retains its own pending state.
+Changing workspace folders releases the hold. Adding a repository scope root outside the held scope also releases it. Removing roots preserves the hold. When the list finishes loading in a smaller scope, Arc keeps the original held roots. If a removed root returns, the line still stays hidden.
+
+A new extension host starts without a hold. For other scope changes, Arc keeps the line hidden only after it finishes loading a catalog listed under those roots. Before the first completion, each post keeps its own pending state.

@@ -58,7 +58,7 @@ Windows checks cover skill discovery and registration without prompts, plus load
 
 Arc reads `skills/list` in the process's working directory. Connected `skills/changed` notifications force a reload in that directory. Failed refreshes retain autocomplete entries but do not permit attachments from stale paths. [`codexwire.ts`](../extension/src/codexwire.ts) owns refresh scheduling and attachment preparation.
 
-Arc resolves invocations from the raw skill list before autocomplete drops enabled state and directory identity. It attaches `{ type: 'skill', name, path }` only for one enabled, unambiguous working-directory entry. The browser supplies neither canonical name nor path.
+Arc looks up the invocation in the raw skill list because autocomplete omits enabled state and directory identity. Arc attaches `{ type: 'skill', name, path }` only when exactly one matching entry for the working directory is enabled and its identity is unambiguous. Arc takes the name and path from that list.
 
 Input waits for discovery and trailing refreshes and retains its order through writing. Invalidation immediately prevents skill attachment. Stop cancels preparation before input. Native controls take priority. An attachment requests instructions without guaranteeing model compliance.
 
