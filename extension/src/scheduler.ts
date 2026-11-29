@@ -568,16 +568,14 @@ export interface BackstopOnlyEvidence {
 }
 
 // True when a batch that decided `unknownPath` alone leaves its walk to the poll. The batch has the `transcript` reason
-// alone, no draw, no created or renamed path and no new compressed name. Each distinct changed path decided
-// `unknownPath`, the listing is ready and each path is a rollout of another folder.
+// alone, no draw and no new compressed name. Each distinct changed path decided `unknownPath`, the listing is ready and
+// each path is a rollout of another folder. A required walk, such as for a missing filename, returns before this check,
+// and a created or moved path decides `createOrRename`.
 function backstopOnlyBatch(batch: WatcherWakeBatch, unknownPaths: string[], evidence: BackstopOnlyEvidence): boolean {
   return (
     batch.reasons.length === 1 &&
     batch.reasons[0] === 'transcript' &&
-    !batch.broadRequired &&
     !batch.drawRequired &&
-    batch.createdPaths.length === 0 &&
-    batch.broadReasons.length === 0 &&
     !evidence.compressedAdded &&
     unknownPaths.length === new Set(batch.changedPaths).size &&
     evidence.listingReady &&
