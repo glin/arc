@@ -804,7 +804,7 @@ test('a live recovery owner blocks two replacements and an unrelated origin', as
   live.host.dispose();
 });
 
-test('a recovery owner on a 200-link lease chain reads one lease for each ownership check after the first', () => {
+test('a recovery owner on a 200-link lease chain reads one lease, checks one successor and stats initial for each later check', () => {
   const root = tempDir('question-recovery-');
   const leases = path.join(root, recoveryOrigin, 'leases');
   fs.mkdirSync(leases, { recursive: true });
@@ -822,8 +822,10 @@ test('a recovery owner on a 200-link lease chain reads one lease for each owners
   const counted = (check: () => boolean) => {
     const reads: string[] = [];
     const exists: string[] = [];
+    const stats: string[] = [];
     const originalRead = fsBuiltin.readFileSync;
     const originalExists = fsBuiltin.existsSync;
+    const originalStat = fsBuiltin.statSync;
     const readSpy = vi.spyOn(fsBuiltin, 'readFileSync').mockImplementation(((
       file: fs.PathOrFileDescriptor,
       options?: never,
@@ -835,25 +837,30 @@ test('a recovery owner on a 200-link lease chain reads one lease for each owners
       exists.push(String(file));
       return originalExists(file);
     });
+    const statSpy = vi.spyOn(fsBuiltin, 'statSync').mockImplementation(((file: fs.PathLike, options?: never) => {
+      stats.push(String(file));
+      return originalStat(file, options);
+    }) as typeof fsBuiltin.statSync);
     syncBuiltinESMExports();
     try {
-      return { owned: check(), reads: reads.length, exists: exists.length };
+      return { owned: check(), reads: reads.length, exists: exists.length, stats: stats.length };
     } finally {
       readSpy.mockRestore();
       existsSpy.mockRestore();
+      statSpy.mockRestore();
       syncBuiltinESMExports();
     }
   };
   assert.deepEqual(
     counted(() => owner.owns()),
-    { owned: true, reads: 1, exists: 1 },
+    { owned: true, reads: 1, exists: 1, stats: 1 },
   );
   // A successor that another activation wrote ends ownership at the next check.
   const replacement = recoveryAt(root, '3', { pid: 123458, dead: () => true });
   assert.equal(replacement.owns(), true);
   assert.deepEqual(
     counted(() => owner.owns()),
-    { owned: false, reads: 2, exists: 3 },
+    { owned: false, reads: 2, exists: 3, stats: 1 },
   );
   assert.equal(waiting.owns(), false);
   // A released lease is taken over as before.
@@ -864,6 +871,26 @@ test('a recovery owner on a 200-link lease chain reads one lease for each owners
   fs.rmSync(leases, { recursive: true });
   assert.equal(waiting.owns(), true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(leases, 'initial'), 'utf8')).activation, '2'.repeat(24));
+  assert.equal(owner.owns(), false);
+});
+
+test('a recovery owner whose lease folder is replaced under it loses ownership to the new initial lease', () => {
+  const root = tempDir('question-recovery-');
+  const leases = path.join(root, recoveryOrigin, 'leases');
+  fs.mkdirSync(leases, { recursive: true });
+  const activations = Array.from({ length: 3 }, (_, i) => i.toString(16).padStart(32, '0'));
+  const chain = activations.map((activation, i) => ({
+    name: i ? `${activations[i - 1]}.next` : 'initial',
+    text: JSON.stringify({ activation, pid: 100 + i }),
+  }));
+  for (const link of chain) fs.writeFileSync(path.join(leases, link.name), link.text);
+  const owner = new QuestionRecovery({ root, origin: recoveryOrigin, activation: activations[2], dead: () => false });
+  assert.equal(owner.owns(), true);
+  // A restored backup holds the owner's remembered lease with no successor, behind an `initial` of another activation.
+  fs.rmSync(leases, { recursive: true });
+  fs.mkdirSync(leases);
+  fs.writeFileSync(path.join(leases, 'initial'), JSON.stringify({ activation: 'f'.repeat(32), pid: 200 }));
+  fs.writeFileSync(path.join(leases, chain[2].name), chain[2].text);
   assert.equal(owner.owns(), false);
 });
 
