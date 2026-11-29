@@ -19617,11 +19617,11 @@ test('a list before the backfill start writes nothing and records once after it'
   const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
   const absent = path.join(directory, 'compressed', 'rollout-absent.jsonl.zst');
   const writes: number[] = [];
-  // The worker reports each record of names when it schedules it, before its reply, and when the record ends.
+  // The worker reports each call of `setImmediate` that schedules a record of names, and the end of each record.
   const define = 'async function recordCompressedNames(';
-  const note = 'function noteCompressedNames(';
+  const schedule = /setImmediate\(\(\) => \{\s*void recordCompressedNames\(/g;
   assert.equal(source.split(define).length - 1, 1, 'The record of names did not match');
-  assert.equal(source.split(note).length - 1, 1, 'The note of names did not match');
+  assert.equal(source.match(schedule)?.length, 1, 'The schedule of the record of names did not match');
   const post = (message: string) =>
     `require('node:worker_threads').parentPort.postMessage({ repeatedCoverage: '${message}' })`;
   const reporting = source
@@ -19630,10 +19630,8 @@ test('a list before the backfill start writes nothing and records once after it'
       `async function recordCompressedNames(...args) { try { return await recordNamesOnce(...args); } finally { ${post('record-ended')}; } }
 async function recordNamesOnce(`,
     )
-    .replace(
-      note,
-      `function noteCompressedNames(...args) { const taken = noteNamesOnce(...args); if (taken === 'recorded') ${post('record-scheduled')}; return taken; }
-function noteNamesOnce(`,
+    .replace(schedule, (site) =>
+      site.replace('setImmediate(', `((...args) => (${post('record-scheduled')}, setImmediate(...args)))(`),
     );
   const records = { scheduled: 0, ended: 0 };
   const worker = new ProgressiveWorker(
