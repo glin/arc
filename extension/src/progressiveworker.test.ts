@@ -5832,13 +5832,23 @@ const STOP_WORKER_MS = 10_000;
 // Stops the worker and waits for its thread to exit, so a test removes its folder only after the worker closed its files.
 async function stopWorker(worker: ProgressiveWorker): Promise<void> {
   const thread = (worker as unknown as { worker: import('node:worker_threads').Worker | null }).worker;
+  // A stop that throws aborts the wait, so the test fails once with the error of the stop.
+  const failed = new AbortController();
   const exited = thread
-    ? once(thread, 'exit', { signal: AbortSignal.timeout(STOP_WORKER_MS) }).catch((error: unknown) => {
-        if ((error as Error | null)?.name !== 'AbortError') throw error;
-        throw new Error(`The worker thread did not exit within ${STOP_WORKER_MS} ms of its stop.`);
-      })
+    ? once(thread, 'exit', { signal: AbortSignal.any([failed.signal, AbortSignal.timeout(STOP_WORKER_MS)]) }).catch(
+        (error: unknown) => {
+          if ((error as Error | null)?.name !== 'AbortError') throw error;
+          throw new Error(`The worker thread did not exit within ${STOP_WORKER_MS} ms of its stop.`);
+        },
+      )
     : undefined;
-  worker.stop();
+  try {
+    worker.stop();
+  } catch (error) {
+    failed.abort();
+    await exited?.catch(() => undefined);
+    throw error;
+  }
   await exited;
 }
 
@@ -19607,22 +19617,30 @@ test('a list before the backfill start writes nothing and records once after it'
   const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
   const absent = path.join(directory, 'compressed', 'rollout-absent.jsonl.zst');
   const writes: number[] = [];
-  // The worker reports the start and the end of each record of names, so the test can wait for every record to end.
+  // The worker reports each record of names when it schedules it, before its reply, and when the record ends.
   const define = 'async function recordCompressedNames(';
+  const note = 'function noteCompressedNames(';
   assert.equal(source.split(define).length - 1, 1, 'The record of names did not match');
+  assert.equal(source.split(note).length - 1, 1, 'The note of names did not match');
   const post = (message: string) =>
     `require('node:worker_threads').parentPort.postMessage({ repeatedCoverage: '${message}' })`;
-  const reporting = source.replace(
-    define,
-    `async function recordCompressedNames(...args) { ${post('record-started')}; try { return await recordNamesOnce(...args); } finally { ${post('record-ended')}; } }
+  const reporting = source
+    .replace(
+      define,
+      `async function recordCompressedNames(...args) { try { return await recordNamesOnce(...args); } finally { ${post('record-ended')}; } }
 async function recordNamesOnce(`,
-  );
-  const records = { started: 0, ended: 0 };
+    )
+    .replace(
+      note,
+      `function noteCompressedNames(...args) { const taken = noteNamesOnce(...args); if (taken === 'recorded') ${post('record-scheduled')}; return taken; }
+function noteNamesOnce(`,
+    );
+  const records = { scheduled: 0, ended: 0 };
   const worker = new ProgressiveWorker(
     reporting,
     undefined,
     (message) => {
-      if (message === 'record-started') records.started++;
+      if (message === 'record-scheduled') records.scheduled++;
       if (message === 'record-ended') records.ended++;
     },
     undefined,
@@ -19654,11 +19672,9 @@ async function recordNamesOnce(`,
     await vi.waitFor(() => assert.ok(writes.length > 0, 'the held list reached no store write'));
     const again: any = await worker.run({ kind: 'compressed-load', stores, backfill }, 6, signal);
     assert.equal(again?.value.heldNamesRecorded, undefined, 'the held list was recorded twice');
-    // The worker starts a record after its reply. The reply to a later request follows the start of any such record.
-    await worker.run({ kind: 'compressed-load', stores }, 7, signal);
-    // Every record ends before the worker stops, so a late duplicate append is on disk before the count.
-    await vi.waitFor(() => assert.equal(records.ended, records.started, 'a record of names did not end'));
-    assert.ok(records.started > 0, 'the worker reported no record of names');
+    // Each scheduled record ends before the worker stops, so a late duplicate append is on disk before the count.
+    await vi.waitFor(() => assert.equal(records.ended, records.scheduled, 'a record of names did not end'));
+    assert.deepEqual(records, { scheduled: 1, ended: 1 }, 'the worker did not record the names exactly once');
     await stopWorker(worker);
     const needle = JSON.stringify(absent);
     const lines = fs
