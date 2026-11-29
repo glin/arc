@@ -481,6 +481,10 @@ test.for([
         document.querySelector('[data-session-loading-status]')?.textContent ===
         'Finishing the session list… checking for dispatched sessions.',
     );
+    assert.ok(
+      messages.some((message) => message.type === 'startupProgress' && message.completed === 1 && message.known === 1),
+      'startup progress did not report every known source checked',
+    );
     if (failed) provider.failSessionLoading(7, signal);
     else provider.postSessionLoading(7, signal);
     const background = page.locator('nav [data-session-loading-status]');
@@ -529,7 +533,7 @@ test('a work failure before the first render clears the startup placeholder', as
   }
 });
 
-test('a pending status keeps the finishing text within its generation', async (t) => {
+test('the loading line follows the source count on each pending status', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -596,8 +600,13 @@ test('a pending status keeps the finishing text within its generation', async (t
     await progress(9, 1, 5, 7);
     await shown(counter(5, 7));
     await progress(9, 2, 7, 7);
+    await shown(finishing);
     await progress(9, 3, 6, 7);
+    await shown(counter(6, 7));
     await render({ generation: 9, complete: false });
+    await shown('Reading sessions…');
+    await progress(9, 4, 7, 7);
+    await shown(finishing);
     await progress(10, 1, 2, 7);
     await shown(counter(2, 7));
     await render({ generation: 10, complete: true });
@@ -609,7 +618,19 @@ test('a pending status keeps the finishing text within its generation', async (t
     assert.equal(await status.isVisible(), false, 'a pending count after completion brought the status back');
     assert.deepEqual(
       (await page.evaluate(() => (window as any).__loadingTexts)) as string[],
-      ['Reading sessions…', counter(4, 6), counter(5, 7), '', counter(5, 7), finishing, counter(2, 7), ''],
+      [
+        'Reading sessions…',
+        counter(4, 6),
+        counter(5, 7),
+        '',
+        counter(5, 7),
+        finishing,
+        counter(6, 7),
+        'Reading sessions…',
+        finishing,
+        counter(2, 7),
+        '',
+      ],
       'the loading text changed out of order',
     );
   } finally {
