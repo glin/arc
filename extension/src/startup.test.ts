@@ -391,6 +391,8 @@ import {
   unknownPathExtension,
   unknownPathShapes,
   watcherRefreshDecision,
+  backstopListingReady,
+  foreignRolloutPaths,
 } from './scheduler';
 import { compaction, turn, subagent, claudeCostState } from './turnfixtures';
 import {
@@ -3192,8 +3194,9 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
   if (out.includes('claudeStructuralKey') || out.includes('claudeChildRevisions')) out.push('childParents');
-  if (out.includes('pollCatalog')) out.push('quietPoll', 'quietPollMiss');
-  if (out.includes('refresh')) out.push('quietSnapshot', 'commitQuietBasis');
+  if (out.includes('pollCatalog')) out.push('quietPoll', 'quietPollMiss', 'owedWalkDue');
+  if (out.includes('refresh')) out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk');
+  if (out.includes('runPendingWatch')) out.push('backstopOnlyEvidence', 'noteOwedWalk');
   if (out.includes('quietSnapshot') || out.includes('quietPollMiss')) out.push('hostSessionsKey', 'quietSpendInputs');
   if (['selectionScope', 'recordSelectionBasis', 'quietSnapshot', 'quietPollMiss'].some((name) => out.includes(name)))
     out.push('basisInputs', 'basisInputMoved');
@@ -3507,6 +3510,8 @@ function completeDiscoveryHarness(
     isCompressedRollout,
     historyOfOtherPath,
     noteHarnessScopeMiss,
+    backstopListingReady,
+    foreignRolloutPaths,
     ...scope,
   };
   scope = { ...walkStepScope(scope), ...scope };
@@ -17200,6 +17205,15 @@ function pollWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
     tick();
     await settle();
   };
+  // One poll interval passes and the poll fires. Its directory stats answer, and a refresh that it starts can still run.
+  const pollStarted = async () => {
+    at(now + 5_000);
+    tick();
+    for (let turns = 0; provider.pollInFlight; turns++) {
+      assert.ok(turns < 10_000, 'the poll never finished its directory stats');
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   const walks = () =>
     Object.fromEntries(Object.entries(counters.snapshot().work).filter(([name]) => name.startsWith('walk:')));
   const listed = (file: string) =>
@@ -17219,6 +17233,7 @@ function pollWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
     discoveries: () => discoveries,
     start,
     poll,
+    pollStarted,
     watch,
     walks,
     listed,
@@ -18283,6 +18298,253 @@ test('a new transcript in a directory the stat list misses lists at the backstop
       'walk:requested:poll:backstop': 1,
     });
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+// A rollout in the watched rollout directory whose working folder is outside the window's folders.
+function foreignRollout(root: string, id = 'foreign'): string {
+  const file = path.join(root, `rollout-${id}.jsonl`);
+  fs.writeFileSync(
+    file,
+    `${JSON.stringify({
+      timestamp: '2026-10-01T12:00:00.000Z',
+      type: 'session_meta',
+      payload: { id, cwd: path.join(root, 'elsewhere'), source: 'vscode' },
+    })}\n`,
+  );
+  return file;
+}
+
+// A poll walk harness with real folder rules and a monotonic clock that follows the test clock. `holdWalks` holds each
+// rollout walk until the test releases it.
+function foreignWritesHarness(build: typeof pollWalkHarness = pollWalkHarness) {
+  const held: (() => void)[] = [];
+  const control = { holdWalks: false };
+  const harness = build({
+    scopeInside: isInside,
+    enumerateRolloutFilesAsync: (root: string, signal?: AbortSignal) =>
+      control.holdWalks
+        ? new Promise((resolve) => held.push(() => void enumerateRolloutFilesAsync(root, signal).then(resolve)))
+        : enumerateRolloutFilesAsync(root, signal),
+  });
+  const { provider, root, at } = harness;
+  const foreign = foreignRollout(root);
+  const start = async () => {
+    await harness.start();
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
+  };
+  // An append and its watcher batch, with no wait for the refresh that the batch may start.
+  const append = (file: string) => {
+    at(Date.now() + 200);
+    fs.appendFileSync(file, '{}\n');
+    provider.pendingWatch.noteFileEvent(path.dirname(file), path.basename(file), 'change', normalizeFsPath);
+    provider.runPendingWatch({ cause: 'quiet', firstAt: 0, lastAt: 0, firedAt: 0 });
+  };
+  const decisions = () => harness.counters.snapshot().watcherDecisions;
+  const work = (name: string) => harness.counters.snapshot().work[name] ?? 0;
+  const transcriptRefreshes = () => harness.counters.snapshot().refreshes.transcript?.count ?? 0;
+  // Turns of the event loop until the condition holds. The turn limit ends a loop that never settles.
+  const until = async (condition: () => boolean, message: string) => {
+    for (let turns = 0; !condition(); turns++) {
+      assert.ok(turns < 10_000, message);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  return { ...harness, foreign, start, append, decisions, work, transcriptRefreshes, until, held, control };
+}
+
+test('appends to a rollout of another folder start no refresh, and the owed walk runs after 60 s', async () => {
+  const { provider, foreign, start, append, poll, settle, walks, listed, decisions, transcriptRefreshes } =
+    foreignWritesHarness();
+  try {
+    await start();
+    assert.ok(!listed(foreign), 'the walk listed a rollout of another folder');
+    for (let write = 0; write < 20; write++) {
+      append(foreign);
+      await settle();
+    }
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1 }, 'an append to a rollout of another folder walked');
+    assert.equal(transcriptRefreshes(), 0, 'an append to a rollout of another folder started a refresh');
+    assert.deepEqual([decisions().backstopOnly, decisions().backstopOnlyPaths], [20, 20]);
+    assert.ok(provider.owedWalk, 'the batches left no walk owed');
+    const owedAt = provider.owedWalk.since;
+    let polls = 0;
+    while (provider.owedWalk && polls < 20) {
+      await poll();
+      polls++;
+      if (provider.owedWalk) assert.ok(Date.now() - owedAt < POLL_BACKSTOP_WALK_MS, 'the owed walk waited past 60 s');
+    }
+    assert.equal(provider.owedWalk, null, 'no poll served the owed walk');
+    assert.ok(Date.now() - owedAt >= POLL_BACKSTOP_WALK_MS, 'the owed walk ran before 60 s');
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 1 });
+    assert.ok(!listed(foreign), 'the owed walk listed a rollout of another folder');
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('a new rollout of this folder lists at once while a rollout of another folder appends', async () => {
+  const { foreign, start, append, settle, watch, walks, listed, writeRollout } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    const mine = writeRollout('mine');
+    await watch([[mine, 'rename']]);
+    assert.ok(listed(mine), 'the new rollout of this folder waited for the owed walk');
+    append(foreign);
+    await settle();
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:transcript': 1 });
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('content searches every 30 s do not hold back the owed walk and its discovery request', async () => {
+  const { provider, foreign, start, append, poll, settle, walks, work } = foreignWritesHarness();
+  try {
+    await start();
+    // A new receipt links two listed sessions. Only a discovery request reads it.
+    let receipt = false;
+    let linked = false;
+    const discover = provider.prepareClaudeChildren;
+    provider.prepareClaudeChildren = (...args: unknown[]) => {
+      if (receipt) linked = true;
+      return discover(...args);
+    };
+    receipt = true;
+    append(foreign);
+    await settle();
+    const owedAt = provider.owedWalk?.since;
+    assert.ok(owedAt !== undefined, 'the append left no walk owed');
+    for (let polls = 1; polls <= 13; polls++) {
+      if (linked) break;
+      // A content search walks the catalog every 30 s, outside a refresh, and moves the backstop clock.
+      if (polls % 6 === 0) provider.allSessions(false, false, undefined, undefined, 'requested:search');
+      await poll();
+      if (!linked) assert.ok(Date.now() - owedAt < POLL_BACKSTOP_WALK_MS, 'the owed walk waited past 60 s');
+    }
+    assert.ok(linked, 'the relationship waited behind the content searches');
+    assert.equal(work('poll:owedWalk'), 1);
+    assert.deepEqual(walks(), {
+      'walk:requested:startup': 1,
+      'walk:requested:search': 2,
+      'walk:requested:poll:backstop': 1,
+    });
+    assert.equal(provider.owedWalk, null);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('a serving walk that stalls past 60 s serves the owed walk, and a batch during it takes the present path', async () => {
+  const { provider, foreign, start, append, settle, walks, decisions, until, held, control, pollStarted } =
+    foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    control.holdWalks = true;
+    for (let polls = 0; held.length === 0 && polls < 20; polls++) await pollStarted();
+    assert.equal(held.length, 1, 'no poll requested the owed walk');
+    const walkStart = Date.now();
+    while (Date.now() - walkStart <= POLL_BACKSTOP_WALK_MS) await pollStarted();
+    assert.equal(held.length, 1, 'a poll started a second walk while the serving walk ran');
+    assert.ok(provider.owedWalk, 'the owed walk ended before its walk');
+    // A batch during a walk is not in the class, so the running walk serves it as before.
+    append(foreign);
+    assert.deepEqual([decisions().backstopOnly, decisions().broad], [1, 1]);
+    control.holdWalks = false;
+    held[0]();
+    await until(() => !provider.catalogWalkRunning, 'the released walk never ended');
+    await settle();
+    assert.equal(provider.owedWalk, null, 'the stalled walk did not serve the owed walk');
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 1 });
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('a batch during the discovery of a serving refresh stays owed until the next walk', async () => {
+  const { provider, foreign, start, append, poll, settle, walks, until } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    const first = provider.owedWalk.since;
+    let discoveryHeld = false;
+    let releaseDiscovery = () => {};
+    const discover = provider.prepareClaudeChildren;
+    provider.prepareClaudeChildren = (...args: unknown[]) =>
+      new Promise((resolve) => {
+        discoveryHeld = true;
+        releaseDiscovery = () => resolve(discover(...args));
+      });
+    provider.refreshFrom('poll:backstop');
+    await until(() => discoveryHeld, 'the serving refresh sent no discovery request');
+    append(foreign);
+    const second = Date.now();
+    assert.equal(provider.owedWalk.since, first, 'the second batch moved the oldest owed batch');
+    provider.prepareClaudeChildren = discover;
+    releaseDiscovery();
+    await settle();
+    assert.equal(provider.owedWalk?.since, second, 'the serving refresh served a batch that came after its walk');
+    for (let polls = 0; provider.owedWalk && polls < 20; polls++) await poll();
+    assert.equal(provider.owedWalk, null, 'no walk served the batch that came during the serving refresh');
+    assert.ok(Date.now() - second >= POLL_BACKSTOP_WALK_MS, 'the second batch was served before 60 s');
+    assert.equal(walks()['walk:requested:poll:backstop'], 2);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('an owed walk survives a hidden panel, and the refresh at the reveal serves it', async () => {
+  const { provider, foreign, start, append, settle, at, walks } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    const visible = provider.anyVisible;
+    provider.anyVisible = () => false;
+    provider.watching = false;
+    at(Date.now() + 10 * POLL_BACKSTOP_WALK_MS);
+    // A refresh while every panel is hidden ends before its walk.
+    provider.refreshFrom('transcript');
+    await settle();
+    assert.ok(provider.owedWalk, 'a hidden refresh served the owed walk');
+    provider.anyVisible = visible;
+    provider.watching = true;
+    provider.refreshFrom('visible', true);
+    await settle();
+    assert.equal(provider.owedWalk, null, 'the refresh at the reveal did not serve the owed walk');
+    assert.equal(walks()['walk:requested:visible'], 1);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('calm polls after a served owed walk stand in for refreshes', async () => {
+  const { provider, foreign, start, append, poll, settle, counters } = foreignWritesHarness(quietPollHarness);
+  try {
+    await start();
+    for (let write = 0; write < 5; write++) {
+      append(foreign);
+      await settle();
+    }
+    for (let polls = 0; provider.owedWalk && polls < 20; polls++) await poll();
+    assert.equal(provider.owedWalk, null, 'no poll served the owed walk');
+    const before = quietPolls(counters)['poll:quiet'] ?? 0;
+    for (let polls = 0; polls < 3; polls++) await poll();
+    assert.ok((quietPolls(counters)['poll:quiet'] ?? 0) > before, JSON.stringify(quietPolls(counters)));
+  } finally {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   }
 });
