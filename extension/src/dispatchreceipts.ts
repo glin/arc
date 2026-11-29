@@ -513,10 +513,12 @@ export class DispatchReceipts {
   readonly root: string;
   private readonly verifiedRelationships = new Map<string, string>();
   private readonly replace: (temporary: string, target: string) => void;
+  // `newLaunchId` names each reserved launch. A generated fixture passes seeded identifiers.
   constructor(
     home = arcHome(),
     readonly platform = process.platform,
     replacement: ReplacementPolicy = {},
+    private readonly newLaunchId: () => string = randomUUID,
   ) {
     const paths = platform === 'win32' ? path.win32 : path.posix;
     this.root = paths.join(paths.resolve(home), 'dispatch');
@@ -950,7 +952,8 @@ export class DispatchReceipts {
         if (!fs.lstatSync(input.alias).isFile()) throw new Error('A report alias must name a regular file.');
       }
     }
-    const launchId = randomUUID();
+    const launchId = this.newLaunchId();
+    if (!DISPATCH_ID.test(launchId)) throw new Error('The launch identifier is invalid.');
     const directory = path.join(this.root, launchId);
     const launch: DispatchLaunch = {
       ...input,
