@@ -202,6 +202,26 @@ A copy gives each receipt file a new device and inode number. The receipt reader
 
 `sources.json` records each copied transcript and receipt file with its source SHA-256, its source bytes, and its fixture bytes. The manifest records the SHA-256 of `sources.json` and the totals. The freezer selects the newest workspace Claude session last written at least ten minutes before the freeze whose newest turn has a prompt and a summary. It refuses a source directory that holds a health log, a `.git` entry, or a link.
 
+### Generated fixture
+
+`extension/scripts/panel-startup-measure/generate.ts` writes a fixture of fake sessions. Run it from `extension`:
+
+```bash
+npx tsx scripts/panel-startup-measure/generate.ts --output <directory>
+```
+
+The generator refuses an existing output directory. It writes the layout that the freezer writes: `manifest.json`, `state.json`, the workspace, the Claude projects root, the Codex root, and a store with dispatch receipts. The record builders of `extension/src/budgetworkspace.ts` write every transcript record. `DispatchReceipts` writes the receipts, and `selectSession` of the freezer fills `expectedSelection`.
+
+`--seed <n>`, `--clock <ISO time>` and `--shape <file.json>` decide the fixture. The default shape is `extension/scripts/panel-startup-measure/shape-ci.json`. A flag with the kebab-case name of a shape value overrides that value, such as `--claude-parents 40`. A size or age flag takes `p50,p90,max`. `checkShape` in `generate.ts` owns the values and their limits.
+
+The shape counts Claude parents and children, Codex rollouts of the workspace and of other folders, and compressed rollouts. The compressed counts include rollouts that do not decode and rollouts that end inside a frame. The shape also counts receipts with Codex and Claude targets, Codex rollouts that share a session ID with a Claude parent, large transcripts, and the day folders of workspace rollouts. The size of a compressed rollout is its decoded size. A rollout of another folder holds only its opening record, as the freezer leaves it. A transcript holds turns of at most 256 KiB of text, because the panel finds turns from the end of a file.
+
+Each file takes its own modification time in whole seconds before the clock, and directory times come last. The store holds seeded launch IDs and a device and inode of 0 in each recorded file identity. The runner binds the identities with `rebindDispatch`, as it does for a frozen store. The generator leaves write locks and their release marks out of the store.
+
+`generated` in the manifest holds the seed, the clock, the shape, the expected counts and the fixture identity. The identity is a SHA-256 over the relative path, the modification second and the text of each file. The root and the project slug become tokens in every spelling, and paths below the root take forward slashes. A compressed rollout gives its decoded text. Receipt lengths and digests become one token, because they cover bytes that hold the root. So one seed, one clock and one shape give one identity on every platform and under every spelling of the root. The manifest records the zstd version of Node and level 3, because the encoded bytes depend on both. `frozen.compressed.rollouts` lists the compressed rollouts that `--count-compressed` reads. The manifest holds no `sources.json` digest.
+
+Generated transcripts hold a few record types. Real tool output, compaction records, images and older receipt forms are absent, so equal bytes can still cost less to read than a frozen catalog.
+
 ### Soak
 
 `--soak <minutes>` keeps the measured editor open after `completeRender`. The runner links every fixture transcript into the run directory with hard links, so files that the soak adds never reach the fixture. Linked files keep their identity, so the warm-up store stays valid. When the run directory sits on another filesystem, the runner copies the transcripts instead.

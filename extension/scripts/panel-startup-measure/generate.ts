@@ -1,0 +1,732 @@
+// Generate a measurement fixture of fake sessions for measure.ts and compare.ts.
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import {
+  claudeRecords,
+  randomFrom,
+  rolloutRecords,
+  rolloutTurn,
+  sessionId,
+  writeDispatchReceipt,
+  type BudgetSource,
+} from '../../src/budgetworkspace.ts';
+import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
+import { projectSlug } from '../../src/transcript.ts';
+import {
+  CODEX_ZSTD_LEVEL,
+  DISPATCH_SKIPPED,
+  escapeRegExp,
+  filesUnder,
+  lineRewriter,
+  pathSpellings,
+  rebindDispatch,
+  selectSession,
+  writeAll,
+  zstdCodec,
+} from './freeze.ts';
+
+export const DEFAULT_SEED = 20261129;
+export const DEFAULT_CLOCK = '2026-11-01T12:00:00Z';
+export const DEFAULT_SHAPE = path.join(__dirname, 'shape-ci.json');
+
+// Sizes in bytes and ages in days. A value is drawn between the points on a log scale: an eighth of the median, the
+// median, the 90th percentile and the largest value.
+export interface Quantiles {
+  p50: number;
+  p90: number;
+  max: number;
+}
+
+export interface FixtureShape {
+  claudeParents: number;
+  childrenPerParent: number;
+  codexWorkspace: number;
+  codexOther: number;
+  otherFolders: number;
+  compressedWorkspace: number;
+  compressedOther: number;
+  compressedUndecodable: number;
+  compressedTruncated: number;
+  receiptsCodex: number;
+  receiptsClaude: number;
+  collisions: number;
+  largeTranscripts: number;
+  largeBytes: number;
+  selectedBytes: number;
+  dayFolders: number;
+  claudeBytes: Quantiles;
+  childBytes: Quantiles;
+  codexBytes: Quantiles;
+  // Decoded bytes of a compressed rollout.
+  compressedBytes: Quantiles;
+  ageDays: Quantiles;
+}
+
+const COUNTS = [
+  'claudeParents',
+  'codexWorkspace',
+  'codexOther',
+  'otherFolders',
+  'compressedWorkspace',
+  'compressedOther',
+  'compressedUndecodable',
+  'compressedTruncated',
+  'receiptsCodex',
+  'receiptsClaude',
+  'collisions',
+  'largeTranscripts',
+  'largeBytes',
+  'selectedBytes',
+  'dayFolders',
+] as const;
+const QUANTILES = ['claudeBytes', 'childBytes', 'codexBytes', 'compressedBytes', 'ageDays'] as const;
+const SHAPE_KEYS: readonly string[] = [...COUNTS, 'childrenPerParent', ...QUANTILES];
+
+export function checkShape(raw: Record<string, unknown>): FixtureShape {
+  const unknown = Object.keys(raw).filter((key) => !SHAPE_KEYS.includes(key));
+  if (unknown.length) throw new Error(`The shape names unknown values: ${unknown.join(', ')}.`);
+  for (const key of COUNTS) {
+    const value = raw[key];
+    if (!Number.isSafeInteger(value) || (value as number) < 0)
+      throw new Error(`The shape value ${key} takes a whole number of at least 0.`);
+  }
+  const ratio = raw.childrenPerParent;
+  if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0)
+    throw new Error('The shape value childrenPerParent takes a number of at least 0.');
+  for (const key of QUANTILES) {
+    const value = raw[key] as Partial<Quantiles> | undefined;
+    const points = [value?.p50, value?.p90, value?.max];
+    if (
+      !value ||
+      Object.keys(value).some((name) => !['p50', 'p90', 'max'].includes(name)) ||
+      points.some((point) => typeof point !== 'number' || !Number.isFinite(point) || point <= 0) ||
+      value.p50! > value.p90! ||
+      value.p90! > value.max!
+    )
+      throw new Error(`The shape value ${key} takes p50, p90 and max, each above 0 and in rising order.`);
+  }
+  const shape = raw as unknown as FixtureShape;
+  if (shape.claudeParents < 1) throw new Error('The shape needs a Claude parent session to select.');
+  if (shape.otherFolders < 1 && shape.codexOther + shape.compressedOther > 0)
+    throw new Error('Rollouts of other folders need at least one other folder.');
+  if (shape.receiptsCodex > shape.codexWorkspace)
+    throw new Error('Each Codex receipt targets its own workspace rollout.');
+  if (shape.receiptsClaude + shape.largeTranscripts > shape.claudeParents - 1)
+    throw new Error('Large transcripts and Claude receipt targets each take a parent other than the selected one.');
+  if (shape.collisions > shape.claudeParents) throw new Error('Each collision shares the id of its own Claude parent.');
+  if (shape.dayFolders < 1) throw new Error('The shape needs at least one day folder.');
+  return shape;
+}
+
+// The shape file, then one flag for each value. A flag takes the kebab-case name of its value, and a quantile flag
+// takes `p50,p90,max`.
+export function readShape(args: string[]): FixtureShape {
+  const value = (flag: string) => {
+    const index = args.indexOf(flag);
+    return index >= 0 ? args[index + 1] : undefined;
+  };
+  const file = value('--shape') ?? DEFAULT_SHAPE;
+  const shape = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+  for (const key of SHAPE_KEYS) {
+    const text = value(`--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`);
+    if (text === undefined) continue;
+    if ((QUANTILES as readonly string[]).includes(key)) {
+      const [p50, p90, max] = text.split(',').map(Number);
+      shape[key] = { p50, p90, max };
+    } else shape[key] = Number(text);
+  }
+  return checkShape(shape);
+}
+
+export type FileKind =
+  | 'claude-parent'
+  | 'claude-child'
+  | 'codex-workspace'
+  | 'codex-collision'
+  | 'codex-other'
+  | 'compressed-workspace'
+  | 'compressed-other'
+  | 'compressed-undecodable'
+  | 'compressed-truncated';
+
+export interface PlannedFile extends BudgetSource {
+  kind: FileKind;
+  // Forward slashes, from the fixture root.
+  relative: string;
+  // Whole seconds.
+  at: number;
+  fillerBytes: number;
+  // Turns of the transcript. The last one ends 30 seconds before `at`.
+  turns: number;
+  children: string[];
+  prompt: string;
+  // A dispatch receipt names this rollout as its target.
+  dispatched: boolean;
+}
+
+export interface FixturePlan {
+  root: string;
+  workspace: string;
+  projects: string;
+  codex: string;
+  store: string;
+  files: PlannedFile[];
+  selected: PlannedFile;
+  dispatches: Array<{ requester: PlannedFile; target: PlannedFile }>;
+}
+
+const DAY_SECONDS = 86_400;
+// A selected session written this long before the clock counts as settled for selectSession.
+const SELECTED_AGE_SECONDS = 15 * 60;
+const MINIMUM_AGE_SECONDS = 20 * 60;
+// A turn holds at most this much filler text. The panel finds turns from the end of a transcript, so one turn larger
+// than its read window lists no turn at all.
+const TURN_BYTES = 256 * 1024;
+const TURN_SECONDS = 30;
+const turnsOf = (bytes: number) => Math.max(1, Math.ceil(bytes / TURN_BYTES));
+
+function draw(random: () => number, quantiles: Quantiles): number {
+  const points: Array<[number, number]> = [
+    [0, quantiles.p50 / 8],
+    [0.5, quantiles.p50],
+    [0.9, quantiles.p90],
+    [1, quantiles.max],
+  ];
+  const u = random();
+  const upper = points.findIndex(([at]) => at > u);
+  const [a, low] = points[upper - 1];
+  const [b, high] = points[upper];
+  return Math.exp(Math.log(low) + ((u - a) / (b - a)) * (Math.log(high) - Math.log(low)));
+}
+
+function rolloutName(at: number, id: string): string[] {
+  const stamp = new Date(at * 1000).toISOString();
+  return [
+    stamp.slice(0, 4),
+    stamp.slice(5, 7),
+    stamp.slice(8, 10),
+    `rollout-${stamp.slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`,
+  ];
+}
+
+// Lay out every transcript of the fixture under `root` with the path rules of `paths`. The plan touches no disk.
+export function planFixture(
+  root: string,
+  shape: FixtureShape,
+  seed: number,
+  clock: number,
+  paths: path.PlatformPath = path,
+): FixturePlan {
+  const random = randomFrom(seed);
+  const used = new Set<number>();
+  // Each file takes its own whole second, so no order depends on how a directory lists equal times.
+  const claim = (seconds: number) => {
+    let at = Math.floor(seconds);
+    while (used.has(at)) at--;
+    used.add(at);
+    return at;
+  };
+  const now = Math.floor(clock / 1000);
+  const workspace = paths.join(root, 'workspace');
+  const projects = paths.join(root, 'projects');
+  const codex = paths.join(root, 'codex');
+  const store = paths.join(root, 'store');
+  const project = paths.join(projects, projectSlug(workspace));
+  const relative = (file: string) => paths.relative(root, file).split(paths.sep).join('/');
+  const files: PlannedFile[] = [];
+  const add = (entry: Omit<PlannedFile, 'relative'>) => {
+    const planned = { ...entry, relative: relative(entry.file) };
+    files.push(planned);
+    return planned;
+  };
+
+  const parents: PlannedFile[] = [];
+  for (let index = 0; index < shape.claudeParents; index++) {
+    const id = sessionId(1, index);
+    const age =
+      index === 0 ? SELECTED_AGE_SECONDS : Math.max(MINIMUM_AGE_SECONDS, draw(random, shape.ageDays) * DAY_SECONDS);
+    const large = index > 0 && index <= shape.largeTranscripts;
+    const bytes = index === 0 ? shape.selectedBytes : large ? shape.largeBytes : draw(random, shape.claudeBytes);
+    parents.push(
+      add({
+        kind: 'claude-parent',
+        agent: 'claude',
+        sessionId: id,
+        file: paths.join(project, `${id}.jsonl`),
+        cwd: workspace,
+        at: claim(now - age),
+        fillerBytes: Math.round(bytes),
+        turns: turnsOf(bytes),
+        children: [],
+        prompt: `Parent task ${index}.`,
+        dispatched: false,
+      }),
+    );
+  }
+  // The children go to parents the seed picks, so some parents hold several and most hold none.
+  const childCount = Math.round(shape.claudeParents * shape.childrenPerParent);
+  for (let child = 0; child < childCount; child++) {
+    const parent = parents[Math.floor(random() * parents.length)];
+    const id = `child${child.toString(16).padStart(4, '0')}`;
+    const bytes = Math.round(draw(random, shape.childBytes));
+    parent.children.push(id);
+    add({
+      kind: 'claude-child',
+      agent: 'claude',
+      sessionId: id,
+      file: paths.join(project, parent.sessionId, 'subagents', `agent-${id}.jsonl`),
+      cwd: workspace,
+      at: claim(parent.at + 5 + parent.children.length),
+      fillerBytes: bytes,
+      turns: turnsOf(bytes),
+      children: [],
+      prompt: `Child task ${child}.`,
+      dispatched: false,
+    });
+  }
+
+  const folders = Array.from({ length: shape.otherFolders }, (_, index) =>
+    paths.join(root, 'elsewhere', `folder-${index}`),
+  );
+  const today = Math.floor(now / DAY_SECONDS) * DAY_SECONDS;
+  let workspaceRollouts = 0;
+  // Workspace rollouts fill the day folders first, so each day folder holds one. Every other rollout takes a day that
+  // its age picks among them.
+  const rollout = (kind: FileKind, id: string, cwd: string, quantiles: Quantiles | null, compressed: boolean) => {
+    const inWorkspace = cwd === workspace;
+    const day =
+      inWorkspace && workspaceRollouts < shape.dayFolders
+        ? workspaceRollouts
+        : Math.min(shape.dayFolders - 1, Math.floor(draw(random, shape.ageDays)));
+    if (inWorkspace) workspaceRollouts++;
+    const bytes = quantiles ? Math.round(draw(random, quantiles)) : 0;
+    const turns = turnsOf(bytes);
+    // The rollout starts and ends inside its day, so its name and its folder name the same day.
+    const span = turns * TURN_SECONDS;
+    const room = Math.max(1, DAY_SECONDS - 1200 - span);
+    const at = claim(today - (day + 1) * DAY_SECONDS + 600 + span + Math.floor(random() * room));
+    const name = rolloutName(at - span, id);
+    return add({
+      kind,
+      agent: 'codex',
+      sessionId: id,
+      file: paths.join(codex, ...name.slice(0, 3), compressed ? `${name[3]}.zst` : name[3]),
+      cwd,
+      at,
+      fillerBytes: bytes,
+      turns,
+      children: [],
+      prompt: '',
+      dispatched: false,
+    });
+  };
+  const codexTargets: PlannedFile[] = [];
+  for (let index = 0; index < shape.codexWorkspace; index++)
+    codexTargets.push(rollout('codex-workspace', sessionId(2, index), workspace, shape.codexBytes, false));
+  for (let index = 0; index < shape.collisions; index++)
+    rollout('codex-collision', parents[index].sessionId, workspace, shape.codexBytes, false);
+  for (let index = 0; index < shape.compressedWorkspace; index++)
+    rollout('compressed-workspace', sessionId(4, index), workspace, shape.compressedBytes, true);
+  for (let index = 0; index < shape.compressedUndecodable; index++)
+    rollout('compressed-undecodable', sessionId(6, index), workspace, shape.compressedBytes, true);
+  for (let index = 0; index < shape.compressedTruncated; index++)
+    rollout('compressed-truncated', sessionId(7, index), workspace, shape.compressedBytes, true);
+  for (let index = 0; index < shape.codexOther; index++)
+    rollout('codex-other', sessionId(3, index), folders[index % folders.length], null, false);
+  for (let index = 0; index < shape.compressedOther; index++)
+    rollout('compressed-other', sessionId(5, index), folders[index % folders.length], shape.compressedBytes, true);
+
+  // Claude targets come from the oldest parents, and the requesters from the parents before them.
+  const claudeTargets = parents.slice(parents.length - shape.receiptsClaude);
+  const requesters = parents.slice(0, parents.length - shape.receiptsClaude);
+  const dispatches = [...codexTargets.slice(0, shape.receiptsCodex), ...claudeTargets].map((target, index) => ({
+    requester: requesters[index % requesters.length],
+    target,
+  }));
+  for (const { target } of dispatches) target.dispatched = true;
+  files.sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0));
+  return { root, workspace, projects, codex, store, files, selected: parents[0], dispatches };
+}
+
+// Seeded word text that fills transcripts. Each file reads slices of it at offsets of its own seed.
+const WORDS =
+  'the cache reads each session file and keeps its opening so a later walk skips work that a change did not touch while the panel lists rows by their newest turn and the worker settles discovery before it posts'.split(
+    ' ',
+  );
+const TEXT_BYTES = 4 * 1024 * 1024;
+const FILLER_PIECE = 32 * 1024;
+
+function fillerText(seed: number): string {
+  const random = randomFrom(seed ^ 0x5eed5eed);
+  const words: string[] = [];
+  let length = 0;
+  while (length < TEXT_BYTES) {
+    const word = WORDS[Math.floor(random() * WORDS.length)];
+    words.push(word);
+    length += word.length + 1;
+  }
+  return words.join(' ');
+}
+
+function* fillerOf(text: string, bytes: number, random: () => number): Generator<string> {
+  for (let left = bytes; left > 0; left -= FILLER_PIECE) {
+    const length = Math.min(FILLER_PIECE, left);
+    const start = Math.floor(random() * (text.length - length));
+    yield text.slice(start, start + length);
+  }
+}
+
+// The record of a later turn takes the session id with the turn number in its last group.
+function turnId(id: string, turn: number): string {
+  return `${id.slice(0, 24)}${turn.toString(16).padStart(12, '0')}`;
+}
+
+function* recordsOf(entry: PlannedFile, text: string, random: () => number): Generator {
+  const start = entry.at - entry.turns * TURN_SECONDS;
+  // Dispatched rollouts keep the exec source that `codex exec` writes. Others name the interactive client.
+  const meta = entry.dispatched ? {} : { source: 'cli' };
+  if (entry.kind === 'codex-other') {
+    yield rolloutRecords(entry.sessionId, entry.cwd, start * 1000, true, [], meta).next().value;
+    return;
+  }
+  for (let turn = 0; turn < entry.turns; turn++) {
+    const at = (start + turn * TURN_SECONDS) * 1000;
+    const filler = fillerOf(text, Math.min(TURN_BYTES, entry.fillerBytes - turn * TURN_BYTES), random);
+    const last = turn === entry.turns - 1;
+    if (entry.agent === 'claude')
+      yield* claudeRecords(
+        turn ? turnId(entry.sessionId, turn) : entry.sessionId,
+        entry.cwd,
+        at,
+        0,
+        turn ? [] : entry.children,
+        last ? entry.prompt : `${entry.prompt} Step ${turn + 1}.`,
+        filler,
+        entry.sessionId,
+      );
+    else if (turn) yield* rolloutTurn(turnId(entry.sessionId, turn), at, true, filler);
+    else yield* rolloutRecords(entry.sessionId, entry.cwd, at, true, filler, meta);
+  }
+}
+
+// Serialize records to newline-ended lines in pieces of about a mebibyte.
+function* linesOf(records: Iterable<unknown>): Generator<Buffer> {
+  let pending: string[] = [];
+  let length = 0;
+  for (const record of records) {
+    const line = JSON.stringify(record) + '\n';
+    pending.push(line);
+    length += line.length;
+    if (length >= 1024 * 1024) {
+      yield Buffer.from(pending.join(''), 'utf8');
+      pending = [];
+      length = 0;
+    }
+  }
+  if (pending.length) yield Buffer.from(pending.join(''), 'utf8');
+}
+
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+async function writePlanned(entry: PlannedFile, text: string, random: () => number): Promise<void> {
+  fs.mkdirSync(path.dirname(entry.file), { recursive: true });
+  const lines = linesOf(recordsOf(entry, text, random));
+  if (entry.kind.startsWith('compressed-') && entry.kind !== 'compressed-undecodable') {
+    const codec = zstdCodec();
+    if (!codec) throw new Error('This Node.js has no zstd, so the generator cannot write compressed rollouts.');
+    await pipeline(
+      Readable.from(lines),
+      codec.createZstdCompress({ params: { [codec.level]: CODEX_ZSTD_LEVEL } }),
+      fs.createWriteStream(entry.file, { flags: 'wx' }),
+    );
+    // A truncated rollout ends inside the magic number of a second frame.
+    if (entry.kind === 'compressed-truncated') fs.appendFileSync(entry.file, ZSTD_MAGIC);
+  } else {
+    // An undecodable rollout holds plain lines under the compressed name.
+    const descriptor = fs.openSync(entry.file, 'wx');
+    try {
+      for (const chunk of lines) writeAll(descriptor, chunk);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  }
+  fs.utimesSync(entry.file, entry.at, entry.at);
+}
+
+// Replace every spelling of the fixture root, and the project slug that it starts, with tokens. A path below the root
+// takes forward slashes, so the text reads the same on every platform.
+export function rootNormalizer(root: string): (text: string) => string {
+  const trimmed = root.replace(/[\\/]+$/, '');
+  const spellings = [...new Set(pathSpellings(trimmed))].sort((a, b) => b.length - a.length);
+  const separator = String.raw`(?:\\\\|\\|/)`;
+  const below = new RegExp(`(?:${spellings.map(escapeRegExp).join('|')})((?:${separator}[A-Za-z0-9_.-]+)*)`, 'gi');
+  const slug = new RegExp(escapeRegExp(projectSlug(trimmed)), 'gi');
+  return (text) =>
+    text.replace(below, (_match, tail: string) => `<root>${tail.replace(/\\\\|\\/g, '/')}`).replace(slug, '<slug>');
+}
+
+// Receipt lengths and digests cover bytes that hold the root, so the identity reads them as derived values.
+const DERIVED = /"(sha256|bytes)":("[0-9a-f]{64}"|[0-9]+)/g;
+
+// One fixture identity for one seed, clock and shape, on every platform and under every spelling of the root. It
+// digests each file's normalized relative path, its modification second and its normalized text. A compressed
+// rollout gives its decoded text. A file under the compressed name without the zstd magic number gives its bytes.
+export async function fixtureIdentity(root: string): Promise<string> {
+  const normalize = rootNormalizer(root);
+  const manifest = path.join(root, 'manifest.json');
+  const entries = filesUnder(root)
+    .filter((file) => file !== manifest)
+    .map((file) => ({ file, name: normalize(path.relative(root, file).split(path.sep).join('/')) }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const hash = createHash('sha256');
+  for (const { file, name } of entries) {
+    hash.update(`${name}\0${Math.floor(fs.statSync(file).mtimeMs / 1000)}\0`);
+    const derived = name.startsWith('store/');
+    const lines = lineRewriter((text) => {
+      const moved = normalize(text);
+      return derived ? moved.replace(DERIVED, '"$1":"<derived>"') : moved;
+    });
+    const take = (chunk: Buffer | null) => {
+      if (chunk) hash.update(chunk);
+    };
+    const head = Buffer.alloc(4);
+    const descriptor = fs.openSync(file, 'r');
+    const read = fs.readSync(descriptor, head, 0, 4, 0);
+    fs.closeSync(descriptor);
+    const codec = zstdCodec();
+    if (file.endsWith('.jsonl.zst') && read === 4 && head.equals(ZSTD_MAGIC) && codec) {
+      // A truncated rollout decodes its complete frames and then fails. The identity keeps that text and the failure.
+      await new Promise<void>((resolve, reject) => {
+        const decoder = codec.createZstdDecompress();
+        decoder.on('data', (chunk: Buffer) => take(lines.push(chunk)));
+        decoder.on('end', () => resolve());
+        decoder.on('error', () => {
+          hash.update('\0incomplete');
+          resolve();
+        });
+        fs.createReadStream(file).on('error', reject).pipe(decoder);
+      });
+    } else for await (const chunk of fs.createReadStream(file)) take(lines.push(chunk as Buffer));
+    take(lines.flush());
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export interface GenerateOptions {
+  output: string;
+  shape: FixtureShape;
+  seed?: number;
+  clock?: string;
+}
+
+export interface Generated {
+  root: string;
+  manifest: string;
+  identity: string;
+  files: number;
+  bytes: number;
+}
+
+function sha256Of(file: string): string {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+// Write a fixture that measure.ts and compare.ts accept. The output directory must not exist.
+export async function generateFixture(options: GenerateOptions): Promise<Generated> {
+  const shape = checkShape(options.shape as unknown as Record<string, unknown>);
+  const seed = options.seed ?? DEFAULT_SEED;
+  if (!Number.isSafeInteger(seed) || seed < 0) throw new Error('--seed takes a whole number of at least 0.');
+  const clockText = options.clock ?? DEFAULT_CLOCK;
+  const parsed = Date.parse(clockText);
+  if (!Number.isFinite(parsed)) throw new Error('--clock takes an ISO time.');
+  const clock = Math.floor(parsed / 1000) * 1000;
+  const compressed =
+    shape.compressedWorkspace + shape.compressedOther + shape.compressedTruncated + shape.compressedUndecodable;
+  if (compressed > 0 && !zstdCodec())
+    throw new Error('This Node.js has no zstd, so the generator cannot write compressed rollouts.');
+  const output = path.resolve(options.output);
+  if (fs.existsSync(output)) throw new Error(`The fixture directory already exists: ${output}`);
+  fs.mkdirSync(output, { recursive: true });
+  // The real path keeps an 8.3 short name or a linked temporary directory out of the project slug.
+  const root = fs.realpathSync.native(output);
+  const plan = planFixture(root, shape, seed, clock);
+  fs.mkdirSync(plan.workspace, { recursive: true });
+  fs.mkdirSync(plan.store, { recursive: true });
+  const text = fillerText(seed);
+  for (const [index, entry] of plan.files.entries())
+    await writePlanned(entry, text, randomFrom((seed + (index + 1) * 0x9e3779b1) >>> 0));
+
+  // Seeded launch identifiers and a constant file identity keep the receipt bytes off the disk. The runner binds the
+  // receipts to its own copies with rebindDispatch.
+  let launch = 0;
+  const receipts = new DispatchReceipts(plan.store, process.platform, {}, () => sessionId(8, launch++));
+  for (const [index, dispatch] of plan.dispatches.entries())
+    writeDispatchReceipt(receipts, dispatch, index, { projects: plan.projects, codex: plan.codex });
+  // Write locks and their release marks carry random names, and the freezer leaves them out too.
+  for (const file of filesUnder(receipts.root)) if (DISPATCH_SKIPPED.test(path.basename(file))) fs.rmSync(file);
+  // An accepting intent names the pending file it came from with a random name. The intent takes a seeded name and the
+  // constant identity.
+  let pending = 0;
+  for (const file of filesUnder(receipts.root).filter((name) => name.endsWith('.accepting.json'))) {
+    const intent = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (typeof intent.name === 'string')
+      intent.name = intent.name.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/, sessionId(9, pending++));
+    if (intent.identity) intent.identity = { dev: '0', ino: '0' };
+    fs.writeFileSync(file, JSON.stringify(intent));
+  }
+  rebindDispatch(receipts.root, undefined, () => ({ dev: '0', ino: '0' }));
+  const late = new Set(plan.files.map((entry) => entry.at));
+  let second = Math.floor(clock / 1000) - 1;
+  const stamp = (file: string) => {
+    while (late.has(second)) second--;
+    late.add(second);
+    fs.utimesSync(file, second, second);
+  };
+  const storeFiles = filesUnder(plan.store);
+  for (const file of storeFiles) stamp(file);
+
+  const state = path.join(root, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ showing: plan.selected.sessionId }));
+  stamp(state);
+  const selected = selectSession(plan.projects, plan.workspace, clock);
+  if (!selected || selected.session !== plan.selected.sessionId)
+    throw new Error('The selected session has no newest turn with a prompt and a summary.');
+  const identity = await fixtureIdentity(root);
+
+  const kinds = (kind: FileKind) => plan.files.filter((entry) => entry.kind === kind);
+  const nativeRelative = (file: string) => path.relative(root, file);
+  const sizeOf = (file: string) => fs.statSync(file).size;
+  const reduced = kinds('codex-other').map((entry) => ({
+    file: nativeRelative(entry.file),
+    bytes: sizeOf(entry.file),
+    openingSha256: sha256Of(entry.file),
+  }));
+  const archives: Array<[FileKind, string]> = [
+    ['compressed-workspace', 'copied'],
+    ['compressed-other', 'copied'],
+    ['compressed-undecodable', 'undecodable'],
+    ['compressed-truncated', 'truncated'],
+  ];
+  const rollouts = plan.files
+    .filter((entry) => entry.kind.startsWith('compressed-'))
+    .map((entry) => {
+      const sha256 = sha256Of(entry.file);
+      const bytes = sizeOf(entry.file);
+      const archive = archives.find(([kind]) => kind === entry.kind)![1];
+      return { file: nativeRelative(entry.file), sha256, bytes, frozenBytes: bytes, frozenSha256: sha256, archive };
+    });
+  const all = filesUnder(root);
+  const bytes = all.reduce((sum, file) => sum + sizeOf(file), 0);
+  const dayFolders = new Set(
+    plan.files
+      .filter((entry) => entry.agent === 'codex' && entry.cwd === plan.workspace)
+      .map((entry) => path.dirname(entry.relative)),
+  ).size;
+  const storeBytes = storeFiles.reduce((sum, file) => sum + sizeOf(file), 0);
+  const manifest = path.join(root, 'manifest.json');
+  fs.writeFileSync(
+    manifest,
+    JSON.stringify(
+      {
+        workspace: 'workspace',
+        projects: 'projects',
+        codex: 'codex',
+        store: 'store',
+        state: 'state.json',
+        expectedSelection: { key: selected.key, prompt: selected.prompt, summary: selected.summary },
+        frozen: {
+          at: new Date(clock).toISOString(),
+          files: all.length,
+          bytes,
+          frozenBytes: bytes,
+          reducedBytes: reduced.reduce((sum, entry) => sum + entry.bytes, 0),
+          reduced,
+          compressed: {
+            files: rollouts.length,
+            bytes: rollouts.reduce((sum, entry) => sum + entry.bytes, 0),
+            frozenBytes: rollouts.reduce((sum, entry) => sum + entry.bytes, 0),
+            rewritten: 0,
+            undecodable: kinds('compressed-undecodable').length,
+            truncated: kinds('compressed-truncated').length,
+            rollouts,
+          },
+          dispatch: { files: storeFiles.length, bytes: storeBytes, excluded: 0, prefixes: plan.dispatches.length },
+        },
+        generated: {
+          seed,
+          clock: new Date(clock).toISOString(),
+          shape,
+          identity,
+          zstd: process.versions.zstd ?? null,
+          zstdLevel: CODEX_ZSTD_LEVEL,
+          expected: {
+            claudeParents: kinds('claude-parent').length,
+            claudeChildren: kinds('claude-child').length,
+            largeTranscripts: shape.largeTranscripts,
+            selected: { session: plan.selected.sessionId, bytes: sizeOf(plan.selected.file) },
+            codexWorkspace: kinds('codex-workspace').length,
+            collisions: kinds('codex-collision').length,
+            codexOther: kinds('codex-other').length,
+            otherFolders: new Set(
+              kinds('codex-other')
+                .concat(kinds('compressed-other'))
+                .map((entry) => entry.cwd),
+            ).size,
+            compressedWorkspace: kinds('compressed-workspace').length,
+            compressedOther: kinds('compressed-other').length,
+            compressedUndecodable: kinds('compressed-undecodable').length,
+            compressedTruncated: kinds('compressed-truncated').length,
+            receiptsCodex: plan.dispatches.filter(({ target }) => target.agent === 'codex').length,
+            receiptsClaude: plan.dispatches.filter(({ target }) => target.agent === 'claude').length,
+            dayFolders,
+          },
+        },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  stamp(manifest);
+  // Directory times come last, because each write above moves the time of its directory.
+  const settled = Math.floor(clock / 1000) - 3600;
+  const directories: string[] = [];
+  const walk = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true }))
+      if (entry.isDirectory()) {
+        const inner = path.join(directory, entry.name);
+        walk(inner);
+        directories.push(inner);
+      }
+  };
+  walk(root);
+  for (const directory of directories) fs.utimesSync(directory, settled, settled);
+  return { root, manifest, identity, files: all.length + 1, bytes: bytes + sizeOf(manifest) };
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const value = (flag: string) => {
+    const index = args.indexOf(flag);
+    return index >= 0 ? args[index + 1] : undefined;
+  };
+  const output = value('--output');
+  if (!output) throw new Error('--output names the directory that the generator creates.');
+  const seedText = value('--seed');
+  const generated = await generateFixture({
+    output,
+    shape: readShape(args),
+    seed: seedText === undefined ? undefined : Number(seedText),
+    clock: value('--clock'),
+  });
+  process.stdout.write(`${JSON.stringify(generated)}\n`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename)
+  void main().catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });

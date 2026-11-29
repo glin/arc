@@ -1,0 +1,23 @@
+{
+  "claudeParents": 86,
+  "childrenPerParent": 2.81,
+  "codexWorkspace": 40,
+  "codexOther": 162,
+  "otherFolders": 12,
+  "compressedWorkspace": 240,
+  "compressedOther": 2170,
+  "compressedUndecodable": 4,
+  "compressedTruncated": 4,
+  "receiptsCodex": 24,
+  "receiptsClaude": 6,
+  "collisions": 3,
+  "largeTranscripts": 1,
+  "largeBytes": 204000000,
+  "selectedBytes": 4900000,
+  "dayFolders": 158,
+  "claudeBytes": { "p50": 965000, "p90": 4900000, "max": 24000000 },
+  "childBytes": { "p50": 100000, "p90": 600000, "max": 4000000 },
+  "codexBytes": { "p50": 1240000, "p90": 2350000, "max": 8000000 },
+  "compressedBytes": { "p50": 950000, "p90": 3300000, "max": 16000000 },
+  "ageDays": { "p50": 20, "p90": 90, "max": 157 }
+}
