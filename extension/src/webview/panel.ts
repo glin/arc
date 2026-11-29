@@ -187,7 +187,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   let loadingGeneration = -1;
   // A completed generation stays complete. A failure gives way to later status from its generation, such as an accepted retry.
   let loadingComplete = false;
-  let loadingSourcesChecked = false;
   const acceptedHostMessageCounts = new Map<HostToPanel['type'], number>();
   let scheduledPaint: unknown = null;
   let paintedGeneration = -1;
@@ -705,13 +704,14 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
     },
   });
-  // The session list status line. Once a pending stamp of the generation reports every known source checked, the line names the
-  // dispatched session check and keeps that text. Before that, a stamp that carries a source count shows it, and any other pending
-  // stamp shows the bare text.
+  // A pending status with a positive source count and every known source checked names the dispatched session check.
+  // Other pending statuses show the counter when they carry a source count and the bare text otherwise.
   function loadingText(stamp: { completed?: number; known?: number }): string {
-    if (loadingSourcesChecked) return 'Finishing the session list… checking for dispatched sessions.';
-    return stamp.known
-      ? `Reading sessions… ${(stamp.completed ?? 0).toLocaleString()} of ${stamp.known.toLocaleString()} known sources checked.`
+    const completed = stamp.completed ?? 0;
+    const known = stamp.known ?? 0;
+    if (known > 0 && completed >= known) return 'Finishing the session list… checking for dispatched sessions.';
+    return known
+      ? `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`
       : 'Reading sessions…';
   }
   function applySessionLoading(stamp: {
@@ -726,7 +726,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     if (stamp.generation > loadingGeneration) {
       loadingGeneration = stamp.generation;
       loadingComplete = false;
-      loadingSourcesChecked = false;
       progressStamp = null;
     }
     // A failed stamp hides the line. The host marks every later status of that generation failed too, so the line
@@ -734,10 +733,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     // A held stamp hides the line after the session list has completed, but it stays pending, so its generation still accepts
     // the completion that the startup acknowledgement waits for.
     loadingComplete = stamp.complete === true && stamp.failed !== true;
-    const pending = !stamp.failed && !stamp.complete && !stamp.held;
-    const { completed = 0, known = 0 } = stamp;
-    if (pending && known > 0 && completed >= known) loadingSourcesChecked = true;
-    railRenderer.updateLoading(pending ? loadingText(stamp) : null);
+    railRenderer.updateLoading(stamp.failed || stamp.complete || stamp.held ? null : loadingText(stamp));
   }
 
   const sessionDetails = createSessionDetails(
@@ -1267,8 +1263,10 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           latest.startup = { generation: msg.generation, complete: true };
           acknowledgePaint();
         }
-        // A failed stamp clears the placeholder text.
-        if (startupStatus?.isConnected && !msg.held) startupStatus.textContent = msg.failed ? '' : loadingText(msg);
+        if (startupStatus?.isConnected && !msg.held) {
+          const text = msg.failed || msg.complete ? '' : loadingText(msg);
+          if (startupStatus.textContent !== text) startupStatus.textContent = text;
+        }
       },
       focusProjectSpend: function () {
         projectSpend.focus();

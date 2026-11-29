@@ -3951,7 +3951,8 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     updateLoading(text) {
       loadingStatus.className = text === null ? '' : 'railempty';
       loadingStatus.hidden = text === null;
-      loadingStatus.textContent = text ?? '';
+      const statusText = text ?? '';
+      if (loadingStatus.textContent !== statusText) loadingStatus.textContent = statusText;
     },
     element: nav,
     sashElement: sash,
