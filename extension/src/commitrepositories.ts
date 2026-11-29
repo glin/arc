@@ -422,9 +422,11 @@ export class CommitRepositories {
       .catch(() => {
         if (current()) this.mark(key, stamp, false);
       })
+      // One redraw follows a round of checks, when the last queued check ends.
       .finally(() => {
         this.pending.delete(key);
-        if (!this.pending.size) this.reads.clear();
+        if (this.pending.size) return;
+        this.reads.clear();
         this.changed();
       });
     return this.work;

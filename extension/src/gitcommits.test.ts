@@ -1637,7 +1637,8 @@ test('capture exhaustion refuses repeated work until a newly accepted source rev
     at: f.fresh().at + i,
   }));
   for (const commit of refused) proofs.apply(commit, f.file, []);
-  await vi.waitFor(() => assert.equal(completed, MAX_SOURCE_COMMIT_REPOSITORIES));
+  // One round of checks redraws once.
+  await vi.waitFor(() => assert.equal(completed, 1));
   assert.equal(proofs.snapshot().length, 0);
   const before = f.calls();
   for (let i = 0; i < 20; i++) {
@@ -1645,12 +1646,12 @@ test('capture exhaustion refuses repeated work until a newly accepted source rev
   }
   await settle();
   assert.equal(f.calls(), before);
-  assert.equal(completed, MAX_SOURCE_COMMIT_REPOSITORIES);
+  assert.equal(completed, 1);
   // New revisions replace the allowance instead of accumulating a lifetime query count.
   for (let i = 0; i < MAX_SOURCE_COMMIT_REPOSITORIES; i++) {
     appendFileSync(f.file, '{}\n');
     proofs.apply(f.fresh(), f.file, []);
-    await vi.waitFor(() => assert.equal(completed, MAX_SOURCE_COMMIT_REPOSITORIES + i + 1));
+    await vi.waitFor(() => assert.equal(completed, i + 2));
   }
   f.recover();
   appendFileSync(f.file, '{}\n');
@@ -1684,7 +1685,8 @@ test('global failed checks release admission after source revision and removal',
     }));
   });
   for (const commit of failed) proofs.apply(commit, commit.source.file, []);
-  await vi.waitFor(() => assert.equal(completed, MAX_COMMIT_REPOSITORIES));
+  // One round of checks redraws once.
+  await vi.waitFor(() => assert.equal(completed, 1));
   assert.equal(proofs.snapshot().length, 0);
   const before = f.calls();
   for (const commit of failed) proofs.apply(commit, commit.source.file, []);
@@ -1711,7 +1713,7 @@ test('global failed checks release admission after source revision and removal',
   f.remove();
   for (let i = 1; i < MAX_SOURCE_COMMIT_REPOSITORIES; i++)
     proofs.apply({ ...f.fresh(), at: f.fresh().at + i }, f.file, []);
-  await vi.waitFor(() => assert.equal(completed, MAX_COMMIT_REPOSITORIES + MAX_SOURCE_COMMIT_REPOSITORIES));
+  await vi.waitFor(() => assert.equal(completed, 3));
   const newFile = f.file + '-new';
   writeFileSync(newFile, '{}\n');
   const next = { ...f.fresh(), source: { file: newFile, stamp: commitSourceStamp(newFile)! } };
@@ -1798,7 +1800,8 @@ test('byte-evicted validation checks share admission with saved and pending occu
     })),
   );
   for (const commit of failed.slice(0, -1)) proofs.apply(commit, commit.source.file, []);
-  await vi.waitFor(() => assert.equal(completed, count + 1));
+  // One round of checks redraws once.
+  await vi.waitFor(() => assert.equal(completed, 3));
   hold = true;
   const pending = failed.at(-1)!;
   proofs.apply(pending, pending.source.file, []);
@@ -1807,17 +1810,17 @@ test('byte-evicted validation checks share admission with saved and pending occu
   const refused = { ...f.fresh(), source: { file: refusedFile, stamp: commitSourceStamp(refusedFile)! } };
   proofs.apply(refused, refusedFile, []);
   release();
-  await vi.waitFor(() => assert.equal(completed, count + 2));
+  await vi.waitFor(() => assert.equal(completed, 4));
   await settle();
-  assert.equal(completed, count + 2);
+  assert.equal(completed, 4);
   proofs.prune((file) => file === rows[1].file);
   f.recover();
   appendFileSync(files[0], '{}\n');
   const revised = { ...f.fresh(), source: { file: files[0], stamp: commitSourceStamp(files[0])! } };
   proofs.apply(revised, files[0], []);
-  await vi.waitFor(() => assert.equal(completed, count + 3));
+  await vi.waitFor(() => assert.equal(completed, 5));
   proofs.apply(refused, refusedFile, []);
-  await vi.waitFor(() => assert.equal(completed, count + 4));
+  await vi.waitFor(() => assert.equal(completed, 6));
   assert.ok(proofs.snapshot().some((row) => row.file === refusedFile));
 });
 
@@ -1961,7 +1964,7 @@ test.each(['expiry', 'append'] as const)('a commit group survives a repository c
   try {
     let commits = h.make();
     h.apply(commits);
-    await vi.waitFor(() => assert.equal(h.completed(), 2));
+    await vi.waitFor(() => assert.equal(h.completed(), 1));
     h.apply(commits);
     const before = paneShape(commits, h.owned);
     assert.equal(before.shape.single, false);
@@ -1988,7 +1991,7 @@ test.each(['expiry', 'append'] as const)('a commit group survives a repository c
     // Navigation waits for the check.
     assert.ok(pending.cards.every((card) => card.dir === null));
     h.release();
-    await vi.waitFor(() => assert.equal(h.completed(), 4));
+    await vi.waitFor(() => assert.equal(h.completed(), 2));
     h.apply(commits);
     const after = paneShape(commits, h.owned);
     assert.deepEqual(after.shape, before.shape);
@@ -2005,7 +2008,7 @@ test('a commit group is lost once its repository check fails and stays lost whil
   try {
     const commits = h.make();
     h.apply(commits);
-    await vi.waitFor(() => assert.equal(h.completed(), 2));
+    await vi.waitFor(() => assert.equal(h.completed(), 1));
     h.apply(commits);
     assert.equal(foreignGroup(commits, h.owned), true);
     h.f.remove();
@@ -2014,7 +2017,7 @@ test('a commit group is lost once its repository check fails and stays lost whil
     h.apply(commits);
     assert.equal(foreignGroup(commits, h.owned), true);
     h.release();
-    await vi.waitFor(() => assert.equal(h.completed(), 4));
+    await vi.waitFor(() => assert.equal(h.completed(), 2));
     h.apply(commits);
     const failed = paneShape(commits, h.owned);
     assert.equal(
@@ -2029,7 +2032,7 @@ test('a commit group is lost once its repository check fails and stays lost whil
     h.apply(commits);
     assert.equal(foreignGroup(commits, h.owned), false);
     h.release();
-    await vi.waitFor(() => assert.equal(h.completed(), 6));
+    await vi.waitFor(() => assert.equal(h.completed(), 3));
     // A source append rebinds the row, and the earlier failure keeps its group away until a check passes.
     appendFileSync(h.f.file, '{}\n');
     const rebuilt = h.make();
@@ -2038,9 +2041,88 @@ test('a commit group is lost once its repository check fails and stays lost whil
     h.apply(rebuilt);
     assert.equal(foreignGroup(rebuilt, h.owned), false);
     h.release();
-    await vi.waitFor(() => assert.equal(h.completed(), 8));
+    await vi.waitFor(() => assert.equal(h.completed(), 4));
     h.apply(rebuilt);
     assert.equal(foreignGroup(rebuilt, h.owned), false);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+// A full source of proven commit rows with no change on disk. Each Git call moves the controlled clock by `cost`.
+// Each change redraws every row, as the panel host draws the shown session.
+function checkRounds(cost: number) {
+  const f = observedRepository();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const stop = now + 10 * COMMIT_REPOSITORY_CHECK_MS;
+  const shas = Array.from(
+    { length: MAX_SOURCE_COMMIT_REPOSITORIES },
+    (_, i) => i.toString(16).padStart(8, '0') + 'a'.repeat(32),
+  );
+  const failing = new Set<string>();
+  let calls = 0;
+  let costly = false;
+  let redraws = 0;
+  const commits = shas.map((sha, i) => ({ ...f.fresh(), sha: sha.slice(0, 8), at: f.fresh().at + i }));
+  const draw = () => {
+    for (const commit of commits) proofs.apply(commit, f.file, []);
+  };
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        calls++;
+        if (costly) now += cost;
+        if (args[0] !== 'log') return f.runner.run(dir, args);
+        const sha = shas.find((one) => one.startsWith(args[4]));
+        return sha && !failing.has(sha) ? record(sha, 'Child fix', '2026-09-02T04:08:18Z') : null;
+      },
+    },
+    () => {
+      redraws++;
+      // A loop that never settles ends at a fixed clock, so a failing run still returns.
+      if (now < stop) draw();
+    },
+  );
+  return {
+    root: normalizeFsPath(f.root),
+    commits,
+    proofs,
+    draw,
+    calls: () => calls,
+    redraws: () => redraws,
+    fail: (index: number) => failing.add(shas[index]),
+    // Later Git calls cost time, and the next period starts now.
+    period: () => {
+      costly = true;
+      now += COMMIT_REPOSITORY_CHECK_MS;
+    },
+  };
+}
+
+test('a round of 64 commit repository checks redraws once for each expiry period', async () => {
+  const r = checkRounds(100);
+  try {
+    r.draw();
+    await vi.waitFor(() => assert.equal(r.redraws(), 1));
+    await settle();
+    assert.equal(r.redraws(), 1);
+    assert.ok(r.commits.every((commit) => commit.dir === r.root));
+    for (let period = 1; period <= 3; period++) {
+      if (period === 3) r.fail(5);
+      r.period();
+      r.draw();
+      // The rows keep their group while the round runs, and their directory waits for it.
+      assert.ok(r.commits.every((commit) => commit.repository && commit.dir === null));
+      await vi.waitFor(() => assert.equal(r.redraws(), period + 1));
+      await settle();
+      assert.equal(r.redraws(), period + 1);
+      const proven = r.commits.filter((commit) => commit.dir === r.root);
+      assert.equal(proven.length, period === 3 ? MAX_SOURCE_COMMIT_REPOSITORIES - 1 : MAX_SOURCE_COMMIT_REPOSITORIES);
+    }
+    // A failed check removes its group.
+    assert.equal(r.commits[5].repository, null);
+    assert.equal(r.commits[5].dir, null);
   } finally {
     vi.restoreAllMocks();
   }
