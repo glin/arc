@@ -300,7 +300,21 @@ export interface DispatchRelationshipStep extends DispatchRelationshipAllowance 
   // The root entries that the read found absent. A missing anchor or binding names the entry that publishes it. For a binding
   // in the launch directory, the read does not check that entry.
   absent?: string[];
+  // The final step of a launch whose receipt parsed names what the key index holds for it: the working folder of a
+  // standalone launch, or `never` for a receipt that never links. A read that ends before the parse names nothing.
+  keyed?: { cwd: string } | 'never';
+  // The final step of a launch that the scope of a scan skipped. The scan read no file of the launch.
+  skipped?: true;
 }
+// What the key index holds for one launch: the repository key and the working folder of a standalone launch, in key form,
+// or null for a launch that never links.
+export type DispatchLaunchKey = { repository: string; folder: string } | null;
+// The launches that a receipt scan skips without a read.
+export interface DispatchReceiptScope {
+  skip(launchId: string): boolean;
+}
+const KEY_INDEX_VERSION = 1;
+const KEY_INDEX_BYTES = 64 * 1024 * 1024;
 // The names in the store root by launch ID, sorted and joined, with a slash after a directory name. `complete` is true after
 // the listing read the last entry.
 export interface DispatchRootNames {
@@ -376,6 +390,7 @@ class RelationshipReader {
   cache?: true;
   unread?: { name: string; revision: string };
   absent?: string[];
+  keyed?: { cwd: string } | 'never';
   // True after a path check found no entry.
   missing = false;
   readonly revisions = new Map<string, string | null>();
@@ -557,6 +572,84 @@ export class DispatchReceipts {
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
     return paths.join(paths.dirname(this.root), 'cache', 'dispatch-relationships', `${id}.json`);
   }
+  private keyIndexFile(): string {
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    return paths.join(paths.dirname(this.root), 'cache', 'dispatch-keys.json');
+  }
+  // The launch keys of the index file of this store. The relationships iterator never reads them. A file of another store
+  // identity or another version, or one that does not parse, gives none. An entry that does not validate is left out.
+  readKeyIndex(store = this.storeIdentity()): Map<string, DispatchLaunchKey> {
+    const keys = new Map<string, DispatchLaunchKey>();
+    if (!store) return keys;
+    let value: unknown;
+    try {
+      value = JSON.parse(read(this.keyIndexFile(), KEY_INDEX_BYTES));
+    } catch {
+      return keys;
+    }
+    const index = value as { version?: unknown; store?: unknown; keys?: unknown; launches?: unknown } | null;
+    const roots = index?.keys;
+    if (
+      !index ||
+      typeof index !== 'object' ||
+      index.version !== KEY_INDEX_VERSION ||
+      index.store !== store ||
+      !Array.isArray(roots) ||
+      !roots.every((root) => typeof root === 'string') ||
+      !index.launches ||
+      typeof index.launches !== 'object'
+    )
+      return keys;
+    const at = (position: unknown) =>
+      Number.isSafeInteger(position) && (position as number) >= 0 && (position as number) < roots.length;
+    for (const [id, entry] of Object.entries(index.launches as Record<string, unknown>)) {
+      if (!DISPATCH_ID.test(id)) continue;
+      if (entry === -1) keys.set(id, null);
+      else if (Array.isArray(entry) && entry.length === 2 && entry.every(at))
+        keys.set(id, { repository: roots[entry[0]], folder: roots[entry[1]] });
+    }
+    return keys;
+  }
+  // Adds launch keys to the index file, or returns false when the store cannot be read. The key of a launch never changes,
+  // so the write takes the union with the file as it reads now. Then it drops each launch that `listed`, the IDs of a
+  // complete listing of the store root, lacks.
+  writeKeyIndex(entries: ReadonlyMap<string, DispatchLaunchKey>, listed?: ReadonlySet<string>): boolean {
+    const store = this.storeIdentity();
+    if (!store) return false;
+    const merged = this.readKeyIndex(store);
+    for (const [id, key] of entries) merged.set(id, key);
+    const roots: string[] = [];
+    const positions = new Map<string, number>();
+    const position = (root: string) => {
+      let at = positions.get(root);
+      if (at === undefined) {
+        at = roots.length;
+        roots.push(root);
+        positions.set(root, at);
+      }
+      return at;
+    };
+    const launches: Record<string, [number, number] | -1> = {};
+    for (const id of [...merged.keys()].sort()) {
+      if (listed && !listed.has(id)) continue;
+      const key = merged.get(id)!;
+      launches[id] = key ? [position(key.repository), position(key.folder)] : -1;
+    }
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const home = paths.dirname(this.root);
+    safePath(home);
+    const cache = paths.join(home, 'cache');
+    if (!fs.existsSync(cache)) fs.mkdirSync(cache, { mode: 0o700 });
+    safePath(cache);
+    writeFileAtomically(
+      this.keyIndexFile(),
+      JSON.stringify({ version: KEY_INDEX_VERSION, store, keys: roots, launches }),
+      this.replace,
+      0o600,
+      false,
+    );
+    return true;
+  }
   // Callers publish completed verification separately from receipt discovery.
   checkpointRelationships(): void {
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
@@ -609,6 +702,7 @@ export class DispatchReceipts {
         ...(reference && reader.startup ? { startup: reader.startup } : {}),
         ...(reader.cache ? { cache: reader.cache } : {}),
         ...(reader.absent ? { absent: reader.absent } : {}),
+        ...(reader.keyed ? { keyed: reader.keyed } : {}),
       };
       reader.progress = emptyRelationshipStep();
       return reference;
@@ -622,6 +716,7 @@ export class DispatchReceipts {
         ...(reader.cache ? { cache: reader.cache } : {}),
         ...(reader.unread ? { unread: reader.unread } : {}),
         ...(reader.absent ? { absent: reader.absent } : {}),
+        ...(reader.keyed ? { keyed: reader.keyed } : {}),
       };
       return null;
     } finally {
@@ -629,12 +724,15 @@ export class DispatchReceipts {
     }
   }
   // Each iterator is one epoch. New epochs revisit delayed bindings and changed catalog scope. `root` receives the names of
-  // a complete listing. Without `read`, the iterator lists the root with one step for each entry and reads no launch.
+  // a complete listing. Without `read`, the iterator lists the root with one step for each entry and reads no launch. A
+  // launch that `scope` skips gives one step that names it, after the listing records its names, and the iterator reads no
+  // file of it. Its relationship cache entry stays.
   *relationships(
     catalog: readonly SessionFile[] | (() => readonly SessionFile[]),
     signal?: AbortSignal,
     root?: DispatchRootNames,
     read = true,
+    scope?: DispatchReceiptScope,
   ): RelationshipScan<void> {
     const reader = new RelationshipReader(signal, this.platform);
     const launches = new Set<string>();
@@ -670,6 +768,10 @@ export class DispatchReceipts {
           listed.set(id, [...(listed.get(id) ?? []), entry.isDirectory() ? `${entry.name}/` : entry.name]);
         if (!read || !entry.isDirectory() || !DISPATCH_ID.test(entry.name)) continue;
         launches.add(entry.name);
+        if (scope?.skip(entry.name)) {
+          yield { ...emptyRelationshipStep(), launchId: entry.name, skipped: true };
+          continue;
+        }
         yield* this.relationship(entry.name, catalog, signal);
       }
       if (root) {
@@ -778,6 +880,8 @@ export class DispatchReceipts {
       return null;
     const launch = JSON.parse(text) as DispatchLaunch;
     const options = launch.standalone;
+    // The anchor binds the receipt text, so what the checks below find never changes for this launch.
+    reader.keyed = 'never';
     if (
       launch.launchId !== id ||
       !/^[a-f0-9]{24}$/.test(launch.origin) ||
@@ -790,6 +894,7 @@ export class DispatchReceipts {
       typeof options.agentRun !== 'boolean'
     )
       return null;
+    reader.keyed = typeof options.cwd === 'string' && paths.isAbsolute(options.cwd) ? { cwd: options.cwd } : undefined;
     const requester = { agent: launch.requester.provider, sessionId: launch.requester.id };
     const sessions = () => (typeof catalog === 'function' ? catalog() : catalog);
     const requesterRows = (rows: readonly SessionFile[]) =>

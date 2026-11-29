@@ -272,6 +272,132 @@ test.each(['claude', 'codex'] as const)('verified %s receipt links survive remov
   assert.deepEqual(drainRelationships(restarted.relationships(fx.catalog)), linked);
 });
 
+// Every step of a scan, with the first argument of each filesystem call that names `id`.
+function scanTouching(scan: Generator<DispatchRelationshipStep, unknown, DispatchRelationshipAllowance>, id: string) {
+  const touched: string[] = [];
+  for (const name of [
+    'lstatSync',
+    'statSync',
+    'openSync',
+    'opendirSync',
+    'readFileSync',
+    'existsSync',
+    'unlinkSync',
+  ] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, name) as unknown as { mockImplementation(next: (...args: unknown[]) => unknown): void };
+    spy.mockImplementation((file: unknown, ...args: unknown[]) => {
+      if (String(file).includes(id)) touched.push(`${name} ${String(file)}`);
+      return original(file, ...args);
+    });
+  }
+  syncBuiltinESMExports();
+  const steps: DispatchRelationshipStep[] = [];
+  try {
+    for (let count = 0; count < 100_000; count++) {
+      const next = scan.next({ bytes: 64 * 1024, entries: 1, checks: 1 });
+      if (next.done) return { steps, touched };
+      steps.push(next.value);
+    }
+    return assert.fail('The bounded receipt scan did not finish.');
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  }
+}
+
+test('a launch that the scope skips gives one step, reads no file of it and keeps its relationship cache entry', () => {
+  const cwd = scratch('arc-dispatch-worker-');
+  const fx = relationshipFixture('claude', 'codex', false, cwd);
+  assert.equal(drainRelationships(fx.receipts.relationships(fx.catalog)).length, 1);
+  fx.receipts.checkpointRelationships();
+  const cache = path.join(fx.home, 'cache', 'dispatch-relationships', `${fx.launch.launchId}.json`);
+  assert.ok(fs.existsSync(cache));
+  const root: { names: Map<string, string>; complete: boolean } = { names: new Map(), complete: false };
+  const { steps, touched } = scanTouching(
+    new DispatchReceipts(fx.home).relationships(fx.catalog, undefined, root, true, {
+      skip: (id) => id === fx.launch.launchId,
+    }),
+    fx.launch.launchId,
+  );
+  assert.deepEqual(touched, []);
+  assert.deepEqual(
+    steps.filter((step) => step.launchId === fx.launch.launchId),
+    [{ entries: 0, bytes: 0, checks: 0, launchId: fx.launch.launchId, skipped: true }],
+  );
+  assert.ok(root.complete && root.names.has(fx.launch.launchId), 'the listing lost the names of the skipped launch');
+  assert.ok(fs.existsSync(cache), 'the scan pruned the relationship cache entry of the skipped launch');
+});
+
+test('the final step of a launch names what the key index holds for it', () => {
+  const fx = relationshipFixture('claude', 'codex');
+  const hosted = fx.receipts.reserve({
+    origin,
+    requester: { provider: 'codex', id: session },
+    policy: null,
+    promptSha256: payloadSha256('review'),
+    completion: 'manual',
+    alias: null,
+  });
+  const unmatched = fx.receipts.reserve({
+    ...fx.launch,
+    transport: 'standalone',
+    requester: { provider: 'claude', id: 'dddddddd-1111-2222-3333-444444444444' },
+    standalone: settings(fx.home, { cwd: path.join(fx.home, 'Elsewhere') }),
+  });
+  const keyed = new Map<string, DispatchRelationshipStep['keyed']>();
+  const { steps } = scanTouching(fx.receipts.relationships(fx.catalog), '\0');
+  for (const step of steps) if (step.launchId) keyed.set(step.launchId, step.keyed);
+  assert.equal(keyed.get(hosted.launchId), 'never');
+  assert.deepEqual(keyed.get(unmatched.launchId), { cwd: path.join(fx.home, 'Elsewhere') });
+  assert.ok(
+    steps.some((step) => step.reference),
+    'the linked launch gave no link',
+  );
+  const linked = steps.find((step) => step.reference)!;
+  assert.deepEqual(linked.keyed, { cwd: fx.home });
+});
+
+test('the key index binds its store, keeps the union of writes and drops launches that a complete listing lacks', () => {
+  const fx = relationshipFixture('claude', 'codex');
+  const [one, two, three] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map((part) => `${part}-9999-2222-3333-444444444444`);
+  const a = { repository: '/work/a', folder: '/work/a/src' };
+  const b = { repository: '/work/b', folder: '/work/b' };
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]])), true);
+  // Another window writes its own launches. The union keeps both.
+  new DispatchReceipts(fx.home).writeKeyIndex(new Map([[two, null]]));
+  fx.receipts.writeKeyIndex(new Map([[three, b]]));
+  assert.deepEqual(
+    [...fx.receipts.readKeyIndex()].sort(),
+    [
+      [one, a],
+      [three, b],
+      [two, null],
+    ].sort(),
+  );
+  const file = path.join(fx.home, 'cache', 'dispatch-keys.json');
+  const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(written.version, 1);
+  assert.equal(written.store, fx.receipts.storeIdentity());
+  assert.equal(written.keys.length, 3);
+  assert.equal(written.launches[two], -1);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  fx.receipts.writeKeyIndex(new Map(), new Set([one, three]));
+  assert.deepEqual([...fx.receipts.readKeyIndex().keys()].sort(), [one, three].sort());
+  // A file of another store, another version, or one that does not parse gives no keys.
+  for (const text of [
+    JSON.stringify({ ...written, store: '1:2' }),
+    JSON.stringify({ ...written, version: 2 }),
+    '{"version":1',
+  ]) {
+    fs.writeFileSync(file, text);
+    assert.equal(fx.receipts.readKeyIndex().size, 0, text);
+  }
+  // An entry that does not validate is left out.
+  fs.writeFileSync(file, JSON.stringify({ ...written, launches: { [one]: [0, 9], [three]: [0, 1], nonsense: -1 } }));
+  assert.deepEqual([...fx.receipts.readKeyIndex().keys()], [three]);
+});
+
 test('concurrent verification publications preserve a retained receipt link during validation', () => {
   const cwd = scratch('arc-dispatch-worker-');
   const fx = relationshipFixture('claude', 'codex', false, cwd);
