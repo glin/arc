@@ -2100,7 +2100,7 @@ function checkRounds(cost: number, timers: CommitRepositoryTimers = dateClockRed
   const f = observedRepository();
   let now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
-  const stop = now + 10 * COMMIT_REPOSITORY_CHECK_MS;
+  const stop = now + 30 * COMMIT_REPOSITORY_CHECK_MS;
   const shas = Array.from(
     { length: MAX_SOURCE_COMMIT_REPOSITORIES },
     (_, i) => i.toString(16).padStart(8, '0') + 'a'.repeat(32),
@@ -2424,6 +2424,117 @@ test('a click on the first row just after a slow round of 64 checks starts opens
   }
 });
 
+test('a click during the tail of a round with several second tries opens as soon as its own check ends', async () => {
+  const f = observedRepository();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const shas = Array.from({ length: 4 }, (_, i) => i.toString(16).padStart(8, '0') + 'c'.repeat(32));
+  const logs = new Map<string, number>();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  // After the first round, rows 1 to 3 fail their next commit read, and their second tries wait for `gate`.
+  let costly = false;
+  let redraws = 0;
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        if (args[0] !== 'log') return f.runner.run(dir, args);
+        const index = shas.findIndex((one) => one.startsWith(args[4]));
+        if (index < 0) return null;
+        const read = costly ? (logs.get(shas[index]) ?? 0) + 1 : 0;
+        if (costly) logs.set(shas[index], read);
+        if (index > 0 && read === 1) return null;
+        if (index > 0 && read === 2) await gate;
+        return record(shas[index], 'Child fix', '2026-09-02T04:08:18Z');
+      },
+    },
+    () => redraws++,
+    undefined,
+    spacedRedraws,
+  );
+  const pending = () => (proofs as unknown as { pending: Map<string, unknown> }).pending.size;
+  const commits = shas.map((sha, i) => ({ ...f.fresh(), sha: sha.slice(0, 8), at: f.fresh().at + i }));
+  try {
+    for (const commit of commits) proofs.apply(commit, f.file, []);
+    await vi.waitFor(() => assert.equal(redraws, 1));
+    costly = true;
+    now += COMMIT_REPOSITORY_CHECK_MS;
+    for (const commit of commits) proofs.apply(commit, f.file, []);
+    // The first row passes, and the second try of the second row waits while two more second tries queue behind it.
+    await vi.waitFor(() => assert.equal(logs.get(shas[1]), 2));
+    assert.equal(pending(), 3);
+    now += COMMIT_REPOSITORY_CHECK_MS;
+    assert.strictEqual(proofs.openableDir(commits[0]), null);
+    let opened: string | null | undefined = undefined;
+    const clicks = [proofs.openable(commits[0]), proofs.openable(commits[0])];
+    void clicks[0].then((dir) => (opened = dir));
+    await vi.waitFor(() => assert.strictEqual(opened, normalizeFsPath(f.root)));
+    assert.deepEqual(await Promise.all(clicks), [normalizeFsPath(f.root), normalizeFsPath(f.root)]);
+    // Two clicks share one check of their row, and the second tries still wait.
+    assert.equal(logs.get(shas[0]), 2);
+    assert.equal(pending(), 3);
+    assert.equal(redraws, 1);
+    release();
+    await vi.waitFor(() => assert.equal(redraws, 2));
+    assert.equal(pending(), 0);
+    proofs.apply(commits[0], f.file, [], false);
+    assert.ok(commits.every((commit) => commit.dir === normalizeFsPath(f.root)));
+    assert.deepEqual(
+      shas.map((sha) => logs.get(sha)),
+      [2, 2, 2, 2],
+    );
+  } finally {
+    release();
+    vi.restoreAllMocks();
+  }
+});
+
+test('a failing check that ends after dispose starts no further Git command', async () => {
+  const f = observedRepository();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  let release = () => {};
+  let gate: Promise<void> | null = null;
+  let calls = 0;
+  let redraws = 0;
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        calls++;
+        if (gate && args[0] === 'log') {
+          await gate;
+          return null;
+        }
+        return f.runner.run(dir, args);
+      },
+    },
+    () => redraws++,
+    undefined,
+    spacedRedraws,
+  );
+  try {
+    const commit = f.fresh();
+    proofs.apply(commit, f.file, []);
+    await vi.waitFor(() => assert.equal(redraws, 1));
+    now += COMMIT_REPOSITORY_CHECK_MS;
+    gate = new Promise<void>((resolve) => (release = resolve));
+    const before = calls;
+    proofs.apply(commit, f.file, []);
+    // The check holds its commit read while Arc closes, and the read then fails.
+    await vi.waitFor(() => assert.equal(calls - before, 2));
+    proofs.dispose();
+    release();
+    for (let i = 0; i < 4; i++) await checksOf(proofs);
+    await settle();
+    assert.equal(calls - before, 2);
+    assert.equal((proofs as unknown as { pending: Map<string, unknown> }).pending.size, 0);
+    assert.equal(redraws, 1);
+  } finally {
+    release();
+    vi.restoreAllMocks();
+  }
+});
+
 test.each([
   ['once', 1],
   ['twice', 2],
@@ -2506,19 +2617,15 @@ test('two rows whose checks alternate between failure and pass in a slow round o
   const drain = async () => {
     for (let i = 0; pending() && i < 8; i++) await checksOf(r.proofs);
   };
-  try {
-    r.draw();
-    await drain();
-    assert.equal(r.redraws(), 1);
-    // The first row fails at its odd reads and the second row at its even reads.
-    r.alternate(0, 1);
-    r.alternate(1, 0);
+  // One expiry period of checks. The panel host polls every 5 s and collects only when a redraw raised the held count.
+  // The cap ends a span that never rests.
+  const span = async () => {
     r.period();
-    const before = r.calls();
+    const calls = r.calls();
+    const logs = r.logs();
     let collecting = 1;
     r.draw();
-    // The panel host polls every 5 s and collects only when a redraw raised the held count. The cap ends a span that never rests.
-    for (let poll = 0; poll < 120; poll++) {
+    for (let poll = 0; poll < 60; poll++) {
       await drain();
       r.advance(5_000);
       const due = timer.due;
@@ -2531,25 +2638,36 @@ test('two rows whose checks alternate between failure and pass in a slow round o
       r.draw();
     }
     await drain();
-    const detail = JSON.stringify({ collecting, logs: r.logs(), calls: r.calls() - before });
+    const reads = r.logs().map((count, i) => count - logs[i]);
+    const detail = JSON.stringify({ collecting, reads, calls: r.calls() - calls });
     assert.equal(pending(), 0, detail);
     assert.equal(timer.due, null, detail);
     // Each check runs at most two Git commands, and each key gets at most two checks for each collecting refresh.
     assert.ok(
-      r.logs().every((reads) => reads <= 2 * collecting),
+      reads.every((count) => count <= 2 * collecting),
       detail,
     );
-    assert.ok(r.calls() - before <= 2 * 2 * MAX_SOURCE_COMMIT_REPOSITORIES * collecting, detail);
+    assert.ok(r.calls() - calls <= 2 * 2 * MAX_SOURCE_COMMIT_REPOSITORIES * collecting, detail);
     assert.equal(collecting, 1, detail);
-    assert.ok(
-      r.logs().every((reads, i) => reads === (i === 0 ? 2 : 1)),
-      detail,
-    );
     assert.ok(
       r.commits.every((commit) => commit.dir === r.root),
       detail,
     );
     assert.equal(r.proofs.heldChecks, 0);
+    return reads;
+  };
+  try {
+    r.draw();
+    await drain();
+    assert.equal(r.redraws(), 1);
+    // The first row fails at its odd reads and the second row at its even reads.
+    r.alternate(0, 1);
+    r.alternate(1, 0);
+    // In the first span the first row fails once and passes at its second try. The second row passes at once.
+    const rest = Array<number>(MAX_SOURCE_COMMIT_REPOSITORIES - 2).fill(1);
+    assert.deepEqual(await span(), [2, 1, ...rest]);
+    // In the second span both rows fail at their first read and pass at their second try.
+    assert.deepEqual(await span(), [2, 2, ...rest]);
   } finally {
     vi.restoreAllMocks();
   }

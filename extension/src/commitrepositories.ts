@@ -167,6 +167,8 @@ export class CommitRepositories {
   private readonly round = new Set<string>();
   // The keys whose failed check joined the running round once more. The set empties with `round`.
   private readonly retried = new Set<string>();
+  // The check that a click on an out-of-date row starts outside the running round, one for each key.
+  private readonly clicks = new Map<string, Promise<void>>();
   private readonly sourceRevisions = new Map<string, { stamp: RelationshipStamp }>();
   private work: Promise<void> = Promise.resolve();
   private readonly reads = new Map<string, { until: number; answer: Promise<string | null> }>();
@@ -245,8 +247,9 @@ export class CommitRepositories {
   }
 
   // A row keeps the result of its last check while its source revision and directories match. With `check` false, `apply`
-  // skips the validation of saved proofs, and capture and rebind still queue Git work. A checking draw queues an
-  // out-of-date row once in each round of checks. A failed check joins its round once more.
+  // skips the validation of saved proofs, and capture and rebind still queue Git work. The redraw at the end of a round
+  // draws with `check` false. A checking draw queues an out-of-date row once in each round of checks. A failed check
+  // joins its round once more.
   apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
@@ -372,8 +375,13 @@ export class CommitRepositories {
       sameDirectory(row.common);
     if (!intact) return null;
     // The open waits for the checks of this key alone, including a second try after a failure, not for the rest of its round.
-    await this.check(key, source.stamp, row, grown);
-    await this.pending.get(key);
+    // A key with no queued check in a running round gets a click check that runs beside the round.
+    if (this.clicks.has(key) || (this.pending.size && !this.pending.has(key)))
+      await this.click(key, source.stamp, row, grown);
+    else {
+      await this.check(key, source.stamp, row, grown);
+      await this.pending.get(key);
+    }
     const checked = this.checked.get(key);
     return checked?.valid &&
       sameRelationshipStamp(checked.stamp, source.stamp) &&
@@ -393,9 +401,9 @@ export class CommitRepositories {
     );
   }
 
-  private mark(key: string, stamp: RelationshipStamp, valid: boolean): void {
+  private mark(key: string, stamp: RelationshipStamp, valid: boolean, round = true): void {
     this.checked.set(key, { stamp, valid, until: Date.now() + COMMIT_REPOSITORY_CHECK_MS });
-    this.round.add(key);
+    if (round) this.round.add(key);
     this.failed.delete(key);
     if (valid) return;
     this.failed.add(key);
@@ -443,17 +451,63 @@ export class CommitRepositories {
     return `${normalizeFsPath(file)}|${occurrence}`;
   }
 
-  // Validates a saved row. A failed check joins the end of the queue once more in its round, with fresh Git reads.
+  // Validates a saved row. A failed check joins the end of the queue once more in its round. The second try drops the
+  // held Git reads of its row when it starts, and it never starts after `dispose`.
   private check(key: string, stamp: RelationshipStamp, row: VerifiedCommitRepository, grown = false): Promise<void> {
     const read = async (current: () => boolean) => {
       const valid = await this.validate(row, grown);
       if (current()) this.mark(key, stamp, valid);
     };
     return this.queue(key, row.file, stamp, read, () => {
-      for (const args of [IDENTITY_ARGS, exactCommitArgs(row.sha)])
-        this.reads.delete(JSON.stringify([normalizeFsPath(row.root.path), args]));
-      void this.queue(key, row.file, stamp, read);
+      void this.queue(key, row.file, stamp, async (current) => {
+        if (this.disposed) return;
+        this.forget(row);
+        await read(current);
+      });
     });
+  }
+
+  // Validates a saved row outside the queue, so the open of a click waits for no other key. A failed check runs once
+  // more with fresh Git reads. The key joins the running round only when a round still runs at the end of the check.
+  private click(key: string, stamp: RelationshipStamp, row: VerifiedCommitRepository, grown: boolean): Promise<void> {
+    const held = this.clicks.get(key);
+    if (held) return held;
+    const current = this.revision(row.file, stamp);
+    const job = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt) {
+          if (this.disposed) return;
+          this.forget(row);
+        }
+        const valid = await this.validate(row, grown).catch(() => false);
+        if (!current()) return;
+        this.mark(key, stamp, valid, this.pending.size > 0);
+        if (valid) return;
+      }
+    })().finally(() => {
+      this.clicks.delete(key);
+      if (!this.pending.size) this.requestRedraw();
+    });
+    this.clicks.set(key, job);
+    return job;
+  }
+
+  // Drops the held identity and commit reads of a row.
+  private forget(row: VerifiedCommitRepository): void {
+    for (const args of [IDENTITY_ARGS, exactCommitArgs(row.sha)])
+      this.reads.delete(JSON.stringify([normalizeFsPath(row.root.path), args]));
+  }
+
+  // The test that a job of `file` still belongs to the source revision that it started under.
+  private revision(file: string, stamp: RelationshipStamp): () => boolean {
+    const source = normalizeFsPath(file);
+    let revision = this.sourceRevisions.get(source);
+    if (!revision) {
+      revision = { stamp };
+      this.sourceRevisions.set(source, revision);
+    }
+    const held = revision;
+    return () => this.sourceRevisions.get(source) === held;
   }
 
   private queue(
@@ -465,13 +519,7 @@ export class CommitRepositories {
   ): Promise<void> {
     const queued = this.pending.get(key);
     if (queued) return queued;
-    const source = normalizeFsPath(file);
-    let revision = this.sourceRevisions.get(source);
-    if (!revision) {
-      revision = { stamp };
-      this.sourceRevisions.set(source, revision);
-    }
-    const current = () => this.sourceRevisions.get(source) === revision;
+    const current = this.revision(file, stamp);
     this.work = this.work
       .then(async () => {
         if (current()) await read(current);
@@ -483,7 +531,7 @@ export class CommitRepositories {
       .finally(() => {
         this.pending.delete(key);
         const failed = this.checked.get(key);
-        if (retry && current() && failed && !failed.valid && !this.retried.has(key)) {
+        if (retry && !this.disposed && current() && failed && !failed.valid && !this.retried.has(key)) {
           this.retried.add(key);
           retry();
         }
