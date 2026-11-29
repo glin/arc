@@ -146,6 +146,8 @@ export const CARD_ACTIONS = {
   // Prefix the running duration in a compact row hover. hoverMore follows the folded-label count, as in +2 more.
   hoverFor: 'for',
   hoverMore: 'more',
+  // Leads the start time of a running session in a session list row hint.
+  hoverStarted: 'Started',
   // The back-to-top control uses the same visible text and accessible name.
   toTop: 'Back to the top',
   hiddenEmpty: 'Every session is archived.',

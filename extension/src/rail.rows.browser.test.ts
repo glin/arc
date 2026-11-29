@@ -5,8 +5,15 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { FIXTURE_CLOCK, NOW, pageHtml, themed } from './panelfixture.ts';
-import { RAIL_MIN_WIDTH, RAIL_ROW_STEP, subagentsHintDetail } from './view/rail.ts';
-import { formatRelativeShort } from './view/time.ts';
+import {
+  RAIL_MIN_WIDTH,
+  RAIL_ROW_STEP,
+  railCacheState,
+  railCacheTitle,
+  subagentsHintDetail,
+  type RailCacheSpan,
+} from './view/rail.ts';
+import { formatRelative, formatRelativeShort } from './view/time.ts';
 import { newSessionKeyshortcut } from './view/launcher.ts';
 import {
   type RailCard,
@@ -373,6 +380,122 @@ test('running rail cards show a minute duration with the recorded clock hover', 
     await browser.close();
   }
 });
+
+// A compact row's time draws no native title, and a pointer over the row opens the row's hover
+// card. The card names the clock time and the cache time left. The panel clock keeps the card, the row
+// description and a Full row's hint detail and description current through the cache countdown
+// and its expiry.
+test(
+  'a compact row opens one hover with its clock line, which the clock keeps current',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no installed Edge or Chrome, so the rail page was not measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      const failures: string[] = [];
+      page.on('pageerror', (error) => failures.push(String(error)));
+      // s2 runs subagents, so its Full row carries a hint with its cache line in the detail and the description.
+      const shown = payload(
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        new Map([['s2', 'subagents']]),
+        new Map(),
+        [],
+        new Map([['s2', 2]]),
+      );
+      type CachedCard = RailCard & { absolute: string; cache: RailCacheSpan };
+      const card = shown.rail.find((candidate) => candidate.id === 's1') as CachedCard;
+      const busy = shown.rail.find((candidate) => candidate.id === 's2') as CachedCard;
+      await openPage(page, shown, FIXTURE_CLOCK, { railFilter: '' });
+      // The pinned group and the time group both draw s1. Read the first occurrence.
+      const row = page.locator('[data-control="rail:s1"]').first();
+      const when = row.locator('.railwhen');
+      const density = async (value: string) => {
+        await page.locator('[data-control="railfilters"]').click();
+        await page.locator(`[data-control="raildensity:${value}"]`).click();
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(`document.getElementById('rail').dataset.density === ${JSON.stringify(value)}`);
+      };
+      // Each clock step below stays inside every row's age band and cache state, so no row
+      // redraws and only the in-place cache writer can move the cache lines.
+      const cacheOnly = async (from: number, to: number) => {
+        for (const cached of [card, busy]) {
+          assert.notEqual(railCacheTitle(cached.cache, to), railCacheTitle(cached.cache, from));
+          assert.equal(railCacheState(cached.cache, to), railCacheState(cached.cache, from));
+        }
+        assert.equal(formatRelative(card.at, to), formatRelative(card.at, from));
+        await page.clock.setFixedTime(to);
+      };
+      assert.equal(await when.getAttribute('title'), card.absolute, 'a comfortable idle row lost its time title');
+
+      const fullLines = (at: number) =>
+        `[...document.querySelectorAll('[data-control="rail:s2"]')].every((node) =>
+          [node.dataset.hintDetail, node.dataset.hintDescription].every((text) =>
+            (text ?? '').split('\\n').includes(${JSON.stringify(railCacheTitle(busy.cache, at))})))`;
+      await page.waitForFunction(fullLines(FIXTURE_CLOCK), undefined, { timeout: 5_000 });
+      const step = FIXTURE_CLOCK + 30_000;
+      await cacheOnly(FIXTURE_CLOCK, step);
+      await page.waitForFunction(fullLines(step), undefined, { timeout: 5_000 });
+
+      // A whole minute moves the ages, so the list redraws at that clock time.
+      const minute = FIXTURE_CLOCK + 60_000;
+      await page.clock.setFixedTime(minute);
+      await page.waitForFunction(
+        `document.querySelector('[data-control="rail:s1"] .railwhen').textContent === ${JSON.stringify(formatRelative(card.at, minute))}`,
+        undefined,
+        { timeout: 5_000 },
+      );
+      await density('compact');
+      assert.equal(
+        await when.evaluate((node) => (node as HTMLElement).title),
+        '',
+        'a compact row time kept its native title',
+      );
+      assert.equal(await page.locator('[data-control="rail:s1"] title').count(), 0, 'a compact bolt kept its title');
+      // A real pointer over the row name opens the card that carries the clock time.
+      await row.locator('.railname').hover({ timeout: 5_000 });
+      const hover = (line: string | null) =>
+        `(() => {
+        const pop = document.getElementById('hintpop');
+        const body = pop.querySelector('.hintbody');
+        return !pop.hidden && pop.classList.contains('hintcard') &&
+          body.querySelector('.hintname')?.textContent === ${JSON.stringify(card.name ?? card.label)} &&
+          body.querySelector('.hinttime')?.textContent === ${JSON.stringify(`Last active ${card.absolute}`)} &&
+          (body.querySelector('.hintcache')?.textContent ?? null) === ${JSON.stringify(line)};
+      })()`;
+      await page.waitForFunction(hover(railCacheTitle(card.cache, minute)), undefined, { timeout: 5_000 });
+
+      const later = minute + 30_000;
+      await cacheOnly(minute, later);
+      await page.waitForFunction(hover(railCacheTitle(card.cache, later)), undefined, { timeout: 5_000 });
+      assert.equal(
+        await row.getAttribute('data-hint-description'),
+        railCacheTitle(card.cache, later),
+        'the row description kept the earlier cache time',
+      );
+      await page.clock.setFixedTime(card.cache.expiresAt + 60_000);
+      await page.waitForFunction(hover(null), undefined, { timeout: 5_000 });
+
+      await density('comfortable');
+      assert.equal(
+        await when.getAttribute('title'),
+        card.absolute,
+        'a comfortable idle row did not regain its time title',
+      );
+      assert.deepEqual(failures, []);
+    } finally {
+      await browser.close();
+    }
+  },
+);
 
 test(
   'rail rows keep identity through insertion and ordering, and focus follows a row to its new section',
@@ -1589,10 +1712,16 @@ test(
       }
       assert.ok(compact.hint, 'a compact card had no hover for the figures, labels and agent word it drops');
 
-      // Compact rows link only descriptions absent from their accessible names. Plain rows have none. Subagent rows retain their state explanation.
+      // Compact rows link only descriptions absent from their accessible names. Plain rows link only their cache time left. Subagent rows retain their state explanation.
 
       const plainCard = await described('s2');
-      assert.equal(plainCard.described, null, 'a compact card with only dropped words kept a linked description');
+      const plainCache = (shown.rail.find((candidate) => candidate.id === 's2') as RailCard & { cache: RailCacheSpan })
+        .cache;
+      assert.equal(
+        plainCard.described,
+        railCacheTitle(plainCache, FIXTURE_CLOCK),
+        'a compact card linked words its name already says, or lost its cache time left',
+      );
       // Compact row hints show the row's figures and cost warning without the detailed cost explanation.
 
       const hoverCard = (await page.evaluate(`(() => {

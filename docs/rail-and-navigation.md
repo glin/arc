@@ -28,7 +28,7 @@ The heading's turns hover includes session span, available compaction counts, an
 
 Save `railDensity` beside `railWidth`, outside saved filters and views. `webview/rail.ts` owns the Rows controls. `view/rail.ts` owns density-specific ages and hover content.
 
-[Session list focus](panel-accessibility.md#session-list-focus) owns accessible names and read-only figures and labels. Compact hovers show at most eight labels before `+N more`. [Hints](panel-accessibility.md#hints) defines platform delays. Accessible descriptions omit metadata already in the name but retain subagent or background-command explanations.
+[Session list focus](panel-accessibility.md#session-list-focus) owns accessible names and read-only figures and labels. Compact hovers show at most eight labels before `+N more`. Under the meta line, a compact hover names the last activity time, with the start time while the row draws a duration. The next line gives the cache time left while the bolt shows. The meta line names what is unsent in full. [Hints](panel-accessibility.md#hints) defines platform delays. Accessible descriptions omit metadata already in the name. They retain subagent or background-command explanations, the running start time, the cache time left, and the figure details of a Full row without the amounts the name holds. The panel clock rewrites the cache time left in a row hint and in an open hover.
 
 ### Labels
 
