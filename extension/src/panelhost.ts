@@ -1839,6 +1839,8 @@ export class PanelProvider implements vscode.Disposable {
   private compressedRenderSeen = false;
   // True once a store request carried the backfill start.
   private compressedBackfillSent = false;
+  // Twins whose saved revision differs from the file before the first complete render. Their rows join at that render.
+  private compressedRowsAtRender: Set<string> | null = null;
   // Whether the startup record holds the `completeRender` stage.
   private completeRenderRecorded = false;
   // Row-file names whose entry changed since the last list merged them, and the last walk that the rows join.
@@ -5548,6 +5550,13 @@ export class PanelProvider implements vscode.Disposable {
         this.armCompressedFollow();
       }
       this.resumeCompressedAdoptions();
+      const waiting = this.compressedRowsAtRender;
+      this.compressedRowsAtRender = null;
+      if (waiting?.size) {
+        for (const twin of waiting)
+          if (this.compressedFacts.has(twin)) (this.compressedRowsDirty ??= new Set()).add(twin);
+        this.offerCompressedRows();
+      }
     }
   }
 
@@ -6152,6 +6161,12 @@ export class PanelProvider implements vscode.Disposable {
     if (this.adoptionsUnsettled.has(plain)) return null;
     const stat = readRolloutStat(twin);
     if (!stat?.isFile || !entry.threadId) return null;
+    // Before the first complete render, an entry lists only at the saved revision of its file. A file replaced at the
+    // same path waits for that render, as the backfill does.
+    if (!this.compressedRenderSeen && (entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)) {
+      (this.compressedRowsAtRender ??= new Set()).add(twin);
+      return null;
+    }
     return {
       agent: 'codex',
       file: twin,
