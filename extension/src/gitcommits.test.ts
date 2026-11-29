@@ -66,6 +66,12 @@ const spacedRedraws = {
   setTimeout: () => assert.fail('a spaced round waited for its redraw'),
   clearTimeout: () => {},
 };
+// Redraw spacing on the mocked `Date.now` of a test that moves the wall clock through check periods.
+const dateClockRedraws = {
+  now: () => Date.now(),
+  setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
+  clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
 
 const REPO = 'C:/Users/dev/Projects/work/arc';
 const TREE = 'C:/Users/dev/arc-worktrees/usage-model-bucket';
@@ -1887,9 +1893,14 @@ test.each(['object', 'association'] as const)(
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let completed = 0;
-    const proofs = new CommitRepositories(f.runner, () => {
-      completed++;
-    });
+    const proofs = new CommitRepositories(
+      f.runner,
+      () => {
+        completed++;
+      },
+      undefined,
+      spacedRedraws,
+    );
     const first = f.fresh();
     proofs.apply(first, f.file, []);
     await vi.waitFor(() => assert.equal(completed, 1));
@@ -2113,6 +2124,8 @@ function checkRounds(cost: number) {
       // A loop that never settles ends at a fixed clock, so a failing run still returns.
       if (now < stop) draw(false);
     },
+    undefined,
+    dateClockRedraws,
   );
   return {
     root: normalizeFsPath(f.root),
@@ -2335,9 +2348,14 @@ test.each(['pending', 'expired', 'pruned', 'retargeted', 'replaced'] as const)(
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let completed = 0;
-    const proofs = new CommitRepositories(f.runner, () => {
-      completed++;
-    });
+    const proofs = new CommitRepositories(
+      f.runner,
+      () => {
+        completed++;
+      },
+      undefined,
+      spacedRedraws,
+    );
     const commit = f.fresh();
     proofs.apply(commit, f.file, []);
     assert.equal(proofs.openableDir(commit), undefined);
