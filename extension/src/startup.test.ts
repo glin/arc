@@ -3715,7 +3715,7 @@ function completeDiscoveryHarness(
       ${names.includes('repositoryCommits') ? '' : 'repositoryCommits = new RepositoryCommits({ run: async () => null }, () => {});'}
       _showing = null; selections = []; messages = []; partial = []; catalog = null; drawnCards = [];
       coverageRevision = 0; enumeratedAdmissionComplete = true; claudeChildren = []; compressedRollouts = new Set();
-      compressedLoadPending = false; compressedRenderSeen = true; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
+      compressedLoadPending = false; compressedRenderSeen = false; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
       authoritativeCatalog = null; attachmentHandoffs = new Set(); titles = new Map();
       metadataRevision = 0; drawnMetadataRevision = 0; startupProgressAt = 0;
       derivedCacheCheckpointState = { markChanged() {} };
@@ -13238,7 +13238,7 @@ function adoptionHarness(extraScope: Record<string, unknown> = {}) {
       isHiddenThread,
       ...extraScope,
     },
-    ['runPendingWatch', 'unknownPathShapeOf', 'loadCompressedFacts'],
+    ['runPendingWatch', 'unknownPathShapeOf', 'loadCompressedFacts', 'browserPainted'],
   );
   const { provider } = harness;
   provider.performanceCounters = new PanelPerformanceCounters();
@@ -13320,6 +13320,8 @@ async function adoptedPair(extraScope: Record<string, unknown> = {}) {
   fs.utimesSync(plain, mtime, mtime);
   await releaseAll(provider.refresh(true));
   assert.deepEqual(files(), [plain]);
+  // Adoptions wait for the first complete render, which the panel acknowledges.
+  provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'completeRender');
   provider.titles.set(plain, {
     label: 'Keep me',
     fullLabel: 'Keep me',
@@ -13437,9 +13439,12 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     });
     assert.equal(provider.titles.get(plain)?.label, 'Keep me', 'a stopped adoption discarded the plain title');
     assert.equal(provider.compressedFacts.has(twin), false, 'an entry that never reached the disk was applied');
-    // The restart keeps the path through the checkpoint and retries after the load.
+    // The restart keeps the path through the checkpoint. The retry runs at the first complete render after the load.
     provider.adoptionDurable = true;
+    provider.compressedRenderSeen = false;
     await provider.loadCompressedFacts(provider.compressedStorePaths());
+    assert.equal(provider.adoptionsUnsettled.get(plain)?.running, false, 'the retry ran before the complete render');
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'completeRender');
     await vi.waitFor(() =>
       assert.equal(provider.adoptionsUnsettled.size, 0, 'the restart did not settle the adoption'),
     );
@@ -13959,7 +13964,7 @@ test('the load of the stores waits for the first paint and the pass, holds Proje
 });
 
 test('saved compressed rows reach the panel after the first list paint while discovery runs', async () => {
-  const { provider, posted, entryOf } = await batchApplyHarness(pollScope, ['browserPainted']);
+  const { provider, posted, entryOf } = await batchApplyHarness(pollScope, ['browserPainted', 'continueDiscovery']);
   const { entry } = entryOf('saved-thread');
   const requests: { kind: string }[] = [];
   provider.progressiveWorker = {
@@ -13980,7 +13985,25 @@ test('saved compressed rows reach the panel after the first list paint while dis
     claudeChildrenDiscovered: true,
   });
   provider.activityFor = (session: SessionFile) => session.mtimeMs;
+  // The continuation holds the refresh slot until a request asks it to yield. Its reply leaves discovery pending. Later
+  // discovery requests answer as the harness does.
+  let reply: (discovered: boolean) => void = () => {};
+  const prepare = provider.prepareClaudeChildren;
+  let held = false;
+  provider.prepareClaudeChildren = (...args: unknown[]) => {
+    if (held) return prepare.apply(provider, args);
+    held = true;
+    return new Promise<boolean>((resolve) => (reply = resolve));
+  };
+  const shownAtYield: boolean[] = [];
+  provider.progressiveWorker.yieldDiscovery = () => {
+    shownAtYield.push(posted.some((ids) => ids.includes('saved-thread')));
+    reply(false);
+  };
   try {
+    const continuation: Promise<void> = provider.continueDiscovery();
+    const slot = provider.discoveryContinuation;
+    assert.ok(slot, 'the continuation did not take the slot');
     provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
     await vi.waitFor(() =>
       assert.ok(
@@ -13988,9 +14011,13 @@ test('saved compressed rows reach the panel after the first list paint while dis
         'the saved compressed row waited for the first complete render',
       ),
     );
+    assert.deepEqual(shownAtYield, [false], 'the compressed-facts refresh did not make the continuation yield once');
+    await continuation;
+    assert.notEqual(provider.discoveryContinuation, slot, 'the continuation kept the slot');
     assert.equal(provider.compressedRenderSeen, false);
     assert.equal(provider.dispatchDiscoveryPending, true, 'discovery completed before the row');
   } finally {
+    provider.dispatchDiscoveryPending = false;
     clearTimeout(provider.compressedFollowTimer);
     provider.compressedFollowTimer = null;
   }
@@ -14054,6 +14081,10 @@ test('after an early load the backfill and the adoptions wait for the first comp
       COMPRESSED_OPENINGS_STORE,
       arcHome,
       readRolloutStat,
+      // An adoption past its gate reads these, so a removed gate fails at the assertion of this test.
+      compressedPairKey,
+      compressedSpendDisplayFiles,
+      normalizeSpendFile,
     },
     ['browserPainted', 'projectSpendBusy', 'invalidateProjectSpendSnapshot'],
   );
@@ -14109,6 +14140,10 @@ test('after an early load the backfill and the adoptions wait for the first comp
     // A complete walk starts an adoption through this method.
     await provider.adoptCompressedTwin('w.jsonl', 'w.jsonl.zst');
     assert.equal(walkHeld.running, false, 'a walk adoption ran before the first complete render');
+    assert.ok(
+      requests.every((request) => request.kind !== 'compressed-adopt'),
+      'a walk adoption asked the worker before the first complete render',
+    );
     assert.deepEqual(adopted, [], 'an adoption resumed before the first complete render');
     await vi.advanceTimersByTimeAsync(5_000);
     assert.equal(requests.length, 1, 'a store poll ran before its time');
