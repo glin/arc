@@ -957,12 +957,14 @@ async function executeCompressedLoad(
   const backfill = compressedBackfills.get(request.stores.facts);
   const facts = polled.filter((entry) => (!entry.nameOnly || entry.unreadable) && !backfill?.published(entry));
   const nameOnly = polled.filter((entry) => entry.nameOnly && !entry.unreadable).map((entry) => entry.file);
-  const held = heldCompressedNames.get(request.stores.facts);
+  if (request.backfill) startCompressedBackfill(request.stores, request.backfill, follower);
+  const held = compressedBackfills.has(request.stores.facts)
+    ? heldCompressedNames.get(request.stores.facts)
+    : undefined;
   if (held) {
     heldCompressedNames.delete(request.stores.facts);
     noteCompressedNames(held, request.stores);
   }
-  if (request.backfill) startCompressedBackfill(request.stores, request.backfill, follower);
   const last = await postCompressedBatches(facts, signal, (batch) =>
     acknowledge?.({ kind: 'compressed-load', entries: batch, done: false }),
   );
@@ -976,12 +978,10 @@ async function executeCompressedLoad(
   };
 }
 
-// One backfill per store directory. A list of names that arrives before the first load waits for it, so the first
-// load and the backfill both start after the first render and the first pass.
+// One backfill per store directory. A list of names that arrives before the backfill starts waits for it. The host sends
+// the backfill start after the first complete render, and the worker starts it after the follower read the store.
 const compressedBackfills = new Map<string, CompressedBackfill>();
 const heldCompressedNames = new Map<string, readonly string[]>();
-// The last complete list of names per store, which a backfill that starts later takes.
-const compressedNames = new Map<string, readonly string[]>();
 
 function readerWaits(): boolean {
   return !!activeKinds.window || !!activeKinds.page;
@@ -1018,24 +1018,21 @@ function startCompressedBackfill(
     },
   });
   compressedBackfills.set(stores.facts, backfill);
-  const names = compressedNames.get(stores.facts);
-  if (names) backfill.setNames(names);
 }
 
-// `held` means the list waits for the first load, and `recorded` means the worker took it.
+// `held` means the list waits for the backfill start, and `recorded` means the worker took it.
 function noteCompressedNames(
   list: readonly string[],
   stores: import('./compressedstore').CompressedStorePaths,
 ): 'held' | 'recorded' {
-  // The first load reads the store after the first render and the first pass, so a list before it waits.
-  if (!compressedFollowers.has(stores.facts)) {
+  // A list before the backfill start waits for it, and a newer list replaces the held one. The record then compares
+  // the list with every name of the store that the follower read.
+  const backfill = compressedBackfills.get(stores.facts);
+  if (!backfill) {
     heldCompressedNames.set(stores.facts, list);
     return 'held';
   }
-  // A first load in its store read still holds an older list, and this one replaces it.
-  heldCompressedNames.delete(stores.facts);
-  compressedNames.set(stores.facts, list);
-  compressedBackfills.get(stores.facts)?.setNames(list);
+  backfill.setNames(list);
   // The record holds the worker for up to one slice, so it starts after the reply.
   setImmediate(() => {
     void recordCompressedNames(list, compressedHolder(stores.facts), {
@@ -3477,7 +3474,6 @@ parentPort?.on(
       for (const backfill of compressedBackfills.values()) backfill.dispose();
       compressedBackfills.clear();
       heldCompressedNames.clear();
-      compressedNames.clear();
       parentPort?.postMessage({ storesReleased: true });
       return;
     }

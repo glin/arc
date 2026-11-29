@@ -17945,8 +17945,8 @@ test.skipIf(!zstdCompress)(
     const twin = `${plain}.zst`;
     const first = `${JSON.stringify({ type: 'session_meta', timestamp: '2026-08-25T12:00:00Z', payload: { id, cwd: root } })}\n`;
     fs.writeFileSync(twin, zstdCompress!(Buffer.from(first)));
+    // The list also names a rollout that no file holds, so the backfill leaves its name-only line in place.
     const other = path.join(root, `rollout-2026-08-26T12-00-00-${id.replace(/1a92/, '2b93')}.jsonl.zst`);
-    fs.writeFileSync(other, zstdCompress!(Buffer.from(first)));
     const mtime = new Date(1_700_000_000_000);
     fs.utimesSync(twin, mtime, mtime);
     const stores = { facts: path.join(root, 'facts'), openings: path.join(root, 'openings') };
@@ -17999,6 +17999,12 @@ test.skipIf(!zstdCompress)(
           compressedStores: stores,
         } as never,
         3,
+        signal,
+      );
+      // The names wait for the backfill start.
+      await worker.run(
+        { kind: 'compressed-load', stores, backfill: { workspace: root, roots: [root], launch: 'one' } },
+        4,
         signal,
       );
       await vi.waitFor(() => {
@@ -18337,14 +18343,12 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
     assert.equal(decodes, 0, 'a list before the first load decoded a rollout');
     await worker.run({ kind: 'compressed-load', stores }, 2, signal);
     assert.equal(decodes, 0, 'a load without the backfill field started the backfill');
-    // The first load releases the list it waited for.
-    await vi.waitFor(() =>
-      assert.equal(
-        readCompressedStore(stores.facts).entries.get(pair.compressed)?.nameOnly,
-        true,
-        'the held list was lost',
-      ),
+    assert.equal(
+      readCompressedStore(stores.facts).entries.has(pair.compressed),
+      false,
+      'a load without the backfill field recorded the held list',
     );
+    // The backfill start releases the list it waited for.
     await worker.run(
       {
         kind: 'compressed-load',
@@ -19528,15 +19532,15 @@ test.skipIf(!zstdCompress)(
   },
 );
 
-// The first load waits on its store read. A list that a request records in that wait is newer than the list the load holds.
-test.skipIf(!zstdCompress)('a list recorded during the first store read replaces the held list', async () => {
+// The first load waits on its store read. A list that arrives in that wait is newer than the list the worker holds.
+test.skipIf(!zstdCompress)('a list that arrives during the first store read replaces the held list', async () => {
   const pair = compressedRolloutPair();
   const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
   const poll = 'const polled = await follower.poll();';
   assert.equal(source.split(poll).length - 1, 1, 'The store poll did not match');
   const deferred = source.replace(
     poll,
-    `while (!compressedNames.has(request.stores.facts)) await new Promise((resolve) => setImmediate(resolve));${poll}`,
+    `while (heldCompressedNames.get(request.stores.facts)?.[0] === 'older.jsonl.zst') await new Promise((resolve) => setImmediate(resolve));${poll}`,
   );
   const published: CompressedFactEntry[] = [];
   const worker = new ProgressiveWorker(
@@ -19570,15 +19574,57 @@ test.skipIf(!zstdCompress)('a list recorded during the first store read replaces
       2,
       signal,
     );
-    const recorded: any = await worker.run(pass([pair.compressed]), 3, signal);
-    assert.equal(recorded?.value.compressedNames, 'recorded');
+    const newer: any = await worker.run(pass([pair.compressed]), 3, signal);
+    assert.equal(newer?.value.compressedNames, 'held', 'a list during the first store read did not wait');
     const loaded: any = await load;
-    assert.equal(loaded?.value.heldNamesRecorded, undefined, 'the first load applied the older held list');
+    assert.equal(loaded?.value.heldNamesRecorded, 1, 'the first load did not record the newer list');
     await vi.waitFor(() => assert.equal(published.length, 1, 'the backfill did not publish the newer list'));
     assert.equal(published[0].file, pair.compressed);
   } finally {
     worker.stop();
     fs.rmSync(pair.directory, { recursive: true, force: true });
+  }
+});
+
+// The host sends the backfill start after the first complete render. A list before it writes no name to the store.
+test('a list before the backfill start writes nothing and records once after it', async () => {
+  const directory = tempDir('worker-held-names-');
+  const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
+  const absent = path.join(directory, 'compressed', 'rollout-absent.jsonl.zst');
+  const writes: number[] = [];
+  const worker = new ProgressiveWorker(source, undefined, undefined, undefined, undefined, undefined, (bytes) =>
+    writes.push(bytes),
+  );
+  const signal = new AbortController().signal;
+  const pass = () =>
+    ({
+      kind: 'claude-children',
+      parents: [],
+      repositoryRoots: [directory],
+      compressed: [absent],
+      compressedStores: stores,
+    }) as never;
+  const backfill = { workspace: directory, roots: [directory], launch: 'one' };
+  try {
+    const before: any = await worker.run(pass(), 1, signal);
+    assert.equal(before?.value.compressedNames, 'held');
+    const early: any = await worker.run({ kind: 'compressed-load', stores }, 2, signal);
+    assert.equal(early?.value.heldNamesRecorded, undefined, 'a load without the backfill start recorded the list');
+    const read: any = await worker.run(pass(), 3, signal);
+    assert.equal(read?.value.compressedNames, 'held', 'a list after the first store read did not wait');
+    await worker.run({ kind: 'compressed-load', stores }, 4, signal);
+    assert.deepEqual(writes, [], 'a list before the backfill start wrote to the store');
+    const started: any = await worker.run({ kind: 'compressed-load', stores, backfill }, 5, signal);
+    assert.equal(started?.value.heldNamesRecorded, 1, 'the backfill start did not record the held list');
+    await vi.waitFor(() => assert.ok(writes.length > 0, 'the held list reached no store write'));
+    const again: any = await worker.run({ kind: 'compressed-load', stores, backfill }, 6, signal);
+    assert.equal(again?.value.heldNamesRecorded, undefined, 'the held list was recorded twice');
+    const names = (await new CompressedStoreFollower(stores.facts).poll()).filter((entry) => entry.file === absent);
+    assert.equal(names.length, 1, 'the store does not hold the name');
+    assert.ok(names[0].nameOnly, 'the store holds facts for an absent name');
+  } finally {
+    worker.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
