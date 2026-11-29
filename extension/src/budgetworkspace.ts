@@ -56,7 +56,7 @@ export interface BudgetWorkspace {
   addCollisions(at: number): void;
 }
 
-function randomFrom(seed: number): () => number {
+export function randomFrom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -67,7 +67,7 @@ function randomFrom(seed: number): () => number {
   };
 }
 
-function sessionId(kind: number, index: number): string {
+export function sessionId(kind: number, index: number): string {
   return `${kind.toString(16).padStart(8, '0')}-${index.toString(16).padStart(4, '0')}-4000-8000-000000000000`;
 }
 
@@ -75,9 +75,9 @@ function stamp(at: number): string {
   return new Date(at).toISOString();
 }
 
-function writeRecords(file: string, records: unknown[], at: number): void {
+function writeRecords(file: string, records: Iterable<unknown>, at: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  fs.writeFileSync(file, Array.from(records, (record) => JSON.stringify(record)).join('\n') + '\n');
   fs.utimesSync(file, new Date(at), new Date(at));
 }
 
@@ -86,7 +86,19 @@ function appendRecords(file: string, records: unknown[], at: number): void {
   fs.utimesSync(file, new Date(at), new Date(at));
 }
 
-function claudeRecords(id: string, cwd: string, at: number, padding: number, childIds: string[], prompt: string) {
+// One Claude turn. Each filler text becomes an assistant step before the closing reply, so a transcript can reach a size
+// without a longer prompt. A later turn of a session passes its own `id` for the record and the session's id as
+// `session`.
+export function* claudeRecords(
+  id: string,
+  cwd: string,
+  at: number,
+  padding: number,
+  childIds: string[],
+  prompt: string,
+  filler: Iterable<string> = [],
+  session = id,
+): Generator {
   const launches = childIds.flatMap((child, index) => [
     {
       type: 'assistant',
@@ -105,39 +117,70 @@ function claudeRecords(id: string, cwd: string, at: number, padding: number, chi
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu-${index}`, content: 'Done.' }] },
     },
   ]);
-  return [
-    {
-      type: 'user',
-      uuid: id,
-      sessionId: id,
-      cwd,
-      timestamp: stamp(at),
-      message: { role: 'user', content: `${prompt} ${'x'.repeat(padding)}` },
-    },
-    ...launches,
-    {
+  yield {
+    type: 'user',
+    uuid: id,
+    sessionId: session,
+    cwd,
+    timestamp: stamp(at),
+    message: { role: 'user', content: `${prompt} ${'x'.repeat(padding)}` },
+  };
+  yield* launches;
+  let step = 0;
+  for (const text of filler)
+    yield {
       type: 'assistant',
-      timestamp: stamp(at + 40),
+      timestamp: stamp(at + 30),
       message: {
-        id: `${id}-reply`,
+        id: `${id}-step-${step++}`,
         role: 'assistant',
         model: 'claude-sonnet-4-6',
-        content: 'Complete.',
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 1000, output_tokens: 200 },
+        content: [{ type: 'text', text }],
       },
+    };
+  yield {
+    type: 'assistant',
+    timestamp: stamp(at + 40),
+    message: {
+      id: `${id}-reply`,
+      role: 'assistant',
+      model: 'claude-sonnet-4-6',
+      content: 'Complete.',
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 1000, output_tokens: 200 },
     },
-  ];
+  };
 }
 
-function rolloutRecords(id: string, cwd: string, at: number, complete: boolean) {
-  return [
-    { type: 'session_meta', timestamp: stamp(at), payload: { id, cwd, source: 'exec', model_provider: 'openai' } },
-    { type: 'event_msg', timestamp: stamp(at + 1), payload: { type: 'user_message', message: 'Review the work.' } },
-    { type: 'event_msg', timestamp: stamp(at + 2), payload: { type: 'task_started', turn_id: id } },
-    { type: 'turn_context', timestamp: stamp(at + 3), payload: { turn_id: id, model: 'gpt-6-sol' } },
-    ...(complete ? rolloutEnd(id, at + 4) : []),
-  ];
+// The opening record of a Codex rollout and its first turn, which takes the session's id.
+export function* rolloutRecords(
+  id: string,
+  cwd: string,
+  at: number,
+  complete: boolean,
+  filler: Iterable<string> = [],
+  meta: Record<string, unknown> = {},
+): Generator {
+  yield {
+    type: 'session_meta',
+    timestamp: stamp(at),
+    payload: { id, cwd, source: 'exec', model_provider: 'openai', ...meta },
+  };
+  yield* rolloutTurn(id, at, complete, filler);
+}
+
+// One Codex turn. Each filler text becomes a reasoning item inside the turn.
+export function* rolloutTurn(turn: string, at: number, complete: boolean, filler: Iterable<string> = []): Generator {
+  yield { type: 'event_msg', timestamp: stamp(at + 1), payload: { type: 'user_message', message: 'Review the work.' } };
+  yield { type: 'event_msg', timestamp: stamp(at + 2), payload: { type: 'task_started', turn_id: turn } };
+  yield { type: 'turn_context', timestamp: stamp(at + 3), payload: { turn_id: turn, model: 'gpt-6-sol' } };
+  for (const text of filler)
+    yield {
+      type: 'response_item',
+      timestamp: stamp(at + 3),
+      payload: { type: 'reasoning', summary: [], content: [{ type: 'reasoning_text', text }] },
+    };
+  if (complete) yield* rolloutEnd(turn, at + 4);
 }
 
 function rolloutEnd(id: string, at: number) {
@@ -155,6 +198,57 @@ function rolloutEnd(id: string, at: number) {
     },
     { type: 'event_msg', timestamp: stamp(at + 1), payload: { type: 'task_complete', turn_id: id } },
   ];
+}
+
+// Reserve one standalone dispatch from `requester` to `target`, and record the target's startup and session.
+export function writeDispatchReceipt(
+  receipts: DispatchReceipts,
+  { requester, target }: BudgetDispatch,
+  index: number,
+  roots: { projects: string; codex: string },
+): void {
+  const { launchId } = receipts.reserve({
+    origin: 'a'.repeat(24),
+    requester: { provider: requester.agent, id: requester.sessionId },
+    policy: null,
+    promptSha256: payloadSha256('Review the assigned work.'),
+    completion: 'manual',
+    alias: null,
+    transport: 'standalone',
+    standalone: {
+      provider: target.agent,
+      command: target.agent,
+      args: [],
+      cwd: target.cwd,
+      model: 'test',
+      effort: 'high',
+      name: `Review ${index}`,
+      agentRun: true,
+      background: false,
+      env: {
+        [`${ARC_IDENTITY.environmentPrefix}PROJECTS_ROOT`]: roots.projects,
+        [`${ARC_IDENTITY.environmentPrefix}CODEX_ROOT`]: roots.codex,
+      },
+      sessionHint: null,
+      logAlias: null,
+      deadlineMs: 1000,
+    },
+  });
+  const bytes = fs.readFileSync(target.file);
+  const opening = bytes.subarray(0, bytes.indexOf(10) + 1);
+  const stat = fs.statSync(target.file, { bigint: true });
+  const ancestor = path.dirname(target.file);
+  const directory = fs.statSync(ancestor, { bigint: true });
+  receipts.startup(launchId, {
+    file: target.file,
+    identity: `${stat.dev}:${stat.ino}`,
+    ancestor,
+    directory: `${directory.dev}:${directory.ino}`,
+    cwd: fs.realpathSync.native(target.cwd),
+    bytes: opening.length,
+    sha256: payloadSha256(opening.toString()),
+  });
+  receipts.standaloneSession(launchId, target.sessionId);
 }
 
 // Writes the workspace beneath `root`.
@@ -211,48 +305,7 @@ export function budgetWorkspace(root: string, seed = BUDGET_SEED, clock = BUDGET
   for (let index = 0; index < DISPATCHES; index++) {
     const requester = parents[COLLISIONS + index];
     const target = rollouts[COLLISIONS + index];
-    const { launchId } = receipts.reserve({
-      origin: 'a'.repeat(24),
-      requester: { provider: requester.agent, id: requester.sessionId },
-      policy: null,
-      promptSha256: payloadSha256('Review the assigned work.'),
-      completion: 'manual',
-      alias: null,
-      transport: 'standalone',
-      standalone: {
-        provider: target.agent,
-        command: target.agent,
-        args: [],
-        cwd: target.cwd,
-        model: 'test',
-        effort: 'high',
-        name: `Review ${index}`,
-        agentRun: true,
-        background: false,
-        env: {
-          [`${ARC_IDENTITY.environmentPrefix}PROJECTS_ROOT`]: projects,
-          [`${ARC_IDENTITY.environmentPrefix}CODEX_ROOT`]: codexSessions,
-        },
-        sessionHint: null,
-        logAlias: null,
-        deadlineMs: 1000,
-      },
-    });
-    const bytes = fs.readFileSync(target.file);
-    const opening = bytes.subarray(0, bytes.indexOf(10) + 1);
-    const stat = fs.statSync(target.file, { bigint: true });
-    const ancestor = path.dirname(target.file);
-    const directory = fs.statSync(ancestor, { bigint: true });
-    receipts.startup(launchId, {
-      file: target.file,
-      identity: `${stat.dev}:${stat.ino}`,
-      ancestor,
-      directory: `${directory.dev}:${directory.ino}`,
-      cwd: fs.realpathSync.native(target.cwd),
-      bytes: opening.length,
-      sha256: payloadSha256(opening.toString()),
-    });
-    receipts.standaloneSession(launchId, target.sessionId);
+    writeDispatchReceipt(receipts, { requester, target }, index, { projects, codex: codexSessions });
     dispatches.push({ requester, target });
   }
   // A directory takes a time of the fixed clock, so a poll that compares its time reads no move.

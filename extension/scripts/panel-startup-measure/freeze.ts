@@ -73,27 +73,30 @@ export function refuseUnsafeSource(root: string): void {
   walk(root);
 }
 
-function escapeRegExp(text: string): string {
+export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // Rewrite each spelling of a source path to the same spelling of its frozen path. A longer name such as `arc-tools`
 // beside `arc` keeps its text.
+// The spellings of one path in transcript text: native, escaped for JSON, with forward slashes, and the MSYS form of a
+// drive path.
+export function pathSpellings(file: string): string[] {
+  const forward = file.replace(/\\/g, '/');
+  const drive = /^([A-Za-z]):\//.exec(forward);
+  return [
+    file,
+    file.replace(/\\/g, '\\\\'),
+    forward,
+    ...(drive ? [`/${drive[1].toLowerCase()}/${forward.slice(3)}`] : []),
+  ];
+}
+
 export function pathRewriter(pairs: Array<[string, string]>): (text: string) => string {
-  const spellings = (file: string): string[] => {
-    const forward = file.replace(/\\/g, '/');
-    const drive = /^([A-Za-z]):\//.exec(forward);
-    return [
-      file,
-      file.replace(/\\/g, '\\\\'),
-      forward,
-      ...(drive ? [`/${drive[1].toLowerCase()}/${forward.slice(3)}`] : []),
-    ];
-  };
   const map = new Map<string, string>();
   for (const [from, to] of pairs) {
-    const sources = spellings(path.resolve(from).replace(/[\\/]+$/, ''));
-    const targets = spellings(path.resolve(to).replace(/[\\/]+$/, ''));
+    const sources = pathSpellings(path.resolve(from).replace(/[\\/]+$/, ''));
+    const targets = pathSpellings(path.resolve(to).replace(/[\\/]+$/, ''));
     sources.forEach((source, index) => {
       if (!map.has(source.toLowerCase())) map.set(source.toLowerCase(), targets[index]);
     });
@@ -105,7 +108,7 @@ export function pathRewriter(pairs: Array<[string, string]>): (text: string) => 
 }
 
 // fs.writeSync can accept fewer bytes than it was given, so write until the whole buffer is out.
-function writeAll(descriptor: number, bytes: Buffer): void {
+export function writeAll(descriptor: number, bytes: Buffer): void {
   for (let offset = 0; offset < bytes.length;) {
     const written = fs.writeSync(descriptor, bytes, offset, bytes.length - offset);
     if (written <= 0) throw new Error('The fixture file accepted no bytes.');
@@ -119,7 +122,7 @@ function keepTimes(source: string, target: string): void {
 }
 
 // Rewrite text in newline-bounded pieces, so that no path is split between two pieces.
-function lineRewriter(rewrite: (text: string) => string) {
+export function lineRewriter(rewrite: (text: string) => string) {
   let pending: Buffer[] = [];
   const state = { changed: false };
   const convert = (bytes: Buffer): Buffer => {
@@ -214,9 +217,9 @@ const zstd: {
   constants: typeof zlib.constants & { ZSTD_c_compressionLevel?: number };
 } = zlib;
 // Codex writes its compressed rollouts at zstd level 3.
-const CODEX_ZSTD_LEVEL = 3;
+export const CODEX_ZSTD_LEVEL = 3;
 
-function zstdCodec() {
+export function zstdCodec() {
   const { createZstdCompress, createZstdDecompress } = zstd;
   const level = zstd.constants.ZSTD_c_compressionLevel;
   if (!createZstdCompress || !createZstdDecompress || level === undefined) return null;
@@ -323,7 +326,7 @@ function copyOpening(
   return { bytes: fs.statSync(source).size, openingSha256: createHash('sha256').update(head).digest('hex') };
 }
 
-function filesUnder(root: string): string[] {
+export function filesUnder(root: string): string[] {
   const out: string[] = [];
   const walk = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -378,7 +381,7 @@ export function selectSession(
 }
 
 // Process output, supervision tokens, and write locks stay out of a fixture. Discovery reads none of them.
-const DISPATCH_SKIPPED = /\.(log|lock|released)$/i;
+export const DISPATCH_SKIPPED = /\.(log|lock|released)$/i;
 const DISPATCH_PROCESS_FILES = new Set(['monitor.json', 'output-monitor.json', 'observation.json']);
 const CREDENTIAL_KEY = /token|secret|password|credential|cookie|bearer|api[_-]?key|authorization/i;
 
@@ -484,19 +487,22 @@ function openingPrefix(file: string, bytes: number): string | null {
   }
 }
 
+function fileIdentity(file: string): { dev: string; ino: string } {
+  const stat = fs.statSync(file, { bigint: true });
+  return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+
 // Bind a copied dispatch store to the identities of its own files. A copy gets new device and inode numbers, and the
 // receipt reader refuses a receipt whose recorded identity differs, after fewer checks than an accepted receipt costs.
-// `rewrite` moves transcript paths when the run reads its transcripts from another root.
+// `rewrite` moves transcript paths when the run reads its transcripts from another root. `identity` reads the device
+// and inode of a file. A generated fixture passes a constant, so its bytes do not depend on the disk.
 export function rebindDispatch(
   root: string,
   rewrite?: (text: string) => string,
+  identity: (file: string) => { dev: string; ino: string } = fileIdentity,
 ): { anchors: number; witnesses: number; openings: number } {
   const counts = { anchors: 0, witnesses: 0, openings: 0 };
   if (!fs.existsSync(root)) return counts;
-  const identity = (file: string) => {
-    const stat = fs.statSync(file, { bigint: true });
-    return { dev: String(stat.dev), ino: String(stat.ino) };
-  };
   const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file, 'utf8'), 'utf8').digest('hex');
   const update = (file: string, change: (value: Record<string, unknown>) => boolean) => {
     let value: Record<string, unknown>;
