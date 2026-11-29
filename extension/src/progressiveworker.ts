@@ -311,6 +311,10 @@ export interface DiscoveryCharges
   receiptScanReuseUnlinkedFile?: number;
   receiptScanReuseUnlinkedPath?: number;
   receiptScanReuseUnlinkedOpening?: number;
+  // Launches that the receipt scan skipped because the key index places them outside the repository scope, and launches
+  // that the worker added to the key index.
+  receiptLaunchesSkippedByScope?: number;
+  receiptKeysIndexed?: number;
   // Each reused scan that followed a moved store or owed launches. A young follow reads the store at once, while a store
   // directory is too young to prove a revision. An unproved reused scan saw the revision move or read none. Root and cache
   // name the part that the follow read.

@@ -142,6 +142,7 @@ import {
   dispatchRevisionModifiedAt,
   dispatchStartupRevision,
   joinedStoreRevision,
+  type DispatchLaunchKey,
   type DispatchRelationshipStop,
   type DispatchRootNames,
   type DispatchStartupRevision,
@@ -157,6 +158,7 @@ import {
 } from './compressedstore';
 import { CompressedBackfill, DiscoveryQueue } from './compressedbackfill';
 import { folderMatcher } from './transcript';
+import { canonicalFolderKey, relatesToScope, repositoryKeyRoot, repositoryScopeKeys } from './repositorykey';
 import {
   announceCompressedDecodes,
   COMPRESSED_ROLLOUT_NAME,
@@ -344,8 +346,94 @@ interface ReceiptScan {
   // Each launch that a reused scan kept from the completed scan and has not sent to be read again, with true when the launch
   // ended without a link in the completed scan. A fresh scan holds none.
   reuseClasses: Map<string, boolean>;
+  // Each launch that the scope of the scan skipped without a read. A scope change reads again each one that it no longer skips.
+  skipped: Set<string>;
+  // The repository key and the folder of each repository root of the scan, in key form.
+  scopeKeys: string[];
+  // The skips since the consumer last counted them.
+  skips: number;
+  // The listing whose names `rootNames` holds. Only a complete listing drops a launch from the key index.
+  rootListing: { complete: boolean };
 }
 let receiptScan: ReceiptScan | null = null;
+// The key index of a receipt store, by launch ID, loaded when a scan opens at the first store entry. A launch that it lacks
+// is read in full.
+let receiptKeys: { store: string; launches: Map<string, DispatchLaunchKey> } | null = null;
+// What the reads of launches that the index lacks found, by launch ID. The worker resolves and records them after a complete
+// reply.
+const pendingReceiptKeys = new Map<string, { store: string; keyed: { cwd: string } | 'never' }>();
+// True when the scope of a scan skips a launch. A launch that the index lacks is read. A launch that never links is skipped.
+// Any other launch is skipped when neither its repository nor its working folder equals, lies inside or contains a path of
+// the scope.
+function receiptLaunchSkipped(scan: ReceiptScan, launchId: string): boolean {
+  const key = receiptKeys?.store === scan.storeIdentity ? receiptKeys.launches.get(launchId) : undefined;
+  if (key === undefined) return false;
+  return key === null || !relatesToScope([key.repository, key.folder], scan.scopeKeys);
+}
+// Records a skipped launch. The scan holds nothing else of it, so it owes no read, holds no link and never counts as deleted.
+function skipReceiptLaunch(scan: ReceiptScan, launchId: string): void {
+  scan.skipped.add(launchId);
+  scan.skips++;
+  for (const held of [
+    scan.launches,
+    scan.references,
+    scan.startups,
+    scan.stops,
+    scan.unread,
+    scan.absent,
+    scan.reuseRetries,
+    scan.reuseClasses,
+  ])
+    held.delete(launchId);
+  for (const held of [scan.owed, scan.visited, scan.read, scan.cacheLaunches]) held.delete(launchId);
+}
+// Sets the scope of a scan from repository roots. Each skipped launch that the new scope does not skip is read again before
+// the scan completes.
+function rescopeReceiptScan(scan: ReceiptScan, roots: readonly string[]): void {
+  scan.scopeKeys = repositoryScopeKeys(roots, scan.store.platform);
+  for (const launchId of [...scan.skipped]) {
+    if (receiptLaunchSkipped(scan, launchId)) continue;
+    scan.skipped.delete(launchId);
+    retryReceiptLaunch(scan, launchId);
+  }
+}
+// Resolves the pending keys of a store after a complete reply, once for each working folder, and records them in the index
+// and its file. The file drops the launches that a complete listing of the root lacks.
+function indexReceiptKeys(scan: ReceiptScan, scope: string): void {
+  const pending = [...pendingReceiptKeys].filter(([, value]) => value.store === scan.storeIdentity);
+  if (!pending.length) return;
+  for (const [launchId] of pending) pendingReceiptKeys.delete(launchId);
+  setImmediate(() => {
+    const platform = scan.store.platform;
+    const folders = new Map<string, DispatchLaunchKey>();
+    const entries = new Map<string, DispatchLaunchKey>();
+    for (const [launchId, { keyed }] of pending) {
+      if (keyed === 'never') {
+        entries.set(launchId, null);
+        continue;
+      }
+      let key = folders.get(keyed.cwd);
+      if (key === undefined) {
+        key = { repository: repositoryKeyRoot(keyed.cwd, platform), folder: canonicalFolderKey(keyed.cwd, platform) };
+        folders.set(keyed.cwd, key);
+      }
+      entries.set(launchId, key);
+    }
+    if (receiptKeys?.store !== scan.storeIdentity) receiptKeys = { store: scan.storeIdentity, launches: new Map() };
+    let added = 0;
+    for (const [launchId, key] of entries)
+      if (!receiptKeys.launches.has(launchId)) {
+        receiptKeys.launches.set(launchId, key);
+        added++;
+      }
+    heldReceiptCountsFor(scope).work.receiptKeysIndexed += added;
+    try {
+      scan.store.writeKeyIndex(entries, scan.rootListing.complete ? new Set(scan.rootNames.keys()) : undefined);
+    } catch {
+      // An index that cannot be written leaves its launches unknown to the next worker, which reads them in full.
+    }
+  });
+}
 // The store revision parts at the opening of a reused scan, what the scan follows, and its counts. `young` is true when a
 // part was too young to read. `launches` holds each launch that the follow sends to be read again.
 interface ReceiptFollow {
@@ -432,6 +520,8 @@ interface HeldReceiptCounts {
     receiptScanReuseUnlinkedFile: number;
     receiptScanReuseUnlinkedPath: number;
     receiptScanReuseUnlinkedOpening: number;
+    receiptLaunchesSkippedByScope: number;
+    receiptKeysIndexed: number;
   };
 }
 const heldReceiptCounts = new Map<string, HeldReceiptCounts>();
@@ -450,6 +540,8 @@ function heldReceiptCountsFor(scope: string): HeldReceiptCounts {
         receiptScanReuseUnlinkedFile: 0,
         receiptScanReuseUnlinkedPath: 0,
         receiptScanReuseUnlinkedOpening: 0,
+        receiptLaunchesSkippedByScope: 0,
+        receiptKeysIndexed: 0,
       },
     };
     heldReceiptCounts.set(scope, held);
@@ -533,6 +625,8 @@ function reusedReceiptScan(
     unproved: false,
     reuseRetries: new Map(),
     reuseClasses: new Map([...kept.visited].map((launchId) => [launchId, !kept.references.has(launchId)])),
+    skipped: new Set(kept.skipped),
+    skips: 0,
   };
   for (const launchId of kept.visited) {
     // The identities hold the requester, and then the dispatched session when the read reached it.
@@ -543,6 +637,7 @@ function reusedReceiptScan(
     if (identities.some((identity) => changed.has(identity))) retryReceiptLaunch(scan, launchId);
     else if (unlinked && stop !== 'session' && stop !== 'file') retryReceiptLaunch(scan, launchId);
   }
+  rescopeReceiptScan(scan, epoch.repositoryRoots);
   return scan;
 }
 // Sends a launch of a scan to be read again. A launch that a reused scan kept from the completed scan counts as a reuse read
@@ -562,6 +657,10 @@ function retryReceiptLaunch(scan: ReceiptScan, launchId: string): void {
 // stays owed when the store moved after that read, because the follow then lacks proof.
 function followReceiptLaunch(scan: ReceiptScan, launchId: string): void {
   if (scan.read.has(launchId) || scan.follow!.launches.has(launchId)) return;
+  if (receiptLaunchSkipped(scan, launchId)) {
+    skipReceiptLaunch(scan, launchId);
+    return;
+  }
   scan.follow!.launches.add(launchId);
   retryReceiptLaunch(scan, launchId);
 }
@@ -587,6 +686,7 @@ function* keptStartupChecks(current: () => ReceiptScan): ReceiptScan['steps'] {
         if (names.some((value) => value?.split('\0').includes(`${launchId}/`))) followReceiptLaunch(scan, launchId);
       }
       scan.rootNames = listing.names;
+      scan.rootListing = listing;
       scan.revisions = { ...scan.revisions, root: follow.before.root };
     } else {
       // An incomplete listing ends the scan as a refused competition. A scan that holds links then ends with a progress reply,
@@ -1223,7 +1323,10 @@ async function execute(
           : undefined;
       // A child read answers for the roots it was read under.
       for (const [key, child] of epochChildSessions) if (!child || !inRoots(child.cwd)) epochChildSessions.delete(key);
-      if (receiptScan && receiptScan.epoch === held.epoch) updateReceiptCatalog(receiptScan, catalog);
+      if (receiptScan && receiptScan.epoch === held.epoch) {
+        updateReceiptCatalog(receiptScan, catalog);
+        rescopeReceiptScan(receiptScan, request.repositoryRoots);
+      }
       const { protectedFile: _protectedFile, ...rest } = held;
       epochParentKeys = null;
       discoveryEpoch = {
@@ -1819,8 +1922,10 @@ async function execute(
         const store = new DispatchReceipts();
         const revisions = store.storeRevisions();
         const listing: DispatchRootNames = { names: new Map(), complete: false };
+        const storeIdentity = store.storeIdentity();
+        receiptKeys = { store: storeIdentity, launches: store.readKeyIndex(storeIdentity) };
         const scan: ReceiptScan = {
-          storeIdentity: store.storeIdentity(),
+          storeIdentity,
           storeRevision: joinedStoreRevision(revisions),
           revisions,
           rootNames: listing.names,
@@ -1836,7 +1941,9 @@ async function execute(
           controller,
           catalog: receiptCatalogOf(epoch.catalog),
           compressed: compressedRequesters,
-          steps: store.relationships(() => scan.catalog, controller.signal, listing),
+          steps: store.relationships(() => scan.catalog, controller.signal, listing, true, {
+            skip: (launchId) => receiptLaunchSkipped(scan, launchId),
+          }),
           launches: new Map(),
           references: new Map(),
           retries: [],
@@ -1849,6 +1956,10 @@ async function execute(
           fullAt: Date.now(),
           reuseRetries: new Map(),
           reuseClasses: new Map(),
+          skipped: new Set(),
+          scopeKeys: repositoryScopeKeys(epoch.repositoryRoots, store.platform),
+          skips: 0,
+          rootListing: listing,
         };
         receiptScan = scan;
       }
@@ -1949,7 +2060,8 @@ async function execute(
       charges.receiptBytes! += step.value.bytes;
       charges.readBytes += step.value.bytes;
       const launchId = step.value.launchId;
-      if (launchId !== undefined) {
+      if (launchId !== undefined && step.value.skipped) skipReceiptLaunch(activeReceipts, launchId);
+      else if (launchId !== undefined) {
         const identities = step.value.identities;
         // A launch that a reused scan sent to be read again counts when its read ends.
         const reused = activeReceipts.reuseRetries.get(launchId);
@@ -1974,6 +2086,12 @@ async function execute(
         if (step.value.startup) activeReceipts.startups.set(launchId, step.value.startup);
         if (step.value.stop) activeReceipts.stops.set(launchId, step.value.stop);
         else activeReceipts.stops.delete(launchId);
+        if (
+          step.value.keyed &&
+          !receiptKeys?.launches.has(launchId) &&
+          receiptKeys?.store === activeReceipts.storeIdentity
+        )
+          pendingReceiptKeys.set(launchId, { store: activeReceipts.storeIdentity, keyed: step.value.keyed });
         if (identities?.child) charges.receiptLaunchesRead!++;
         else if (identities) charges.receiptLaunchesRejectedAtRequester!++;
         if (identities)
@@ -1987,6 +2105,8 @@ async function execute(
         activeReceipts.references.set(launchId ?? `step-${activeReceipts.references.size}`, step.value.reference);
         activeReceipts.store.checkpointRelationships();
       }
+      charges.receiptLaunchesSkippedByScope! += activeReceipts.skips;
+      activeReceipts.skips = 0;
       if (step.value.refusal) activeReceipts.unproved = true;
       if (step.value.refusal && ('launchId' in step.value.refusal || step.value.refusal.storeOpened))
         activeReceipts.competitionRefused = true;
@@ -1997,6 +2117,8 @@ async function execute(
         await receiptScanTurn();
       }
     }
+    charges.receiptLaunchesSkippedByScope! += activeReceipts.skips;
+    activeReceipts.skips = 0;
     if (signal.aborted) {
       holdReceiptWork(charges, scope);
       return { kind: 'stale' };
@@ -2078,6 +2200,7 @@ async function execute(
     receiptScan = null;
     keptReceiptScan = activeReceipts;
     receiptScanClosed = 'completion';
+    indexReceiptKeys(activeReceipts, scope);
     const references = [...transcriptReferences, ...activeReceipts.references.values()];
     const admittedReferences = admittedDispatchReferences(references, found.children, request.codexChildren);
     retainCodexDispatchSpendRoots(
@@ -2523,6 +2646,8 @@ function emptyDiscoveryCharges(): DiscoveryCharges {
     receiptScanReuseUnlinkedFile: 0,
     receiptScanReuseUnlinkedPath: 0,
     receiptScanReuseUnlinkedOpening: 0,
+    receiptLaunchesSkippedByScope: 0,
+    receiptKeysIndexed: 0,
     receiptScanFollows: 0,
     receiptScanFollowsYoung: 0,
     receiptScanFollowsUnproved: 0,
