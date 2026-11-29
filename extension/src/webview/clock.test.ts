@@ -221,8 +221,11 @@ test('an open hover card gains its running duration when the first minute passes
     subagents: null,
     commands: null,
     runningSince: NOW - 30_000,
-    unsentWord: null,
+    runningSinceWhen: '5:01 AM',
+    unsentName: null,
     at: NOW - 30_000,
+    absolute: '5:01 AM',
+    cache: null,
     labels: [],
   };
   const drawn = railHoverCard(document, railHoverLines(card, NOW, CARD_ACTIONS), []) as unknown as CardElement;

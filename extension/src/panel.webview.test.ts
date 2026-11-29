@@ -11330,7 +11330,10 @@ test('the rail counts an Active window choice once, only after the choice change
 test('pinned agent-run session cards keep the provider visible and the run by an agent word', () => {
   const [source] = sourceNodes(railSource, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'RailRow');
   assert.ok(source, 'the session list row renderer is missing');
-  const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  // The renderer runs as a function body, so its export keyword goes.
+  const compiled = ts.transpileModule(source.replace(/^export /, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
   for (const agent of ['Codex', 'Claude', '']) {
     const [card] = railSessions(
       [{ id: 'run', label: 'Agent work', agent, when: '2:32 PM', at: 4200, relative: 'now', agentRun: true }],
@@ -11354,6 +11357,8 @@ test('pinned agent-run session cards keep the provider visible and the run by an
       h,
       railTimeSlot,
       railCacheState: () => null,
+      railCacheLine: () => null,
+      railHintTexts: () => () => {},
       railCardHint: () => ({}),
       railRowId: () => 'row',
       railRowKey: () => 'row',
