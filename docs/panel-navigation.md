@@ -20,7 +20,7 @@ The webview cancels both mouse press and release events because workbench listen
 
 Display paths use forward slashes. Actions send the recorded path. File rows open through the extension, and diff rows use read-only URI providers in `uris.ts`.
 
-Normal opening prefers the active text-editor group outside the panel, then the leftmost visible text-editor group outside it. With neither, it reuses the panel group, or group one without a panel. Explicit split actions request another group. Whole-turn diff split actions reuse their previous group while it remains open and differs from the panel.
+For normal file opening, Arc prefers the active text-editor group outside the panel. Its next choice is the leftmost visible text-editor group outside the panel. If neither is available, Arc reuses the panel group. Without a panel it uses group one. Explicit split actions request another group. Whole-turn diff split actions reuse their previous group while it remains open and differs from the panel.
 
 `openLink` in `panelhost.ts` owns local response-link routing. `domain/link-path.ts` owns HTML matching and explicit browser destination classification. `linkTargetIsMarkdown` and `linkTargetIsVideo` in `transcript.ts` own Markdown and video matching.
 
@@ -28,7 +28,7 @@ Video extensions match regardless of case on Windows, macOS, and Linux. Video op
 
 A folder link inside a workspace folder selects the folder in the Explorer view. A folder link outside every workspace folder opens in the operating system's file manager. Workspace containment ignores case on Windows and for drive paths, and matches case on macOS and Linux. On macOS, an outside folder that is a final symbolic link opens its parent folder with the folder selected. The same applies to an outside folder with a program or launcher suffix that `externalopen.ts` lists, such as an `.app` bundle. A remote window does not open an outside folder. Its failure says that the folder needs a local desktop window, and [Opening failures](#opening-failures) describes when a failure is reported. A literal file citation that names a folder reports a folder and opens nothing.
 
-Response links and literal file citations without a dedicated directory, image, HTML, Markdown, or video route first use the text editor. This route bypasses custom editors and `workbench.editor.defaultBinaryEditor`. After text opening fails, eligible binary documents use the default application. Configured binary editors do not override this fallback. An accepted external request establishes dispatch, not successful document loading.
+Response links and literal file citations without a dedicated directory, image, HTML, Markdown, or video route first use the text editor. This route bypasses custom editors and `workbench.editor.defaultBinaryEditor`. After text opening fails, eligible binary documents use the default application. Configured binary editors do not override this fallback. An accepted external request shows that the editor sent it. It does not confirm that the default application loaded the document.
 
 `externalopen.ts` owns binary eligibility. The fallback requires a local window and a file URI. The reader requires regular-file metadata before and after opening the file for reading. It rejects final symbolic links, POSIX executable permissions, listed program and launcher suffixes, and executable signatures. The policy ignores executable permission bits on Windows. The reader accumulates at most 512 bytes, then closes the descriptor before external dispatch. Its metadata and reads have no wall-clock deadline. Eligibility requires a NUL byte and excludes byte-order marks, their incomplete prefixes, and alternating UTF-16 byte patterns. Binary documents without qualifying prefix evidence retain the text-opening error. These checks establish observed eligibility without preventing every concurrent filesystem replacement. Document contents and application associations determine what an admitted file does.
 
@@ -42,7 +42,7 @@ Binary eligibility is independent of the text-opening error's cause. Ineligible 
 
 ### Commit destinations
 
-A commit hash becomes a button only with a known repository directory. An unresolved repository leaves text. Opening uses the repository that [Recorded command and commit contracts](turn-cards.md#recorded-command-and-commit-contracts) describes. An unavailable command or missing commit produces an information message. Commits outside the workspace name their repository.
+A commit hash becomes a button only with a known repository directory. If Arc cannot resolve a repository, the hash stays plain text. Opening uses the repository that [Recorded command and commit contracts](turn-cards.md#recorded-command-and-commit-contracts) describes. An unavailable command or missing commit produces an information message. Commits outside the workspace name their repository.
 
 Commit rows retain their recorded branch or detached HEAD. Equal subjects and statistics do not identify the same commit. `CommitRow` and `commitRowTitle` in `webview/card-rows.ts` own row content and hovers.
 
@@ -56,7 +56,7 @@ Keyboard copy of selected timeline text runs in the panel before VS Code restore
 
 Turn actions opens the heading's native menu from a sibling button after the complete timing group. Opening it preserves selected response text without opening the turn or marking it read. Recorded turns and compactions retain their existing command eligibility. Read-only exports and pending submissions have no Turn actions button.
 
-Menu enablement reads the invoking turn card, session heading, session list row, file link, or summary link's context. Editor selection elsewhere supplies no target. Route commands to the panel that opened the menu.
+Arc enables menu items using the turn card, session heading, session list row, file link, or summary link that opened the menu. Editor selection elsewhere supplies no target. Route commands to the panel that opened the menu.
 
 Session menus order their groups as follows:
 
@@ -97,7 +97,7 @@ In local desktop windows, file rows and local response links offer Reveal in Fil
 
 Headings open the same native menu through right-click, `Shift+F10`, or the always-visible three-dots button. Session list cards use right-click or `Shift+F10`. The button supplies a route for Mac readers without that chord.
 
-Show session details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog preserves copy actions during redraws, returns focus to its opener, and closes safely when its session leaves.
+Show session details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
 
 ## Hosting the panel
 
@@ -117,7 +117,7 @@ Masked interiors must precede table splitting and emphasis matching. Marked's ex
 
 ### Named session links
 
-`arc-session:` links navigate inside the invoking panel. Resolve against the current scoped authoritative catalog and hosted pending starts. Provider collisions refuse navigation. Missing catalog publication reports loading unless a unique scoped pending start resolves.
+`arc-session:` links navigate inside the invoking panel. Resolve against the current scoped authoritative catalog and hosted pending starts. Provider collisions refuse navigation. If Arc has not published the scoped catalog, the link reports loading unless it resolves to a unique pending start in scope.
 
 Successful navigation releases only the invoking panel's clear redirect for the destination. Invalid links preserve selection and redirects. Pending starts stay hosted until the current scoped catalog admits their provider and raw session ID. Exports retain inert labels.
 

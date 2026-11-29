@@ -4,9 +4,9 @@
 
 ## Provider operations
 
-Claude uses its initialized `/compact` command. Book a local command turn before writing, without attached comments or prompt text. [Prompt delivery](prompt-delivery.md#compaction-and-reset) owns queued submissions with comments or files. `/effort` also owns a local result. A command result must not close unrelated model work.
+Claude uses its initialized `/compact` command. Reserve a local command turn before sending the command. Attach no comments or prompt text. [Prompt delivery](prompt-delivery.md#compaction-and-reset) owns queued submissions with comments or files. `/effort` also owns a local result. A command result must not close unrelated model work.
 
-Codex uses `thread/compact/start` on the established thread. Literal `/compact` through `turn/start` reaches the model or a similarly named skill. The empty RPC response acknowledges acceptance alone. Remain busy until native turn completion or failure. Hold prompts and further compaction until termination.
+Codex uses `thread/compact/start` on the established thread. Literal `/compact` through `turn/start` reaches the model or a similarly named skill. The empty RPC response acknowledges acceptance alone. Arc keeps the session busy until the native turn completes or fails. Prompts and further compaction wait until the turn ends.
 
 Track active compaction items separately from roots containing them. Completed automatic compaction preserves ordinary root-ending attribution and permits live input in that root. Manual and unresolved compaction block live input.
 
@@ -14,7 +14,7 @@ Codex rollout compaction usage comes only from `latest_token_usage_record.usage`
 
 ## Codex compaction receipts
 
-Each request retains its generation and RPC ID independently of native turn identity. Acknowledgment alone supplies no completion. Unattributed accepted operations release their caller after 60 seconds as unknown. Known running turns retain busy state and Stop targets until native termination, including after timeout or before acknowledgment.
+Each request retains its generation and RPC ID independently of native turn identity. Acknowledgment alone supplies no completion. If Arc cannot attribute an accepted operation, it releases the caller after 60 seconds and reports an unknown outcome. Known running turns retain busy state and Stop targets until native termination, including after timeout or before acknowledgment.
 
 Late refusals release matching unbound unanswered receipts. Bound turns survive caller errors. Conflicting refusal and turn evidence stays unknown. Isolated unanswered requests retain late turn evidence. Overlapping unbound requests cannot attribute a new turn because native events carry no request ID. Exact refusals release ambiguity only without remaining candidate or unidentified active turns.
 
@@ -40,7 +40,7 @@ Codex admits live agent commands without PTY identity and unified-exec startup c
 
 Admit one pending request per exact turn within active capacity. A request without an observed tool start shares one pending request with every other request of its submission. Repeated requests consume no assignment allowance. Activation-wide native-call and request-ID tombstones prevent replay and grow until disposal. Evict terminal entries before refusing active capacity. Active operations have no execution deadline. Retain active native bindings across later requests in the same child.
 
-Deliver after the requesting turn ends, with or without success. The final response does not need to reach the panel first. Admission needs only the live child. Delivery waits until the session is idle and ready, with no open ask, no pending reader work, and no unresolved earlier compaction. Claude background acknowledgments bind task IDs without settling commands. Only matching terminal notices settle them. Parse user-form notices with the shared strict task-tag parser. System notices use structured fields. Retain root tool owners across later turns. Synchronous endings follow the current shared response owner. Retain direct Bash starts because results can establish background execution.
+Arc delivers the request after the requesting turn ends, even if the turn failed. Delivery can start before the final response reaches the panel. Admission needs only the live child. Delivery waits until the session is idle and ready, with no open ask, no pending reader work, and no unresolved earlier compaction. Claude background acknowledgments bind task IDs without settling commands. Only matching terminal notices settle them. Parse user-form notices with the shared strict task-tag parser. System notices use structured fields. Retain root tool owners across later turns. Synchronous endings follow the current shared response owner. Retain direct Bash starts because results can establish background execution.
 
 Agent-requested delivery shows the live compaction card that a reader-started compaction shows. That card does not hold the request's continuation or queued agent messages. An automatic compaction in a live child that Arc drives shows the same card in its running state, below the live prompt cards, without controls. That card holds no prompt, continuation, or queued message. It ends when the provider ends the compaction, when the session records the compaction, or when the session stops running.
 

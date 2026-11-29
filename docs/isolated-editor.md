@@ -10,7 +10,7 @@ Build the checkout first with `npm --prefix extension run build`. Then run a che
 node scripts/isolated-editor.mjs run check.mjs --screenshot shot.png
 ```
 
-Keep check scripts outside the checkout or in ignored folders. The default export receives `app`, `page`, `arc`, `createDraft`, and `run`. `app` is Playwright's Electron application, `page` the workbench, and `arc` the panel frame containing `textarea#prompt`. Select a session or draft before using the prompt box. `createDraft({ agent })` selects New session, the agent, then Create draft. Locate controls by role and accessible name. `run` names the run directories.
+Keep check scripts outside the checkout or in ignored folders. The default export receives `app`, `page`, `arc`, `createDraft`, and `run`. `app` is Playwright's Electron application. `page` is the workbench. `arc` is the panel frame containing `textarea#prompt`. Select a session or draft before using the prompt box. `createDraft({ agent })` selects New session, the agent, then Create draft. Locate controls by role and accessible name. `run` names the run directories.
 
 ```js
 export default async ({ createDraft }) => {
@@ -62,7 +62,7 @@ node scripts/isolated-editor.mjs restore --baseline-commit <revision>
 
 The command exports the baseline revision into its run, links this checkout's dependencies, and builds there. It excludes `evals`, `docs`, and agent folders. Use `--baseline <checkout>` for an existing build, including baselines needing different dependencies. Baselines must open Arc at activation through `ARC_MEASURE_BLOCK_AGENTS` and `ARC_MEASURE_STATE`.
 
-The baseline editor must close and settle before the candidate reuses its profile, extensions directory, and workspace. This lets VS Code save the tab. The candidate gets no `ARC_MEASURE_STATE`, so Arc opens no panel of its own at activation. An already-open panel would hide a stale restored tab because Arc disposes that tab without replacement. Agents stay blocked. `restoreWork` in `scripts/isolated-editor.mjs` owns the sequence.
+The driver waits for the baseline editor to close and settle so VS Code can save the tab. The candidate then reuses the baseline profile, extensions directory, and workspace. The candidate gets no `ARC_MEASURE_STATE`, so Arc opens no panel of its own at activation. An already-open panel would hide a stale restored tab because Arc disposes that tab without replacement. Agents stay blocked. `restoreWork` in `scripts/isolated-editor.mjs` owns the sequence.
 
 The candidate must log `panelAdopted` with origin `serializer` or `serializer-replaced` and retain prompt text after draft creation. The command enables `arc.diagnostics.log`. `checkRestoredPanel` and `parseArguments` in the driver own assertions and accepted options. It holds the browser lane lock across both editors and uses normal run cleanup. The baseline export goes with the run. Owner-window restoration remains an owner check.
 
@@ -72,4 +72,4 @@ The owner opens a window for manual testing with this command from the repositor
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\launch-isolated-extension.ps1 -Repository .
 ```
 
-The script builds Arc and opens this checkout through `scripts/isolated-editor.mjs open`. That command allows focus and takes no lock. Launch waits use 90-second timeouts. After launch, it waits until the window closes, then cleans up. Failed launches also receive cleanup. `openCommand` in the driver owns output and exit status. `-LiveData` passes `--live-data`. `-Editor` names the VS Code install directory. Pass `-SkipBuild` only when `extension/dist` already contains the build under test.
+The script builds Arc and opens this checkout through `scripts/isolated-editor.mjs open`. That command allows focus and takes no lock. Launch waits use 90-second timeouts. After launch, it waits until the window closes, then cleans up. The script also cleans up after a failed launch. `openCommand` in the driver owns output and exit status. `-LiveData` passes `--live-data`. `-Editor` names the VS Code install directory. Pass `-SkipBuild` only when `extension/dist` already contains the build under test.

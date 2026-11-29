@@ -6,7 +6,7 @@
 
 [`webview/composer.ts`](../extension/src/webview/composer.ts) handles Send and Stop keys. The panel-wide send chord uses Command+Enter on macOS and Ctrl+Enter on Windows and Linux. Other editable controls and open comment editors retain their keys. Every Stop targets the message's session.
 
-Busy delivery bypasses local queueing only when the queue is empty, preserving order. A Claude answer to an open request instead joins the running turn before queued work.
+While the agent is busy, a prompt can bypass the local queue only if the queue is empty. An answer to an open Claude request joins the running turn ahead of queued work.
 
 A waiting entry owns its text, comment claims, files, and delivery state. Edit swaps the complete entry with the complete active draft. The host reserves the entry before the browser replaces text. A newer browser edit rejects delayed success and releases the reservation. Returned comment claims stay persisted until the edited prompt is queued or accepted.
 
@@ -16,15 +16,15 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. A queued `/compact` with comment claims or files uses ordinary prompt delivery to retain that payload. Codex rejects `turn/start` during native compaction, so new prompts wait locally too.
 
-Clear starts no turn and draws no temporary card on success. Codex `/new` uses the same transition and passes its optional name to the successor. Before resetting, the queue owns the command's files and comment claims. Unclaimed source comments are captured immediately before the control request. These commands never become model input.
+Clear starts no turn and draws no temporary card on success. Codex `/new` uses the same transition and passes its optional name to the successor. Before resetting, the queue owns the command's files and comment claims. Arc captures unclaimed comments from the source session immediately before it sends the control request. These commands never become model input.
 
-The transition needs acceptance and a successor identity. Claude reports acceptance first. Codex reports the successor first. Success moves the payload and dependent prompts before draining the successor queue. The source retains its transcript, comments, labels, and session list row.
+To finish a reset, Arc needs the agent to accept the request and identify the successor. Claude reports acceptance first. Codex reports the successor first. When the reset succeeds, Arc moves the payload and dependent prompts before draining the successor's queue. The source session keeps its transcript, comments, labels, and session list row.
 
-A queued Codex `/new` failure keeps its payload as source recovery. A failed queued reset carrying comments or files does likewise. Both block dependent prompts until Edit or Drop resolves recovery. Other failed resets release the source queue.
+If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source session. Arc does the same if a queued reset with comments or files fails. In both cases, dependent prompts wait until the reader chooses Edit or Drop. Other failed resets release the source queue.
 
 Reload converts an in-flight reset to unknown and starts no work. A recorded successor retains ownership through refusal, failure, Edit, Drop, and reload. Stale panel submissions follow that successor until the panel paints it. Afterward the source is independently selectable.
 
-Codex-compaction queueing requires durable capacity for the whole submission, including attachment-only prompts, without truncation or eviction. Reload restores the queue before draining it.
+To queue a submission during Codex compaction, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
 
 Persist an attempt before crossing the agent boundary. Reload converts active attempts to recovery and never resubmits them automatically because the agent can already have received them. Edit explicitly retries. Reset-recovery edits retain a hidden durable barrier until the edited draft is accepted. [Attachments](prompt-attachments.md#storage-and-acceptance) owns staged-file lifetime.
 
@@ -50,7 +50,7 @@ Continuation handoffs move submissions to the new session. Queued handoff failur
 
 [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares Codex `/rename` and Claude `/remote-control` or `/rc` recognition between browser and host. They bypass running work and staging without answering requests or carrying files and comments. Claude sends `/rename` to its CLI.
 
-Remote Control refuses trailing text, including newlines. Fresh refusal restores the line. Queued refusal retains the entry and blocks later entries until Edit or Drop. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
+Remote Control refuses trailing text, including newlines. If Arc refuses a fresh command, it restores the line. If Arc refuses a queued command, it keeps that entry. Later entries wait until the reader chooses Edit or Drop. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
 
 A bare Codex `/fast`, ignoring case and surrounding whitespace, turns Fast on or off for the session's next turns. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares its recognition between browser and host. Text after the name refuses with usage. Embedded, quoted, escaped, fenced, and partial forms remain ordinary input. Claude sessions keep their own commands.
 

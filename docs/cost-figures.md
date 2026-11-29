@@ -45,11 +45,15 @@ Subscription limits and recorded request costs use separate sources. [Usage stat
 | Main agent | Usage from the selected session. |
 | Delegated work | Usage from child agents or linked work attributed to the selected session. |
 
-Main-agent and delegated-work figures identify who used tokens. Token categories identify how the provider billed them.
+The Main agent and Delegated work figures show who used the tokens. The token categories show how the provider billed them.
 
 A subagent's own cost figure opens one section per model, largest first. Each section has a fact line and one row per token category with a cost. A row shows its dollars and its share of the subagent's cost, and its hover gives the token count. A total that Claude CLI recorded at list price has no split by category, so its section reads `No breakdown recorded`. A section that also holds split usage names the dollars its rows leave out, as in `No breakdown recorded for $1.23`. A measured output speed sits in the hover of its model's Output row, or in the hover of that section's heading when the section has no Output row. A compaction's cost figure opens one section with the context sent, the summary written, and one row per token category. The rows price each category with the model, tier and request size the figure uses, so they add up to it.
 
-A subagent row's dollars figure carries the warning sign for three rules. Its popover names each warning, with cache expiry first and cache writes after it. A cache expiry line reads `Cache expiry affected 2 requests and added $0.60`. The sign needs at least one cent of cost added by that child, so a row can sign when the turn's figure does not. A return signs the first row in the turn that names the child, and a nested helper's return signs no row, because it has no link to the row that launched it. A return placed in a turn that holds no row for the child also signs no row, and both stay in the turn's total. Exported rows carry no expiry sign. A cache write line is the one [Respond to low cache reuse](#respond-to-low-cache-reuse) describes for that child's own scope, and a row waits for its turn to finish. A low cached share signs the row at the threshold in [Reading the cache percentage](#reading-the-cache-percentage), and it reads as the amber fact line in the popover.
+A subagent row can show a warning sign next to its cost. The popover lists cache expiry first and cache-write warnings after it.
+
+For cache expiry, the popover shows a line such as `Cache expiry affected 2 requests and added $0.60`. The child must add at least one cent in expiry cost, so a row can show the warning even when the turn's figure does not. A return marks the first row in the turn that names the child. A nested helper's return has no link to its launching row, so it marks no row. A turn with no row for the returning child also displays no sign for it. The turn's total still includes the cost in both cases. Exported rows carry no expiry sign.
+
+The row shows a cache-write warning in the child's scope after the turn that contains the row finishes. [Respond to low cache reuse](#respond-to-low-cache-reuse) explains the thresholds. A low share of cached input adds a warning sign and appears in amber in the popover's fact line. See [Reading the cache percentage](#reading-the-cache-percentage).
 
 A finished subagent row shows its output speed after its duration, as `33 tok/s` in whole tokens per second. A turn shows the main agent's output speed in the same form. A rate that rounds to zero reads `<1 tok/s`. The figure opens the token popover, whose Output line keeps one decimal and whose hover names the clock that timed the rate. A Claude subagent uses its request clock. The main agent uses the clock its hover names. Nothing compares the two. The speed figure holds the token totals, so a row or turn with a speed draws no token totals of its own. With no measured speed, a priced row or turn draws no token or speed figure, and an unpriced one keeps its token figure. The cost figure's category rows hold a priced row's or turn's counts. A total recorded at list price has no category rows, so the cost figure holds no counts for it. A row draws no speed while it runs or when it used more than one model.
 
@@ -132,7 +136,7 @@ The estimate is closest when the next request preserves the cached prefix and st
 
 ### Respond to low cache reuse
 
-`Low cache reuse in this session` means one completed main session made at least five requests, spent more than $5 on cache writes, and wrote more than half its recorded input tokens into cache. `Low cache reuse in delegated work` applies the same check to one delegated agent. The line carries cache-write cost against that scope's total, and the cached-input share sits on the line below it.
+`Low cache reuse in this session` applies to a completed main session with at least five requests. The session must spend more than $5 on cache writes and write more than half its recorded input tokens into cache. `Low cache reuse in delegated work` applies the same check to one delegated agent. The line compares cache-write cost with the total cost for that scope. The next line shows the cached-input share.
 
 The warning does not assign a cause.
 
@@ -144,7 +148,7 @@ The warning stays absent until the scope is complete and every required cache-wr
 
 `Waiting on subagents took $0.42 · 27% of the main agent's cost` means requests reading wait returns cost at least a fifth of the main agent's estimated cost. A wait return comes from `wait_agent`, `wait`, or `write_stdin`. At least five such requests must cost at least $1 in total. Delegated work does not enter the share. The line gives the wait cost, then the share in a quieter tone. Hovering the line shows the main-agent cost, the wait count, and the timeout count. The Session list names the share alone. A turn's line reads `this turn's main agent cost` and applies the same numbers to that turn alone. The turn, session heading, and Session list cost figures carry the warning sign.
 
-A timed-out wait is a request that brought back no news. [Lower agent costs](lowering-agent-costs.md#wait-without-repeated-model-requests) explains native wait configuration and its limits. A request after a subagent message or completion also carries the parent's reasoning and reply, so the share overstates pure waiting.
+A timed-out wait returns without a completion or update. [Lower agent costs](lowering-agent-costs.md#wait-without-repeated-model-requests) explains native wait configuration and its limits. A request after a subagent message or completion also carries the parent's reasoning and reply, so the share overstates pure waiting.
 
 The line stays absent until the main agent's usage is complete and every main-agent request has a supported price. Claude records no waits, so a Claude session never shows the line.
 
@@ -154,7 +158,7 @@ A cost popover draws its warnings in one order: the wait line, then the cache ex
 
 ## Read the cost of waiting on subagents
 
-A parent wait longer than the prompt cache lifetime shows as the cold price in the next-turn starting price.
+When a parent waits longer than the prompt cache lifetime, the next-turn starting price shows the cold estimate.
 
 `arc cost <path> --by-tool` shows requests that read each tool's results. Its `wait` row includes `wait_agent`, `wait`, and `write_stdin` returns. A `clock.sleep` call belongs to `other`. Check that category and the transcript when the parent uses timers.
 

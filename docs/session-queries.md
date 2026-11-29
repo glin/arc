@@ -44,7 +44,9 @@ A quote before a leading `-`, `id:`, or `session:` keeps it literal. Quoting onl
 
 Unknown read state matches neither `is:read` nor `is:unread`, including negations.
 
-`is:archived` selects archived sessions. `is:agentrun` selects agent runs. Both read their underlying facts independently of visible buckets. In the panel, `is:agentrun` excludes a non-archived session that is pinned or labelled, as [the session list](rail-and-navigation.md#session-list) files it. CLI listings and export read the classification alone, so a pinned or labelled agent run stays one there. `is:warm` uses prompt-cache lifetime against the browser clock, including archived sessions and agent runs. `is:active` matches exactly what `active:1h` matches. `is:needsyou` requires `is:active` and either unread or Needs input. [Status projection](rail-and-navigation.md#read-and-status-state) owns how rows obtain these facts.
+`is:archived` selects archived sessions. `is:agentrun` selects agent runs. Neither term depends on which group displays the row. In the panel, `is:agentrun` excludes a non-archived session when it has a pin or label. See [the session list](rail-and-navigation.md#session-list). CLI listings and export use the recorded classification, so pins and labels do not change their answer.
+
+`is:warm` checks the prompt-cache lifetime against the browser clock, including for archived sessions and agent runs. `is:active` matches exactly what `active:1h` matches. `is:needsyou` requires `is:active` and either unread or Needs input. [Status projection](rail-and-navigation.md#read-and-status-state) explains how rows get these states.
 
 ### Recency
 
@@ -64,13 +66,13 @@ An empty `active:` adds no term. Any other value that names no window, including
 
 Exact IDs win, including short IDs. Canonical 36-character UUIDs match exactly. Otherwise, values of at least eight characters expand across the complete scoped catalog. Shorter values match exactly. Unknown IDs match nothing. Duplicate source files retain rows but count as one provider identity.
 
-Repeated positive `id:` terms select their union, even with intervening axes. Adjacent positive OR chains containing `id:` join that union. Standalone `session:` terms and session-only OR groups retain AND semantics. Negative selectors exclude globally. Resolve prefixes across archived and hidden sessions before other filters narrow results. Ambiguous-prefix notes give distinct session counts.
+A session can match any positive `id:` term, even when terms for other fields separate them. Adjacent positive `OR` chains that contain `id:` join that same group of alternatives. A standalone `session:` term or a separate group of `session:` alternatives is an additional requirement. A match on a negative selector excludes the session regardless of positive terms. Resolve prefixes across archived and hidden sessions before applying other filters. An ambiguous-prefix note counts distinct sessions.
 
 Incomplete or unavailable discovery suspends unresolved prefixes, including negative selectors, without rewriting the query. Matching resumes after discovery completes. Exact-only queries retain ordinary matching and coverage.
 
-Uppercase unquoted `OR` joins adjacent positive identity selectors. `label:arc session:claude:one OR session:codex:two` requires the label and either identity. Separate groups and other terms retain AND semantics. Duplicate alternatives never multiply rows. Bare `OR` without adjacent selectors, quoted `OR`, and lowercase `or` remain text. Content search shares identity selection.
+Uppercase unquoted `OR` joins adjacent positive identity selectors. `label:arc session:claude:one OR session:codex:two` requires the label and either identity. A session must also match each separate group and other term. Repeating an alternative never duplicates a row. Bare `OR` without adjacent selectors, quoted `OR`, and lowercase `or` match as text. Content search uses the same identity rules.
 
-Empty or malformed selectors empty results, including negated selectors. Dangling, doubled, mixed-axis, and negated-selector OR chains also empty results. The box displays correction guidance. Identity queries preserve Show settings, so archived sessions and agent runs remain subject to visibility choices.
+An empty or malformed selector yields no results, even when negated. An `OR` chain also yields no results when it has a dangling or repeated `OR`, combines different fields, or includes a negated selector. The box shows how to correct the query. Show settings still govern the visibility of archived sessions and agent runs.
 
 ### Numeric comparisons
 

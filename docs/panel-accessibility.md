@@ -20,13 +20,13 @@ Shift+Tab from the first timeline stop reaches the separator, then the last sess
 
 Every displayed occurrence of the selected session carries `aria-current="true"`. Both densities retain the complete accessible name and full local activity timestamp. Figures and labels remain read-only. Clock updates do not announce changes.
 
-Reconciliation preserves focus by session identity, group occurrence, and action. Removed occurrences fall back to a surviving occurrence, their disclosure, a nearby selector, then a visible header control. Folding a focused group returns focus to its disclosure. Show more retains focus while rows remain undrawn. Its final press focuses the last newly drawn selector. Either target scrolls into view after expansion. Unrelated updates preserve focus. Hiding the session list transfers focus from its controls or separator to compact navigation or the session view.
+When Arc updates the list, it keeps focus on the same action for the same session in the same group. If that occurrence goes away, Arc checks for another occurrence of that session, the group's disclosure, a nearby selector, then a visible header control. Folding a focused group returns focus to its disclosure. Show more retains focus while rows remain undrawn. Its final press focuses the last newly drawn selector. Either target scrolls into view after expansion. Unrelated updates preserve focus. Hiding the session list transfers focus from its controls or separator to compact navigation or the session view.
 
 Session list cards accept `l`, `p`, and Delete for their own session. macOS also accepts Backspace and names only Backspace in the hint. Windows and Linux name Delete. Archived cards reject these keys.
 
 ### Session list width
 
-The focusable vertical separator controls width. Left and Right change it by 10 CSS pixels. Home selects 160 pixels. End selects the viewport width minus the rendered separator width, floored and bounded below by 160 pixels. Its accessible range and value use those bounds. Keyboard changes save immediately. Pointer changes save on release or cancellation. A smaller viewport caps drawn width without replacing the saved preference. Available space restores it. A deliberate resize updates it.
+The focusable vertical separator controls width. Left and Right change it by 10 CSS pixels. Home selects 160 pixels. End selects the viewport width minus the rendered separator width, floored and bounded below by 160 pixels. Its accessible range and value use those bounds. Keyboard changes save immediately. Pointer changes save on release or cancellation. As the viewport narrows, Arc caps the displayed width and keeps the saved preference. Arc restores the saved width when space permits. A deliberate resize updates the preference.
 
 ### Timeline navigation
 
@@ -40,7 +40,7 @@ The session heading contains sibling name, pin, menu, and layout buttons in that
 
 Tab enters a pinned name's first Tab stop. Down enters its first action. Without Tab stops, either key enters the box only when its content overflows. Arrow, Page, Home, and End keys then scroll it. Escape, another name press, or an outside press closes it. Escape returns focus to the heading. Removing a focused worktree link keeps focus inside the popover.
 
-Local heading changes preserve the keyboard stop. Normalize the shared walk only when controls or their stop change. Removing a focused pin chooses a surviving heading control. Removing a focused label chooses that heading's Labels action. Full draws own final normalization.
+Local heading changes preserve the keyboard stop. Update the shared keyboard order only when its controls or active Tab stop change. Removing a focused pin chooses a surviving heading control. Removing a focused label chooses that heading's Labels action. Full draws own final normalization.
 
 Open popovers must rebuild only for their own content changes. Replacing a focused native control closes its option list even if focus returns. Activity command disclosures follow step identity when grouping changes. If retention removes the focused log row, the log restores focus locally while the card survives.
 

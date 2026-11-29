@@ -4,9 +4,9 @@
 
 ## Recovery and delivery
 
-Capture questions in workspace storage independently of children. Permissions have no restart recovery. Failed capture leaves the live question answerable and reports the save failure. Attempt and outcome saves can both fail during live answering. Saved state can then remain unanswered even after delivery. Never retry automatically. Readers must check the session before answering saved questions again.
+Save questions in workspace storage so they can outlast the child. Permission requests cannot recover after restart. Failed capture leaves the live question answerable and reports the save failure. Arc saves both the attempt and the outcome when the reader answers a live question. Either save can fail, leaving the question marked unanswered even after delivery. Never retry automatically. Readers must check the session before answering saved questions again.
 
-A saved Codex question can return after child exit without editor restart. Restored Arc tabs also expose saved questions. Preserve the recovery origin in webview state. Without a restored tab, restart leaves those questions unavailable. Immutable lease successors grant one replacement activation delivery ownership after predecessor release or proven process death. Another origin cannot acquire an absent activation's questions. Unknown process liveness blocks recovered delivery. Live panel answering remains independent of recovery ownership.
+A saved Codex question can return when its child exits, even while the editor stays open. Restored Arc tabs also show saved questions. Preserve the recovery origin in webview state. After a restart, those questions are available only in a restored tab. Immutable lease successors grant one replacement activation delivery ownership after predecessor release or proven process death. Another origin cannot acquire an absent activation's questions. Unknown process liveness blocks recovered delivery. Live panel answering remains independent of recovery ownership.
 
 Preserve source identity and original question indexes separately from transport IDs. Match fresh native requests by source identity and answer through their current transport. Repeated wording with another identity is a separate request. Unmatched current requests block contextual answers to older questions. Transcript-only questions never become actionable.
 
@@ -44,7 +44,7 @@ Codex questions carry `isSecret` and `isOther`. Read `isSecret` to hide secret a
 
 Store captured payloads, dispositions, settled identity barriers, and activation leases beneath the workspace partition. Claims stay exclusive across windows. Unresolved and unknown entries never enter age or history eviction.
 
-Source-lookup reuse lasts only for one synchronous waiting publication. [`extension.ts`](../extension/src/extension.ts) owns that cache. Later publications and answer-time checks resolve sources again. Store snapshots and ownership checks remain independent.
+Arc reuses source lookups only while it synchronously publishes one waiting state. [`extension.ts`](../extension/src/extension.ts) owns that cache. Later publications and answer-time checks resolve sources again. Store snapshots and ownership checks remain independent.
 
 Identified Claude context replies have a 2 MiB frame limit and five-second deadline. Check complete reordered envelopes before parsing. Framing buffers and unrelated stdout remain unbounded.
 

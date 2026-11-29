@@ -4,7 +4,7 @@
 
 ## Source catalog
 
-Root selection follows [Environment overrides](development.md#environment-overrides). Claude and Codex record paths below use their resolved roots.
+[Environment overrides](development.md#environment-overrides) explains how Arc chooses its roots. The Claude and Codex paths below use those resolved roots.
 
 | Source | Location | What it establishes |
 | --- | --- | --- |
@@ -71,7 +71,9 @@ Each host admits at most 256 KiB of queued and in-flight raw readings into one d
 
 Exclusive slot ownership spans payload writes, sync, close, and committed-prefix metadata publication. It requires a filesystem that honors exclusive creation. Unexplained payload tails, metadata temporaries, unsupported files, and failed publication or close preserve bytes and block admission. Locks receive no age takeover. On Windows, a reader's open handle refuses a rename over a slot file. The writer retries a refused metadata rename, payload unlink, or payload recreation for about 300 ms before the failure blocks the slot. A slot file that a writer unlinked while another handle held it refuses a new open until that handle closes. `arc usage` retries a refused open for the same 300 ms before it reports a problem. Verified expired generations are replaced under ownership using the current UTC date. Closed editors and blocked slots retain physical expired bytes.
 
-Terminal host shutdown closes recording admission synchronously and waits for active work to settle. Unowned preparation starts no further filesystem operation after closure, except closing acquired handles. Owned slot operations finish while retaining their lock. Closing a panel tab leaves recording active. Hosts running the legacy recorder append legacy history until they stop. The bounded recorder leaves that file unchanged. `arc usage` reads the committed prefix of each slot. Historical analysis has no panel surface.
+When the host shuts down, it stops accepting usage readings before it waits for active work to finish. Preparation without a slot lock starts no further filesystem operations except to close handles it already acquired. Work with a slot lock keeps it until the operation finishes. Closing a panel tab leaves recording active.
+
+Hosts running the legacy recorder append legacy history until they stop. The bounded recorder leaves that file unchanged. `arc usage` reads the committed prefix of each slot. The panel has no historical analysis view.
 
 Usage payloads name the plan without identifying the account or organization. Readings from accounts on the same machine can therefore mix. The Claude profile tier also names only the current local login. After a login switch, a `max` reading from the earlier login can take the new login's plan name.
 

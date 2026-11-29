@@ -14,7 +14,7 @@ Use spacing, alignment, and existing text roles before adding enclosures or acce
 
 Do not introduce another palette. Derive a new tint from the theme's foreground or focus color, as `--chipbg` does. Explicit dark and light status tones limit palette inheritance. They permit no unrelated literal colors.
 
-Target at least 4.5:1 for text against every ground it occupies. Do not color both a figure's text and its tinted ground from the same tone. Use theme foreground for one side of that pair.
+Target at least 4.5:1 contrast wherever the text appears. Use the theme foreground for either the text or its background when the other uses a status tone.
 
 Use tabular numbers and right alignment for comparable figures. Never ellipsize a figure or let its label displace its value.
 
@@ -50,13 +50,15 @@ Links serve navigation.
 
 A read-only session list figure must not acquire an independent press target inside its row's button. A figure with available detail must retain its keyboard behavior and accessible state. [Session list and navigation](panel-accessibility.md#keyboard-and-screen-reader-contract) owns those contracts.
 
-Use recognizable icons for common actions: X for Close, a magnifying glass for Search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icon content from the accessible name.
+Use an X to close, a magnifying glass to search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icons from the accessible name.
 
 The prompt box's downward caret opens a menu. The session list's twisting caret folds a group. Do not add a caret as decoration.
 
 ## Transient popovers
 
-Dismiss a transient popover on Escape, an outside press, or its expanded trigger. Dismiss it when focus moves outside the popover and its trigger. Escape and trigger dismissal return focus to the visible trigger. When no trigger exists, focus an existing surrounding control. Outside presses and focus departure leave focus on the reader's destination. Tab and Shift+Tab leave at the popover's boundaries without trapping focus. Ignore a null focus destination when the window loses focus. Keep internal focus movement, selection, and updates from dismissing the popover.
+Dismiss a transient popover when the reader presses Escape, presses outside it, or presses its expanded trigger. Also dismiss it when focus moves outside the popover and trigger. Escape and trigger dismissal return focus to the visible trigger. If no trigger is visible, focus an existing surrounding control. An outside press or a change of focus leaves focus where the reader moved it.
+
+Tab and Shift+Tab let focus leave at either end. Ignore a null focus destination when the window loses focus. Moving focus, selecting, or updating content within the popover keeps it open.
 
 Focus the selected available control on opening. Otherwise, focus another usable control or the named dialog with `tabindex="-1"`. Preserve the focused element through updates. If an update removes it, focus a remaining control or the dialog. Move focus only while the popover still owns it.
 
