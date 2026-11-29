@@ -77,10 +77,8 @@ export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Rewrite each spelling of a source path to the same spelling of its frozen path. A longer name such as `arc-tools`
-// beside `arc` keeps its text.
-// The spellings of one path in transcript text: native, escaped for JSON, with forward slashes, and the MSYS form of a
-// drive path.
+// The spellings of one path in transcript text: native, with doubled backslashes, with forward slashes, and the MSYS
+// form of a drive path.
 export function pathSpellings(file: string): string[] {
   const forward = file.replace(/\\/g, '/');
   const drive = /^([A-Za-z]):\//.exec(forward);
@@ -92,6 +90,8 @@ export function pathSpellings(file: string): string[] {
   ];
 }
 
+// Rewrite each spelling of a source path to the same spelling of its frozen path. A longer name such as `arc-tools`
+// beside `arc` keeps its text.
 export function pathRewriter(pairs: Array<[string, string]>): (text: string) => string {
   const map = new Map<string, string>();
   for (const [from, to] of pairs) {

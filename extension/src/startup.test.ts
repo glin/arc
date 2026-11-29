@@ -475,6 +475,7 @@ import {
   fixtureIdentity,
   generateFixture,
   planFixture,
+  rootNormalizer,
   type FixtureShape,
 } from '../scripts/panel-startup-measure/generate';
 import { zstdFrames } from './compressedrollouts';
@@ -3185,6 +3186,59 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     [expected.claudeParents, expected.codexWorkspace, expected.compressedOther, expected.dayFolders],
     [shape.claudeParents, shape.codexWorkspace, shape.compressedOther, shape.dayFolders],
   );
+});
+
+test('the fixture identity replaces the root only where a path stands, in each spelling it knows', () => {
+  const cases: Array<[NodeJS.Platform, string, Array<[string, string]>]> = [
+    [
+      'win32',
+      'C:\\Users\\Runner\\Fixture-Root',
+      [
+        ['C:\\Users\\Runner\\Fixture-Root\\codex\\a.jsonl', '<root>/codex/a.jsonl'],
+        ['{"cwd":"C:\\\\Users\\\\Runner\\\\Fixture-Root\\\\workspace"}', '{"cwd":"<root>/workspace"}'],
+        ['C:/Users/Runner/Fixture-Root/store', '<root>/store'],
+        ['/c/Users/Runner/Fixture-Root/projects', '<root>/projects'],
+        ['c:\\Users\\Runner\\Fixture-Root', '<root>'],
+        ['C:\\USERS\\runner\\fixture-root\\Workspace', '<root>/Workspace'],
+        ['projects/C--Users-Runner-Fixture-Root-workspace/a.jsonl', 'projects/<slug>-workspace/a.jsonl'],
+        ['C:\\Users\\Runner\\Fixture-Root2\\a', 'C:\\Users\\Runner\\Fixture-Root2\\a'],
+        ['model-C--Users-Runner-Fixture-Root', 'model-C--Users-Runner-Fixture-Root'],
+      ],
+    ],
+    [
+      'darwin',
+      '/Users/runner/Fix"ture',
+      [
+        ['/Users/runner/Fix"ture/codex', '<root>/codex'],
+        ['{"cwd":"/Users/runner/Fix\\"ture/workspace"}', '{"cwd":"<root>/workspace"}'],
+        ['/users/RUNNER/fix"ture/store', '<root>/store'],
+        ['projects/-Users-runner-Fix-ture-workspace/a.jsonl', 'projects/<slug>-workspace/a.jsonl'],
+        ['/srv/Users/runner/Fix"ture', '/srv/Users/runner/Fix"ture'],
+      ],
+    ],
+    [
+      'linux',
+      '/sonnet',
+      [
+        [
+          '{"model":"claude-sonnet-4-6","cwd":"/sonnet/workspace"}',
+          '{"model":"claude-sonnet-4-6","cwd":"<root>/workspace"}',
+        ],
+        ['/sonnet/projects/-sonnet-workspace/a.jsonl', '<root>/projects/<slug>-workspace/a.jsonl'],
+        ['/SONNET/workspace', '/SONNET/workspace'],
+        ['/srv/sonnet/a', '/srv/sonnet/a'],
+        ['/sonnets/a', '/sonnets/a'],
+      ],
+    ],
+  ];
+  for (const [platform, root, pairs] of cases) {
+    const normalize = rootNormalizer(root, platform);
+    assert.deepEqual(
+      pairs.map(([text]) => normalize(text)),
+      pairs.map(([, expected]) => expected),
+      `${platform} ${root}`,
+    );
+  }
 });
 
 test('a generated layout is the same under Windows, macOS and Linux path rules', () => {
