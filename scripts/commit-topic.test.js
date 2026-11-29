@@ -88,3 +88,35 @@ test('Git checkout and index environment overrides refuse commits', () => {
     assert.deepEqual(state(), before);
   }
 });
+
+test('the build comparison job takes its commits from named refs, then the tip trailers, then the merge base', () => {
+  git('commit', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', base);
+  git('switch', '-c', 'ci/perf-topic');
+  git('commit', '--allow-empty', '-m', 'first');
+  const first = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-m', 'second');
+  const second = git('rev-parse', 'HEAD');
+  const refs = (...args) =>
+    spawnSync(process.execPath, [path.join(__dirname, 'perf-compare-refs.mjs'), ...args], {
+      cwd: root,
+      env,
+      encoding: 'utf8',
+    });
+  const decided = (...args) => {
+    const result = refs(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.equal(decided(), `baseline=${base}\ncandidate=${second}\n`);
+  git('commit', '--allow-empty', '-m', `third\n\nPerf-Baseline: ${first}\nPerf-Candidate: HEAD~1`);
+  const tip = git('rev-parse', 'HEAD');
+  assert.equal(decided(), `baseline=${first}\ncandidate=${second}\n`);
+  // An empty input falls through to the trailer, as an unset workflow input does.
+  assert.equal(decided('--tip', tip, '--baseline', base, '--candidate', ''), `baseline=${base}\ncandidate=${second}\n`);
+  assert.equal(decided('--tip', first), `baseline=${base}\ncandidate=${first}\n`);
+  const refused = refs('--baseline', 'no-such-commit');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /no-such-commit/);
+});
