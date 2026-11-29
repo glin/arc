@@ -1914,9 +1914,10 @@ test.each(['object', 'association'] as const)(
     now += COMMIT_REPOSITORY_CHECK_MS;
     proofs.apply(first, f.file, []);
     proofs.apply(first, f.file, []);
-    // The row keeps its group while the check runs, and navigation waits for it.
+    // The row keeps its group and its last passing directory while the check runs. Opening waits for the check.
     assert.ok(first.repository);
-    assert.equal(first.dir, null);
+    assert.equal(first.dir, normalizeFsPath(f.root));
+    assert.equal(proofs.openableDir(first), null);
     await vi.waitFor(() => assert.equal(completed, 2));
     proofs.apply(first, f.file, []);
     assert.equal(first.repository, null);
@@ -2029,8 +2030,9 @@ test.each(['expiry', 'append'] as const)('a commit group survives a repository c
     h.apply(commits);
     const pending = paneShape(commits, h.owned);
     assert.deepEqual(pending.shape, before.shape);
-    // Navigation waits for the check.
-    assert.ok(pending.cards.every((card) => card.dir === null));
+    // An out-of-date proof keeps its last passing directory, and a grown source waits for the check. Opening waits for it.
+    assert.ok(pending.cards.every((card) => (change === 'expiry' ? card.dir !== null : card.dir === null)));
+    assert.ok(commits.every((commit) => h.proofs.openableDir(commit) === null));
     h.release();
     await vi.waitFor(() => assert.equal(h.completed(), 2));
     h.apply(commits);
@@ -2155,8 +2157,8 @@ test('a round of 64 commit repository checks redraws once for each expiry period
       if (period === 3) r.fail(5);
       r.period();
       r.draw();
-      // The rows keep their group while the round runs, and their directory waits for it.
-      assert.ok(r.commits.every((commit) => commit.repository && commit.dir === null));
+      // The rows keep their group and their last passing directory while the round runs.
+      assert.ok(r.commits.every((commit) => commit.repository && commit.dir === r.root));
       await vi.waitFor(() => assert.equal(r.redraws(), period + 1));
       await settle();
       assert.equal(r.redraws(), period + 1);
@@ -2185,9 +2187,10 @@ test('the redraw that ends a check round longer than the check period queues no 
       await settle();
       assert.equal(r.redraws(), period + 1);
       assert.equal(r.calls(), calls);
-      // Rows checked early in the round draw their held result until a later redraw checks them again.
+      // Rows checked early in the round keep their passing result after it goes out of date, and the redraw counts none.
       const proven = r.commits.filter((commit) => commit.dir === r.root).length;
-      assert.ok(proven > 0 && proven < MAX_SOURCE_COMMIT_REPOSITORIES, String(proven));
+      assert.equal(proven, period === 3 ? MAX_SOURCE_COMMIT_REPOSITORIES - 1 : MAX_SOURCE_COMMIT_REPOSITORIES);
+      assert.equal(r.proofs.heldChecks, 0);
       assert.ok(r.commits.every((commit, i) => (period === 3 && i === 5 ? !commit.repository : commit.repository)));
     }
   } finally {
@@ -2197,6 +2200,184 @@ test('the redraw that ends a check round longer than the check period queues no 
 
 // The work chain of the checks that `proofs` queued, including the redraw request of the round that ends.
 const checksOf = (proofs: CommitRepositories) => (proofs as unknown as { work: Promise<void> }).work;
+
+// Two sources of 32 proven rows each in one repository, checked 15 s apart with no cost. After the costless rounds, each
+// Git call moves the controlled clock by `cost`. The redraw at the end of a round draws the shown rows without a check.
+function staggeredSources(cost: number) {
+  const f = observedRepository();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const second = join(f.root, '..', 'second.jsonl');
+  writeFileSync(second, '{}\n');
+  const half = MAX_SOURCE_COMMIT_REPOSITORIES / 2;
+  const shas = Array.from({ length: 2 * half }, (_, i) => i.toString(16).padStart(8, '0') + 'b'.repeat(32));
+  const files = [f.file, second];
+  const commits = shas.map((sha, i) => {
+    const file = files[Math.floor(i / half)];
+    return {
+      ...f.fresh(),
+      sha: sha.slice(0, 8),
+      at: f.fresh().at + i,
+      source: { file, stamp: commitSourceStamp(file)! },
+    };
+  });
+  const checks = new Map<string, number>();
+  let costly = false;
+  let calls = 0;
+  let redraws = 0;
+  let during: () => void = () => {};
+  let shown: TurnCommit[] = [];
+  const draw = (rows: TurnCommit[], check: boolean) => {
+    for (const commit of rows) proofs.apply(commit, commit.source!.file, [], check);
+  };
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        if (costly) {
+          calls++;
+          now += cost;
+          during();
+        }
+        if (args[0] !== 'log') return f.runner.run(dir, args);
+        const sha = shas.find((one) => one.startsWith(args[4]));
+        if (costly && sha) checks.set(sha, (checks.get(sha) ?? 0) + 1);
+        return sha ? record(sha, 'Child fix', '2026-09-02T04:08:18Z') : null;
+      },
+    },
+    () => {
+      redraws++;
+      draw(shown, false);
+    },
+    undefined,
+    dateClockRedraws,
+  );
+  return {
+    root: normalizeFsPath(f.root),
+    commits,
+    first: commits.slice(0, half),
+    second: commits.slice(half),
+    proofs,
+    draw,
+    calls: () => calls,
+    redraws: () => redraws,
+    // The commit checks of each row since the costly calls began.
+    checks: () => shas.map((sha) => checks.get(sha) ?? 0),
+    advance: (ms: number) => {
+      now += ms;
+    },
+    // Later Git calls cost time and run `run` after each call.
+    slow: (run: () => void) => {
+      costly = true;
+      during = run;
+    },
+    pending: () => (proofs as unknown as { pending: Set<string> }).pending.size,
+    show: (rows: TurnCommit[]) => {
+      shown = rows;
+    },
+  };
+}
+
+// The rows of the first source are out of date, and the rows of the second source go out of date 10 s later.
+async function staggeredStart(s: ReturnType<typeof staggeredSources>) {
+  s.show(s.first);
+  s.draw(s.first, true);
+  await vi.waitFor(() => assert.equal(s.redraws(), 1));
+  s.advance(15_000);
+  s.show(s.commits);
+  s.draw(s.second, true);
+  await vi.waitFor(() => assert.equal(s.redraws(), 2));
+  s.advance(COMMIT_REPOSITORY_CHECK_MS - 10_000);
+  assert.ok(s.commits.every((commit) => commit.dir === s.root));
+}
+
+test('two sources with staggered rounds of checks come to rest, and a round checks each row once', async () => {
+  const s = staggeredSources(500);
+  try {
+    await staggeredStart(s);
+    // A checking draw follows each Git call while the round runs. The cap ends a round that never drains.
+    let draws = 0;
+    s.slow(() => {
+      if (draws++ < 400) s.draw(s.commits, true);
+    });
+    s.draw(s.commits, true);
+    await vi.waitFor(() => assert.equal(s.redraws(), 3));
+    await settle();
+    assert.deepEqual(
+      s.checks(),
+      s.commits.map(() => 1),
+    );
+    assert.equal(s.pending(), 0);
+    assert.ok(s.commits.every((commit) => commit.dir === s.root));
+    // With no checking draw, the window stays at rest through later redraws.
+    const calls = s.calls();
+    s.advance(COMMIT_REPOSITORY_CHECK_MS);
+    s.draw(s.commits, false);
+    await settle();
+    assert.equal(s.calls(), calls);
+    assert.equal(s.redraws(), 3);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test('a row that goes out of date before a slow round ends keeps its open button, and the redraw checks nothing', async () => {
+  const s = staggeredSources(500);
+  try {
+    await staggeredStart(s);
+    s.slow(() => {});
+    // The round checks the first source for 16 s, and the second source goes out of date after 10 s.
+    s.draw(s.commits, true);
+    await vi.waitFor(() => assert.equal(s.redraws(), 3));
+    await settle();
+    assert.deepEqual(
+      s.checks(),
+      s.commits.map((_, i) => (i < s.first.length ? 1 : 0)),
+    );
+    assert.ok(s.second.every((commit) => commit.dir === s.root && commit.repository));
+    assert.equal(s.proofs.heldChecks, 0);
+    assert.equal(s.pending(), 0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test.each(['intact', 'retargeted'] as const)(
+  'a click on a %s row whose proof went out of date checks the repository before it opens',
+  async (state) => {
+    const f = observedRepository();
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      let completed = 0;
+      const proofs = new CommitRepositories(
+        f.runner,
+        () => {
+          completed++;
+        },
+        undefined,
+        spacedRedraws,
+      );
+      const commit = f.fresh();
+      proofs.apply(commit, f.file, []);
+      await vi.waitFor(() => assert.equal(completed, 1));
+      now += COMMIT_REPOSITORY_CHECK_MS;
+      // The `.git` association moves while the root and common directories stay in place.
+      if (state === 'retargeted') f.retarget();
+      const before = f.calls();
+      proofs.apply(commit, f.file, [], false);
+      assert.equal(commit.dir, normalizeFsPath(f.root));
+      assert.equal(proofs.openableDir(commit), null);
+      assert.equal(f.calls(), before);
+      assert.equal(await proofs.openable(commit), state === 'intact' ? normalizeFsPath(f.root) : null);
+      assert.ok(f.calls() > before, 'the click opened without a repository check');
+      proofs.apply(commit, f.file, [], false);
+      assert.equal(commit.dir, state === 'intact' ? normalizeFsPath(f.root) : null);
+      assert.equal(!!commit.repository, state === 'intact');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
 
 test('each saved commit repository row reports itself before its round of checks ends', async () => {
   const f = observedRepository();
@@ -2413,6 +2594,10 @@ test.each(['pending', 'failed'] as const)(
     restarted.load(proofs.snapshot());
     if (state === 'failed') f.remove();
     const ask = () => restarted.restore(recovering, f.file, []);
+    // A draw that does not check counts the row that holds no check, so the next poll checks it.
+    assert.deepEqual(restarted.restore(recovering, f.file, [], false), []);
+    assert.equal(restarted.heldChecks, 1);
+    assert.equal(completed, 1);
     // Nothing is returned before the check, and a repeated read starts no second check.
     assert.deepEqual(ask(), []);
     assert.deepEqual(ask(), []);
