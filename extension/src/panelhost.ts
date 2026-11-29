@@ -4428,7 +4428,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // A poll walks the catalog only when no walk runs, and a directory the last walk enumerated moved or the backstop is due.
   // A moved `subagents` directory revalidates the session that owns it, and that refresh sends child discovery. A poll that
-  // finds the quiet basis standing runs no refresh. A poll that would reuse the held catalog requests nothing while a catalog
+  // finds the quiet basis standing runs no refresh. A poll whose gate decides `reuse` requests nothing while a catalog
   // refresh holds the slot. A discovery continuation and a holder overdue outside a walk still give way to that poll. Any
   // other poll refreshes from the held catalog, which revalidates the selected session and redraws.
   private async pollCatalog(): Promise<void> {
@@ -4478,7 +4478,7 @@ export class PanelProvider implements vscode.Disposable {
         !this.refreshOverdue
       ) {
         // A request queued behind the holder would keep it from recording its quiet basis, and would run one more refresh
-        // when it ends. The first poll after the holder ends checks that basis or refreshes. A holder overdue outside a walk
+        // when it ends. The next poll that finds the slot idle checks that basis or refreshes. A holder overdue outside a walk
         // still gives way to the poll, and a discovery continuation yields to it.
         this.performanceCounters.recordWork('poll:refreshRunning');
       } else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
