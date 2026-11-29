@@ -18,7 +18,7 @@ export const COMMIT_REPOSITORY_CHECK_MS = 30_000;
 // The shortest time between two redraws that the ends of check rounds request.
 export const COMMIT_REPOSITORY_REDRAW_MS = 5_000;
 
-// The clock and timer that space the redraws.
+// The clock and timer that space the redraws. The clock is monotonic, so a change of the wall clock leaves the spacing intact.
 export interface CommitRepositoryTimers {
   now(): number;
   setTimeout(run: () => void, ms: number): unknown;
@@ -26,7 +26,7 @@ export interface CommitRepositoryTimers {
 }
 
 const systemTimers: CommitRepositoryTimers = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   setTimeout: (run, ms) => setTimeout(run, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -167,10 +167,12 @@ export class CommitRepositories {
   private readonly reads = new Map<string, { until: number; answer: Promise<string | null> }>();
   private redrawnAt = -Infinity;
   private redraw: unknown = null;
+  private disposed = false;
   // Counts the expired checks that a draw with `check` false left unqueued.
   heldChecks = 0;
 
-  // `changed` runs when a round of checks ends, at most once in each redraw interval. `proved` runs for each job that saves a row.
+  // `changed` runs when a round of checks ends, at most once in each redraw interval, and never after `dispose`. `proved`
+  // runs for each job that saves a row.
   constructor(
     private readonly runner: GitRunner,
     private readonly changed: () => void,
@@ -179,6 +181,7 @@ export class CommitRepositories {
   ) {}
 
   dispose(): void {
+    this.disposed = true;
     if (this.redraw !== null) this.timers.clearTimeout(this.redraw);
     this.redraw = null;
   }
@@ -464,7 +467,7 @@ export class CommitRepositories {
 
   // Redraws at most once in each interval. A round that ends inside the interval redraws when the interval ends.
   private requestRedraw(): void {
-    if (this.redraw !== null) return;
+    if (this.redraw !== null || this.disposed) return;
     const wait = this.redrawnAt + COMMIT_REPOSITORY_REDRAW_MS - this.timers.now();
     if (wait > 0) {
       this.redraw = this.timers.setTimeout(() => {

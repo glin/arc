@@ -57,7 +57,9 @@ import { loadDerivedCache, saveDerivedCache } from './derivedcache.ts';
 import { tempDir } from './temproot.ts';
 import { readCodexAgentSpend, refreshCodexStructuralAgents } from './codex.ts';
 
-// A clock that moves on by one redraw interval at each reading, so the end of every round of checks redraws at once.
+// A clock that moves on by one redraw interval at each reading, so the end of every round of checks redraws at once. It
+// bypasses the redraw spacing. Only tests that count redraws to see each round end use it, and none of them checks the
+// spacing. The spacing tests give their own clock.
 let redrawClock = 0;
 const spacedRedraws = {
   now: () => (redrawClock += COMMIT_REPOSITORY_REDRAW_MS),
@@ -2251,6 +2253,79 @@ test('the ends of check rounds redraw at most once in each 5 s, and the last one
   proofs.dispose();
   assert.equal(timers.length, 0);
   assert.equal(redraws, 2);
+});
+
+test('a check round that ends after disposal requests no redraw', async () => {
+  const f = observedRepository();
+  let now = 0;
+  const timers: unknown[] = [];
+  let redraws = 0;
+  let release!: () => void;
+  let gate: Promise<void> | null = null;
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        if (gate) await gate;
+        return f.runner.run(dir, args);
+      },
+    },
+    () => redraws++,
+    undefined,
+    {
+      now: () => now,
+      setTimeout: (run) => {
+        timers.push(run);
+        return run;
+      },
+      clearTimeout: (timer) => void timers.splice(timers.indexOf(timer), 1),
+    },
+  );
+  proofs.apply(f.fresh(), f.file, []);
+  await checksOf(proofs);
+  assert.equal(redraws, 1);
+  gate = new Promise<void>((resolve) => (release = resolve));
+  now = 1000;
+  proofs.apply({ ...f.fresh(), at: f.fresh().at + 1 }, f.file, []);
+  proofs.dispose();
+  release();
+  await checksOf(proofs);
+  assert.equal(proofs.snapshot().length, 2);
+  assert.deepEqual(timers, [], 'a round that ended after disposal armed the redraw timer');
+  assert.equal(redraws, 1);
+});
+
+test('the default redraw spacing follows a monotonic clock through wall clock jumps', async () => {
+  const f = observedRepository();
+  let wall = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => wall);
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    let redraws = 0;
+    let rows = 0;
+    const proofs = new CommitRepositories(f.runner, () => redraws++);
+    const round = async () => {
+      proofs.apply({ ...f.fresh(), at: f.fresh().at + rows++ }, f.file, []);
+      await checksOf(proofs);
+    };
+    await round();
+    assert.equal(redraws, 1);
+    // A forward jump of the wall clock leaves the next redraw 5 s after the last one.
+    wall += 3_600_000;
+    vi.advanceTimersByTime(1000);
+    await round();
+    assert.equal(redraws, 1, 'a forward wall clock jump defeated the redraw spacing');
+    vi.advanceTimersByTime(COMMIT_REPOSITORY_REDRAW_MS - 1000);
+    assert.equal(redraws, 2);
+    // A rollback of the wall clock leaves a round past the interval to redraw at once.
+    wall -= 7_200_000;
+    vi.advanceTimersByTime(COMMIT_REPOSITORY_REDRAW_MS);
+    await round();
+    assert.equal(redraws, 3, 'a wall clock rollback postponed the redraw');
+    proofs.dispose();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 });
 
 test.each(['pending', 'expired', 'pruned', 'retargeted', 'replaced'] as const)(
