@@ -456,14 +456,23 @@ async function writePlanned(entry: PlannedFile, text: string, random: () => numb
   fs.utimesSync(entry.file, entry.at, entry.at);
 }
 
-// Replace every spelling of the fixture root, and the project slug that it starts, with tokens. A path below the root
-// takes forward slashes, so the text reads the same on every platform.
-export function rootNormalizer(root: string): (text: string) => string {
+// Replace every spelling of the fixture root, and the project slug that it starts, with tokens. Each spelling also
+// counts in its JSON-escaped form. A token replaces only a whole path: no name character stands before the root or after
+// it, and the slug starts a path component. A path below the root takes forward slashes, so the text reads the same on
+// every platform. Windows and macOS paths match in any case, and Linux paths in their own case.
+export function rootNormalizer(root: string, platform: NodeJS.Platform = process.platform): (text: string) => string {
   const trimmed = root.replace(/[\\/]+$/, '');
-  const spellings = [...new Set(pathSpellings(trimmed))].sort((a, b) => b.length - a.length);
+  const spellings = [
+    ...new Set(pathSpellings(trimmed).flatMap((spelling) => [spelling, JSON.stringify(spelling).slice(1, -1)])),
+  ].sort((a, b) => b.length - a.length);
+  const flags = platform === 'linux' ? 'g' : 'gi';
+  const name = '[A-Za-z0-9_.-]';
   const separator = String.raw`(?:\\\\|\\|/)`;
-  const below = new RegExp(`(?:${spellings.map(escapeRegExp).join('|')})((?:${separator}[A-Za-z0-9_.-]+)*)`, 'gi');
-  const slug = new RegExp(escapeRegExp(projectSlug(trimmed)), 'gi');
+  const below = new RegExp(
+    `(?<!${name})(?:${spellings.map(escapeRegExp).join('|')})((?:${separator}${name}+)*)(?!${name})`,
+    flags,
+  );
+  const slug = new RegExp(`(?<=^|[\\\\/])${escapeRegExp(projectSlug(trimmed))}(?![A-Za-z0-9_.])`, flags);
   return (text) =>
     text.replace(below, (_match, tail: string) => `<root>${tail.replace(/\\\\|\\/g, '/')}`).replace(slug, '<slug>');
 }
