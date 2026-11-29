@@ -6166,7 +6166,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!stat?.isFile || !entry.threadId) return null;
     // Before the first complete render, an entry lists only at the saved revision of its file. A file replaced at the
     // same path waits for that render, as the backfill does. An unreadable mark carries the stat of the file that failed
-    // to decode, so it waits too.
+    // to decode. Its entry waits too.
     if (
       !this.compressedRenderSeen &&
       (entry.unreadable || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)
