@@ -118,7 +118,7 @@ import {
 } from './composerview';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
 import { AgentUsage, UsageBook, UsageResetTimer, UsageWriteQueue, USAGE_AGENT_ORDER } from './usageview';
-import { ClaudeProfileReader } from './claudeprofile';
+import { ClaudeProfileReader, gateUsageOnClaudeTier } from './claudeprofile';
 import { UsageRecorder, USAGE_STORE_DIRECTORY } from './usagerecord';
 import { sameSkillList, withDirectorySkills } from './domain/claude-skills';
 import { normalizeWorkspace } from './projectspend';
@@ -414,25 +414,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const draftMcpKeys = new Map<string, string>();
   let mcpSurfaceGeneration = 0;
   const usageResetTimer = new UsageResetTimer();
+  // The Claude plan name comes from the current local login's profile. Saved usage never carries it. While
+  // the first profile read runs, and for at most two seconds, publication of usage waits, so a restored heading does
+  // not show the fallback plan name. A failed or empty read shows it.
+  const claudeProfile = new ClaudeProfileReader();
+  const usageGate = gateUsageOnClaudeTier(claudeProfile, process.env, panel, () => usage.usages());
+  context.subscriptions.push({ dispose: () => usageGate.dispose() });
+  const postUsage = () => usageGate.publish();
   const scheduleUsageReset = () => {
     const next = usage.nextReset(Date.now());
     usageResetTimer.schedule(next, Date.now(), () => {
-      panel.setUsage(usage.usages());
+      postUsage();
       scheduleUsageReset();
     });
   };
-  // The Claude plan name comes from the current local login's profile. Saved usage never carries it.
-  const claudeProfile = new ClaudeProfileReader();
-  const refreshClaudeTier = () => void claudeProfile.refresh(process.env, (tier) => panel.setClaudeTier(tier));
+  const refreshClaudeTier = () => usageGate.refresh();
   const publishUsage = () => {
     const snapshot = usage.usages();
-    panel.setUsage(snapshot);
+    postUsage();
     refreshClaudeTier();
     scheduleUsageReset();
     void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
   };
-  refreshClaudeTier();
-  panel.setUsage(usage.usages());
   scheduleUsageReset();
   context.subscriptions.push(usageResetTimer);
   // Clear retained usage after the panel clears its own saved state.

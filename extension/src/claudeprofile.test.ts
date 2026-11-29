@@ -5,7 +5,9 @@ import * as path from 'node:path';
 import { tempDir } from './temproot';
 import {
   CLAUDE_PROFILE_BYTES,
+  CLAUDE_TIER_GATE_MS,
   ClaudeProfileReader,
+  gateUsageOnClaudeTier,
   NODE_PROFILE_FILES,
   type ClaudeProfileFiles,
 } from './claudeprofile.ts';
@@ -69,6 +71,33 @@ const CASES: Case[] = [
   },
   { platform: 'win32', home: 'C:\\Users\\Ada', inherited: { claude_config_dir: 'Claude Home' }, expected: null },
   { platform: 'win32', home: 'C:\\Users\\Ada', inherited: { CLAUDE_CONFIG_DIR: 'D:Claude' }, expected: null },
+  { platform: 'win32', home: 'C:\\Users\\Ada', inherited: { CLAUDE_CONFIG_DIR: '\\Claude' }, expected: null },
+  { platform: 'win32', home: 'C:\\Users\\Ada', inherited: { CLAUDE_CONFIG_DIR: '/Claude' }, expected: null },
+  { platform: 'win32', home: 'C:\\Users\\Ada', inherited: { CLAUDE_CONFIG_DIR: 'C:Claude' }, expected: null },
+  {
+    platform: 'win32',
+    home: 'C:\\Users\\Ada',
+    inherited: { CLAUDE_CONFIG_DIR: 'c:/Claude Home' },
+    expected: 'c:\\Claude Home\\.claude.json',
+  },
+  {
+    platform: 'win32',
+    home: 'C:\\Users\\Ada',
+    inherited: { CLAUDE_CONFIG_DIR: '\\\\Server\\Share\\Claude' },
+    expected: '\\\\Server\\Share\\Claude\\.claude.json',
+  },
+  {
+    platform: 'win32',
+    home: 'C:\\Users\\Ada',
+    inherited: { CLAUDE_CONFIG_DIR: '//Server/Share/Claude' },
+    expected: '\\\\Server\\Share\\Claude\\.claude.json',
+  },
+  {
+    platform: 'win32',
+    home: 'C:\\Users\\Ada',
+    inherited: { CLAUDE_CONFIG_DIR: '\\\\?\\C:\\x' },
+    expected: '\\\\?\\C:\\x\\.claude.json',
+  },
   { platform: 'darwin', home: '/Users/Ada', inherited: {}, expected: '/Users/Ada/.claude.json' },
   {
     platform: 'darwin',
@@ -225,4 +254,188 @@ test('a slow earlier read never publishes over a later answer', async () => {
   answers[0]('default_claude_max_5x');
   await earlier;
   assert.deepEqual(published, [ULTRA]);
+});
+
+test('stat results that finish out of order across two revisions open the file once per revision', async () => {
+  const stats: Array<(revision: number) => void> = [];
+  const reads: Array<{ resolve: (bytes: Uint8Array) => void }> = [];
+  const files: ClaudeProfileFiles = {
+    stat: () =>
+      new Promise((resolve) => stats.push((revision) => resolve({ mtimeMs: revision, size: 10, isFile: () => true }))),
+    read: () =>
+      new Promise((resolve) => {
+        reads.push({ resolve });
+        // A read beyond the two revisions answers at once, so a stray read shows in the result.
+        if (reads.length > 2) {
+          resolve(Buffer.from(profile('stray')));
+        }
+      }),
+  };
+  const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files });
+  const calls = [reader.read({}), reader.read({}), reader.read({})];
+  await vi.waitFor(() => assert.equal(stats.length, 3));
+  // The stats finish in the order A, B, A.
+  stats[0](1);
+  await vi.waitFor(() => assert.equal(reads.length, 1));
+  stats[1](2);
+  await vi.waitFor(() => assert.equal(reads.length, 2));
+  stats[2](1);
+  reads[0].resolve(Buffer.from(profile('tier_a')));
+  reads[1].resolve(Buffer.from(profile('tier_b')));
+  assert.deepEqual(await Promise.all(calls), ['tier_a', 'tier_b', 'tier_a']);
+  assert.equal(reads.length, 2, 'a stat that names a revision with a read in flight opened the file again');
+});
+
+test('a read that settles after a newer revision does not move the cache back', async () => {
+  const stats: Array<(revision: number) => void> = [];
+  const reads: Array<(bytes: Uint8Array) => void> = [];
+  const files: ClaudeProfileFiles = {
+    stat: () =>
+      stats.length < 2
+        ? new Promise((resolve) =>
+            stats.push((revision) => resolve({ mtimeMs: revision, size: 10, isFile: () => true })),
+          )
+        : Promise.resolve({ mtimeMs: 2, size: 10, isFile: () => true }),
+    read: () => new Promise((resolve) => reads.push(resolve)),
+  };
+  const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files });
+  const older = reader.read({});
+  const newer = reader.read({});
+  await vi.waitFor(() => assert.equal(stats.length, 2));
+  stats[0](1);
+  await vi.waitFor(() => assert.equal(reads.length, 1));
+  stats[1](2);
+  await vi.waitFor(() => assert.equal(reads.length, 2));
+  reads[1](Buffer.from(profile('tier_b')));
+  assert.equal(await newer, 'tier_b');
+  reads[0](Buffer.from(profile('tier_a')));
+  assert.equal(await older, 'tier_a');
+  assert.equal(await reader.read({}), 'tier_b');
+  assert.equal(reads.length, 2, 'the older read replaced the newer cache entry');
+});
+
+test('a stat that completes late does not let its older revision replace a newer cache entry', async () => {
+  const stats: Array<(revision: number) => void> = [];
+  const reads: Array<(bytes: Uint8Array) => void> = [];
+  const files: ClaudeProfileFiles = {
+    stat: () =>
+      stats.length < 2
+        ? new Promise((resolve) =>
+            stats.push((revision) => resolve({ mtimeMs: revision, size: 10, isFile: () => true })),
+          )
+        : Promise.resolve({ mtimeMs: 2, size: 10, isFile: () => true }),
+    read: () => new Promise((resolve) => reads.push(resolve)),
+  };
+  const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files });
+  const older = reader.read({});
+  const newer = reader.read({});
+  await vi.waitFor(() => assert.equal(stats.length, 2));
+  // The stat that started second completes first.
+  stats[1](2);
+  await vi.waitFor(() => assert.equal(reads.length, 1));
+  stats[0](1);
+  await vi.waitFor(() => assert.equal(reads.length, 2));
+  reads[0](Buffer.from(profile('tier_b')));
+  assert.equal(await newer, 'tier_b');
+  reads[1](Buffer.from(profile('tier_a')));
+  assert.equal(await older, 'tier_a');
+  assert.equal(await reader.read({}), 'tier_b');
+  assert.equal(reads.length, 2, 'the older stat replaced the newer cache entry');
+});
+
+function recordedPanel(log: string[]) {
+  return {
+    setClaudeTier: (tier: string) => log.push(`tier:${tier}`),
+    setUsage: (usage: string[]) => log.push(`usage:${usage.join()}`),
+  };
+}
+
+// Each read waits until the test answers it. Each stat names a new revision.
+function heldRevisions() {
+  const reads: Array<(tier: string) => void> = [];
+  let revision = 0;
+  const files: ClaudeProfileFiles = {
+    stat: async () => ({ mtimeMs: ++revision, size: 1, isFile: () => true }),
+    read: () => new Promise((resolve) => reads.push((tier) => resolve(Buffer.from(profile(tier))))),
+  };
+  return { files, reads };
+}
+
+test('the usage gate opens at its deadline when the first profile read never settles', async () => {
+  vi.useFakeTimers();
+  try {
+    const held = heldRevisions();
+    const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files: held.files });
+    const log: string[] = [];
+    const gate = gateUsageOnClaudeTier(reader, {}, recordedPanel(log), () => ['reading']);
+    gate.publish();
+    await vi.advanceTimersByTimeAsync(CLAUDE_TIER_GATE_MS - 1);
+    gate.publish();
+    assert.deepEqual(log, [], 'usage posted before the deadline');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.deepEqual(log, ['usage:reading']);
+    gate.publish();
+    assert.deepEqual(log, ['usage:reading', 'usage:reading']);
+    held.reads[0](ULTRA);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(log.slice(2), [`tier:${ULTRA}`], 'a read that settles after the deadline reopened the gate');
+    assert.equal(vi.getTimerCount(), 0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a refresh that settles before the first read opens the usage gate and clears its deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const held = heldRevisions();
+    const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files: held.files });
+    const log: string[] = [];
+    const gate = gateUsageOnClaudeTier(reader, {}, recordedPanel(log), () => ['reading']);
+    await vi.waitFor(() => assert.equal(held.reads.length, 1));
+    gate.refresh();
+    await vi.waitFor(() => assert.equal(held.reads.length, 2));
+    held.reads[1](ULTRA);
+    await vi.waitFor(() => assert.deepEqual(log, [`tier:${ULTRA}`, 'usage:reading']));
+    assert.equal(vi.getTimerCount(), 0, 'the deadline stayed armed after the gate opened');
+    // The older read answers with another tier and is dropped.
+    held.reads[0]('default_claude_max_5x');
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(log, [`tier:${ULTRA}`, 'usage:reading']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a first read that settles while a refresh is pending posts its tier before it opens the usage gate', async () => {
+  vi.useFakeTimers();
+  try {
+    const held = heldRevisions();
+    const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files: held.files });
+    const log: string[] = [];
+    const gate = gateUsageOnClaudeTier(reader, {}, recordedPanel(log), () => ['reading']);
+    await vi.waitFor(() => assert.equal(held.reads.length, 1));
+    gate.refresh();
+    await vi.waitFor(() => assert.equal(held.reads.length, 2));
+    held.reads[0]('default_claude_max_5x');
+    await vi.waitFor(() => assert.deepEqual(log, ['tier:default_claude_max_5x', 'usage:reading']));
+    assert.equal(vi.getTimerCount(), 0, 'the deadline stayed armed after the gate opened');
+    held.reads[1](ULTRA);
+    await vi.waitFor(() => assert.deepEqual(log, ['tier:default_claude_max_5x', 'usage:reading', `tier:${ULTRA}`]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('disposing the usage gate clears its deadline', () => {
+  vi.useFakeTimers();
+  try {
+    const held = heldRevisions();
+    const reader = new ClaudeProfileReader({ platform: 'linux', home: '/home/Ada', files: held.files });
+    const log: string[] = [];
+    gateUsageOnClaudeTier(reader, {}, recordedPanel(log), () => ['reading']).dispose();
+    assert.equal(vi.getTimerCount(), 0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
