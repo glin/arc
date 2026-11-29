@@ -351,7 +351,7 @@ import {
 import { countedDispatchedCosts, pendingAskPosition, toCard, TURN_QUIET_MS } from './turncard';
 import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
 import { RepositoryCommits } from './gitcommits';
-import { COMMIT_REPOSITORY_CHECK_MS, CommitRepositories } from './commitrepositories';
+import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
 import {
   agentRunAnswer,
@@ -16346,10 +16346,10 @@ function cardRefreshHarness(reason: string) {
       turnLimitReached: false,
     },
   });
-  provider.collect = (sources: SessionFile[]) =>
+  provider.collect = (sources: SessionFile[], _clock?: number, _children?: unknown, checkCommits?: boolean) =>
     sources.flatMap((source) =>
       provider
-        .readFor(source, 40, 1024)
+        .readFor(source, 40, 1024, checkCommits)
         .read.turns.map((value: any) =>
           toCard(value, true, cardClock, provider.folders(), null, false, new Set(), [], null, provider.modelLabels),
         ),
@@ -16439,35 +16439,134 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
 );
 
 test('the commit-repositories refresh draws an expired repository check and queues no check', async () => {
-  const { provider, releaseAll, runs, update, repositoryKey } = cardRefreshHarness('commit-repositories');
-  await releaseAll(provider.refresh(true));
-  await update();
-  await releaseAll(runs.at(-1)!);
-  const inner = provider.commitRepositories.runner;
-  let calls = 0;
-  provider.commitRepositories.runner = {
-    run: (dir: string, args: string[]) => {
-      calls++;
-      return inner.run(dir, args);
-    },
-  };
-  const now = Date.now;
-  vi.spyOn(Date, 'now').mockImplementation(() => now() + COMMIT_REPOSITORY_CHECK_MS);
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
   try {
+    const { provider, releaseAll, runs, update, repositoryKey } = cardRefreshHarness('commit-repositories');
+    await releaseAll(provider.refresh(true));
+    await update();
+    await releaseAll(runs.at(-1)!);
+    const inner = provider.commitRepositories.runner;
+    let calls = 0;
+    provider.commitRepositories.runner = {
+      run: (dir: string, args: string[]) => {
+        calls++;
+        return inner.run(dir, args);
+      },
+    };
+    now += COMMIT_REPOSITORY_CHECK_MS;
     provider.messages.length = 0;
     const started = runs.length;
     provider.refreshFrom('commit-repositories', true, true);
     await vi.waitFor(() => assert.ok(runs.length > started, 'the commit-repositories refresh did not run'));
     await releaseAll(runs.at(-1)!);
+    await provider.commitRepositories.work;
     assert.equal(calls, 0, 'the commit-repositories refresh queued a repository check');
     const card = provider.messages.filter((message: any) => message.type === 'render').at(-1)?.cards[0];
     assert.equal(card?.commits[0]?.repository?.key, repositoryKey);
-    // A refresh for another reason checks the expired row again.
+    // The next poll collects the expired row and queues its check, with no file change.
     const polled = runs.length;
-    provider.refreshFrom('poll', true, true);
+    provider.refreshFrom('poll', false, true);
     await vi.waitFor(() => assert.ok(runs.length > polled, 'the poll refresh did not run'));
     await releaseAll(runs.at(-1)!);
-    await vi.waitFor(() => assert.ok(calls > 0, 'the poll refresh queued no repository check'));
+    await provider.commitRepositories.work;
+    assert.ok(calls > 0, 'the poll refresh queued no repository check');
+    for (const run of runs) await releaseAll(run);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test('commit-repositories redraws merged with a poll stay 5 s apart across three expiry periods', async () => {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const { provider, file, releaseAll, runs, update } = cardRefreshHarness('commit-repositories');
+    // Four commits in one repository. Each Git call takes one second, so their checks expire one after another.
+    const commits = provider.cache.get(file).read.turns[0].commits;
+    for (let i = 1; i < 4; i++) {
+      const sha = `abc1234${5 + i}`;
+      commits.push({ ...commits[0], sha, printedSha: sha, at: commits[0].at + i });
+    }
+    const inner = provider.commitRepositories.runner;
+    provider.commitRepositories.runner = {
+      run: async (dir: string, args: string[]) => {
+        now += 1000;
+        const answer = await inner.run(dir, args);
+        if (args[0] !== 'log') return answer;
+        return answer.replace(/^\x1e[a-f0-9]{40}/, `\x1e${args[4].slice(0, 8).padEnd(40, '0')}`);
+      },
+    };
+    const timers: { at: number; run: () => void }[] = [];
+    provider.commitRepositories.timers = {
+      now: () => now,
+      setTimeout: (run: () => void, ms: number) => timers.push({ at: now + ms, run }),
+      clearTimeout: () => {},
+    };
+    // Each redraw request arrives with a poll, and the two merge into one request.
+    const refreshFrom = provider.refreshFrom.bind(provider);
+    const withPoll = () => {
+      const merged = mergeRefreshRequests(
+        {
+          reason: 'commit-repositories',
+          force: true,
+          reuseCatalog: true,
+          metadataAfterRender: false,
+          changedPaths: null,
+        },
+        { reason: 'poll', force: false, reuseCatalog: true, metadataAfterRender: false, changedPaths: null },
+      );
+      assert.equal(merged.reason, 'coalesced');
+      refreshFrom(merged.reason, merged.force, merged.reuseCatalog);
+    };
+    // The times at which the end of a round of checks asked for a redraw.
+    const redraws: number[] = [];
+    provider.refreshFrom = (reason: string, ...rest: unknown[]) => {
+      if (reason !== 'commit-repositories') {
+        refreshFrom(reason, ...rest);
+        return;
+      }
+      redraws.push(now);
+      withPoll();
+    };
+    const quiet = async () => {
+      for (;;) {
+        let seen = -1;
+        let work: Promise<void> | null = null;
+        while (seen !== runs.length || work !== provider.commitRepositories.work) {
+          seen = runs.length;
+          work = provider.commitRepositories.work;
+          for (const run of runs) await releaseAll(run);
+          await work;
+        }
+        const timer = timers.shift();
+        if (!timer) return;
+        now = Math.max(now, timer.at);
+        timer.run();
+      }
+    };
+    await releaseAll(provider.refresh(true));
+    await update();
+    await quiet();
+    assert.ok(
+      commits.every((commit: any) => commit.dir),
+      'a commit stayed unproven after its capture',
+    );
+    for (let period = 1; period <= 3; period++) {
+      // The first check expires and the other three still hold.
+      now += COMMIT_REPOSITORY_CHECK_MS - 2500;
+      withPoll();
+      await quiet();
+      assert.ok(
+        commits.every((commit: any) => commit.dir),
+        `a commit stayed unproven in period ${period}`,
+      );
+    }
+    const gaps = redraws.slice(1).map((at, i) => at - redraws[i]);
+    assert.ok(
+      redraws.length >= 7 && gaps.every((gap) => gap >= COMMIT_REPOSITORY_REDRAW_MS),
+      `redraws came at ${redraws.length} times, with gaps ${gaps.join(', ')}`,
+    );
   } finally {
     vi.restoreAllMocks();
   }
