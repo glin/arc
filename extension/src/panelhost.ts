@@ -1676,11 +1676,15 @@ interface QuietBasis {
 }
 
 // The last refresh walk that started while a walk was owed. `through` counts the owed batches before its start. `next`
-// holds the monotonic time of the first later batch, and `controller` names the refresh.
+// holds the monotonic time of the first later batch, and `controller` names the refresh. `complete` is true when both
+// enumerations of the refresh's own walk were complete as that walk ended. `undelivered` counts the render posts to
+// visible, ready panels that have not resolved as accepted.
 interface OwedWalkServe {
   through: number;
   next: number | null;
   controller: AbortController;
+  complete: boolean;
+  undelivered: number;
 }
 
 export class PanelProvider implements vscode.Disposable {
@@ -4544,7 +4548,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // True when the oldest owed batch waited `POLL_BACKSTOP_WALK_MS`, a target for the poll and not a deadline. The last
   // refresh walk that could serve it must also have started that long before. A running refresh whose walk started after
-  // the last owed batch serves it when it ends, and so does a waiting walk request.
+  // the last owed batch can serve it when it ends. A waiting walk request suppresses a duplicate request.
   private owedWalkDue(): boolean {
     const owed = this.owedWalk;
     const now = performance.now();
@@ -4567,17 +4571,17 @@ export class PanelProvider implements vscode.Disposable {
     if (owed.serving && owed.serving.next === null) owed.serving.next = now;
   }
 
-  // A refresh that walked the rollout tree and ran the discovery checks of a walk serves the batches before its walk. It
-  // serves them at the end of its enrichment, while it still holds the slot and its generation, unaborted. A later batch
-  // stays owed from its own time. A walk that listed an incomplete enumeration serves nothing.
+  // A refresh serves the owed batches that came before the start of its own walk of the rollout tree when four conditions
+  // hold. Both enumerations of that walk were complete as the walk ended. The refresh ran its discovery checks and ended
+  // unchanged, or each visible, ready panel accepted its render. It still holds the slot, its generation and an unaborted
+  // signal. The refresh calls this once, after its work and before it requests a follow-up of its own. A later batch stays
+  // owed from its own time.
   private serveOwedWalk(serving: OwedWalkServe, generation: number): void {
     const owed = this.owedWalk;
-    const enumerations = this.sourceEnumerations;
-    if (owed?.serving !== serving) return;
+    if (owed?.serving !== serving || !serving.complete || serving.undelivered > 0) return;
     const { controller } = serving;
     if (this.refreshController !== controller || generation !== this.refreshGeneration || controller.signal.aborted)
       return;
-    if (enumerations?.claude.status !== 'complete' || enumerations.codex.status !== 'complete') return;
     this.owedWalk =
       owed.batches > serving.through
         ? { since: serving.next ?? performance.now(), batches: owed.batches, attempted: owed.attempted, serving: null }
@@ -11775,6 +11779,11 @@ export class PanelProvider implements vscode.Disposable {
     let codexRelist: SourceEnumeration | undefined;
     let owedServing: OwedWalkServe | null = null;
     let generation = this.refreshGeneration;
+    // The refresh checks the owed walk once, after its work and before it requests a follow-up of its own.
+    const serveOwed = () => {
+      if (owedServing) this.serveOwedWalk(owedServing, generation);
+      owedServing = null;
+    };
     try {
       if (!this.anyVisible()) {
         return;
@@ -11949,10 +11958,22 @@ export class PanelProvider implements vscode.Disposable {
       if (!selectedOnly && deferredWalk.needed) {
         // A walk of the rollout tree serves the owed batches that came before its start.
         if (!primedEnumeration && this.owedWalk) {
-          owedServing = this.owedWalk.serving = { through: this.owedWalk.batches, next: null, controller };
+          owedServing = this.owedWalk.serving = {
+            through: this.owedWalk.batches,
+            next: null,
+            controller,
+            complete: false,
+            undelivered: 0,
+          };
           this.owedWalk.attempted = performance.now();
         }
-        const walked = await this.walkCatalog(controller.signal, generation, enumerationParts, primedEnumeration);
+        const walked = await this.walkCatalog(
+          controller.signal,
+          generation,
+          enumerationParts,
+          primedEnumeration,
+          owedServing,
+        );
         if (!walked) return;
         all = walked;
         // A walk restarts the poll's backstop clock, so a refresh that the held catalog could not serve sends the discovery
@@ -12520,6 +12541,7 @@ export class PanelProvider implements vscode.Disposable {
           recordStage('build', enrichmentStarted - enumerationEnded - stagedMs);
           const enrichment = await this.prepareRailEnrichment(all, generation, controller.signal);
           this.postSessionLoading(generation, controller.signal);
+          serveOwed();
           if (
             (enrichment.changed || enrichment.progress) &&
             !controller.signal.aborted &&
@@ -12528,7 +12550,6 @@ export class PanelProvider implements vscode.Disposable {
             this.refreshFrom('enrichment', enrichment.changed, true, enrichment.stale.length ? enrichment.stale : null);
           } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
           recordStage('enrichment', performance.now() - enrichmentStarted);
-          if (owedServing) this.serveOwedWalk(owedServing, generation);
         }
         return;
       }
@@ -12895,6 +12916,9 @@ export class PanelProvider implements vscode.Disposable {
           ...(selectedOnly ? {} : { iconFonts: this.icons.fontFaces(host.webview) }),
         };
         const postStarted = selectedOnly ? 0 : performance.now();
+        // The owed walk waits for this post when the panel is visible and ready.
+        const serving = this.readyHosts.has(host) && host.visible() ? owedServing : null;
+        if (serving) serving.undelivered++;
         void this.postRows(
           host,
           message,
@@ -12908,6 +12932,7 @@ export class PanelProvider implements vscode.Disposable {
           wordingDay,
         ).then(
           (accepted) => {
+            if (serving && accepted) serving.undelivered--;
             if (accepted && !controller?.signal.aborted && generation === this.refreshGeneration) {
               this.drawnDispatchFiguresRevision = Math.max(
                 this.drawnDispatchFiguresRevision ?? 0,
@@ -13014,6 +13039,7 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       if (metadataAfterRender && this.metadataRevision > metadataRevision) {
+        serveOwed();
         this.refreshFrom('metadata', false, true);
       }
       const enrichmentStarted = performance.now();
@@ -13023,17 +13049,18 @@ export class PanelProvider implements vscode.Disposable {
         !controller.signal.aborted &&
         generation === this.refreshGeneration
       ) {
+        serveOwed();
         this.refreshFrom('progressive', true, true, null, true);
       } else {
         const enrichment = await this.prepareRailEnrichment(all, generation, controller.signal);
         this.postSessionLoading(generation, controller.signal);
+        serveOwed();
         const changed = enrichment.changed || factsMoved;
         if ((changed || enrichment.progress) && !controller.signal.aborted && generation === this.refreshGeneration) {
           this.refreshFrom('enrichment', changed, true, enrichment.stale.length ? enrichment.stale : null);
         } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
       }
       recordStage('enrichment', performance.now() - enrichmentStarted);
-      if (owedServing) this.serveOwedWalk(owedServing, generation);
     } catch (error) {
       // A computation that stopped part way leaves no state that a selection can extend.
       this.selectionBasis = undefined;
@@ -15860,6 +15887,7 @@ export class PanelProvider implements vscode.Disposable {
     generation: number,
     parts?: CatalogEnumerationParts,
     supplied?: SourceEnumeration,
+    serving?: OwedWalkServe | null,
   ): Promise<SessionFile[] | null> {
     const root = codexSessionsRoot();
     // The walk serves every waiting request that walks and names no file, so none of them walks again after it.
@@ -15912,7 +15940,14 @@ export class PanelProvider implements vscode.Disposable {
     this.pendingRefresh = settleWalkFold(this.pendingRefresh, running, listed);
     if (!listed) return null;
     // Scope resolves again after the walk. A scope that became unresolved lists nothing and discards the walk.
-    return this.allSessions(false, true, walked.enumeration, undefined, undefined, parts, walked.claudeWalk);
+    const listedBefore = this.sourceEnumerations;
+    const sessions = this.allSessions(false, true, walked.enumeration, undefined, undefined, parts, walked.claudeWalk);
+    // A refresh that serves the owed walk reads the completeness of this listing now. A later listing, such as the walk of
+    // a content search, can replace the enumerations before the refresh ends.
+    const own = this.sourceEnumerations;
+    if (serving)
+      serving.complete = own !== listedBefore && own?.claude.status === 'complete' && own.codex.status === 'complete';
+    return sessions;
   }
 
   // Waits for the cold opening pass and for a running catalog walk. Answers true when a walk ran, so the caller can read

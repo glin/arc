@@ -18340,6 +18340,12 @@ function foreignWritesHarness(build: typeof pollWalkHarness = pollWalkHarness) {
   });
   const { provider, root, at } = harness;
   const foreign = foreignRollout(root);
+  // The panel accepts each post, as a visible, ready panel does. An accepted render records the drawn dispatch figures,
+  // so both revisions start where the provider starts them.
+  provider.dispatchFiguresRevision = 0;
+  provider.drawnDispatchFiguresRevision = 0;
+  const send = provider.sendToHost;
+  provider.sendToHost = (...args: unknown[]) => Promise.resolve(send.apply(provider, args)).then(() => true);
   const start = async () => {
     await harness.start();
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
@@ -18663,6 +18669,119 @@ test('a serving refresh whose render post throws leaves the walk owed, and a lat
   }
 });
 
+// A serving refresh whose render post to the panel ends as `post` returns. The result counts those posts, and says whether
+// the refresh ended and whether the walk stays owed.
+async function undeliveredRender(post: () => Promise<boolean>) {
+  const { provider, foreign, start, append, settle, at } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    const send = provider.sendToHost;
+    let undelivered = 0;
+    provider.sendToHost = (...args: unknown[]) => {
+      const message = args[1] as { type?: string };
+      if (message?.type === 'render' && provider.owedWalk?.serving?.controller === provider.refreshController) {
+        undelivered++;
+        return post();
+      }
+      return send.apply(provider, args);
+    };
+    provider.refreshFrom('poll:backstop');
+    await settle();
+    return { posts: undelivered, ended: provider.refreshController === null, owed: !!provider.owedWalk };
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+}
+
+test('a serving refresh whose render post rejects leaves the walk owed', async () => {
+  const result = await undeliveredRender(() => Promise.reject(new Error('the panel was disposed')));
+  assert.deepEqual(result, { posts: 1, ended: true, owed: true }, 'a rejected render served the owed walk');
+});
+
+test('a serving refresh whose render post reports no delivery leaves the walk owed', async () => {
+  const result = await undeliveredRender(() => Promise.resolve(false));
+  assert.deepEqual(
+    result,
+    { posts: 1, ended: true, owed: true },
+    'a render that reached no panel served the owed walk',
+  );
+});
+
+test('a content search that completes the listing after an incomplete serving walk leaves the walk owed', async () => {
+  const { provider, foreign, start, append, settle, until, at, control, search } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    let discoveryHeld = false;
+    let releaseDiscovery = () => {};
+    const discover = provider.prepareClaudeChildren;
+    provider.prepareClaudeChildren = (...args: unknown[]) =>
+      new Promise((resolve) => {
+        discoveryHeld = true;
+        releaseDiscovery = () => resolve(discover(...args));
+      });
+    control.incomplete = true;
+    provider.refreshFrom('poll:backstop');
+    await until(() => discoveryHeld, 'the serving refresh sent no discovery request');
+    assert.equal(provider.sourceEnumerations.codex.status, 'incomplete', 'the serving walk listed every rollout');
+    control.incomplete = false;
+    search();
+    assert.equal(provider.sourceEnumerations.codex.status, 'complete', 'the content search missed a rollout');
+    provider.prepareClaudeChildren = discover;
+    releaseDiscovery();
+    await settle();
+    assert.equal(provider.refreshController, null, 'the serving refresh never ended');
+    assert.ok(provider.owedWalk, 'the listing of the content search served the owed walk');
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('a serving refresh whose enrichment requests a follow-up past the refresh deadline serves the owed walk', async () => {
+  const { provider, foreign, start, append, settle, until, work, counters } = foreignWritesHarness();
+  try {
+    await start();
+    append(foreign);
+    await settle();
+    // The refresh deadline runs on the controlled clock.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+    vi.advanceTimersByTime(POLL_BACKSTOP_WALK_MS);
+    let enrichmentHeld = false;
+    let releaseEnrichment = () => {};
+    const enrich = provider.prepareRailEnrichment;
+    provider.prepareRailEnrichment = () =>
+      new Promise((resolve) => {
+        enrichmentHeld = true;
+        releaseEnrichment = () => resolve({ changed: true, progress: false, stale: [] });
+      });
+    provider.refreshFrom('poll:backstop');
+    await until(() => enrichmentHeld, 'the serving refresh ran no enrichment');
+    provider.prepareRailEnrichment = enrich;
+    vi.advanceTimersByTime(CATALOG_REFRESH_DEADLINE_MS);
+    assert.ok(provider.refreshOverdue, 'the refresh deadline never passed');
+    releaseEnrichment();
+    await until(() => !provider.refreshController, 'the follow-up of the enrichment never ended');
+    assert.equal(counters.snapshot().refreshes.enrichment?.count, 1, 'the enrichment requested no follow-up');
+    assert.equal(provider.owedWalk, null, 'the follow-up of the enrichment superseded the serving refresh first');
+    for (let polls = 0; polls < 14; polls++) {
+      vi.advanceTimersByTime(5_000);
+      void provider.pollCatalog();
+      await until(() => !provider.pollInFlight && !provider.refreshController, 'the poll never ended');
+    }
+    assert.equal(work('poll:owedWalk'), 0, 'a poll requested the walk that the serving refresh served');
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
 test('a serving walk with an incomplete enumeration leaves the next owed request to 60 s after its start', async () => {
   const { provider, foreign, start, append, poll, settle, work, search, control } = foreignWritesHarness();
   try {
@@ -18730,11 +18849,24 @@ test('a directory stat that does not answer leaves the owed walk on its own cloc
 });
 
 test('a running serving refresh holds back the owed request after a content search moves the backstop walk', async () => {
-  const { provider, foreign, start, append, pollStarted, settle, until, work, search } = foreignWritesHarness();
+  const { provider, foreign, start, append, settle, until, work, search } = foreignWritesHarness();
+  const unchanged = { mtimeMs: 0, print: '0' };
+  const waiting: (() => void)[] = [];
+  let stall = false;
+  const answer = () => {
+    stall = false;
+    for (const resolve of waiting.splice(0)) resolve();
+  };
   try {
     await start();
+    // Folder stats that do not answer keep each poll from a refresh of the held catalog, which would replace the holder.
+    provider.pollGate = new PollDirectoryGate(async () =>
+      stall ? new Promise<typeof unchanged>((resolve) => waiting.push(() => resolve(unchanged))) : unchanged,
+    );
     append(foreign);
     await settle();
+    // The refresh deadline runs on the controlled clock.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
     let discoveryHeld = false;
     let releaseDiscovery = () => {};
     const discover = provider.prepareClaudeChildren;
@@ -18745,21 +18877,31 @@ test('a running serving refresh holds back the owed request after a content sear
       });
     provider.refreshFrom('poll:backstop');
     await until(() => discoveryHeld, 'the serving refresh sent no discovery request');
+    const holder = provider.refreshController;
     const attempted = Date.now();
+    stall = true;
     let searched = false;
     while (Date.now() - attempted <= POLL_BACKSTOP_WALK_MS) {
       if (!searched && Date.now() - attempted >= 30_000) {
         search();
         searched = true;
       }
-      await pollStarted();
+      vi.advanceTimersByTime(5_000);
+      void provider.pollCatalog();
     }
     assert.equal(work('poll:owedWalk'), 0, 'a poll requested the walk that the running refresh serves');
+    assert.ok(provider.pollInFlight, 'the folder stats answered');
+    assert.equal(provider.refreshController, holder, 'a poll replaced the serving refresh');
+    assert.ok(provider.refreshOverdue, 'the refresh deadline never passed');
     provider.prepareClaudeChildren = discover;
     releaseDiscovery();
-    await settle();
+    await until(() => !provider.refreshController, 'the serving refresh never ended');
     assert.equal(provider.owedWalk, null, 'the serving refresh did not serve the owed walk');
+    answer();
+    await until(() => !provider.pollInFlight, 'the stalled poll never ended');
+    await settle();
   } finally {
+    answer();
     vi.restoreAllMocks();
     vi.useRealTimers();
   }
