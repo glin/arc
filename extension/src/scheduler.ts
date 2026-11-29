@@ -493,8 +493,8 @@ export function unknownPathExtension(file: string): '.jsonl' | 'other' {
   return path.extname(file).toLowerCase() === '.jsonl' ? '.jsonl' : 'other';
 }
 
-// The listing state that lets a watcher batch leave its walk to the poll. Every field must hold: the last walk listed the
-// current roots, scope is ready with roots, both source enumerations are complete, and the Codex enumeration came from a
+// The listing state that lets a watcher batch leave its walk to the poll. Every field must hold. The last walk listed the
+// current roots, and scope is ready with roots. Both source enumerations are complete. The Codex enumeration came from a
 // traversal of the rollout tree, not from saved names. No catalog walk, Codex priming, cold pass or waiting refresh runs.
 export interface BackstopListingState {
   walkedCatalogCurrent: boolean;
@@ -805,7 +805,7 @@ export const COLD_PASS_PAINT_LIMIT_MS = 5_000;
 
 // How long after the last catalog walk started the poll walks with no moved directory. The walk finds growth in a
 // directory that no watcher covers, and a new file in a directory that the stat list misses. A walk that watcher batches
-// left owed waits as long after its oldest batch.
+// left owed waits as long after its oldest batch, and as long after the start of the last walk that could serve it.
 export const POLL_BACKSTOP_WALK_MS = 60_000;
 
 // The most directories one poll stats. Past it, the poll stats the child directories, and then every directory, in
