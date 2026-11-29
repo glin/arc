@@ -3147,6 +3147,8 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     const frames = zstdFrames();
     frames.push(bytes);
     if (!frames.complete()) {
+      // The generator appends the magic number of a second frame to one complete frame.
+      assert.equal(frames.end(), bytes.length - 4, file);
       archives.truncated++;
       workspaceFiles.push(file);
       continue;
