@@ -17117,11 +17117,18 @@ test('a reuse poll behind a walk past the refresh deadline requests nothing, and
     const second = provider.refresh(true);
     await untilWalkSettles(() => walks.length === 2, 'the second refresh did not start its walk');
     const walking: AbortController = provider.refreshController;
+    const expired = provider.refreshDeadline;
+    assert.ok(expired, 'the walking refresh set no deadline');
+    // The deadline that each claim leaves armed.
     const claim = provider.claimCatalogRefresh;
-    let claims = 0;
-    provider.claimCatalogRefresh = (controller: AbortController) => (claims++, claim.call(provider, controller));
+    const armed: unknown[] = [];
+    provider.claimCatalogRefresh = (controller: AbortController) => {
+      claim.call(provider, controller);
+      armed.push(provider.refreshDeadline);
+    };
     // The walk runs past the refresh deadline and stays short of the backstop interval.
     await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_DEADLINE_MS + 1);
+    assert.equal(provider.refreshDeadline, null, 'the refresh deadline did not expire while the walk ran');
     work.length = 0;
     await provider.pollCatalog();
     assert.deepEqual(
@@ -17133,7 +17140,8 @@ test('a reuse poll behind a walk past the refresh deadline requests nothing, and
     walks[1].release();
     await second;
     await untilWalkSettles(() => provider.refreshController === null, 'the second refresh did not finish');
-    assert.equal(claims, 1, 'the walk past the refresh deadline did not claim the slot again when it ended');
+    assert.equal(armed.length, 1, 'the walk past the refresh deadline did not claim the slot again when it ended');
+    assert.ok(armed[0] && armed[0] !== expired, 'the claim after the walk armed no new refresh deadline');
     assert.equal(walking.signal.aborted, false, 'the refresh deadline abandoned a refresh while its walk ran');
   } finally {
     vi.useRealTimers();
