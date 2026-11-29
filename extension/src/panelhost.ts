@@ -4567,9 +4567,9 @@ export class PanelProvider implements vscode.Disposable {
     if (owed.serving && owed.serving.next === null) owed.serving.next = now;
   }
 
-  // A refresh that walked the rollout tree, ran the discovery checks of a walk and reached the end of its enrichment serves
-  // the batches before its walk. The refresh must still hold the slot and its generation, unaborted. A later batch stays
-  // owed from its own time. A walk that listed an incomplete enumeration serves nothing.
+  // A refresh that walked the rollout tree and ran the discovery checks of a walk serves the batches before its walk. It
+  // serves them at the end of its enrichment, while it still holds the slot and its generation, unaborted. A later batch
+  // stays owed from its own time. A walk that listed an incomplete enumeration serves nothing.
   private serveOwedWalk(serving: OwedWalkServe, generation: number): void {
     const owed = this.owedWalk;
     const enumerations = this.sourceEnumerations;
@@ -4770,8 +4770,8 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The evidence that lets a watcher batch of rollouts of other folders leave its walk to the poll. It reads held fields
-  // and maps, and no file. The path check keeps its index while the Codex enumeration, the collisions and the dispatch
-  // references stay the same objects and the roots keep their values.
+  // and maps, and no file. The path check keeps its index while the roots keep their values. The Codex enumeration, the
+  // collisions and the dispatch references must also stay the same objects.
   private backstopOnlyEvidence(compressedAdded: boolean): BackstopOnlyEvidence {
     const enumerations = this.sourceEnumerations;
     const roots = this.repositoryScopeRoots ?? [];
