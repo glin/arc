@@ -2424,7 +2424,7 @@ test('a click on the first row just after a slow round of 64 checks starts opens
   }
 });
 
-test('a failing check that ends after dispose starts no further Git command', async () => {
+test('a failing check that ends after dispose queues no second try and starts no further Git command', async () => {
   const f = observedRepository();
   let now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -2457,12 +2457,80 @@ test('a failing check that ends after dispose starts no further Git command', as
     proofs.apply(commit, f.file, []);
     // The check holds its commit read while Arc closes, and the read then fails.
     await vi.waitFor(() => assert.equal(calls - before, 2));
+    const queue = vi.spyOn(proofs as unknown as { queue: (...args: unknown[]) => Promise<void> }, 'queue');
     proofs.dispose();
     release();
     for (let i = 0; i < 4; i++) await checksOf(proofs);
     await settle();
+    // The failure ends after dispose, so the check admits no second try to the queue.
+    assert.equal(queue.mock.calls.length, 0);
     assert.equal(calls - before, 2);
     assert.equal((proofs as unknown as { pending: Map<string, unknown> }).pending.size, 0);
+    assert.equal(redraws, 1);
+  } finally {
+    release();
+    vi.restoreAllMocks();
+  }
+});
+
+test('a second try that waits in the queue when Arc closes starts no Git command', async () => {
+  const f = observedRepository();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const shas = ['1', '2'].map((digit) => digit.repeat(8) + 'a'.repeat(32));
+  let release = () => {};
+  let gate: Promise<void> | null = null;
+  let held = false;
+  let calls = 0;
+  let redraws = 0;
+  const commits = shas.map((sha, i) => ({ ...f.fresh(), sha: sha.slice(0, 8), at: f.fresh().at + i }));
+  const draw = (check = true) => {
+    for (const commit of commits) proofs.apply(commit, f.file, [], check);
+  };
+  // The redraw at the end of a round draws the rows without a check.
+  const proofs: CommitRepositories = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        calls++;
+        if (args[0] !== 'log') return f.runner.run(dir, args);
+        const sha = shas.find((one) => one.startsWith(args[4]));
+        // In the second round the commit read of the first row fails, and the read of the second row waits.
+        if (gate && sha === shas[0]) return null;
+        if (gate && sha === shas[1]) {
+          held = true;
+          await gate;
+        }
+        return sha ? record(sha, 'Child fix', '2026-09-02T04:08:18Z') : null;
+      },
+    },
+    () => {
+      redraws++;
+      draw(false);
+    },
+    undefined,
+    spacedRedraws,
+  );
+  const pending = () => (proofs as unknown as { pending: Map<string, unknown> }).pending.size;
+  try {
+    draw();
+    await vi.waitFor(() => assert.equal(redraws, 1));
+    assert.ok(
+      commits.every((commit) => commit.dir === normalizeFsPath(f.root)),
+      'the first round did not prove both rows',
+    );
+    now += COMMIT_REPOSITORY_CHECK_MS;
+    gate = new Promise<void>((resolve) => (release = resolve));
+    draw();
+    // The first row failed and queued its second try behind the held check of the second row.
+    await vi.waitFor(() => assert.ok(held, 'the check of the second row did not start'));
+    assert.equal(pending(), 2);
+    const before = calls;
+    proofs.dispose();
+    release();
+    for (let i = 0; i < 4; i++) await checksOf(proofs);
+    await settle();
+    assert.equal(calls - before, 0);
+    assert.equal(pending(), 0);
     assert.equal(redraws, 1);
   } finally {
     release();
