@@ -736,6 +736,9 @@ import {
   unknownPathExtension,
   unknownPathShapes,
   watcherRefreshDecision,
+  backstopListingReady,
+  foreignRolloutPaths,
+  type BackstopOnlyEvidence,
   type UnknownPathShape,
   POLL_BACKSTOP_WALK_MS,
   type CatalogWalkTimes,
@@ -1672,6 +1675,14 @@ interface QuietBasis {
   readonly until: number;
 }
 
+// The last refresh walk that started while a walk was owed. `through` counts the owed batches before its start, `next`
+// holds the monotonic time of the first later batch, and `controller` names the refresh.
+interface OwedWalkServe {
+  through: number;
+  next: number | null;
+  controller: AbortController;
+}
+
 export class PanelProvider implements vscode.Disposable {
   private submissionWrites: Promise<void> = Promise.resolve();
   private submissionsInFlight = new Set<string>();
@@ -1956,6 +1967,11 @@ export class PanelProvider implements vscode.Disposable {
   // True while the catalog's Codex rows came from the saved openings, which name only part of the rollout tree.
   private codexListingSeeded = false;
   private sourceEnumerations?: { claude: SourceEnumeration; codex: SourceEnumeration };
+  // True when the Codex enumeration of the last listing came from a traversal of the rollout tree. Saved names and the
+  // listing of a cold pass, which can carry watcher names, are not traversals.
+  private codexListingPhysical = false;
+  // The enumerations that a catalog walk read from the rollout tree.
+  private physicalCodexEnumerations?: WeakSet<SourceEnumeration>;
   private membershipCoverage?: SessionCoverage;
   private physicalCoverage?: { claude: SessionCoverage; codex: SessionCoverage };
   private coverageRevision = 0;
@@ -2752,6 +2768,14 @@ export class PanelProvider implements vscode.Disposable {
   private walkedCatalog: { scope: string; sessions: SessionFile[]; parents: SessionFile[] } | null = null;
   private unknownPathClassifier: { inputs: readonly unknown[]; shapeOf: (file: string) => UnknownPathShape } | null =
     null;
+  // The check for rollouts of other folders, with the inputs that its index read.
+  private foreignRolloutIndex: {
+    inputs: readonly unknown[];
+    foreign: (file: string, spellings: readonly string[]) => boolean;
+  } | null = null;
+  // The broad walk that watcher batches of rollouts of other folders left owed. `since` is the monotonic time of the oldest
+  // batch that no walk served, and `batches` counts the owed batches.
+  private owedWalk: { since: number; batches: number; serving: OwedWalkServe | null } | null = null;
   // The existing-session list from the last payload that completed discovery and required
   // metadata. A working catalog can move while that work is still in flight. Local drafts
   // compose with this accepted list, or with no existing rows before the first publication.
@@ -4298,6 +4322,7 @@ export class PanelProvider implements vscode.Disposable {
 
   dispose(): void {
     this.fileAction?.abort();
+    this.owedWalk = null;
     this.recordedReplies?.clear();
     this.heldRailPayloads?.clear();
     this.heldSessionRows?.clear();
@@ -4452,14 +4477,13 @@ export class PanelProvider implements vscode.Disposable {
     if (this.pollInFlight) {
       // Stats that never answer, such as on a lost network share, still leave the backstop walk.
       const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
-      if (
-        !this.catalogWalkRunning &&
-        !this.codexPriming &&
-        since(this.pollInFlight) &&
-        since(this.catalogWalk?.startedAt) &&
-        since(this.catalogWalkPendingAt)
-      )
-        this.refreshFrom('poll:backstop');
+      if (!this.catalogWalkRunning && !this.codexPriming && since(this.pollInFlight)) {
+        if (since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt)) this.refreshFrom('poll:backstop');
+        else if (this.owedWalkDue()) {
+          this.performanceCounters.recordWork('poll:owedWalk');
+          this.refreshFrom('poll:backstop');
+        }
+      }
       return;
     }
     const started = (this.pollInFlight = Date.now());
@@ -4478,6 +4502,12 @@ export class PanelProvider implements vscode.Disposable {
       // A walk or the cold pass lists every directory again, so a poll during either asks for no walk.
       if (decision.kind === 'walk' && !this.catalogWalkRunning && !this.codexPriming) {
         this.refreshFrom(`poll:${decision.cause}`);
+        return;
+      }
+      // Watcher batches of rollouts of other folders left a walk owed. The poll requests it as the backstop walk.
+      if (this.owedWalkDue() && !this.catalogWalkRunning && !this.codexPriming) {
+        this.performanceCounters.recordWork('poll:owedWalk');
+        this.refreshFrom('poll:backstop');
         return;
       }
       // A child directory of a session the catalog does not list holds no child that discovery reads.
@@ -4501,6 +4531,41 @@ export class PanelProvider implements vscode.Disposable {
     } finally {
       if (this.pollInFlight === started) this.pollInFlight = null;
     }
+  }
+
+  // True when the oldest owed batch waited `POLL_BACKSTOP_WALK_MS`, a target for the poll and not a deadline. A running
+  // refresh whose walk started after the last owed batch serves it when it ends, and so does a waiting walk request.
+  private owedWalkDue(): boolean {
+    const owed = this.owedWalk;
+    if (!owed || performance.now() - owed.since < POLL_BACKSTOP_WALK_MS) return false;
+    if (owed.serving?.through === owed.batches && owed.serving.controller === this.refreshController) return false;
+    const pending = this.pendingRefresh;
+    return !(pending && !pending.reuseCatalog && !pending.changedPaths?.length);
+  }
+
+  // A batch that left its walk to the poll. A batch after the start of a serving walk also notes its own time.
+  private noteOwedWalk(): void {
+    const now = performance.now();
+    const owed = this.owedWalk;
+    if (!owed) {
+      this.owedWalk = { since: now, batches: 1, serving: null };
+      return;
+    }
+    owed.batches++;
+    if (owed.serving && owed.serving.next === null) owed.serving.next = now;
+  }
+
+  // A refresh that walked the rollout tree, ran the discovery checks of a walk and ended serves the batches before its
+  // walk. A later batch stays owed from its own time. A walk that listed an incomplete enumeration serves nothing.
+  private serveOwedWalk(serving: OwedWalkServe): void {
+    const owed = this.owedWalk;
+    const enumerations = this.sourceEnumerations;
+    if (owed?.serving !== serving) return;
+    if (enumerations?.claude.status !== 'complete' || enumerations.codex.status !== 'complete') return;
+    this.owedWalk =
+      owed.batches > serving.through
+        ? { since: serving.next ?? performance.now(), batches: owed.batches, serving: null }
+        : null;
   }
 
   // The directories the last walk read. Claude project directories, rollout date directories and both roots list
@@ -4625,7 +4690,9 @@ export class PanelProvider implements vscode.Disposable {
 
   private runPendingWatch(event: ScheduledRun): void {
     const batch = this.pendingWatch.take();
+    const compressedRevision = this.compressedRolloutsRevision;
     this.noteCompressedRollouts(batch.compressedPaths);
+    const compressedAdded = this.compressedRolloutsRevision !== compressedRevision;
     const catalog = this.catalog?.sessions ?? [];
     const known = new Set(catalog.map((session) => normalizeFsPath(session.file)));
     const formChangeRows = new Map<string, SessionFile>();
@@ -4644,6 +4711,7 @@ export class PanelProvider implements vscode.Disposable {
         if (row) formChangeRows.set(normalizeFsPath(file), row);
         return row !== null;
       },
+      this.backstopOnlyEvidence(compressedAdded),
     );
     for (const row of formChangeRows.values()) this.beginCompressedAdoption(row.file, `${row.file}.zst`, row);
     const reason = batch.reasons.length ? batch.reasons.join('+') : 'watcher';
@@ -4663,8 +4731,10 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceCounters.recordWork(
         `watcher:grownMemberMiss:membersUnsettled:${this.dispatchDiscoveryPendingWriter}`,
       );
-    // A batch of form changes alone starts no refresh. Each settled adoption refreshes the list itself.
-    if (decision.kind !== 'targeted' || decision.changedPaths.length || !decision.formChanges?.length)
+    // A batch of form changes alone starts no refresh. Each settled adoption refreshes the list itself. A batch of rollouts
+    // of other folders leaves its walk to the poll.
+    if (decision.kind === 'backstopOnly') this.noteOwedWalk();
+    else if (decision.kind !== 'targeted' || decision.changedPaths.length || !decision.formChanges?.length)
       this.refreshFrom(reason, batch.drawRequired, grown, decision.kind === 'targeted' ? decision.changedPaths : null);
     this.performanceCounters.recordWatcherOperation(
       {
@@ -4679,7 +4749,53 @@ export class PanelProvider implements vscode.Disposable {
       },
       unknownPaths,
       decision.walkListedPaths,
+      decision.backstopOnlyPaths?.length ?? 0,
     );
+  }
+
+  // The evidence that lets a watcher batch of rollouts of other folders leave its walk to the poll. It reads held fields
+  // and maps, and no file. The path check keeps its index while the Codex enumeration, the roots, the collisions and the
+  // dispatch references stay the same objects.
+  private backstopOnlyEvidence(compressedAdded: boolean): BackstopOnlyEvidence {
+    const enumerations = this.sourceEnumerations;
+    const roots = this.repositoryScopeRoots ?? [];
+    const listingReady = backstopListingReady({
+      walkedCatalogCurrent: this.currentWalkedCatalog() !== null,
+      scopeReady: this.repositoryScopeReady,
+      roots,
+      claudeComplete: enumerations?.claude.status === 'complete',
+      codexComplete: enumerations?.codex.status === 'complete',
+      codexSeeded: this.codexListingSeeded,
+      codexPhysical: this.codexListingPhysical,
+      walkRunning: !!this.catalogWalkRunning,
+      priming: !!this.codexPriming,
+      coldPass: !!this.codexColdPass || !!this.finishedColdPass,
+      refreshPending: !!this.pendingRefresh,
+    });
+    if (!listingReady || !enumerations) return { compressedAdded, listingReady: false, foreign: () => false };
+    const inputs = [enumerations.codex, roots, this.enumeratedCollisions, this.claudeChildReferences];
+    const held = this.foreignRolloutIndex;
+    if (held && held.inputs.every((input, index) => input === inputs[index])) {
+      return { compressedAdded, listingReady, foreign: held.foreign };
+    }
+    // A source of a known collision and the file of a dispatch reference keep the walk of their batch.
+    let kept: Set<string> | null = null;
+    const foreign = foreignRolloutPaths(
+      enumerations.codex.files,
+      normalizeFsPath,
+      process.platform !== 'win32',
+      (file) => this.codexMetas.savedOpening(file)?.cwd,
+      folderMatcher(roots),
+      (file) =>
+        (kept ??= new Set([
+          ...(this.enumeratedCollisions?.sources ?? []).map((source) => normalizeFsPath(source.file)),
+          ...(this.claudeChildReferences ?? []).flatMap((reference) =>
+            reference.file ? [normalizeFsPath(reference.file)] : [],
+          ),
+        ])).has(normalizeFsPath(file)),
+    );
+    this.foreignRolloutIndex = { inputs, foreign };
+    return { compressedAdded, listingReady, foreign };
   }
 
   // Null when members are settled and every path of a targeted wake is a dispatched member's file that keeps the device,
@@ -11640,6 +11756,7 @@ export class PanelProvider implements vscode.Disposable {
     if (selectedOnly) this.selectedRefreshes = (this.selectedRefreshes ?? 0) + 1;
     let primedEnumeration: SourceEnumeration | undefined;
     let codexRelist: SourceEnumeration | undefined;
+    let owedServing: OwedWalkServe | null = null;
     let generation = this.refreshGeneration;
     try {
       if (!this.anyVisible()) {
@@ -11813,6 +11930,9 @@ export class PanelProvider implements vscode.Disposable {
             );
       // A held catalog listed above without an await. Every other listing runs the walk in slices.
       if (!selectedOnly && deferredWalk.needed) {
+        // A walk of the rollout tree serves the owed batches that came before its start.
+        if (!primedEnumeration && this.owedWalk)
+          owedServing = this.owedWalk.serving = { through: this.owedWalk.batches, next: null, controller };
         const walked = await this.walkCatalog(controller.signal, generation, enumerationParts, primedEnumeration);
         if (!walked) return;
         all = walked;
@@ -12372,6 +12492,7 @@ export class PanelProvider implements vscode.Disposable {
               )
             : undefined;
         if (!selectedOnly) {
+          if (owedServing) this.serveOwedWalk(owedServing);
           this.performanceCounters.recordRefreshStage('unchanged');
         }
         if (!selectedOnly && this.repositoryScopeReady) this.onSessionRowsRefreshed?.();
@@ -12552,6 +12673,7 @@ export class PanelProvider implements vscode.Disposable {
       // Resource URIs and icon fonts are resolved separately for each host.
       const light = isLightColourTheme();
       if (!selectedOnly) {
+        if (owedServing) this.serveOwedWalk(owedServing);
         this.performanceCounters.recordRefreshStage('rendered');
         // A render post counts its caller, the refresh reason, and each session list input that differs from the last render
         // or session list post, in the style of `railPost:`.
@@ -15807,6 +15929,7 @@ export class PanelProvider implements vscode.Disposable {
     };
     const listingStarted = performance.now();
     const enumeration = supplied ?? (await enumerateRolloutFilesAsync(root, signal));
+    if (enumeration && !supplied) (this.physicalCodexEnumerations ??= new WeakSet()).add(enumeration);
     if (parts && !supplied) parts.ms.listing += performance.now() - listingStarted;
     if (!enumeration || signal.aborted) return null;
     const workspaceFolders = this.folders();
@@ -16264,6 +16387,8 @@ export class PanelProvider implements vscode.Disposable {
     }
     const childSources = (this.walkedChildSources ?? []).filter((source) => !source.cwd || inRoots(source.cwd));
     this.sourceEnumerations = { claude: claudeListing, codex: listing.enumeration };
+    this.codexListingPhysical =
+      codexEnumeration === undefined || !!this.physicalCodexEnumerations?.has(codexEnumeration);
     this.codexListingSeeded =
       slicedClaude?.seeded ?? (codexEnumeration !== undefined && codexEnumeration === this.codexColdPass?.listing);
     this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration);
