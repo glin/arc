@@ -93,8 +93,8 @@ export class QuestionRecovery {
   private readonly leases: string;
   private released = false;
   private acquired = false;
-  // The name of the last lease that the lease walk found.
-  private last: string | null = null;
+  // The last lease that the lease walk found, with the identity of the file `initial` that its walk started from.
+  private last: { name: string; initial: string } | null = null;
   private readonly write: (file: string, text: string) => void;
   constructor(readonly options: RecoveryOptions) {
     if (!/^[a-f0-9-]{16,64}$/.test(options.origin) || !/^[a-f0-9-]{16,64}$/.test(options.activation))
@@ -138,20 +138,30 @@ export class QuestionRecovery {
         throw new Error('Saved questions cannot be read.', { cause: error });
     }
   }
-  // The walk starts at the last lease it found. A lease with a successor never changes, so the chain before it holds.
+  // The walk starts at the last lease it found while `initial` keeps its identity. A lease with a successor never changes, so
+  // the chain before it holds. A replaced or removed `initial` starts the walk at `initial` again.
   private current(): RecoveryLease | null {
     const remembered = this.last;
     this.last = null;
-    if (remembered) {
+    const initial = this.initialIdentity();
+    if (remembered && initial !== null && remembered.initial === initial) {
       try {
-        return this.walk(remembered, true);
+        return this.walk(remembered.name, true, initial);
       } catch {
         /* A removed or unreadable remembered lease starts the walk at `initial` again. */
       }
     }
-    return this.walk('initial', false);
+    return this.walk('initial', false, initial);
   }
-  private walk(start: string, remembered: boolean): RecoveryLease | null {
+  private initialIdentity(): string | null {
+    try {
+      const stat = fs.statSync(path.join(this.leases, 'initial'), { bigint: true });
+      return `${stat.dev}:${stat.ino}:${stat.mtimeNs}`;
+    } catch {
+      return null;
+    }
+  }
+  private walk(start: string, remembered: boolean, initial: string | null): RecoveryLease | null {
     let name = start;
     const seen = new Set<string>();
     for (;;) {
@@ -168,7 +178,7 @@ export class QuestionRecovery {
         throw new Error();
       const successor = `${lease.activation}.next`;
       if (!fs.existsSync(path.join(this.leases, successor))) {
-        this.last = name;
+        if (initial !== null) this.last = { name, initial };
         return lease;
       }
       name = successor;
