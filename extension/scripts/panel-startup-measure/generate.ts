@@ -598,7 +598,11 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error('--seed takes a whole number of at least 0.');
   const clockText = options.clock ?? DEFAULT_CLOCK;
   const parsed = Date.parse(clockText);
-  if (!Number.isFinite(parsed)) throw new Error('--clock takes an ISO time.');
+  // A time without an offset reads as local time, so two machines would write two fixtures.
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(clockText) || !Number.isFinite(parsed))
+    throw new Error(
+      `--clock takes an ISO time that ends in Z or an offset, such as ${DEFAULT_CLOCK}, not ${clockText}.`,
+    );
   const clock = Math.floor(parsed / 1000) * 1000;
   const compressed =
     shape.compressedWorkspace + shape.compressedOther + shape.compressedTruncated + shape.compressedUndecodable;

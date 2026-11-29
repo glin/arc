@@ -79,9 +79,16 @@ jobs:
           BASELINE: ${{ inputs.baseline }}
           CANDIDATE: ${{ inputs.candidate }}
         run: node scripts/perf-compare-refs.mjs --tip "$GITHUB_SHA" --baseline "$BASELINE" --candidate "$CANDIDATE" >> "$GITHUB_OUTPUT"
+      # The spend windows of the panel read the real date, so the fixture clock is the start of the current UTC hour.
+      # In the first hour of a UTC day the clock is the hour before, because rollouts of the clock day need room after
+      # midnight.
       - name: Generate the fixture
         working-directory: extension
-        run: npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE"
+        run: |
+          now=$(date -u +%s)
+          if [ "$(date -u -d "@$now" +%H)" = 00 ]; then now=$((now - 3600)); fi
+          clock=$(date -u -d "@$now" +%Y-%m-%dT%H:00:00Z)
+          npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock"
       - name: Show free disk and memory
         shell: pwsh
         run: |
