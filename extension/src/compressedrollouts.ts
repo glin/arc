@@ -74,6 +74,9 @@ export function zstdFrames() {
   let frames = 0;
   // True while the last block of the newest frame still owes bytes.
   let ending = false;
+  let offset = 0;
+  // The byte offset where the newest ended frame ends.
+  let end = 0;
   const take = (head: Buffer) => {
     if (state === 'magic') {
       const magic = head.readUInt32LE(0);
@@ -114,22 +117,30 @@ export function zstdFrames() {
           const step = Math.min(skip, chunk.length - at);
           skip -= step;
           at += step;
-          if (!skip) ending = false;
+          offset += step;
+          if (!skip) {
+            if (ending) end = offset;
+            ending = false;
+          }
           continue;
         }
         const step = Math.min(need - held.length, chunk.length - at);
         held = Buffer.concat([held, chunk.subarray(at, at + step)]);
         at += step;
+        offset += step;
         if (held.length === need) {
           const head = held;
           held = Buffer.alloc(0);
+          const ended = frames;
           take(head);
+          if (frames !== ended && !ending) end = offset;
         }
       }
     },
     complete: () => state === 'magic' && !held.length && !skip && frames > 0,
     // The frames that ended so far.
     count: () => frames - (ending ? 1 : 0),
+    end: () => end,
   };
 }
 
