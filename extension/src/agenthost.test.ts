@@ -804,7 +804,7 @@ test('a live recovery owner blocks two replacements and an unrelated origin', as
   live.host.dispose();
 });
 
-test('a recovery owner on a 200-link lease chain reads one lease, checks one successor and stats initial for each later check', () => {
+test('a recovery owner on a 200-link lease chain reads initial and one lease and checks one successor for each later check', () => {
   const root = tempDir('question-recovery-');
   const leases = path.join(root, recoveryOrigin, 'leases');
   fs.mkdirSync(leases, { recursive: true });
@@ -853,14 +853,14 @@ test('a recovery owner on a 200-link lease chain reads one lease, checks one suc
   };
   assert.deepEqual(
     counted(() => owner.owns()),
-    { owned: true, reads: 1, exists: 1, stats: 1 },
+    { owned: true, reads: 2, exists: 1, stats: 0 },
   );
   // A successor that another activation wrote ends ownership at the next check.
   const replacement = recoveryAt(root, '3', { pid: 123458, dead: () => true });
   assert.equal(replacement.owns(), true);
   assert.deepEqual(
     counted(() => owner.owns()),
-    { owned: false, reads: 2, exists: 3, stats: 1 },
+    { owned: false, reads: 3, exists: 3, stats: 0 },
   );
   assert.equal(waiting.owns(), false);
   // A released lease is taken over as before.
@@ -892,6 +892,31 @@ test('a recovery owner whose lease folder is replaced under it loses ownership t
   fs.writeFileSync(path.join(leases, 'initial'), JSON.stringify({ activation: 'f'.repeat(32), pid: 200 }));
   fs.writeFileSync(path.join(leases, chain[2].name), chain[2].text);
   assert.equal(owner.owns(), false);
+});
+
+test('a recovery owner loses ownership when initial is rewritten in place with its old time', () => {
+  const root = tempDir('question-recovery-');
+  const leases = path.join(root, recoveryOrigin, 'leases');
+  fs.mkdirSync(leases, { recursive: true });
+  const activations = Array.from({ length: 3 }, (_, i) => i.toString(16).padStart(32, '0'));
+  activations.forEach((activation, i) =>
+    fs.writeFileSync(
+      path.join(leases, i ? `${activations[i - 1]}.next` : 'initial'),
+      JSON.stringify({ activation, pid: 100 + i }),
+    ),
+  );
+  const initial = path.join(leases, 'initial');
+  const time = new Date('2026-01-01T00:00:00.000Z');
+  fs.utimesSync(initial, time, time);
+  const owner = new QuestionRecovery({ root, origin: recoveryOrigin, activation: activations[2], dead: () => false });
+  assert.equal(owner.owns(), true);
+  // The rewrite keeps the device, the inode and the time, as a restore can on a volume that reports no inode.
+  const before = fs.statSync(initial, { bigint: true });
+  fs.writeFileSync(initial, JSON.stringify({ activation: 'f'.repeat(32), pid: 200 }));
+  fs.utimesSync(initial, time, time);
+  const after = fs.statSync(initial, { bigint: true });
+  assert.deepEqual([after.dev, after.ino, after.mtimeNs], [before.dev, before.ino, before.mtimeNs]);
+  assert.equal(owner.owns(), false, 'the owner kept the old tail behind an initial lease of another activation');
 });
 
 test('unknown delivery survives fresh hosts and local Decline releases capacity without a provider', async () => {

@@ -93,7 +93,7 @@ export class QuestionRecovery {
   private readonly leases: string;
   private released = false;
   private acquired = false;
-  // The last lease that the lease walk found, with the identity of the file `initial` that its walk started from.
+  // The last lease that the lease walk found, with the contents of the file `initial` that its walk started from.
   private last: { name: string; initial: string } | null = null;
   private readonly write: (file: string, text: string) => void;
   constructor(readonly options: RecoveryOptions) {
@@ -138,12 +138,13 @@ export class QuestionRecovery {
         throw new Error('Saved questions cannot be read.', { cause: error });
     }
   }
-  // The walk starts at the last lease it found while `initial` keeps its identity. A lease with a successor never changes, so
-  // the chain before it holds. A replaced or removed `initial` starts the walk at `initial` again.
+  // The walk starts at the last lease it found while `initial` keeps the contents that the full walk read. A lease with a
+  // successor never changes, so the chain before it holds. A replaced or removed `initial` starts the walk at `initial`
+  // again. The contents, not the file identity, decide, because a volume can report no inode.
   private current(): RecoveryLease | null {
     const remembered = this.last;
     this.last = null;
-    const initial = this.initialIdentity();
+    const initial = this.initialContents();
     if (remembered && initial !== null && remembered.initial === initial) {
       try {
         return this.walk(remembered.name, true, initial);
@@ -153,14 +154,14 @@ export class QuestionRecovery {
     }
     return this.walk('initial', false, initial);
   }
-  private initialIdentity(): string | null {
+  private initialContents(): string | null {
     try {
-      const stat = fs.statSync(path.join(this.leases, 'initial'), { bigint: true });
-      return `${stat.dev}:${stat.ino}:${stat.mtimeNs}`;
+      return fs.readFileSync(path.join(this.leases, 'initial'), 'utf8');
     } catch {
       return null;
     }
   }
+  // A walk from `initial` parses the contents that `current` read, so each check reads `initial` once.
   private walk(start: string, remembered: boolean, initial: string | null): RecoveryLease | null {
     let name = start;
     const seen = new Set<string>();
@@ -169,7 +170,9 @@ export class QuestionRecovery {
       seen.add(name);
       let lease: RecoveryLease;
       try {
-        lease = read(path.join(this.leases, name)) as RecoveryLease;
+        lease = (
+          name === 'initial' && initial !== null ? JSON.parse(initial) : read(path.join(this.leases, name))
+        ) as RecoveryLease;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !(remembered && name === start)) return null;
         throw error;
