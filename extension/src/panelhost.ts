@@ -1780,13 +1780,19 @@ export class PanelProvider implements vscode.Disposable {
   private repositoryCommits = new RepositoryCommits(nodeGitRunner(), () =>
     this.refreshFrom('repository-commits', true, true),
   );
-  private commitRepositories = new CommitRepositories(nodeGitRunner(), () => {
-    this.derivedCacheCheckpointState.markChanged();
-    this.checkpointDerivedCache();
-    this.refreshFrom('commit-repositories', true, true);
-  });
-  // The refresh that the end of a round of checks requested queues no check, so it never starts the next round.
-  private commitChecksHeld = false;
+  // The end of a round of checks redraws as `commit-repositories`, and that refresh queues no check. A request merged with
+  // another reason runs as `coalesced` and queues expired checks. `CommitRepositories` spaces the redraws at least 5 s apart.
+  private commitRepositories = new CommitRepositories(
+    nodeGitRunner(),
+    () => this.refreshFrom('commit-repositories', true, true),
+    () => {
+      this.derivedCacheCheckpointState.markChanged();
+      this.checkpointDerivedCache();
+    },
+  );
+  // Set when a `commit-repositories` refresh left an expired check unqueued. It keeps the quiet basis from standing, and the
+  // next refresh for another reason collects the rows and queues that check.
+  private commitChecksSkipped = false;
   private readonly repositoryScope: RepositoryScope;
   private repositoryScopeReady = false;
   private repositoryScopeRoots: string[] = [];
@@ -4405,6 +4411,7 @@ export class PanelProvider implements vscode.Disposable {
       clearTimeout(this.recordedReplyRetry);
       this.recordedReplyRetry = null;
     }
+    this.commitRepositories.dispose();
     if (this.derivedCacheCheckpointState.dirty && this.writeDerivedCache()) {
       this.derivedCacheCheckpointState.markSaved(Date.now());
     }
@@ -11572,7 +11579,7 @@ export class PanelProvider implements vscode.Disposable {
     const refreshStarted = performance.now();
     const previousSelection = this.previousSelection;
     const refreshReason = this.refreshReason;
-    this.commitChecksHeld = refreshReason === 'commit-repositories';
+    const checkCommits = refreshReason !== 'commit-repositories';
     const targetedRefreshPaths = this.targetedRefreshPaths;
     // A poll stands in for a refresh only while nothing ran since the refresh that recorded the quiet basis.
     this.quietBasis = undefined;
@@ -12279,6 +12286,7 @@ export class PanelProvider implements vscode.Disposable {
         !refreshWanted({
           force:
             force ||
+            (checkCommits && this.commitChecksSkipped) ||
             (this.metadataRevision ?? 0) !== (this.drawnMetadataRevision ?? 0) ||
             (this.metadataFactsRevision ?? 0) !== factsBefore,
           signature,
@@ -12349,11 +12357,15 @@ export class PanelProvider implements vscode.Disposable {
         );
       } else this.evictCache(sessions, all);
       const newestBefore = this.newestBySession;
+      const heldChecks = this.commitRepositories.heldChecks;
       this.cards = this.collect(
         sessions.filter((session) => this.cache.has(session.file)),
         now,
         liveChildren,
+        checkCommits,
       );
+      if (checkCommits) this.commitChecksSkipped = false;
+      else if (this.commitRepositories.heldChecks !== heldChecks) this.commitChecksSkipped = true;
       // An accepted selected window can replace a live prompt with its recorded turn here.
       this.dropSpentPresses();
       const gained = agentsWithNewTurns(this.seenTurns, this.turnMarks);
@@ -13142,6 +13154,7 @@ export class PanelProvider implements vscode.Disposable {
       generation !== this.refreshGeneration ||
       this.pendingRefresh ||
       this.selectedRefreshes ||
+      this.commitChecksSkipped ||
       (this.sessionReads ?? 0) !== readsBefore
     )
       return;
@@ -18273,14 +18286,15 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  private readFor(session: SessionFile, maxTurns: number, _tailBytes: number): WindowRead {
+  // With `checkCommits` false, the commit rows draw their held repository checks and queue no check.
+  private readFor(session: SessionFile, maxTurns: number, _tailBytes: number, checkCommits = true): WindowRead {
     const hit = this.cache.get(session.file);
     if (!hit) {
       throw new Error('Session data is not ready.');
     }
     const turns = this.commitRepositoryTurns(session, hit.read.turns);
     this.applyCommitRepositoryEvidence(session, turns);
-    this.applyCommitRepositories(session, turns);
+    this.applyCommitRepositories(session, turns, checkCommits);
     return { read: hit.read, maxTurns: Math.max(maxTurns, hit.read.turns.length), revision: hit.revision };
   }
 
@@ -18291,7 +18305,7 @@ export class PanelProvider implements vscode.Disposable {
     ];
   }
 
-  private applyCommitRepositories(session: SessionFile, turns: Turn[]): void {
+  private applyCommitRepositories(session: SessionFile, turns: Turn[], check = true): void {
     const metas = claudeSubagentMetaReader();
     const fileOf = (agent?: import('./transcript').TurnAgent) =>
       agent
@@ -18307,7 +18321,6 @@ export class PanelProvider implements vscode.Disposable {
             metas,
           )
         : session.file;
-    const check = !this.commitChecksHeld;
     this.repositoryCommits.apply(
       turns,
       this.folders(),
@@ -19812,6 +19825,7 @@ export class PanelProvider implements vscode.Disposable {
     sessions: SessionFile[],
     clock?: number,
     liveChildren?: ReadonlyMap<string, readonly string[]>,
+    checkCommits = true,
   ): RenderCard[] {
     // Rebuild card-to-turn references from the current selected windows.
     this.turnsByKey.clear();
@@ -19827,7 +19841,7 @@ export class PanelProvider implements vscode.Disposable {
     // Update retained-page recency and apply the shared budget before collecting selected windows.
     this.trimOlderHistory(sessions);
     for (const session of sessions) {
-      const window = this.readFor(session, ordinary.maxTurns, ordinary.tailBytes);
+      const window = this.readFor(session, ordinary.maxTurns, ordinary.tailBytes, checkCommits);
       const read = window.read;
       lastReportedModels.set(session.sessionId, read.lastReportedModel ?? null);
       parsedCacheRevisions.set(session.sessionId, window.revision);
