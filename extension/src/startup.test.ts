@@ -14072,6 +14072,54 @@ test('a twin replaced at the same path lists no saved row before the first compl
   }
 });
 
+test('an unreadable mark of a replaced twin lists no saved row before the first complete render', async () => {
+  const { provider, posted, entryOf } = await batchApplyHarness(pollScope, ['browserPainted']);
+  const saved = entryOf('saved-thread').entry;
+  // The mark keeps the stored title and carries the stat of the replacement that failed to decode.
+  const { entry } = entryOf('unreadable-thread', 'replaced');
+  const unreadable = { ...entry, unreadable: true };
+  provider.progressiveWorker = {
+    run: async (request: { kind: string }) =>
+      request.kind === 'compressed-load'
+        ? { value: { kind: 'compressed-load', entries: [saved, unreadable], done: true } }
+        : null,
+  };
+  provider.derivedCacheFile = path.join(tempDir('unreadable-rows-'), 'derived.json');
+  Object.assign(provider, {
+    compressedLoadPending: true,
+    compressedLoadStarted: false,
+    compressedRenderSeen: false,
+    codexPriming: null,
+    finishedColdPass: null,
+    dispatchDiscoveryPending: false,
+    claudeChildrenDiscovered: true,
+  });
+  provider.activityFor = (session: SessionFile) => session.mtimeMs;
+  try {
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
+    await vi.waitFor(() =>
+      assert.ok(
+        posted.some((ids) => ids.includes('saved-thread')),
+        'the saved row waited for the first complete render',
+      ),
+    );
+    assert.ok(
+      posted.every((ids) => !ids.includes('unreadable-thread')),
+      'an unreadable mark listed its obsolete facts before the first complete render',
+    );
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'completeRender');
+    await vi.waitFor(() =>
+      assert.ok(
+        posted.at(-1)?.includes('unreadable-thread'),
+        'the unreadable mark did not list after the first complete render',
+      ),
+    );
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
 test('after an early load the backfill and the adoptions wait for the first complete render', async () => {
   const { provider } = heldWalkHarness(
     {

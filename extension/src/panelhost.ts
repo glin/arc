@@ -5573,9 +5573,9 @@ export class PanelProvider implements vscode.Disposable {
       : null;
   }
 
-  // The load starts after both the first list paint and the first pass's publication, so it adds no work before that
-  // paint. It can overlap discovery, and its rows can join the list while discovery runs. The backfill and the adoptions
-  // wait for the first complete render.
+  // The load starts after the first list paint and after the priming of the first pass ends, so it adds no work before
+  // that paint. The refresh that publishes the pass can still wait behind a busy refresh. The load can overlap discovery,
+  // and its rows can join the list while discovery runs. The backfill and the adoptions wait for the first complete render.
   private maybeStartCompressedLoad(): void {
     if (this.compressedLoadStarted || !(this.railPaintArrived || this.compressedRenderSeen) || this.codexPriming)
       return;
@@ -6165,8 +6165,12 @@ export class PanelProvider implements vscode.Disposable {
     const stat = readRolloutStat(twin);
     if (!stat?.isFile || !entry.threadId) return null;
     // Before the first complete render, an entry lists only at the saved revision of its file. A file replaced at the
-    // same path waits for that render, as the backfill does.
-    if (!this.compressedRenderSeen && (entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)) {
+    // same path waits for that render, as the backfill does. An unreadable mark carries the stat of the file that failed
+    // to decode, so it waits too.
+    if (
+      !this.compressedRenderSeen &&
+      (entry.unreadable || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)
+    ) {
       (this.compressedRowsAtRender ??= new Set()).add(twin);
       return null;
     }
