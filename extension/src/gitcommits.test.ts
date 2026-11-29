@@ -47,6 +47,7 @@ import { commitCard, commitRowsOf, landingCard } from './turncard.ts';
 import { groupCommitRows } from './view/card-presentation.ts';
 import {
   COMMIT_REPOSITORY_CHECK_MS,
+  COMMIT_REPOSITORY_REDRAW_MS,
   MAX_COMMIT_REPOSITORIES,
   MAX_SOURCE_COMMIT_REPOSITORIES,
   MAX_COMMIT_REPOSITORY_BYTES,
@@ -55,6 +56,14 @@ import {
 import { loadDerivedCache, saveDerivedCache } from './derivedcache.ts';
 import { tempDir } from './temproot.ts';
 import { readCodexAgentSpend, refreshCodexStructuralAgents } from './codex.ts';
+
+// A clock that moves on by one redraw interval at each reading, so the end of every round of checks redraws at once.
+let redrawClock = 0;
+const spacedRedraws = {
+  now: () => (redrawClock += COMMIT_REPOSITORY_REDRAW_MS),
+  setTimeout: () => assert.fail('a spaced round waited for its redraw'),
+  clearTimeout: () => {},
+};
 
 const REPO = 'C:/Users/dev/Projects/work/arc';
 const TREE = 'C:/Users/dev/arc-worktrees/usage-model-bucket';
@@ -1588,9 +1597,14 @@ test.each(['source', 'global'] as const)('a full %s collection refreshes a live 
     occurrence: i === 0 ? saved.occurrence : i.toString(16).padStart(64, '0'),
   }));
   let completed = 0;
-  const proofs = new CommitRepositories(f.runner, () => {
-    completed++;
-  });
+  const proofs = new CommitRepositories(
+    f.runner,
+    () => {
+      completed++;
+    },
+    undefined,
+    spacedRedraws,
+  );
   proofs.load(rows);
   assert.equal(proofs.snapshot().length, count);
   appendFileSync(f.file, '{}\n');
@@ -1629,9 +1643,14 @@ test('capture exhaustion refuses repeated work until a newly accepted source rev
   const f = observedRepository();
   f.remove();
   let completed = 0;
-  const proofs = new CommitRepositories(f.runner, () => {
-    completed++;
-  });
+  const proofs = new CommitRepositories(
+    f.runner,
+    () => {
+      completed++;
+    },
+    undefined,
+    spacedRedraws,
+  );
   const refused = Array.from({ length: MAX_SOURCE_COMMIT_REPOSITORIES + 1 }, (_, i) => ({
     ...f.fresh(),
     at: f.fresh().at + i,
@@ -1668,9 +1687,14 @@ test('global failed checks release admission after source revision and removal',
   const f = observedRepository();
   f.remove();
   let completed = 0;
-  const proofs = new CommitRepositories(f.runner, () => {
-    completed++;
-  });
+  const proofs = new CommitRepositories(
+    f.runner,
+    () => {
+      completed++;
+    },
+    undefined,
+    spacedRedraws,
+  );
   const files = Array.from({ length: MAX_COMMIT_REPOSITORIES / MAX_SOURCE_COMMIT_REPOSITORIES }, (_, i) => {
     const file = i === 0 ? f.file : f.file + i;
     writeFileSync(file, '{}\n');
@@ -1771,6 +1795,8 @@ test('byte-evicted validation checks share admission with saved and pending occu
     () => {
       completed++;
     },
+    undefined,
+    spacedRedraws,
   );
   proofs.load(rows);
   const last = { ...f.fresh(), source: { file: lastFile, stamp: commitSourceStamp(lastFile)! } };
@@ -1922,6 +1948,8 @@ function heldRepository() {
     () => {
       completed++;
     },
+    undefined,
+    spacedRedraws,
   );
   const reader = new RepositoryCommits(f.runner, () => {});
   const owned: TurnLanding = {
@@ -2150,6 +2178,79 @@ test('the redraw that ends a check round longer than the check period queues no 
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+// The work chain of the checks that `proofs` queued, including the redraw request of the round that ends.
+const checksOf = (proofs: CommitRepositories) => (proofs as unknown as { work: Promise<void> }).work;
+
+test('each saved commit repository row reports itself before its round of checks ends', async () => {
+  const f = observedRepository();
+  let proved = 0;
+  let redraws = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const proofs = new CommitRepositories(
+    {
+      run: async (dir, args) => {
+        if (proved === 2) await held;
+        return f.runner.run(dir, args);
+      },
+    },
+    () => redraws++,
+    () => proved++,
+  );
+  for (let i = 0; i < 3; i++) proofs.apply({ ...f.fresh(), at: f.fresh().at + i }, f.file, []);
+  await vi.waitFor(() => assert.equal(proved, 2));
+  assert.equal(proofs.snapshot().length, 2);
+  assert.equal(redraws, 0);
+  release();
+  await checksOf(proofs);
+  assert.equal(proved, 3);
+  assert.equal(redraws, 1);
+});
+
+test('the ends of check rounds redraw at most once in each 5 s, and the last one redraws when the 5 s end', async () => {
+  const f = observedRepository();
+  let now = 0;
+  const timers: { at: number; run: () => void }[] = [];
+  let redraws = 0;
+  let rows = 0;
+  const proofs = new CommitRepositories(f.runner, () => redraws++, undefined, {
+    now: () => now,
+    setTimeout: (run, ms) => {
+      const timer = { at: now + ms, run };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => void timers.splice(timers.indexOf(timer as (typeof timers)[number]), 1),
+  });
+  const round = async (at: number) => {
+    now = at;
+    proofs.apply({ ...f.fresh(), at: f.fresh().at + rows++ }, f.file, []);
+    await checksOf(proofs);
+    assert.equal(proofs.snapshot().length, rows);
+  };
+  await round(0);
+  assert.equal(redraws, 1);
+  await round(1000);
+  await round(2000);
+  assert.equal(redraws, 1);
+  assert.deepEqual(
+    timers.map((timer) => timer.at),
+    [COMMIT_REPOSITORY_REDRAW_MS],
+  );
+  now = COMMIT_REPOSITORY_REDRAW_MS;
+  timers.shift()!.run();
+  assert.equal(redraws, 2);
+  await round(COMMIT_REPOSITORY_REDRAW_MS + 1000);
+  assert.deepEqual(
+    timers.map((timer) => timer.at),
+    [2 * COMMIT_REPOSITORY_REDRAW_MS],
+  );
+  // Disposal releases the waiting redraw.
+  proofs.dispose();
+  assert.equal(timers.length, 0);
+  assert.equal(redraws, 2);
 });
 
 test.each(['pending', 'expired', 'pruned', 'retargeted', 'replaced'] as const)(
