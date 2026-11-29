@@ -4428,7 +4428,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // A poll walks the catalog only when no walk runs, and a directory the last walk enumerated moved or the backstop is due.
   // A moved `subagents` directory revalidates the session that owns it, and that refresh sends child discovery. A poll that
-  // finds the quiet basis standing runs no refresh. Any other poll refreshes from the held catalog, which revalidates the
+  // finds the quiet basis standing runs no refresh. A poll that would reuse the held catalog while a catalog refresh within
+  // its deadline holds the slot requests nothing. Any other poll refreshes from the held catalog, which revalidates the
   // selected session and redraws.
   private async pollCatalog(): Promise<void> {
     if (this.settleCompressedSpend()) this.postRail(true, 'compressedSpend', undefined, false);
@@ -4470,7 +4471,17 @@ export class PanelProvider implements vscode.Disposable {
           ? decision.directories.flatMap((directory) => owners(path.join(directory, 'agent.jsonl')) ?? [])
           : [];
       if (files.length) this.refreshFrom('poll:children', false, false, files);
-      else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
+      else if (
+        decision.kind === 'reuse' &&
+        this.refreshController &&
+        this.refreshController !== this.discoveryContinuation &&
+        !this.refreshOverdue
+      ) {
+        // The refresh that holds the slot revalidates the held catalog. A request queued behind it would keep that refresh
+        // from recording its quiet basis and would run one more refresh when it ends. An overdue holder still gives way to
+        // the poll, and a discovery continuation yields to it.
+        this.performanceCounters.recordWork('poll:refreshRunning');
+      } else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
     } finally {
       if (this.pollInFlight === started) this.pollInFlight = null;
     }
