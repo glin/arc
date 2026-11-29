@@ -3715,7 +3715,7 @@ function completeDiscoveryHarness(
       ${names.includes('repositoryCommits') ? '' : 'repositoryCommits = new RepositoryCommits({ run: async () => null }, () => {});'}
       _showing = null; selections = []; messages = []; partial = []; catalog = null; drawnCards = [];
       coverageRevision = 0; enumeratedAdmissionComplete = true; claudeChildren = []; compressedRollouts = new Set();
-      compressedLoadPending = false; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
+      compressedLoadPending = false; compressedRenderSeen = true; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
       authoritativeCatalog = null; attachmentHandoffs = new Set(); titles = new Map();
       metadataRevision = 0; drawnMetadataRevision = 0; startupProgressAt = 0;
       derivedCacheCheckpointState = { markChanged() {} };
@@ -13888,7 +13888,7 @@ test('a superseded discovery request sends the compressed list again with the ne
   );
 });
 
-test('the load of the stores waits for the first render and the pass, holds Project cost busy and applies each batch', async () => {
+test('the load of the stores waits for the first paint and the pass, holds Project cost busy and applies each batch', async () => {
   const { provider } = heldWalkHarness(
     {
       withKeptUndercount,
@@ -13937,24 +13937,149 @@ test('the load of the stores waits for the first render and the pass, holds Proj
     compressedLoadPending: true,
     compressedLoadStarted: false,
     compressedRenderSeen: false,
+    railPaintArrived: false,
     codexPriming: {},
   });
   assert.equal(provider.projectSpendBusy(), true, 'Project cost settled before the load');
   provider.maybeStartCompressedLoad();
-  provider.compressedRenderSeen = true;
+  provider.railPaintArrived = true;
   provider.maybeStartCompressedLoad();
   assert.deepEqual(requests, [], 'the load started before the first pass ended');
-  provider.compressedRenderSeen = false;
+  provider.railPaintArrived = false;
   provider.codexPriming = null;
   provider.maybeStartCompressedLoad();
-  assert.deepEqual(requests, [], 'the load started before the first complete render');
-  provider.compressedRenderSeen = true;
+  assert.deepEqual(requests, [], 'the load started before the first list paint');
+  provider.railPaintArrived = true;
   provider.maybeStartCompressedLoad();
   await vi.waitFor(() => assert.equal(provider.compressedLoadPending, false));
   assert.equal(requests.length, 1);
   assert.equal(provider.compressedFacts.get('a.jsonl.zst'), entry, 'the load dropped a batch');
   assert.equal(provider.projectSpendBusy(), false, 'Project cost stayed busy after the load');
   clearTimeout(provider.compressedFollowTimer);
+});
+
+test('saved compressed rows reach the panel after the first list paint while discovery runs', async () => {
+  const { provider, posted, entryOf } = await batchApplyHarness(pollScope, ['browserPainted']);
+  const { entry } = entryOf('saved-thread');
+  const requests: { kind: string }[] = [];
+  provider.progressiveWorker = {
+    run: async (request: { kind: string }) => {
+      requests.push(request);
+      if (request.kind !== 'compressed-load') return null;
+      return { value: { kind: 'compressed-load', entries: [entry], done: true } };
+    },
+  };
+  provider.derivedCacheFile = path.join(tempDir('saved-rows-'), 'derived.json');
+  Object.assign(provider, {
+    compressedLoadPending: true,
+    compressedLoadStarted: false,
+    compressedRenderSeen: false,
+    codexPriming: null,
+    finishedColdPass: null,
+    dispatchDiscoveryPending: true,
+    claudeChildrenDiscovered: true,
+  });
+  provider.activityFor = (session: SessionFile) => session.mtimeMs;
+  try {
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
+    await vi.waitFor(() =>
+      assert.ok(
+        posted.some((ids) => ids.includes('saved-thread')),
+        'the saved compressed row waited for the first complete render',
+      ),
+    );
+    assert.equal(provider.compressedRenderSeen, false);
+    assert.equal(provider.dispatchDiscoveryPending, true, 'discovery completed before the row');
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
+test('after an early load the backfill and the adoptions wait for the first complete render', async () => {
+  const { provider } = heldWalkHarness(
+    {
+      withKeptUndercount,
+      compressedEntrySame,
+      COMPRESSED_FACTS_STORE,
+      COMPRESSED_OPENINGS_STORE,
+      arcHome,
+      readRolloutStat,
+    },
+    ['browserPainted', 'projectSpendBusy', 'invalidateProjectSpendSnapshot'],
+  );
+  const entry = { file: 'a.jsonl.zst', pairKey: 'a.jsonl', factsVersion: 1 };
+  const requests: { kind: string; backfill?: unknown }[] = [];
+  provider.progressiveWorker = {
+    run: async (request: { kind: string }) => {
+      requests.push(request);
+      return {
+        value: { kind: 'compressed-load', entries: request.kind === 'compressed-load' ? [entry] : [], done: true },
+      };
+    },
+  };
+  const adopted: string[] = [];
+  provider.performanceCounters = { recordWork() {}, recordStartup() {} };
+  provider.derivedCacheFile = path.join('cache', 'derived.json');
+  provider.refreshFrom = () => {};
+  provider.postProjectSpend = () => {};
+  provider.anyVisible = () => true;
+  provider.beginCompressedAdoption = (plain: string) => adopted.push(plain);
+  const walkHeld = { twin: 'w.jsonl.zst', row: null, running: true };
+  Object.assign(provider, {
+    compressedFacts: new Map(),
+    compressedFactsRevision: 0,
+    adoptionsUnsettled: new Map<string, unknown>([
+      ['p.jsonl', { twin: 'p.jsonl.zst', row: null, running: false }],
+      ['w.jsonl', walkHeld],
+    ]),
+    projectSpendHydrated: true,
+    projectSpendIndexing: false,
+    projectSpendOffers: new Set(),
+    projectSpendRevision: 0,
+    compressedLoadPending: true,
+    compressedLoadStarted: false,
+    compressedRenderSeen: false,
+    codexPriming: null,
+    finishedColdPass: null,
+    disposed: false,
+    compressedFollowTimer: null,
+    derivedCacheCheckpointState: { markChanged() {} },
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(provider.compressedLoadPending, false, 'the load did not run after the first list paint');
+    assert.equal(provider.compressedFacts.get('a.jsonl.zst'), entry);
+    assert.deepEqual(
+      requests.map((request) => [request.kind, request.backfill !== undefined]),
+      [['compressed-load', false]],
+      'the load started the backfill before the first complete render',
+    );
+    // A complete walk starts an adoption through this method.
+    await provider.adoptCompressedTwin('w.jsonl', 'w.jsonl.zst');
+    assert.equal(walkHeld.running, false, 'a walk adoption ran before the first complete render');
+    assert.deepEqual(adopted, [], 'an adoption resumed before the first complete render');
+    await vi.advanceTimersByTimeAsync(5_000);
+    assert.equal(requests.length, 1, 'a store poll ran before its time');
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'completeRender');
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(
+      requests.map((request) => [request.kind, request.backfill !== undefined]),
+      [
+        ['compressed-load', false],
+        ['compressed-load', true],
+      ],
+      'the first complete render did not start the backfill at once',
+    );
+    assert.deepEqual(adopted, ['p.jsonl', 'w.jsonl'], 'the first complete render resumed no adoption');
+    await vi.advanceTimersByTimeAsync(10_000);
+    assert.equal(requests.length, 3, 'the store poll left its 10 second cadence');
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    vi.useRealTimers();
+  }
 });
 
 function pendingStores(rootName: string) {
@@ -22408,6 +22533,7 @@ test('a completeRender acknowledgment after a refresh moved the generation count
   const counters = new PanelPerformanceCounters();
   provider.performanceCounters = counters;
   provider.maybeStartCompressedLoad = () => {};
+  provider.resumeCompressedAdoptions = () => {};
   provider.readyHosts.add(panel);
   // The host posted the render of generation 1, and a refresh moved the generation before the acknowledgment arrived.
   provider.refreshGeneration = 2;
