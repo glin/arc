@@ -116,6 +116,16 @@ test('the build comparison job takes its commits from named refs, then the tip t
   // An empty input falls through to the trailer, as an unset workflow input does.
   assert.equal(decided('--tip', tip, '--baseline', base, '--candidate', ''), `baseline=${base}\ncandidate=${second}\n`);
   assert.equal(decided('--tip', first), `baseline=${base}\ncandidate=${first}\n`);
+  // A named candidate on another branch takes its own merge base with main. The trailers stay those of the tip.
+  git('switch', '-c', 'mainline', base);
+  git('commit', '--allow-empty', '-m', 'main moves');
+  const moved = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', moved);
+  git('switch', '-c', 'ci/perf-other');
+  git('commit', '--allow-empty', '-m', 'other');
+  const other = git('rev-parse', 'HEAD');
+  assert.equal(decided('--tip', second, '--candidate', other), `baseline=${moved}\ncandidate=${other}\n`);
+  assert.equal(decided('--tip', tip, '--candidate', other), `baseline=${first}\ncandidate=${other}\n`);
   const refused = refs('--baseline', 'no-such-commit');
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /no-such-commit/);

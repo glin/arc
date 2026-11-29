@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       baseline:
-        description: Baseline commit. Empty takes the Perf-Baseline trailer of the candidate, else its merge base with main.
+        description: Baseline commit. Empty takes the Perf-Baseline trailer of the tip, else the merge base of the candidate with main.
         required: false
         default: ''
       candidate:
-        description: Candidate commit. Empty takes the selected ref.
+        description: Candidate commit. Empty takes the Perf-Candidate trailer of the tip, else the tip.
         required: false
         default: ''
       repeat:

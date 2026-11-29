@@ -1,6 +1,7 @@
 // Decide the two commits that the build comparison job measures, and print them as GitHub step outputs.
-// A named ref wins. Else the tip commit's Perf-Baseline and Perf-Candidate trailers decide. Else the baseline is the
-// merge base of the tip with origin/main, and the candidate is the tip.
+// A named ref wins. Else the tip commit's Perf-Baseline and Perf-Candidate trailers decide. The trailers always come
+// from the tip commit, also when a named candidate is another commit. Else the candidate is the tip, and the baseline
+// is the merge base of the candidate with origin/main.
 import { spawnSync } from 'node:child_process';
 
 function refuse(message) {
@@ -34,5 +35,5 @@ const trailer = (key) => {
 const baselineRef = value('--baseline') || trailer('Perf-Baseline');
 const candidateRef = value('--candidate') || trailer('Perf-Candidate');
 const candidate = candidateRef ? commit(candidateRef) : tip;
-const baseline = baselineRef ? commit(baselineRef) : git('merge-base', commit('origin/main'), tip);
+const baseline = baselineRef ? commit(baselineRef) : git('merge-base', commit('origin/main'), candidate);
 process.stdout.write(`baseline=${baseline}\ncandidate=${candidate}\n`);
