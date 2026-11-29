@@ -1675,7 +1675,7 @@ interface QuietBasis {
   readonly until: number;
 }
 
-// The last refresh walk that started while a walk was owed. `through` counts the owed batches before its start, `next`
+// The last refresh walk that started while a walk was owed. `through` counts the owed batches before its start. `next`
 // holds the monotonic time of the first later batch, and `controller` names the refresh.
 interface OwedWalkServe {
   through: number;
@@ -4483,7 +4483,7 @@ export class PanelProvider implements vscode.Disposable {
     if (this.pollInFlight) {
       // Stats that never answer, such as on a lost network share, still leave the backstop walk.
       const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
-      // The owed walk follows its own clock, so a stat that has not answered yet does not delay it.
+      // The owed walk follows its own clocks, so a stat that has not answered yet does not delay it.
       if (!this.catalogWalkRunning && !this.codexPriming) {
         if (since(this.pollInFlight) && since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt))
           this.refreshFrom('poll:backstop');
@@ -4512,7 +4512,8 @@ export class PanelProvider implements vscode.Disposable {
         this.refreshFrom(`poll:${decision.cause}`);
         return;
       }
-      // Watcher batches of rollouts of other folders left a walk owed. The poll requests it as the backstop walk.
+      // Watcher batches of rollouts of other folders left a walk owed. A walk decision above can serve it first. Otherwise
+      // the poll makes the additional request for it here, as the backstop walk, and counts `poll:owedWalk`.
       if (this.owedWalkDue() && !this.catalogWalkRunning && !this.codexPriming) {
         this.performanceCounters.recordWork('poll:owedWalk');
         this.refreshFrom('poll:backstop');
