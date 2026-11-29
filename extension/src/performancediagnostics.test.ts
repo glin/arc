@@ -94,7 +94,7 @@ test('abandoned selections preserve reached stamps and reject stale or wrong-pan
     });
     assert.equal(result.spans['selection:totalMs'], 40);
     const guide = await fs.readFile(path.join(__dirname, '..', '..', 'docs', 'performance.md'), 'utf8');
-    assert.match(guide, /filters on a null `reason` before it takes a percentile of the spans/);
+    assert.match(guide, /Before calculating percentiles, keep only rows whose `reason` is null/);
     assert.equal(result.spans['selection:roundTripMs'], null);
     assert.equal(result.spans['selection:hostToPaintMs'], null);
     assert.equal(result.spans['selection:hostMs'], 10);
