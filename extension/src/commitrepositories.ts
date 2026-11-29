@@ -162,13 +162,15 @@ export class CommitRepositories {
   // Occurrences whose latest check failed. A later passing check clears them, and a new source revision does not.
   private readonly failed = new Set<string>();
   private readonly pending = new Set<string>();
+  // The keys that the running round of checks already checked. The set empties when the last queued check ends.
+  private readonly round = new Set<string>();
   private readonly sourceRevisions = new Map<string, { stamp: RelationshipStamp }>();
   private work: Promise<void> = Promise.resolve();
   private readonly reads = new Map<string, { until: number; answer: Promise<string | null> }>();
   private redrawnAt = -Infinity;
   private redraw: unknown = null;
   private disposed = false;
-  // Counts the expired checks that a draw with `check` false left unqueued.
+  // Counts the rows that a draw with `check` false left without a check of their current source revision.
   heldChecks = 0;
 
   // `changed` runs when a round of checks ends, at most once in each redraw interval, and never after `dispose`. `proved`
@@ -239,7 +241,8 @@ export class CommitRepositories {
     return commits.length === intent.expected ? commits : [];
   }
 
-  // With `check` false, a row whose check expired draws its held result, and `apply` queues no check for it.
+  // A row keeps the result of its last check while its source revision and directories match. With `check` false, `apply`
+  // queues no validation. A checking draw queues an out-of-date row at most once in each round of checks.
   apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
@@ -301,7 +304,7 @@ export class CommitRepositories {
         sameRelationshipStamp(row.stamp, source.stamp) &&
         sameDirs;
       // The row keeps its group while the repository is checked again. A failed check removes the group until a later check passes.
-      const proven = valid && currentCheck && checked.valid;
+      const proven = valid && sameCheckRevision && checked.valid;
       const held = ((valid && !currentCheck) || rebind || grew) && !this.failed.has(key);
       commit.repository =
         proven || held
@@ -309,13 +312,15 @@ export class CommitRepositories {
           : null;
       commit.place = commit.repository && !commit.repository.own ? { kind: 'named', dir: row.root.path } : null;
       commit.dir = proven ? row.root.path : null;
-      if (valid && !currentCheck && !check) this.heldChecks++;
-      else if (valid && !currentCheck)
-        void this.queue(key, file, source.stamp, async (current) => {
-          const valid = await this.validate(row);
-          if (current()) this.mark(key, source.stamp, valid);
-        });
-      else if (rebind) this.captureRow(key, file, source.stamp, occurrence, row.dir, row.sha, commit, row);
+      if (valid && !currentCheck) {
+        if (!check) {
+          if (!sameCheckRevision) this.heldChecks++;
+        } else if (!(sameCheckRevision && this.round.has(key)))
+          void this.queue(key, file, source.stamp, async (current) => {
+            const valid = await this.validate(row);
+            if (current()) this.mark(key, source.stamp, valid);
+          });
+      } else if (rebind) this.captureRow(key, file, source.stamp, occurrence, row.dir, row.sha, commit, row);
       return true;
     }
     if (!accepted || !commit.dir || commit.candidates || sameCheckRevision || !this.canCapture(file)) return false;
@@ -386,6 +391,7 @@ export class CommitRepositories {
 
   private mark(key: string, stamp: RelationshipStamp, valid: boolean): void {
     this.checked.set(key, { stamp, valid, until: Date.now() + COMMIT_REPOSITORY_CHECK_MS });
+    this.round.add(key);
     this.failed.delete(key);
     if (valid) return;
     this.failed.add(key);
@@ -459,6 +465,7 @@ export class CommitRepositories {
       .finally(() => {
         this.pending.delete(key);
         if (this.pending.size) return;
+        this.round.clear();
         this.reads.clear();
         this.requestRedraw();
       });
