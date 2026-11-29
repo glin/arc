@@ -421,7 +421,9 @@ test('performance counters correlate posts and replies for every open panel', ()
     watcherDecisions: {
       targeted: 1,
       broad: 1,
+      backstopOnly: 0,
       walkListedPaths: 0,
+      backstopOnlyPaths: 0,
       broadReasons: { createOrRename: 1, missingFilename: 1 },
       unknownPathShapes: {},
       unknownPathExtensions: {},
@@ -463,6 +465,21 @@ test('the saved snapshot carries refresh stages, discovery, decisions, row posts
   counters.recordWatcherOperation(
     {
       reason: 'transcript',
+      eventCount: 3,
+      distinctPathCount: 2,
+      waitMs: 1,
+      maximumWaitFired: false,
+      decision: 'backstopOnly',
+      broadReasons: [],
+      durationMs: 1,
+    },
+    [],
+    0,
+    2,
+  );
+  counters.recordWatcherOperation(
+    {
+      reason: 'transcript',
       eventCount: 2,
       distinctPathCount: 2,
       waitMs: 1,
@@ -492,11 +509,14 @@ test('the saved snapshot carries refresh stages, discovery, decisions, row posts
     walkDeadline: 0,
   });
   assert.equal((projected.counters.discovery as { continuations: number }).continuations, 0);
-  // The decision counts once, and each of its two unknown paths counts under its shape and extension.
+  // Each decision counts once, and each of the two unknown paths counts under its shape and extension. The paths of the
+  // batch that left its walk to the poll count under `backstopOnlyPaths` alone.
   assert.deepEqual(projected.counters.watcherDecisions, {
     targeted: 0,
     broad: 1,
+    backstopOnly: 1,
     walkListedPaths: 0,
+    backstopOnlyPaths: 2,
     broadReasons: { unknownPath: 1 },
     unknownPathShapes: { walkedUnlistedCodex: 1, newBesideClaudeTranscript: 1 },
     unknownPathExtensions: { '.jsonl': 2 },

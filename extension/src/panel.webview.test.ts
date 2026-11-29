@@ -41802,7 +41802,9 @@ test('row posts and watcher decisions reach the performance counters with their 
   assert.deepEqual(decisions, {
     targeted: 0,
     broad: 1,
+    backstopOnly: 0,
     walkListedPaths: 0,
+    backstopOnlyPaths: 0,
     broadReasons: { createOrRename: 1 },
     unknownPathShapes: {},
     unknownPathExtensions: {},
@@ -41850,7 +41852,9 @@ test('row posts and watcher decisions reach the performance counters with their 
   assert.deepEqual(snapshot.watcherDecisions, {
     targeted: 0,
     broad: 3,
+    backstopOnly: 0,
     walkListedPaths: 0,
+    backstopOnlyPaths: 0,
     broadReasons: { createOrRename: 1, unknownPath: 2 },
     unknownPathShapes: { walkListedNotHeld: 1, walkedUnlistedClaude: 1, newBesideClaudeTranscript: 2 },
     unknownPathExtensions: { '.jsonl': 4 },
