@@ -16705,8 +16705,11 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
 test('the commit-repositories refresh draws an expired repository check and queues no check', async () => {
   let now = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => now);
+  // Disposal clears the redraw timer that the last round of checks leaves.
+  let dispose = () => {};
   try {
     const { provider, releaseAll, runs, update, repositoryKey } = cardRefreshHarness('commit-repositories');
+    dispose = () => provider.commitRepositories.dispose();
     await releaseAll(provider.refresh(true));
     await update();
     await releaseAll(runs.at(-1)!);
@@ -16739,6 +16742,7 @@ test('the commit-repositories refresh draws an expired repository check and queu
     assert.ok(calls > 0, 'the poll refresh queued no repository check');
     for (const run of runs) await releaseAll(run);
   } finally {
+    dispose();
     vi.restoreAllMocks();
   }
 });
@@ -17610,16 +17614,17 @@ async function idleWindow(repositories: number, links: number) {
       await new Promise((resolve) => setImmediate(resolve));
       if (!answered) await vi.advanceTimersByTimeAsync(0);
       answered = false;
+      // Each step of the clock ends at `until`, so a drain never passes the next poll.
       if (awaited < runs.length) {
         await runs[awaited++];
-        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(Math.min(1_000, until - Date.now()));
         continue;
       }
       if (provider.pollInFlight) continue;
       const answer = git.shift();
       if (answer) {
         answer();
-        if (gitMs) vi.advanceTimersByTime(gitMs);
+        if (gitMs) vi.advanceTimersByTime(Math.min(gitMs, until - Date.now()));
         answered = true;
       } else if (!provider.refreshController && !provider.pendingRefresh) return true;
     }
@@ -17688,7 +17693,7 @@ async function idleWindow(repositories: number, links: number) {
 const IDLE_GIT_ANSWER_MS = 500;
 // Each check of a proof runs the identity command and the exact commit command.
 const GIT_COMMANDS_PER_CHECK = 2;
-// The checks of each repository after the visible refresh. A failed check earns one retry, and no check fails here.
+// The checks of each repository after the visible refresh. A failed check joins its round once more, and no check fails here.
 const IDLE_CHECKS_PER_REPOSITORY = 1;
 const IDLE_GIT_COMMANDS_PER_REPOSITORY = GIT_COMMANDS_PER_CHECK * IDLE_CHECKS_PER_REPOSITORY;
 
@@ -17789,7 +17794,7 @@ async function idleSpan(repositories: number, links: number) {
       redrawGitCalls: gitAfterRedraw(),
       commitRepositories: count(after, 'commit-repositories') - count(before, 'commit-repositories'),
       gitCalls: [...gitCalls.values()].reduce((sum, calls) => sum + calls, 0),
-      gitCallsPerRepository: Math.max(0, ...gitCalls.values()),
+      maxGitCallsPerRepository: Math.max(0, ...gitCalls.values()),
       checkedRepositories: gitCalls.size,
       pending: proofs.pending.size,
       buttons: commits.filter((commit) => commit.dir).length,
@@ -17829,7 +17834,7 @@ test('an idle window starts at most two refreshes beyond its poll requests, chec
     assert.equal(span.redrawGitCalls, 0, detail);
     assert.ok(span.started <= span.allowed, detail);
     assert.ok(span.commitRepositories <= 1, detail);
-    assert.ok(span.gitCallsPerRepository <= IDLE_GIT_COMMANDS_PER_REPOSITORY, detail);
+    assert.ok(span.maxGitCallsPerRepository <= IDLE_GIT_COMMANDS_PER_REPOSITORY, detail);
     assert.ok(span.gitCalls <= IDLE_GIT_COMMANDS_PER_REPOSITORY * count, detail);
     // The trigger checks every repository, so the bounds above cover a live check path.
     assert.equal(span.checkedRepositories, count, detail);
