@@ -13996,6 +13996,55 @@ test('saved compressed rows reach the panel after the first list paint while dis
   }
 });
 
+test('a twin replaced at the same path lists no saved row before the first complete render', async () => {
+  const { provider, posted, entryOf } = await batchApplyHarness(pollScope, ['browserPainted']);
+  const saved = entryOf('saved-thread').entry;
+  const { twin, entry: replaced } = entryOf('replaced-thread');
+  // The rollout at the path of the saved entry is a newer file with another size.
+  fs.writeFileSync(twin, 'replaced');
+  provider.progressiveWorker = {
+    run: async (request: { kind: string }) =>
+      request.kind === 'compressed-load'
+        ? { value: { kind: 'compressed-load', entries: [saved, replaced], done: true } }
+        : null,
+  };
+  provider.derivedCacheFile = path.join(tempDir('replaced-rows-'), 'derived.json');
+  Object.assign(provider, {
+    compressedLoadPending: true,
+    compressedLoadStarted: false,
+    compressedRenderSeen: false,
+    codexPriming: null,
+    finishedColdPass: null,
+    // Discovery ends, so no catalog refresh lists the row after the render.
+    dispatchDiscoveryPending: false,
+    claudeChildrenDiscovered: true,
+  });
+  provider.activityFor = (session: SessionFile) => session.mtimeMs;
+  try {
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
+    await vi.waitFor(() =>
+      assert.ok(
+        posted.some((ids) => ids.includes('saved-thread')),
+        'the saved row waited for the first complete render',
+      ),
+    );
+    assert.ok(
+      posted.every((ids) => !ids.includes('replaced-thread')),
+      'a replaced twin listed its obsolete facts before the first complete render',
+    );
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'completeRender');
+    await vi.waitFor(() =>
+      assert.ok(
+        posted.at(-1)?.includes('replaced-thread'),
+        'the replaced twin did not list after the first complete render',
+      ),
+    );
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
 test('after an early load the backfill and the adoptions wait for the first complete render', async () => {
   const { provider } = heldWalkHarness(
     {
@@ -14355,9 +14404,12 @@ test('a stored entry keeps a row with a carried name across a version mismatch a
   });
   const twin = path.join(harness.root, `rollout-${twinThread}.jsonl.zst`);
   fs.writeFileSync(twin, 'x');
+  const { size, mtimeMs } = readRolloutStat(twin)!;
   const entry: any = {
     file: twin,
     pairKey: twin.replace(/\.zst$/, ''),
+    size,
+    mtimeMs,
     threadId: twinThread,
     metadataGeneration: 0,
     factsVersion: 1,
@@ -16288,9 +16340,12 @@ test('a facts version bump keeps the row and its carried name through the real s
   fs.mkdirSync(directory, { recursive: true });
   const twin = path.join(harness.root, `rollout-${twinThread}.jsonl.zst`);
   fs.writeFileSync(twin, 'x');
+  const { size, mtimeMs } = readRolloutStat(twin)!;
   const stored = {
     file: twin,
     pairKey: twin.replace(/\.zst$/, ''),
+    size,
+    mtimeMs,
     threadId: twinThread,
     factsVersion: COMPRESSED_FACTS_VERSION - 1,
     title: { label: 'Carried', fullLabel: 'Carried', size: 1, mtimeMs: 1 },
