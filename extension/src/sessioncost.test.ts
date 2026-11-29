@@ -94,6 +94,19 @@ test.each(['claude', 'codex'] as const)(
   },
 );
 
+test('cost receipt discovery reads every launch whatever the key index holds', () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'codex');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const { launchId } = fx.launch();
+  // The index calls the launch one that never links, which every window skips.
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[launchId, null]])), true);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  assert.deepEqual(
+    sessionCostReport(fx.parent.file, { roots }).children.map((child) => child.sessionId),
+    [fx.child.sessionId],
+  );
+});
+
 test('cost receipt discovery revisits pending identity and cooperatively cancels a large store', async () => {
   const fx = receiptDispatchFixture(directory(), 'claude', 'codex');
   vi.stubEnv('ARC_HOME', fx.home);

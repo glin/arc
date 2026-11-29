@@ -681,14 +681,49 @@ test.each(['claude', 'codex'] as const)(
   },
 );
 
+// The key index file of a receipt store once it holds each named launch. The worker writes it after its complete reply.
+async function indexedReceiptKeys(home: string, launchIds: readonly string[]) {
+  const file = path.join(home, 'cache', 'dispatch-keys.json');
+  return vi.waitFor(
+    () => {
+      const index = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+        keys: string[];
+        launches: Record<string, [number, number] | -1>;
+      };
+      for (const launchId of launchIds) assert.ok(launchId in index.launches, `the index lacks ${launchId}`);
+      return index;
+    },
+    { timeout: 10_000, interval: 10 },
+  );
+}
+// A path in the form that the key index holds on this host.
+const keyForm = (file: string) => {
+  const real = fs.realpathSync.native(file);
+  return process.platform === 'win32' ? real.replaceAll('\\', '/').toLowerCase() : real;
+};
+// Worker code that posts each filesystem call whose first argument names `id`.
+const fileCallProbe = (id: string) =>
+  `const probeFs=require('node:fs'),probePort=require('node:worker_threads').parentPort;for(const name of ['lstatSync','statSync','openSync','opendirSync','readFileSync','existsSync','realpathSync','unlinkSync']){const original=probeFs[name];const wrapped=function(file,...rest){if(String(file).includes(${JSON.stringify(id)}))probePort.postMessage({repeatedCoverage:'touched '+name+' '+String(file)});return original.call(this,file,...rest)};if(original.native)wrapped.native=original.native;probeFs[name]=wrapped;}`;
+
 // What a settled reply of a fresh worker shows a reader of the session list: the links, the child rows, the dispatched figures
-// and whether the reply settles and proves the store.
-async function settledReceiptView(home: string, catalog: import('./transcript').SessionFile[], roots: string[]) {
-  const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(home)};${quietReceiptClock()}` + source);
+// and whether the reply settles and proves the store. `indexed` names the launches whose keys the worker writes before it
+// stops. `code` runs before the worker source, and `heard` receives what it posts.
+async function settledReceiptView(
+  home: string,
+  catalog: import('./transcript').SessionFile[],
+  roots: string[],
+  options: { indexed?: string[]; code?: string; heard?: (message: string) => void } = {},
+) {
+  const worker = new ProgressiveWorker(
+    `process.env.ARC_HOME=${JSON.stringify(home)};${quietReceiptClock()}${options.code ?? ''}` + source,
+    undefined,
+    options.heard,
+  );
   try {
     const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
     const result = await completeDiscovery(worker, request, 1, new AbortController().signal);
     if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+    if (options.indexed) await indexedReceiptKeys(home, options.indexed);
     const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
     return {
       view: {
@@ -742,10 +777,208 @@ test('a launch in a worktree of another repository inside the open folder links 
   fs.writeFileSync(path.join(b, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
   fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: ../../b/.git/worktrees/wt\n');
   const dispatched = nested.write('codex', 'dddddddd-1111-2222-3333-444444444444');
-  fx.launch(fx.parent, dispatched, true, true, 0, worktree);
+  const { launchId } = fx.launch(fx.parent, dispatched, true, true, 0, worktree);
   ageReceiptStore(fx);
-  const { result } = await settledReceiptView(fx.home, [...fx.catalog, dispatched], [a]);
-  assert.equal(sessionParentIndex(result.references).get(dispatched.sessionId)?.parent, fx.parent.sessionId);
+  // The first worker reads the launch, which the key index lacks, and the second one has its key.
+  for (const indexed of [[launchId], undefined]) {
+    const { result } = await settledReceiptView(fx.home, [...fx.catalog, dispatched], [a], { indexed });
+    assert.equal(sessionParentIndex(result.references).get(dispatched.sessionId)?.parent, fx.parent.sessionId);
+    assert.equal(result.charges!.receiptLaunchesSkippedByScope, 0);
+  }
+});
+
+// A receipt store beside repositories `a` and `b`, with one launch in each whose dispatched session the catalog holds.
+function twoRepositoryReceipts(prefix: string) {
+  const root = tempDir(prefix);
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  const [a, b] = [path.join(root, 'a'), path.join(root, 'b')];
+  for (const repository of [a, b]) fs.mkdirSync(path.join(repository, '.git'), { recursive: true });
+  const inA = fx.write('codex', 'dddddddd-1111-2222-3333-444444444444');
+  const inB = fx.write('codex', 'eeeeeeee-1111-2222-3333-444444444444');
+  const launchA = fx.launch(fx.parent, inA, true, true, 0, a).launchId;
+  const launchB = fx.launch(fx.parent, inB, true, true, 0, b).launchId;
+  ageReceiptStore(fx);
+  return { root, fx, a, b, inA, inB, launchA, launchB, catalog: [fx.parent, inA, inB] };
+}
+const receiptParents = (references: import('./transcript').ClaudeChildSessionReference[]) =>
+  [...sessionParentIndex(references)].map(([child, { parent }]) => [child, parent]).sort();
+
+test('a launch that the key index lacks is read in full and gets its entry', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-unknown-');
+  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
+    indexed: [two.launchA, two.launchB],
+  });
+  assert.deepEqual(
+    receiptParents(result.references),
+    [
+      [two.inA.sessionId, two.fx.parent.sessionId],
+      [two.inB.sessionId, two.fx.parent.sessionId],
+    ].sort(),
+  );
+  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 0);
+  const index = await indexedReceiptKeys(two.fx.home, [two.launchA, two.launchB]);
+  const paths = (launchId: string) => {
+    const entry = index.launches[launchId];
+    return entry === -1 ? -1 : entry.map((position) => index.keys[position]);
+  };
+  assert.deepEqual(paths(two.launchA), [keyForm(two.a), keyForm(two.a)]);
+  assert.deepEqual(paths(two.launchB), [keyForm(two.b), keyForm(two.b)]);
+});
+
+test('once the key index holds two repositories, a scan of one makes no file call on the launch of the other', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-two-');
+  await settledReceiptView(two.fx.home, two.catalog, [two.a], { indexed: [two.launchA, two.launchB] });
+  const touched: string[] = [];
+  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
+    code: fileCallProbe(two.launchB),
+    heard: (message) => {
+      if (message.startsWith('touched ')) touched.push(message);
+    },
+  });
+  assert.deepEqual(touched, []);
+  assert.deepEqual(receiptParents(result.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 1);
+});
+
+test('a window that opened only a linked worktree reads the launches of its main checkout and its sibling worktree', async () => {
+  const root = tempDir('receipt-keys-worktree-');
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  const [main, opened, sibling, other] = ['main', 'opened', 'sibling', 'other'].map((name) => path.join(root, name));
+  for (const name of ['opened', 'sibling']) {
+    fs.mkdirSync(path.join(main, '.git', 'worktrees', name), { recursive: true });
+    fs.writeFileSync(path.join(main, '.git', 'worktrees', name, 'commondir'), '../..\n');
+    fs.mkdirSync(path.join(root, name));
+    fs.writeFileSync(path.join(root, name, '.git'), `gitdir: ../main/.git/worktrees/${name}\n`);
+  }
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  const [inMain, inSibling, inOther] = ['dddddddd', 'eeeeeeee', 'ffffffff'].map((part) =>
+    fx.write('codex', `${part}-1111-2222-3333-444444444444`),
+  );
+  const launches = [
+    fx.launch(fx.parent, inMain, true, true, 0, main).launchId,
+    fx.launch(fx.parent, inSibling, true, true, 0, sibling).launchId,
+    fx.launch(fx.parent, inOther, true, true, 0, other).launchId,
+  ];
+  ageReceiptStore(fx);
+  const catalog = [fx.parent, inMain, inSibling, inOther];
+  await settledReceiptView(fx.home, catalog, [opened], { indexed: launches });
+  const { result } = await settledReceiptView(fx.home, catalog, [opened]);
+  assert.deepEqual(
+    receiptParents(result.references),
+    [
+      [inMain.sessionId, fx.parent.sessionId],
+      [inSibling.sessionId, fx.parent.sessionId],
+    ].sort(),
+  );
+  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 1);
+});
+
+test.each(['kept', 'open'] as const)(
+  'adding the root of another repository reads its skipped launch before the reply completes, in the %s scan',
+  async (variant) => {
+    const two = twoRepositoryReceipts(`receipt-keys-rescope-${variant}-`);
+    await settledReceiptView(two.fx.home, two.catalog, [two.a], { indexed: [two.launchA, two.launchB] });
+    let launchesRead = false;
+    let reopened = 0;
+    let code = `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}`;
+    if (variant === 'open') {
+      // The scan lists the launch directories first and then a long tail of other entries, so it stays open across
+      // requests after it skipped the launch of `b`.
+      for (let index = 0; index < 300; index++)
+        fs.mkdirSync(
+          path.join(two.fx.receipts.root, `${index.toString(16).padStart(8, '0')}-1111-2222-3333-444444444444`),
+        );
+      ageReceiptStore(two.fx);
+      code += `performance.now=()=>0;${launchesFirst(two.fx.receipts.root)}${narrowReceiptBudget(source)}`;
+    } else code += source;
+    const worker = new ProgressiveWorker(code, undefined, (message) => {
+      if (message === 'receipt-launches-read') launchesRead = true;
+      if (message === 'receipt-store-reopened') reopened++;
+    });
+    const request = (roots: string[]) => ({
+      kind: 'claude-children' as const,
+      parents: two.catalog,
+      catalog: two.catalog,
+      repositoryRoots: roots,
+    });
+    try {
+      let skipped = 0;
+      let completed: ProgressiveResult | null = null;
+      let changed = false;
+      if (variant === 'kept') {
+        const first = await completeDiscovery(worker, request([two.a]), 1, new AbortController().signal);
+        assert.equal(first?.value.kind, 'claude-children');
+        if (first?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+        assert.deepEqual(receiptParents(first.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+        skipped = first.value.charges!.receiptLaunchesSkippedByScope!;
+        changed = true;
+        completed = await completeDiscovery(worker, request([two.a, two.b]), 2, new AbortController().signal);
+        assert.equal(
+          completed?.value.kind === 'claude-children' ? completed.value.charges?.receiptScanReuses : undefined,
+          1,
+          'the second request did not reuse the kept scan',
+        );
+      } else
+        for (let pass = 0; pass < 100 && !completed; pass++) {
+          const result = await worker.run(
+            request(changed ? [two.a, two.b] : [two.a]),
+            pass + 1,
+            new AbortController().signal,
+          );
+          assert.ok(result);
+          skipped +=
+            (result.value as { charges?: { receiptLaunchesSkippedByScope?: number } }).charges
+              ?.receiptLaunchesSkippedByScope ?? 0;
+          if (result.value.kind === 'claude-children') {
+            assert.ok(changed, 'the scan completed before the roots changed');
+            completed = result;
+          } else if (launchesRead) changed = true;
+        }
+      assert.ok(changed && completed?.value.kind === 'claude-children', 'Receipt discovery never completed');
+      if (completed?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+      assert.equal(skipped, 1, 'the scan did not skip the launch of b before the roots changed');
+      assert.equal(reopened, 0, 'the root change started the scan again from its first entry');
+      assert.deepEqual(
+        receiptParents(completed.value.references),
+        [
+          [two.inA.sessionId, two.fx.parent.sessionId],
+          [two.inB.sessionId, two.fx.parent.sessionId],
+        ].sort(),
+      );
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
+test('a forged key index entry gives no link', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-forged-');
+  // A launch in `b` whose requester the catalog lacks.
+  const unmatched = two.fx.launch(
+    { ...two.fx.parent, sessionId: 'ffffffff-1111-2222-3333-444444444444' },
+    two.inB,
+    true,
+    true,
+    0,
+    two.b,
+  ).launchId;
+  ageReceiptStore(two.fx);
+  const [a, b] = [two.a, two.b].map((folder) => ({ repository: keyForm(folder), folder: keyForm(folder) }));
+  // The entry of the launch in `a` names `b`, and the entry of the unmatched launch in `b` names `a`.
+  assert.equal(
+    two.fx.receipts.writeKeyIndex(
+      new Map([
+        [two.launchA, b],
+        [two.launchB, b],
+        [unmatched, a],
+      ]),
+    ),
+    true,
+  );
+  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a]);
+  assert.deepEqual(receiptParents(result.references), []);
+  assert.equal(result.charges!.receiptLaunchesSkippedByScope, 2);
+  assert.equal(result.charges!.receiptLaunchesRejectedAtRequester, 1, 'the unmatched launch was not read');
 });
 
 // The receipt scan resumes across continuations, so the step allowance of one request sets how many replies one scan takes.
