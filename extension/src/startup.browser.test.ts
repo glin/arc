@@ -475,8 +475,11 @@ test.for([
     assert.equal(provider.discoveryCheckpoint, undefined, 'final worker acknowledgment retained its checkpoint');
     // The render publishes the catalog that the complete reply built.
     provider.completeCatalogScope = provider.discoveryComplete?.scope;
-    await page.waitForFunction(() =>
-      document.querySelector('[data-session-loading-status]')?.textContent?.includes('1 of 1'),
+    // The complete reply reports every known source checked, so the line names the dispatched session check.
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-session-loading-status]')?.textContent ===
+        'Finishing the session list… checking for dispatched sessions.',
     );
     if (failed) provider.failSessionLoading(7, signal);
     else provider.postSessionLoading(7, signal);
