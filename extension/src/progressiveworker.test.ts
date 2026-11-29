@@ -681,6 +681,73 @@ test.each(['claude', 'codex'] as const)(
   },
 );
 
+// What a settled reply of a fresh worker shows a reader of the session list: the links, the child rows, the dispatched figures
+// and whether the reply settles and proves the store.
+async function settledReceiptView(home: string, catalog: import('./transcript').SessionFile[], roots: string[]) {
+  const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(home)};${quietReceiptClock()}` + source);
+  try {
+    const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
+    const result = await completeDiscovery(worker, request, 1, new AbortController().signal);
+    if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+    const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
+    return {
+      view: {
+        references: sorted(result.value.references),
+        children: sorted(result.value.children),
+        dispatchFacts: sorted(result.value.dispatchFacts),
+        complete: result.value.complete,
+        membershipSettled: result.value.membershipSettled,
+        proved: result.value.receiptRevision !== undefined,
+      },
+      result: result.value,
+    };
+  } finally {
+    worker.stop();
+  }
+}
+
+// A window's catalog holds only sessions whose working folder lies in its repository scope, so the session that a launch in
+// another repository dispatched has no row in it.
+test('a launch of a cataloged requester whose working folder lies in another repository adds nothing to the reply', async () => {
+  const root = tempDir('receipt-foreign-folder-');
+  const fx = receiptDispatchFixture(path.join(root, 'a'), 'claude', 'codex');
+  const other = receiptDispatchFixture(path.join(root, 'b'), 'claude', 'codex');
+  fs.mkdirSync(path.join(root, 'a', '.git'));
+  fs.mkdirSync(path.join(root, 'b', '.git'));
+  fx.launch(fx.parent, fx.child);
+  ageReceiptStore(fx);
+  const before = await settledReceiptView(fx.home, fx.catalog, [path.join(root, 'a')]);
+  assert.equal(sessionParentIndex(before.result.references).get(fx.child.sessionId)?.parent, fx.parent.sessionId);
+  const dispatched = other.write('codex', 'dddddddd-1111-2222-3333-444444444444');
+  fx.launch(fx.parent, dispatched, true, true, 0, path.join(root, 'b'));
+  ageReceiptStore(fx);
+  const after = await settledReceiptView(fx.home, fx.catalog, [path.join(root, 'a')]);
+  assert.deepEqual(after.view, before.view);
+  assert.ok(!JSON.stringify(after.result).includes(dispatched.sessionId), 'the reply names the dispatched session');
+  // The read of the launch reached the lookup of its dispatched session and stopped there.
+  assert.equal(after.result.charges!.receiptLaunchesRead, before.result.charges!.receiptLaunchesRead! + 1);
+});
+
+// A linked worktree of repository B that sits inside the open folder of repository A lies in the window's repository scope,
+// so the window's catalog holds the session that a launch there dispatched.
+test('a launch in a worktree of another repository inside the open folder links in the window', async () => {
+  const root = tempDir('receipt-nested-worktree-');
+  const a = path.join(root, 'a');
+  const b = path.join(root, 'b');
+  const worktree = path.join(a, 'wt');
+  const fx = receiptDispatchFixture(a, 'claude', 'codex');
+  const nested = receiptDispatchFixture(worktree, 'claude', 'codex');
+  fs.mkdirSync(path.join(a, '.git'));
+  fs.mkdirSync(path.join(b, '.git', 'worktrees', 'wt'), { recursive: true });
+  fs.writeFileSync(path.join(b, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+  fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: ../../b/.git/worktrees/wt\n');
+  const dispatched = nested.write('codex', 'dddddddd-1111-2222-3333-444444444444');
+  fx.launch(fx.parent, dispatched, true, true, 0, worktree);
+  ageReceiptStore(fx);
+  const { result } = await settledReceiptView(fx.home, [...fx.catalog, dispatched], [a]);
+  assert.equal(sessionParentIndex(result.references).get(dispatched.sessionId)?.parent, fx.parent.sessionId);
+});
+
 // The receipt scan resumes across continuations, so the step allowance of one request sets how many replies one scan takes.
 // An unsettled complete reply starts a new epoch. That epoch reuses the completed scan, or reads the store again from its
 // first entry past the age bound. A cancelled request keeps the scan's position. A targeted refresh lists the same parents in
