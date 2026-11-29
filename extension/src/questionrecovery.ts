@@ -161,6 +161,11 @@ export class QuestionRecovery {
       return null;
     }
   }
+  // A full walk starts at `initial` and ignores the remembered lease. It refreshes the remembered lease.
+  private full(): RecoveryLease | null {
+    this.last = null;
+    return this.walk('initial', false, this.initialContents());
+  }
   // A walk from `initial` parses the contents that `current` read, so each check reads `initial` once.
   private walk(start: string, remembered: boolean, initial: string | null): RecoveryLease | null {
     let name = start;
@@ -187,21 +192,32 @@ export class QuestionRecovery {
       name = successor;
     }
   }
-  owns(): boolean {
+  private live(lease: RecoveryLease): boolean {
+    return (
+      !fs.existsSync(path.join(this.leases, `${lease.activation}.released`)) && !(this.options.dead ?? dead)(lease.pid)
+    );
+  }
+  // A read check can answer from the remembered lease. A restored lease folder can make that answer stale. Every write
+  // to the recovery folder passes `fresh`, so its answer comes from a full walk from `initial`. A takeover also links a
+  // lease, so it always decides from a full walk.
+  owns(fresh = false): boolean {
     if (this.released) return false;
     try {
       fs.mkdirSync(this.leases, { recursive: true });
-      let previous = this.current();
+      if (!fresh) {
+        const remembered = this.current();
+        if (remembered?.activation === this.options.activation) {
+          this.acquired = true;
+          return true;
+        }
+        if (remembered && this.live(remembered)) return false;
+      }
+      let previous = this.full();
       if (previous?.activation === this.options.activation) {
         this.acquired = true;
         return true;
       }
-      if (
-        previous &&
-        !fs.existsSync(path.join(this.leases, `${previous.activation}.released`)) &&
-        !(this.options.dead ?? dead)(previous.pid)
-      )
-        return false;
+      if (previous && this.live(previous)) return false;
       try {
         exclusive(path.join(this.leases, previous ? `${previous.activation}.next` : 'initial'), {
           activation: this.options.activation,
@@ -210,7 +226,7 @@ export class QuestionRecovery {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
-      previous = this.current();
+      previous = this.full();
       if (previous?.activation !== this.options.activation) return false;
       // Read after acquiring ownership because the predecessor can have saved newer dispositions.
       if (fs.existsSync(this.file)) this.data = read(this.file) as RecoveryData;
@@ -221,7 +237,7 @@ export class QuestionRecovery {
     }
   }
   release(): void {
-    if (this.acquired && this.owns()) {
+    if (this.acquired && this.owns(true)) {
       try {
         exclusive(path.join(this.leases, `${this.options.activation}.released`), true);
       } catch {
@@ -231,7 +247,7 @@ export class QuestionRecovery {
     this.released = true;
   }
   private save(next: RecoveryData): void {
-    if (!this.owns()) throw new Error('Another window owns these saved questions.');
+    if (!this.owns(true)) throw new Error('Another window owns these saved questions.');
     const settled = next.questions.filter((entry) => !outstanding(entry)).sort((a, b) => b.at - a.at);
     let bytes = 0;
     next.questions = [
@@ -253,7 +269,7 @@ export class QuestionRecovery {
   ): boolean {
     if (!ask.toolUseId || !session) return false;
     const identity = questionIdentity(agent, session, cwd, ask);
-    if (!this.owns()) return false;
+    if (!this.owns(true)) return false;
     if (this.data.closed.includes(identity)) return true;
     const held = this.data.questions.find((entry) => entry.identity === identity);
     const kind =
@@ -364,7 +380,7 @@ export class QuestionRecovery {
     });
   }
   finishAnswer(identity: string, attemptId: string, questionId: string, receipt: GuardedReceipt): void {
-    if (!this.owns()) return;
+    if (!this.owns(true)) return;
     const entry = this.data.questions.find((q) => q.identity === identity);
     if (!entry || entry.disposition !== 'unknown' || entry.attempt?.id !== attemptId) return;
     if (receipt.outcome === 'unknown') return;

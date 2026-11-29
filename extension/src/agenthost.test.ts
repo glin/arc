@@ -157,6 +157,24 @@ function recoveryAt(
 ) {
   return new QuestionRecovery({ root, origin: recoveryOrigin, activation: activation.repeat(24), ...options });
 }
+function savedAsk(): Parameters<QuestionRecovery['capture']>[3] {
+  return {
+    kind: 'question',
+    id: 'saved',
+    toolUseId: 'saved',
+    input: {},
+    questions: [
+      {
+        id: 'colour',
+        question: 'Which colour?',
+        header: 'Colour',
+        options: [{ label: 'Blue', description: '' }],
+        multiSelect: false,
+        secret: false,
+      },
+    ],
+  };
+}
 function questionRequest(request = 'request', item = 'question') {
   return (
     JSON.stringify({
@@ -804,7 +822,7 @@ test('a live recovery owner blocks two replacements and an unrelated origin', as
   live.host.dispose();
 });
 
-test('a recovery owner on a 200-link lease chain reads initial and one lease and checks one successor for each later check', () => {
+test('a recovery owner on a 200-link lease chain reads initial and one lease for each later read check, and a write walks the chain', () => {
   const root = tempDir('question-recovery-');
   const leases = path.join(root, recoveryOrigin, 'leases');
   fs.mkdirSync(leases, { recursive: true });
@@ -815,7 +833,14 @@ test('a recovery owner on a 200-link lease chain reads initial and one lease and
       JSON.stringify({ activation, pid: 100 + i }),
     ),
   );
-  const owner = new QuestionRecovery({ root, origin: recoveryOrigin, activation: activations[199], dead: () => false });
+  const writes: string[] = [];
+  const owner = new QuestionRecovery({
+    root,
+    origin: recoveryOrigin,
+    activation: activations[199],
+    dead: () => false,
+    write: (file) => writes.push(file),
+  });
   const waiting = recoveryAt(root, '2', { pid: 123457, dead: () => false });
   assert.equal(owner.owns(), true);
   assert.equal(waiting.owns(), false);
@@ -855,6 +880,17 @@ test('a recovery owner on a 200-link lease chain reads initial and one lease and
     counted(() => owner.owns()),
     { owned: true, reads: 2, exists: 1, stats: 0 },
   );
+  // A write decides ownership by a full walk from `initial`, so it reads and checks every link.
+  assert.equal(owner.capture('claude', 'session', WS, savedAsk()), true);
+  writes.length = 0;
+  const identity = owner.entries()[0].identity;
+  assert.deepEqual(
+    counted(() => {
+      owner.settle(identity, 'declined');
+      return writes.length === 1;
+    }),
+    { owned: true, reads: 200, exists: 200, stats: 0 },
+  );
   // A successor that another activation wrote ends ownership at the next check.
   const replacement = recoveryAt(root, '3', { pid: 123458, dead: () => true });
   assert.equal(replacement.owns(), true);
@@ -892,6 +928,34 @@ test('a recovery owner whose lease folder is replaced under it loses ownership t
   fs.writeFileSync(path.join(leases, 'initial'), JSON.stringify({ activation: 'f'.repeat(32), pid: 200 }));
   fs.writeFileSync(path.join(leases, chain[2].name), chain[2].text);
   assert.equal(owner.owns(), false);
+});
+
+test('a recovery owner behind a restored earlier lease chain with the same initial lease never saves', () => {
+  const root = tempDir('question-recovery-');
+  const leases = path.join(root, recoveryOrigin, 'leases');
+  fs.mkdirSync(leases, { recursive: true });
+  const activations = Array.from({ length: 3 }, (_, i) => i.toString(16).padStart(32, '0'));
+  const chain = activations.map((activation, i) => ({
+    name: i ? `${activations[i - 1]}.next` : 'initial',
+    text: JSON.stringify({ activation, pid: 100 + i }),
+  }));
+  for (const link of chain) fs.writeFileSync(path.join(leases, link.name), link.text);
+  const owner = new QuestionRecovery({ root, origin: recoveryOrigin, activation: activations[2], dead: () => false });
+  assert.equal(owner.capture('claude', 'session', WS, savedAsk()), true);
+  const file = path.join(root, recoveryOrigin, 'questions.json');
+  const saved = fs.readFileSync(file, 'utf8');
+  // A restored backup holds an earlier chain with the same `initial` bytes. Its tail is another live activation.
+  // The owner's former tail stays in the folder with no successor.
+  fs.rmSync(leases, { recursive: true });
+  fs.mkdirSync(leases);
+  fs.writeFileSync(path.join(leases, 'initial'), chain[0].text);
+  fs.writeFileSync(path.join(leases, chain[1].name), JSON.stringify({ activation: 'b'.repeat(32), pid: 300 }));
+  fs.writeFileSync(path.join(leases, chain[2].name), chain[2].text);
+  // A read check can still answer from the remembered former tail.
+  owner.owns();
+  assert.throws(() => owner.settle(owner.entries()[0].identity, 'declined'), /Another window owns/);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved, 'the former owner saved questions behind a live owner');
+  assert.equal(owner.owns(), false, 'a read check after the write kept the former tail');
 });
 
 test('a recovery owner loses ownership when initial is rewritten in place with its old time', () => {
