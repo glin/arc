@@ -90,6 +90,7 @@ export interface Shot {
   unsent?: boolean; // Load a session list card with unsent reader input.
   longName?: boolean; // Name the first session with a long prompt that holds a path and slash commands.
   subagents?: boolean; // Load sessions and the long turn card with running background subagents.
+  railSubagents?: boolean; // Load sessions with a labelled, cached Full row whose subagents still run.
   // Load live requests. `true` supplies a permission request and one question.
   // `three` supplies tabbed questions. `six` supplies questions spanning more than two rows.
   asks?: boolean | 'three' | 'six';
@@ -526,6 +527,24 @@ export const SHOTS: Shot[] = [
       },
     ];
   }),
+  // Capture the hint of a Full row whose subagents run while it holds labels, figures and a warm
+  // cache, at default and minimum session list widths.
+  {
+    name: 'wide-rail-subagents-hint',
+    width: 1350,
+    escape: true,
+    railWidth: RAIL_WIDTH_DEFAULT,
+    railSubagents: true,
+    hover: '#rail .railcard[data-session="s1"]',
+  },
+  {
+    name: 'narrow-rail-subagents-hint',
+    width: 1350,
+    escape: true,
+    railWidth: RAIL_WIDTH_MIN,
+    railSubagents: true,
+    hover: '#rail .railcard[data-session="s1"]',
+  },
   // Capture the long turn after its main agent finishes while two subagents run.
   {
     name: 'wide-long-card-subagents',
@@ -1002,6 +1021,11 @@ function asksPayload(which: boolean | 'three' | 'six'): Record<string, unknown> 
   return renderPayload([], [], [], [], asks, [], SHOT_STATUSES, SHOT_RUNNING_SINCE, [], SHOT_OPEN_CHILDREN);
 }
 
+// A session list row whose subagents still run while it holds labels, figures and a warm cache.
+function railSubagentsPayload(): Record<string, unknown> {
+  return renderPayload([], [], [], [], [], [], new Map([['s1', 'subagents']]), new Map(), [], new Map([['s1', 2]]));
+}
+
 // The long turn has finished main-agent work and running background subagents.
 function subagentsPayload(): Record<string, unknown> {
   const payload = renderPayload([], [], [], [], [], [], SHOT_STATUSES, SHOT_RUNNING_SINCE, [], SHOT_OPEN_CHILDREN) as {
@@ -1318,6 +1342,11 @@ export async function shoot(
     await page.mouse.move(x + shot.railWidth - width, y);
     await page.mouse.up();
     await page.evaluate(SETTLED);
+    const drawn = await page.locator('#rail').evaluate((node) => node.getBoundingClientRect().width);
+    if (Math.abs(drawn - shot.railWidth) > 1) {
+      console.log(`${shot.name}.webp not written: the session list is ${drawn} pixels wide, not ${shot.railWidth}`);
+      return;
+    }
   }
   if (shot.railDensity) {
     await chooseRailDensity(page, shot.railDensity);
@@ -1424,6 +1453,10 @@ export async function shoot(
   }
   if (shot.subagents) {
     await page.evaluate(`window.postMessage(${JSON.stringify(subagentsPayload())}, '*')`);
+    await page.evaluate(SETTLED);
+  }
+  if (shot.railSubagents) {
+    await page.evaluate(`window.postMessage(${JSON.stringify(railSubagentsPayload())}, '*')`);
     await page.evaluate(SETTLED);
   }
   if (shot.asks) {

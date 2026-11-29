@@ -5,8 +5,10 @@ import { test } from 'vitest';
 import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS, type CardLayout } from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
+import { railCacheTitle, withRailCacheLine } from '../view/rail.ts';
 import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
 import { LiveCard } from './queue-live.ts';
+import { RailRow, type RailRowProps } from './rail.ts';
 import type { ComposerLive } from './protocol.ts';
 import { syncShownLines } from './timeline-renderer.ts';
 import {
@@ -29,7 +31,7 @@ import {
   type DetailRows,
   type FileRowView,
 } from './card-rows.ts';
-import type { CardView } from './payload-contracts.ts';
+import type { CardView, RailCardView } from './payload-contracts.ts';
 import { DiffPair, labelledDiff, StaticStatChip } from './stat-chip.ts';
 import { walkOutOf } from './stat-detail.ts';
 import type { StatDetailList, StatDetailRenderer } from './stat-detail.ts';
@@ -1952,8 +1954,9 @@ function titlesUnderHints(node: FakeElement, inHint = false, inTitle = false): s
   const name = node.attributes.get('class') ?? node.tagName;
   const hinted = inHint || node.attributes.has('data-hint');
   const titled = inTitle || node.attributes.has('title');
+  // An SVG title element is its parent's native tooltip.
   const own = [
-    ...(hinted && node.attributes.has('title') ? [name] : []),
+    ...(hinted && (node.attributes.has('title') || node.tagName === 'title') ? [name] : []),
     ...(inTitle && node.attributes.has('data-hint') ? [`${name} in a titled element`] : []),
   ];
   return [
@@ -2138,6 +2141,171 @@ test('a clock update rewrites the commit time in the row text titles and the mak
     assert.equal(still.querySelector('.commitmakerlink')?.getAttribute('data-hint-detail'), detailed);
     assert.equal(commitRowOf(host, 'e4f5a6b').getAttribute('title'), 'Write e4f5a6b\nCommitted Nov 27 2:26 PM');
     assert.deepEqual(titlesUnderHints(host), []);
+  });
+});
+
+const RAIL_NOW = Date.UTC(2026, 10, 28, 11, 10);
+
+// A rail card with every titled part: an agent word apart from its agent, unsent input, a warm
+// cache, label chips and a figure with a detail.
+function railCard(over: Partial<RailCardView> = {}): RailCardView {
+  return {
+    id: 's1',
+    persisted: true,
+    label: 'Fix login',
+    agent: 'Claude',
+    agentWord: 'run by an agent',
+    relative: '5 hours ago',
+    at: RAIL_NOW - 5 * 3_600_000,
+    absolute: '6:10 AM',
+    current: false,
+    pinnedTop: false,
+    archived: false,
+    status: null,
+    subagents: null,
+    commands: null,
+    runningSince: null,
+    runningSinceWhen: null,
+    cache: { expiresAt: RAIL_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '1h' },
+    nameBeforeAge: '',
+    nameAfterAge: '',
+    unsentWord: null,
+    unsentName: null,
+    indicator: null,
+    costDollars: null,
+    costAtLeast: false,
+    cacheExpiryCount: null,
+    cacheExpiryAtLeast: false,
+    labels: ['release', 'perf'],
+    labelChips: ['release'],
+    labelsMore: '+1',
+    labelsMoreName: '1 more label: perf',
+    unread: false,
+    newestTurnAt: null,
+    menuSection: 'today',
+    ...over,
+  };
+}
+
+// Draw one session list row through the real row renderer, read-only so it draws no row actions.
+function drawRailRow(
+  doc: FakeDocument,
+  card: RailCardView,
+  density: RailRowProps['density'],
+  host = doc.createElement('ul'),
+): FakeElement {
+  const props = {
+    card,
+    stats: [{ metric: 'cost', compactLabel: '$1.20', detail: 'Estimated at list prices' }],
+    bucket: 'today',
+    view: false,
+    repeat: false,
+    owner: {},
+    options: { readOnly: true, platform: 'Win32', words: CARD_ACTIONS, showSession() {} },
+    now: RAIL_NOW,
+    density,
+    labelsOpen: null,
+    menuContext: '',
+    contextClasses: {},
+  } as unknown as RailRowProps;
+  render(h(RailRow, props), host as unknown as Element);
+  return host;
+}
+
+// Every compact row, and a comfortable row in the subagents or background state, carries a panel
+// hint, so none of its parts may open a native tooltip beside it.
+test('nothing inside a session list row with a panel hint carries a native title', async () => {
+  await withFakeDocument(async (doc) => {
+    const rows = {
+      'compact idle': drawRailRow(doc, railCard(), 'compact'),
+      'compact failed with unsent input': drawRailRow(
+        doc,
+        railCard({ status: 'failed', unsentWord: 'unsent', unsentName: 'unsent prompt' }),
+        'compact',
+      ),
+      'compact running': drawRailRow(
+        doc,
+        railCard({ status: 'running', runningSince: RAIL_NOW - 31 * 60_000, runningSinceWhen: '11:39 AM' }),
+        'compact',
+      ),
+      'comfortable subagents': drawRailRow(
+        doc,
+        railCard({ status: 'subagents', subagents: 2, unsentWord: 'unsent', unsentName: 'unsent prompt' }),
+        'comfortable',
+      ),
+      'comfortable background': drawRailRow(doc, railCard({ status: 'background', commands: 1 }), 'comfortable'),
+    };
+    for (const [name, host] of Object.entries(rows)) {
+      assert.ok(host.querySelector('.railcard[data-hint]'), `the ${name} row carries no panel hint`);
+      assert.ok(host.querySelector('.railcache'), `the ${name} row drew no cache bolt`);
+      assert.deepEqual(titlesUnderHints(host), [], `the ${name} row opens a native tooltip beside its hint`);
+    }
+    assert.ok(rows['compact running'].querySelector('.railfor'), 'the running row drew no duration');
+  });
+});
+
+// A comfortable row in no special state has no panel hint, so its titles stay its only tooltips.
+test('a session list row with no panel hint keeps its native titles', async () => {
+  await withFakeDocument(async (doc) => {
+    const host = drawRailRow(
+      doc,
+      railCard({
+        unsentWord: 'unsent',
+        unsentName: 'unsent prompt',
+        status: 'running',
+        runningSince: RAIL_NOW - 31 * 60_000,
+        runningSinceWhen: '11:39 AM',
+      }),
+      'comfortable',
+    );
+    assert.equal(host.querySelector('.railcard')?.hasAttribute('data-hint'), false);
+    assert.equal(host.querySelector('.railwhen')?.getAttribute('title'), '6:10 AM');
+    assert.equal(host.querySelector('.railfor')?.getAttribute('title'), 'Started 11:39 AM\nLast activity 6:10 AM');
+    assert.equal(host.querySelector('.railunsent')?.getAttribute('title'), 'unsent prompt');
+    assert.equal(host.querySelector('.railagent')?.getAttribute('title'), 'run by an agent');
+    assert.equal(host.querySelector('.raillabelmore')?.getAttribute('title'), '1 more label: perf');
+    assert.equal(host.querySelector('.railstatchip')?.getAttribute('title'), 'Estimated at list prices');
+    assert.ok(host.querySelector('.railcache title'), 'the bolt lost its native title');
+  });
+});
+
+// The panel clock rewrites the cache line in a hinted row between renders. A cache renewal can
+// render the same text the row drew before the clock wrote, and the row must show that text.
+test('a session list row render restores the hint text the clock rewrote', async () => {
+  await withFakeDocument(async (doc) => {
+    const cache = { expiresAt: RAIL_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '1h' as const };
+    const later = railCacheTitle(cache, RAIL_NOW + 60_000);
+    const renewed = { ...cache, expiresAt: cache.expiresAt + 1 };
+    const rows = {
+      compact: [railCard({ cache }), railCard({ cache: renewed }), 'compact'],
+      'comfortable subagents': [
+        railCard({ cache, status: 'subagents', subagents: 2 }),
+        railCard({ cache: renewed, status: 'subagents', subagents: 2 }),
+        'comfortable',
+      ],
+    } as const;
+    for (const [name, [first, renewal, density]] of Object.entries(rows)) {
+      const host = drawRailRow(doc, first, density);
+      const button = host.querySelector('.railcard')!;
+      const drawn = ['data-hint-detail', 'data-hint-description'].map((key) => button.getAttribute(key));
+      assert.ok(
+        drawn.some((text) => text?.includes(railCacheTitle(cache, RAIL_NOW))),
+        `the ${name} row has no cache line`,
+      );
+      for (const key of ['data-hint-detail', 'data-hint-description']) {
+        const text = button.getAttribute(key);
+        const moved = text === null ? null : withRailCacheLine(text, later);
+        if (moved !== null) {
+          button.setAttribute(key, moved);
+        }
+      }
+      drawRailRow(doc, renewal, density, host);
+      assert.deepEqual(
+        ['data-hint-detail', 'data-hint-description'].map((key) => button.getAttribute(key)),
+        drawn,
+        `the ${name} row kept the cache line the clock wrote`,
+      );
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 // Compact session list rows open one hover card in the shared hint box.
-// It shows the full name, agent, figures, and labels from the last drawn row.
+// It shows the full name, agent, clock times, cache time left, figures, and labels from the last drawn row.
 // RailStats supplies the same figures as Full rows. The hint box accepts no pointer actions.
 // Build only the open hover card rather than storing one inside every row.
 
@@ -51,6 +51,11 @@ export function railHoverCard(
     meta.append(metaPart(document, part));
   });
   root.append(meta);
+  // The row draws these facts with no native title, so the card is their only hover.
+  root.append(element(document, 'div', 'hintmeta hinttime', lines.time));
+  if (lines.cache) {
+    root.append(element(document, 'div', 'hintmeta hintcache', lines.cache));
+  }
   if (lines.note) {
     root.append(element(document, 'div', 'hintnote', lines.note));
   }

@@ -58,6 +58,7 @@ import {
   RAIL_MIN_WIDTH,
   RAIL_SHOWN_BUCKETS,
   RAIL_WIDTH_DEFAULT,
+  railCacheLine,
   railCacheName,
   railCacheTitle,
   railCardName,
@@ -79,6 +80,7 @@ import {
   railShownCards,
   railStatChips,
   railTickWork,
+  withRailCacheLine,
   railTimeSlot,
   sortRailCards,
   subagentsHintDetail,
@@ -551,9 +553,15 @@ function labelIcon(): ComponentChildren {
   return icon('M8.5 2H14v5.5L7.5 14 2 8.5zM11 5h.01');
 }
 
-// A row's cache bolt names its cache lifetime in a native title.
+// A row's cache bolt names its cache lifetime in a native title. A row with a hint draws no title,
+// and its hint carries the same line.
 // Active's count bolt uses the count's accessible name and has no separate title.
-function cacheIcon(state: 'warm' | 'nearly-gone', cache: RailCacheMark | null, now: number): ComponentChildren {
+function cacheIcon(
+  state: 'warm' | 'nearly-gone',
+  cache: RailCacheMark | null,
+  now: number,
+  titled = true,
+): ComponentChildren {
   const path = h('path', { d: 'M6.9 1.3 2.6 7h2.8L5 10.7 9.4 5H6.6z' });
   return h(
     'svg',
@@ -566,7 +574,7 @@ function cacheIcon(state: 'warm' | 'nearly-gone', cache: RailCacheMark | null, n
       focusable: 'false',
       'data-cache-state': state,
     },
-    cache ? [h('title', null, railCacheTitle(cache, now)), path] : path,
+    cache && titled ? [h('title', null, railCacheTitle(cache, now)), path] : path,
   );
 }
 
@@ -600,7 +608,8 @@ function drawnRailStats(record: Readonly<Record<string, readonly PanelStat[]>>):
   return drawn;
 }
 
-function RailLabels({ card }: { card: RailCardView }): ComponentChildren {
+// A row with a hint draws its label chips without titles, and its hint names the labels.
+function RailLabels({ card, titled }: { card: RailCardView; titled: boolean }): ComponentChildren {
   const chips: { key: string; text: string; title: string; more: boolean }[] = card.labelChips.map((name, index) => ({
     key: `label:${index}:${name}`,
     text: name,
@@ -620,7 +629,7 @@ function RailLabels({ card }: { card: RailCardView }): ComponentChildren {
           {
             class: chip.more ? 'raillabel raillabelmore' : 'raillabel',
             key: chip.key,
-            title: chip.title,
+            title: titled ? chip.title : undefined,
           },
           chip.text,
         ),
@@ -629,7 +638,44 @@ function RailLabels({ card }: { card: RailCardView }): ComponentChildren {
   );
 }
 
-interface RailRowProps {
+// A hinted row's text attributes that can hold its cache line, which the panel clock rewrites in place.
+type RailHintText = 'hintDetail' | 'hintDescription';
+
+// The text attributes of each drawn row that hold its cache line. The clock advances only after
+// it rewrote each one.
+const railHintCacheTexts = new WeakMap<Element, readonly RailHintText[]>();
+
+// The panel clock rewrites the cache line in a row's hint detail and description between renders.
+// Preact compares a prop with its last render and not with the page, so a render that repeats its
+// last text would leave the clock's text in place. These two attributes skip props, and each
+// render writes them through this ref, which puts the rendered text back.
+function railHintTexts(
+  hint: { detail?: string; description?: string },
+  cache: string | null,
+): (button: HTMLElement | null) => void {
+  return (button) => {
+    if (!button) {
+      return;
+    }
+    const held: RailHintText[] = [];
+    for (const [key, name, text] of [
+      ['hintDetail', 'data-hint-detail', hint.detail],
+      ['hintDescription', 'data-hint-description', hint.description],
+    ] as const) {
+      if (text === undefined) {
+        button.removeAttribute(name);
+      } else if (button.getAttribute(name) !== text) {
+        button.setAttribute(name, text);
+      }
+      if (cache !== null && text?.split('\n').includes(cache)) {
+        held.push(key);
+      }
+    }
+    railHintCacheTexts.set(button, held);
+  };
+}
+
+export interface RailRowProps {
   card: RailCardView;
   stats: readonly RailStat[];
   bucket: string;
@@ -656,7 +702,7 @@ class RetainedRailRow extends Component<RailRowProps & { print: string; environm
   }
 }
 
-function RailRow({
+export function RailRow({
   card,
   stats,
   bucket,
@@ -684,6 +730,7 @@ function RailRow({
   const pinShortcut = card.archived ? null : 'P';
   const awayHotkey = card.archived ? null : archiveKey;
   const cache = railCacheState(card.cache, now);
+  const name = drawnRailCardName(card, now);
   const hint = railCardHint(
     card,
     density,
@@ -692,7 +739,10 @@ function RailRow({
       : commands !== null
         ? { hint: backgroundCommandsStillRunning(commands), detail: backgroundCommandsHintDetail(commands) }
         : null,
+    { bucket, now, name, figures: stats, words: options.words },
   );
+  // A hover over a row with a hint opens that hint, so the row's text draws no native title beside it.
+  const titled = hint.hint === undefined;
   return h(
     'li',
     {
@@ -710,11 +760,10 @@ function RailRow({
           'data-session': card.id,
           'data-archived': String(card.archived),
           'data-vscode-context': menuContext,
-          'aria-label': drawnRailCardName(card, now),
+          'aria-label': name,
           'aria-current': card.current ? 'true' : undefined,
           'data-hint': hint.hint,
-          'data-hint-detail': hint.detail,
-          'data-hint-description': hint.description,
+          ref: railHintTexts(hint, railCacheLine(card.cache, now)),
           'data-hint-lines': hint.lines ? '' : undefined,
           'data-hint-body': hint.body,
           onClick: () => options.showSession(card.id),
@@ -728,7 +777,7 @@ function RailRow({
               railAgentWordShown(bucket)
                 ? h(
                     'span',
-                    { class: 'railagent', title: card.agentWord !== card.agent ? card.agentWord : undefined },
+                    { class: 'railagent', title: titled && card.agentWord !== card.agent ? card.agentWord : undefined },
                     card.agent || card.agentWord,
                   )
                 : null,
@@ -739,29 +788,38 @@ function RailRow({
                       ' ',
                       h(
                         'span',
-                        { class: 'railfor', title: `Started ${card.runningSinceWhen}\nLast activity ${card.absolute}` },
+                        {
+                          class: 'railfor',
+                          title: titled
+                            ? `Started ${card.runningSinceWhen}\nLast activity ${card.absolute}`
+                            : undefined,
+                        },
                         railRunningWord(card.runningSince, now),
                       ),
                     ]
                   : null,
               ]),
-              !slot.time && cache && card.cache ? cacheIcon(cache, card.cache, now) : null,
-              h('span', { class: 'railunsent', title: card.unsentName || '' }, card.unsentWord || ''),
+              !slot.time && cache && card.cache ? cacheIcon(cache, card.cache, now, titled) : null,
+              h(
+                'span',
+                { class: 'railunsent', title: titled ? card.unsentName || '' : undefined },
+                card.unsentWord || '',
+              ),
               h(
                 'span',
                 {
                   class: 'railwhen',
-                  title: card.absolute,
+                  title: titled ? card.absolute : undefined,
                   'data-at': String(card.at),
                   hidden: !slot.time,
                 },
                 railAgeFormat(density)(card.at, now),
               ),
-              slot.time && cache && card.cache ? cacheIcon(cache, card.cache, now) : null,
+              slot.time && cache && card.cache ? cacheIcon(cache, card.cache, now, titled) : null,
             ]),
           ),
-          h(RailStats, { stats, contextClass: (level) => contextClasses[level] ?? '' }),
-          h(RailLabels, { card }),
+          h(RailStats, { stats, contextClass: (level) => contextClasses[level] ?? '', titled }),
+          h(RailLabels, { card, titled }),
         ],
       ),
       !options.readOnly &&
@@ -1770,12 +1828,16 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
   let latestStats: Readonly<Record<string, readonly PanelStat[]>> = {};
   let drawnStats: Record<string, readonly RailStat[]> = {};
   // Build compact hover cards from the drawn rows and figures. Missing sessions close the hint.
+  // Keep the last drawn card with its row so the clock can rewrite its cache line in place.
+  let railHover: { anchor: HTMLElement; card: HTMLElement } | null = null;
   options.hintBody('railcard', (anchor) => {
     const id = anchor.dataset.session;
     const card = drawnCards.find((candidate) => candidate.id === id);
-    return card
+    const drawn = card
       ? railHoverCard(document, railHoverLines(card, Date.now(), options.words), drawnStats[card.id] ?? NO_RAIL_STATS)
       : null;
+    railHover = drawn ? { anchor, card: drawn } : null;
+    return drawn;
   });
   let labels: readonly LabelSuggestionCount[] = [];
   let hasPayload = false;
@@ -4004,21 +4066,50 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     },
     tick(at = Date.now()) {
       const work = railTickWork(drawnRows, now, at, drawnTitlesAt, railAgeFormat(railDensity));
-      // Update cache titles in place to preserve the hovered node.
+      // Update cache lines in place to preserve the hovered node. A row without a hint holds the
+      // line in its bolt's title. A row with a hint holds it in its hint detail or description,
+      // and in its hover card while that card is open.
       // Restrict row lookups to the session list even if another page element has the requested id.
       let written = 0;
       for (const { id, text } of work.titles) {
         const row = document.getElementById(id);
-        const title = row && nav.contains(row) ? row.querySelector('.railcache title') : null;
-        if (!title) {
+        const button = row && nav.contains(row) ? row.querySelector<HTMLElement>('.railcard') : null;
+        if (!button) {
           continue;
         }
-        written += 1;
-        if (title.textContent !== text) {
-          title.textContent = text;
+        let missed = false;
+        if (button.dataset.hint === undefined) {
+          const title = button.querySelector('.railcache title');
+          if (!title) {
+            missed = true;
+          } else if (title.textContent !== text) {
+            title.textContent = text;
+          }
+        } else {
+          // The render recorded which text attributes hold the cache line. Each one must take the new line.
+          for (const key of railHintCacheTexts.get(button) ?? []) {
+            const was = button.dataset[key];
+            const next = was === undefined ? null : withRailCacheLine(was, text);
+            if (next === null) {
+              missed = true;
+            } else if (next !== was) {
+              button.dataset[key] = next;
+            }
+          }
+          if (railHover?.anchor === button && railHover.card.isConnected) {
+            const line = railHover.card.querySelector('.hintcache');
+            if (!line) {
+              missed = true;
+            } else if (line.textContent !== text) {
+              line.textContent = text;
+            }
+          }
+        }
+        if (!missed) {
+          written += 1;
         }
       }
-      // Advance the tooltip clock only when every requested title was found. Retry missing titles on the next tick.
+      // Advance the cache line clock only when every requested row took the new line in each place it holds one. Retry a missed place on the next tick.
       if (written && written === work.titles.length) {
         drawnTitlesAt = at;
       }

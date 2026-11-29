@@ -201,14 +201,35 @@ export function railCacheState(cache: RailCacheSpan | null, now: number): RailCa
   return cache.nearlyGoneAt !== null && now >= cache.nearlyGoneAt ? 'nearly-gone' : 'warm';
 }
 
-// The bolt's native tooltip. The cache lifetime follows the time left in parentheses, so the two figures do not read as one.
+const CACHE_EXPIRING = 'Cache expiring about now';
+const CACHE_WARM_FOR = 'Cache warm for another ';
+
+// The bolt's native tooltip, or its line in the row's hint when the row carries one. The cache
+// lifetime follows the time left in parentheses, so the two figures do not read as one.
 export function railCacheTitle(cache: RailCacheSpan, now: number): string {
   const words = railCacheLifetimeWords(cache);
   const suffix = words ? ` (${words})` : '';
   if (cache.expiresAt - now <= CACHE_SPAN_MINIMUM_SECONDS * 1000) {
-    return `Cache expiring about now${suffix}`;
+    return `${CACHE_EXPIRING}${suffix}`;
   }
-  return `Cache warm for another ${formatCacheSpan(cache.expiresAt - now)}${suffix}`;
+  return `${CACHE_WARM_FOR}${formatCacheSpan(cache.expiresAt - now)}${suffix}`;
+}
+
+// The cache line of a row hint while the bolt shows, or null once the cache is cold.
+export function railCacheLine(cache: RailCacheSpan | null, now: number): string | null {
+  return cache && railCacheState(cache, now) ? railCacheTitle(cache, now) : null;
+}
+
+// Swaps the cache line of a multiline hint text for the line at a later clock time and keeps
+// the lines around it. Returns null when the text holds no cache line.
+export function withRailCacheLine(text: string, line: string): string | null {
+  const lines = text.split('\n');
+  const at = lines.findIndex((part) => part.startsWith(CACHE_EXPIRING) || part.startsWith(CACHE_WARM_FOR));
+  if (at < 0) {
+    return null;
+  }
+  lines[at] = line;
+  return lines.join('\n');
 }
 
 // The cache clause of a card's accessible name, because the bolt is hidden from assistive technology.
@@ -370,7 +391,7 @@ function tickRunningWord(card: RailTickCard, now: number): string | null {
 }
 
 // Compare drawn rows with their wording at the new clock time. Folded rows are absent from the input.
-// Return changed cache tooltip text separately so the existing row can receive it without a redraw.
+// Return changed cache line text separately so the existing row's title or hint can receive it without a redraw.
 export function railTickWork(
   rows: readonly RailTickRow[],
   drawnAt: number,
@@ -1474,33 +1495,127 @@ export function railAgeFormat(density: RailDensity): (at: number, now: number) =
 // Whether a row leaves the agent word, the figures and the labels out of its drawing.
 const RAIL_DENSITY_DROPS: Record<RailDensity, boolean> = { comfortable: false, compact: true };
 
+// What a row hint reads off the rail card.
+export interface RailHintCard {
+  name?: string;
+  label: string;
+  agent: string;
+  agentWord: string;
+  nameAfterAge: string;
+  status: RailStatus | null;
+  runningSince: number | null;
+  runningSinceWhen: string | null;
+  unsentName: string | null;
+  cache: RailCacheSpan | null;
+  labels: readonly string[];
+  labelChips: readonly string[];
+}
+
+// What a row hint reads off the row: its group, its clock time, its accessible name, its figures and the panel words.
+export interface RailHintRow {
+  bucket: string;
+  now: number;
+  name: string;
+  figures: readonly RailHintFigure[];
+  words: RailHoverWords;
+}
+
+// A session list figure as a row hint reads it. The accessible name holds its compactLabel.
+export interface RailHintFigure {
+  compactLabel?: string;
+  detail?: string | null;
+}
+
+// The detail lines of a figure without the amount the accessible name already holds. The amount
+// is the compactLabel up to its first space, with or without a trailing +. A label and value line
+// such as "Estimated total: $1.20" leaves. A line that opens with the amount, such as
+// "$1.20 estimated from published model rates.", keeps the words after the amount.
+export function railFigureExplanation(figure: RailHintFigure): string[] {
+  const lead = figure.compactLabel?.split(' ')[0] ?? '';
+  const amounts = lead ? [...new Set([lead, lead.replace(/\+$/, '')])] : [];
+  return (figure.detail ?? '').split('\n').flatMap((line) => {
+    if (amounts.some((amount) => line.endsWith(`: ${amount}`))) {
+      return [];
+    }
+    const opening = amounts.find((amount) => line.startsWith(`${amount} `));
+    if (opening === undefined) {
+      return [line];
+    }
+    const rest = line.slice(opening.length + 1);
+    return [`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`];
+  });
+}
+
+// The start time of a running session while its row draws a duration, or null. The first
+// minute has no duration, so it has no start time either.
+function railRunningStart(card: Pick<RailHintCard, 'status' | 'runningSince' | 'runningSinceWhen'>, now: number) {
+  return card.status === 'running' && card.runningSince !== null && railRunningWord(card.runningSince, now)
+    ? card.runningSinceWhen
+    : null;
+}
+
 // Full rows show state hints for subagents and background commands. Other full rows have no hint.
 // Compact rows show a hover card named for the session, including their hidden metadata.
-// Accessible descriptions omit metadata already present in the accessible name. They retain the state explanation.
+// A row with a hint draws no native titles, so its hint carries what those titles held.
+// Accessible descriptions omit metadata already present in the accessible name. They retain the state explanation,
+// the running start time, the cache time left and, in a Full row, what each figure detail adds to the name.
 // description overrides detail for screen readers. Without description, detail supplies the linked description.
 export function railCardHint(
-  card: { name?: string; label: string; agentWord: string; nameAfterAge: string },
+  card: RailHintCard,
   density: RailDensity,
   state: { hint: string; detail: string } | null,
+  row: RailHintRow,
 ): { hint?: string; detail?: string; description?: string; lines: boolean; body?: 'railcard' } {
+  const cache = railCacheLine(card.cache, row.now);
   if (!RAIL_DENSITY_DROPS[density]) {
-    return state ? { hint: state.hint, detail: state.detail, lines: false } : { lines: false };
+    if (!state) {
+      return { lines: false };
+    }
+    // One line for each title the row draws, in drawing order. The labels line names every
+    // label up to the hover card's limit, whatever the row width cuts.
+    const folded = card.labels.length - RAIL_HOVER_LABELS;
+    const labels = card.labelChips.length
+      ? [...card.labels.slice(0, RAIL_HOVER_LABELS), ...(folded > 0 ? [`+${folded} ${row.words.hoverMore}`] : [])]
+      : [];
+    const detail = [
+      state.detail,
+      railAgentWordShown(row.bucket) && card.agentWord !== card.agent ? card.agentWord : null,
+      card.unsentName,
+      cache,
+      ...row.figures.map((figure) => figure.detail),
+      labels.join(', '),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    // Focus reads the state line, the cache time left and each figure detail line, without the
+    // amounts and the lines the accessible name already holds.
+    const figureLines = row.figures
+      .flatMap(railFigureExplanation)
+      .filter((line) => line && !row.name.includes(line.replace(/\.$/, '')));
+    const spoken = [state.detail, cache, ...figureLines].filter(Boolean).join('\n');
+    return detail === state.detail
+      ? { hint: state.hint, detail, lines: false }
+      : { hint: state.hint, detail, ...(spoken === detail ? {} : { description: spoken }), lines: true };
   }
   const hint = card.name ?? card.label;
   const dropped = [card.agentWord, card.nameAfterAge].filter(Boolean);
+  const start = railRunningStart(card, row.now);
+  const spoken = [state?.detail, start ? `${row.words.hoverStarted} ${start}` : null, cache].filter(Boolean).join('\n');
+  const said = (detail: string | undefined) =>
+    spoken ? (spoken === detail ? {} : { description: spoken }) : detail ? { description: '' } : {};
   if (state) {
     return dropped.length
       ? {
           hint,
           detail: `${state.detail}\n${dropped.join(', ')}`,
-          description: state.detail,
+          ...said(undefined),
           lines: true,
           body: 'railcard',
         }
-      : { hint, detail: state.detail, lines: false, body: 'railcard' };
+      : { hint, detail: state.detail, ...said(state.detail), lines: false, body: 'railcard' };
   }
   const detail = dropped.slice(1).join(', ') || undefined;
-  return { hint, detail, description: detail ? '' : undefined, lines: false, body: 'railcard' };
+  return { hint, detail, ...said(detail), lines: false, body: 'railcard' };
 }
 
 // The class list of a card's status word, which carries the word's tone.
@@ -1518,14 +1633,19 @@ export interface RailHoverCard {
   subagents: number | null;
   commands: number | null;
   runningSince: number | null;
-  unsentWord: string | null;
+  runningSinceWhen: string | null;
+  unsentName: string | null;
   at: number;
+  absolute: string;
+  cache: RailCacheSpan | null;
   labels: readonly string[];
 }
 
 export interface RailHoverWords {
   hoverFor: string;
   hoverMore: string;
+  hoverStarted: string;
+  lastActive: string;
 }
 
 export interface RailHoverPart {
@@ -1545,6 +1665,10 @@ export interface RailHoverPart {
 export interface RailHoverLines {
   name: string;
   meta: RailHoverPart[];
+  // The clock times the row draws only as an age or a duration.
+  time: string;
+  // The cache time left while the bolt shows. The panel clock rewrites it in an open card.
+  cache: string | null;
   note: string | null;
   labels: { shown: string[]; more: string | null };
 }
@@ -1552,8 +1676,9 @@ export interface RailHoverLines {
 // How many labels the hover card draws before it folds the rest into one `+N more` chip.
 export const RAIL_HOVER_LABELS = 8;
 
-// Compact hover cards show the name, metadata, state explanation and labels beside the shared session figures.
-// Metadata includes the agent, agent-run label, status, unsent-input label and age.
+// Compact hover cards show the name, metadata, clock times, cache time left, state explanation and labels beside the shared session figures.
+// Metadata includes the agent, agent-run label, status, what is unsent and age.
+// The clock line names the last activity, and the start time too while the row draws a duration.
 // Running sessions with a start time replace age with duration after the first minute. Those without a start retain age.
 // Subagents and background statuses omit age. Format ages using now because the host-supplied relative text has a fixed clock.
 export function railHoverLines(card: RailHoverCard, now: number, words: RailHoverWords): RailHoverLines {
@@ -1594,16 +1719,21 @@ export function railHoverLines(card: RailHoverCard, now: number, words: RailHove
       meta.push({ kind: 'state', text: word, className });
     }
   }
-  if (card.unsentWord) {
-    meta.push({ kind: 'unsent', text: card.unsentWord });
+  if (card.unsentName) {
+    meta.push({ kind: 'unsent', text: card.unsentName });
   }
   if (aged) {
     meta.push({ kind: 'age', text: formatRelative(card.at, now), at: card.at });
   }
   const folded = card.labels.length - RAIL_HOVER_LABELS;
+  const start = railRunningStart(card, now);
   return {
     name: card.name ?? card.label,
     meta,
+    time: start
+      ? `${words.hoverStarted} ${start}, ${words.lastActive.toLowerCase()} ${card.absolute}`
+      : `${words.lastActive} ${card.absolute}`,
+    cache: railCacheLine(card.cache, now),
     note,
     labels: {
       shown: card.labels.slice(0, RAIL_HOVER_LABELS),
