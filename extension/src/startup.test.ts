@@ -3088,6 +3088,12 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     const reseeded = await generated(path.join(tempDir('generated-identity'), 'Fixture-One'), 8);
     assert.notEqual(reseeded.identity, first.identity);
     await assert.rejects(generated(first.root), /already exists/);
+    const unzoned = path.join(tempDir('generated-identity'), 'unzoned');
+    await assert.rejects(
+      generateFixture({ output: unzoned, shape: GENERATED_SHAPE, clock: '2026-11-01T12:00:00' }),
+      /ends in Z or an offset/,
+    );
+    assert.equal(fs.existsSync(unzoned), false);
   },
 );
 
