@@ -3050,6 +3050,8 @@ const GENERATED_SHAPE: FixtureShape = {
   claudeParents: 6,
   childrenPerParent: 1.5,
   codexWorkspace: 4,
+  codexToday: 2,
+  codexRunning: 1,
   codexOther: 5,
   otherFolders: 2,
   compressedWorkspace: 3,
@@ -3125,7 +3127,16 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
   const opening = (text: string) => JSON.parse(text.slice(0, text.indexOf('\n'))).payload;
   const plain = filesUnder(codex).filter((file) => file.endsWith('.jsonl'));
   const inWorkspace = plain.filter((file) => opening(fs.readFileSync(file, 'utf8')).cwd === workspace);
-  assert.equal(inWorkspace.length, shape.codexWorkspace + shape.collisions);
+  assert.equal(inWorkspace.length, shape.codexWorkspace + shape.codexToday + shape.codexRunning + shape.collisions);
+  const clockDay = path.join(codex, ...GENERATED_CLOCK.slice(0, 10).split('-'));
+  const lastRecord = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!).payload;
+  assert.deepEqual(
+    [
+      inWorkspace.filter((file) => path.dirname(file) === clockDay).length,
+      inWorkspace.filter((file) => lastRecord(file).type !== 'task_complete').length,
+    ],
+    [shape.codexToday + shape.codexRunning, shape.codexRunning],
+  );
   const parentIds = new Set(parents.map((file) => path.basename(file, '.jsonl')));
   assert.equal(
     inWorkspace.filter((file) => parentIds.has(opening(fs.readFileSync(file, 'utf8')).id)).length,
@@ -3167,7 +3178,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     truncated: shape.compressedTruncated,
   });
   assert.equal(manifest.frozen.compressed.rollouts.length, compressed.length);
-  assert.equal(new Set(workspaceFiles.map((file) => path.dirname(file))).size, shape.dayFolders);
+  assert.equal(new Set(workspaceFiles.map((file) => path.dirname(file))).size, shape.dayFolders + 1);
   assert.ok(
     (await countCompressed({ workspace, codex, rollouts: manifest.frozen.compressed.rollouts })) > 0,
     'The compressed workspace rollouts list no session row.',
@@ -3186,8 +3197,31 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
   const expected = manifest.generated.expected;
   assert.deepEqual(
     [expected.claudeParents, expected.codexWorkspace, expected.compressedOther, expected.dayFolders],
-    [shape.claudeParents, shape.codexWorkspace, shape.compressedOther, shape.dayFolders],
+    [shape.claudeParents, shape.codexWorkspace, shape.compressedOther, shape.dayFolders + 1],
   );
+  const noCodex = await generateFixture({
+    output: path.join(tempDir('generated-no-codex'), 'fixture'),
+    shape: {
+      ...shape,
+      ...Object.fromEntries(
+        [
+          'codexWorkspace',
+          'codexToday',
+          'codexRunning',
+          'codexOther',
+          'compressedWorkspace',
+          'compressedOther',
+          'compressedUndecodable',
+          'compressedTruncated',
+          'receiptsCodex',
+          'collisions',
+        ].map((key) => [key, 0]),
+      ),
+    },
+    seed: 7,
+    clock: GENERATED_CLOCK,
+  });
+  assert.deepEqual(fs.readdirSync(path.join(noCodex.root, 'codex')), []);
 });
 
 test('the fixture identity replaces the root only where a path stands, in each spelling it knows', () => {

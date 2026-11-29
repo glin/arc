@@ -45,6 +45,9 @@ export interface FixtureShape {
   claudeParents: number;
   childrenPerParent: number;
   codexWorkspace: number;
+  // Workspace rollouts in the day folder of the clock. A running one has a last turn with no end.
+  codexToday: number;
+  codexRunning: number;
   codexOther: number;
   otherFolders: number;
   compressedWorkspace: number;
@@ -57,6 +60,7 @@ export interface FixtureShape {
   largeTranscripts: number;
   largeBytes: number;
   selectedBytes: number;
+  // Day folders before the clock day that hold workspace rollouts.
   dayFolders: number;
   claudeBytes: Quantiles;
   childBytes: Quantiles;
@@ -69,6 +73,8 @@ export interface FixtureShape {
 const COUNTS = [
   'claudeParents',
   'codexWorkspace',
+  'codexToday',
+  'codexRunning',
   'codexOther',
   'otherFolders',
   'compressedWorkspace',
@@ -146,6 +152,8 @@ export type FileKind =
   | 'claude-parent'
   | 'claude-child'
   | 'codex-workspace'
+  | 'codex-today'
+  | 'codex-running'
   | 'codex-collision'
   | 'codex-other'
   | 'compressed-workspace'
@@ -324,6 +332,35 @@ export function planFixture(
       dispatched: false,
     });
   };
+  // A rollout of the clock day starts after its midnight and ends at least ten minutes before the clock. A running one
+  // writes its last record two minutes before the clock.
+  const clockDay = (kind: FileKind, id: string) => {
+    const bytes = Math.round(draw(random, shape.codexBytes));
+    const turns = turnsOf(bytes);
+    const span = turns * TURN_SECONDS;
+    const room = now - today - 1200 - span;
+    if (room < 1)
+      throw new Error(
+        `The clock falls ${Math.floor((now - today) / 60)} minutes into its UTC day. A rollout of the clock day that spans ${span} s needs at least ${Math.ceil((1201 + span) / 60)} minutes.`,
+      );
+    const at = claim(kind === 'codex-running' ? now - 120 : today + 600 + span + Math.floor(random() * room));
+    const name = rolloutName(at - span, id);
+    add({
+      kind,
+      agent: 'codex',
+      sessionId: id,
+      file: paths.join(codex, ...name),
+      cwd: workspace,
+      at,
+      fillerBytes: bytes,
+      turns,
+      children: [],
+      prompt: '',
+      dispatched: false,
+    });
+  };
+  for (let index = 0; index < shape.codexToday; index++) clockDay('codex-today', sessionId(10, index));
+  for (let index = 0; index < shape.codexRunning; index++) clockDay('codex-running', sessionId(11, index));
   const codexTargets: PlannedFile[] = [];
   for (let index = 0; index < shape.codexWorkspace; index++)
     codexTargets.push(rollout('codex-workspace', sessionId(2, index), workspace, shape.codexBytes, false));
@@ -397,6 +434,7 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number): Gen
     const at = (start + turn * TURN_SECONDS) * 1000;
     const filler = fillerOf(text, Math.min(TURN_BYTES, entry.fillerBytes - turn * TURN_BYTES), random);
     const last = turn === entry.turns - 1;
+    const complete = !last || entry.kind !== 'codex-running';
     if (entry.agent === 'claude')
       yield* claudeRecords(
         turn ? turnId(entry.sessionId, turn) : entry.sessionId,
@@ -408,8 +446,8 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number): Gen
         filler,
         entry.sessionId,
       );
-    else if (turn) yield* rolloutTurn(turnId(entry.sessionId, turn), at, true, filler);
-    else yield* rolloutRecords(entry.sessionId, entry.cwd, at, true, filler, meta);
+    else if (turn) yield* rolloutTurn(turnId(entry.sessionId, turn), at, complete, filler);
+    else yield* rolloutRecords(entry.sessionId, entry.cwd, at, complete, filler, meta);
   }
 }
 
@@ -572,8 +610,7 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   // The real path keeps an 8.3 short name or a linked temporary directory out of the project slug.
   const root = fs.realpathSync.native(output);
   const plan = planFixture(root, shape, seed, clock);
-  fs.mkdirSync(plan.workspace, { recursive: true });
-  fs.mkdirSync(plan.store, { recursive: true });
+  for (const directory of [plan.workspace, plan.codex, plan.store]) fs.mkdirSync(directory, { recursive: true });
   const text = fillerText(seed);
   for (const [index, entry] of plan.files.entries())
     await writePlanned(entry, text, randomFrom((seed + (index + 1) * 0x9e3779b1) >>> 0));
@@ -687,6 +724,8 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
             largeTranscripts: shape.largeTranscripts,
             selected: { session: plan.selected.sessionId, bytes: sizeOf(plan.selected.file) },
             codexWorkspace: kinds('codex-workspace').length,
+            codexToday: kinds('codex-today').length,
+            codexRunning: kinds('codex-running').length,
             collisions: kinds('codex-collision').length,
             codexOther: kinds('codex-other').length,
             otherFolders: new Set(
