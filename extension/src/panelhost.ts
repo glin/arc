@@ -1837,6 +1837,8 @@ export class PanelProvider implements vscode.Disposable {
   private compressedLoadStarted = false;
   private compressedFollowTimer: ReturnType<typeof setTimeout> | null = null;
   private compressedRenderSeen = false;
+  // True once a store request carried the backfill start.
+  private compressedBackfillSent = false;
   // Whether the startup record holds the `completeRender` stage.
   private completeRenderRecorded = false;
   // Row-file names whose entry changed since the last list merged them, and the last walk that the rows join.
@@ -5535,9 +5537,17 @@ export class PanelProvider implements vscode.Disposable {
     }
     // The paint is recorded first, because the listing that this starts moves the refresh generation.
     if (stage === 'railReady' && this.finishedColdPass) this.listFinishedColdPass();
-    if (stage === 'completeRender') {
+    if (stage === 'railReady') this.maybeStartCompressedLoad();
+    if (stage === 'completeRender' && !this.compressedRenderSeen) {
       this.compressedRenderSeen = true;
       this.maybeStartCompressedLoad();
+      // A load that ended before this render sent no backfill start. The store poll that waits for its timer runs at once.
+      if (this.compressedFollowTimer) {
+        clearTimeout(this.compressedFollowTimer);
+        this.compressedFollowTimer = null;
+        this.armCompressedFollow();
+      }
+      this.resumeCompressedAdoptions();
     }
   }
 
@@ -5551,10 +5561,12 @@ export class PanelProvider implements vscode.Disposable {
       : null;
   }
 
-  // The load starts after both the first complete render and the first pass's publication, so it adds no work before
-  // the first usable row.
+  // The load starts after both the first list paint and the first pass's publication, so it adds no work before the
+  // first usable row. Its rows join the list while discovery runs. The backfill and the adoptions wait for the first
+  // complete render.
   private maybeStartCompressedLoad(): void {
-    if (this.compressedLoadStarted || !this.compressedRenderSeen || this.codexPriming) return;
+    if (this.compressedLoadStarted || !(this.railPaintArrived || this.compressedRenderSeen) || this.codexPriming)
+      return;
     this.compressedLoadStarted = true;
     const stores = this.compressedStorePaths();
     if (!stores) {
@@ -5857,15 +5869,21 @@ export class PanelProvider implements vscode.Disposable {
     };
   }
 
+  // A request starts the backfill in the worker only after the first complete render.
   private compressedLoadRequest(stores: CompressedStorePaths) {
+    if (this.compressedRenderSeen) this.compressedBackfillSent = true;
     return {
       kind: 'compressed-load' as const,
       stores,
-      backfill: {
-        workspace: projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX),
-        roots: [...this.repositoryScopeRoots],
-        launch: this.compressedLaunch,
-      },
+      ...(this.compressedRenderSeen
+        ? {
+            backfill: {
+              workspace: projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX),
+              roots: [...this.repositoryScopeRoots],
+              launch: this.compressedLaunch,
+            },
+          }
+        : {}),
       ...this.compressedResume(),
     };
   }
@@ -5925,13 +5943,19 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Every 10 s a visible panel lists the store and takes only the bytes appended since, so another window's adoption
-  // reaches this host without a restart. A hidden panel keeps no worker and reads nothing.
+  // reaches this host without a restart. A hidden panel keeps no worker and reads nothing. A visible panel polls at once
+  // when the first complete render follows the load and no request has started the backfill yet.
   private armCompressedFollow(): void {
     if (this.compressedFollowTimer || this.disposed || !this.compressedStorePaths()) return;
-    this.compressedFollowTimer = setTimeout(() => {
-      this.compressedFollowTimer = null;
-      void this.followCompressedFacts();
-    }, 10_000);
+    const backfillOwed =
+      this.compressedRenderSeen && !this.compressedBackfillSent && !this.compressedLoadPending && this.anyVisible();
+    this.compressedFollowTimer = setTimeout(
+      () => {
+        this.compressedFollowTimer = null;
+        void this.followCompressedFacts();
+      },
+      backfillOwed ? 0 : 10_000,
+    );
     this.compressedFollowTimer.unref?.();
   }
 
@@ -5981,8 +6005,9 @@ export class PanelProvider implements vscode.Disposable {
     return named || readRolloutStat(twin) ? row : null;
   }
 
+  // Adoptions wait for the load, the ledger and the first complete render.
   private resumeCompressedAdoptions(): void {
-    if (this.compressedLoadPending || !this.projectSpendHydrated) return;
+    if (this.compressedLoadPending || !this.compressedRenderSeen || !this.projectSpendHydrated) return;
     for (const [plain, held] of this.adoptionsUnsettled ?? [])
       if (!held.running) this.beginCompressedAdoption(plain, held.twin, held.row);
   }
@@ -6006,8 +6031,9 @@ export class PanelProvider implements vscode.Disposable {
       this.derivedCacheCheckpointState.markChanged(true);
       return;
     }
-    // The load and the ledger supply the entry and the spend record, so an adoption waits for both.
-    if (this.compressedLoadPending || !this.projectSpendHydrated) {
+    // The load and the ledger supply the entry and the spend record. An adoption waits for both and for the first
+    // complete render, as the backfill does.
+    if (this.compressedLoadPending || !this.compressedRenderSeen || !this.projectSpendHydrated) {
       held.running = false;
       return;
     }
