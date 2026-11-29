@@ -1874,7 +1874,7 @@ import {
   renameAgentSession,
 } from './agenthost.ts';
 import { USAGE_AGENT_ORDER, UsageBook, usageBar } from './usageview.ts';
-import { ClaudeProfileReader } from './claudeprofile.ts';
+import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
 import { STORED_STATE_KEYS } from './identity.ts';
@@ -17835,11 +17835,6 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
   book.resolveDiscovery('codex', 1, revision, false);
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const statement = statementFrom(source, source.indexOf('const publishUsage ='));
-  const startup = source.slice(source.indexOf(statement) + statement.length);
-  assert.ok(
-    startup.slice(0, startup.indexOf('panel.setUsage(usage.usages());')).includes('refreshClaudeTier();'),
-    'startup publishes restored usage before it reads the Claude plan name',
-  );
   const saved: unknown[] = [];
   const posted: unknown[] = [];
   const code = esbuild.transformSync(statement + '\nreturn publishUsage;', { loader: 'ts' }).code;
@@ -17851,15 +17846,17 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
     'usageWrites',
     'context',
     'USAGE_KEY',
+    'postUsage',
     'refreshClaudeTier',
     code,
   )(
     book,
-    { setUsage: (value: unknown) => posted.push(value) },
+    {},
     () => {},
     { write: (write: () => unknown) => Promise.resolve(write()) },
     { workspaceState: { update: (_key: string, value: unknown) => saved.push(value) } },
     'usage',
+    () => posted.push(book.usages()),
     () => tierReads++,
   );
   publish();
@@ -18078,6 +18075,160 @@ test('the Claude profile tier reaches the usage heading the host posts, and save
   assert.equal(posted.length, count, 'an unchanged tier posted the usage payload again');
   provider.setUsage(readings);
   assert.deepEqual(heading(), ['Claude Ultra plan'], 'a new reading dropped the Ultra name');
+});
+
+test('startup posts no Claude heading from the fallback plan name while the profile read is held', async () => {
+  const now = Date.now();
+  const reading = (plan: string, utilization: number) => ({
+    agent: 'claude',
+    plan,
+    windows: [
+      {
+        window: 'five_hour',
+        utilization,
+        resetsAtSeconds: Math.round(now / 1000) + 3600,
+        status: '',
+        group: '',
+        scope: '',
+        readAt: now,
+      },
+    ],
+    spend: null,
+    creditResetsAtSeconds: null,
+    checkedAt: now,
+  });
+  const posted: Array<{ usage: { bar: { groups: Array<{ label: string; plan: string }> } } }> = [];
+  const newProvider = (retained: unknown[]) =>
+    Object.assign(Object.create(PanelProvider.prototype), {
+      usage: retained,
+      usageRefresh: null,
+      recentProfiles: [],
+      models: {},
+      pinnedSetups: [],
+      composerState: () => null,
+      post: (message: (typeof posted)[number]) => {
+        posted.push(message);
+        return Promise.resolve();
+      },
+    }) as PanelProviderType;
+  const headings = () =>
+    posted.map((message) => (message.usage.bar?.groups ?? []).map((group) => `${group.label} ${group.plan}`));
+  // With `holdLaterStats`, every stat after the first waits until the test releases it.
+  const profileFiles = (hold: boolean, holdLaterStats = false) => {
+    const held: { release: (bytes: Uint8Array) => void; reads: number; stats: Array<() => void> } = {
+      release: () => {},
+      reads: 0,
+      stats: [],
+    };
+    let statCalls = 0;
+    const files = {
+      stat: async () => {
+        if (!hold) {
+          throw new Error('unreadable');
+        }
+        if (holdLaterStats && statCalls++ > 0) {
+          await new Promise<void>((resolve) => held.stats.push(resolve));
+        }
+        return { mtimeMs: 1, size: 10, isFile: () => true };
+      },
+      read: () => {
+        held.reads++;
+        return new Promise<Uint8Array>((resolve) => (held.release = resolve));
+      },
+    };
+    return { held, files };
+  };
+  // Runs the production activation block that wires usage publication, with a held profile read.
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const start = source.indexOf('const claudeProfile = new ClaudeProfileReader()');
+  const end = source.indexOf('context.subscriptions.push(usageResetTimer);');
+  assert.ok(start > 0 && end > start, 'the activation usage block moved');
+  const code = esbuild.transformSync(source.slice(start, end) + '\nreturn publishUsage;', { loader: 'ts' }).code;
+  const activate = (provider: PanelProviderType, files: ClaudeProfileFiles, usageBook: { usages: () => unknown[] }) => {
+    let resetCallback = () => {};
+    const publish = new Function(
+      'ClaudeProfileReader',
+      'gateUsageOnClaudeTier',
+      'process',
+      'panel',
+      'usage',
+      'usageResetTimer',
+      'usageWrites',
+      'context',
+      'USAGE_KEY',
+      code,
+    )(
+      class extends ClaudeProfileReader {
+        constructor() {
+          super({ platform: 'linux', home: '/home/Ada', files });
+        }
+      },
+      gateUsageOnClaudeTier,
+      { env: {} },
+      provider,
+      { ...usageBook, nextReset: () => now + 1000 },
+      { schedule: (_next: number, _now: number, callback: () => void) => (resetCallback = callback) },
+      { write: () => Promise.resolve() },
+      { subscriptions: [], workspaceState: { update: () => undefined } },
+      'usage',
+    ) as () => void;
+    return { publish, reset: () => resetCallback() };
+  };
+  let current = [reading('max', 0.31)];
+  const { held, files } = profileFiles(true);
+  const started = activate(newProvider([]), files, { usages: () => current });
+  await vi.waitFor(() => assert.equal(held.reads, 1));
+  current = [reading('max', 0.62)];
+  started.publish();
+  started.reset();
+  assert.deepEqual(posted, [], 'usage posted while the profile read was pending');
+  held.release(
+    Buffer.from(
+      JSON.stringify({
+        oauthAccount: { organizationRateLimitTier: 'default_claude_max_20x', userRateLimitTier: null },
+      }),
+    ),
+  );
+  await vi.waitFor(() => assert.ok(posted.length > 0));
+  assert.ok(
+    headings()
+      .flat()
+      .every((heading) => !heading.includes('Max plan')),
+  );
+  assert.deepEqual(headings().at(-1), ['Claude Ultra plan']);
+  const firstBar = JSON.stringify(posted.find((message) => message.usage.bar)?.usage.bar);
+  assert.match(firstBar, /"percent":62/, 'the first posted bar did not carry the fresh reading');
+  assert.doesNotMatch(firstBar, /"percent":31/, 'the first posted bar carried the restored reading');
+  const before = posted.length;
+  started.reset();
+  assert.equal(posted.length, before + 1, 'a later publication did not post');
+  // A read that fails publishes the reading with the fallback plan name.
+  posted.length = 0;
+  activate(newProvider([]), profileFiles(false).files, { usages: () => current });
+  await vi.waitFor(() => assert.ok(posted.length > 0));
+  assert.deepEqual(headings().at(-1), ['Claude Max plan']);
+  // The startup read settles while a refresh still waits on its stat, and its own tier names the plan.
+  posted.length = 0;
+  const waiting = profileFiles(true, true);
+  const provider = newProvider([]);
+  const tiers: string[] = [];
+  const setTier = provider.setClaudeTier.bind(provider);
+  provider.setClaudeTier = (tier: string) => {
+    tiers.push(tier);
+    setTier(tier);
+  };
+  const refreshing = activate(provider, waiting.files, { usages: () => current });
+  await vi.waitFor(() => assert.equal(waiting.held.reads, 1));
+  refreshing.publish();
+  await vi.waitFor(() => assert.equal(waiting.held.stats.length, 1));
+  waiting.held.release(Buffer.from(JSON.stringify({ oauthAccount: { userRateLimitTier: 'default_claude_max_20x' } })));
+  await vi.waitFor(() => assert.ok(headings().some((heading) => heading.length > 0)));
+  assert.deepEqual(new Set(headings().flat()), new Set(['Claude Ultra plan']), 'a heading named another plan');
+  waiting.held.stats[0]();
+  await vi.waitFor(() => assert.equal(tiers.length, 2));
+  refreshing.reset();
+  assert.deepEqual(headings().at(-1), ['Claude Ultra plan']);
+  assert.deepEqual(new Set(headings().flat()), new Set(['Claude Ultra plan']), 'the refresh changed the plan name');
 });
 
 test('transient usage progress posts to the panel without persisting readings or account history', () => {

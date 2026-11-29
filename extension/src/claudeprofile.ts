@@ -39,8 +39,8 @@ export const NODE_PROFILE_FILES: ClaudeProfileFiles = {
 
 type Environment = Record<string, string | undefined>;
 
-// Windows matches the variable name without regard to case. A relative value names no profile, because each Claude
-// child resolves it against its own launch folder.
+// Windows matches the variable name without regard to case. A value that is not fully rooted names no profile,
+// because each Claude child resolves it against its own launch folder or drive.
 export function claudeProfilePath(platform: NodeJS.Platform, inherited: Environment, home: string): string | null {
   const windows = platform === 'win32';
   const key = Object.keys(inherited)
@@ -51,8 +51,13 @@ export function claudeProfilePath(platform: NodeJS.Platform, inherited: Environm
   if (!value) {
     return paths.join(home, '.claude.json');
   }
-  return paths.isAbsolute(value) ? paths.join(value, '.claude.json') : null;
+  const rooted = windows ? WINDOWS_ROOTED.test(value) : paths.isAbsolute(value);
+  return rooted ? paths.join(value, '.claude.json') : null;
 }
+
+// A drive letter with a separator, or a UNC prefix. A value rooted on the current drive, such as `\Claude`, and a
+// drive-relative value, such as `C:Claude`, name different folders for each Claude child.
+const WINDOWS_ROOTED = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/])/i;
 
 // The user tier wins over the organization tier. Anything else reads as no tier.
 export function claudeProfileTier(text: string): string {
@@ -80,6 +85,8 @@ type Revision = { file: string; mtimeMs: number; size: number };
 const sameRevision = (a: Revision | null, b: Revision): boolean =>
   !!a && a.file === b.file && a.mtimeMs === b.mtimeMs && a.size === b.size;
 
+const revisionKey = (revision: Revision): string => JSON.stringify([revision.file, revision.mtimeMs, revision.size]);
+
 // Reads the rate limit tier of the current local Claude login. A missing, unreadable, oversized, or malformed profile,
 // and a path that is not a regular file, read as ''. A repeated read of an unchanged file costs one `stat`, and
 // overlapping reads of one revision share one file read.
@@ -88,8 +95,14 @@ export class ClaudeProfileReader {
   private readonly home: string;
   private readonly files: ClaudeProfileFiles;
   private cached: (Revision & { tier: string }) | null = null;
-  private pending: (Revision & { tier: Promise<string> }) | null = null;
+  // Each read in flight, by revision. A read leaves the map when it settles.
+  private readonly pending = new Map<string, Promise<string>>();
   private generation = 0;
+  // The generation of the newest call that has published its tier.
+  private published = 0;
+  // Orders reads by when each starts its stat, so a read that settles late never replaces the entry of a read whose stat started later.
+  private statSeq = 0;
+  private cachedSeq = 0;
 
   constructor(options: ClaudeProfileOptions = {}) {
     this.platform = options.platform ?? process.platform;
@@ -102,6 +115,7 @@ export class ClaudeProfileReader {
     if (!file) {
       return '';
     }
+    const seq = ++this.statSeq;
     try {
       const stat = await this.files.stat(file);
       const revision = { file, mtimeMs: stat.mtimeMs, size: stat.size };
@@ -109,33 +123,46 @@ export class ClaudeProfileReader {
         return this.cached.tier;
       }
       if (!stat.isFile() || stat.size > CLAUDE_PROFILE_BYTES) {
-        this.cached = { ...revision, tier: '' };
+        this.remember(seq, revision, '');
         return '';
       }
-      let pending = this.pending;
-      if (!pending || !sameRevision(pending, revision)) {
-        const started = { ...revision, tier: this.readTier(file) };
-        this.pending = pending = started;
-        void started.tier.then(
-          () => this.settle(started),
-          () => this.settle(started),
-        );
+      const key = revisionKey(revision);
+      let pending = this.pending.get(key);
+      if (!pending) {
+        const started = this.readTier(file);
+        this.pending.set(key, started);
+        pending = started;
+        const settle = () => this.pending.delete(key);
+        void started.then(settle, settle);
       }
-      const tier = await pending.tier;
-      this.cached = { ...revision, tier };
+      const tier = await pending;
+      this.remember(seq, revision, tier);
       return tier;
     } catch {
-      this.cached = null;
+      if (seq > this.cachedSeq) {
+        this.cached = null;
+        this.cachedSeq = seq;
+      }
       return '';
     }
   }
 
-  // Publishes the tier of the newest call only, so a slow earlier read never replaces a later answer.
-  public async refresh(inherited: Environment, publish: (tier: string) => void): Promise<void> {
+  private remember(seq: number, revision: Revision, tier: string): void {
+    if (seq > this.cachedSeq) {
+      this.cached = { ...revision, tier };
+      this.cachedSeq = seq;
+    }
+  }
+
+  // A call that settles publishes its tier and then runs `settled`, unless a call that started later has already
+  // published. That call has already run `settled`, so a slow earlier read never replaces a later answer.
+  public async refresh(inherited: Environment, publish: (tier: string) => void, settled?: () => void): Promise<void> {
     const generation = ++this.generation;
     const tier = await this.read(inherited);
-    if (generation === this.generation) {
+    if (generation > this.published) {
+      this.published = generation;
       publish(tier);
+      settled?.();
     }
   }
 
@@ -144,10 +171,55 @@ export class ClaudeProfileReader {
     const bytes = await this.files.read(file, CLAUDE_PROFILE_BYTES + 1);
     return bytes.length > CLAUDE_PROFILE_BYTES ? '' : claudeProfileTier(Buffer.from(bytes).toString('utf8'));
   }
+}
 
-  private settle(pending: Revision & { tier: Promise<string> }): void {
-    if (this.pending === pending) {
-      this.pending = null;
+export interface TierGatedPanel<Usage> {
+  setClaudeTier(tier: string): void;
+  setUsage(usage: Usage[]): void;
+}
+
+export const CLAUDE_TIER_GATE_MS = 2000;
+
+export interface ClaudeTierGate {
+  // Posts the latest usage once the gate is open, and nothing before.
+  publish(): void;
+  // Reads the profile again. Its tier posts unless a read that started later has posted one. Any read to settle opens
+  // the gate.
+  refresh(): void;
+  dispose(): void;
+}
+
+// Starts the first profile read and returns the gate for account usage. Until a profile read settles, or
+// CLAUDE_TIER_GATE_MS passes, `publish` posts nothing, so no heading is drawn from the fallback plan name while the
+// read runs and a reading that arrives meanwhile is not lost. When the gate opens, the latest usage posts once.
+// The gate opens after the tier of the settled read posts. A tier never replaces one from a read that started later.
+export function gateUsageOnClaudeTier<Usage>(
+  reader: ClaudeProfileReader,
+  inherited: Environment,
+  panel: TierGatedPanel<Usage>,
+  latest: () => Usage[],
+): ClaudeTierGate {
+  let ready = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const open = () => {
+    if (ready) {
+      return;
     }
-  }
+    ready = true;
+    clearTimeout(timer);
+    panel.setUsage(latest());
+  };
+  const refresh = () => void reader.refresh(inherited, (tier) => panel.setClaudeTier(tier), open);
+  timer = setTimeout(open, CLAUDE_TIER_GATE_MS);
+  timer.unref?.();
+  refresh();
+  return {
+    publish: () => {
+      if (ready) {
+        panel.setUsage(latest());
+      }
+    },
+    refresh,
+    dispose: () => clearTimeout(timer),
+  };
 }
