@@ -75,9 +75,9 @@
     "matricesSha256": "a342392a839cbcc63c4e218ba6483d2896d33072d21b0cde37da2aa2255f8dce"
   },
   "extension/src/gitcommits.test.ts": {
-    "reason": "A real fast-forward must retain its reflog details. Verified foreign child commits must retain their repository across cache reload and worktree removal. A removed commit directory must open only in a containing repository that holds the commit. A full source of commit rows must redraw once for each round of repository checks. The redraw that ends a round must queue no check.",
-    "cases": 80,
-    "matricesSha256": "79667cc81991b50da4017c00df6d6e2bc164fbae56ab65e5ae8de0b890762eb1"
+    "reason": "A real fast-forward must retain its reflog details. Verified foreign child commits must retain their repository across cache reload and worktree removal. A removed commit directory must open only in a containing repository that holds the commit. A full source of commit rows must redraw once for each round of repository checks. The redraw that ends a round must queue no check. Each saved row must report at once, and round ends must redraw at most once in 5 s.",
+    "cases": 82,
+    "matricesSha256": "88ca6474ab48efd43236c2f51bdcbb6d27ec789d0a3cad31f678b19407cc9feb"
   },
   "extension/src/packaging.source.test.ts": {
     "reason": "Extracted source must build and watch both CLI bundles offline and reject corrupt or incomplete packaged assets. Closing during a panel rebuild must release every watcher and build context.",

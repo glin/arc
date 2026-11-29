@@ -15,6 +15,21 @@ import {
 } from './transcript';
 
 export const COMMIT_REPOSITORY_CHECK_MS = 30_000;
+// The shortest time between two redraws that the ends of check rounds request.
+export const COMMIT_REPOSITORY_REDRAW_MS = 5_000;
+
+// The clock and timer that space the redraws.
+export interface CommitRepositoryTimers {
+  now(): number;
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const systemTimers: CommitRepositoryTimers = {
+  now: () => Date.now(),
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
 
 export const MAX_COMMIT_REPOSITORIES = 4096;
 export const MAX_SOURCE_COMMIT_REPOSITORIES = 64;
@@ -150,11 +165,23 @@ export class CommitRepositories {
   private readonly sourceRevisions = new Map<string, { stamp: RelationshipStamp }>();
   private work: Promise<void> = Promise.resolve();
   private readonly reads = new Map<string, { until: number; answer: Promise<string | null> }>();
+  private redrawnAt = -Infinity;
+  private redraw: unknown = null;
+  // Counts the expired checks that a draw with `check` false left unqueued.
+  heldChecks = 0;
 
+  // `changed` runs when a round of checks ends, at most once in each redraw interval. `proved` runs for each job that saves a row.
   constructor(
     private readonly runner: GitRunner,
     private readonly changed: () => void,
+    private readonly proved: () => void = () => {},
+    private readonly timers: CommitRepositoryTimers = systemTimers,
   ) {}
+
+  dispose(): void {
+    if (this.redraw !== null) this.timers.clearTimeout(this.redraw);
+    this.redraw = null;
+  }
 
   load(rows: Iterable<VerifiedCommitRepository>): void {
     for (const row of boundedCommitRepositories(rows)) this.rows.set(this.key(row.file, row.occurrence), row);
@@ -209,7 +236,7 @@ export class CommitRepositories {
     return commits.length === intent.expected ? commits : [];
   }
 
-  // With `check` false, a row whose check expired draws its held result, and no check is queued for it.
+  // With `check` false, a row whose check expired draws its held result, and `apply` queues no check for it.
   apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
@@ -279,7 +306,8 @@ export class CommitRepositories {
           : null;
       commit.place = commit.repository && !commit.repository.own ? { kind: 'named', dir: row.root.path } : null;
       commit.dir = proven ? row.root.path : null;
-      if (valid && !currentCheck && check)
+      if (valid && !currentCheck && !check) this.heldChecks++;
+      else if (valid && !currentCheck)
         void this.queue(key, file, source.stamp, async (current) => {
           const valid = await this.validate(row);
           if (current()) this.mark(key, source.stamp, valid);
@@ -393,6 +421,7 @@ export class CommitRepositories {
         this.rows = new Map(
           boundedCommitRepositories(this.rows.values()).map((one) => [this.key(one.file, one.occurrence), one]),
         );
+        this.proved();
       }
     });
   }
@@ -423,14 +452,33 @@ export class CommitRepositories {
       .catch(() => {
         if (current()) this.mark(key, stamp, false);
       })
-      // One redraw follows a round of checks, when the last queued check ends.
+      // A redraw follows a round of checks, when the last queued check ends.
       .finally(() => {
         this.pending.delete(key);
         if (this.pending.size) return;
         this.reads.clear();
-        this.changed();
+        this.requestRedraw();
       });
     return this.work;
+  }
+
+  // Redraws at most once in each interval. A round that ends inside the interval redraws when the interval ends.
+  private requestRedraw(): void {
+    if (this.redraw !== null) return;
+    const wait = this.redrawnAt + COMMIT_REPOSITORY_REDRAW_MS - this.timers.now();
+    if (wait > 0) {
+      this.redraw = this.timers.setTimeout(() => {
+        this.redraw = null;
+        this.redrawNow();
+      }, wait);
+      return;
+    }
+    this.redrawNow();
+  }
+
+  private redrawNow(): void {
+    this.redrawnAt = this.timers.now();
+    this.changed();
   }
 
   private read(dir: string, args: readonly string[]): Promise<string | null> {
