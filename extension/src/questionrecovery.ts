@@ -93,6 +93,8 @@ export class QuestionRecovery {
   private readonly leases: string;
   private released = false;
   private acquired = false;
+  // The name of the last lease that the lease walk found.
+  private last: string | null = null;
   private readonly write: (file: string, text: string) => void;
   constructor(readonly options: RecoveryOptions) {
     if (!/^[a-f0-9-]{16,64}$/.test(options.origin) || !/^[a-f0-9-]{16,64}$/.test(options.activation))
@@ -136,8 +138,21 @@ export class QuestionRecovery {
         throw new Error('Saved questions cannot be read.', { cause: error });
     }
   }
+  // The walk starts at the last lease it found. A lease with a successor never changes, so the chain before it holds.
   private current(): RecoveryLease | null {
-    let name = 'initial';
+    const remembered = this.last;
+    this.last = null;
+    if (remembered) {
+      try {
+        return this.walk(remembered, true);
+      } catch {
+        /* A removed or unreadable remembered lease starts the walk at `initial` again. */
+      }
+    }
+    return this.walk('initial', false);
+  }
+  private walk(start: string, remembered: boolean): RecoveryLease | null {
+    let name = start;
     const seen = new Set<string>();
     for (;;) {
       if (seen.has(name)) throw new Error('Question recovery ownership is unavailable.');
@@ -146,13 +161,16 @@ export class QuestionRecovery {
       try {
         lease = read(path.join(this.leases, name)) as RecoveryLease;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !(remembered && name === start)) return null;
         throw error;
       }
       if (!/^[a-f0-9-]{16,64}$/.test(lease.activation) || !Number.isSafeInteger(lease.pid) || lease.pid <= 0)
         throw new Error();
       const successor = `${lease.activation}.next`;
-      if (!fs.existsSync(path.join(this.leases, successor))) return lease;
+      if (!fs.existsSync(path.join(this.leases, successor))) {
+        this.last = name;
+        return lease;
+      }
       name = successor;
     }
   }

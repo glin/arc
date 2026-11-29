@@ -804,6 +804,69 @@ test('a live recovery owner blocks two replacements and an unrelated origin', as
   live.host.dispose();
 });
 
+test('a recovery owner on a 200-link lease chain reads one lease for each ownership check after the first', () => {
+  const root = tempDir('question-recovery-');
+  const leases = path.join(root, recoveryOrigin, 'leases');
+  fs.mkdirSync(leases, { recursive: true });
+  const activations = Array.from({ length: 200 }, (_, i) => i.toString(16).padStart(32, '0'));
+  activations.forEach((activation, i) =>
+    fs.writeFileSync(
+      path.join(leases, i ? `${activations[i - 1]}.next` : 'initial'),
+      JSON.stringify({ activation, pid: 100 + i }),
+    ),
+  );
+  const owner = new QuestionRecovery({ root, origin: recoveryOrigin, activation: activations[199], dead: () => false });
+  const waiting = recoveryAt(root, '2', { pid: 123457, dead: () => false });
+  assert.equal(owner.owns(), true);
+  assert.equal(waiting.owns(), false);
+  const counted = (check: () => boolean) => {
+    const reads: string[] = [];
+    const exists: string[] = [];
+    const originalRead = fsBuiltin.readFileSync;
+    const originalExists = fsBuiltin.existsSync;
+    const readSpy = vi.spyOn(fsBuiltin, 'readFileSync').mockImplementation(((
+      file: fs.PathOrFileDescriptor,
+      options?: never,
+    ) => {
+      reads.push(String(file));
+      return originalRead(file, options);
+    }) as typeof fsBuiltin.readFileSync);
+    const existsSpy = vi.spyOn(fsBuiltin, 'existsSync').mockImplementation((file) => {
+      exists.push(String(file));
+      return originalExists(file);
+    });
+    syncBuiltinESMExports();
+    try {
+      return { owned: check(), reads: reads.length, exists: exists.length };
+    } finally {
+      readSpy.mockRestore();
+      existsSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  };
+  assert.deepEqual(
+    counted(() => owner.owns()),
+    { owned: true, reads: 1, exists: 1 },
+  );
+  // A successor that another activation wrote ends ownership at the next check.
+  const replacement = recoveryAt(root, '3', { pid: 123458, dead: () => true });
+  assert.equal(replacement.owns(), true);
+  assert.deepEqual(
+    counted(() => owner.owns()),
+    { owned: false, reads: 2, exists: 3 },
+  );
+  assert.equal(waiting.owns(), false);
+  // A released lease is taken over as before.
+  replacement.release();
+  assert.equal(waiting.owns(), true);
+  assert.equal(owner.owns(), false);
+  // A removed lease folder starts the walk at `initial` again.
+  fs.rmSync(leases, { recursive: true });
+  assert.equal(waiting.owns(), true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(leases, 'initial'), 'utf8')).activation, '2'.repeat(24));
+  assert.equal(owner.owns(), false);
+});
+
 test('unknown delivery survives fresh hosts and local Decline releases capacity without a provider', async () => {
   const root = tempDir('question-recovery-');
   const store = recoveryAt(root, '1');
