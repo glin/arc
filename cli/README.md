@@ -1,6 +1,6 @@
 # Arc CLI
 
-Let agents use Arc from the command line:
+Agents can use Arc from the command line to:
 
 - Start Claude Code and Codex sessions, dispatch work, and read results.
 - Send messages between agents, including between Claude Code and Codex.
@@ -38,7 +38,7 @@ Claude Code reads `~/.claude/skills` and Codex reads `~/.agents/skills`. Arc pre
 
 ### Manual links
 
-For a custom installation, link the packaged `skills/arc-sessions` directory into your agent's skill folder.
+For a custom installation, link the packaged `skills/arc-sessions` directory in your agent's skill folder.
 
 For a global Windows installation, run in PowerShell:
 
@@ -144,7 +144,7 @@ npm install ./glin-arc-<version>.tgz
 npm exec --offline --no -- arc --version
 ```
 
-The offline command uses the installed package without a registry download.
+The last command runs the installed package without a registry download.
 
 ## Uninstallation
 
@@ -154,7 +154,7 @@ Before uninstalling the CLI, remove skill copies that Arc installed:
 arc skills remove --agent claude --agent codex
 ```
 
-Remove manual `arc-sessions` links yourself. Preserve unfamiliar skill directories.
+Remove any `arc-sessions` links you created manually. Preserve unfamiliar skill directories.
 
 For a global npm installation:
 
@@ -209,7 +209,7 @@ The status line shows available model, workspace, context, cache, cost, duration
 | `--json`          | A JSON snapshot with schema version 1. |
 | `--width COLUMNS` | Less detail for a narrower terminal.   |
 
-Do not combine `--next-turn` and `--json`. Width defaults to the `COLUMNS` environment variable. Required figures can exceed the requested width.
+Do not combine `--next-turn` and `--json`. If you omit the width, the status line reads `COLUMNS`. Required figures can extend past that width.
 
 The next-turn starting price estimates the minimum cost of resending existing context, including the latest answer. It excludes your next prompt and the model's next answer. Unknown cache state uses the uncached estimate. See [status-line output](../docs/cli-reference.md#status-line) for unavailable figures and rounding.
 

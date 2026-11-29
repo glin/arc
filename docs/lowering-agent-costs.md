@@ -74,10 +74,10 @@ Claude Code's [prompt-caching guide](https://code.claude.com/docs/en/prompt-cach
 
 ### Cache tips
 
-- Batch work and limit multitasking if you keep coming back to expired caches
-- Beware of actions that invalidate the cache, like switching models or turning on fast mode: https://code.claude.com/docs/en/prompt-caching#actions-that-invalidate-the-cache
-- Sending empty "keepalive" messages can help extend the cache (to an extent)
-- If you won't be back before the cache expires, have the agent write a handoff note while the cache is still warm. Then start a fresh session from the handoff to resume the task
+- Batch work and limit multitasking if you often return after the cache expires.
+- Switching models or turning on fast mode can [invalidate the cache](https://code.claude.com/docs/en/prompt-caching#actions-that-invalidate-the-cache).
+- Empty keepalive messages can extend the cache lifetime for a time.
+- If you will return after the cache expires, ask the agent for a handoff while it is warm. Resume from that handoff in a fresh session.
 
 See Anthropic's [prompt-caching guide](https://code.claude.com/docs/en/prompt-caching) and OpenAI's [prompt-caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).
 
@@ -135,8 +135,6 @@ The instruction alone enforces no timeout floor. Check steering, cancellation, a
 The [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) defines the additive instruction setting. [A community experiment](https://github.com/openai/codex/issues/35108#issuecomment-5552457213) reports a similar developer-level exception. Check these version-sensitive wait settings after upgrading Codex.
 
 ## Compact or hand off at clear boundaries (split up long tasks)
-
-To `/compact` or hand off?
 
 | Situation                                        | Action                                            |
 | ------------------------------------------------ | ------------------------------------------------- |
@@ -227,8 +225,8 @@ Exact prices depend on the model. See [Anthropic pricing](https://platform.claud
 ### Other ways to cut cost
 
 - Use a cheaper model that can complete the task. Delegate mechanical tasks to cheaper subagents. Use A/B tests to match models to tasks.
-- Stop the agent or steer when it heads down the wrong path
-- Claude `/doctor`, audit unnecessary `CLAUDE.md`, MCP servers, repeated tool call failures
+- Stop or redirect the agent when it heads down the wrong path.
+- Use Claude `/doctor`. Look for unnecessary `CLAUDE.md` instructions or MCP servers and repeated tool call failures.
 - Ask subagents for short reports. Their returns stay in the main context and add input cost to later requests.
 - If the main session does not need a task's details, run the task in a separate session instead of a subagent (or you can have agents launch headless `claude -p` or `codex exec` runs). Give it a self-contained prompt and have it write its result to a file or a commit.
 - Split a huge task into chunks instead of running it all in one session. A coordinating session hands each chunk to a subagent or a separate session and checks the results. Chunks can run in parallel, and each works in a small context. Tightly coupled work splits badly, because each chunk has to rebuild the shared context. Independent reading, separate files, and review work split well. The coordination still costs requests, so watch the coordinator's request count.

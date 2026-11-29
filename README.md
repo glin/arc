@@ -1,13 +1,13 @@
 # Arc
 
-Arc is a VS Code extension for running many Claude Code and Codex agents in parallel. It adds what I find missing from both, with one interface for both agents. (_Personal software, experimental_)
+Arc is a VS Code extension for running Claude Code and Codex agents in parallel from one interface. (_Personal software, experimental_)
 
 [Try the web demo](https://glin.github.io/arc/)
 
-- Keep track of all the agents! Vertical tabs, labels, saved views, filters, and links to subagent sessions.
+- Track agents with vertical tabs, labels, saved views, filters, and links to subagent sessions.
 - Read results, not chat. Each session is a timeline of turns, each showing the final response, file edits, commits, subagents, and cost.
-- See what every turn costs, including subagents. Save costs with prompt cache expiry and next-turn starting price hints.
-- Stay in VS Code, no prescribed workflow. Use Arc with or without worktrees, or as a viewer for Claude/Codex CLI and desktop sessions.
+- See the estimated cost of each turn and its subagents. Check when the prompt cache expires and see the next-turn starting price.
+- Use Arc in VS Code with or without worktrees. Arc also shows Claude and Codex sessions from their CLIs and desktop apps.
 - Let agents use Arc. Claude can start a Codex session, or the reverse, and the parent turn shows it with its cost. Agents can also label, pin, and archive sessions, and queue their own compaction.
 
 <a href="docs/images/readme-main.webp"><img src="docs/images/readme-main.webp" alt="Arc open in a VS Code editor tab, with Claude Code and Codex sessions beside a completed turn" width="1186"></a>
@@ -47,7 +47,7 @@ Remove Arc from the VS Code Extensions view. The Claude hooks, the `arc` command
 
 ## Turns, not chat
 
-Each session is a timeline of turn cards, newest first. A card shows the final response next to the files, diffs, commits, subagents, and cost from that turn. Long sessions stay easy to scan.
+Each session is a timeline of turn cards, newest first. A card shows the final response next to the files, diffs, commits, subagents, and cost from that turn.
 
 Select text in a response to comment on it. Arc sends comments to the agent with the next prompt.
 
@@ -55,7 +55,7 @@ Select text in a response to comment on it. Arc sends comments to the agent with
 
 ### Files and commits
 
-Review file diffs before the agent commits, and open them in VS Code. Commits open in VS Code and show their branch and worktree when known, and which subagent made them. Arc lists fast-forward merges separately from authored commits.
+Review file diffs before the agent commits, and open them in VS Code. Open commits in VS Code. Arc shows the branch and worktree when known. It names the subagent when it attributes the commit to one. Arc lists fast-forward merges separately from authored commits.
 
 Full file diffs for Claude need the optional [Claude hooks](#claude-hooks).
 
@@ -141,4 +141,4 @@ Your prompts and skills control when to hand off. Arc does not automatically sta
 
 Arc only supports Claude Code and Codex for now, and doesn't support every feature of either.
 
-Pricing for other providers, such as OpenRouter and Google Vertex AI, is not supported.
+Arc does not price other providers, such as OpenRouter and Google Vertex AI.

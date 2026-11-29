@@ -2,7 +2,7 @@
 
 The experimental Arc CLI reads saved session costs, renders a Claude Code status line, and manages sessions through a running Arc window. npm publication is deferred.
 
-[Install the CLI](../cli/README.md#install) or use the matching commands supplied by the Arc extension. Agents started by Arc can run `arc` from their shell commands. [Session guidance](arc-sessions.md) describes automatic native skill availability and personal installation.
+[Install the CLI](../cli/README.md#install) or use the matching commands supplied by the Arc extension. Agents started by Arc can run `arc` from their shell commands. [Session guidance](arc-sessions.md) explains when Arc loads the skill and how to install it yourself.
 
 ```sh
 arc --help
@@ -27,7 +27,7 @@ Check folders and readiness. Replace `WINDOW_ID` with the intended window's `hos
 
 Remote integrated terminals and incompatible process namespaces require explicit selection. If ownership is unavailable, reload older Arc windows or pass `--window`.
 
-After reload or reconnection, list windows again and select the intended folders. Saved IDs name the old activation. Running processes retain their initial `ARC_WINDOW`. When a window has a channel, launched sessions receive its current ID, as [Agent launches](agent-launches.md#runtime-shape) describes. Preserve uncertain writes and their original request IDs before starting another operation.
+After reloading or reconnecting, list windows again and select the intended folders. A saved ID still names the old activation. Running processes retain their initial `ARC_WINDOW`. When a window has a channel, launched sessions receive its current ID, as [Agent launches](agent-launches.md#runtime-shape) describes. Preserve uncertain writes and their original request IDs before starting another operation.
 
 An empty window list means no verified live window. `complete: false` means discovery is incomplete, even when reachable windows appear. [Window output](cli-reference.md#windows) explains diagnostics and `ARC_HOME`.
 
@@ -47,7 +47,7 @@ arc session SESSION_ID --turns 5 --window WINDOW_ID --json
 arc sessions --query 'label:Review -is:archived' --cursor CURSOR --window WINDOW_ID --json
 ```
 
-`next: null` ends traversal. It does not establish complete discovery. Check `coverage`, `freshness`, and each row's `facts`. Duplicate session IDs have distinct `source` keys and report `ambiguous: true`. `session` refuses ambiguous IDs and never selects by file path.
+A `null` value for `next` marks the last page. A complete listing also requires `coverage: complete` and `freshness: current`. Check each row's `facts` for its own status. Duplicate session IDs have distinct `source` keys and report `ambiguous: true`. `session` refuses ambiguous IDs and never selects by file path.
 
 Listing queries accept `id:`, `session:`, `agent:`, `title:`, `label:`, `is:archived`, and `is:agentrun`. A listing includes archived sessions unless the query adds `-is:archived`. [Session query syntax](session-queries.md#session-query-syntax) defines identities and OR groups. Use [the panel filter](#panel-filter) for live statuses and other search areas.
 
@@ -73,7 +73,7 @@ arc collect --window WINDOW_ID --query 'label:Review' --turns 2 --max-reads 2 --
 | `--max-reads 0-32` | Turn requests, including retries. Requires `--turns`. Default: 32. |
 | `--deadline-ms 1-60000` | Stop starting requests after this interval. Default: 60000. Started requests can finish later. |
 
-JSON preserves raw replies, usable row references, and turn outcomes. Check traversal, coverage, freshness, and outcomes separately. An unavailable empty first page does not establish an empty repository. Turn replies do not establish physical source continuity with earlier listings. Collection changes no session state and includes no cost aggregation.
+JSON preserves raw replies, usable row references, and turn outcomes. Check whether pagination finished, then check coverage, freshness, and turn outcomes. An empty first page with unavailable coverage leaves repository contents unknown. A turn reply cannot establish that it read the same physical source as the earlier listing. Collection changes no session state and includes no cost aggregation.
 
 [Collection output](cli-reference.md#collection) defines recovery, references, and limits.
 
@@ -88,7 +88,7 @@ arc filter --clear --window WINDOW_ID --json
 
 `--clear` restores All sessions and works through PowerShell argument handling. Filtering preserves selection, sort, groups, folds, Show settings, and saved filter definitions.
 
-`applied` confirms browser application and persistent save. A failed save reports `failed` even when the panel displays the query. Read the panel before retrying `unknown`. Reload a window that lacks query capability. [Filter contracts](cli-reference.md#panel-filter) cover compatibility and deadlines.
+An `applied` result means the panel applied the query and Arc saved it. A failed save reports `failed` even when the panel displays the query. Check the panel before retrying an `unknown` result. Reload a window that lacks query capability. [Filter contracts](cli-reference.md#panel-filter) cover compatibility and deadlines.
 
 ## Session management
 
@@ -183,7 +183,7 @@ Manual completion returns the launch ID. Waited completion returns an observatio
 
 `--arc-dispatch` waits up to 110,000 milliseconds for accepted native identity, within the waited completion deadline when selected. It prints the existing dispatch marker after the launch JSON. Missing identity produces no marker or replacement launch. The marker names the original transcript session, separate from Arc launch and Claude background job IDs. Absent or false `--agent-run` produces `owned: true`. Explicit true produces delegated work. `--attach` retains reader ownership. Attended Codex captures no transcript identity and prints no marker. Worker report text never supplies a marker. [Link a launched session](standalone-sessions.md#link-a-launched-session) owns receipt parsing and relationship discovery.
 
-`--attach` opens a reader-owned session after terminal admission. It refuses Claude read-only and waited completion. Windows uses Windows Terminal with Git Bash from `DISPATCH_CLI_BASH` or Git's install ancestors. macOS uses Terminal. Other platforms use tmux when `TMUX` is set. Otherwise, they try x-terminal-emulator, then gnome-terminal. Codex runs interactively with a positional prompt and retains its real exit without a captured final response. Attended Codex refuses explicit log and report paths. Writable Claude starts in background mode, then opens its launch-bound native attach command. Failed terminal attachment preserves the original launch and result.
+`--attach` opens a reader-owned session after terminal admission. It refuses Claude read-only and waited completion. Windows uses Windows Terminal with Git Bash from `DISPATCH_CLI_BASH` or Git's install ancestors. macOS uses Terminal. Other platforms use tmux when `TMUX` is set. Otherwise, they try x-terminal-emulator, then gnome-terminal. Codex runs interactively with a positional prompt and retains its real exit without a captured final response. Attended Codex refuses explicit log and report paths. Writable Claude starts in background mode, then opens its launch-bound native attach command. If terminal attachment fails, Arc keeps the original launch and result.
 
 `arc dispatch logs LAUNCH_ID`, `arc dispatch attach LAUNCH_ID`, and `arc dispatch stop LAUNCH_ID` use the accepted Claude background identity of a standalone writable launch. Native output streams to the current terminal. A successful command returns JSON. Stop preserves the session and does not establish worker exit. Management refuses missing or ambiguous launch acknowledgments and native background IDs as command targets. `arc dispatch rm LAUNCH_ID` requires the same identity and refuses removal because native session and directory preservation remain unqualified. Extra arguments refuse before native execution. Arc removes no supplied directory, branch, transcript, or receipt.
 
@@ -220,7 +220,7 @@ Use a saved Claude Code or Codex ID, or an existing transcript or rollout path. 
 | `estimatedCostUsd` | Legacy snapshot estimates, kept separately.                            |
 | `costUsd`          | Full estimate, or `null` when prices or Codex coverage are incomplete. |
 
-A null cost never counts as zero. These estimates use [supported list prices](cost-figures.md#supported-pricing), not subscription charges. Recorded reconciliation does not prove that the provider logged every request.
+Treat a null cost as unknown. These estimates use [supported list prices](cost-figures.md#supported-pricing), not subscription charges. Recorded reconciliation does not prove that the provider logged every request.
 
 Run `arc cost --help` for model, tool, text-boundary, and Agent-window options. [Cost output](cli-reference.md#cost-reports) defines coverage, quantities, supplementary results, and custom source roots.
 
@@ -237,7 +237,7 @@ Arc saves each account usage reading in `${ARC_HOME:-~/.arc}/usage/bounded-v1/`.
 
 `--json` prints `schemaVersion: 1`, `buildCommit`, the store `directory`, `readings` with the saved field names, and `problems`. `utilization` is a share from 0 to 1. `resetsAt` is in seconds and `readAt` is in milliseconds since the epoch. JSON keeps each saved time as its number.
 
-`usage` reads every slot it can and reports each problem with the store `file` and a `message`. Store problems are a store folder with entries and no `format` file, and an unsupported `format` file. Slot problems are a payload without its metadata file, invalid or oversized metadata, and an unreadable metadata file or payload. A slot that changes during every read and skipped invalid lines are also slot problems. A skipped-lines problem also carries `skippedLines`. Text lists the problems below the readings. `usage` exits 1 when the store has problems and no slot reads, or when the store folder or its `format` file is unreadable. An empty or missing store exits 0. Text output prints one sentence that says no saved usage exists, and `--json` prints empty `readings` and `problems`. `--home PATH` reads another Arc home folder.
+`usage` reads every slot it can and reports each problem with the store `file` and a `message`. Store problems are a store folder with entries and no `format` file, and an unsupported `format` file. Slot problems are a payload without its metadata file, invalid or oversized metadata, and an unreadable metadata file or payload. A slot that changes during every read and skipped invalid lines are also slot problems. When `usage` skips lines, the problem also includes `skippedLines`. Text output lists the problems below the readings. `usage` exits 1 if it encounters problems and reads no slots, or if it cannot read the store folder or its `format` file. It exits 0 if the store is empty or missing. Text output prints one sentence that says no saved usage exists, and `--json` prints empty `readings` and `problems`. `--home PATH` reads another Arc home folder.
 
 ## Save performance diagnostics
 

@@ -62,7 +62,7 @@ A skill result with `publication` names the completed installation, update, or r
 
 Interrupted operations retain uncertain files and locks. A timeout, PID check, or heartbeat never grants Arc ownership. Establish that every participating installer and descendant has stopped before changing retained files. Stop when any participant remains unknown.
 
-Use the canonical `control` and `operation` paths in the CLI result. The Claude control folder is `~/.claude/skills.arc-skill-control`. The Codex control folder is `~/.agents/skills.arc-skill-control`. Each contains `ownership.json`, optional `installed.json`, and matching `software.lock` and `destination.lock` files. An operation folder is `operation-TOKEN`. Its `journal.json` names the exact `destination`, `stage`, `backup`, source digest, complete file digests, and previous directory identity. `claim.json` identifies a replacement directory when present. `seal.json` marks settled work.
+Use the `control` and `operation` paths reported by the CLI. The Claude control folder is `~/.claude/skills.arc-skill-control`. The Codex control folder is `~/.agents/skills.arc-skill-control`. Each contains `ownership.json`, optional `installed.json`, and matching `software.lock` and `destination.lock` files. An operation folder is `operation-TOKEN`. Its `journal.json` names the exact `destination`, `stage`, `backup`, source digest, complete file digests, and previous directory identity. `claim.json` identifies a replacement directory when present. `seal.json` marks settled work.
 
 Preserve a separate byte copy of every retained file before recovery. Compare the lock tokens, journal token, canonical paths, directory device/inode/birth identities, and complete file sets. Compare each file's SHA256 with the journal. Preserve added files, edits, links, and identities that differ. Never remove a foreign destination to restore a backup.
 
@@ -150,7 +150,7 @@ Python and shell coordinators use the same CLI. The skill's [command rules](../c
 
 The skill's [delivery rules](../cli/skills/arc-sessions/SKILL.md#interpret-delivery) define what a result establishes.
 
-Personal `ship` and `dispatch` skills define implementation and review workflows that Arc does not package. The session skill does not automatically review changes, send corrections, rotate coordinator context, or supervise workers continuously. `arc send` delivers an explicit reader-requested message or an observed follow-up to a session the requester started. [Session management](cli.md#session-management) owns when Arc accepts it.
+Personal `ship` and `dispatch` skills define implementation and review workflows that Arc does not package. The session skill does not review changes, send corrections, hand off work to a fresh coordinator, or watch workers continuously on its own. `arc send` delivers an explicit reader-requested message or an observed follow-up to a session the requester started. [Session management](cli.md#session-management) owns when Arc accepts it.
 
 ## Named session links
 
@@ -177,7 +177,7 @@ arc session SESSION_ID --turns 2 --window WINDOW_ID --json
 arc pin SESSION_ID --dry-run --window WINDOW_ID
 ```
 
-Replace `WINDOW_ID` with the selected window's `hostId`. Confirm `scopeReady` and `panelReady` before proceeding. When the listing returns a `next` cursor, run `arc sessions --window WINDOW_ID --cursor NEXT --json` until `next` is `null`. Replace `SESSION_ID` with a complete, nonnull ID from that scoped listing. Never abbreviate the action target. If the list is empty, skip the session read and pin dry run. Reads leave reader attention unchanged, and the pin dry run writes no state. Preserve incomplete or unknown results when reporting the check.
+Replace `WINDOW_ID` with the selected window's `hostId`. Confirm `scopeReady` and `panelReady` before proceeding. When the listing returns a `next` cursor, run `arc sessions --window WINDOW_ID --cursor NEXT --json` until `next` is `null`. Replace `SESSION_ID` with a complete, nonnull ID from that scoped listing. Never abbreviate the action target. If the list is empty, skip the session read and pin dry run. Reading through these commands leaves reader attention unchanged. The pin dry run writes no state. Preserve incomplete or unknown results when reporting the check.
 
 [Window discovery](cli-reference.md#windows) defines capability output and observed access diagnostics. [Window selection](cli.md#windows) defines stale activation handling. The [skill](../cli/skills/arc-sessions/SKILL.md#select-a-ready-window) applies these limits before agent actions.
 

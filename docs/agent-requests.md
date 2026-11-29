@@ -6,7 +6,7 @@
 
 Live requests belong to their session's prompt box. Codex async questions can survive turn completion under the [async delivery contract](question-recovery.md#codex-asynchronous-questions).
 
-Request arrival must not take focus or scroll the page. Unrelated updates retain unfinished answers, selection, folds, and nested scrolling. Session or ordered request-identity changes reset only nested scrolling.
+Keep focus and scroll position when a request arrives. Unrelated updates preserve unfinished answers, selection, folds, and nested scroll positions. Reset only nested scrolling when the session changes or the ordered list of request identities changes.
 
 ## Question answers
 
@@ -18,7 +18,7 @@ Question bodies use block Markdown and timeline link navigation. Choices use inl
 
 Secrets use password inputs. Question tabs expose completion without exposing secret values. Beyond two tab rows, tabs omit answer values visually but retain complete non-secret answers in accessible names.
 
-Decline prevents unreadable questions from blocking the child. Sending a prompt answers live open requests first, so the prompt does not wait behind them. Saved recovered questions are excluded. Send's visible explanation, accessible name, and announcement disclose this behavior.
+Decline lets the child continue when a question is unreadable. Send answers open live requests before sending the prompt. Saved recovered questions stay open. Send describes this behavior in visible text, its accessible name, and its announcement.
 
 Native radio and checkbox colors depend on VS Code's body theme class. Check them in the [isolated editor](isolated-editor.md#isolated-extension-host). A standalone browser lacks that class. The [keyboard contract](panel-accessibility.md#keyboard-and-screen-reader-contract) owns tab-strip navigation.
 

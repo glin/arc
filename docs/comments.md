@@ -8,7 +8,7 @@
 
 Card parts identify the opening prompt, later prompts, summary, answer blocks, and agent messages during the turn. Message parts use message ids. Renaming stored parts requires compatibility with existing workspace comments. The opening-input heading before the response is not a part and never shifts stored response offsets. Comments on the `You asked`, `Assigned task`, or `Scheduled wake` heading after the response use summary. Moving the input before the response draws those comments on the corresponding input. Without a first prompt, they draw on the first ask and unfold the asks. Quotes matching summary or answer text draw there instead of on the heading. Without a first prompt, the first ask becomes the prompt block and stores its comments under prompt.
 
-Shared panel state keeps comments through repaints, hidden panels, and restored tabs.
+Shared panel state keeps comments when the panel redraws or hides and when a tab is restored.
 
 ## Anchoring a selection
 
@@ -24,7 +24,7 @@ Overlapping comments use flat highlights to keep text offsets independent of dra
 
 ## Editing and navigation
 
-The selection action opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty note. Cancel and Escape close the box and return focus to the control or text that opened it.
+The selection action opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty comment. Cancel and Escape close the box and return focus to the control or text that opened it.
 
 Session setup stays in the Prompt box.
 
@@ -32,13 +32,13 @@ A line mark opens its comments for editing or deletion without changing neighbor
 
 Card repainting waits while the reader writes a comment, presses inside its open comment list, or selects card text. A list opened by a press reopens on the redrawn mark. Focus returns to the same list control. Selecting another session closes the previous session's comment list.
 
-`sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. List interactions defer redraws until they end. Active card text selection continues that deferral. Escape, Save, Cancel, and Delete update marks before returning focus. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
+`sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. Arc waits to redraw marks while the reader uses the list. It keeps waiting while the reader selects card text. Escape, Save, Cancel, and Delete update marks before returning focus. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
 
 ## Sending comments
 
 `emitComments` groups unsent comments for the selected session and formats them as ordinary reader text beneath the prompt. Queue and draft claims keep stable comment ids. Prompt assembly creates temporary delivery copies when a reset moved the payload to a successor session.
 
-An empty prompt with comments is still a sendable prompt. A prompt without comments is sent unchanged. A queued reset snapshots late unclaimed comments before its control request starts. Accepted delivery removes only comments whose captured values still match. Edited comments remain available for the next prompt. A rejected reset or prompt leaves them on the source cards.
+An empty prompt with comments is still a sendable prompt. A prompt without comments is sent unchanged. A queued reset snapshots late unclaimed comments before its control request starts. After the agent accepts the prompt, Arc removes only comments that still match their captured values. Edited comments remain available for the next prompt. A rejected reset or prompt leaves them on the source cards.
 
 Delivery copies can name a successor session without changing the source comment. That session change does not retain an otherwise unchanged comment.
 

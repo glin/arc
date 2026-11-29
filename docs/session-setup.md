@@ -6,11 +6,11 @@
 
 Opening Servers can start a provisional Claude child without creating a transcript or durable session record.
 
-After first-prompt acceptance, keep the provisional shell interactive until one complete render identifies its durable replacement. Delayed queue edits follow adoption. Delayed refusals restore text only when its revision remains unchanged.
+After the first prompt is accepted, Arc keeps the provisional shell interactive until a complete render identifies its durable replacement. Delayed queue edits follow adoption. Delayed refusals restore text only when its revision remains unchanged.
 
 New inherits the selected session's setup and stored permission, including an agent-default permission. Without a stored permission, it uses `Auto` for Claude or `Approve for me` for Codex. Without a selection, it uses the latest available recent setup, even when a pin hides that row. Pins never change New's primary setup. Recent setups keeps an unpinned setup that matches Same setup as current.
 
-Current-setup launches and handoffs wait for pending model evidence before capturing the setup. Explicit model picks, recent setups, and pinned setups start without waiting. The initiating session and panel retain ownership.
+Current-setup launches and handoffs wait for pending model evidence before capturing the setup. Explicit model picks, recent setups, and pinned setups start without waiting. The session and panel that started the launch keep ownership.
 
 Pins and recents belong to the launch project, using the first folder in a multi-root workspace. Handoffs keep their source folder. Successful draft submission or first remote input updates that destination's recents even after project selection changes.
 
@@ -28,7 +28,7 @@ Codex presets map approval policy, approval reviewer, and sandbox policy. Withou
 
 A stopped Codex turn without a model displays the session's last reported model. That identity supplies no effort, context, or price. Newer reported models and existing selected or pending choices retain precedence.
 
-Draft setup comes only from its profile, ignoring session picks and per-agent permission choices. Pending or successful first submissions block setup changes because the child uses the captured setup. Failed first submissions permit retry changes. Typing or draft-control changes retain a draft after selection changes. The launcher's custom form alone does not retain an untouched draft.
+A draft takes its setup from its profile alone. Session picks and per-agent permission choices do not change it. Pending or successful first submissions block setup changes because the child uses the captured setup. Failed first submissions permit retry changes. Typing or draft-control changes retain a draft after selection changes. The launcher's custom form alone does not retain an untouched draft.
 
 [`webview/composer-controls.ts`](../extension/src/webview/composer-controls.ts) owns Remote Control presentation. [`webview/composer-presentation.ts`](../extension/src/webview/composer-presentation.ts) owns next-turn price changes and focus transfer. [Context evidence](accounting.md#context-evidence) owns pricing and cache qualifications.
 
@@ -50,7 +50,7 @@ Claude persists some MCP changes only during orderly shutdown. Close child input
 
 [`webview/context-detail.ts`](../extension/src/webview/context-detail.ts) renders detail. [`webview/composer-controls.ts`](../extension/src/webview/composer-controls.ts) owns its disclosure and focus.
 
-Category meters require their sum to equal occupied tokens. Mismatches retain a percentage-only table. Free space supplies Remaining, separately from compaction reserve.
+Arc draws category meters when the category totals equal the occupied tokens. Otherwise it shows only the percentage table. Free space supplies Remaining, separately from compaction reserve.
 
 Inspection starts no child or model turn. Invalidation affects only that session and rejects obsolete replies. An open Context popover keeps its last measured detail until a reply replaces it. A Codex reply that waits on pending tool calls or a new measurement never replaces a measured detail. [Context evidence](accounting.md#context-evidence) owns provider estimates and unavailable states.
 
@@ -60,7 +60,7 @@ Inspection starts no child or model turn. Invalidation affects only that session
 
 Project identity uses the canonical common Git directory across checkouts, registered worktrees, and opened subdirectories. Non-Git folders use canonical folder paths. Failed identity reads retain successful identities or leave storage unavailable. Folderless windows have no reusable setup.
 
-Initialization saves copied legacy pins and empty recents together. Existing entries, including invalid or empty entries, never import again. Legacy storage remains unchanged.
+When Arc initializes a project entry, it saves copied legacy pins and empty recents together. An existing entry blocks another import even if it is invalid or empty. Arc leaves the legacy storage unchanged.
 
 ## Model resolution
 
@@ -72,7 +72,7 @@ Use [`view/model-picks.ts`](../extension/src/view/model-picks.ts)'s `recordedCho
 
 ## Draft initialization
 
-Register reader-started parents before the first selected-only refresh. It projects the selected row synchronously from held catalogs. Later persistence or focus messages do not rebuild parent projection.
+Arc registers reader-started parents before the first selected-only refresh. That refresh builds the selected row synchronously from held catalogs. Later persistence or focus messages do not rebuild the parent projection.
 
 ## Catalogs and applied defaults
 

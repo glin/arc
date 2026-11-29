@@ -17,7 +17,7 @@ Run named browser files directly:
 node extension/test.mjs browser <files>
 ```
 
-Paths are relative to `extension/` or the repository root. An invalid browser filename fails instead of expanding the lane.
+Paths are relative to `extension/` or the repository root. An invalid filename stops the command with an error.
 
 After all edits, format your changes and run the tests once before handoff. In an isolated worktree, format every covered file and run the full suite:
 
@@ -28,7 +28,7 @@ npm run test:all
 
 ### Machine load
 
-A test run admits each lane by its load class. Every `scripts/test-suite.mjs` command does this, also for a single lane. These commands include `npm test`, `npm run test:all`, `npm run lint`, `npm run typecheck`, and `scripts/verify-landing.mjs`. `extension/test.mjs browser` takes the admission of the browser lane. `extension/test.mjs full` admits each lane when its selection reaches both the Node and browser lanes. Its Node lane includes the integration tests, so it takes the admission of the `extension-integration` lane. `extension/test.mjs node`, named files of `extension/test.mjs full` in one lane, and a direct Vitest run wait for no memory. Named browser files still take the browser lane lock.
+`scripts/test-suite.mjs` applies each lane's load rules, even when it runs only one lane. These commands include `npm test`, `npm run test:all`, `npm run lint`, `npm run typecheck`, and `scripts/verify-landing.mjs`. `extension/test.mjs browser` takes the admission of the browser lane. `extension/test.mjs full` admits each lane when its selection reaches both the Node and browser lanes. Its Node lane includes the integration tests, so it uses the `extension-integration` lane's limits. `extension/test.mjs node`, a one-lane set of named files passed to `extension/test.mjs full`, and a direct Vitest run skip the memory wait. Named browser files still take the browser lane lock.
 
 `LANE_LOADS` in `extension/test/machineload.mjs` gives every suite lane one of three classes:
 
@@ -46,7 +46,7 @@ Each lock is `arc-<lane>-tests.lock` in the directory that `os.tmpdir()` returns
 
 While it waits for memory, a run prints the free memory and the floor every 30 seconds. Windows reads available physical memory. Linux reads `MemAvailable` from `/proc/meminfo`. macOS counts free, inactive, and speculative pages from `vm_stat`.
 
-A lane that an admitted run starts skips every memory wait, because its parent admitted it. The run adds its PID and a random token to `ARC_TEST_SUITE_HOLDER` for its children. While it runs, it keeps a marker file for that token in the `arc-test-holders` directory beside the locks, and refreshes it every 30 seconds. A run counts as nested when that variable names another live process with a marker refreshed in the last three minutes. A heavy lane lock records its holder's token. A nested run still takes a heavy lane lock, unless the lock names a PID and token from that variable.
+A child lane skips memory waits if its parent already admitted the run. The run adds its PID and a random token to `ARC_TEST_SUITE_HOLDER` for its children. While it runs, it keeps a marker file for that token in the `arc-test-holders` directory beside the locks, and refreshes it every 30 seconds. A run counts as nested when that variable names another live process with a marker refreshed in the last three minutes. A heavy lane lock records its holder's token. A nested run still takes a heavy lane lock, unless the lock names a PID and token from that variable.
 
 | Variable | Effect | Default |
 | --- | --- | --- |
@@ -170,7 +170,7 @@ Keep applied settings separate from returned request evidence. An applied tier e
 
 Use model-specific multipliers only for uniform ratios. Declare restricted bands and exact category rates when published tables require them. A short-only tier needs request-size or retained-band evidence. Missing evidence leaves its price unavailable. Inspect recorded cache-duration counters before admitting another cache product. A speed change establishes no cache lifetime.
 
-Check request, session, Project cost, next-turn, child, saved-cache, and export consumers. Keep money identities separate by raw model, provider, and canonical tier. Keep each child's own executor identities before adding descendants.
+Check request, session, Project cost, next-turn, child, saved-cache, and export consumers. Keep pricing separate by raw model, provider, and normalized tier. Keep each child's own executor identities before adding descendants.
 
 ## Environment overrides
 
@@ -219,4 +219,4 @@ npm --prefix extension run build
 
 `extension/src/configwatch.ts` owns folder watches. `extension/src/extension.ts` connects them to defaults invalidation and watches agent user homes. Windows and macOS match directory-event names without case. Linux preserves case. Keep patterns non-recursive. VS Code treats `/` or `**` as recursive.
 
-On macOS, VS Code silently skips non-recursive watches under `/Volumes/`. A second-volume working directory outside every workspace folder receives no configuration invalidation. Only Arc executable path settings invalidate defaults through editor configuration events.
+On macOS, VS Code silently skips non-recursive watches under `/Volumes/`. A second-volume working directory outside every workspace folder receives no configuration invalidation. The editor's configuration events invalidate defaults only when Arc's executable path settings change.
