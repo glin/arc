@@ -18745,6 +18745,43 @@ test('a content search that completes the listing after an incomplete serving wa
   }
 });
 
+test('a serving refresh whose replacement walk is incomplete leaves the walk owed', async () => {
+  // The sweep after the serving walk finds a replaced rollout once, and the walk that lists the catalog again is incomplete.
+  let replacing: { control: { incomplete: boolean }; foreign: string } | null = null;
+  const harness = foreignWritesHarness((scope, extraMethods) =>
+    pollWalkHarness(
+      {
+        ...scope,
+        replacedCatalogFiles: async () => {
+          if (!replacing) return [];
+          const { control, foreign } = replacing;
+          replacing = null;
+          control.incomplete = true;
+          return [foreign];
+        },
+      },
+      extraMethods,
+    ),
+  );
+  const { provider, foreign, start, append, settle, at, work, control } = harness;
+  try {
+    await start(true);
+    append(foreign);
+    await settle();
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    replacing = { control, foreign };
+    provider.refreshFrom('poll:backstop');
+    await settle();
+    assert.equal(work('walk:replacedFiles'), 1, 'the serving refresh walked no replacement');
+    assert.equal(provider.sourceEnumerations.codex.status, 'incomplete', 'the replacement walk listed every rollout');
+    assert.equal(provider.refreshController, null, 'the serving refresh never ended');
+    assert.ok(provider.owedWalk, 'the complete first walk served the owed walk');
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
 test('a serving refresh whose enrichment requests a follow-up past the refresh deadline serves the owed walk', async () => {
   const { provider, foreign, start, append, settle, until, work, counters } = foreignWritesHarness();
   try {

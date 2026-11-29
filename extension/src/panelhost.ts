@@ -1677,7 +1677,7 @@ interface QuietBasis {
 
 // The last refresh walk that started while a walk was owed. `through` counts the owed batches before its start. `next`
 // holds the monotonic time of the first later batch, and `controller` names the refresh. `complete` is true when both
-// enumerations of the refresh's own walk were complete as that walk ended. `undelivered` counts the render posts to
+// enumerations of the refresh's last walk were complete as that walk ended. `undelivered` counts the render posts to
 // visible, ready panels that have not resolved as accepted.
 interface OwedWalkServe {
   through: number;
@@ -4572,7 +4572,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // A refresh serves the owed batches that came before the start of its own walk of the rollout tree when four conditions
-  // hold. Both enumerations of that walk were complete as the walk ended. The refresh ran its discovery checks and ended
+  // hold. Both enumerations of its last walk were complete as that walk ended. The refresh ran its discovery checks and ended
   // unchanged, or each visible, ready panel accepted its render. It still holds the slot, its generation and an unaborted
   // signal. The refresh calls this once, after its work and before it requests a follow-up of its own. A later batch stays
   // owed from its own time.
@@ -12112,7 +12112,9 @@ export class PanelProvider implements vscode.Disposable {
           for (const file of changed) this.codexStats.markChanged(path.dirname(file), path.basename(file));
           const deferred = { needed: false };
           let relisted: SessionFile[] | null = this.allSessions(false, true, undefined, deferred, 'replacedFiles');
-          if (deferred.needed) relisted = await this.walkCatalog(controller.signal, generation);
+          // The walk that lists the catalog again is the last walk of the refresh, so its listing decides completeness.
+          if (deferred.needed)
+            relisted = await this.walkCatalog(controller.signal, generation, undefined, undefined, owedServing);
           if (!relisted) return;
           all = await this.prepareHumanPrompts(relisted, true, controller.signal, humanPromptWork, generation);
           if (controller.signal.aborted || generation !== this.refreshGeneration) return;
