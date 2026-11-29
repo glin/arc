@@ -47,9 +47,30 @@ jobs:
           "REPORT=$env:RUNNER_TEMP/arc-compare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # Each run of a build takes about 10 minutes beside its idle minutes, and each of the two builds runs `repeat`
+      # times. The limit keeps the comparison inside the job timeout.
+      - name: Check the run length
+        env:
+          REPEAT: ${{ inputs.repeat || '3' }}
+          IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
+        run: |
+          for name in repeat idle_minutes; do
+            value=$REPEAT
+            if [ "$name" = idle_minutes ]; then value=$IDLE_MINUTES; fi
+            case "$value" in
+              '' | *[!0-9]*) echo "::error::$name takes a whole number of at least 1."; exit 1 ;;
+            esac
+            if [ "$((10#$value))" -lt 1 ]; then echo "::error::$name takes a whole number of at least 1."; exit 1; fi
+          done
+          minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 10)))
+          if [ "$minutes" -gt 200 ]; then
+            echo "::error::These inputs give about $minutes minutes of runs, above the limit of 200. Lower repeat or idle_minutes."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -71,6 +92,7 @@ jobs:
           $editor = Join-Path $env:RUNNER_TEMP 'vscode'
           Invoke-WebRequest -Uri 'https://update.code.visualstudio.com/latest/win32-x64-archive/stable' -OutFile $archive
           Expand-Archive -Path $archive -DestinationPath $editor
+          Remove-Item -LiteralPath $archive
           if (-not (Test-Path (Join-Path $editor 'bin/code.cmd'))) { throw "The archive holds no bin/code.cmd under $editor." }
           "ARC_MEASURE_EDITOR=$editor" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Choose the compared commits
@@ -109,8 +131,10 @@ jobs:
           if [ -f "$REPORT/compare.md" ]; then cat "$REPORT/compare.md" >> "$GITHUB_STEP_SUMMARY"; else echo 'The comparison wrote no report.' >> "$GITHUB_STEP_SUMMARY"; fi
       # The report directory also holds the packaged builds. The artifact keeps the reports, the runner results and
       # the runner logs. The diagnostics logs of each run stay in its run directory.
+      # A failed upload leaves the job result to the comparison.
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: perf-compare-${{ github.run_id }}
           path: |
