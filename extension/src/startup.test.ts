@@ -351,7 +351,7 @@ import {
 import { countedDispatchedCosts, pendingAskPosition, toCard, TURN_QUIET_MS } from './turncard';
 import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
 import { RepositoryCommits } from './gitcommits';
-import { CommitRepositories } from './commitrepositories';
+import { COMMIT_REPOSITORY_CHECK_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
 import {
   agentRunAnswer,
@@ -16437,6 +16437,41 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
     }
   },
 );
+
+test('the commit-repositories refresh draws an expired repository check and queues no check', async () => {
+  const { provider, releaseAll, runs, update, repositoryKey } = cardRefreshHarness('commit-repositories');
+  await releaseAll(provider.refresh(true));
+  await update();
+  await releaseAll(runs.at(-1)!);
+  const inner = provider.commitRepositories.runner;
+  let calls = 0;
+  provider.commitRepositories.runner = {
+    run: (dir: string, args: string[]) => {
+      calls++;
+      return inner.run(dir, args);
+    },
+  };
+  const now = Date.now;
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + COMMIT_REPOSITORY_CHECK_MS);
+  try {
+    provider.messages.length = 0;
+    const started = runs.length;
+    provider.refreshFrom('commit-repositories', true, true);
+    await vi.waitFor(() => assert.ok(runs.length > started, 'the commit-repositories refresh did not run'));
+    await releaseAll(runs.at(-1)!);
+    assert.equal(calls, 0, 'the commit-repositories refresh queued a repository check');
+    const card = provider.messages.filter((message: any) => message.type === 'render').at(-1)?.cards[0];
+    assert.equal(card?.commits[0]?.repository?.key, repositoryKey);
+    // A refresh for another reason checks the expired row again.
+    const polled = runs.length;
+    provider.refreshFrom('poll', true, true);
+    await vi.waitFor(() => assert.ok(runs.length > polled, 'the poll refresh did not run'));
+    await releaseAll(runs.at(-1)!);
+    await vi.waitFor(() => assert.ok(calls > 0, 'the poll refresh queued no repository check'));
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 test.each(['commit-repositories', 'repository-commits', 'models'])(
   'a %s refresh coalesced with workspace-folders walks once and names only the listing requester',

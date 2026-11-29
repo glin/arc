@@ -1785,6 +1785,8 @@ export class PanelProvider implements vscode.Disposable {
     this.checkpointDerivedCache();
     this.refreshFrom('commit-repositories', true, true);
   });
+  // The refresh that the end of a round of checks requested queues no check, so it never starts the next round.
+  private commitChecksHeld = false;
   private readonly repositoryScope: RepositoryScope;
   private repositoryScopeReady = false;
   private repositoryScopeRoots: string[] = [];
@@ -11570,6 +11572,7 @@ export class PanelProvider implements vscode.Disposable {
     const refreshStarted = performance.now();
     const previousSelection = this.previousSelection;
     const refreshReason = this.refreshReason;
+    this.commitChecksHeld = refreshReason === 'commit-repositories';
     const targetedRefreshPaths = this.targetedRefreshPaths;
     // A poll stands in for a refresh only while nothing ran since the refresh that recorded the quiet basis.
     this.quietBasis = undefined;
@@ -18304,11 +18307,12 @@ export class PanelProvider implements vscode.Disposable {
             metas,
           )
         : session.file;
+    const check = !this.commitChecksHeld;
     this.repositoryCommits.apply(
       turns,
       this.folders(),
-      (commit, identities, _turn, agent) => this.commitRepositories.apply(commit, fileOf(agent), identities),
-      (intent, identities, _turn, agent) => this.commitRepositories.restore(intent, fileOf(agent), identities),
+      (commit, identities, _turn, agent) => this.commitRepositories.apply(commit, fileOf(agent), identities, check),
+      (intent, identities, _turn, agent) => this.commitRepositories.restore(intent, fileOf(agent), identities, check),
     );
   }
 
