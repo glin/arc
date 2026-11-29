@@ -4621,7 +4621,7 @@ test('a new Claude session reaches a complete cut beside parent growth with boun
     assert.equal(after[quiet], before[quiet], 'the quiet parent reread content');
     assert.ok(after[fresh] > 0, 'the new session never entered the captured inputs');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -4801,7 +4801,7 @@ test('acknowledged Claude discovery resumes after worker restart while metadata 
     }
     assert.fail('acknowledged discovery never reached its fixed target');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5209,7 +5209,7 @@ test('bounded Claude discovery visits all roots and serves selected history duri
     }
     assert.fail('a finite source set never reached complete membership');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5269,7 +5269,7 @@ test.each(['deleted', 'unreachable'] as const)(
       assert.ok(resumed.claudeCursor!.offset > prior);
       assert.equal(result.value.checkpoint?.protectedFile, undefined);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -5352,7 +5352,7 @@ test('a completed Claude quantum survives cancellation before a later colliding 
     }
     assert.ok(advanced, 'the acknowledged source never resumed');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5426,7 +5426,7 @@ test('a detected larger same-inode Claude rewrite removes dispatched person and 
     assert.ok(replaced.sourceGeneration! > prior.sourceGeneration!);
     assert.equal(next.value.dispatchFacts[0].spend.models[0]?.usage.input, 7);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5480,7 +5480,7 @@ test('a quiet dispatched Claude transcript times its row from its own request re
     assert.deepEqual(spend.outputRate, { output: 400, milliseconds: 4000 });
     assert.equal(spend.outputRateModel, 'claude-sonnet-4-20250514');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5648,7 +5648,7 @@ test('Claude recursive closure removes deleted descendants and restores later ap
     assert.ok(disappeared?.value.kind === 'claude-children');
     assert.deepEqual(disappeared.value.children, [], 'a missing unfinished child retained its admitted metadata');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5684,7 +5684,7 @@ test('metadata recovery reconciles two supported records before refusing retenti
     assert.equal(result.value.status, 'complete');
     assert.deepEqual(result.value.read, readCodexSession(file, 'session', { tailBytes: stat.size }));
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -5807,7 +5807,7 @@ test.each(['missing', 'changed', 'refused', 'pruned', 'cancelled', 'stopped'] as
       assert.ok(next?.value.kind === 'metadata-recovery');
       assert.ok(next.value.readBytes > 0, 'the waiting session was blocked by a discarded recovery owner');
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -5826,6 +5826,13 @@ beforeAll(() => {
   }).outputFiles[0].text;
 });
 const timestamp = (at: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString();
+// Stops the worker and waits for its thread to exit, so a test removes its folder only after the worker closed its files.
+async function stopWorker(worker: ProgressiveWorker): Promise<void> {
+  const thread = (worker as unknown as { worker: import('node:worker_threads').Worker | null }).worker;
+  const exited = thread ? once(thread, 'exit') : undefined;
+  worker.stop();
+  await exited;
+}
 
 for (const terminal of ['throw', 'exit'] as const) {
   test(`worker ${terminal} preserves bounded cause and pending work when host rejection is swallowed`, async () => {
@@ -6196,7 +6203,7 @@ test('a stalled window read reports its worker lifecycle and the requests that r
     assert.deepEqual(lifecycle.during.finished, { 'codex-context': 1 });
     assert.ok(!JSON.stringify(snapshot).includes('PRIVATE_'));
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -6246,7 +6253,7 @@ test('a window read past the worker lifecycle bound still reports its start', as
     assert.equal(typeof row?.enteredAfterMs, 'number', 'the ninth window read did not report its start');
     assert.equal(row?.worker, null);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -7849,7 +7856,7 @@ test('generation 35 empty names reread an unchanged image-bearing rollout after 
     assert.equal(restored.label, result.value.entry.label);
     assert.equal(restored.fullLabel, result.value.entry.fullLabel);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -7922,7 +7929,7 @@ test('metadata source recovery preserves earlier usage across slices append and 
     }
     assert.fail('forward metadata recovery did not finish');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -7972,7 +7979,7 @@ test.each(['record', 'retained'] as const)(
       assert.equal(result.value.status, 'exhausted');
       assert.equal(result.value.read, undefined);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -8461,7 +8468,7 @@ test('a Claude worker window passes built-in commands the CLI answered beyond th
       'the timeline opened without the real turn before the commands',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -8575,7 +8582,7 @@ test('stable partial Codex parents yield to a later dispatch and resume after an
     assert.ok(settled.value.kind === 'claude-children');
     assert.equal(settled.value.continuation, false, 'a parent that grew once and then stopped kept discovery pending');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -8642,7 +8649,7 @@ test('a completed Codex parent defers later growth until the next refresh reads 
     );
     assert.equal(next.value.continuation, false, 'the parent stopped growing but discovery stayed pending');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -8729,7 +8736,7 @@ test.each(['during every forward read', 'on its own clock'])(
       assert.ok(result.value.references.some((reference) => reference.sessionId === childId));
     } finally {
       await stop?.();
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -8842,7 +8849,7 @@ test('a rotated scan hides a changed parent until it reads the replacement recei
         [newId],
       );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -8884,7 +8891,7 @@ test('a pass after a complete reply that asks for another pass starts its count 
     assert.equal(counts[0], 4, 'the follow-up count restarted below the unchanged finished sources');
     assert.equal(second.value.charges?.quanta, 1, 'the follow-up pass read an unchanged finished source');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -8953,7 +8960,7 @@ test('a pass keeps an active transcript that grows after its seed check', async 
     assert.equal(second?.value.kind, 'claude-children', 'the request replied with progress in all 20 runs');
     assert.equal(resets, 0, 'growth after the seed check reset the active transcript');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -9005,7 +9012,7 @@ test.each(['the real clock', 'a clock that jumps 20 ms on every read'])(
       assert.ok(second.charges.quanta >= 1, 'the follow-up pass skipped an unfinished Codex rollout');
       assert.ok(second.value.referenceEntries[0][1].cursor!.offset > stopped.cursor!.offset);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -9092,7 +9099,7 @@ test('unfinished cursor overflow keeps discovery and saved progress alive', asyn
     }
     assert.equal(found, true, 'evicted early cursors kept the later parent from discovery');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -9166,7 +9173,7 @@ test('a cursorless incomplete parent keeps its child after cache reload and resu
       assert.ok(resumed.value.referenceEntries[0][1].cursor?.offset);
     }
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -9282,7 +9289,7 @@ test('a classified dispatch beyond the first resumed budget stays visible throug
       [childId],
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -9421,7 +9428,7 @@ test('a copied-turn retraction removes a held child during cursorless reconstruc
     assert.equal(result.value.complete, true);
     assert.deepEqual(result.value.references, [], 'completion restored the copied receipt');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -9816,7 +9823,7 @@ test('large partial Codex records keep bounded cursors across parents and a work
       assert.ok(resumed.value.referenceEntries.every(([, entry]) => entry.cursor?.fragment === ''));
     }
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10006,7 +10013,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
       replacementWorker.stop();
     }
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10126,7 +10133,7 @@ test('Claude dispatch discovery resolves a unique catalog prefix without adding 
       'a person typing into a dispatched session did not reach its facts',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10334,7 +10341,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
       'the stopped child was read again without a file revision change',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10432,7 +10439,7 @@ test('a running dispatched child reads as a person only from its whole file', as
     });
     assert.deepEqual(await person(3), [true], 'the whole file of a quiet child was not read for a person');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10558,7 +10565,7 @@ test('a completed dispatched transcript beyond its metadata tail keeps its spend
     );
     assert.equal(facts?.spend.models[0]?.usage.output, 34);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10725,7 +10732,7 @@ for (const agent of ['claude', 'codex'] as const) {
       );
       assert.ok(result.value.page.openRange.start < result.value.page.openRange.end);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -10778,7 +10785,7 @@ test.each(['claude', 'codex'] as const)('%s history page commits retain accepted
     assert.equal(commits[0].source?.file, file);
     assert.equal(commits[0].source?.stamp.size, size);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10873,7 +10880,7 @@ test('the Claude worker preserves the exact child close time', async () => {
       { id: 'child-1', closedAt: Date.parse(timestamp(4)) },
     ]);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -10947,7 +10954,7 @@ test('a Claude metadata entry carries the background commands the tail read foun
     assert.equal(entry.outcome, null, 'the tail read holds no typed prompt');
     assert.equal(entry.backgroundCommands?.length, 1, 'the tail read carried the launch forward');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -11191,7 +11198,7 @@ test('Claude relationship changes invalidate the current window and refresh reta
       'an older parent row kept its unavailable child target after discovery changed',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -11307,7 +11314,7 @@ test.each([
       assert.ok(retained?.value.kind === 'retained');
       check(retained.value.pages[0].turns[0]);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -11434,7 +11441,7 @@ test('a Codex child append moves the worker cost key and leaves the parent windo
       false,
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -11776,7 +11783,7 @@ test('Claude child spend uses the paired transcript when navigation scope reject
     assert.equal(agent.spendFound, true, 'repository scope incorrectly removed verified child spend');
     assert.equal(agent.childSessionId, undefined, 'an out-of-scope child became a navigation target');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -12030,7 +12037,7 @@ async function undiscoveredBackgroundChild(
     const [turn] = result.value.read.turns;
     return { agent: turn.agents[0], row: toCard(turn, false, Date.parse(timestamp(120)), ['C:/repo']).agents[0] };
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -12249,7 +12256,7 @@ test('Claude child commits cross the worker boundary and refresh on retained pag
     assert.equal(retained.value.pages[0].turns[0].agents[0].commits?.length, 1);
     assert.equal(retained.value.pages[0].turns[0].agents[0].commitIntents?.length, 1);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -12398,7 +12405,7 @@ for (const agent of ['claude', 'codex'] as const) {
           check(resumed.value.read.turns);
         }
       } finally {
-        worker.stop();
+        await stopWorker(worker);
         fs.rmSync(directory, { recursive: true, force: true });
       }
     },
@@ -12493,7 +12500,7 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.ok(starts?.value.kind === 'starts');
       assert.equal(starts.value.starts.starts.length, 1);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -12548,7 +12555,7 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.ok(next.value.readBytes <= 2048);
       assert.equal(next.value.read.turns.length, 1);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -12617,7 +12624,7 @@ for (const agent of ['claude', 'codex'] as const) {
             `a skipped switch to ${skipped} kept ${before}`,
           );
         } finally {
-          worker.stop();
+          await stopWorker(worker);
           fs.rmSync(directory, { recursive: true, force: true });
         }
       }
@@ -12755,7 +12762,7 @@ for (const agent of ['claude', 'codex'] as const) {
         checkpoint = result.value.checkpoint;
       }
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -12854,7 +12861,7 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.equal(acceptsProgressiveResult(unchanged, 12, input.session), false);
       assert.equal(acceptsProgressiveResult(unchanged, 11, { size: size + 1, mtimeMs }), false);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -12909,7 +12916,7 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.equal(retained.transcriptReadCalls - (first as typeof retained).transcriptReadCalls, 0);
       assert.equal(retained.transcriptParseCalls - (first as typeof retained).transcriptParseCalls, 0);
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -12998,7 +13005,7 @@ test('a running identified Claude child does not make the worker read its transc
     );
     assert.equal((result as typeof result & { readRunningChild: boolean }).readRunningChild, false);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13060,7 +13067,7 @@ test('deferred metadata recovers the warm cache from an oversized newest Claude 
       'the Claude recovery read exceeded its bounded admission cost',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13134,7 +13141,7 @@ test('a Codex start without a prompt completes one expanded metadata pass per fi
       'a changed revision did not become eligible for another expanded read',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13252,7 +13259,7 @@ test('a window that grows during its read returns stale at the current revision'
     );
     assert.equal(sameProgressiveRevision(result.revision, revisionOf(fs.statSync(file, { bigint: true }))), true);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13329,7 +13336,7 @@ test('catalog metadata keeps the revision that supplied its facts and survives l
       'metadata facts and their source revision disagree',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13387,7 +13394,7 @@ test('shrinkage, replacement, and same-size rewrite make a completed window stal
         `${name} retained the requested revision`,
       );
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   }
@@ -13572,7 +13579,7 @@ test('a large Claude subagent session files under Run by agents, not Today', asy
       'the card is also filed under Today',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13667,7 +13674,7 @@ test('a review run larger than the metadata tail files under Run by agents', asy
       assert.equal((await railEntry(worker, file)).agentRun, false, `${what} was not read as a person`);
     }
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13727,7 +13734,7 @@ test('an agent-run scan whose transcript grew while it ran keeps its cursor', as
       'the next pass read the transcript again from the start',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13783,7 +13790,7 @@ test('rail enrichment resumes after an append between starts and expanded metada
       'the fixture cannot distinguish a resumed scan from a whole-file scan',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13851,7 +13858,7 @@ test('the agent-run scan resumes from its stored cursor and stops reading a pers
     assert.equal(rewritten.bytes, size);
     assert.equal(rewritten.prompts, 1);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13892,7 +13899,7 @@ test('a human-origin typed prompt appended after a stored run turns it into a fi
       'the scan did not lock a human-origin prompt as a final person sign',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -13964,7 +13971,7 @@ test('the metadata read names a Claude session by one first prompt as it grows p
     );
     assert.notEqual((await read()).headKey, small.headKey, 'a replaced transcript keeps the first fingerprint');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -14190,7 +14197,7 @@ test('Codex dispatched facts survive old parent caches, late catalog arrival and
     assert.ok(person?.value.kind === 'claude-children');
     assert.equal(person.value.dispatchFacts[0].person, false, 'a headless continuation retains agent ownership');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -14352,7 +14359,7 @@ test.each(['claude', 'codex'] as const)(
       for (let i = 0; i < 8 && result.value.continuation; i++) result = await read();
       assert.equal(result.value.dispatchFacts[0].spend.found, true, 'replacement rebuilds completion');
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -15512,7 +15519,7 @@ async function descendantSpendAtAgeBound(aggregateBytes: number) {
     }
     assert.ok(figure((await fullPass()).dispatchFacts)! > 8, 'the full pass kept the earlier figure');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -15979,7 +15986,7 @@ test.each([
       }
       throw new Error('dispatched spend never settled');
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -16091,7 +16098,7 @@ test('discovery publishes bounded delegated spend and reuses completed sources a
       `completed work was reread: ${total}, first ${firstBytes}`,
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16133,7 +16140,7 @@ test('a Claude parent left unfinished by its quantum ends the pass on the transc
       JSON.stringify(charges),
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16318,7 +16325,7 @@ test('a dispatched spend aggregate settles in bounded passes after earlier dispa
       bytesWorker.stop();
     }
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16454,7 +16461,7 @@ for (const [budgetKiB, unfinishedWork] of [
         continuation: budgetKiB === 64,
       });
     } finally {
-      worker.stop();
+      await stopWorker(worker);
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -16554,7 +16561,7 @@ test('a spend-only pass ends at its first root wait, returns the later roots wit
     assert.equal(full.charges!.dispatchSpendVisits, rootIds.length, 'a full pass did not visit every root');
     assert.equal(full.charges!.dispatchSpendHeldRoots, 0);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16649,7 +16656,7 @@ test('a held root asks for another pass when the root that spent the slice finis
     assert.ok(rootIds[1] in second.dispatchRoots, 'the next pass did not read the grown root');
     assert.equal(output(second, rootIds[1]), 8, 'the grown root kept its old figure');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16780,7 +16787,7 @@ test('dispatched spend aggregates settle across passes beside a running Codex ro
     assert.ok(after?.value.kind === 'claude-children');
     assert.equal(after.value.charges!.dispatchSpendRereads, 0);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -16955,7 +16962,7 @@ test('dispatched roots charge a restart when a root or its descendant reopens at
     assert.equal(second.roots.get(quietId)?.bytes, 0, 'the quiet root read again');
     assert.equal(second.restarts, 2);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -18365,7 +18372,7 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
     });
     assert.ok(decodes > 0, 'the decode was not counted');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
   }
 });
@@ -18739,7 +18746,7 @@ test.skipIf(!zstdCompress)('a worker failed adoption reaches the backfill', asyn
       assert.equal(entry?.decodedLength, pair.body.length, 'the failed adoption did not reach the backfill');
     });
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
   }
 });
@@ -19190,7 +19197,7 @@ test('a load reply returns name-only paths and keeps an unreadable name-only ent
       'the reply dropped the unreadable entry',
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -19243,7 +19250,7 @@ test.skipIf(!zstdCompress)('the list of a request that ends partial reaches the 
     await vi.waitFor(() => assert.equal(published.length, 1, 'the backfill did not publish the entry'));
     assert.equal(published[0].file, pair.compressed);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -19581,7 +19588,7 @@ test.skipIf(!zstdCompress)('a list that arrives during the first store read repl
     await vi.waitFor(() => assert.equal(published.length, 1, 'the backfill did not publish the newer list'));
     assert.equal(published[0].file, pair.compressed);
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
   }
 });
@@ -19619,11 +19626,19 @@ test('a list before the backfill start writes nothing and records once after it'
     await vi.waitFor(() => assert.ok(writes.length > 0, 'the held list reached no store write'));
     const again: any = await worker.run({ kind: 'compressed-load', stores, backfill }, 6, signal);
     assert.equal(again?.value.heldNamesRecorded, undefined, 'the held list was recorded twice');
+    // The worker exit ends every record, so a late duplicate append is on disk before the count.
+    await stopWorker(worker);
+    const needle = JSON.stringify(absent);
+    const lines = fs
+      .readdirSync(stores.facts, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .flatMap((entry) => fs.readFileSync(path.join(stores.facts, entry.name), 'utf8').split('\n'))
+      .filter((line) => line.includes(needle));
+    assert.equal(lines.length, 1, `the store holds ${lines.length} lines for the name`);
     const names = (await new CompressedStoreFollower(stores.facts).poll()).filter((entry) => entry.file === absent);
-    assert.equal(names.length, 1, 'the store does not hold the name');
     assert.ok(names[0].nameOnly, 'the store holds facts for an absent name');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -19659,7 +19674,7 @@ test('a cancelled discovery request records no compressed list', async () => {
     const loaded: any = await worker.run({ kind: 'compressed-load', stores }, 2, new AbortController().signal);
     assert.equal(loaded?.value.heldNamesRecorded, undefined, 'the cancelled request recorded its list');
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -19705,7 +19720,7 @@ test.skipIf(!zstdCompress)('a load poll does not post the entries this worker pu
       "the poll re-posted this worker's own entry",
     );
   } finally {
-    worker.stop();
+    await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
   }
 });
