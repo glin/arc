@@ -1,0 +1,113 @@
+name: perf-compare
+
+# Run the build comparison of `extension/scripts/panel-startup-measure/compare.ts` on a generated fixture.
+# A push to a `ci/perf-*` branch measures its merge base with main against its tip, unless the tip commit names
+# `Perf-Baseline:` or `Perf-Candidate:` trailers. A manual run names its own commits.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline commit. Empty takes the Perf-Baseline trailer of the candidate, else its merge base with main.
+        required: false
+        default: ''
+      candidate:
+        description: Candidate commit. Empty takes the selected ref.
+        required: false
+        default: ''
+      repeat:
+        description: Runs of each build.
+        required: false
+        default: '3'
+      idle_minutes:
+        description: Minutes that each measured editor stays open after startup.
+        required: false
+        default: '10'
+  push:
+    branches:
+      - 'ci/perf-*'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      FIXTURE: ${{ runner.temp }}/arc-fixture
+      REPORT: ${{ runner.temp }}/arc-compare
+      # The run directories go under the system temporary directory. Keeping it on the fixture's volume lets the
+      # runner link the transcripts instead of copying them.
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+            cli/package-lock.json
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install extension dependencies
+        run: npm --prefix extension ci
+      - name: Install CLI dependencies
+        run: npm --prefix cli ci
+      - name: Install VS Code
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'vscode.zip'
+          $editor = Join-Path $env:RUNNER_TEMP 'vscode'
+          Invoke-WebRequest -Uri 'https://update.code.visualstudio.com/latest/win32-x64-archive/stable' -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $editor
+          if (-not (Test-Path (Join-Path $editor 'bin/code.cmd'))) { throw "The archive holds no bin/code.cmd under $editor." }
+          "ARC_MEASURE_EDITOR=$editor" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Choose the compared commits
+        id: refs
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: node scripts/perf-compare-refs.mjs --tip "$GITHUB_SHA" --baseline "$BASELINE" --candidate "$CANDIDATE" >> "$GITHUB_OUTPUT"
+      - name: Generate the fixture
+        working-directory: extension
+        run: npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE"
+      - name: Show free disk and memory
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, TotalVisibleMemorySize
+      - name: Compare the builds
+        working-directory: extension
+        env:
+          BASELINE: ${{ steps.refs.outputs.baseline }}
+          CANDIDATE: ${{ steps.refs.outputs.candidate }}
+          REPEAT: ${{ inputs.repeat || '3' }}
+          IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
+        run: >-
+          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT"
+      - name: Publish the comparison
+        if: always()
+        run: |
+          if [ -f "$REPORT/compare.md" ]; then cat "$REPORT/compare.md" >> "$GITHUB_STEP_SUMMARY"; else echo 'The comparison wrote no report.' >> "$GITHUB_STEP_SUMMARY"; fi
+      # The report directory also holds the packaged builds. The artifact keeps the reports, the runner results and
+      # the runner logs. The diagnostics logs of each run stay in its run directory.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-compare-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/arc-compare/compare.md
+            ${{ runner.temp }}/arc-compare/compare.json
+            ${{ runner.temp }}/arc-compare/*-result*.json
+            ${{ runner.temp }}/arc-compare/*.log
+            ${{ runner.temp }}/arc-fixture/manifest.json
+            !${{ runner.temp }}/**/health-*.jsonl
+          if-no-files-found: warn

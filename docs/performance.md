@@ -267,6 +267,8 @@ The comparison reports the measures listed in `REPORT_ONLY` in `compare.ts` with
 
 A measure regresses when the candidate exceeds the baseline by more than its margin and by more than its floor. A refresh reason that only the candidate reports compares with zero. Each side must report the measures that `REQUIRED_MEASURES` names. The script exits 1 on a regression. It exits 2 when either run remains incomplete, misses a required, bounded or `--margin` measure, or exits nonzero. It exits 3 when the script itself fails. `MARGINS` and `FLOORS` in `compare.ts` own the values.
 
+The `perf-compare` workflow in `.github/workflows/perf-compare.yml` runs a comparison on a GitHub Windows runner. It generates a fixture with the default shape outside the checkout. A manual run takes the `baseline`, `candidate`, `repeat` and `idle_minutes` inputs. A push to a `ci/perf-*` branch also starts the job. `scripts/perf-compare-refs.mjs` chooses the commits. A named input wins. Else the `Perf-Baseline:` and `Perf-Candidate:` trailers of the tip commit decide. Else the baseline is the merge base of the tip with `origin/main`, and the candidate is the tip. The job installs the newest stable VS Code archive and names it in `ARC_MEASURE_EDITOR`. It uploads `compare.md`, `compare.json`, the runner results and the runner logs, and adds `compare.md` to the step summary. The job takes the exit status of the comparison.
+
 ### Session list publication measurement
 
 Measure the session list publication path without an editor:
