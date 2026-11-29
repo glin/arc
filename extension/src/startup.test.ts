@@ -143,7 +143,8 @@ import {
 } from './codex';
 import { CODEX_META_VERSION, CodexOpeningsWriter, codexOpeningsAtStartup, loadCodexOpenings } from './codexopenings';
 import { tempDir } from './temproot.ts';
-import { claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
+import { AgentHost, claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
+import { QuestionRecovery } from './questionrecovery';
 import { buildSync, transformSync } from 'esbuild';
 import { messageByteBudget, PanelPerformanceCounters, serializedMessageBytes } from './performancediagnostics';
 import { SessionLoadingLine } from './sessionloadingline';
@@ -17411,6 +17412,277 @@ test('a recovered row whose proof expired keeps polls from standing in until a p
   } finally {
     vi.useRealTimers();
   }
+});
+
+// An idle window. The selected Codex session holds one proven commit row in each of `repositories` repositories. A saved
+// question waits behind a lease chain of `links` links, and two more sessions stay idle. Each Git answer waits for `drain`.
+async function idleWindow(repositories: number, links: number) {
+  const harness = quietPollHarness({ nodeGitRunner: () => ({ run: async () => null }), modelLabels, sameModelLabels }, [
+    'commitRepositories',
+    'repositoryCommits',
+    'readFor',
+    'commitRepositoryTurns',
+    'commitRepositoryContexts',
+    'applyCommitRepositoryEvidence',
+    'setAsks',
+  ]);
+  const { provider, writeRollout, counters } = harness;
+  const file = writeRollout('held');
+  writeRollout('idle');
+  const repositoriesRoot = tempDir('idle-window-repositories-');
+  const endedAt = Date.parse('2026-10-01T12:01:00.000Z');
+  const shas = new Map<string, string>();
+  const commits = Array.from({ length: repositories }, (_, index) => {
+    const dir = path.join(repositoriesRoot, `repo-${index}`);
+    fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+    const sha = (0xabc00000 + index).toString(16);
+    shas.set(normalizeFsPath(dir), sha.padEnd(40, '0'));
+    const source = { file, stamp: commitSourceStamp(file)! };
+    return {
+      sha,
+      printedSha: sha,
+      subject: 'Updated commit',
+      at: endedAt + index,
+      dir,
+      place: null,
+      files: 1,
+      added: 1,
+      removed: 0,
+      source,
+    };
+  });
+  const selected = turn({
+    sessionId: 'held',
+    agent: 'codex',
+    model: 'gpt-catalog-model',
+    startedAt: endedAt - 60_000,
+    endedAt,
+    commits,
+  });
+  provider.cache.set(file, {
+    key: '',
+    structuralKey: '',
+    agentKey: '',
+    revision: { size: 1, mtimeMs: 1, dev: 1, ino: 2 },
+    read: { turns: [selected], compactions: [], readBytes: 1, turnLimitReached: false },
+  });
+  provider.collect = (sources: SessionFile[], _clock?: number, _children?: unknown, checkCommits?: boolean) =>
+    sources.flatMap((source) =>
+      provider
+        .readFor(source, 40, 1024, checkCommits)
+        .read.turns.map((value: any) =>
+          toCard(
+            value,
+            true,
+            endedAt + 60_000,
+            provider.folders(),
+            null,
+            false,
+            new Set(),
+            [],
+            null,
+            provider.modelLabels,
+          ),
+        ),
+    );
+  provider.showing = 'held';
+  const git: (() => void)[] = [];
+  provider.commitRepositories.runner = {
+    run: (dir: string, args: string[]) =>
+      new Promise<string>((resolve) =>
+        git.push(() => {
+          const sha = shas.get(normalizeFsPath(dir))!;
+          const common = path.join(dir, '.git');
+          if (args.includes('--git-common-dir')) return resolve(`${common}\n${common}\n${dir}\n`);
+          if (args.includes('--abbrev-ref')) return resolve('main\n');
+          if (args.includes('-g')) return resolve(`commit: Updated commit\0${sha}\0HEAD@{0}\n`);
+          if (args[0] === 'worktree') return resolve(`worktree ${dir}\0HEAD ${sha}\0\0`);
+          resolve(
+            `\x1e${sha}\0${new Date(endedAt).toISOString()}\0Updated commit\n\n 1 file changed, 1 insertion(+)\n`,
+          );
+        }),
+      ),
+  };
+  provider.repositoryCommits.runner = { run: async () => null };
+  // The saved question belongs to the window's recovery folder, and this window holds the newest lease of the chain.
+  const recoveryRoot = tempDir('idle-window-recovery-');
+  const origin = 'a'.repeat(32);
+  const leases = path.join(recoveryRoot, origin, 'leases');
+  fs.mkdirSync(leases, { recursive: true });
+  const activations = Array.from({ length: links }, (_, index) => index.toString(16).padStart(32, '0'));
+  activations.forEach((activation, index) =>
+    fs.writeFileSync(
+      path.join(leases, index ? `${activations[index - 1]}.next` : 'initial'),
+      JSON.stringify({ activation, pid: 100 + index }),
+    ),
+  );
+  const recovery = new QuestionRecovery({
+    root: recoveryRoot,
+    origin,
+    activation: activations.at(-1)!,
+    dead: () => false,
+  });
+  const question = {
+    id: 'colour',
+    question: 'Which colour?',
+    header: 'Colour',
+    options: [{ label: 'Blue', description: '' }],
+    multiSelect: false,
+    secret: false,
+  };
+  assert.ok(
+    recovery.capture('codex', 'idle', harness.project, {
+      kind: 'question',
+      id: 'saved',
+      toolUseId: 'saved',
+      input: {},
+      questions: [question],
+    }),
+  );
+  const host = new AgentHost({ recovery, idleDurationMs: 60_000, onEvent() {}, onStateChange() {} });
+  // The host publishes the waiting questions after each refresh of the session rows, as the extension does.
+  provider.onSessionRowsRefreshed = () =>
+    provider.setAsks(
+      host.waiting().flatMap((entry) => (entry.session ? [{ session: entry.session, ask: entry.ask }] : [])),
+    );
+  const requests: string[] = [];
+  const refreshFrom = provider.refreshFrom;
+  provider.refreshFrom = (reason: string, ...rest: unknown[]) => {
+    requests.push(reason);
+    refreshFrom.call(provider, reason, ...rest);
+  };
+  const runs: Promise<void>[] = [];
+  const refresh = provider.refresh;
+  provider.refresh = (...args: unknown[]) => {
+    const run = refresh.apply(provider, args);
+    runs.push(run);
+    return run;
+  };
+  // Releases one Git answer at a time and waits for every refresh. Each refresh takes one second of clock time, so 64
+  // refreshes in a row outlast an expiry period. The drain returns when the window is quiet or the clock reaches `until`.
+  let awaited = 0;
+  const drain = async (until: number) => {
+    for (let turns = 0; Date.now() < until; turns++) {
+      assert.ok(turns < 50_000, `the window never went quiet after ${runs.length} refreshes`);
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(0);
+      if (awaited < runs.length) {
+        await runs[awaited++];
+        await vi.advanceTimersByTimeAsync(1_000);
+        continue;
+      }
+      if (provider.pollInFlight) continue;
+      const answer = git.shift();
+      if (answer) answer();
+      else if (!provider.refreshController && !provider.pendingRefresh) return;
+    }
+  };
+  let tick: () => void = () => assert.fail('polling never started');
+  const start = async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'],
+      now: Date.parse('2026-10-27T12:00:00.000Z'),
+    });
+    provider.refreshFrom('startup', true);
+    await drain(Date.now() + COMMIT_REPOSITORY_CHECK_MS);
+    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void) => {
+      tick = callback;
+      return 0;
+    }) as typeof setInterval);
+    try {
+      provider.startPolling();
+    } finally {
+      interval.mockRestore();
+    }
+  };
+  // The poll fires every 5 s. The product timers that fall due before it fire first.
+  const poll = async (at: number) => {
+    if (Date.now() < at) await vi.advanceTimersByTimeAsync(at - Date.now());
+    tick();
+    await drain(at + 5_000);
+  };
+  return { provider, counters, commits, requests, start, poll };
+}
+
+// The refreshes that 10 idle minutes started, after the first complete render.
+async function idleSpan(repositories: number, links: number) {
+  const { provider, counters, commits, requests, start, poll } = await idleWindow(repositories, links);
+  try {
+    await start();
+    assert.ok(
+      commits.every((commit: any) => commit.dir),
+      'a commit stayed unproven after the first complete render',
+    );
+    const before = counters.snapshot();
+    requests.length = 0;
+    const spanMs = 10 * 60_000;
+    const from = Date.now();
+    const bound = spanMs / COMMIT_REPOSITORY_CHECK_MS + 1;
+    const count = (snapshot: ReturnType<typeof counters.snapshot>, reason: string) =>
+      snapshot.refreshes[reason]?.count ?? 0;
+    const timerRequests = () =>
+      requests.filter((reason) => reason === 'commit-repositories' || /^poll(?::|$)/.test(reason)).length;
+    // Each file read, stat and directory listing of the span counts once.
+    let reads = 0;
+    const counted = (owner: any, name: string) => {
+      const original = owner[name];
+      return vi.spyOn(owner, name as never).mockImplementation(((...args: unknown[]) => {
+        reads++;
+        return original(...args);
+      }) as never);
+    };
+    const spies = [
+      ...['readFileSync', 'statSync', 'lstatSync', 'existsSync', 'readdirSync', 'openSync'].map((name) =>
+        counted(mutableFs, name),
+      ),
+      ...['readFile', 'stat', 'lstat', 'readdir', 'open'].map((name) => counted(mutableFs.promises, name)),
+    ];
+    syncBuiltinESMExports();
+    try {
+      // A span that passes the bound or starts a refresh that no timer asked for already fails, so the drive stops there.
+      for (let at = from + 5_000; at <= from + spanMs; at += 5_000) {
+        await poll(at);
+        const now = counters.snapshot();
+        if (count(now, 'commit-repositories') - count(before, 'commit-repositories') > bound) break;
+        if (now.refreshStages.started - before.refreshStages.started > timerRequests()) break;
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    const after = counters.snapshot();
+    return {
+      spanMs,
+      bound,
+      started: after.refreshStages.started - before.refreshStages.started,
+      commitRepositories: count(after, 'commit-repositories') - count(before, 'commit-repositories'),
+      // The requests of the poll timer, its backstop, and the end of each round of repository checks.
+      timerRequests: timerRequests(),
+      reads,
+      requests: requests.reduce<Record<string, number>>(
+        (all, reason) => ({ ...all, [reason]: (all[reason] ?? 0) + 1 }),
+        {},
+      ),
+    };
+  } finally {
+    provider.commitRepositories.dispose();
+    vi.useRealTimers();
+  }
+}
+
+// The small window holds 8 repositories and 2 lease links, and the large one holds 64 and 50. A refresh count or a read
+// count that grows with either one differs between them. Every refresh starts from a request, so the timer requests bound
+// the started refreshes with no added constant.
+test('an idle window refreshes only when a timer asks, and repositories and lease links add no refresh and no read', async () => {
+  const small = await idleSpan(8, 2);
+  const large = await idleSpan(64, 50);
+  const detail = JSON.stringify({ small, large });
+  for (const span of [small, large]) {
+    assert.ok(span.commitRepositories <= span.bound, detail);
+    assert.ok(span.started <= span.timerRequests, detail);
+  }
+  assert.equal(large.started, small.started, detail);
+  assert.equal(large.reads, small.reads, detail);
 });
 
 test('a shown transcript that grows with no watcher event lists its new revision at the next poll', async () => {
