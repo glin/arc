@@ -184,7 +184,7 @@ export class CommitRepositories {
     return changed;
   }
 
-  restore(intent: CommitIntent, file: string | null, identities: string[]): TurnCommit[] | null {
+  restore(intent: CommitIntent, file: string | null, identities: string[], check = true): TurnCommit[] | null {
     if (!file || !intent.source) return null;
     const rows = [...this.rows.values()].filter(
       (row) =>
@@ -203,13 +203,14 @@ export class CommitRepositories {
         source: intent.source,
       };
       this.occurrences.set(commit, row.occurrence);
-      this.apply(commit, file, identities);
+      this.apply(commit, file, identities, check);
       if (commit.dir) commits.push(commit);
     }
     return commits.length === intent.expected ? commits : [];
   }
 
-  apply(commit: TurnCommit, file: string | null, identities: string[]): boolean {
+  // With `check` false, a row whose check expired draws its held result, and no check is queued for it.
+  apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
     if (!occurrence) {
@@ -278,7 +279,7 @@ export class CommitRepositories {
           : null;
       commit.place = commit.repository && !commit.repository.own ? { kind: 'named', dir: row.root.path } : null;
       commit.dir = proven ? row.root.path : null;
-      if (valid && !currentCheck)
+      if (valid && !currentCheck && check)
         void this.queue(key, file, source.stamp, async (current) => {
           const valid = await this.validate(row);
           if (current()) this.mark(key, source.stamp, valid);

@@ -2050,7 +2050,7 @@ test('a commit group is lost once its repository check fails and stays lost whil
 });
 
 // A full source of proven commit rows with no change on disk. Each Git call moves the controlled clock by `cost`.
-// Each change redraws every row, as the panel host draws the shown session.
+// Each change redraws every row, as the panel host draws the shown session for the reason `commit-repositories`.
 function checkRounds(cost: number) {
   const f = observedRepository();
   let now = 1_000_000;
@@ -2065,8 +2065,8 @@ function checkRounds(cost: number) {
   let costly = false;
   let redraws = 0;
   const commits = shas.map((sha, i) => ({ ...f.fresh(), sha: sha.slice(0, 8), at: f.fresh().at + i }));
-  const draw = () => {
-    for (const commit of commits) proofs.apply(commit, f.file, []);
+  const draw = (check = true) => {
+    for (const commit of commits) proofs.apply(commit, f.file, [], check);
   };
   const proofs = new CommitRepositories(
     {
@@ -2081,7 +2081,7 @@ function checkRounds(cost: number) {
     () => {
       redraws++;
       // A loop that never settles ends at a fixed clock, so a failing run still returns.
-      if (now < stop) draw();
+      if (now < stop) draw(false);
     },
   );
   return {
@@ -2123,6 +2123,30 @@ test('a round of 64 commit repository checks redraws once for each expiry period
     // A failed check removes its group.
     assert.equal(r.commits[5].repository, null);
     assert.equal(r.commits[5].dir, null);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test('the redraw that ends a check round longer than the check period queues no check', async () => {
+  const r = checkRounds(1000);
+  try {
+    r.draw();
+    await vi.waitFor(() => assert.equal(r.redraws(), 1));
+    for (let period = 1; period <= 3; period++) {
+      if (period === 3) r.fail(5);
+      r.period();
+      r.draw();
+      await vi.waitFor(() => assert.ok(r.redraws() > period));
+      const calls = r.calls();
+      await settle();
+      assert.equal(r.redraws(), period + 1);
+      assert.equal(r.calls(), calls);
+      // Rows checked early in the round draw their held result until a later redraw checks them again.
+      const proven = r.commits.filter((commit) => commit.dir === r.root).length;
+      assert.ok(proven > 0 && proven < MAX_SOURCE_COMMIT_REPOSITORIES, String(proven));
+      assert.ok(r.commits.every((commit, i) => (period === 3 && i === 5 ? !commit.repository : commit.repository)));
+    }
   } finally {
     vi.restoreAllMocks();
   }
