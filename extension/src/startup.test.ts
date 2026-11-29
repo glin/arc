@@ -464,11 +464,20 @@ import {
   type Repetition,
 } from '../scripts/panel-startup-measure/compare';
 import {
+  filesUnder,
   freezeCatalog,
   pathRewriter,
   rebindDispatch,
   refuseUnsafeSource,
+  selectSession,
 } from '../scripts/panel-startup-measure/freeze';
+import {
+  fixtureIdentity,
+  generateFixture,
+  planFixture,
+  type FixtureShape,
+} from '../scripts/panel-startup-measure/generate';
+import { zstdFrames } from './compressedrollouts';
 import { DispatchReceipts } from './dispatchreceipts';
 import {
   appendDispatchTurn,
@@ -3033,6 +3042,172 @@ test('a frozen receipt store keeps its openings and leaves out logs and credenti
   assert.equal(rebound.file, path.join(moved, projectSlug(frozenWorktree), 'child.jsonl'));
   const stat = fs.statSync(rebound.file, { bigint: true });
   assert.equal(rebound.identity, `${stat.dev}:${stat.ino}`);
+});
+
+// A fixture shape small enough that one generation writes well under a megabyte.
+const GENERATED_SHAPE: FixtureShape = {
+  claudeParents: 6,
+  childrenPerParent: 1.5,
+  codexWorkspace: 4,
+  codexOther: 5,
+  otherFolders: 2,
+  compressedWorkspace: 3,
+  compressedOther: 3,
+  compressedUndecodable: 1,
+  compressedTruncated: 1,
+  receiptsCodex: 2,
+  receiptsClaude: 1,
+  collisions: 1,
+  largeTranscripts: 1,
+  largeBytes: 300_000,
+  selectedBytes: 40_000,
+  dayFolders: 3,
+  claudeBytes: { p50: 8_000, p90: 30_000, max: 60_000 },
+  childBytes: { p50: 2_000, p90: 6_000, max: 9_000 },
+  codexBytes: { p50: 8_000, p90: 20_000, max: 40_000 },
+  compressedBytes: { p50: 8_000, p90: 20_000, max: 40_000 },
+  ageDays: { p50: 2, p90: 5, max: 9 },
+};
+const GENERATED_CLOCK = '2026-11-01T12:00:00Z';
+const generated = (output: string, seed = 7) =>
+  generateFixture({ output, shape: GENERATED_SHAPE, seed, clock: GENERATED_CLOCK });
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a generated fixture keeps one identity under differently spelled roots and changes with its seed',
+  async () => {
+    const first = await generated(path.join(tempDir('generated-identity'), 'Fixture-One'));
+    // A longer root in another case, named with forward slashes and a trailing separator.
+    const spelled = path.join(tempDir('generated-identity'), 'second', 'FIXTURE-root-two');
+    const second = await generated(`${spelled.replace(/\\/g, '/')}/`);
+    assert.notEqual(second.root, first.root);
+    assert.equal(second.identity, first.identity);
+    assert.equal(await fixtureIdentity(second.root), second.identity);
+    const reseeded = await generated(path.join(tempDir('generated-identity'), 'Fixture-One'), 8);
+    assert.notEqual(reseeded.identity, first.identity);
+    await assert.rejects(generated(first.root), /already exists/);
+  },
+);
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a generated fixture passes the checks that the runner applies before it launches',
+  async () => {
+    const fixture = await generated(path.join(tempDir('generated-accept'), 'fixture'));
+    const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'));
+    const inputs = frozenFixturePaths(fixture.root, manifest, [tempDir('generated-live')]);
+    const showing = sanitizeMeasurementState(JSON.parse(fs.readFileSync(inputs.state, 'utf8'))).showing;
+    const expected = { session: showing, ...manifest.expectedSelection };
+    assert.deepEqual(Object.keys(expected).sort(), ['key', 'prompt', 'session', 'summary']);
+    for (const value of Object.values(expected))
+      assert.ok(typeof value === 'string' && value, JSON.stringify(expected));
+    assert.deepEqual(selectSession(inputs.projects, inputs.workspace, Date.parse(GENERATED_CLOCK)), expected);
+    assert.equal(fs.existsSync(path.join(inputs.workspace, '.git')), false);
+    const hashes = inputHashes(fixture.root, [fixture.manifest, ...Object.values(inputs)]);
+    const startups = Object.keys(hashes).filter((file) => path.basename(file) === 'startup.json');
+    assert.equal(startups.length, GENERATED_SHAPE.receiptsCodex + GENERATED_SHAPE.receiptsClaude);
+    for (const file of startups)
+      assert.ok(fs.existsSync(JSON.parse(fs.readFileSync(path.join(fixture.root, file), 'utf8')).file), file);
+    checkFrozenReferences(fixture.root, hashes);
+  },
+);
+
+test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds what its shape names', async () => {
+  const fixture = await generated(path.join(tempDir('generated-shape'), 'fixture'));
+  const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'));
+  const workspace = path.join(fixture.root, 'workspace');
+  const project = path.join(fixture.root, 'projects', projectSlug(workspace));
+  const codex = path.join(fixture.root, 'codex');
+  const shape = GENERATED_SHAPE;
+  const claude = filesUnder(project);
+  const parents = claude.filter((file) => path.dirname(file) === project);
+  assert.equal(parents.length, shape.claudeParents);
+  assert.equal(claude.length - parents.length, Math.round(shape.claudeParents * shape.childrenPerParent));
+  const opening = (text: string) => JSON.parse(text.slice(0, text.indexOf('\n'))).payload;
+  const plain = filesUnder(codex).filter((file) => file.endsWith('.jsonl'));
+  const inWorkspace = plain.filter((file) => opening(fs.readFileSync(file, 'utf8')).cwd === workspace);
+  assert.equal(inWorkspace.length, shape.codexWorkspace + shape.collisions);
+  const parentIds = new Set(parents.map((file) => path.basename(file, '.jsonl')));
+  assert.equal(
+    inWorkspace.filter((file) => parentIds.has(opening(fs.readFileSync(file, 'utf8')).id)).length,
+    shape.collisions,
+  );
+  const others = plain.filter((file) => !inWorkspace.includes(file));
+  assert.equal(others.length, shape.codexOther);
+  for (const file of others) assert.equal(fs.readFileSync(file, 'utf8').split('\n').length, 2, file);
+  const archives = { decoded: 0, workspace: 0, undecodable: 0, truncated: 0 };
+  const workspaceFiles = [...inWorkspace];
+  const compressed = filesUnder(codex).filter((file) => file.endsWith('.jsonl.zst'));
+  for (const file of compressed) {
+    const bytes = fs.readFileSync(file);
+    if (bytes.readUInt32LE(0) !== 0xfd2fb528) {
+      archives.undecodable++;
+      workspaceFiles.push(file);
+      continue;
+    }
+    const frames = zstdFrames();
+    frames.push(bytes);
+    if (!frames.complete()) {
+      archives.truncated++;
+      workspaceFiles.push(file);
+      continue;
+    }
+    const text = rolloutCompression.zstdDecompressSync!(bytes).toString('utf8');
+    archives.decoded++;
+    if (opening(text).cwd === workspace) {
+      archives.workspace++;
+      workspaceFiles.push(file);
+    }
+  }
+  assert.deepEqual(archives, {
+    decoded: shape.compressedWorkspace + shape.compressedOther,
+    workspace: shape.compressedWorkspace,
+    undecodable: shape.compressedUndecodable,
+    truncated: shape.compressedTruncated,
+  });
+  assert.equal(manifest.frozen.compressed.rollouts.length, compressed.length);
+  assert.equal(new Set(workspaceFiles.map((file) => path.dirname(file))).size, shape.dayFolders);
+  assert.ok(
+    (await countCompressed({ workspace, codex, rollouts: manifest.frozen.compressed.rollouts })) > 0,
+    'The compressed workspace rollouts list no session row.',
+  );
+  // The fixture store holds a constant file identity, so its receipts read only after the runner binds a copy.
+  const copy = tempDir('generated-rebind');
+  fs.cpSync(path.join(fixture.root, 'store', 'dispatch'), path.join(copy, 'dispatch'), { recursive: true });
+  const receipts = new DispatchReceipts(copy);
+  const launches = fs.readdirSync(receipts.root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  assert.equal(rebindDispatch(receipts.root).anchors, launches.length);
+  const providers = launches.map((entry) => receipts.launch(entry.name).standalone?.provider);
+  assert.deepEqual(
+    [providers.filter((name) => name === 'codex').length, providers.filter((name) => name === 'claude').length],
+    [shape.receiptsCodex, shape.receiptsClaude],
+  );
+  const expected = manifest.generated.expected;
+  assert.deepEqual(
+    [expected.claudeParents, expected.codexWorkspace, expected.compressedOther, expected.dayFolders],
+    [shape.claudeParents, shape.codexWorkspace, shape.compressedOther, shape.dayFolders],
+  );
+});
+
+test('a generated layout is the same under Windows, macOS and Linux path rules', () => {
+  const clock = Date.parse(GENERATED_CLOCK);
+  const roots: Array<[path.PlatformPath, string, string]> = [
+    [path.win32, 'C:\\Users\\Runner\\Fixture-Root', 'C--Users-Runner-Fixture-Root-workspace'],
+    [path.posix, '/Users/Runner/Fixture-Root', '-Users-Runner-Fixture-Root-workspace'],
+    [path.posix, '/home/runner/fixture-root', '-home-runner-fixture-root-workspace'],
+  ];
+  const layouts = roots.map(([paths, root, slug]) => {
+    const plan = planFixture(root, GENERATED_SHAPE, 7, clock, paths);
+    for (const entry of plan.files) {
+      assert.equal(entry.file, paths.join(root, ...entry.relative.split('/')));
+      assert.equal(entry.cwd.startsWith(root + paths.sep), true, entry.cwd);
+    }
+    assert.ok(plan.files.some((entry) => entry.relative.startsWith(`projects/${slug}/`)));
+    return plan.files.map((entry) =>
+      [entry.relative.replace(slug, '<slug>'), entry.kind, entry.at, entry.fillerBytes, entry.turns].join(' '),
+    );
+  });
+  assert.equal(layouts[0].length > 0, true);
+  assert.deepEqual(layouts[1], layouts[0]);
+  assert.deepEqual(layouts[2], layouts[0]);
 });
 
 test('a fixture in the Arc home measure directory is not live data', () => {
