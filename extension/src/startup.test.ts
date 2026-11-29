@@ -3185,16 +3185,46 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
   });
   assert.equal(manifest.frozen.compressed.rollouts.length, compressed.length);
   assert.equal(new Set(workspaceFiles.map((file) => path.dirname(file))).size, shape.dayFolders + 1);
-  assert.ok(
-    (await countCompressed({ workspace, codex, rollouts: manifest.frozen.compressed.rollouts })) > 0,
-    'The compressed workspace rollouts list no session row.',
+  // A truncated rollout lists too, because its opening sits in its complete frame.
+  assert.equal(
+    await countCompressed({ workspace, codex, rollouts: manifest.frozen.compressed.rollouts }),
+    shape.compressedWorkspace + shape.compressedTruncated,
   );
   // The fixture store holds a constant file identity, so its receipts read only after the runner binds a copy.
   const copy = tempDir('generated-rebind');
   fs.cpSync(path.join(fixture.root, 'store', 'dispatch'), path.join(copy, 'dispatch'), { recursive: true });
   const receipts = new DispatchReceipts(copy);
   const launches = fs.readdirSync(receipts.root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-  assert.equal(rebindDispatch(receipts.root).anchors, launches.length);
+  const rebound = rebindDispatch(receipts.root);
+  assert.equal(rebound.anchors, launches.length);
+  assert.equal(rebound.openings, shape.receiptsCodex + shape.receiptsClaude);
+  assert.ok(rebound.witnesses >= launches.length, String(rebound.witnesses));
+  // The relationship reader of the panel finds one requester to target link for each receipt.
+  const plan = planFixture(fixture.root, shape, 7, Date.parse(GENERATED_CLOCK));
+  const catalog: SessionFile[] = plan.files
+    .filter((entry) => !entry.kind.startsWith('compressed-'))
+    .map(({ agent, sessionId, file }) => ({
+      agent,
+      sessionId,
+      file,
+      ...revisionOf(fs.statSync(file, { bigint: true })),
+    }));
+  const links: string[] = [];
+  const scan = receipts.relationships(catalog);
+  let done = false;
+  for (let step = 0; step < 100_000 && !done; step++) {
+    const next = scan.next({ bytes: 1 << 20, entries: 1, checks: 1 });
+    done = !!next.done;
+    const reference = next.done ? undefined : next.value.reference;
+    if (reference) links.push([reference.parentSessionId, reference.agent, reference.sessionId].join(' '));
+  }
+  assert.ok(done, 'The receipt scan did not finish.');
+  assert.deepEqual(
+    links.sort(),
+    plan.dispatches
+      .map(({ requester, target }) => [requester.sessionId, target.agent, target.sessionId].join(' '))
+      .sort(),
+  );
   const providers = launches.map((entry) => receipts.launch(entry.name).standalone?.provider);
   assert.deepEqual(
     [providers.filter((name) => name === 'codex').length, providers.filter((name) => name === 'claude').length],
