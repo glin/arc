@@ -17354,7 +17354,39 @@ test('two unchanged polls after a refresh count one quiet poll and run one refre
 });
 
 test('a recovered row whose proof expired keeps polls from standing in until a poll checks it', async () => {
-  const { start, poll, settle, counters, provider, parent, project } = quietPollHarness();
+  const { start, poll, settle, counters, provider, parent, project } = quietPollHarness(
+    {
+      turnBudget,
+      turnKey,
+      currentRecordsBySession,
+      groupBySession,
+      composerRuntimeBySession: () => new Map(),
+      recallPromptsOf: () => [],
+      prunedSentPrompts: (sent: unknown) => sent,
+      statsBySession: () => ({}),
+    },
+    ['collect'],
+  );
+  Object.assign(provider, {
+    turnsByKey: new Map(),
+    promptsBySession: new Map(),
+    sentPrompts: {},
+    trimOlderHistory() {},
+    observeParsedNames() {},
+    headingTitle: () => '',
+    drawTurnCards: () => [],
+  });
+  // The real collection reads each window with the policy of its refresh. The read of the parent window restores the
+  // recovered row with that policy, as the commit reader does.
+  let restore = (_checkCommits: boolean) => {};
+  provider.readFor = (session: SessionFile, maxTurns: number, _tailBytes: number, checkCommits = true) => {
+    if (normalizeFsPath(session.file) === normalizeFsPath(parent)) restore(checkCommits);
+    return {
+      read: { turns: [], compactions: [], readBytes: 0, turnLimitReached: false },
+      revision: { size: 0, mtimeMs: 0 },
+      maxTurns,
+    };
+  };
   try {
     await start();
     await poll();
@@ -17397,11 +17429,15 @@ test('a recovered row whose proof expired keeps polls from standing in until a p
     ]);
     assert.equal(proofs.snapshot().length, 1);
     provider.commitRepositories = proofs;
-    // The collection restores the recovered row as the commit reader does, with the policy of the refresh.
-    provider.collect = (_sessions: unknown, _now: unknown, _children: unknown, checkCommits = true) => {
-      proofs.restore(intent, parent, [], checkCommits);
-      return [];
-    };
+    restore = (checkCommits) => proofs.restore(intent, parent, [], checkCommits);
+    // A collection reads only cached windows.
+    provider.cache.set(parent, {
+      key: '',
+      agentKey: '',
+      structuralKey: '',
+      revision: { size: 1, mtimeMs: 1 },
+      read: { turns: [], compactions: [], readBytes: 1, turnLimitReached: false, lastReportedModel: null },
+    });
     provider.refreshFrom('commit-repositories', true, true);
     await settle();
     await (proofs as unknown as { work: Promise<void> }).work;
@@ -17411,10 +17447,10 @@ test('a recovered row whose proof expired keeps polls from standing in until a p
     await poll();
     await (proofs as unknown as { work: Promise<void> }).work;
     assert.ok(checks > 0, 'the poll after a skipped check queued no check');
-    // With the check queued, a later unchanged poll stands in for its refresh again.
+    // With the check queued, each later unchanged poll stands in for its refresh again.
     await poll();
     await poll();
-    assert.equal(quietPolls(counters)['poll:quiet'], 2, JSON.stringify(quietPolls(counters)));
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, 'poll:quiet': 3, refreshes: 2 });
   } finally {
     vi.useRealTimers();
   }
