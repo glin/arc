@@ -52,6 +52,7 @@ import {
   MAX_SOURCE_COMMIT_REPOSITORIES,
   MAX_COMMIT_REPOSITORY_BYTES,
   CommitRepositories,
+  type CommitRepositoryTimers,
 } from './commitrepositories.ts';
 import { loadDerivedCache, saveDerivedCache } from './derivedcache.ts';
 import { tempDir } from './temproot.ts';
@@ -1922,7 +1923,8 @@ test.each(['object', 'association'] as const)(
     proofs.apply(first, f.file, []);
     assert.equal(first.repository, null);
     assert.equal(first.dir, null);
-    assert.equal(f.calls() - before, 2);
+    // The failed check joins its round once more, so the round runs two checks of two Git commands each.
+    assert.equal(f.calls() - before, 4);
   },
 );
 
@@ -2094,7 +2096,7 @@ test('a commit group is lost once its repository check fails and stays lost whil
 
 // A full source of proven commit rows with no change on disk. Each Git call moves the controlled clock by `cost`.
 // Each change redraws every row, as the panel host draws the shown session for the reason `commit-repositories`.
-function checkRounds(cost: number) {
+function checkRounds(cost: number, timers: CommitRepositoryTimers = dateClockRedraws) {
   const f = observedRepository();
   let now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -2104,9 +2106,14 @@ function checkRounds(cost: number) {
     (_, i) => i.toString(16).padStart(8, '0') + 'a'.repeat(32),
   );
   const failing = new Set<string>();
+  // Rows whose commit reads fail on one parity of their costly reads, 1 for odd reads and 0 for even reads.
+  const alternating = new Map<string, number>();
+  const logs = new Map<string, number>();
   let calls = 0;
   let costly = false;
   let redraws = 0;
+  // Set when a redraw raises the held count, as the panel host sets its flag.
+  let armed = false;
   const commits = shas.map((sha, i) => ({ ...f.fresh(), sha: sha.slice(0, 8), at: f.fresh().at + i }));
   const draw = (check = true) => {
     for (const commit of commits) proofs.apply(commit, f.file, [], check);
@@ -2118,16 +2125,22 @@ function checkRounds(cost: number) {
         if (costly) now += cost;
         if (args[0] !== 'log') return f.runner.run(dir, args);
         const sha = shas.find((one) => one.startsWith(args[4]));
-        return sha && !failing.has(sha) ? record(sha, 'Child fix', '2026-09-02T04:08:18Z') : null;
+        if (!sha) return null;
+        const read = costly ? (logs.get(sha) ?? 0) + 1 : 0;
+        if (costly) logs.set(sha, read);
+        const fails = failing.has(sha) || (costly && alternating.get(sha) === read % 2);
+        return fails ? null : record(sha, 'Child fix', '2026-09-02T04:08:18Z');
       },
     },
     () => {
       redraws++;
+      const held = proofs.heldChecks;
       // A loop that never settles ends at a fixed clock, so a failing run still returns.
       if (now < stop) draw(false);
+      if (proofs.heldChecks !== held) armed = true;
     },
     undefined,
-    dateClockRedraws,
+    timers,
   );
   return {
     root: normalizeFsPath(f.root),
@@ -2137,6 +2150,18 @@ function checkRounds(cost: number) {
     calls: () => calls,
     redraws: () => redraws,
     fail: (index: number) => failing.add(shas[index]),
+    alternate: (index: number, parity: number) => alternating.set(shas[index], parity),
+    // The commit reads of each row since the costly calls began.
+    logs: () => shas.map((sha) => logs.get(sha) ?? 0),
+    advance: (ms: number) => {
+      now += ms;
+    },
+    // Reads and clears the flag, as the checking poll of the panel host clears it.
+    armed: () => {
+      const was = armed;
+      armed = false;
+      return was;
+    },
     // Later Git calls cost time, and the next period starts now.
     period: () => {
       costly = true;
@@ -2190,8 +2215,7 @@ test('the redraw that ends a check round longer than the check period queues no 
       // Rows checked early in the round keep their passing result after it goes out of date, and the redraw counts none.
       const proven = r.commits.filter((commit) => commit.dir === r.root).length;
       assert.equal(proven, period === 3 ? MAX_SOURCE_COMMIT_REPOSITORIES - 1 : MAX_SOURCE_COMMIT_REPOSITORIES);
-      // The failed row counts once for its one retry.
-      assert.equal(r.proofs.heldChecks, period === 3 ? 1 : 0);
+      assert.equal(r.proofs.heldChecks, 0);
       assert.ok(r.commits.every((commit, i) => (period === 3 && i === 5 ? !commit.repository : commit.repository)));
     }
   } finally {
@@ -2389,7 +2413,9 @@ test('a click on the first row just after a slow round of 64 checks starts opens
     r.period();
     r.draw();
     assert.equal(pending(), MAX_SOURCE_COMMIT_REPOSITORIES);
-    // Each check runs two Git commands of 1 s each, so the round takes 128 s and outlasts the expiry period.
+    // All rows share one repository, so their checks share its identity read while that read is current. Each Git
+    // command costs 1 s, so the round outlasts the expiry period. The test proves that the click waits for its own
+    // check alone, and nothing about identity reads of separate repositories.
     assert.equal(await r.proofs.openable(r.commits[0]), r.root);
     assert.ok(pending() >= MAX_SOURCE_COMMIT_REPOSITORIES - 2, String(pending()));
     await vi.waitFor(() => assert.equal(r.redraws(), 2));
@@ -2398,18 +2424,34 @@ test('a click on the first row just after a slow round of 64 checks starts opens
   }
 });
 
-test.each(['once', 'twice'] as const)(
-  'a check that fails %s gets one retry at the next poll and then comes to rest',
-  async (failures) => {
+test.each([
+  ['once', 1],
+  ['twice', 2],
+] as const)(
+  'a check that fails %s joins its round once more, and a failed check arms no later check',
+  async (_, failures) => {
     const f = observedRepository();
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
       let redraws = 0;
+      let failing = 0;
+      let logs = 0;
       const commit = f.fresh();
       // The redraw at the end of a round draws the row without a check.
       const proofs: CommitRepositories = new CommitRepositories(
-        f.runner,
+        {
+          run: async (dir, args) => {
+            if (args[0] === 'log') {
+              logs++;
+              if (failing > 0) {
+                failing--;
+                return null;
+              }
+            }
+            return f.runner.run(dir, args);
+          },
+        },
         () => {
           redraws++;
           proofs.apply(commit, f.file, [], false);
@@ -2420,48 +2462,115 @@ test.each(['once', 'twice'] as const)(
       proofs.apply(commit, f.file, []);
       await vi.waitFor(() => assert.equal(redraws, 1));
       assert.equal(commit.dir, normalizeFsPath(f.root));
-      // A collection after the expiry period checks the row, and Git fails.
+      // A collection after the expiry period checks the row, and Git fails `failures` times.
       now += COMMIT_REPOSITORY_CHECK_MS;
-      f.remove();
+      failing = failures;
+      const before = logs;
       proofs.apply(commit, f.file, []);
       await vi.waitFor(() => assert.equal(redraws, 2));
-      assert.equal(commit.dir, null);
-      // The redraw counts the failed row once, so the panel host collects at the next poll.
-      assert.equal(proofs.heldChecks, 1);
+      await settle();
+      assert.equal(redraws, 2);
+      assert.equal(logs - before, 2);
+      assert.equal(commit.dir, failures === 1 ? normalizeFsPath(f.root) : null);
+      assert.equal(!!commit.repository, failures === 1);
+      // No redraw counts the failed row, so the panel host starts no checking poll for it.
+      assert.equal(proofs.heldChecks, 0);
+      now += COMMIT_REPOSITORY_CHECK_MS;
       proofs.apply(commit, f.file, [], false);
-      assert.equal(proofs.heldChecks, 1);
-      if (failures === 'once') f.recover();
-      const before = f.calls();
+      await settle();
+      assert.equal(logs - before, 2);
+      assert.equal(proofs.heldChecks, 0);
+      // A later collection for another cause checks the out-of-date failed row like any out-of-date row.
       proofs.apply(commit, f.file, []);
       await vi.waitFor(() => assert.equal(redraws, 3));
-      assert.ok(f.calls() > before, 'the next poll did not retry the failed check');
-      assert.equal(commit.dir, failures === 'once' ? normalizeFsPath(f.root) : null);
-      assert.equal(!!commit.repository, failures === 'once');
-      // A second failure counts no more, and a collection inside the expiry period starts no third check.
-      assert.equal(proofs.heldChecks, 1);
-      const rested = f.calls();
-      proofs.apply(commit, f.file, [], false);
-      proofs.apply(commit, f.file, []);
-      await settle();
-      assert.equal(f.calls(), rested);
-      assert.equal(proofs.heldChecks, 1);
-      assert.equal(redraws, 3);
+      assert.equal(logs - before, 3);
+      assert.equal(commit.dir, normalizeFsPath(f.root));
     } finally {
       vi.restoreAllMocks();
     }
   },
 );
 
-test('a click on a proven row whose source was pruned takes no ordinary open', async () => {
+test('two rows whose checks alternate between failure and pass in a slow round of 64 come to rest under polls from the held count', async () => {
+  // The redraw timer fires on the controlled clock, at the poll that follows its due time.
+  const timer: { due: { run: () => void; at: number } | null } = { due: null };
+  const timers: CommitRepositoryTimers = {
+    now: () => Date.now(),
+    setTimeout: (run, ms) => (timer.due = { run, at: Date.now() + ms }),
+    clearTimeout: () => {
+      timer.due = null;
+    },
+  };
+  const r = checkRounds(1000, timers);
+  const pending = () => (r.proofs as unknown as { pending: Map<string, unknown> }).pending.size;
+  const drain = async () => {
+    for (let i = 0; pending() && i < 8; i++) await checksOf(r.proofs);
+  };
+  try {
+    r.draw();
+    await drain();
+    assert.equal(r.redraws(), 1);
+    // The first row fails at its odd reads and the second row at its even reads.
+    r.alternate(0, 1);
+    r.alternate(1, 0);
+    r.period();
+    const before = r.calls();
+    let collecting = 1;
+    r.draw();
+    // The panel host polls every 5 s and collects only when a redraw raised the held count. The cap ends a span that never rests.
+    for (let poll = 0; poll < 120; poll++) {
+      await drain();
+      r.advance(5_000);
+      const due = timer.due;
+      if (due && due.at <= Date.now()) {
+        timer.due = null;
+        due.run();
+      }
+      if (!r.armed()) continue;
+      collecting++;
+      r.draw();
+    }
+    await drain();
+    const detail = JSON.stringify({ collecting, logs: r.logs(), calls: r.calls() - before });
+    assert.equal(pending(), 0, detail);
+    assert.equal(timer.due, null, detail);
+    // Each check runs at most two Git commands, and each key gets at most two checks for each collecting refresh.
+    assert.ok(
+      r.logs().every((reads) => reads <= 2 * collecting),
+      detail,
+    );
+    assert.ok(r.calls() - before <= 2 * 2 * MAX_SOURCE_COMMIT_REPOSITORIES * collecting, detail);
+    assert.equal(collecting, 1, detail);
+    assert.ok(
+      r.logs().every((reads, i) => reads === (i === 0 ? 2 : 1)),
+      detail,
+    );
+    assert.ok(
+      r.commits.every((commit) => commit.dir === r.root),
+      detail,
+    );
+    assert.equal(r.proofs.heldChecks, 0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test('a click refuses to open when the repository of its row is replaced while the click waits for its check', async () => {
   const f = observedRepository();
   let now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   try {
     let completed = 0;
+    let replace = false;
     const proofs = new CommitRepositories(
       f.runner,
       () => {
         completed++;
+        // The redraw at the end of the check runs after the check passes and before the click resumes.
+        if (!replace) return;
+        renameSync(f.root, f.root + '-old');
+        mkdirSync(f.root);
+        mkdirSync(f.common);
       },
       undefined,
       spacedRedraws,
@@ -2470,15 +2579,11 @@ test('a click on a proven row whose source was pruned takes no ordinary open', a
     proofs.apply(commit, f.file, []);
     await vi.waitFor(() => assert.equal(completed, 1));
     now += COMMIT_REPOSITORY_CHECK_MS;
-    proofs.apply(commit, f.file, [], false);
-    assert.equal(commit.dir, normalizeFsPath(f.root));
-    // Discovery prunes the deleted source while the card still shows the row and its open button.
-    renameSync(f.file, f.file + '.deleted');
-    assert.ok(proofs.prune((file) => normalizeFsPath(file) === normalizeFsPath(f.file)));
-    assert.equal(commit.dir, normalizeFsPath(f.root));
-    // Undefined would let the panel host open the recorded directory without the proof.
-    assert.strictEqual(proofs.openableDir(commit), null);
+    replace = true;
+    const before = f.calls();
     assert.strictEqual(await proofs.openable(commit), null);
+    assert.ok(f.calls() > before, 'the click opened without a repository check');
+    assert.equal(completed, 2);
   } finally {
     vi.restoreAllMocks();
   }
