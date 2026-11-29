@@ -13,6 +13,7 @@ import {
   writeDispatchReceipt,
   type BudgetSource,
 } from '../../src/budgetworkspace.ts';
+import { zstdFrames } from '../../src/compressedrollouts.ts';
 import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
 import { projectSlug } from '../../src/transcript.ts';
 import {
@@ -482,7 +483,7 @@ const DERIVED = /"(sha256|bytes)":("[0-9a-f]{64}"|[0-9]+)/g;
 
 // One fixture identity for one seed, clock and shape, on every platform and under every spelling of the root. It
 // digests each file's normalized relative path, its modification second and its normalized text. A compressed
-// rollout gives its decoded text. A file under the compressed name without the zstd magic number gives its bytes.
+// rollout gives its decoded text. A truncated one gives the text of its complete frames and a mark. A file under the compressed name without the zstd magic number gives its bytes.
 export async function fixtureIdentity(root: string): Promise<string> {
   const normalize = rootNormalizer(root);
   const manifest = path.join(root, 'manifest.json');
@@ -507,19 +508,27 @@ export async function fixtureIdentity(root: string): Promise<string> {
     fs.closeSync(descriptor);
     const codec = zstdCodec();
     if (file.endsWith('.jsonl.zst') && read === 4 && head.equals(ZSTD_MAGIC) && codec) {
-      // A truncated rollout decodes its complete frames and then fails. The identity keeps that text and the failure.
-      await new Promise<void>((resolve, reject) => {
-        const decoder = codec.createZstdDecompress();
-        decoder.on('data', (chunk: Buffer) => take(lines.push(chunk)));
-        decoder.on('end', () => resolve());
-        decoder.on('error', () => {
-          hash.update('\0incomplete');
-          resolve();
+      // A truncated rollout gives the decoded text of its complete frames and a fixed mark, so its identity does not
+      // depend on how many bytes a decoder emits before it stops.
+      const bytes = fs.readFileSync(file);
+      const frames = zstdFrames();
+      frames.push(bytes);
+      const complete = frames.complete();
+      const body = complete ? bytes : bytes.subarray(0, frames.end());
+      if (body.length)
+        await new Promise<void>((resolve, reject) => {
+          const decoder = codec.createZstdDecompress();
+          decoder.on('data', (chunk: Buffer) => take(lines.push(chunk)));
+          decoder.on('end', () => resolve());
+          decoder.on('error', reject);
+          decoder.end(body);
         });
-        fs.createReadStream(file).on('error', reject).pipe(decoder);
-      });
-    } else for await (const chunk of fs.createReadStream(file)) take(lines.push(chunk as Buffer));
-    take(lines.flush());
+      take(lines.flush());
+      if (!complete) hash.update('\0truncated');
+    } else {
+      for await (const chunk of fs.createReadStream(file)) take(lines.push(chunk as Buffer));
+      take(lines.flush());
+    }
     hash.update('\0');
   }
   return hash.digest('hex');
