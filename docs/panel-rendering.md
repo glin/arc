@@ -68,6 +68,8 @@ Pending renders and loading posts repeat the source count from the latest accept
 
 When the session list finishes loading or the workspace folders change, Arc clears the count in every panel. Loading the newest turns in one panel leaves the count unchanged.
 
+The line reads `Finishing the session list… checking for dispatched sessions.` when a pending status reports a positive count and all sources checked. Later pending statuses in the same generation keep this text even if the count falls or disappears. In each new generation, the line reads `Reading sessions…` with a counter when available until a pending status meets the same condition.
+
 ### Holding the line hidden
 
 When the session list first finishes loading, Arc keeps the line hidden for those repository scope roots across refresh generations. Arc starts the hold only when those roots exactly match the authoritative catalog's roots. Rendering a selection from an earlier scope's catalog cannot start the hold.

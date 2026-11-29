@@ -526,7 +526,7 @@ test('a work failure before the first render clears the startup placeholder', as
   }
 });
 
-test('a pending status that carries the source count keeps the counter until completion', async (t) => {
+test('a pending status keeps the finishing text within its generation', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -542,6 +542,7 @@ test('a pending status that carries the source count keeps the counter until com
     const render = (startup: object) => post({ ...renderPayload(), startup });
     const counter = (completed: number, known: number) =>
       `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`;
+    const finishing = 'Finishing the session list… checking for dispatched sessions.';
     const status = page.locator('nav [data-session-loading-status]');
     const shown = (text: string) =>
       page.waitForFunction(
@@ -591,17 +592,22 @@ test('a pending status that carries the source count keeps the counter until com
     );
     await progress(9, 1, 5, 7);
     await shown(counter(5, 7));
-    await render({ generation: 9, complete: true });
+    await progress(9, 2, 7, 7);
+    await progress(9, 3, 6, 7);
+    await render({ generation: 9, complete: false });
+    await progress(10, 1, 2, 7);
+    await shown(counter(2, 7));
+    await render({ generation: 10, complete: true });
     await page.waitForFunction(
       () => document.querySelector<HTMLElement>('nav [data-session-loading-status]')?.hidden !== false,
     );
-    await progress(9, 2, 5, 7);
+    await progress(10, 2, 2, 7);
     await page.evaluate(SETTLED);
     assert.equal(await status.isVisible(), false, 'a pending count after completion brought the status back');
     assert.deepEqual(
       (await page.evaluate(() => (window as any).__loadingTexts)) as string[],
-      ['Reading sessions…', counter(4, 6), counter(5, 7), '', counter(5, 7), ''],
-      'the status fell back to bare text between source counts',
+      ['Reading sessions…', counter(4, 6), counter(5, 7), '', counter(5, 7), finishing, counter(2, 7), ''],
+      'the loading text changed out of order',
     );
   } finally {
     await browser.close();
