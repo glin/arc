@@ -1793,8 +1793,8 @@ export class PanelProvider implements vscode.Disposable {
     },
     () => this.derivedCacheCheckpointState.markChanged(),
   );
-  // Set when a `commit-repositories` refresh left an expired check unqueued. It keeps the quiet basis from standing, and the
-  // next refresh for another reason collects the rows and queues that check.
+  // Set when a `commit-repositories` refresh held a check that `heldChecks` counts. It keeps the quiet basis from
+  // standing, and the next refresh for another reason collects the rows and queues that check.
   private commitChecksSkipped = false;
   private readonly repositoryScope: RepositoryScope;
   private repositoryScopeReady = false;
