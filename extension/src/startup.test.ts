@@ -16968,6 +16968,111 @@ test('a thinking event from a live child starts no refresh and the next unchange
   }
 });
 
+// Holds the next refresh of a quiet poll harness in its session list enrichment until `release` runs.
+function holdEnrichment(provider: any): { held: () => boolean; release: () => void } {
+  const enrich = provider.prepareRailEnrichment;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  provider.prepareRailEnrichment = async (...args: unknown[]) => {
+    if (!held) {
+      held = true;
+      await gate;
+    }
+    return enrich.apply(provider, args);
+  };
+  return { held: () => held, release };
+}
+
+test('polls while an unchanged refresh holds the slot queue no successor, and the next poll is quiet', async () => {
+  const { start, poll, settle, counters, provider } = quietPollHarness();
+  try {
+    await start();
+    const holder = holdEnrichment(provider);
+    // The first poll after the startup walk has no quiet basis, so it starts the refresh that the test holds. The harness
+    // `poll` waits for that refresh, so the test calls the poll directly.
+    void provider.pollCatalog();
+    await vi.waitFor(() => assert.ok(holder.held(), 'the first poll started no refresh'));
+    const holding: AbortController = provider.refreshController;
+    await provider.pollCatalog();
+    await provider.pollCatalog();
+    assert.equal(provider.pendingRefresh, null, 'a poll queued a refresh behind the one in flight');
+    holder.release();
+    await settle();
+    assert.equal(holding.signal.aborted, false, 'a poll replaced a refresh within its deadline');
+    assert.equal(counters.snapshot().work['poll:refreshRunning'], 2);
+    assert.equal(quietPolls(counters).refreshes, 1, 'a poll behind the held refresh ran a successor');
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an ordinary poll replaces a refresh that holds the slot past its deadline', async () => {
+  const { start, settle, counters, provider } = quietPollHarness();
+  const schedule = globalThis.setTimeout;
+  const deadlines: (() => void)[] = [];
+  try {
+    await start();
+    const holder = holdEnrichment(provider);
+    // The test runs the deadline of the held refresh itself, and every other timer keeps its own time.
+    const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback: () => void, delay?: number) => {
+      if (delay !== CATALOG_REFRESH_DEADLINE_MS) return schedule(callback, delay);
+      deadlines.push(callback);
+      return schedule(() => {}, 0);
+    });
+    try {
+      void provider.pollCatalog();
+      await vi.waitFor(() => assert.ok(holder.held(), 'the first poll started no refresh'));
+    } finally {
+      timeout.mockRestore();
+    }
+    const stuck: AbortController = provider.refreshController;
+    assert.equal(deadlines.length, 1, 'the held refresh set no deadline');
+    deadlines[0]();
+    assert.equal(stuck.signal.aborted, false, 'an overdue refresh was abandoned with no trigger waiting');
+    await provider.pollCatalog();
+    assert.equal(stuck.signal.aborted, true, 'an ordinary poll did not replace the overdue refresh');
+    const { refreshStages, work } = counters.snapshot();
+    assert.equal(refreshStages.abandoned, 1);
+    assert.equal(work['poll:refreshRunning'], undefined);
+    holder.release();
+    await settle();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an ordinary poll during a discovery continuation still refreshes once the continuation yields', async () => {
+  const { start, poll, settle, counters, provider } = quietPollHarness({}, ['continueDiscovery']);
+  try {
+    await start();
+    await poll();
+    await poll();
+    const before = quietPolls(counters).refreshes;
+    let reply: (discovered: boolean) => void = () => {};
+    provider.prepareClaudeChildren = () => new Promise<boolean>((resolve) => (reply = resolve));
+    provider.dispatchDiscoveryPending = true;
+    let yields = 0;
+    provider.progressiveWorker.yieldDiscovery = () => yields++;
+    const continuation: Promise<void> = provider.continueDiscovery();
+    assert.ok(provider.discoveryContinuation, 'the continuation did not take the slot');
+    await provider.pollCatalog();
+    const { work } = counters.snapshot();
+    assert.equal(work['poll:refreshRunning'], undefined, 'a poll behind a discovery continuation requested nothing');
+    assert.equal(work['coalesced:poll'], 1);
+    assert.equal(yields, 1, 'the poll did not ask the continuation to yield');
+    provider.dispatchDiscoveryPending = false;
+    reply(false);
+    await continuation;
+    await settle();
+    assert.equal(quietPolls(counters).refreshes, before + 1, 'the poll behind the continuation never refreshed');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // Discovery that reports progress and never completes, as in a window where discovery has not published. Each request
 // keeps only the accepted rows, as `prepareClaudeChildren` does, and records the parents it was sent.
 function discoveryInProgress(provider: any): SessionFile[][] {
