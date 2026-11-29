@@ -158,29 +158,22 @@ function grewFrom(before: RelationshipStamp, now: RelationshipStamp): boolean {
 export class CommitRepositories {
   private rows = new Map<string, VerifiedCommitRepository>();
   private readonly occurrences = new WeakMap<TurnCommit, string>();
-  // `failures` counts the failed checks in a row of one source revision.
-  private readonly checked = new Map<
-    string,
-    { stamp: RelationshipStamp; valid: boolean; until: number; failures: number }
-  >();
+  private readonly checked = new Map<string, { stamp: RelationshipStamp; valid: boolean; until: number }>();
   // Occurrences whose latest check failed. A later passing check clears them, and a new source revision does not.
   private readonly failed = new Set<string>();
   // The queued check of each key, which settles when that check ends.
   private readonly pending = new Map<string, Promise<void>>();
   // The keys that the running round of checks already checked. The set empties when the last queued check ends.
   private readonly round = new Set<string>();
-  // The keys whose first failed check of a source revision a draw with `check` false counted. A checking draw retries them.
-  private readonly retries = new Set<string>();
-  // The commits that a saved row bound. Such a commit never takes the ordinary open after its row is gone.
-  private readonly bound = new WeakSet<TurnCommit>();
+  // The keys whose failed check joined the running round once more. The set empties with `round`.
+  private readonly retried = new Set<string>();
   private readonly sourceRevisions = new Map<string, { stamp: RelationshipStamp }>();
   private work: Promise<void> = Promise.resolve();
   private readonly reads = new Map<string, { until: number; answer: Promise<string | null> }>();
   private redrawnAt = -Infinity;
   private redraw: unknown = null;
   private disposed = false;
-  // Counts the rows that a draw with `check` false left without a check of their current source revision. It also counts a
-  // row once after the first failed check of its revision, so each row gets one retry for each revision.
+  // Counts the rows that a draw with `check` false left without a check of their current source revision.
   heldChecks = 0;
 
   // `changed` runs when a round of checks ends, at most once in each redraw interval, and never after `dispose`. `proved`
@@ -221,7 +214,6 @@ export class CommitRepositories {
       if (absent(key.slice(0, key.lastIndexOf('|')))) {
         this.checked.delete(key);
         this.failed.delete(key);
-        this.retries.delete(key);
       }
     }
     return changed;
@@ -254,7 +246,7 @@ export class CommitRepositories {
 
   // A row keeps the result of its last check while its source revision and directories match. With `check` false, `apply`
   // skips the validation of saved proofs, and capture and rebind still queue Git work. A checking draw queues an
-  // out-of-date row at most once in each round of checks.
+  // out-of-date row once in each round of checks. A failed check joins its round once more.
   apply(commit: TurnCommit, file: string | null, identities: string[], check = true): boolean {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
@@ -293,14 +285,12 @@ export class CommitRepositories {
       for (const held of this.checked.keys()) {
         if (held.slice(0, held.lastIndexOf('|')) !== sourceFile) continue;
         this.checked.delete(held);
-        this.retries.delete(held);
       }
     }
     const checked = this.checked.get(key);
     const sameCheckRevision = checked && accepted && sameRelationshipStamp(checked.stamp, source.stamp);
     const currentCheck = sameCheckRevision && Date.now() < checked.until;
     if (row) {
-      this.bound.add(commit);
       const sameDirs = sameDirectory(row.root) && sameDirectory(row.common);
       const valid = accepted && sameRelationshipStamp(row.stamp, now) && sameDirs;
       const rebind =
@@ -327,20 +317,10 @@ export class CommitRepositories {
           : null;
       commit.place = commit.repository && !commit.repository.own ? { kind: 'named', dir: row.root.path } : null;
       commit.dir = proven ? row.root.path : null;
-      // The first failed check of this revision earns one retry. A draw with `check` false counts it, and a checking draw runs it.
-      const retry = !!(valid && sameCheckRevision && !checked.valid && checked.failures === 1);
-      if (valid && (!currentCheck || retry)) {
+      if (valid && !currentCheck) {
         if (!check) {
           if (!sameCheckRevision) this.heldChecks++;
-          else if (retry && !this.retries.has(key)) {
-            this.retries.add(key);
-            this.heldChecks++;
-          }
-        } else if (this.retries.delete(key) || (!currentCheck && !(sameCheckRevision && this.round.has(key))))
-          void this.queue(key, file, source.stamp, async (current) => {
-            const valid = await this.validate(row);
-            if (current()) this.mark(key, source.stamp, valid);
-          });
+        } else if (!(sameCheckRevision && this.round.has(key))) void this.check(key, source.stamp, row);
       } else if (rebind) this.captureRow(key, file, source.stamp, occurrence, row.dir, row.sha, commit, row);
       return true;
     }
@@ -351,13 +331,13 @@ export class CommitRepositories {
     return false;
   }
 
-  // The directory a proven commit opens in right now. Null when its proof is pending, failed, gone, or no longer matches its source or directories.
-  // Undefined when the commit never held a proof, so the caller keeps the directory it resolved from Git.
+  // The directory a proven commit opens in right now. Null when its proof is pending, failed, or no longer matches its source or directories.
+  // Undefined when the commit holds no proof, so the caller keeps the directory it resolved from Git.
   openableDir(commit: TurnCommit): string | null | undefined {
     const occurrence = this.occurrences.get(commit);
     const file = commit.source?.file;
     const row = occurrence && file ? this.rows.get(this.key(file, occurrence)) : undefined;
-    if (!row || !file || !commit.source) return this.bound.has(commit) ? null : undefined;
+    if (!row || !file || !commit.source) return undefined;
     const now = commitSourceStamp(file);
     const checked = this.checked.get(this.key(file, occurrence!));
     return now &&
@@ -391,11 +371,9 @@ export class CommitRepositories {
       sameDirectory(row.root) &&
       sameDirectory(row.common);
     if (!intact) return null;
-    // The open waits for the check of this key alone, not for the rest of its round.
-    await this.queue(key, source.file, source.stamp, async (live) => {
-      const valid = await this.validate(row, grown);
-      if (live()) this.mark(key, source.stamp, valid);
-    });
+    // The open waits for the checks of this key alone, including a second try after a failure, not for the rest of its round.
+    await this.check(key, source.stamp, row, grown);
+    await this.pending.get(key);
     const checked = this.checked.get(key);
     return checked?.valid &&
       sameRelationshipStamp(checked.stamp, source.stamp) &&
@@ -416,12 +394,8 @@ export class CommitRepositories {
   }
 
   private mark(key: string, stamp: RelationshipStamp, valid: boolean): void {
-    const prior = this.checked.get(key);
-    const again = !valid && !!prior && !prior.valid && sameRelationshipStamp(prior.stamp, stamp);
-    const failures = valid ? 0 : again ? prior.failures + 1 : 1;
-    this.checked.set(key, { stamp, valid, until: Date.now() + COMMIT_REPOSITORY_CHECK_MS, failures });
+    this.checked.set(key, { stamp, valid, until: Date.now() + COMMIT_REPOSITORY_CHECK_MS });
     this.round.add(key);
-    this.retries.delete(key);
     this.failed.delete(key);
     if (valid) return;
     this.failed.add(key);
@@ -469,11 +443,25 @@ export class CommitRepositories {
     return `${normalizeFsPath(file)}|${occurrence}`;
   }
 
+  // Validates a saved row. A failed check joins the end of the queue once more in its round, with fresh Git reads.
+  private check(key: string, stamp: RelationshipStamp, row: VerifiedCommitRepository, grown = false): Promise<void> {
+    const read = async (current: () => boolean) => {
+      const valid = await this.validate(row, grown);
+      if (current()) this.mark(key, stamp, valid);
+    };
+    return this.queue(key, row.file, stamp, read, () => {
+      for (const args of [IDENTITY_ARGS, exactCommitArgs(row.sha)])
+        this.reads.delete(JSON.stringify([normalizeFsPath(row.root.path), args]));
+      void this.queue(key, row.file, stamp, read);
+    });
+  }
+
   private queue(
     key: string,
     file: string,
     stamp: RelationshipStamp,
     read: (current: () => boolean) => Promise<void>,
+    retry?: () => void,
   ): Promise<void> {
     const queued = this.pending.get(key);
     if (queued) return queued;
@@ -494,8 +482,14 @@ export class CommitRepositories {
       // A redraw follows a round of checks, when the last queued check ends.
       .finally(() => {
         this.pending.delete(key);
+        const failed = this.checked.get(key);
+        if (retry && current() && failed && !failed.valid && !this.retried.has(key)) {
+          this.retried.add(key);
+          retry();
+        }
         if (this.pending.size) return;
         this.round.clear();
+        this.retried.clear();
         this.reads.clear();
         this.requestRedraw();
       });
