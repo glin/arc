@@ -75,9 +75,9 @@
     "matricesSha256": "a342392a839cbcc63c4e218ba6483d2896d33072d21b0cde37da2aa2255f8dce"
   },
   "extension/src/gitcommits.test.ts": {
-    "reason": "A real fast-forward must retain its reflog details. Verified foreign child commits must retain their repository across cache reload and worktree removal. A removed commit directory must open only in a containing repository that holds the commit. A full source of commit rows must redraw once for each round of repository checks. The redraw that ends a round must queue no check. Each saved row must report at once, and round ends must redraw at most once in 5 s. A round after disposal must not redraw, and wall clock jumps must keep the spacing. Two sources with staggered rounds must check each row once and come to rest. A row that goes out of date in a slow round must keep its open button. A click on an out-of-date row must check the repository before it opens. A click on a pending row must wait only for its own check. A failed check must get one retry for each source revision. A pruned proof must refuse the ordinary open.",
-    "cases": 90,
-    "matricesSha256": "266ecd652ff3299c4e0a601154f750f2d8a535b980cca0bbad217f9d73883ae6"
+    "reason": "A real fast-forward must retain its reflog details. Verified foreign child commits must retain their repository across cache reload and worktree removal. A removed commit directory must open only in a containing repository that holds the commit. A full source of commit rows must redraw once for each round of repository checks. The redraw that ends a round must queue no check. Each saved row must report at once, and round ends must redraw at most once in 5 s. A round after disposal must not redraw, and wall clock jumps must keep the spacing. Two sources with staggered rounds must check each row once and come to rest. A row that goes out of date in a slow round must keep its open button. A click on an out-of-date row must check the repository before it opens. A click on a pending row must wait only for its own check. A failed check must join its round once more and arm no later check. Alternating failures must come to rest. A click must refuse a repository replaced during its check.",
+    "cases": 91,
+    "matricesSha256": "6f59019cb8524eadc66db75fa354e577a821610d588d596968fd40a2412ceff2"
   },
   "extension/src/packaging.source.test.ts": {
     "reason": "Extracted source must build and watch both CLI bundles offline and reject corrupt or incomplete packaged assets. Closing during a panel rebuild must release every watcher and build context.",
