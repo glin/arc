@@ -18494,7 +18494,8 @@ test('content searches every 30 s do not hold back the owed walk, and its refres
 });
 
 test('a serving walk that stalls past 60 s serves the owed walk, and a batch during it takes the present path', async () => {
-  const { provider, foreign, start, append, settle, walks, decisions, until, held, control } = foreignWritesHarness();
+  const { provider, foreign, start, append, settle, walks, decisions, until, held, control, work } =
+    foreignWritesHarness();
   try {
     await start();
     append(foreign);
@@ -18510,11 +18511,14 @@ test('a serving walk that stalls past 60 s serves the owed walk, and a batch dur
     for (let polls = 0; held.length === 0 && polls < 20; polls++) await poll();
     assert.equal(held.length, 1, 'no poll requested the owed walk');
     const walkStart = Date.now();
-    while (Date.now() - walkStart <= POLL_BACKSTOP_WALK_MS) {
+    const requested = work('poll:owedWalk');
+    // The polls run past 60 s after the start of the walk, so the owed walk is due again by its clocks.
+    while (Date.now() - walkStart <= POLL_BACKSTOP_WALK_MS + 10_000) {
       await poll();
       assert.equal(held.length, 1, 'a poll started a second walk while the serving walk ran');
       // A poll may queue a refresh of the held catalog behind the walk, and never a second walk.
       assert.notEqual(provider.pendingRefresh?.reuseCatalog, false, 'a poll queued a walk behind the serving walk');
+      assert.equal(work('poll:owedWalk'), requested, 'a poll requested the owed walk while the serving walk ran');
     }
     assert.ok(provider.catalogWalkRunning?.overdue, 'the refresh deadline never reached the running walk');
     assert.ok(provider.owedWalk, 'the owed walk ended before its walk');
