@@ -5570,9 +5570,9 @@ export class PanelProvider implements vscode.Disposable {
       : null;
   }
 
-  // The load starts after both the first list paint and the first pass's publication, so it adds no work before the
-  // first usable row. Its rows join the list while discovery runs. The backfill and the adoptions wait for the first
-  // complete render.
+  // The load starts after both the first list paint and the first pass's publication, so it adds no work before that
+  // paint. It can overlap discovery, and its rows can join the list while discovery runs. The backfill and the adoptions
+  // wait for the first complete render.
   private maybeStartCompressedLoad(): void {
     if (this.compressedLoadStarted || !(this.railPaintArrived || this.compressedRenderSeen) || this.codexPriming)
       return;
