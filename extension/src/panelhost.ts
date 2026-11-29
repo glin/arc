@@ -12917,7 +12917,7 @@ export class PanelProvider implements vscode.Disposable {
         };
         const postStarted = selectedOnly ? 0 : performance.now();
         // The owed walk waits for this post when the panel is visible and ready.
-        const serving = this.readyHosts.has(host) && host.visible() ? owedServing : null;
+        const serving = owedServing && this.readyHosts.has(host) && host.visible() ? owedServing : null;
         if (serving) serving.undelivered++;
         void this.postRows(
           host,

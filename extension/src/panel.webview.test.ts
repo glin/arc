@@ -20705,7 +20705,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
   const loopEnd = panelHostSource.indexOf('// The payload just posted words the rail', loopAt);
   assert.ok(loopAt > 0 && loopEnd > loopAt, 'the actual host payload loop is no longer available to the symptom check');
   const loopCode = esbuild.transformSync(
-    `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = this.dispatchFiguresRevision;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
+    `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = this.dispatchFiguresRevision; const owedServing = null;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
     { loader: 'ts', format: 'cjs' },
   ).code;
   const loopModule = { exports: {} as { post: (...args: unknown[]) => void } };
