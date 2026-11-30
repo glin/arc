@@ -3269,7 +3269,9 @@ test('a save whose file replacement fails releases the lock', async () => {
 });
 
 test('a save that finds the lock busy saves once the lock is free with no further checkpoint', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // The frozen clock and the lock time keep the lock short of the takeover age.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
   try {
     const { root, files } = rolloutTree(1);
     const window = countingCodexMetas();
@@ -3277,6 +3279,8 @@ test('a save that finds the lock busy saves once the lock is free with no furthe
     const writer = new CodexOpeningsWriter(shared, window.cache, false);
     writer.setWalk(window.list(root, [root]).walked);
     fs.writeFileSync(`${shared}.lock`, 'another window');
+    const taken = Date.now() / 1000;
+    fs.utimesSync(`${shared}.lock`, taken, taken);
     writer.write();
     await writer.settled();
     assert.equal(fs.existsSync(shared), false, 'a save wrote while another window held the lock');
