@@ -18297,6 +18297,42 @@ test('a watcher that fails to open during a backstop walk that kept discovery ma
   }
 });
 
+test('a poll refresh and a backstop walk time their synchronous parts as named host steps', async () => {
+  const { baseline, backstop, provider, counters } = settledPollHarness({
+    enumerateRolloutFilesAsync: (
+      root: string,
+      signal: AbortSignal | undefined,
+      reader: (dir: string) => fs.Dirent[] | Promise<fs.Dirent[]>,
+    ) => enumerateRolloutFilesAsync(root, signal, reader),
+  });
+  provider.windowStateHandler = () => {};
+  const steps = vi.spyOn(counters, 'hostStep');
+  const names = () => new Set(steps.mock.calls.map(([name]) => name));
+  try {
+    await baseline();
+    for (const name of [
+      'selectedWindow:beforeAwait',
+      'repositoryScope:snapshot',
+      'windowState:publish',
+      'catalog:reuse',
+      'promptAdmission:beforeAwait',
+    ])
+      assert.ok(names().has(name), `a poll refresh recorded no ${name} step`);
+    await backstop();
+    assert.ok(names().has('codexWalk:readDirectory'), 'the backstop walk recorded no codexWalk:readDirectory step');
+    assert.ok(!names().has('catalog:inlineWalk'), 'a refresh walked the sources in one synchronous call');
+    provider.allSessions(false, false, undefined, undefined, 'requested:search');
+    assert.ok(
+      names().has('catalog:inlineWalk'),
+      'a listing without an enumeration recorded no catalog:inlineWalk step',
+    );
+  } finally {
+    steps.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
 // A quiet poll harness with the real prompt admission. The shown parent holds a prompt. `pending.jsonl` holds one typed
 // prompt that no model answered, so its complete scan finds no prompt and the catalog still lists it.
 function promptlessHarness(scope: Record<string, unknown> = {}) {
