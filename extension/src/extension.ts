@@ -161,6 +161,7 @@ const sessionSettingsWrites = new UsageWriteQueue();
 let usageRecorder: UsageRecorder | null = null;
 let windowChannel: WindowChannel | null = null;
 let snapshotSetup: ClaudePluginOffer | undefined;
+let panelProvider: PanelProvider | null = null;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const activationAt = performance.now();
@@ -279,6 +280,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     usageMetrics,
   );
+  panelProvider = panel;
   const questionEvidence = new QuestionEvidenceReader();
   channel?.setRequestHandler((request) => panel.handleSessionRequest(request));
   panel.setWindowStateHandler((state) => {
@@ -3082,5 +3084,7 @@ export function deactivate(): Thenable<void> {
     windowChannel?.dispose(),
     usageWrites.drain(),
     sessionSettingsWrites.drain(),
+    // The panel ends the save of the shared Codex opening records within a bound.
+    panelProvider?.closed(),
   ]).then(() => undefined);
 }

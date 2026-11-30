@@ -21655,3 +21655,29 @@ test('a save that finds the lock taken retries in the worker and saves once the 
     await stopWorker(worker);
   }
 });
+
+test('a worker stop during a save of the shared opening file ends the save, which removes its lock', async () => {
+  const fixture = sharedOpeningsFixture(20_000, 2);
+  const lock = `${fixture.shared}.lock`;
+  const worker = new ProgressiveWorker(source);
+  const writer = new CodexOpeningsWriter(fixture.shared, fixture.rows, true, undefined, {
+    save: (request) => worker.saveCodexOpenings(request),
+  });
+  try {
+    writer.setWalk(fixture.rollouts);
+    writer.write();
+    // The worker holds the lock while it reads the file and checks the 20,000 rollouts.
+    await vi.waitUntil(() => fs.existsSync(lock), { timeout: 20_000, interval: 1 });
+    const thread = (worker as unknown as { worker: import('node:worker_threads').Worker }).worker;
+    const exited = once(thread, 'exit', { signal: AbortSignal.timeout(STOP_WORKER_MS) });
+    worker.stop();
+    await writer.settled();
+    assert.equal(writer.seedPersisted, true, 'the stop cut the save');
+    assert.equal(fs.existsSync(lock), false, 'the stop left the lock for the takeover');
+    await exited;
+    assert.deepEqual([...(loadCodexOpenings(fixture.shared)?.keys() ?? [])], fixture.rollouts);
+  } finally {
+    writer.dispose();
+    await stopWorker(worker);
+  }
+});

@@ -1622,7 +1622,7 @@ test('the host reads closed child work once per file version and never reads ope
   assert.equal(reader.mock.calls.length, 3);
 });
 import { comparableFolder, ConfigWatches, defaultsKey, defaultsKeyParts } from './configwatch.ts';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { TerminalTools } from './toolpath';
 import { askIdleDefaults, arcCliSpawner, claudeIdlePlan, type AgentPlan, type ChildLike } from './agenthost';
 import { unavailableDefaults } from './view/model-picks';
@@ -46116,8 +46116,13 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
   'legacy migration preserves relationships and its opening seed through %s',
   { tags: ['subprocess'] },
   async (ending) => {
-    const { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, loadCodexOpenings, localCodexOpeningsSave } =
-      await import('./codexopenings.js');
+    const {
+      CODEX_META_VERSION,
+      CODEX_OPENINGS_RETRY_MS,
+      CodexOpeningsMirrors,
+      loadCodexOpenings,
+      runCodexOpeningsSave,
+    } = await import('./codexopenings.js');
     const { CodexMetaCache } = await import('./codex.js');
     const root = tempDir('legacy-migration-');
     const current = path.join(root, 'derived-session-cache-v1.json');
@@ -46247,18 +46252,28 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});
     // The provider saves the opening records on the test thread through the host's file module, so the fake clock and the
-    // spied replacement reach each save. Each file call answers before the next timer.
-    const hostFileSave = () =>
-      localCodexOpeningsSave({
-        read: async (file) => {
+    // spied replacement reach each save. Each file call answers before the next timer. A worker stop drops the copy of the
+    // rows, as the stop of a worker thread does.
+    const hostFileSave = (worker: ProgressiveWorker) => {
+      let mirrors = new CodexOpeningsMirrors();
+      const stop = worker.stop.bind(worker);
+      worker.stop = () => {
+        mirrors = new CodexOpeningsMirrors();
+        stop();
+      };
+      const io = {
+        read: async (file: string) => {
           try {
             return fs.readFileSync(file, 'utf8');
           } catch {
             return null;
           }
         },
-        exists: async (rollout) => fs.existsSync(rollout),
-      });
+        exists: async (rollout: string) => fs.existsSync(rollout),
+      };
+      return (request: Parameters<ProgressiveWorker['saveCodexOpenings']>[0]) =>
+        runCodexOpeningsSave(mirrors, request, io);
+    };
     const start = () => {
       const started = new PanelProvider(
         '',
@@ -46276,7 +46291,7 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
         undefined,
         legacy,
       );
-      (started as any).progressiveWorker.saveCodexOpenings = hostFileSave();
+      (started as any).progressiveWorker.saveCodexOpenings = hostFileSave((started as any).progressiveWorker);
       return started;
     };
     let owner = start();
@@ -46343,17 +46358,10 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
           replacement = undefined;
           syncBuiltinESMExports();
           owner.dispose();
-          // The shutdown save of the seed ends after the shutdown, so the next activation publishes the migration.
-          await vi.advanceTimersByTimeAsync(0);
+          // The shutdown saves the seed, and then it publishes the migration.
+          await owner.closed();
           assert.ok(loadCodexOpenings(shared)?.has(rollout));
-          assert.equal(fs.existsSync(current), false, 'shutdown published before seed durability');
-          owner = start();
-          provider = owner as any;
-          assertRestored();
-          provider.codexOpenings.setWalk([rollout]);
-          await vi.advanceTimersByTimeAsync(0);
           assertPublished();
-          owner.dispose();
           owner = start();
           provider = owner as any;
           assertRestored();
@@ -46403,6 +46411,143 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
       owner.dispose();
       listener.mockRestore();
       vi.useRealTimers();
+    }
+  },
+);
+
+// A provider with no panel and no derived cache that saves the shared opening file `shared` in a real worker. `exited`
+// waits for each worker thread that a save started to end.
+function openingSaveProvider(shared: string) {
+  const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});
+  let provider: any;
+  try {
+    provider = new PanelProvider('', {} as vscode.Uri, undefined, undefined, undefined, shared);
+  } finally {
+    listener.mockRestore();
+  }
+  const worker = new ProgressiveWorker(getProgressiveWorkerSource());
+  provider.progressiveWorker = worker;
+  const threads = new Set<import('node:worker_threads').Worker>();
+  const save = worker.saveCodexOpenings.bind(worker);
+  worker.saveCodexOpenings = (request) => {
+    const answer = save(request);
+    const thread = (worker as any).worker;
+    if (thread) threads.add(thread);
+    return answer;
+  };
+  const exited = async () => {
+    for (const thread of threads)
+      if (thread.threadId !== -1) await once(thread, 'exit', { signal: AbortSignal.timeout(10_000) });
+  };
+  return { provider, worker, exited };
+}
+
+// Rollouts with opening records under `root`, named with mixed case.
+function openingRollouts(root: string, names: string[]): string[] {
+  fs.mkdirSync(root, { recursive: true });
+  return names.map((name) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: name, cwd: root } }) + '\n');
+    return file;
+  });
+}
+
+test.each(['a save runs', 'the rows changed after a save', 'the rows changed after a save and a checkpoint'])(
+  'a shutdown while %s saves the newest opening rows before the worker stops',
+  { tags: ['subprocess'] },
+  async (moment) => {
+    const { loadCodexOpenings } = await import('./codexopenings.js');
+    const root = tempDir('codex-openings-shutdown-');
+    const shared = path.join(root, 'Cache', 'codex-openings.json');
+    const [first, second] = openingRollouts(path.join(root, 'Sessions'), [
+      'First-Rollout.jsonl',
+      'second-rollout.jsonl',
+    ]);
+    const { provider, exited } = openingSaveProvider(shared);
+    try {
+      provider.codexMetas.get(first);
+      provider.codexOpenings.setWalk([first, second]);
+      provider.codexOpenings.write();
+      if (moment !== 'a save runs') {
+        await provider.codexOpenings.settled();
+        assert.ok(loadCodexOpenings(shared)?.has(first));
+      }
+      // A clean checkpoint skips the flush of the shutdown, and a changed one saves at the shutdown too.
+      if (moment === 'the rows changed after a save') provider.derivedCacheCheckpointState.markSaved(Date.now());
+      if (moment === 'the rows changed after a save and a checkpoint')
+        provider.derivedCacheCheckpointState.markChanged();
+      // The newer row arrives while the first save runs in the worker, and a checkpoint asks for its save. After a save,
+      // the newer row arrives before the next checkpoint.
+      provider.codexMetas.get(second);
+      if (moment === 'a save runs') provider.codexOpenings.write();
+      provider.dispose();
+      await provider.closed();
+      const saved = loadCodexOpenings(shared);
+      assert.ok(saved?.has(first), 'the shutdown cut the running save');
+      assert.ok(saved?.has(second), 'the shutdown lost the newest row');
+      assert.equal(fs.existsSync(`${shared}.lock`), false, 'the shutdown left the lock');
+      assert.equal(provider.progressiveWorker.currentThreadId, null, 'the worker runs after the shutdown');
+    } finally {
+      provider.dispose();
+      await exited();
+    }
+  },
+);
+
+test('the shutdown wait ends at its bound when the opening save never answers', async () => {
+  const root = tempDir('codex-openings-bound-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [rollout] = openingRollouts(root, ['Rollout.jsonl']);
+  const { provider, worker } = openingSaveProvider(shared);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    worker.saveCodexOpenings = () => new Promise(() => {});
+    const stop = vi.spyOn(worker, 'stop');
+    provider.codexMetas.get(rollout);
+    provider.codexOpenings.setWalk([rollout]);
+    provider.codexOpenings.write();
+    provider.dispose();
+    let settled = false;
+    void provider.closed().then(() => (settled = true));
+    const stops = stop.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2_999);
+    assert.equal(settled, false, 'the shutdown wait ended before its bound while the save ran');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(settled, true, 'the shutdown wait outlived its bound');
+    assert.equal(stop.mock.calls.length, stops + 1, 'the worker kept running past the bound');
+  } finally {
+    vi.useRealTimers();
+    provider.dispose();
+  }
+});
+
+test(
+  'a lock retry while no panel is visible leaves no worker running after its save',
+  { tags: ['subprocess'] },
+  async () => {
+    const { CODEX_OPENINGS_RETRY_MS, loadCodexOpenings } = await import('./codexopenings.js');
+    const root = tempDir('codex-openings-hidden-');
+    const shared = path.join(root, 'codex-openings.json');
+    const [rollout] = openingRollouts(root, ['Hidden-Rollout.jsonl']);
+    fs.writeFileSync(`${shared}.lock`, 'another window');
+    const { provider, exited } = openingSaveProvider(shared);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      provider.codexMetas.get(rollout);
+      provider.codexOpenings.setWalk([rollout]);
+      provider.codexOpenings.write();
+      await provider.codexOpenings.settled();
+      assert.equal(fs.existsSync(shared), false, 'a save wrote while another window held the lock');
+      fs.unlinkSync(`${shared}.lock`);
+      vi.advanceTimersByTime(CODEX_OPENINGS_RETRY_MS);
+      await provider.codexOpenings.settled();
+      assert.ok(loadCodexOpenings(shared)?.has(rollout), 'the retry never saved');
+      assert.equal(provider.progressiveWorker.currentThreadId, null, 'the retry left a worker running with no panel');
+    } finally {
+      vi.useRealTimers();
+      provider.dispose();
+      await provider.closed();
+      await exited();
     }
   },
 );

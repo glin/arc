@@ -143,7 +143,13 @@ import {
   readCodexSession,
 } from './codex';
 import { comparableKeyPath, folderKeys, relatesToScope, repositoryKeyRoot, repositoryScopeKeys } from './repositorykey';
-import { CODEX_META_VERSION, CodexOpeningsWriter, codexOpeningsAtStartup, loadCodexOpenings } from './codexopenings';
+import {
+  CODEX_META_VERSION,
+  CODEX_OPENINGS_SHUTDOWN_MS,
+  CodexOpeningsWriter,
+  codexOpeningsAtStartup,
+  loadCodexOpenings,
+} from './codexopenings';
 import { tempDir } from './temproot.ts';
 import { AgentHost, claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
 import { QuestionRecovery } from './questionrecovery';
@@ -3911,6 +3917,7 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep'];
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
+  if (out.includes('disposeOwned')) out.push('shutdownSave', 'publishShutdownMigration');
   if (out.includes('claudeStructuralKey') || out.includes('claudeChildRevisions')) out.push('childParents');
   if (out.includes('pollCatalog')) out.push('quietPoll', 'quietPollMiss', 'owedWalkDue');
   if (out.includes('refresh')) out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk');
@@ -4577,6 +4584,7 @@ function completeDiscoveryHarness(
     'CATALOG_REFRESH_DEADLINE_MS',
     'DISPATCH_FIGURES_REFRESH_MS',
     'CATALOG_WALK_DEADLINE_MS',
+    'CODEX_OPENINGS_SHUTDOWN_MS',
     'derivedTitleStats',
     'withMetadataCoverage',
     'railEnrichmentNeeds',
@@ -4648,6 +4656,7 @@ function completeDiscoveryHarness(
     CATALOG_REFRESH_DEADLINE_MS,
     DISPATCH_FIGURES_REFRESH_MS,
     CATALOG_WALK_DEADLINE_MS,
+    CODEX_OPENINGS_SHUTDOWN_MS,
     derivedTitleStats,
     withMetadataCoverage,
     railEnrichmentNeeds,

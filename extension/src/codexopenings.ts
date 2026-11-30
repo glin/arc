@@ -356,6 +356,9 @@ export async function saveCodexOpenings(
 // Delay before retrying a save that failed to acquire the lock.
 export const CODEX_OPENINGS_RETRY_MS = 2_000;
 
+// The longest wait of a shutdown for the save of the shared file.
+export const CODEX_OPENINGS_SHUTDOWN_MS = 3_000;
+
 // One save that a window's writer asks of the thread that saves the shared file. That thread keeps a copy of the window's
 // rows and walk under `mirror`. `base` names the sequence of the copy that the request changes, and 0 asks for a new copy.
 // `rows` and `walked` add to the copy or replace in it, and `removed` and `unwalked` leave it.
@@ -437,6 +440,9 @@ export interface CodexOpeningsWriterOptions {
   hostStep?: <T>(name: string, run: () => T) => T;
   // Hears a save that failed or ended without an answer. The rows wait for the next checkpoint.
   onUnsaved?: () => void;
+  // The identity of the thread that runs the saves, read as each save starts. A thread that stops loses its copy, so a
+  // save after a change of identity sends the whole copy. Without it, the identity never changes.
+  thread?: () => unknown;
 }
 
 // The copy of the rows and the walk that the saving thread holds, as this writer last sent it.
@@ -446,6 +452,8 @@ interface SentCopy {
   rows: Map<string, CodexSessionMeta>;
   walk: readonly string[];
   walkSet: ReadonlySet<string>;
+  // The thread that answered with this copy.
+  thread: unknown;
 }
 
 // Saves opening records after the first walk when their revision differs from the last saved revision.
@@ -465,10 +473,12 @@ export class CodexOpeningsWriter {
   private readonly save: CodexOpeningsSave;
   private readonly step: <T>(name: string, run: () => T) => T;
   private readonly onUnsaved?: () => void;
+  private readonly thread: () => unknown;
   private sent: SentCopy | null = null;
   private running: Promise<void> | null = null;
   private again = false;
   private disposed = false;
+  private closing: Promise<void> | null = null;
 
   // Seeded workspace rows require a first shared save even if the walk adds nothing.
   constructor(
@@ -486,6 +496,7 @@ export class CodexOpeningsWriter {
     this.save = options.save ?? localCodexOpeningsSave();
     this.step = options.hostStep ?? ((_name, run) => run());
     this.onUnsaved = options.onUnsaved;
+    this.thread = options.thread ?? (() => undefined);
   }
 
   get seedPersisted(): boolean {
@@ -511,12 +522,19 @@ export class CodexOpeningsWriter {
       clearTimeout(this.retry);
       this.retry = null;
     }
-    this.running = this.run(revision, this.walk).finally(() => {
-      this.running = null;
-      if (!this.again) return;
-      this.again = false;
-      this.write();
-    });
+    this.running = this.run(revision, this.walk)
+      .then(() => undefined)
+      .finally(() => {
+        this.running = null;
+        if (!this.again) return;
+        this.again = false;
+        this.write();
+      });
+  }
+
+  // True when a save runs, or when the rows changed since the last save after the first walk.
+  get saving(): boolean {
+    return this.running !== null || (this.walk !== null && this.rows.revision !== this.savedRevision);
   }
 
   // Resolves when no save runs and none waits to start. A retry timer does not count.
@@ -524,25 +542,56 @@ export class CodexOpeningsWriter {
     while (this.running) await this.running;
   }
 
-  private async run(revision: number, walk: readonly string[]): Promise<void> {
+  // Stops retries and the saves that later checkpoints ask for, and saves the newest rows once more when they changed since
+  // the last save. The promise ends after the running save and that final save. A final save whose saving thread holds no
+  // copy sends the whole copy one time.
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.dispose();
+    this.closing = (async () => {
+      await this.settled();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const revision = this.rows.revision;
+        if (!this.walk || revision === this.savedRevision) return;
+        const final = this.run(revision, this.walk);
+        this.running = final.then(() => undefined);
+        let status: CodexOpeningsSaveStatus | null;
+        try {
+          status = await final;
+        } finally {
+          this.running = null;
+        }
+        if (status !== 'resync') return;
+      }
+    })();
+    return this.closing;
+  }
+
+  private async run(revision: number, walk: readonly string[]): Promise<CodexOpeningsSaveStatus | null> {
     const { request, copy } = this.step('codexOpenings:changes', () => this.changes(walk));
     let status: CodexOpeningsSaveStatus | null;
+    let thread: unknown;
     try {
-      status = await this.save(request);
+      const answer = this.save(request);
+      // The save posts its request before its first wait, so the identity names the thread that holds the copy.
+      thread = this.thread();
+      status = await answer;
     } catch {
       status = null;
     }
     this.step('codexOpenings:reply', () => {
       // A save that ended without an answer leaves the saving thread's copy unknown, so the next save sends it whole.
-      this.sent = status === null || status === 'resync' ? null : copy;
-      if (this.disposed) return;
+      this.sent = status === null || status === 'resync' ? null : { ...copy, thread };
       if (status === 'saved') {
         this.savedRevision = revision;
         if (!this.seedDurable) {
           this.seedDurable = true;
-          this.onSeedPersisted?.();
+          if (!this.disposed) this.onSeedPersisted?.();
         }
-      } else if (status === 'resync') {
+      }
+      // A closed writer starts no save from a reply. Its final save follows a `resync` itself.
+      if (this.disposed || status === 'saved') return;
+      if (status === 'resync') {
         this.again = true;
       } else if (status === 'busy') {
         this.retry ??= setTimeout(() => {
@@ -554,12 +603,14 @@ export class CodexOpeningsWriter {
         this.onUnsaved?.();
       }
     });
+    return status;
   }
 
   // The request that brings the saving thread's copy to the current rows and walk. The comparison reads object identity.
-  private changes(walk: readonly string[]): { request: CodexOpeningsSaveRequest; copy: SentCopy } {
+  // A copy that another thread answered with is gone, so the request then carries the whole copy.
+  private changes(walk: readonly string[]): { request: CodexOpeningsSaveRequest; copy: Omit<SentCopy, 'thread'> } {
     const rows = new Map(this.rows.snapshot());
-    const sent = this.sent;
+    const sent = this.sent && this.sent.thread === this.thread() ? this.sent : null;
     if (!sent) {
       const walkSet = new Set(walk);
       const copy = { mirror: randomUUID(), sequence: 1, rows, walk, walkSet };
