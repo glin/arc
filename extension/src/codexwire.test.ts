@@ -529,6 +529,52 @@ test('Codex sends prompts when the shared listing budget of a skipped child ends
   }
 });
 
+test('Codex keeps an answered skill listing when the trailing listing of a skipped child times out', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
+  const mine = path.resolve('personal/my-skill/SKILL.md');
+  h.state.personalSkills = [
+    { name: 'my-skill', path: mine, enabled: true, scope: 'user', pluginId: null, description: 'Mine' },
+  ];
+  try {
+    await h.wire.initialize();
+    h.state.holdList = true;
+    const opening = h.wire.commands();
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.deepEqual(await opening, CODEX_COMMANDS);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(h.held.length, 2);
+    assert.equal(await h.wire.resumeThread(THREAD), THREAD);
+    const prompt = h.wire.prompt('$my-skill continue');
+
+    await vi.advanceTimersByTimeAsync(14_000);
+    h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
+    await vi.advanceTimersByTimeAsync(500);
+    h.held[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(h.held.length, 3);
+
+    await vi.advanceTimersByTimeAsync(499);
+    assert.equal(
+      h.sent.some((message) => message.method === 'turn/start'),
+      false,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    assert.ok(h.sent.some((message) => message.method === 'turn/start'));
+    assert.equal(await prompt, TURN);
+    const listed = h.events.find((event) => event.kind === 'commands' && event.commandOutcome === 'success');
+    assert.ok(listed?.kind === 'commands');
+    assert.equal(listed.commands.find((command) => command.name === 'my-skill')?.path, mine);
+    assert.deepEqual(h.sent.at(-1).params.input, [
+      { type: 'text', text: '$my-skill continue' },
+      { type: 'skill', name: 'my-skill', path: mine },
+    ]);
+  } finally {
+    h.wire.close('closed');
+    vi.useRealTimers();
+  }
+});
+
 test.each(['acknowledged', 'acknowledged late', 'unanswered', 'nonempty'] as const)(
   'Codex handles a post-registration listing timeout when withdrawal is %s',
   async (withdrawal) => {
