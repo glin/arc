@@ -9,11 +9,20 @@ import {
   readRolloutStat,
   type CodexSessionMeta,
 } from './codex';
-import { CODEX_META_VERSION, CodexOpeningsWriter, loadCodexOpenings, storedCodexMetas } from './codexopenings';
+import {
+  CODEX_META_VERSION,
+  CodexOpeningsWriter,
+  loadCodexOpenings,
+  localCodexOpeningsSave,
+  saveCodexOpenings,
+  storedCodexMetas,
+  type CodexOpeningsSave,
+  type CodexOpeningsSaveRequest,
+} from './codexopenings';
 import { loadDerivedCache, METADATA_GENERATIONS } from './derivedcache';
 import { tempDir } from './temproot';
 
-test('the shared writer retains the file identity captured by an opening read', () => {
+test('the shared writer retains the file identity captured by an opening read', async () => {
   const root = tempDir('codex-openings-');
   const rollout = path.join(root, 'rollout.jsonl');
   fs.writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: 'session', cwd: root } }) + '\n');
@@ -23,7 +32,8 @@ test('the shared writer retains the file identity captured by an opening read', 
   writer.setWalk([rollout]);
   try {
     const opening = cache.get(rollout)!;
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     assert.deepEqual(loadCodexOpenings(file)?.get(rollout), readCodexSessionMeta(rollout));
     assert.ok(opening.size! > 0);
     assert.ok(Number.isFinite(opening.mtimeMs));
@@ -34,7 +44,7 @@ test('the shared writer retains the file identity captured by an opening read', 
   }
 });
 
-test('an append keeps the revision and reaches the saved file at the next save', () => {
+test('an append keeps the revision and reaches the saved file at the next save', async () => {
   const root = tempDir('codex-openings-');
   const rollout = path.join(root, 'rollout.jsonl');
   const next = path.join(root, 'next.jsonl');
@@ -46,7 +56,8 @@ test('an append keeps the revision and reaches the saved file at the next save',
   writer.setWalk([rollout, next]);
   try {
     cache.get(rollout);
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     const savedSize = loadCodexOpenings(file)?.get(rollout)?.size;
     const revision = cache.revision;
     fs.appendFileSync(rollout, '{}\n');
@@ -54,11 +65,13 @@ test('an append keeps the revision and reaches the saved file at the next save',
     assert.ok(cache.get(rollout, () => assert.fail('append reads the opening'), readRolloutStat(rollout)));
     assert.equal(cache.revision, revision, 'an append moved the revision');
     assert.equal(cache.snapshot()[0][1].size, grown);
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     assert.equal(loadCodexOpenings(file)?.get(rollout)?.size, savedSize, 'an append saved the file');
     fs.writeFileSync(next, opening);
     cache.get(next);
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     assert.equal(loadCodexOpenings(file)?.get(rollout)?.size, grown);
   } finally {
     writer.dispose();
@@ -141,4 +154,198 @@ test('opening validation drops malformed file stats without dropping other rows'
     ],
   });
   assert.deepEqual([...rows], [[rollout, meta]]);
+});
+
+// Opening rows that a test changes by hand. Each change moves the revision.
+function heldRows(entries: Iterable<[string, CodexSessionMeta]> = []) {
+  const rows = new Map(entries);
+  return {
+    rows,
+    revision: 0,
+    snapshot() {
+      return [...rows];
+    },
+    set(file: string, meta: CodexSessionMeta) {
+      rows.set(file, meta);
+      this.revision++;
+    },
+    delete(file: string) {
+      rows.delete(file);
+      this.revision++;
+    },
+  };
+}
+
+// The text a save writes, merged step by step from the text it read: walked rows win, a walked row that the file lacks
+// stays only if its rollout exists, a file row outside the walk stays only if its rollout exists, and rows sort by path.
+function referenceText(
+  text: string | null,
+  rows: ReadonlyMap<string, CodexSessionMeta>,
+  walked: Iterable<string>,
+  exists: (rollout: string) => boolean,
+): string {
+  let disk = new Map<string, CodexSessionMeta>();
+  if (text !== null) disk = storedCodexMetas(JSON.parse(text));
+  const seen = new Set(walked);
+  const merged = new Map<string, CodexSessionMeta>();
+  for (const rollout of seen) {
+    const stored = disk.get(rollout);
+    const meta = rows.get(rollout) ?? stored;
+    if (meta && (stored || exists(rollout))) merged.set(rollout, meta);
+  }
+  for (const [rollout, meta] of disk) if (!seen.has(rollout) && exists(rollout)) merged.set(rollout, meta);
+  return JSON.stringify({
+    codexMetaVersion: CODEX_META_VERSION,
+    codexMetas: [...merged].map(([file, meta]) => ({ file, meta })).sort((a, b) => a.file.localeCompare(b.file)),
+  });
+}
+
+// A rollout with an opening record, and its opening with the working directory `cwd`. Without `keep`, the rollout file
+// is removed after the read.
+function openingRollout(root: string, name: string, cwd: string, keep = true): [string, CodexSessionMeta] {
+  const file = path.join(root, name);
+  fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: name, cwd } }) + '\n');
+  const meta = readCodexSessionMeta(file)!;
+  if (!keep) fs.unlinkSync(file);
+  return [file, meta];
+}
+
+test('a save writes the bytes of the reference merge, and a later save sends only the changed rows and paths', async () => {
+  const root = tempDir('codex-openings-merge-');
+  const shared = path.join(root, 'cache', 'codex-openings.json');
+  const [stored, storedOnDisk] = openingRollout(root, 'B-walked-stored.jsonl', '/disk');
+  const [, storedInWindow] = openingRollout(root, 'B-walked-stored.jsonl', '/window');
+  const [added, addedMeta] = openingRollout(root, 'a-walked-new.jsonl', '/window');
+  const [missing, missingMeta] = openingRollout(root, 'c-walked-missing.jsonl', '/window', false);
+  const [diskOnly, diskOnlyMeta] = openingRollout(root, 'D-walked-disk-only.jsonl', '/disk', false);
+  const [outside, outsideMeta] = openingRollout(root, 'e-outside-present.jsonl', '/other');
+  const [gone, goneMeta] = openingRollout(root, 'F-outside-gone.jsonl', '/other', false);
+  const [accented, accentedMeta] = openingRollout(root, 'ä-walked.jsonl', '/window');
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  const diskRows: [string, CodexSessionMeta][] = [
+    [stored, storedOnDisk],
+    [diskOnly, diskOnlyMeta],
+    [outside, outsideMeta],
+    [gone, goneMeta],
+  ];
+  fs.writeFileSync(
+    shared,
+    JSON.stringify({
+      codexMetaVersion: CODEX_META_VERSION,
+      codexMetas: diskRows.map(([file, meta]) => ({ file, meta })),
+    }),
+  );
+  const rows = heldRows([
+    [stored, storedInWindow],
+    [added, addedMeta],
+    [missing, missingMeta],
+    [accented, accentedMeta],
+  ]);
+  const requests: CodexOpeningsSaveRequest[] = [];
+  const local = localCodexOpeningsSave();
+  const writer = new CodexOpeningsWriter(shared, rows, true, undefined, {
+    save: (request) => {
+      requests.push(request);
+      return local(request);
+    },
+  });
+  try {
+    let walk = [stored, added, missing, diskOnly, accented];
+    writer.setWalk(walk);
+    let expected = referenceText(fs.readFileSync(shared, 'utf8'), rows.rows, walk, fs.existsSync);
+    writer.write();
+    await writer.settled();
+    assert.equal(fs.readFileSync(shared, 'utf8'), expected);
+    // The window drops one row, reads a new one, and walks another set. The outside rollout disappears.
+    const [later, laterMeta] = openingRollout(root, 'G-later.jsonl', '/window');
+    rows.delete(added);
+    rows.set(later, laterMeta);
+    walk = [stored, missing, diskOnly, accented, later];
+    writer.setWalk(walk);
+    fs.unlinkSync(outside);
+    expected = referenceText(fs.readFileSync(shared, 'utf8'), rows.rows, walk, fs.existsSync);
+    writer.write();
+    await writer.settled();
+    assert.equal(fs.readFileSync(shared, 'utf8'), expected);
+    assert.deepEqual(
+      requests.map((request) => ({
+        base: request.base,
+        sequence: request.sequence,
+        rows: request.rows.map(([file]) => file),
+        removed: request.removed,
+        walked: request.walked,
+        unwalked: request.unwalked,
+      })),
+      [
+        {
+          base: 0,
+          sequence: 1,
+          rows: [stored, added, missing, accented],
+          removed: [],
+          walked: [stored, added, missing, diskOnly, accented],
+          unwalked: [],
+        },
+        { base: 1, sequence: 2, rows: [later], removed: [added], walked: [later], unwalked: [added] },
+      ],
+    );
+  } finally {
+    writer.dispose();
+  }
+});
+
+test('two saves requested while one runs give one more save with the newest rows', async () => {
+  const root = tempDir('codex-openings-queue-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [first, firstMeta] = openingRollout(root, 'first.jsonl', '/window');
+  const [second, secondMeta] = openingRollout(root, 'second.jsonl', '/window');
+  const [third, thirdMeta] = openingRollout(root, 'third.jsonl', '/window');
+  const rows = heldRows([[first, firstMeta]]);
+  const requests: CodexOpeningsSaveRequest[] = [];
+  let release!: () => void;
+  const local = localCodexOpeningsSave();
+  const save: CodexOpeningsSave = async (request) => {
+    requests.push(request);
+    if (requests.length === 1) await new Promise<void>((resolve) => (release = resolve));
+    return local(request);
+  };
+  const writer = new CodexOpeningsWriter(shared, rows, true, undefined, { save });
+  try {
+    writer.setWalk([first, second, third]);
+    writer.write();
+    rows.set(second, secondMeta);
+    writer.write();
+    rows.set(third, thirdMeta);
+    writer.write();
+    assert.equal(requests.length, 1, 'a save started while another save ran');
+    release();
+    await writer.settled();
+    assert.equal(requests.length, 2, 'the saves requested during a save did not give exactly one more save');
+    assert.deepEqual(
+      requests[1].rows.map(([file]) => file),
+      [second, third],
+    );
+    assert.deepEqual([...(loadCodexOpenings(shared)?.keys() ?? [])], [first, second, third]);
+  } finally {
+    writer.dispose();
+  }
+});
+
+test('a save whose merge gives the text it read leaves the file as it is', async () => {
+  const root = tempDir('codex-openings-unchanged-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [rollout, meta] = openingRollout(root, 'rollout.jsonl', '/window');
+  const rows = new Map([[rollout, meta]]);
+  let replaced = 0;
+  const replace = (temporary: string, target: string) => {
+    replaced++;
+    fs.renameSync(temporary, target);
+  };
+  assert.equal(await saveCodexOpenings(shared, rows, [rollout], replace), true);
+  assert.equal(replaced, 1);
+  assert.equal(await saveCodexOpenings(shared, rows, [rollout], replace), true);
+  assert.equal(replaced, 1, 'a save with nothing to change rewrote the file');
+  assert.deepEqual(fs.readdirSync(root).sort(), ['codex-openings.json', 'rollout.jsonl']);
+  const [next, nextMeta] = openingRollout(root, 'next.jsonl', '/window');
+  assert.equal(await saveCodexOpenings(shared, new Map([...rows, [next, nextMeta]]), [rollout, next], replace), true);
+  assert.equal(replaced, 2);
 });
