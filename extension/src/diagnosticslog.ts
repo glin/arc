@@ -637,9 +637,13 @@ export class HostHealth {
 
 // Sparse startup history remains available with detailed logging disabled.
 export class StartupHistory {
-  private pending: string | null = null;
+  // Records that wait for the writer, in order. A record replaces the last waiting one unless that one is kept. The
+  // records from `completeRender` on are kept, so each late record reaches the file.
+  private readonly pending: { line: string; kept: boolean }[] = [];
   private writing = false;
+  private flushed: Promise<void> = Promise.resolve();
   private stopped = false;
+  private disposed = false;
   private deadline: ReturnType<typeof setTimeout> | null = null;
   private samples: ReturnType<typeof setInterval> | null = null;
   private sampleCount = 0;
@@ -685,6 +689,7 @@ export class StartupHistory {
   }
 
   stage(name: string, at = this.now()): void {
+    if (this.disposed) return;
     if (this.background) {
       // A cold pass can outlast the first draw, so its stages reach a later record.
       if ((name === 'coldPassEnumerated' || name === 'coldPassPrimed') && this.stages[name] === undefined) {
@@ -738,8 +743,10 @@ export class StartupHistory {
     }
   }
 
+  // Records that wait for the writer still reach the file. A stage after this writes nothing.
   dispose(): void {
     if (this.panelStarted !== null && !this.background) this.write('closed-pending');
+    this.disposed = true;
     this.stopSamples();
     if (this.deadline) clearTimeout(this.deadline);
     this.deadline = null;
@@ -763,8 +770,9 @@ export class StartupHistory {
     if (this.stopped) return;
     this.sample();
     const at = this.now();
+    let line: string;
     try {
-      this.pending =
+      line =
         JSON.stringify({
           at: new Date().toISOString(),
           pid: process.pid,
@@ -796,7 +804,15 @@ export class StartupHistory {
     } catch {
       return;
     }
-    if (!this.writing) void this.flush();
+    const last = this.pending.at(-1);
+    if (last && !last.kept) this.pending[this.pending.length - 1] = { line, kept: this.background };
+    else this.pending.push({ line, kept: this.background });
+    if (!this.writing) this.flushed = this.flush();
+  }
+
+  // Resolves when the writer has appended every record that waits for it, or has stopped.
+  written(): Promise<void> {
+    return this.flushed;
   }
 
   private async flush(): Promise<void> {
@@ -810,14 +826,11 @@ export class StartupHistory {
           .map((name) => fs.promises.unlink(path.join(this.directory, name)).catch(() => undefined)),
       );
       const target = path.join(this.directory, diagnosticsLogFileName(Math.round(performance.timeOrigin), process.pid));
-      while (this.pending !== null) {
-        const line = this.pending;
-        this.pending = null;
-        await fs.promises.appendFile(target, line, 'utf8');
-      }
+      for (let next = this.pending.shift(); next; next = this.pending.shift())
+        await fs.promises.appendFile(target, next.line, 'utf8');
     } catch {
       this.stopped = true;
-      this.pending = null;
+      this.pending.length = 0;
     } finally {
       this.writing = false;
     }
