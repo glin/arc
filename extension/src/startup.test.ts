@@ -18298,7 +18298,7 @@ test('a watcher that fails to open during a backstop walk that kept discovery ma
 });
 
 test('a poll refresh and a backstop walk time their synchronous parts as named host steps', async () => {
-  const { baseline, backstop, provider, counters } = settledPollHarness({
+  const { start, poll, backstop, provider, counters, count } = settledPollHarness({
     enumerateRolloutFilesAsync: (
       root: string,
       signal: AbortSignal | undefined,
@@ -18309,7 +18309,10 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
   const steps = vi.spyOn(counters, 'hostStep');
   const names = () => new Set(steps.mock.calls.map(([name]) => name));
   try {
-    await baseline();
+    await start();
+    steps.mockClear();
+    await poll();
+    const heldSteps = names();
     for (const name of [
       'selectedWindow:beforeAwait',
       'repositoryScope:snapshot',
@@ -18317,10 +18320,32 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
       'catalog:reuse',
       'promptAdmission:beforeAwait',
     ])
-      assert.ok(names().has(name), `a poll refresh recorded no ${name} step`);
+      assert.ok(heldSteps.has(name), `the held-catalog refresh recorded no ${name} step`);
+
+    steps.mockClear();
+    await poll();
+    const quietSteps = names();
+    assert.equal(count('poll:quiet'), 1, 'the poll after the held-catalog refresh was not quiet');
+    for (const name of ['repositoryScope:snapshot', 'windowState:publish', 'selectedWindow:beforeAwait'])
+      assert.ok(quietSteps.has(name), `the quiet poll recorded no ${name} step`);
+    for (const name of ['codexWalk:readDirectory', 'catalog:inlineWalk'])
+      assert.ok(!quietSteps.has(name), `the quiet poll recorded a ${name} step`);
+
+    steps.mockClear();
     await backstop();
-    assert.ok(names().has('codexWalk:readDirectory'), 'the backstop walk recorded no codexWalk:readDirectory step');
-    assert.ok(!names().has('catalog:inlineWalk'), 'a refresh walked the sources in one synchronous call');
+    const backstopSteps = names();
+    assert.ok(
+      backstopSteps.has('codexWalk:readDirectory'),
+      'the backstop walk recorded no codexWalk:readDirectory step',
+    );
+    assert.ok(!backstopSteps.has('catalog:inlineWalk'), 'the backstop walked the sources in one synchronous call');
+    assert.equal(
+      steps.mock.calls.filter(([name]) => name === 'repositoryScope:snapshot').length,
+      3,
+      'the backstop did not time each scope snapshot before, during, and after the walk',
+    );
+
+    steps.mockClear();
     provider.allSessions(false, false, undefined, undefined, 'requested:search');
     assert.ok(
       names().has('catalog:inlineWalk'),
