@@ -10,7 +10,7 @@ When a launch specifies a Codex tier, Arc starts a temporary read-only app-serve
 
 Claude and Codex parents both support wrapper markers and fresh `codex exec --json` launches. A Claude parent supplies transcript evidence for shell launches only through its Bash tool. A Codex parent's direct `claude` launch supplies no transcript evidence for a link. [Dispatch evidence](session-discovery.md#dispatch-evidence) defines which launch output qualifies.
 
-`arc run` records the requesting session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` with or without `--arc-dispatch`. It refuses the launch when both variables have values. When neither variable has a value, the receipt has no requester. In that case, only a marker line can link the run. An `arc start` receipt supplies no parent link.
+`arc run` records the requesting session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` with or without `--arc-dispatch`. It refuses the launch when both variables have values. When neither variable has a value, the receipt has no requester. In that case, only a marker line can link the run. The stored `arc start` receipt supplies no parent-link evidence. An accepted `arc start PROVIDER --arc-dispatch` with a session ID prints a marker that can link the session.
 
 Pass `--arc-dispatch` as a separate argument to a wrapper.
 
@@ -47,7 +47,7 @@ Foreground process identity uses Windows creation and command data, Linux boot i
 
 ### Receipts and reports
 
-Arc reserves private directories in the [dispatch receipt store](data-sources.md#source-catalog) before spawning. Bound complete serialized receipts before reservation. Retain activation, requester, policy, prompt digest, completion route, and native argument/command-line digests. Bind prepared file identity before publishing accepted native turn identity. Missing root witnesses recover only matching binding bytes and identity. Observation admission checks complete saved bytes and status metadata. Retry transient publication replacement errors only within the finite deadline.
+Arc reserves a private launch directory in the [dispatch receipt store](data-sources.md#source-catalog) before it starts the worker. Bound complete serialized receipts before reservation. Retain activation, requester, policy, prompt digest, completion route, and native argument/command-line digests. Bind prepared file identity before publishing accepted native turn identity. Missing root witnesses recover only matching binding bytes and identity. Observation admission checks complete saved bytes and status metadata. Retry transient publication replacement errors only within the finite deadline.
 
 Immutable events retain private Markdown report paths and digests. Aliases supply no authoritative bytes. Refresh reads launch-private reports through retained physical identity. Claims and dispositions bind exact events. Receipts supply no usage or billing evidence. Relationship discovery retains reader ownership and original-source cost attribution. [`run.ts`](../cli/src/run.ts) owns dispatch-marker output, separate from worker output.
 
