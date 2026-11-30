@@ -190,8 +190,12 @@ interface McpStartup {
 export const CODEX_DEADLINE_MS = 60_000;
 // Codex starts the removal of Arc's skill root only after an abandoned skill listing ends.
 const CODEX_SKILL_WITHDRAWAL_DEADLINE_MS = 20_000;
-// Bounds each skill listing of a child that continues without Arc's session skill.
+// Bounds the skill listings of one catalog run in a child that continues without Arc's session skill.
 const CODEX_SKIPPED_LISTING_DEADLINE_MS = 15_000;
+// The end of that shared budget, set by the first plain listing of the run.
+interface SkippedListingBudget {
+  deadline?: number;
+}
 
 // Approval verdicts accepted by Codex.
 // The panel sends accept or decline. acceptForSession grants approval for the session. cancel requests a turn stop.
@@ -544,11 +548,12 @@ export class CodexWire {
     const deadline = performance.now() + 15_000;
     this.commandsOpening = true;
     this.skills.clear();
+    const skippedBudget: SkippedListingBudget = {};
     try {
       let commands: PromptEntry[];
       do {
         if (this.sessionSkills) this.skillRefreshAgain = false;
-        commands = await this.commandCatalog(false, deadline);
+        commands = await this.commandCatalog(false, deadline, skippedBudget);
       } while (this.sessionSkills && this.skillRefreshAgain && !this.closed);
       this.emit({ kind: 'ready', commands, commandOutcome: 'success' });
       return commands;
@@ -567,13 +572,21 @@ export class CodexWire {
     }
   }
 
-  private async commandCatalog(forceReload: boolean, deadline: number): Promise<PromptEntry[]> {
+  private async commandCatalog(
+    forceReload: boolean,
+    deadline: number,
+    skippedBudget: SkippedListingBudget,
+  ): Promise<PromptEntry[]> {
     const commands: PromptEntry[] = CODEX_COMMANDS.map((command) => ({ ...command }));
     let result: Json;
     if (this.sessionSkills && !this.optionalUnsupported && !this.optionalSkipped) {
       result = await this.sessionSkillCatalog(deadline);
     } else if (this.optionalSkipped) {
       // A skipped child never registers Arc's root, so it lists the skills Codex already knows.
+      // The plain listings of one refresh run share one budget, so repeated skill notifications cannot hold prompts.
+      skippedBudget.deadline ??= performance.now() + CODEX_SKIPPED_LISTING_DEADLINE_MS;
+      const remaining = skippedBudget.deadline - performance.now();
+      if (remaining <= 0) throw new NoAnswer('Codex did not list its skills in time.');
       const reload = forceReload && !this.skippedReloadDone;
       this.skippedReloadDone = false;
       result = await this.request(
@@ -581,7 +594,7 @@ export class CodexWire {
         { cwds: [this.cwd], ...(reload ? { forceReload: true } : {}) },
         undefined,
         undefined,
-        CODEX_SKIPPED_LISTING_DEADLINE_MS,
+        remaining,
       );
     } else {
       result = await this.request('skills/list', {
@@ -596,11 +609,12 @@ export class CodexWire {
         const skill = obj(entry);
         const name = skill && str(skill.name);
         const path = skill && str(skill.path);
-        // In a skipped child Arc's root is not registered, so an entry at the bundled definition is the owner's own.
+        // A skipped child that never sent a registration holds no root of Arc's, so an entry at the bundled
+        // definition is the owner's own. After a registration the entry can come from Arc's root.
         if (
           this.sessionSkills &&
           path &&
-          !this.optionalSkipped &&
+          !(this.optionalSkipped && !this.optionalRootsAttempted) &&
           !this.optionalAdmitted &&
           !this.optionalNativeExact &&
           canonicalToolPath(path) === canonicalToolPath(this.sessionSkills.release.codexDefinition)
@@ -724,17 +738,27 @@ export class CodexWire {
       if (!this.optionalRoots) {
         // A registration that the spent budget keeps from leaving Arc leaves no root to remove.
         pending = 'skills/extraRoots/set';
-        if (performance.now() >= deadline) throw new NoAnswer('Codex did not finish loading its skills in time.');
+        // One reading of the clock decides between the skip and the write, so a registration never fails unsent.
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new NoAnswer('Codex did not finish loading its skills in time.');
         // From this write onward, failed acknowledgement leaves root ownership uncertain.
         this.optionalRootsAttempted = true;
         this.optionalRoots = true;
         let response: Json;
         try {
-          response = await optionalRequest('skills/extraRoots/set', { extraRoots: [selected.release.codexRoot] });
+          response = await this.request(
+            'skills/extraRoots/set',
+            { extraRoots: [selected.release.codexRoot] },
+            undefined,
+            undefined,
+            remaining,
+            true,
+          );
         } catch (error) {
           if (error instanceof RequestRefused && error.code === -32601) this.optionalRoots = false;
           throw error;
         }
+        if (performance.now() >= deadline) throw new NoAnswer('Codex did not finish loading its skills in time.');
         if (Object.keys(response).length) throw new Error('Codex did not confirm the Arc session skill.');
         this.optionalRootsAcknowledged = true;
       }
@@ -797,10 +821,12 @@ export class CodexWire {
     }
     const refresh = async () => {
       const deadline = performance.now() + 15_000;
+      // A pass that finds this budget spent fails without a request and ends the run.
+      const skippedBudget: SkippedListingBudget = {};
       do {
         this.skillRefreshAgain = false;
         try {
-          const commands = await this.commandCatalog(true, deadline);
+          const commands = await this.commandCatalog(true, deadline, skippedBudget);
           if (!this.closed && (!this.sessionSkills || !this.skillRefreshAgain)) {
             this.emit({ kind: 'commands', commands, commandOutcome: 'success' });
           }
