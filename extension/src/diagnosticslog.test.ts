@@ -738,6 +738,39 @@ test('startup history keeps the first restore and the first sweep after the star
   }
 });
 
+test('startup history replaces a waiting background completion with the cold pass completion', async () => {
+  const directory = tempDir('startup-waiting-cold-pass');
+  let clock = 20;
+  const history = new StartupHistory(
+    directory,
+    () => ({}),
+    () => clock,
+    0,
+  );
+  try {
+    // The writer waits for the directory before it takes the first record.
+    history.stage('completeRender');
+    clock = 30;
+    history.stage('coldPassEnumerated');
+    clock = 40;
+    history.stage('coldPassPrimed');
+    await history.written();
+    const records = fs.readdirSync(directory).flatMap((file) => readLines(path.join(directory, file)));
+    assert.deepEqual(
+      records.map((line) => line.outcome),
+      ['cold-pass-complete'],
+    );
+    assert.deepEqual(records[0].stages, {
+      activation: 0,
+      completeRender: 20,
+      coldPassEnumerated: 30,
+      coldPassPrimed: 40,
+    });
+  } finally {
+    history.dispose();
+  }
+});
+
 test('a disposed startup history finishes its waiting records and writes no later stage', async () => {
   const directory = tempDir('startup-disposed-stages');
   vi.useFakeTimers();
