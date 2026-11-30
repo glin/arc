@@ -541,31 +541,37 @@ test('the saved snapshot carries refresh stages, discovery, decisions, row posts
   ]);
 });
 
-test('the loop delay measures read milliseconds from the extension host loop', async () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
-  // The histogram measures from its first sample, so a delay before that sample counts nowhere.
-  await vi.waitFor(() => assert.ok(counters.snapshot().loopDelay), { timeout: 5_000, interval: 10 });
-  // Hold the loop so the histogram records one long delay.
-  const blockedUntil = Date.now() + 60;
-  while (Date.now() < blockedUntil);
-  await vi.waitFor(
-    () => {
-      const delay = counters.snapshot().loopDelay;
-      assert.ok(delay && delay.maxMs >= 40, JSON.stringify(delay));
+// An event loop delay histogram whose readings the test sets, in nanoseconds.
+function histogram(readings = { count: 0, max: 0, p99: 0 }) {
+  return {
+    readings,
+    enable: () => true,
+    disable: () => true,
+    get count() {
+      return readings.count;
     },
-    { timeout: 5_000, interval: 10 },
-  );
-  const { maxMs, p99Ms } = counters.snapshot().loopDelay!;
-  assert.ok(maxMs < 10_000, `the maximum read ${maxMs}, which is not milliseconds`);
-  assert.ok(p99Ms > 0 && p99Ms <= maxMs, `the 99th percentile read ${p99Ms}`);
+    get max() {
+      return readings.max;
+    },
+    percentile: (percentile: number) => (percentile === 99 ? readings.p99 : Number.NaN),
+  };
+}
+
+test('the loop delay measures read milliseconds from the histogram of the extension host loop', () => {
+  const loop = histogram();
+  const counters = new PanelPerformanceCounters(1_000, 'window-a', undefined, undefined, loop);
+  // The histogram measures from its first sample, so it gives no delay before that sample.
+  assert.equal(counters.snapshot().loopDelay, null);
+  Object.assign(loop.readings, { count: 3, max: 60_500_000, p99: 40_250_000 });
+  assert.deepEqual(counters.snapshot().loopDelay, { maxMs: 60.5, p99Ms: 40.25 });
   const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
     counters: { loopDelay: unknown };
   };
-  assert.deepEqual(Object.keys(projected.counters.loopDelay as object).sort(), ['maxMs', 'p99Ms']);
+  assert.deepEqual(projected.counters.loopDelay, { maxMs: 60.5, p99Ms: 40.25 });
 });
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
-// its due time. No histogram sample is needed, because the kept delays do not depend on it.
+// its due time. The histogram holds no sample, because the kept delays do not depend on it.
 function lateTicks() {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const clock = { at: 0 };
@@ -576,7 +582,9 @@ function lateTicks() {
       'window-a',
       { enabled: () => false, emit: () => {} },
       () => clock.at,
+      histogram(),
     );
+    counters.startLoopDelayTimer();
   } catch (error) {
     vi.useRealTimers();
     throw error;
@@ -622,7 +630,6 @@ test('a capture before the first histogram sample keeps the loop delays', () => 
   try {
     tick(2_000);
     const snapshot = counters.snapshot();
-    // The histogram takes no sample while the test holds the thread.
     assert.equal(snapshot.loopDelay, null);
     const projected = projectPerformanceDiagnostics(state(snapshot), 2_000) as {
       counters: { loopDelay: unknown; largestLoopDelays: { delayMs: number }[] };
@@ -648,14 +655,18 @@ test('a loop delay names the stage with the latest time at or before its end whe
     counters.adoptStartupStage('panelOpened', 5_000);
     counters.recordStartup('firstCard', 5_000);
     tick(2_000);
-    // Stages recorded last: one after both delays, and one before both.
+    tick(2_000);
+    // Stages recorded last: one between the second and the third delay, one before every delay, and one at the exact
+    // time of the third.
     counters.recordStartup('completeRender', 6_500);
     counters.recordStartup('catalogReady', 200);
+    counters.adoptStartupStage('coldPassPrimed', 9_000);
     assert.deepEqual(
       largest().map((delay) => [delay.atMs, delay.afterStage]),
       [
         [3_000, 'relationshipsStarted'],
         [6_000, 'firstCard'],
+        [9_000, 'coldPassPrimed'],
       ],
     );
     // The capture's stage list holds the milestones and the stages of the startup history that it names.
