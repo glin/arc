@@ -704,16 +704,17 @@ const keyForm = (file: string) => {
 };
 // Worker code that posts each filesystem call whose first argument names `id`.
 const fileCallProbe = (id: string) =>
-  `const probeFs=require('node:fs'),probePort=require('node:worker_threads').parentPort;for(const name of ['lstatSync','statSync','openSync','opendirSync','readFileSync','existsSync','realpathSync','unlinkSync']){const original=probeFs[name];const wrapped=function(file,...rest){if(String(file).includes(${JSON.stringify(id)}))probePort.postMessage({repeatedCoverage:'touched '+name+' '+String(file)});return original.call(this,file,...rest)};if(original.native)wrapped.native=original.native;probeFs[name]=wrapped;}`;
+  `const probeFs=require('node:fs'),probePort=require('node:worker_threads').parentPort;for(const name of ['lstatSync','statSync','openSync','opendirSync','readFileSync','existsSync','realpathSync','unlinkSync']){const original=probeFs[name];const wrapped=function(file,...rest){if(String(file).includes(${JSON.stringify(id)}))probePort.postMessage({repeatedCoverage:'touched '+name+' '+String(file)});return original.call(this,file,...rest)};if(original.native){const native=original.native;wrapped.native=function(file,...rest){if(String(file).includes(${JSON.stringify(id)}))probePort.postMessage({repeatedCoverage:'touched '+name+'.native '+String(file)});return native.call(this,file,...rest)};}probeFs[name]=wrapped;}`;
 
 // What a settled reply of a fresh worker shows a reader of the session list: the links, the child rows, the dispatched figures
 // and whether the reply settles and proves the store. `indexed` names the launches whose keys the worker writes before it
-// stops. `code` runs before the worker source, and `heard` receives what it posts.
+// stops, and the worker also stops only once `until` passes. `code` runs before the worker source, and `heard` receives what
+// it posts.
 async function settledReceiptView(
   home: string,
   catalog: import('./transcript').SessionFile[],
   roots: string[],
-  options: { indexed?: string[]; code?: string; heard?: (message: string) => void } = {},
+  options: { indexed?: string[]; until?: () => void; code?: string; heard?: (message: string) => void } = {},
 ) {
   const worker = new ProgressiveWorker(
     `process.env.ARC_HOME=${JSON.stringify(home)};${quietReceiptClock()}${options.code ?? ''}` + source,
@@ -721,19 +722,9 @@ async function settledReceiptView(
     options.heard,
   );
   try {
-    const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
-    // The counts of every reply of the pass, since a pass can take more than one reply.
-    const counts = { receiptLaunchesRead: 0, receiptLaunchesRejectedAtRequester: 0, receiptLaunchesSkippedByScope: 0 };
-    let result: ProgressiveResult | null = null;
-    for (let pass = 0; pass < 100; pass++) {
-      result = await worker.run(request, 1, new AbortController().signal);
-      const charges = (result?.value as { charges?: Partial<typeof counts> } | undefined)?.charges;
-      for (const key of Object.keys(counts) as Array<keyof typeof counts>) counts[key] += charges?.[key] ?? 0;
-      if (result?.value.kind === 'claude-children' && result.value.continuation) continue;
-      if (result?.value.kind !== 'claude-children-progress') break;
-    }
-    if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+    const { result, counts } = await settledReceiptReply(worker, catalog, roots, 1);
     if (options.indexed) await indexedReceiptKeys(home, options.indexed);
+    if (options.until) await vi.waitFor(options.until, { timeout: 10_000, interval: 10 });
     const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
     return {
       view: {
@@ -750,6 +741,32 @@ async function settledReceiptView(
   } finally {
     worker.stop();
   }
+}
+// The complete reply of a discovery pass for `roots`, with the receipt counts of every reply of the pass, since a pass can
+// take more than one reply.
+async function settledReceiptReply(
+  worker: ProgressiveWorker,
+  catalog: import('./transcript').SessionFile[],
+  roots: string[],
+  generation: number,
+) {
+  const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
+  const counts = {
+    receiptLaunchesRead: 0,
+    receiptLaunchesRejectedAtRequester: 0,
+    receiptLaunchesSkippedByScope: 0,
+    receiptScanReuses: 0,
+  };
+  let result: ProgressiveResult | null = null;
+  for (let pass = 0; pass < 100; pass++) {
+    result = await worker.run(request, generation, new AbortController().signal);
+    const charges = (result?.value as { charges?: Partial<typeof counts> } | undefined)?.charges;
+    for (const key of Object.keys(counts) as Array<keyof typeof counts>) counts[key] += charges?.[key] ?? 0;
+    if (result?.value.kind === 'claude-children' && result.value.continuation) continue;
+    if (result?.value.kind !== 'claude-children-progress') break;
+  }
+  if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+  return { result: result as ProgressiveResult & { value: { kind: 'claude-children' } }, counts };
 }
 
 // A window's catalog holds only sessions whose working folder lies in its repository scope, so the session that a launch in
@@ -1018,6 +1035,172 @@ test('a forged key index entry gives no link', async () => {
   assert.deepEqual(receiptParents(result.references), []);
   assert.equal(counts.receiptLaunchesSkippedByScope, 2);
   assert.equal(counts.receiptLaunchesRejectedAtRequester, 1, 'the unmatched launch was not read');
+});
+
+// The entry of each launch in the key index file, as its three paths or -1.
+function indexedPaths(home: string) {
+  const index = JSON.parse(fs.readFileSync(path.join(home, 'cache', 'dispatch-keys.json'), 'utf8')) as {
+    store: string;
+    keys: string[];
+    launches: Record<string, [number, number, number] | -1>;
+  };
+  return new Map(
+    Object.entries(index.launches).map(([launchId, entry]) => [
+      launchId,
+      entry === -1 ? -1 : entry.map((position) => index.keys[position]),
+    ]),
+  );
+}
+const keyPaths = (folder: string) => [keyForm(folder), keyForm(folder), writtenKeyPath(folder, process.platform)];
+
+test.each(['a child row that leaves the catalog', 'unchanged catalog rows'] as const)(
+  'removing the root of another repository reads none of its launches and drops their links, with %s',
+  async (variant) => {
+    const two = twoRepositoryReceipts('receipt-keys-shrink-');
+    const touched: string[] = [];
+    const worker = new ProgressiveWorker(
+      `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}${fileCallProbe(two.launchB)}` +
+        source,
+      undefined,
+      (message) => {
+        if (message.startsWith('touched ')) touched.push(message);
+      },
+    );
+    try {
+      const first = await settledReceiptReply(worker, two.catalog, [two.a, two.b], 1);
+      assert.equal(receiptParents(first.result.value.references).length, 2);
+      await indexedReceiptKeys(two.fx.home, [two.launchA, two.launchB]);
+      touched.length = 0;
+      const catalog = variant === 'unchanged catalog rows' ? two.catalog : [two.fx.parent, two.inA];
+      const second = await settledReceiptReply(worker, catalog, [two.a], 2);
+      assert.equal(second.counts.receiptScanReuses, 1, 'the second request did not reuse the kept scan');
+      assert.deepEqual(touched, []);
+      assert.deepEqual(receiptParents(second.result.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+      assert.equal(second.counts.receiptLaunchesSkippedByScope, 1);
+      assert.equal(second.counts.receiptLaunchesRead, 0);
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
+test('a complete listing that lacks an indexed launch drops it from the key index when the pass adds no entry', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-prune-');
+  await settledReceiptView(two.fx.home, two.catalog, [two.a], { indexed: [two.launchA, two.launchB] });
+  for (const name of fs.readdirSync(two.fx.receipts.root))
+    if (name.startsWith(two.launchB)) fs.rmSync(path.join(two.fx.receipts.root, name), { recursive: true });
+  ageReceiptStore(two.fx);
+  // The window of b skips the launch of a by its entry, so the pass reads no launch and adds no entry.
+  const { counts } = await settledReceiptView(two.fx.home, [two.fx.parent], [two.b], {
+    until: () =>
+      assert.deepEqual([...indexedPaths(two.fx.home).keys()], [two.launchA], 'the index kept the removed launch'),
+  });
+  assert.equal(counts.receiptLaunchesSkippedByScope, 1);
+});
+
+test('a verified read replaces a key index entry whose paths differ', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-replace-');
+  const b = { repository: keyForm(two.b), folder: keyForm(two.b), written: writtenKeyPath(two.b, process.platform) };
+  assert.equal(
+    two.fx.receipts.writeKeyIndex(
+      new Map([
+        [two.launchA, b],
+        [two.launchB, b],
+      ]),
+    ),
+    true,
+  );
+  // A window of both repositories reads the launch of a, whose entry names b.
+  await settledReceiptView(two.fx.home, two.catalog, [two.a, two.b], {
+    until: () => assert.deepEqual(indexedPaths(two.fx.home).get(two.launchA), keyPaths(two.a)),
+  });
+  // A window of a alone then reads and links it.
+  const { result } = await settledReceiptView(two.fx.home, two.catalog, [two.a]);
+  assert.deepEqual(receiptParents(result.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+});
+
+test('an indexing whose store is replaced after the complete reply writes no key of the old store', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-replaced-');
+  const other = receiptDispatchFixture(path.join(two.root, 'other'), 'claude', 'codex');
+  const replacement = other.launch(other.parent, other.child).launchId;
+  ageReceiptStore(other);
+  const replaced = other.receipts.storeIdentity();
+  const store = two.fx.receipts.root;
+  // The first key resolution of a launch folder runs after the complete reply. There the worker moves the other store into
+  // the place of the store that the scan read. The worker also posts the text of each write of the key index.
+  const marker = path.join(two.a, '.git');
+  const code =
+    `const swapFs=require('node:fs'),swapPort=require('node:worker_threads').parentPort;let swapped=false;` +
+    `const swapStat=swapFs.statSync;swapFs.statSync=function(file,...rest){if(!swapped&&String(file)===${JSON.stringify(marker)}){swapped=true;` +
+    `swapFs.renameSync(${JSON.stringify(store)},${JSON.stringify(`${store}.old`)});swapFs.renameSync(${JSON.stringify(other.receipts.root)},${JSON.stringify(store)});` +
+    `swapPort.postMessage({repeatedCoverage:'store-replaced'});}return swapStat.call(this,file,...rest)};` +
+    `const swapRename=swapFs.renameSync;swapFs.renameSync=function(from,to,...rest){if(String(to).endsWith('dispatch-keys.json'))` +
+    `swapPort.postMessage({repeatedCoverage:'index-written '+swapFs.readFileSync(from,'utf8')});return swapRename.call(this,from,to,...rest)};`;
+  const heard: string[] = [];
+  const worker = new ProgressiveWorker(
+    `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}${code}` + source,
+    undefined,
+    (message) => heard.push(message),
+  );
+  try {
+    await settledReceiptReply(worker, two.catalog, [two.root], 1);
+    await vi.waitFor(() => assert.ok(heard.includes('store-replaced')), { timeout: 10_000, interval: 10 });
+    // The next request reads the replacement store from its first entry and indexes its launch.
+    await settledReceiptReply(worker, [...two.catalog, other.parent, other.child], [two.root], 2);
+    const writes = () =>
+      heard
+        .filter((message) => message.startsWith('index-written '))
+        .map((message) => JSON.parse(message.slice('index-written '.length)) as { store: string; launches: object });
+    await vi.waitFor(() => assert.ok(writes().some((index) => replacement in index.launches)), {
+      timeout: 10_000,
+      interval: 10,
+    });
+    for (const index of writes())
+      for (const launchId of [two.launchA, two.launchB])
+        assert.ok(
+          !(index.store === replaced && launchId in index.launches),
+          'a key of the old store names the new one',
+        );
+  } finally {
+    worker.stop();
+  }
+});
+
+test('the indexing resolves at most 64 distinct folders in one turn and takes one real path for each', async () => {
+  const root = tempDir('receipt-keys-slices-');
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  const folders = path.join(root, 'folders');
+  const requester = { ...fx.parent, sessionId: 'eeeeeeee-1111-2222-3333-444444444444' };
+  const launches: string[] = [];
+  for (let index = 0; index < 130; index++) {
+    const folder = path.join(folders, `f${index}`);
+    fs.mkdirSync(folder, { recursive: true });
+    launches.push(fx.launch(requester, fx.child, true, false, 0, folder).launchId);
+  }
+  ageReceiptStore(fx);
+  // Each event-loop turn that a deferred callback starts has its own number. The worker posts the turn of each real path
+  // of a launch folder.
+  const code =
+    `const sliceFs=require('node:fs'),slicePort=require('node:worker_threads').parentPort;let sliceTurn=0;` +
+    `const sliceImmediate=globalThis.setImmediate;globalThis.setImmediate=function(callback,...rest){return sliceImmediate(function(...values){sliceTurn++;return callback(...values)},...rest)};` +
+    `const sliceReal=sliceFs.realpathSync.native;sliceFs.realpathSync.native=function(file,...rest){if(String(file).startsWith(${JSON.stringify(folders)}))` +
+    `slicePort.postMessage({repeatedCoverage:'resolved '+sliceTurn+' '+String(file)});return sliceReal.call(this,file,...rest)};`;
+  const resolved: Array<[string, string]> = [];
+  await settledReceiptView(fx.home, fx.catalog, [root], {
+    indexed: launches,
+    code,
+    heard: (message) => {
+      const match = /^resolved (\d+) (.*)$/.exec(message);
+      if (match) resolved.push([match[1], match[2]]);
+    },
+  });
+  const files = resolved.map(([, file]) => file);
+  assert.equal(files.length, 130, 'a folder took more than one real path');
+  assert.equal(new Set(files).size, 130);
+  const turns = new Map<string, number>();
+  for (const [turn] of resolved) turns.set(turn, (turns.get(turn) ?? 0) + 1);
+  assert.ok(turns.size >= 3, `the indexing resolved 130 folders in ${turns.size} turns`);
+  assert.ok(Math.max(...turns.values()) <= 64, `one turn resolved ${Math.max(...turns.values())} folders`);
 });
 
 // The receipt scan resumes across continuations, so the step allowance of one request sets how many replies one scan takes.
