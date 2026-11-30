@@ -7724,6 +7724,7 @@ test('discovery admission coalesces the waiter and keeps selected reads independ
 
 test('a worker request and its reply each run as a named host step', async () => {
   const steps: string[] = [];
+  let pendingCountsInReplyStep: [number, number] | undefined;
   const posts = vi.spyOn(Worker.prototype, 'postMessage');
   const worker = new ProgressiveWorker(
     `const p=require('node:worker_threads').parentPort;p.on('message',m=>{if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}}});});`,
@@ -7737,10 +7738,12 @@ test('a worker request and its reply each run as a named host step', async () =>
     // Each name carries the number of posts to the worker thread inside its step.
     <T>(name: string, run: () => T): T => {
       const before = posts.mock.calls.length;
+      const pendingBefore = name === 'workerMessage:metadata' ? worker.snapshot().pendingCount : undefined;
       try {
         return run();
       } finally {
         steps.push(`${name} posts ${posts.mock.calls.length - before}`);
+        if (pendingBefore !== undefined) pendingCountsInReplyStep = [pendingBefore, worker.snapshot().pendingCount];
       }
     },
   );
@@ -7752,6 +7755,7 @@ test('a worker request and its reply each run as a named host step', async () =>
     );
     assert.equal(reply?.value.kind, 'stale');
     assert.deepEqual(steps, ['workerPost:metadata posts 1', 'workerMessage:metadata posts 0']);
+    assert.deepEqual(pendingCountsInReplyStep, [1, 0]);
   } finally {
     worker.stop();
     posts.mockRestore();
