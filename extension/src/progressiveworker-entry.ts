@@ -142,6 +142,7 @@ import {
   dispatchRevisionModifiedAt,
   dispatchStartupRevision,
   joinedStoreRevision,
+  sameDispatchLaunchKey,
   type DispatchLaunchKey,
   type DispatchRelationshipStop,
   type DispatchRootNames,
@@ -349,19 +350,35 @@ interface ReceiptScan {
   // ended without a link in the completed scan. A fresh scan holds none.
   reuseClasses: Map<string, boolean>;
   // Each launch that the scope of the scan skipped without a read. A scope change reads again each one that it no longer skips.
+  // No launch is both skipped and visited.
   skipped: Set<string>;
   // The repository key and the folder of each repository root of the scan, in key form, and those roots as JSON.
   scopeKeys: string[];
   scopeRoots: string;
-  // The skips since the consumer last counted them.
-  skips: number;
-  // The listing whose names `rootNames` holds. Only a complete listing drops a launch from the key index.
-  rootListing: { complete: boolean };
+  // Each launch that entered the skipped set since the consumer last counted skips, and the launches whose read the scan
+  // recorded since then. A launch of both sets counts as read only.
+  skips: Set<string>;
+  passReads: Set<string>;
+  // The launch that the store iterator reads, from its scope check to its final step.
+  reading?: string;
+  // The listing whose names `rootNames` holds. Only a complete listing changes the key index.
+  rootListing: ReceiptListing;
 }
 let receiptScan: ReceiptScan | null = null;
-// The key index of a receipt store, by launch ID, loaded when a scan opens at the first store entry. A launch that it lacks
-// is read in full.
-let receiptKeys: { store: string; launches: Map<string, DispatchLaunchKey> } | null = null;
+// A listing of the store root. `order` grows with each listing of the worker, so a later listing has a higher one. `index` is
+// the key index revision from before the listing started.
+interface ReceiptListing extends DispatchRootNames {
+  order: number;
+  index: string | null;
+}
+let receiptListings = 0;
+function receiptListing(store: DispatchReceipts): ReceiptListing {
+  return { names: new Map(), complete: false, order: ++receiptListings, index: store.keyIndexRevision() };
+}
+// The key index of a receipt store, by launch ID, loaded when a scan opens at the first store entry and replaced by each
+// merge with the file. A launch that it lacks is read in full. `reconciled` is the order of the newest listing that a merge
+// used.
+let receiptKeys: { store: string; launches: Map<string, DispatchLaunchKey>; reconciled: number } | null = null;
 // What the reads of launches that reached the receipt parse found, by launch ID. The worker resolves and records them after
 // a complete reply.
 const pendingReceiptKeys = new Map<string, { store: string; keyed: { cwd: string } | 'never' }>();
@@ -371,8 +388,8 @@ let receiptScanOpenings = 0;
 const RECEIPT_INDEX_FOLDERS = 64;
 // The indexing that resolves the pending keys of one store after a complete reply, one slice for each turn. `store` is the
 // identity of the store that the scan read, and `openings` the count of scan openings when the indexing started. `queue`
-// holds the reads that wait for their folders, and `entries` the keys that the indexing resolved. `listed` holds the IDs of
-// the last complete listing of the store root.
+// holds the reads that wait for their folders, and `entries` the keys that the indexing resolved. `listing` is the newest
+// complete listing of the store root that the indexing took.
 interface ReceiptIndexing {
   store: string;
   receipts: DispatchReceipts;
@@ -381,7 +398,7 @@ interface ReceiptIndexing {
   queue: Array<[string, { cwd: string } | 'never']>;
   folders: Map<string, DispatchLaunchKey | undefined>;
   entries: Map<string, DispatchLaunchKey>;
-  listed: ReadonlySet<string> | undefined;
+  listing: ReceiptListing | undefined;
 }
 let receiptIndexing: ReceiptIndexing | null = null;
 // True when the scope of a scan skips a launch. A launch that the index lacks is read. A launch that never links is skipped.
@@ -392,67 +409,93 @@ function receiptLaunchSkipped(scan: ReceiptScan, launchId: string): boolean {
   if (key === undefined) return false;
   return key === null || !relatesToScope([key.repository, key.folder, key.written], scan.scopeKeys);
 }
-// Records a skipped launch. The scan holds nothing else of it, so it owes no read, waits for no read, holds no link and never
-// counts as deleted. A launch counts once each time it enters the skipped set.
-function skipReceiptLaunch(scan: ReceiptScan, launchId: string): void {
-  if (!scan.skipped.has(launchId)) scan.skips++;
-  scan.skipped.add(launchId);
-  for (const held of [
-    scan.launches,
-    scan.references,
-    scan.startups,
-    scan.stops,
-    scan.unread,
-    scan.absent,
-    scan.reuseRetries,
-    scan.reuseClasses,
-  ])
-    held.delete(launchId);
-  for (const held of [scan.owed, scan.visited, scan.read, scan.cacheLaunches]) held.delete(launchId);
-  if (scan.retries.includes(launchId)) scan.retries = scan.retries.filter((id) => id !== launchId);
-  if (scan.retryId === launchId) {
-    scan.retry?.return(null);
-    scan.retry = null;
-    scan.retryId = undefined;
+// Moves a launch of a scan between the skipped set and the read state. Every path that skips a launch, sends a skipped launch
+// to be read or records a read goes through it, so no launch is both skipped and visited. A skipped launch holds nothing
+// else in the scan: it owes no read, waits for no read, holds no link and never counts as deleted. `retry` takes a launch
+// out of the skipped set and sends it to be read again. `read` records the final step of a read. A launch counts as skipped
+// once each time it enters the skipped set, unless the scan recorded its read since the consumer last counted skips.
+function moveReceiptLaunch(scan: ReceiptScan, launchId: string, state: 'skipped' | 'retry' | 'read'): void {
+  if (state === 'skipped') {
+    if (!scan.skipped.has(launchId) && !scan.passReads.has(launchId)) scan.skips.add(launchId);
+    scan.skipped.add(launchId);
+    for (const held of [
+      scan.launches,
+      scan.references,
+      scan.startups,
+      scan.stops,
+      scan.unread,
+      scan.absent,
+      scan.reuseRetries,
+      scan.reuseClasses,
+    ])
+      held.delete(launchId);
+    for (const held of [scan.owed, scan.visited, scan.read, scan.cacheLaunches]) held.delete(launchId);
+    if (scan.retries.includes(launchId)) scan.retries = scan.retries.filter((id) => id !== launchId);
+    if (scan.retryId === launchId) {
+      scan.retry?.return(null);
+      scan.retry = null;
+      scan.retryId = undefined;
+    }
+    return;
+  }
+  scan.skipped.delete(launchId);
+  if (state === 'retry') {
+    retryReceiptLaunch(scan, launchId);
+    return;
+  }
+  scan.skips.delete(launchId);
+  scan.passReads.add(launchId);
+  scan.visited.add(launchId);
+  scan.read.add(launchId);
+}
+// Counts the skips of a scan since the consumer last counted them.
+function countReceiptSkips(scan: ReceiptScan, charges: DiscoveryCharges): void {
+  charges.receiptLaunchesSkippedByScope! += scan.skips.size;
+  scan.skips.clear();
+  scan.passReads.clear();
+}
+// The launches that a scan holds: each skipped, visited or waiting launch, and the launch of each read in progress.
+function heldReceiptLaunches(scan: ReceiptScan): Set<string> {
+  const held = new Set([...scan.skipped, ...scan.visited, ...scan.retries]);
+  for (const launchId of [scan.retryId, scan.reading]) if (launchId !== undefined) held.add(launchId);
+  return held;
+}
+// Classifies again each named launch that a scan holds. A launch that the scope now skips enters the skipped set. A skipped
+// launch that the scope no longer skips is read before the scan completes.
+function classifyReceiptLaunches(scan: ReceiptScan, launchIds: Iterable<string>): void {
+  const held = heldReceiptLaunches(scan);
+  for (const launchId of launchIds) {
+    if (!held.has(launchId)) continue;
+    if (receiptLaunchSkipped(scan, launchId)) moveReceiptLaunch(scan, launchId, 'skipped');
+    else if (scan.skipped.has(launchId)) moveReceiptLaunch(scan, launchId, 'retry');
   }
 }
 // Sets the scope of a scan from repository roots. The same roots keep the scope with no file call. New roots classify each
-// launch of the scan again. A skipped launch that the new scope does not skip is read again before the scan completes. A
-// visited or waiting launch that the new scope skips leaves the scan as a skipped launch.
+// launch of the scan again, including the launch of a read in progress.
 function rescopeReceiptScan(scan: ReceiptScan, roots: readonly string[]): void {
   const json = JSON.stringify(roots);
   if (json === scan.scopeRoots) return;
   scan.scopeRoots = json;
   scan.scopeKeys = repositoryScopeKeys(roots, scan.store.platform);
-  const launches = new Set([...scan.skipped, ...scan.visited, ...scan.retries]);
-  if (scan.retryId !== undefined) launches.add(scan.retryId);
-  for (const launchId of launches) {
-    const skip = receiptLaunchSkipped(scan, launchId);
-    if (skip && !scan.skipped.has(launchId)) skipReceiptLaunch(scan, launchId);
-    else if (!skip && scan.skipped.has(launchId)) {
-      scan.skipped.delete(launchId);
-      retryReceiptLaunch(scan, launchId);
-    }
-  }
+  classifyReceiptLaunches(scan, heldReceiptLaunches(scan));
 }
-// Starts the indexing of the pending keys of a store after a complete reply. A complete listing of the store root that
-// lacks an indexed launch starts it too, so the index drops that launch. Indexing that runs for the same store and the same
-// scan opening takes the new reads and the new listing.
+// Starts the indexing of the pending keys of a store after a complete reply. A complete listing of the store root that is
+// newer than the listing of the last merge starts it too, so the merge can drop the launches that the listing lacks.
+// Indexing that runs for the same store and the same scan opening takes the new reads and the new listing.
 function indexReceiptKeys(scan: ReceiptScan, scope: string): void {
   const store = scan.storeIdentity;
   const pending = [...pendingReceiptKeys].filter(([, value]) => value.store === store);
   for (const [launchId] of pending) pendingReceiptKeys.delete(launchId);
-  const names = scan.rootListing.complete ? scan.rootNames : undefined;
-  const indexed = receiptKeys?.store === store ? receiptKeys.launches : undefined;
-  const pruned = !!names && !!indexed && [...indexed.keys()].some((launchId) => !names.has(launchId));
+  const listing = scan.rootListing.complete ? scan.rootListing : undefined;
+  const fresh = !!listing && receiptKeys?.store === store && listing.order > receiptKeys.reconciled;
   const running = receiptIndexing?.store === store && receiptIndexing.openings === receiptScanOpenings;
-  if (!pending.length && !pruned && !(running && names)) return;
-  const listed = names ? new Set(names.keys()) : undefined;
+  if (!pending.length && !fresh) return;
   const queue = pending.map(([launchId, { keyed }]): [string, { cwd: string } | 'never'] => [launchId, keyed]);
   if (running) {
-    receiptIndexing!.queue.push(...queue);
-    receiptIndexing!.listed = listed ?? receiptIndexing!.listed;
-    receiptIndexing!.scope = scope;
+    const job = receiptIndexing!;
+    job.queue.push(...queue);
+    if (listing && (!job.listing || listing.order > job.listing.order)) job.listing = listing;
+    job.scope = scope;
     return;
   }
   const job: ReceiptIndexing = {
@@ -463,15 +506,26 @@ function indexReceiptKeys(scan: ReceiptScan, scope: string): void {
     queue,
     folders: new Map(),
     entries: new Map(),
-    listed,
+    listing,
   };
   receiptIndexing = job;
   setImmediate(() => indexReceiptSlice(job));
 }
+// The newest complete listing of the store root of an indexing that the worker holds.
+function newestReceiptListing(job: ReceiptIndexing): ReceiptListing | undefined {
+  let newest: ReceiptListing | undefined;
+  for (const listing of [
+    job.listing,
+    ...[receiptScan, keptReceiptScan].map((scan) => (scan?.storeIdentity === job.store ? scan.rootListing : undefined)),
+  ])
+    if (listing?.complete && (!newest || listing.order > newest.order)) newest = listing;
+  return newest;
+}
 // Resolves the folders of one slice of the indexing, and yields the turn before the next slice. A change of the store
 // identity, or a scan that opened at the first store entry since the indexing started, drops the unfinished work. After the
-// last slice the worker records the keys in its index and writes the file once. A key that differs from the entry of its
-// launch replaces it. The index drops each launch that the complete listing lacks.
+// last slice the worker merges the keys into the index file with the newest complete listing of the store root that it
+// holds, and takes the merged keys as its index. Each open or kept scan of the store classifies again each launch whose
+// entry changed.
 function indexReceiptSlice(job: ReceiptIndexing): void {
   if (receiptIndexing !== job) return;
   if (
@@ -500,36 +554,32 @@ function indexReceiptSlice(job: ReceiptIndexing): void {
     return;
   }
   receiptIndexing = null;
-  const launches = receiptKeys.launches;
-  const same = (held: DispatchLaunchKey | undefined, key: DispatchLaunchKey) =>
-    held === key ||
-    (!!held &&
-      !!key &&
-      held.repository === key.repository &&
-      held.folder === key.folder &&
-      held.written === key.written);
-  let added = 0;
-  let changed = false;
-  for (const [launchId, key] of job.entries) {
-    const held = launches.get(launchId);
-    if (held === undefined) added++;
-    if (same(held, key)) continue;
-    launches.set(launchId, key);
-    changed = true;
-  }
-  if (job.listed)
-    for (const launchId of [...launches.keys()])
-      if (!job.listed.has(launchId)) {
-        launches.delete(launchId);
-        changed = true;
-      }
-  heldReceiptCountsFor(job.scope).work.receiptKeysIndexed += added;
-  if (!changed) return;
+  const keys = receiptKeys;
+  heldReceiptCountsFor(job.scope).work.receiptKeyIndexings++;
+  const listing = newestReceiptListing(job);
+  if (!listing) return;
+  let merged: ReturnType<DispatchReceipts['writeKeyIndex']>;
   try {
-    job.receipts.writeKeyIndex(job.entries, job.listed, job.store);
+    merged = job.receipts.writeKeyIndex(
+      job.entries,
+      { ids: new Set(listing.names.keys()), index: listing.index },
+      job.store,
+    );
   } catch {
     // An index that cannot be written leaves its launches unknown to the next worker, which reads them in full.
+    return;
   }
+  if (!merged) return;
+  const { launches, added } = merged;
+  heldReceiptCountsFor(job.scope).work.receiptKeysIndexed += added;
+  keys.reconciled = Math.max(keys.reconciled, listing.order);
+  const before = keys.launches;
+  keys.launches = launches;
+  const changed = [...new Set([...before.keys(), ...launches.keys()])].filter(
+    (launchId) => !sameDispatchLaunchKey(before.get(launchId), launches.get(launchId)),
+  );
+  for (const scan of [receiptScan, keptReceiptScan])
+    if (scan?.storeIdentity === job.store) classifyReceiptLaunches(scan, changed);
 }
 // The store revision parts at the opening of a reused scan, what the scan follows, and its counts. `young` is true when a
 // part was too young to read. `launches` holds each launch that the follow sends to be read again.
@@ -619,6 +669,7 @@ interface HeldReceiptCounts {
     receiptScanReuseUnlinkedOpening: number;
     receiptLaunchesSkippedByScope: number;
     receiptKeysIndexed: number;
+    receiptKeyIndexings: number;
   };
 }
 const heldReceiptCounts = new Map<string, HeldReceiptCounts>();
@@ -639,6 +690,7 @@ function heldReceiptCountsFor(scope: string): HeldReceiptCounts {
         receiptScanReuseUnlinkedOpening: 0,
         receiptLaunchesSkippedByScope: 0,
         receiptKeysIndexed: 0,
+        receiptKeyIndexings: 0,
       },
     };
     heldReceiptCounts.set(scope, held);
@@ -715,16 +767,19 @@ function reusedReceiptScan(
     compressed: compressedRequesters,
     controller: new AbortController(),
     steps: keptStartupChecks(() => scan),
-    retries: [],
+    // A launch that the kept scan sent to be read after it completed, because its key index entry changed.
+    retries: [...kept.retries],
     retry: null,
     retryId: undefined,
+    reading: undefined,
     storeRead: false,
     competitionRefused: false,
     unproved: false,
     reuseRetries: new Map(),
     reuseClasses: new Map([...kept.visited].map((launchId) => [launchId, !kept.references.has(launchId)])),
     skipped: new Set(kept.skipped),
-    skips: 0,
+    skips: new Set(kept.skips),
+    passReads: new Set(),
   };
   for (const launchId of kept.visited) {
     // The identities hold the requester, and then the dispatched session when the read reached it.
@@ -756,11 +811,11 @@ function retryReceiptLaunch(scan: ReceiptScan, launchId: string): void {
 function followReceiptLaunch(scan: ReceiptScan, launchId: string): void {
   if (scan.read.has(launchId) || scan.follow!.launches.has(launchId)) return;
   if (receiptLaunchSkipped(scan, launchId)) {
-    skipReceiptLaunch(scan, launchId);
+    moveReceiptLaunch(scan, launchId, 'skipped');
     return;
   }
   scan.follow!.launches.add(launchId);
-  retryReceiptLaunch(scan, launchId);
+  moveReceiptLaunch(scan, launchId, 'retry');
 }
 // The steps of a reused scan. The first step reads nothing. A follow of the root then lists the root with one step for each
 // entry. It sends each launch whose names changed to be read again. A follow of the cache sends each launch whose last read
@@ -772,7 +827,7 @@ function* keptStartupChecks(current: () => ReceiptScan): ReceiptScan['steps'] {
   const scan = current();
   const follow = scan.follow!;
   if (follow.root) {
-    const listing: DispatchRootNames = { names: new Map(), complete: false };
+    const listing = receiptListing(scan.store);
     yield* scan.store.relationships([], scan.controller.signal, listing, false);
     if (listing.complete) {
       for (const launchId of new Set([...scan.rootNames.keys(), ...listing.names.keys()])) {
@@ -2019,10 +2074,10 @@ async function execute(
         const controller = new AbortController();
         const store = new DispatchReceipts();
         const revisions = store.storeRevisions();
-        const listing: DispatchRootNames = { names: new Map(), complete: false };
+        const listing = receiptListing(store);
         const storeIdentity = store.storeIdentity();
         receiptScanOpenings++;
-        receiptKeys = { store: storeIdentity, launches: store.readKeyIndex(storeIdentity) };
+        receiptKeys = { store: storeIdentity, launches: store.readKeyIndex(storeIdentity), reconciled: 0 };
         const scan: ReceiptScan = {
           storeIdentity,
           storeRevision: joinedStoreRevision(revisions),
@@ -2040,8 +2095,13 @@ async function execute(
           controller,
           catalog: receiptCatalogOf(epoch.catalog),
           compressed: compressedRequesters,
+          // The iterator asks once for each launch directory, just before it reads the launch.
           steps: store.relationships(() => scan.catalog, controller.signal, listing, true, {
-            skip: (launchId) => receiptLaunchSkipped(scan, launchId),
+            skip: (launchId) => {
+              const skip = receiptLaunchSkipped(scan, launchId);
+              scan.reading = skip ? undefined : launchId;
+              return skip;
+            },
           }),
           launches: new Map(),
           references: new Map(),
@@ -2058,7 +2118,8 @@ async function execute(
           skipped: new Set(),
           scopeKeys: repositoryScopeKeys(epoch.repositoryRoots, store.platform),
           scopeRoots: JSON.stringify(epoch.repositoryRoots),
-          skips: 0,
+          skips: new Set(),
+          passReads: new Set(),
           rootListing: listing,
         };
         receiptScan = scan;
@@ -2069,6 +2130,7 @@ async function execute(
     // one that this worker's last reply left, the reply is a delta with the rows and completions that differ from that reply.
     // Otherwise it is a whole progress reply.
     const receiptReply = () => {
+      countReceiptSkips(activeReceipts, charges);
       const sent = sentReferences;
       if (
         replied ||
@@ -2139,7 +2201,7 @@ async function execute(
       // scope skips leaves the scan before its read starts.
       let retryId = activeReceipts.retry ? undefined : activeReceipts.retries.shift();
       while (retryId !== undefined && receiptLaunchSkipped(activeReceipts, retryId)) {
-        skipReceiptLaunch(activeReceipts, retryId);
+        moveReceiptLaunch(activeReceipts, retryId, 'skipped');
         retryId = activeReceipts.retries.shift();
       }
       if (retryId !== undefined) {
@@ -2156,12 +2218,16 @@ async function execute(
         charges.receiptScanTurns!++;
       }
       const grant = { entries: 1, checks: 1, bytes: requestBytes - (charges.readBytes - receiptSliceStart) };
+      const retried = activeReceipts.retry !== null;
       const step = activeReceipts.retry ? activeReceipts.retry.next(grant) : activeReceipts.steps.next(grant);
       if (step.done) {
         if (activeReceipts.retry) {
           activeReceipts.retry = null;
           activeReceipts.retryId = undefined;
-        } else activeReceipts.storeRead = true;
+        } else {
+          activeReceipts.storeRead = true;
+          activeReceipts.reading = undefined;
+        }
         continue;
       }
       charges.receiptEntries! += step.value.entries;
@@ -2169,7 +2235,19 @@ async function execute(
       charges.receiptBytes! += step.value.bytes;
       charges.readBytes += step.value.bytes;
       const launchId = step.value.launchId;
-      if (launchId !== undefined && step.value.skipped) skipReceiptLaunch(activeReceipts, launchId);
+      if (launchId !== undefined && !retried) activeReceipts.reading = undefined;
+      // Each read that reached the receipt parse checks the entry of its launch after the complete reply.
+      if (
+        launchId !== undefined &&
+        step.value.keyed &&
+        receiptKeys?.store === activeReceipts.storeIdentity &&
+        !(step.value.keyed === 'never' && receiptKeys.launches.get(launchId) === null)
+      )
+        pendingReceiptKeys.set(launchId, { store: activeReceipts.storeIdentity, keyed: step.value.keyed });
+      // A launch that left the scope during its read, by a scope change or a changed key index entry, records nothing of the
+      // read and publishes no link.
+      const left = launchId !== undefined && (!!step.value.skipped || receiptLaunchSkipped(activeReceipts, launchId));
+      if (left) moveReceiptLaunch(activeReceipts, launchId, 'skipped');
       else if (launchId !== undefined) {
         const identities = step.value.identities;
         // A launch that a reused scan sent to be read again counts when its read ends.
@@ -2179,8 +2257,7 @@ async function execute(
           charges.receiptScanReuseLaunches!++;
           if (reused) charges.receiptScanReuseLaunchesUnlinked!++;
         }
-        activeReceipts.visited.add(launchId);
-        activeReceipts.read.add(launchId);
+        moveReceiptLaunch(activeReceipts, launchId, 'read');
         if (step.value.cache) activeReceipts.cacheLaunches.add(launchId);
         else activeReceipts.cacheLaunches.delete(launchId);
         const unread = step.value.unread;
@@ -2195,13 +2272,6 @@ async function execute(
         if (step.value.startup) activeReceipts.startups.set(launchId, step.value.startup);
         if (step.value.stop) activeReceipts.stops.set(launchId, step.value.stop);
         else activeReceipts.stops.delete(launchId);
-        // Each read that reached the receipt parse checks the entry of its launch after the complete reply.
-        if (
-          step.value.keyed &&
-          receiptKeys?.store === activeReceipts.storeIdentity &&
-          !(step.value.keyed === 'never' && receiptKeys.launches.get(launchId) === null)
-        )
-          pendingReceiptKeys.set(launchId, { store: activeReceipts.storeIdentity, keyed: step.value.keyed });
         if (identities?.child) charges.receiptLaunchesRead!++;
         else if (identities) charges.receiptLaunchesRejectedAtRequester!++;
         if (identities)
@@ -2211,12 +2281,10 @@ async function execute(
           ]);
         else activeReceipts.launches.delete(launchId);
       }
-      if (step.value.reference) {
+      if (step.value.reference && !left) {
         activeReceipts.references.set(launchId ?? `step-${activeReceipts.references.size}`, step.value.reference);
         activeReceipts.store.checkpointRelationships();
       }
-      charges.receiptLaunchesSkippedByScope! += activeReceipts.skips;
-      activeReceipts.skips = 0;
       if (step.value.refusal) activeReceipts.unproved = true;
       if (step.value.refusal && ('launchId' in step.value.refusal || step.value.refusal.storeOpened))
         activeReceipts.competitionRefused = true;
@@ -2227,8 +2295,7 @@ async function execute(
         await receiptScanTurn();
       }
     }
-    charges.receiptLaunchesSkippedByScope! += activeReceipts.skips;
-    activeReceipts.skips = 0;
+    countReceiptSkips(activeReceipts, charges);
     if (signal.aborted) {
       holdReceiptWork(charges, scope);
       return { kind: 'stale' };
@@ -2758,6 +2825,7 @@ function emptyDiscoveryCharges(): DiscoveryCharges {
     receiptScanReuseUnlinkedOpening: 0,
     receiptLaunchesSkippedByScope: 0,
     receiptKeysIndexed: 0,
+    receiptKeyIndexings: 0,
     receiptScanFollows: 0,
     receiptScanFollowsYoung: 0,
     receiptScanFollowsUnproved: 0,

@@ -99,7 +99,7 @@ test('cost receipt discovery reads every launch whatever the key index holds', (
   vi.stubEnv('ARC_HOME', fx.home);
   const { launchId } = fx.launch();
   // The index calls the launch one that never links, which every window skips.
-  assert.equal(fx.receipts.writeKeyIndex(new Map([[launchId, null]])), true);
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[launchId, null]]))?.written, true);
   const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
   // Every filesystem call that names the index file, whatever the reader does with the result.
   const touched: string[] = [];

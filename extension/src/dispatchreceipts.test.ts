@@ -391,7 +391,7 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
   });
   const a = key('A');
   const b = key('B');
-  assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]])), true);
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]]))?.written, true);
   // Another window writes its own launches. The write keeps the entries that the file holds.
   new DispatchReceipts(fx.home).writeKeyIndex(new Map([[two, null]]));
   fx.receipts.writeKeyIndex(new Map([[three, b]]));
@@ -416,7 +416,7 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
   assert.deepEqual(fx.receipts.readKeyIndex().get(one), b);
   // A write for a store identity that the store directory no longer has changes nothing.
   const held = fs.readFileSync(file, 'utf8');
-  assert.equal(fx.receipts.writeKeyIndex(new Map([[two, a]]), undefined, '1:2'), false);
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[two, a]]), undefined, '1:2'), null);
   assert.equal(fs.readFileSync(file, 'utf8'), held);
   // The read allocates for the size of the file, not for the read ceiling.
   const allocated: number[] = [];
@@ -428,7 +428,7 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
   assert.equal(fx.receipts.readKeyIndex().size, 3);
   vi.restoreAllMocks();
   assert.ok(Math.max(...allocated) <= fs.statSync(file).size + 1, `the read allocated ${Math.max(...allocated)} bytes`);
-  fx.receipts.writeKeyIndex(new Map(), new Set([one, three]));
+  fx.receipts.writeKeyIndex(new Map(), { ids: new Set([one, three]), index: fx.receipts.keyIndexRevision() });
   assert.deepEqual([...fx.receipts.readKeyIndex().keys()].sort(), [one, three].sort());
   // A file of another store, another version, or one that does not parse gives no keys.
   for (const text of [
@@ -467,6 +467,55 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
     JSON.stringify({ ...written, keys: [a.repository.toUpperCase(), a.folder], launches: { [three]: [0, 1, 1] } }),
   );
   assert.equal(fx.receipts.readKeyIndex().size, process.platform === 'win32' ? 0 : 1);
+});
+
+test('a key index merge reads the file, writes only a change, and prunes only with a listing that is not older than the file', () => {
+  const fx = relationshipFixture('claude', 'codex');
+  const [one, two, three, four] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd'].map(
+    (part) => `${part}-9999-2222-3333-444444444444`,
+  );
+  const platform = process.platform;
+  const key = (folder: string) => ({
+    repository: comparableKeyPath(fx.home, platform),
+    folder: comparableKeyPath(path.join(fx.home, folder), platform),
+    written: writtenKeyPath(path.join(fx.home, folder), platform),
+  });
+  const [a, b] = [key('A'), key('B')];
+  const file = path.join(fx.home, 'cache', 'dispatch-keys.json');
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]]))?.written, true);
+  // A window that holds a stale entry of its own in memory still merges with the file. Another window wrote a newer entry
+  // for one launch, and a merge of an unrelated launch keeps it.
+  const other = new DispatchReceipts(fx.home);
+  other.writeKeyIndex(new Map([[one, b]]));
+  const merged = fx.receipts.writeKeyIndex(new Map([[two, a]]));
+  assert.deepEqual(merged?.launches.get(one), b);
+  assert.equal(merged?.added, 1);
+  assert.deepEqual(fx.receipts.readKeyIndex().get(one), b);
+  // A merge whose result equals the file writes nothing.
+  const revision = fx.receipts.keyIndexRevision();
+  const unchanged = fx.receipts.writeKeyIndex(new Map([[two, a]]));
+  assert.equal(unchanged?.written, false);
+  assert.equal(unchanged?.added, 0);
+  assert.equal(fx.receipts.keyIndexRevision(), revision);
+  // A listing taken before another window wrote the file is older than the file. It drops no launch that it lacks, and the
+  // merge still leaves out an entry of its own that the listing lacks.
+  const listedBefore = fx.receipts.keyIndexRevision();
+  other.writeKeyIndex(new Map([[three, a]]));
+  const older = fx.receipts.writeKeyIndex(new Map([[four, b]]), { ids: new Set([one, two]), index: listedBefore });
+  assert.equal(older?.written, false);
+  assert.deepEqual([...fx.receipts.readKeyIndex().keys()].sort(), [one, two, three].sort());
+  // A listing taken after the last write drops each launch that it lacks, also one that only the file holds.
+  const listedAfter = fx.receipts.keyIndexRevision();
+  const pruned = fx.receipts.writeKeyIndex(new Map(), { ids: new Set([one, two]), index: listedAfter });
+  assert.equal(pruned?.written, true);
+  assert.deepEqual([...fx.receipts.readKeyIndex().keys()].sort(), [one, two].sort());
+  // A merge checks the store identity last, so a store replaced after the merge read the file receives no write.
+  const held = fs.readFileSync(file, 'utf8');
+  const identity = fx.receipts.storeIdentity();
+  vi.spyOn(fx.receipts, 'storeIdentity').mockReturnValue('1:2');
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[four, a]]), undefined, identity), null);
+  vi.restoreAllMocks();
+  assert.equal(fs.readFileSync(file, 'utf8'), held);
 });
 
 test('concurrent verification publications preserve a retained receipt link during validation', () => {
