@@ -622,13 +622,35 @@ test('selection measurements wait through loading and finish only the completed 
 });
 
 test('selection measurement overlays use the real session button and leave untagged traffic unowned', () => {
-  const tree = tempDir('selection-overlay');
-  for (const name of ['panelhost.ts', 'progressiveworker.ts', 'progressiveworker-entry.ts', 'webview/panel.ts']) {
-    const target = path.join(tree, 'extension', 'src', name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, name), target);
-  }
+  const copyTree = (prefix: string) => {
+    const copied = tempDir(prefix);
+    for (const name of ['panelhost.ts', 'progressiveworker.ts', 'progressiveworker-entry.ts', 'webview/panel.ts']) {
+      const target = path.join(copied, 'extension', 'src', name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, name), target);
+    }
+    return copied;
+  };
+  const tree = copyTree('selection-overlay');
   instrumentSelection(tree);
+  const timedPost = 'const post = () => host.webview.postMessage(message);';
+  assert.ok(
+    fs
+      .readFileSync(path.join(tree, 'extension/src/panelhost.ts'), 'utf8')
+      .includes(timedPost.replace('(message)', '(tagged)')),
+  );
+  // An older commit posts the message without a host step, and the overlay tags that post too.
+  const older = copyTree('selection-overlay-older');
+  const olderHost = path.join(older, 'extension/src/panelhost.ts');
+  const timedCall = '\n    const posted = timedHostStep(this.performanceCounters, `webviewPost:${kind}`, post);';
+  const current = fs.readFileSync(olderHost, 'utf8');
+  assert.ok(current.includes(timedPost + timedCall));
+  fs.writeFileSync(
+    olderHost,
+    current.replace(timedPost + timedCall, 'const posted = host.webview.postMessage(message);'),
+  );
+  instrumentSelection(older);
+  assert.ok(fs.readFileSync(olderHost, 'utf8').includes('const posted = host.webview.postMessage(tagged);'));
   const rail = fs.readFileSync(path.join(__dirname, 'webview/rail.ts'), 'utf8');
   assert.match(rail, /['"]railcard['"]/);
   assert.equal(SESSION_BUTTON, 'button.railcard[data-session]');
