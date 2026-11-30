@@ -286,6 +286,8 @@ export interface HostHealthOptions {
     panels: { id: number; ready: boolean; sent: number; ack: number }[];
   };
   pulse?: (sequence: number) => void;
+  // Times one synchronous call on the host thread under a name.
+  hostStep?: <T>(name: string, run: () => T) => T;
   work?: () =>
     | {
         worker: ReturnType<import('./progressiveworker').ProgressiveWorker['snapshot']>;
@@ -392,7 +394,8 @@ export class HostHealth {
     this.event('activated');
     this.sample();
     this.timer = setInterval(() => {
-      this.sample();
+      if (this.options.hostStep) this.options.hostStep('healthSample', () => this.sample());
+      else this.sample();
       try {
         this.options.pulse?.(++this.sequence);
       } catch {
