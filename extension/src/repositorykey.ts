@@ -1,13 +1,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+// The most that a key resolution reads of a `.git` file or a `commondir` file.
+export const GIT_METADATA_BYTES = 4096;
+
 // The filesystem reads of a key resolution. Each read follows links, as a stat does.
 export interface RepositoryKeyFs {
   // The native real path, or null when the path is missing or cannot be resolved.
   realpath(file: string): string | null;
-  // The kind of entry at a path, or null when the path is missing or cannot be read.
+  // The kind of entry at a path, or null when the path is missing or cannot be read. Only a regular file is a `file`.
   kind(file: string): 'file' | 'directory' | 'other' | null;
-  // The text of a file, or null when it cannot be read.
+  // The first `GIT_METADATA_BYTES` of a regular file, or null when the path is not a regular file or cannot be read.
   read(file: string): string | null;
 }
 export const nodeRepositoryKeyFs: RepositoryKeyFs = {
@@ -29,10 +32,23 @@ export const nodeRepositoryKeyFs: RepositoryKeyFs = {
     return !stat ? null : stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : 'other';
   },
   read(file) {
+    let fd: number | undefined;
     try {
-      return fs.readFileSync(file, 'utf8');
+      // A FIFO opened without a writer never blocks the open, and the stat of the descriptor refuses it.
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+      if (!fs.fstatSync(fd).isFile()) return null;
+      const buffer = Buffer.alloc(GIT_METADATA_BYTES);
+      let length = 0;
+      while (length < buffer.length) {
+        const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+        if (!count) break;
+        length += count;
+      }
+      return buffer.subarray(0, length).toString('utf8');
     } catch {
       return null;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   },
 };
@@ -42,43 +58,50 @@ export const nodeRepositoryKeyFs: RepositoryKeyFs = {
 export function comparableKeyPath(file: string, platform: NodeJS.Platform): string {
   return platform === 'win32' ? path.win32.resolve(file).replaceAll('\\', '/').toLowerCase() : path.posix.resolve(file);
 }
-// The native real path of a folder, or its lexical resolved path when the folder is gone.
-function canonicalOf(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string {
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const input = paths.resolve(folder);
-  return files.realpath(input) ?? input;
+// A folder as written, in the form in which `normalizeFsPath` in `transcript.ts` spells it on `platform` and `isInside`
+// compares it: forward slashes, letter case folded for a drive path or on Windows, and no trailing slash after a name.
+export function writtenKeyPath(file: string, platform: NodeJS.Platform): string {
+  const unified = file.replace(/\\/g, '/');
+  const drive = /^([a-zA-Z]):\//.exec(unified);
+  const cased = drive || platform === 'win32' ? unified.toLowerCase() : unified;
+  return /^(?:[a-z]:)?\/+$/.test(cased) ? cased : cased.replace(/\/+$/, '');
 }
-// The working folder of a launch in key form.
-export function canonicalFolderKey(
-  folder: string,
-  platform: NodeJS.Platform,
-  files: RepositoryKeyFs = nodeRepositoryKeyFs,
-): string {
-  return comparableKeyPath(canonicalOf(folder, platform, files), platform);
-}
-
-// The repository that a folder belongs to, in key form. The nearest folder that holds `.git`, or that is a bare
-// repository, decides it. A linked worktree gives its main checkout, and a bare common directory gives itself. A submodule
-// or a separate Git directory without `commondir` gives the folder that holds `.git`. A gone main checkout, or a folder
-// outside any repository, gives the folder itself.
-export function repositoryKeyRoot(
-  folder: string,
-  platform: NodeJS.Platform,
-  files: RepositoryKeyFs = nodeRepositoryKeyFs,
-): string {
+// True when a path of the key index is absolute and in the form that `form` gives it.
+export function validKeyPath(file: string, form: 'key' | 'written', platform: NodeJS.Platform): boolean {
   const paths = platform === 'win32' ? path.win32 : path.posix;
-  const canonical = canonicalOf(folder, platform, files);
+  if (!paths.isAbsolute(file)) return false;
+  return file === (form === 'key' ? comparableKeyPath(file, platform) : writtenKeyPath(file, platform));
+}
+// The native real path of a folder. A folder that is gone gives the real path of the nearest folder above it that resolves,
+// with the rest of its path appended. Null when no folder below the volume root resolves, as for an offline drive or share.
+function canonicalOf(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string | null {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const rest: string[] = [];
+  for (let current = paths.resolve(folder); paths.dirname(current) !== current; current = paths.dirname(current)) {
+    const real = files.realpath(current);
+    if (real !== null) return paths.join(real, ...rest);
+    rest.unshift(paths.basename(current));
+  }
+  return null;
+}
+// The repository of a canonical folder, in key form. See `repositoryKeyRoot`.
+function repositoryOf(canonical: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   const key = (file: string) => comparableKeyPath(file, platform);
   for (let current = canonical; ; current = paths.dirname(current)) {
     const marker = paths.join(current, '.git');
     const kind = files.kind(marker);
     if (kind === 'directory') return key(current);
-    if (kind === 'file') {
-      const gitdir = /^gitdir:[ \t]*(\S(?:.*\S)?)[ \t]*$/m.exec(files.read(marker) ?? '')?.[1];
+    if (kind === 'file' || kind === 'other') {
+      // A `.git` entry that is not a regular file, or that names no Git directory, is malformed.
+      const text = kind === 'file' ? files.read(marker) : null;
+      const gitdir = /^gitdir:[ \t]*(\S(?:.*\S)?)[ \t]*$/m.exec(text ?? '')?.[1];
       if (!gitdir) return key(current);
-      const linked = paths.resolve(current, gitdir);
-      if (files.kind(linked) !== 'directory') return key(canonical);
-      const common = files.read(paths.join(linked, 'commondir'))?.trim();
+      // The relative `commondir` text applies to the real Git directory, not to a link that names it.
+      const linked = files.realpath(paths.resolve(current, gitdir));
+      if (linked === null || files.kind(linked) !== 'directory') return key(canonical);
+      const commondir = paths.join(linked, 'commondir');
+      const common = files.kind(commondir) === 'file' ? files.read(commondir)?.trim() : undefined;
       if (!common) return key(current);
       const resolved = paths.resolve(linked, common);
       const root = files.realpath(paths.basename(resolved) === '.git' ? paths.dirname(resolved) : resolved);
@@ -94,11 +117,59 @@ export function repositoryKeyRoot(
   }
 }
 
-// True when `inner` is `outer` or lies inside it, by whole path components. Both are in key form.
+// The paths that compare a working folder with a window's scope: the repository key root and the real path of the
+// folder in key form, and the folder as written in the form of `writtenKeyPath`.
+export interface FolderKeys {
+  repository: string;
+  folder: string;
+  written: string;
+}
+// The keys of a working folder, with one real path of the folder. Null when the folder and every folder above it below the
+// volume root fail to resolve.
+export function folderKeys(
+  folder: string,
+  platform: NodeJS.Platform,
+  files: RepositoryKeyFs = nodeRepositoryKeyFs,
+): FolderKeys | null {
+  const canonical = canonicalOf(folder, platform, files);
+  if (canonical === null) return null;
+  return {
+    repository: repositoryOf(canonical, platform, files),
+    folder: comparableKeyPath(canonical, platform),
+    written: writtenKeyPath(folder, platform),
+  };
+}
+// The working folder of a launch in key form, or null when it does not resolve.
+export function canonicalFolderKey(
+  folder: string,
+  platform: NodeJS.Platform,
+  files: RepositoryKeyFs = nodeRepositoryKeyFs,
+): string | null {
+  const canonical = canonicalOf(folder, platform, files);
+  return canonical === null ? null : comparableKeyPath(canonical, platform);
+}
+
+// The repository that a folder belongs to, in key form, or null when the folder does not resolve. The walk starts at the
+// folder itself, or at the nearest folder above it that resolves with the rest of the path appended. The nearest folder
+// that holds `.git`, or that is a bare repository, decides it. A linked worktree gives its main checkout, and a bare
+// common directory gives itself. A submodule or a separate Git directory without `commondir` gives the folder that holds
+// `.git`, and so does a malformed `.git` entry. A gone main checkout, or a folder outside any repository, gives the folder
+// itself.
+export function repositoryKeyRoot(
+  folder: string,
+  platform: NodeJS.Platform,
+  files: RepositoryKeyFs = nodeRepositoryKeyFs,
+): string | null {
+  const canonical = canonicalOf(folder, platform, files);
+  return canonical === null ? null : repositoryOf(canonical, platform, files);
+}
+
+// True when `inner` is `outer` or lies inside it, by whole path components. Both are in one form.
 function within(inner: string, outer: string): boolean {
   return inner === outer || inner.startsWith(outer.endsWith('/') ? outer : `${outer}/`);
 }
-// The paths that a window's scope compares: the repository key and the folder of each repository root, in key form.
+// The paths that a window's scope compares: the repository key root, the real path and the written form of each repository
+// root. A root that does not resolve gives its written form and its resolved path in key form.
 export function repositoryScopeKeys(
   roots: readonly string[],
   platform: NodeJS.Platform,
@@ -106,7 +177,12 @@ export function repositoryScopeKeys(
 ): string[] {
   return [
     ...new Set(
-      roots.flatMap((root) => [repositoryKeyRoot(root, platform, files), canonicalFolderKey(root, platform, files)]),
+      roots.flatMap((root) => {
+        const keys = folderKeys(root, platform, files);
+        return keys
+          ? [keys.repository, keys.folder, keys.written]
+          : [comparableKeyPath(root, platform), writtenKeyPath(root, platform)];
+      }),
     ),
   ];
 }
