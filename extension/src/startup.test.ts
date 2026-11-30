@@ -928,10 +928,17 @@ test('isolated startup requires visible rows and the frozen selected newest turn
     outcomeOf([...milestones, row, { ...card, accepted: false }], 'current', null, selection).complete,
     false,
   );
+  const hiddenRow = { ...row, usableRows: false };
+  const narrowRow = { ...hiddenRow, observation: { viewportWidth: 640 } };
+  const narrow = outcomeOf([...milestones, narrowRow, card], 'current', null, selection);
+  assert.equal(narrow.complete, false);
   assert.equal(
-    outcomeOf([...milestones, { ...row, usableRows: false }, card], 'current', null, selection).complete,
-    false,
+    narrow.note,
+    'The panel reported no usable session-list rows line. The session list was hidden at a panel width of 640 px. It needs 700 px.',
   );
+  const withoutWidth = outcomeOf([...milestones, narrowRow, hiddenRow, card], 'current', null, selection);
+  assert.equal(withoutWidth.complete, false);
+  assert.equal(withoutWidth.note, 'The panel reported no usable session-list rows line.');
   assert.equal(outcomeOf(complete, 'current', null, { session: 'selected' }).complete, false);
   const formatted = {
     ...selection,

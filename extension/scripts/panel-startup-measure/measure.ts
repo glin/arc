@@ -45,6 +45,7 @@ import {
   scanForHumanPrompt,
   sessionFilesFor,
 } from '../../src/transcript.ts';
+import { RAIL_MIN_WIDTH } from '../../src/view/rail.ts';
 
 const MILESTONES: StartupMilestone[] = ['shellReady', 'catalogReady', 'railReady', 'firstCard', 'completeRender'];
 
@@ -142,6 +143,7 @@ interface LogLine {
   accepted?: boolean;
   usableRows?: boolean;
   observation?: {
+    viewportWidth?: number;
     session?: string;
     key?: string;
     prompt?: string;
@@ -420,6 +422,8 @@ function seedProfile(): void {
       JSON.stringify({
         'arc.diagnostics.log': true,
         'telemetry.telemetryLevel': 'off',
+        'window.newWindowDimensions': 'maximized',
+        'chat.disableAIFeatures': true,
         'workbench.startupEditor': 'none',
         'workbench.welcomePage.walkthroughs.openOnInstall': false,
         'workbench.welcomePage.experimentalOnboarding': false,
@@ -589,6 +593,7 @@ export function instrumentStartup(tree: string): void {
             const normalize = (text: string) => text.replace(/\\s+/g, ' ').trim();
             return { session: article?.dataset.session, key: article?.dataset.key,
               prompt: card?.prompt, summary: card?.summary, responseRegion,
+              viewportWidth: document.documentElement.clientWidth,
               visibleResponse: region?.innerText ?? '',
               renderedResponse: normalize(content?.textContent ?? ''),
               expectedRenderedResponse: normalize(expected.textContent || (responseRegion === 'headline' ? card?.headline ?? '' : '')) };
@@ -802,11 +807,17 @@ export function outcomeOf(
 ): Outcome {
   const timely = lines.filter((line) => deadline === Infinity || Date.parse(line.at ?? '') <= deadline);
   const missing: string[] = AWAITED.filter((milestone) => !reached(timely, milestone));
+  let widthNote = '';
   if (selection) {
     if (!selection.key || !selection.prompt || !selection.summary) missing.push('frozen newest-turn expectation');
     const paints = timely.filter((line) => line.event === 'measurementPaint' && line.accepted === true);
-    if (!paints.some((line) => line.stage === 'railReady' && line.usableRows === true))
+    if (!paints.some((line) => line.stage === 'railReady' && line.usableRows === true)) {
       missing.push('usable session-list rows');
+      const viewportWidth = paints.filter((line) => line.stage === 'railReady').at(-1)?.observation?.viewportWidth;
+      if (typeof viewportWidth === 'number' && viewportWidth < RAIL_MIN_WIDTH) {
+        widthNote = ` The session list was hidden at a panel width of ${viewportWidth} px. It needs ${RAIL_MIN_WIDTH} px.`;
+      }
+    }
     if (
       !paints.some((line) => {
         const observation = line.observation;
@@ -835,7 +846,7 @@ export function outcomeOf(
     lines,
     instance,
     complete: false,
-    note: note ?? `The panel reported no ${missing.join(' and no ')} line.`,
+    note: `${note ?? `The panel reported no ${missing.join(' and no ')} line.`}${widthNote}`,
   };
 }
 
