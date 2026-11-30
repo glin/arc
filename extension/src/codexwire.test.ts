@@ -60,7 +60,9 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     failStart: false,
     configError: undefined as string | undefined,
     refuseSteer: false,
+    personalSkills: [] as Record<string, unknown>[],
     beforeReply: undefined as ((message: any) => void) | undefined,
+    beforeRefresh: undefined as (() => void) | undefined,
   };
   const held: (() => void)[] = [];
   const sent: any[] = [];
@@ -80,7 +82,10 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     clientInfo: { name: 'arc', title: 'Arc', version: '0.1.0' },
     sessionSkills: {
       release,
-      refresh: () => true,
+      refresh: () => {
+        state.beforeRefresh?.();
+        return true;
+      },
       withheld:
         withheld ??
         sessionComponentsDiagnostics({ warn: (event, record) => logged.push({ event, ...record }) }, (write) =>
@@ -111,6 +116,7 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
                     ...(state.collision || (state.postCollision && state.registered)
                       ? [definition(path.resolve('personal/SKILL.md'), false)]
                       : []),
+                    ...state.personalSkills,
                   ],
                 },
               ],
@@ -352,33 +358,91 @@ test.each([false, true])(
   },
 );
 
-test('Codex records a skill discovery that misses its deadline once', async () => {
+// Opens the command list while the first skill listing never answers, and lets later listings answer.
+async function skipSkillDiscovery(h: ReturnType<typeof sessionSkillServer>) {
+  await h.wire.initialize();
+  h.state.holdList = true;
+  const opening = h.wire.commands().catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(14_999);
+  h.state.holdList = false;
+  await vi.advanceTimersByTimeAsync(1);
+  assert.deepEqual(await opening, CODEX_COMMANDS);
+  assert.ok(
+    h.events.some((event) => event.kind === 'ready' && event.commandOutcome === 'failed'),
+    'the opening shows the built-in commands at once',
+  );
+  await vi.waitFor(() =>
+    assert.ok(h.events.some((event) => event.kind === 'commands' && event.commandOutcome === 'success')),
+  );
+  return h.events.filter((event) => event.kind === 'commands' && event.commandOutcome === 'success').at(-1)!;
+}
+
+test('Codex lists the owner skills without its own after skill discovery misses its deadline', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const h = sessionSkillServer();
+  const mine = path.resolve('personal/my-skill/SKILL.md');
+  h.state.personalSkills = [
+    { name: 'my-skill', path: mine, enabled: true, scope: 'user', pluginId: null, description: 'Mine' },
+  ];
   try {
-    await h.wire.initialize();
-    h.state.holdList = true;
-    const opening = h.wire.commands().catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(15_000);
-    assert.deepEqual(await opening, CODEX_COMMANDS);
-    assert.deepEqual(h.events.at(-1), { kind: 'ready', commands: CODEX_COMMANDS, commandOutcome: 'failed' });
+    const listed = await skipSkillDiscovery(h);
+    assert.deepEqual(
+      h.sent.filter((message) => message.method === 'skills/list').map((message) => message.params),
+      [{ cwds: [process.cwd()], forceReload: true }, { cwds: [process.cwd()] }],
+    );
+    assert.equal(
+      listed.kind === 'commands' && listed.commands.find((command) => command.name === 'my-skill')?.path,
+      mine,
+    );
     assert.equal(await h.wire.resumeThread(THREAD), THREAD);
-    assert.equal(await h.wire.prompt('$arc-sessions continue'), TURN);
-    assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: '$arc-sessions continue' }]);
+    assert.equal(await h.wire.prompt('$my-skill continue'), TURN);
+    assert.deepEqual(h.sent.at(-1).params.input, [
+      { type: 'text', text: '$my-skill continue' },
+      { type: 'skill', name: 'my-skill', path: mine },
+    ]);
 
-    h.state.holdList = false;
     const beforeRefresh = h.sent.length;
     h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
     await vi.waitFor(() =>
-      assert.ok(h.events.some((event) => event.kind === 'commands' && event.commandOutcome === 'success')),
+      assert.equal(
+        h.events.filter((event) => event.kind === 'commands' && event.commandOutcome === 'success').length,
+        2,
+      ),
     );
     assert.deepEqual(
-      h.sent.slice(beforeRefresh).map((message) => message.method),
-      ['skills/list'],
+      h.sent.slice(beforeRefresh).map((message) => [message.method, message.params]),
+      [['skills/list', { cwds: [process.cwd()], forceReload: true }]],
+    );
+    assert.equal(
+      h.sent.some((message) => message.method === 'skills/extraRoots/set'),
+      false,
     );
     assert.deepEqual(h.logged, [
       codexWithheld('deadline', { error: 'Codex did not answer a skill request in time.', method: 'skills/list' }),
     ]);
+  } finally {
+    h.wire.close('closed');
+    vi.useRealTimers();
+  }
+});
+
+test('Codex offers the owner link to its bundled definition after skill discovery misses its deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
+  h.state.preexistingExact = true;
+  try {
+    const listed = await skipSkillDiscovery(h);
+    const entry =
+      listed.kind === 'commands' ? listed.commands.find((command) => command.name === 'arc-sessions') : undefined;
+    assert.equal(entry?.path, h.release.codexDefinition);
+    assert.equal(entry?.sessionSkillRelease, undefined);
+    await h.wire.resumeThread(THREAD);
+    await h.wire.prompt('$arc-sessions continue');
+    assert.deepEqual(h.sent.at(-1).params.input[1], {
+      type: 'skill',
+      name: 'arc-sessions',
+      path: h.release.codexDefinition,
+    });
   } finally {
     h.wire.close('closed');
     vi.useRealTimers();
@@ -486,6 +550,34 @@ test('Codex blocks opening when registration does not answer and sends no withdr
   } finally {
     h.wire.close('closed');
     vi.useRealTimers();
+  }
+});
+
+test('Codex opens without its skill when the budget ends before registration leaves Arc', async () => {
+  const h = sessionSkillServer();
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    await h.wire.initialize();
+    // The release recheck runs after the settings reads, so the budget ends before the registration.
+    h.state.beforeRefresh = () => {
+      now = 15_000;
+    };
+    assert.deepEqual(await h.wire.commands(), CODEX_COMMANDS);
+    assert.equal(await h.wire.resumeThread(THREAD), THREAD);
+    assert.equal(
+      h.sent.some((message) => message.method === 'skills/extraRoots/set'),
+      false,
+    );
+    assert.deepEqual(h.logged, [
+      codexWithheld('deadline', {
+        error: 'Codex did not answer a skill request in time.',
+        method: 'skills/extraRoots/set',
+      }),
+    ]);
+  } finally {
+    h.wire.close('closed');
+    clock.mockRestore();
   }
 });
 
@@ -3802,6 +3894,9 @@ test.each(['admission timeout', 'accepted', 'native timeout', 'missing turn', 't
       if (outcome === 'admission timeout') {
         await vi.advanceTimersByTimeAsync(15_000);
         assert.equal(h.state.registered, false);
+        // The listing that follows the skip answers.
+        assert.equal(h.held.length, 2);
+        h.held.pop()!();
       } else {
         h.state.holdStart = outcome === 'native timeout';
         h.state.failStart = outcome === 'transport failure';

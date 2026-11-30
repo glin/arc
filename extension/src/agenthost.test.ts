@@ -4076,7 +4076,7 @@ test('a send whose opening never answers says that the opening failed', async ()
   }
 });
 
-test('a Codex send resumes and delivers its prompt when skill discovery misses its deadline', async () => {
+test('a Codex send delivers its prompt when skill discovery and the listing after it miss their deadlines', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   try {
     const { host, children } = fakeHost();
@@ -4093,17 +4093,26 @@ test('a Codex send resumes and delivers its prompt when skill discovery misses i
         openingError = error;
       });
     const child = children[0];
+    const methods = () => child.sent().map((message) => message.method);
     child.replyTo('initialize', { userAgent: 'codex' });
-    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'skills/list'));
-    await vi.advanceTimersByTimeAsync(15_000);
-    await vi.waitFor(() => {
-      if (openingError) throw openingError;
-      assert.equal(child.sent().at(-1)?.method, 'thread/resume');
-    });
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(methods().at(-1), 'skills/list');
+    // Codex reports a skill change while its first listing runs, and neither listing ever answers.
+    child.say(JSON.stringify({ method: 'skills/changed', params: {} }) + '\n');
+    await vi.advanceTimersByTimeAsync(14_999);
+    assert.equal(methods().includes('thread/resume'), false);
+    await vi.advanceTimersByTimeAsync(1);
+    if (openingError) throw openingError;
+    assert.deepEqual(methods().slice(-2), ['skills/list', 'thread/resume']);
     child.replyTo('thread/resume', { thread: { id: 'thread-7' } });
-    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/start'));
+    await vi.advanceTimersByTimeAsync(14_999);
+    assert.equal(methods().includes('turn/start'), false);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(methods().at(-1), 'turn/start');
+    assert.deepEqual((child.sent().at(-1)!.params as { input: unknown }).input, [{ type: 'text', text: 'continue' }]);
     child.replyTo('turn/start', { turn: { id: 'turn-1' } });
     assert.equal(typeof (await sending), 'number');
+    assert.equal(openingError, undefined);
     assert.equal(
       child.sent().some((message) => message.method === 'skills/extraRoots/set'),
       false,

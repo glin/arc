@@ -190,6 +190,8 @@ interface McpStartup {
 export const CODEX_DEADLINE_MS = 60_000;
 // Codex starts the removal of Arc's skill root only after an abandoned skill listing ends.
 const CODEX_SKILL_WITHDRAWAL_DEADLINE_MS = 20_000;
+// Bounds each skill listing of a child that continues without Arc's session skill.
+const CODEX_SKIPPED_LISTING_DEADLINE_MS = 15_000;
 
 // Approval verdicts accepted by Codex.
 // The panel sends accept or decline. acceptForSession grants approval for the session. cancel requests a turn stop.
@@ -440,6 +442,12 @@ export class CodexWire {
   private optionalRootsAcknowledged = false;
   private optionalUnsupported = false;
   private optionalSkipped = false;
+  // Set at the skip. The abandoned listing already reloads, so the next listing does not reload again.
+  private skippedReloadDone = false;
+  private skipNotice!: () => void;
+  private readonly skipped = new Promise<void>((resolve) => {
+    this.skipNotice = resolve;
+  });
   private optionalAdmitted = false;
   private optionalNativeExact = false;
   private optionalRootsAttempted = false;
@@ -561,13 +569,26 @@ export class CodexWire {
 
   private async commandCatalog(forceReload: boolean, deadline: number): Promise<PromptEntry[]> {
     const commands: PromptEntry[] = CODEX_COMMANDS.map((command) => ({ ...command }));
-    const result =
-      this.sessionSkills && !this.optionalUnsupported && !this.optionalSkipped
-        ? await this.sessionSkillCatalog(deadline)
-        : await this.request('skills/list', {
-            cwds: [this.cwd],
-            ...(forceReload ? { forceReload: true } : {}),
-          });
+    let result: Json;
+    if (this.sessionSkills && !this.optionalUnsupported && !this.optionalSkipped) {
+      result = await this.sessionSkillCatalog(deadline);
+    } else if (this.optionalSkipped) {
+      // A skipped child never registers Arc's root, so it lists the skills Codex already knows.
+      const reload = forceReload && !this.skippedReloadDone;
+      this.skippedReloadDone = false;
+      result = await this.request(
+        'skills/list',
+        { cwds: [this.cwd], ...(reload ? { forceReload: true } : {}) },
+        undefined,
+        undefined,
+        CODEX_SKIPPED_LISTING_DEADLINE_MS,
+      );
+    } else {
+      result = await this.request('skills/list', {
+        cwds: [this.cwd],
+        ...(forceReload ? { forceReload: true } : {}),
+      });
+    }
     const names = new Set<string>();
     const skills = new Map<string, { name: string; path: string } | null>();
     for (const group of arr(result.data)) {
@@ -575,9 +596,11 @@ export class CodexWire {
         const skill = obj(entry);
         const name = skill && str(skill.name);
         const path = skill && str(skill.path);
+        // In a skipped child Arc's root is not registered, so an entry at the bundled definition is the owner's own.
         if (
           this.sessionSkills &&
           path &&
+          !this.optionalSkipped &&
           !this.optionalAdmitted &&
           !this.optionalNativeExact &&
           canonicalToolPath(path) === canonicalToolPath(this.sessionSkills.release.codexDefinition)
@@ -699,6 +722,9 @@ export class CodexWire {
         return this.optionalRoots ? result : await listing();
       }
       if (!this.optionalRoots) {
+        // A registration that the spent budget keeps from leaving Arc leaves no root to remove.
+        pending = 'skills/extraRoots/set';
+        if (performance.now() >= deadline) throw new NoAnswer('Codex did not finish loading its skills in time.');
         // From this write onward, failed acknowledgement leaves root ownership uncertain.
         this.optionalRootsAttempted = true;
         this.optionalRoots = true;
@@ -738,10 +764,17 @@ export class CodexWire {
       withheld({ reason: error instanceof NoAnswer ? 'deadline' : 'uncertain-registration' }, error);
       if (error instanceof NoAnswer) {
         if (this.optionalRootsAcknowledged) await withdraw(CODEX_SKILL_WITHDRAWAL_DEADLINE_MS).catch(() => {});
-        if (!this.optionalRoots) this.optionalSkipped = true;
-        else if (this.optionalRootsAcknowledged)
+        if (!this.optionalRoots) {
+          this.optionalSkipped = true;
+          // One listing is owed so the owner's skills return without Arc's root.
+          this.skippedReloadDone = true;
+          this.skillRefreshAgain = true;
+          this.skipNotice();
+        } else if (this.optionalRootsAcknowledged) {
           this.optionalFailure = new Error('Codex did not confirm removal of the Arc session skill');
-        else this.optionalFailure = new NoAnswer('Codex did not confirm the Arc session skill in time');
+        } else {
+          this.optionalFailure = new NoAnswer('Codex did not confirm the Arc session skill in time');
+        }
       } else {
         this.optionalFailure = error instanceof Error ? error : new Error(String(error));
       }
@@ -787,6 +820,15 @@ export class CodexWire {
 
   private async skillWorkReady(): Promise<void> {
     while (this.commandsPending || this.skillRefresh) await (this.commandsPending ?? this.skillRefresh);
+    if (this.optionalFailure) throw this.optionalFailure;
+    if (this.closed) throw new Error('the agent is no longer running');
+  }
+
+  // A skipped child never registers Arc's root again, so a thread opening does not wait for its skill listing.
+  private async threadWorkReady(): Promise<void> {
+    while (this.commandsPending || (this.skillRefresh && !this.optionalSkipped)) {
+      await (this.commandsPending ?? Promise.race([this.skillRefresh, this.skipped]));
+    }
     if (this.optionalFailure) throw this.optionalFailure;
     if (this.closed) throw new Error('the agent is no longer running');
   }
@@ -861,7 +903,7 @@ export class CodexWire {
     beforeWrite?: () => void,
     writeAttempted?: () => void,
   ): Promise<string> {
-    if (this.sessionSkills) await this.skillWorkReady();
+    if (this.sessionSkills) await this.threadWorkReady();
     if (options.serviceTier !== undefined) await this.prepareServiceTier(options);
     const result = await this.request(
       'thread/start',
@@ -898,7 +940,7 @@ export class CodexWire {
     threadId: string,
     options?: Pick<CodexSpawnOptions, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox' | 'model' | 'serviceTier'>,
   ): Promise<string> {
-    if (this.sessionSkills) await this.skillWorkReady();
+    if (this.sessionSkills) await this.threadWorkReady();
     if (options?.serviceTier !== undefined) await this.prepareServiceTier(options);
     const result = await this.request('thread/resume', {
       threadId,
@@ -925,7 +967,7 @@ export class CodexWire {
     beforeWrite?: () => void,
     writeAttempted?: () => void,
   ): Promise<string> {
-    if (this.sessionSkills) await this.skillWorkReady();
+    if (this.sessionSkills) await this.threadWorkReady();
     if (options.serviceTier !== undefined) await this.prepareServiceTier(options);
     const result = await this.request(
       'thread/fork',
