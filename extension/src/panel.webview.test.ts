@@ -37915,17 +37915,22 @@ function refreshEntries() {
 
 test('a refresh retires its diagnostic entry when its cleanup throws', async () => {
   const entries = refreshEntries();
+  const work: string[] = [];
   const provider = Object.assign(Object.create(PanelProvider.prototype), {
     refreshReason: 'poll',
     anyVisible: () => false,
     performanceCounters: {
       refreshBegan: entries.refreshBegan,
+      recordWork(name: string) {
+        work.push(name);
+      },
       recordRefresh() {
         throw new Error('cleanup failed');
       },
     },
   });
   await assert.rejects(PanelProvider.prototype.refresh.call(provider), /cleanup failed/);
+  assert.deepEqual(work, ['poll:noBasis:exit']);
   assert.deepEqual([entries.begun, entries.active()], [['poll'], []]);
 });
 
