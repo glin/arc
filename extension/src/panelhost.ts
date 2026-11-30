@@ -133,6 +133,7 @@ import {
   cacheRoot,
   WorkspaceCachePartition,
 } from './store';
+import { timeTemporaryLists } from './atomicfile';
 import { codexOpeningsAtStartup, CodexOpeningsWriter } from './codexopenings';
 import { baselineUri, turnFileUri, PATCH_SCHEME } from './uris';
 import { readSetting, writeSetting } from './config';
@@ -2765,6 +2766,14 @@ export class PanelProvider implements vscode.Disposable {
   // Search entries by session file revision. Entries contain prompts and summaries without tool-result bodies.
   private corpus = new Map<string, { mtimeMs: number; size: number; entries: SearchEntry[] }>();
   private disposables: vscode.Disposable[] = [];
+  // Removes the step recorder of the leftover scans of atomic writes on the host thread.
+  private untimeTemporaryLists?: () => void;
+
+  // Times one synchronous call on the host thread under a name.
+  hostStep<T>(name: string, run: () => T): T {
+    return timedHostStep(this.performanceCounters, name, run);
+  }
+
   private poll: ReturnType<typeof setInterval> | null = null;
   private pollGate: PollDirectoryGate | null = null;
   // When the poll in flight started its directory stats, or null.
@@ -4358,6 +4367,7 @@ export class PanelProvider implements vscode.Disposable {
       this.wireEditorListeners();
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
+      this.untimeTemporaryLists = timeTemporaryLists((name, run) => this.hostStep(name, run));
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.performanceCounters.dispose();
@@ -4504,6 +4514,7 @@ export class PanelProvider implements vscode.Disposable {
       this.codexOpenings.dispose();
       void this.codexOpenings.settled().finally(() => this.progressiveWorker.stop());
     }
+    this.untimeTemporaryLists?.();
     this.performanceOutput?.dispose();
     this.performanceOutput = null;
     for (const d of this.disposables) {
@@ -4529,64 +4540,78 @@ export class PanelProvider implements vscode.Disposable {
   // refresh holds the slot. A discovery continuation and a holder overdue outside a walk still give way to that poll. Any
   // other poll refreshes from the held catalog, which revalidates the selected session and redraws.
   private async pollCatalog(): Promise<void> {
-    if (this.settleCompressedSpend()) this.postRail(true, 'compressedSpend', undefined, false);
-    if (this.pollInFlight) {
-      // Stats that never answer, such as on a lost network share, still leave the backstop walk.
-      const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
-      // The owed walk follows its own clocks, so a stat that has not answered yet does not delay it.
-      if (!this.catalogWalkRunning && !this.codexPriming) {
-        if (since(this.pollInFlight) && since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt))
-          this.refreshFrom('poll:backstop');
-        else if (this.owedWalkDue()) {
+    // Each synchronous half of the poll, before and after its directory stats, is a host step.
+    const poll = this.hostStep('pollCatalog:before', () => {
+      if (this.settleCompressedSpend()) this.postRail(true, 'compressedSpend', undefined, false);
+      if (this.pollInFlight) {
+        // Stats that never answer, such as on a lost network share, still leave the backstop walk.
+        const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
+        // The owed walk follows its own clocks, so a stat that has not answered yet does not delay it.
+        if (!this.catalogWalkRunning && !this.codexPriming) {
+          if (since(this.pollInFlight) && since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt))
+            this.refreshFrom('poll:backstop');
+          else if (this.owedWalkDue()) {
+            this.performanceCounters.recordWork('poll:owedWalk');
+            this.refreshFrom('poll:backstop');
+          }
+        }
+        return null;
+      }
+      const started = (this.pollInFlight = Date.now());
+      try {
+        const gate = (this.pollGate ??= new PollDirectoryGate(async (directory) => {
+          const stat = await fs.promises.stat(directory, { bigint: true });
+          return { mtimeMs: Number(stat.mtimeNs / 1_000_000n), print: `${stat.mtimeNs}:${stat.ino}` };
+        }));
+        const decision = gate.decide(
+          this.pollDirectories(),
+          () => this.catalogWalk && { ...this.catalogWalk, pendingSince: this.catalogWalkPendingAt },
+          () => Date.now(),
+        );
+        return { started, gate, decision };
+      } catch (error) {
+        if (this.pollInFlight === started) this.pollInFlight = null;
+        throw error;
+      }
+    });
+    if (!poll) return;
+    const { started, gate } = poll;
+    try {
+      const decision = await poll.decision;
+      this.hostStep('pollCatalog:after', () => {
+        this.performanceCounters.recordWork('pollDirectoryStats', gate.stats);
+        if (!this.watching) return;
+        // A walk or the cold pass lists every directory again, so a poll during either asks for no walk.
+        if (decision.kind === 'walk' && !this.catalogWalkRunning && !this.codexPriming) {
+          this.refreshFrom(`poll:${decision.cause}`);
+          return;
+        }
+        // Watcher batches of rollouts of other folders left a walk owed. A walk decision above can serve it first. Otherwise
+        // the poll makes the additional request for it here, as the backstop walk, and counts `poll:owedWalk`.
+        if (this.owedWalkDue() && !this.catalogWalkRunning && !this.codexPriming) {
           this.performanceCounters.recordWork('poll:owedWalk');
           this.refreshFrom('poll:backstop');
+          return;
         }
-      }
-      return;
-    }
-    const started = (this.pollInFlight = Date.now());
-    try {
-      const gate = (this.pollGate ??= new PollDirectoryGate(async (directory) => {
-        const stat = await fs.promises.stat(directory, { bigint: true });
-        return { mtimeMs: Number(stat.mtimeNs / 1_000_000n), print: `${stat.mtimeNs}:${stat.ino}` };
-      }));
-      const decision = await gate.decide(
-        this.pollDirectories(),
-        () => this.catalogWalk && { ...this.catalogWalk, pendingSince: this.catalogWalkPendingAt },
-        () => Date.now(),
-      );
-      this.performanceCounters.recordWork('pollDirectoryStats', gate.stats);
-      if (!this.watching) return;
-      // A walk or the cold pass lists every directory again, so a poll during either asks for no walk.
-      if (decision.kind === 'walk' && !this.catalogWalkRunning && !this.codexPriming) {
-        this.refreshFrom(`poll:${decision.cause}`);
-        return;
-      }
-      // Watcher batches of rollouts of other folders left a walk owed. A walk decision above can serve it first. Otherwise
-      // the poll makes the additional request for it here, as the backstop walk, and counts `poll:owedWalk`.
-      if (this.owedWalkDue() && !this.catalogWalkRunning && !this.codexPriming) {
-        this.performanceCounters.recordWork('poll:owedWalk');
-        this.refreshFrom('poll:backstop');
-        return;
-      }
-      // A child directory of a session the catalog does not list holds no child that discovery reads.
-      const owners = sessionDirectoryOwners(this.catalog?.sessions ?? [], normalizeFsPath);
-      const files =
-        decision.kind === 'children'
-          ? decision.directories.flatMap((directory) => owners(path.join(directory, 'agent.jsonl')) ?? [])
-          : [];
-      if (files.length) this.refreshFrom('poll:children', false, false, files);
-      else if (
-        decision.kind === 'reuse' &&
-        this.refreshController &&
-        this.refreshController !== this.discoveryContinuation &&
-        !this.refreshOverdue
-      ) {
-        // A request queued behind the holder would keep it from recording its quiet basis, and would run one more refresh
-        // when it ends. The next poll that finds the slot idle checks that basis or refreshes. A holder overdue outside a walk
-        // still gives way to the poll, and a discovery continuation yields to it.
-        this.performanceCounters.recordWork('poll:refreshRunning');
-      } else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
+        // A child directory of a session the catalog does not list holds no child that discovery reads.
+        const owners = sessionDirectoryOwners(this.catalog?.sessions ?? [], normalizeFsPath);
+        const files =
+          decision.kind === 'children'
+            ? decision.directories.flatMap((directory) => owners(path.join(directory, 'agent.jsonl')) ?? [])
+            : [];
+        if (files.length) this.refreshFrom('poll:children', false, false, files);
+        else if (
+          decision.kind === 'reuse' &&
+          this.refreshController &&
+          this.refreshController !== this.discoveryContinuation &&
+          !this.refreshOverdue
+        ) {
+          // A request queued behind the holder would keep it from recording its quiet basis, and would run one more
+          // refresh when it ends. The next poll that finds the slot idle checks that basis or refreshes. A holder overdue
+          // outside a walk still gives way to the poll, and a discovery continuation yields to it.
+          this.performanceCounters.recordWork('poll:refreshRunning');
+        } else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
+      });
     } finally {
       if (this.pollInFlight === started) this.pollInFlight = null;
     }
@@ -5492,7 +5517,13 @@ export class PanelProvider implements vscode.Disposable {
     this.allowThemeFiles(host.webview);
     // Dispose these listeners with their host instead of retaining them until provider shutdown.
     const mine: vscode.Disposable[] = [
-      host.webview.onDidReceiveMessage((msg) => void this.onMessage(msg, host)),
+      // The step times the handler up to its first wait.
+      host.webview.onDidReceiveMessage((msg) =>
+        this.hostStep(
+          `webviewMessage:${typeof msg?.type === 'string' ? msg.type : 'unknown'}`,
+          () => void this.onMessage(msg, host),
+        ),
+      ),
       host.onDidChangeVisibility(() => {
         if (!this.readyHosts.has(host)) {
           return;
@@ -11227,7 +11258,9 @@ export class PanelProvider implements vscode.Disposable {
       );
       this.storeSessionNames([session.sessionId], () => session);
     } else {
-      this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames);
+      this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames, (name, run) =>
+        this.hostStep(name, run),
+      );
     }
     this.refreshFrom('session-rename', true, false, [session.file]);
   }
@@ -12386,7 +12419,10 @@ export class PanelProvider implements vscode.Disposable {
       // stands. Any other selection computes every listed session, with the sources that it revalidated and admitted. When
       // another change of the shown sessions lands during admission, the selection also computes the sessions now shown.
       // Renames do not change rollout revisions, so a selection reads the Codex name index before it compares the state.
-      if (selectedOnly) this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames);
+      if (selectedOnly)
+        this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames, (name, run) =>
+          this.hostStep(name, run),
+        );
       const now = Date.now();
       const selectionScope = selectedOnly
         ? this.selectionScope(new Set([...switched!, ...this.switchedSessions(previousSelection)]), now)
@@ -12460,7 +12496,10 @@ export class PanelProvider implements vscode.Disposable {
         for (const [id, outcome] of outcomes) this.sessionOutcomes.set(id, outcome);
       } else this.sessionOutcomes = outcomes;
       // Read the Codex name index before computing the listing signature. Renames do not change rollout revisions.
-      if (!selectedOnly) this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames);
+      if (!selectedOnly)
+        this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames, (name, run) =>
+          this.hostStep(name, run),
+        );
       const children = this.agentListingStamp(sessions);
       // Selection reuses the catalog spend signature and promotes only its session sources for checking.
       const parentEdges = this.sessionParentEdges(selectedOnly ? (this.authoritativeCatalog ?? all) : all);
@@ -13542,7 +13581,9 @@ export class PanelProvider implements vscode.Disposable {
     )
       return 'folders';
     this.publishWindowState();
-    this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames);
+    this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames, (name, run) =>
+      this.hostStep(name, run),
+    );
     if (this.catalog !== basis.listing) return 'listing';
     const moved = this.basisInputMoved(basis.inputs, this.authoritativeCatalog, now);
     if (moved) return moved;
@@ -20664,7 +20705,9 @@ export class PanelProvider implements vscode.Disposable {
   private searchCorpus(only: string | null = null, walked = false): SearchEntry[] {
     const all = this.allSessions(walked ? 'settled' : false, false, undefined, undefined, 'requested:search');
     // Refresh Codex names before filing search results.
-    this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames);
+    this.threadNames = readThreadNames(codexSessionIndexPath(), this.threadNames, (name, run) =>
+      this.hostStep(name, run),
+    );
     const live = new Set(all.map((f) => f.file));
     for (const file of [...this.corpus.keys()]) {
       if (!live.has(file) && this.physicalMembershipOf(file) === 'absent') {
@@ -21772,6 +21815,7 @@ export function registerPanel(
     bundle: path.join(context.extensionUri.fsPath, 'dist', 'extension.js'),
     counts: () => provider?.healthCounts() ?? { attached: 0, ready: 0, retainedTabs: null, panels: [] },
     pulse: (sequence) => provider?.healthPulse(sequence),
+    hostStep: (name, run) => (provider ? provider.hostStep(name, run) : run()),
     work: () => provider?.healthWork(),
   });
   provider = new PanelProvider(

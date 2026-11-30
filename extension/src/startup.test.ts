@@ -3906,9 +3906,9 @@ function guardedHarness<T extends object>(provider: T): T {
   return guarded;
 }
 
-// The members that a named member calls, which a harness carries with it.
+// The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
-  const out = [...names];
+  const out = [...names, 'hostStep'];
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
   if (out.includes('claudeStructuralKey') || out.includes('claudeChildRevisions')) out.push('childParents');

@@ -1605,7 +1605,12 @@ export interface ThreadNames {
 
 // Reread thread names when the index's size or mtime changes.
 // A thread name can arrive without any change to its rollout.
-export function readThreadNames(file: string, held: ThreadNames | null): ThreadNames {
+// `step` times the read and the parse of the index as the step `threadNamesRead`.
+export function readThreadNames(
+  file: string,
+  held: ThreadNames | null,
+  step: <T>(name: string, run: () => T) => T = (_name, run) => run(),
+): ThreadNames {
   let stamp = '';
   try {
     const st = fs.statSync(file);
@@ -1619,13 +1624,15 @@ export function readThreadNames(file: string, held: ThreadNames | null): ThreadN
   if (!stamp) {
     return { stamp, names: new Map(), fullNames: new Map() };
   }
-  try {
-    const bytes = fs.readFileSync(file);
-    meterRead(file, bytes.length, 0);
-    return { stamp, ...parseThreadNamePairs(bytes.toString('utf8')) };
-  } catch {
-    return { stamp: '', names: new Map(), fullNames: new Map() };
-  }
+  return step('threadNamesRead', () => {
+    try {
+      const bytes = fs.readFileSync(file);
+      meterRead(file, bytes.length, 0);
+      return { stamp, ...parseThreadNamePairs(bytes.toString('utf8')) };
+    } catch {
+      return { stamp: '', names: new Map(), fullNames: new Map() };
+    }
+  });
 }
 
 // Use the indexed thread name, falling back to the first prompt when no indexed name exists.

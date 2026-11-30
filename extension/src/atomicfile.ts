@@ -46,13 +46,26 @@ export function processIsRunning(pid: number): boolean {
   }
 }
 
+// Times the leftover scan of each save on the thread that registered it. The panel host registers its step recorder, so a
+// scan on the host thread is the step `atomicTemporaryList`. A worker thread registers none.
+let temporaryListStep: (<T>(name: string, run: () => T) => T) | null = null;
+
+// Registers the step recorder of leftover scans and returns the call that removes it. A later registration replaces it.
+export function timeTemporaryLists(step: <T>(name: string, run: () => T) => T): () => void {
+  temporaryListStep = step;
+  return () => {
+    if (temporaryListStep === step) temporaryListStep = null;
+  };
+}
+
 function removeStaleTemporaries(target: string): void {
   const directory = path.dirname(target);
   const targetName = path.basename(target);
   const now = Date.now();
   let names: string[];
   try {
-    names = fs.readdirSync(directory);
+    const step = temporaryListStep;
+    names = step ? step('atomicTemporaryList', () => fs.readdirSync(directory)) : fs.readdirSync(directory);
   } catch {
     return;
   }
