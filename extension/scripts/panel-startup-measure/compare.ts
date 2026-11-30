@@ -420,8 +420,41 @@ export interface ComparisonDependencies {
   now?: () => number;
 }
 
-// The measure that a generated fixture with launches of other repositories bounds from its manifest.
+// The measures that a generated fixture with launches of other repositories bounds from its manifest. Each such launch
+// is skipped at least once in the measured launch. A candidate that reads them at startup instead rejects each one at
+// its requester and indexes its key, so both of those counts stay at 0.
 export const SKIPPED_BY_SCOPE = 'receiptLaunchesSkippedByScope';
+export const REJECTED_AT_REQUESTER = 'receiptLaunchesRejectedAtRequester';
+export const KEYS_INDEXED = 'receiptKeysIndexed';
+
+// Add the bounds that a fixture manifest names to `bounds`. A measure that the command line bounds keeps its own bound.
+export function manifestBounds(manifest: { generated?: { expected?: { foreignLaunches?: unknown } } }, bounds: Bounds) {
+  const foreignLaunches = manifest.generated?.expected?.foreignLaunches;
+  if (typeof foreignLaunches !== 'number' || foreignLaunches <= 0) return;
+  const named: Bounds = {
+    [SKIPPED_BY_SCOPE]: { floor: foreignLaunches },
+    [REJECTED_AT_REQUESTER]: { limit: 0 },
+    [KEYS_INDEXED]: { limit: 0 },
+  };
+  for (const [name, bound] of Object.entries(named)) bounds[name] ??= bound;
+}
+
+// Read a fixture manifest, and answer its record in `compare.json` and its parsed text.
+function readManifest(manifest: string) {
+  const text = fs.readFileSync(manifest);
+  const parsed = JSON.parse(text.toString('utf8')) as {
+    frozen?: unknown;
+    generated?: { expected?: { foreignLaunches?: unknown } };
+  };
+  return {
+    parsed,
+    fixture: {
+      manifest: path.resolve(manifest),
+      sha256: createHash('sha256').update(text).digest('hex'),
+      frozen: parsed.frozen ?? null,
+    },
+  };
+}
 
 // The UTC date at the start of one run of one side.
 export interface RunDate {
@@ -458,7 +491,14 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
   const utcDates: RunDate[] = [];
   const results = value('--results');
   if (results) {
-    // Compare two saved runner results without launching an editor.
+    // Compare two saved runner results without launching an editor. A named manifest adds its bounds, as it does to a
+    // live comparison.
+    const manifest = value('--fixture');
+    if (manifest) {
+      const read = readManifest(manifest);
+      fixture = read.fixture;
+      manifestBounds(read.parsed, bounds);
+    }
     const [a, b] = [results, args[args.indexOf('--results') + 2]];
     baselineResults = [JSON.parse(fs.readFileSync(a, 'utf8')) as RunResult];
     candidateResults = [JSON.parse(fs.readFileSync(b, 'utf8')) as RunResult];
@@ -483,21 +523,9 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       arg === '--warm-until' && args[index + 1] !== undefined ? ['--warm-until', args[index + 1]] : [],
     );
     fs.mkdirSync(output, { recursive: true });
-    const manifestText = fs.readFileSync(manifest);
-    const parsed = JSON.parse(manifestText.toString('utf8')) as {
-      frozen?: unknown;
-      generated?: { expected?: { foreignLaunches?: unknown } };
-    };
-    fixture = {
-      manifest: path.resolve(manifest),
-      sha256: createHash('sha256').update(manifestText).digest('hex'),
-      frozen: parsed.frozen ?? null,
-    };
-    // Each launch of another repository is skipped at least once in the measured launch, unless the command line bounds
-    // the measure itself.
-    const foreignLaunches = parsed.generated?.expected?.foreignLaunches;
-    if (typeof foreignLaunches === 'number' && foreignLaunches > 0 && !bounds[SKIPPED_BY_SCOPE])
-      bounds[SKIPPED_BY_SCOPE] = { floor: foreignLaunches };
+    const read = readManifest(manifest);
+    fixture = read.fixture;
+    manifestBounds(read.parsed, bounds);
     const now = dependencies.now ?? Date.now;
     const refs: Record<Side, string> = { baseline, candidate };
     // Each repetition runs its warm-up launch and its measured launch back to back. The builds never overlap.
