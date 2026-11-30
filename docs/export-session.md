@@ -32,7 +32,7 @@ Encoded HTML nodes remain in the document, so total file size and browser memory
 
 ## Capture and projection contracts
 
-Version-1 exports optionally capture catalog labels for represented normalized model IDs and each source's own executor-tier identities. Production card and cost projections use those labels. Exports without the optional fields retain fallback names and unknown own speed. Capture retains own identities from executor requests independently of billing origins. Child graph reconstruction keeps source-owned identities separate from descendant spend.
+Version-1 exports optionally capture catalog labels for represented model IDs and each source's own executor-tier identities. Capture matches labels with the same display rules as production cards, including equivalent bare and Bedrock IDs. Card and cost projections also read qualified label keys from older version-1 exports. Exports without the optional fields retain fallback names and unknown own speed. Capture retains own identities from executor requests independently of billing origins. Child graph reconstruction keeps source-owned identities separate from descendant spend.
 
 [`exportdata.ts`](../extension/src/exportdata.ts) captures semantic pages at one graph revision. The host snapshots archive and retained launch membership before native export choices. Capture keeps provider and parent identities mapped to artifact keys through retries. Participating name sources remain frozen until publication.
 

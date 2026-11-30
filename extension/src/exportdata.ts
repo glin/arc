@@ -1,4 +1,4 @@
-import { distinctModelTierIdentities, normalizeModelIdentity } from './domain/model-identity';
+import { distinctModelTierIdentities } from './domain/model-identity';
 import { meterRead, meterReadWork, readPhase } from './readmeter';
 import { isCompressedRollout } from './compressedrollouts';
 import * as fs from 'node:fs/promises';
@@ -45,6 +45,7 @@ import { EXPORT_LIMITS, ExportLimitError } from './exportlimits';
 import { checkExportCancellation, type ExportTransaction } from './exportwriter';
 import { agentRunAnswer, sessionParentIndex } from './turnrail';
 import { sessionCostProjection, sessionCostUsageOf, type SessionCostUsage } from './turncard';
+import { modelDisplayKey } from './turnformat';
 import {
   indexSpendFile,
   sessionSpendPartsBySession,
@@ -1607,7 +1608,7 @@ export async function captureSessionExport(
   }
   const represented = new Set<string>();
   const includeModel = (model: string | null | undefined) => {
-    if (model) represented.add(normalizeModelIdentity(model));
+    if (model) represented.add(modelDisplayKey(model));
   };
   if (options.modelLabels)
     for (const session of sessions) {
@@ -1627,8 +1628,8 @@ export async function captureSessionExport(
   const capturedLabels = options.modelLabels
     ? Object.fromEntries(
         Object.entries(options.modelLabels)
-          .filter(([key]) => represented.has(normalizeModelIdentity(key)))
-          .map(([key, label]) => [normalizeModelIdentity(key), label]),
+          .map(([key, label]) => [modelDisplayKey(key), label] as const)
+          .filter(([key]) => represented.has(key)),
       )
     : undefined;
   const model: SessionExport = {

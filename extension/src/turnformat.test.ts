@@ -85,6 +85,7 @@ test('formatRelative treats a timestamp nudged into the future by clock skew as 
 test('the model shows the part that tells two of them apart', () => {
   assert.equal(shortModel('claude-opus-5'), 'opus-5');
   assert.equal(shortModel('claude-haiku-4-5-20251001'), 'haiku-4-5');
+  assert.equal(shortModel('global.anthropic.claude-opus-5-5'), 'global.anthropic.claude-opus-5-5');
   assert.equal(shortModel(null), null);
 });
 
@@ -110,7 +111,6 @@ test('a compact model name reads the model list name for Claude and GPT IDs and 
     ['claude-3-5-haiku-20241022', 'Haiku 3.5', 'Haiku 3.5'],
     ['claude-mystery-1', 'mystery-1', 'mystery-1'],
     ['claude-mystery-1-20261001', 'mystery-1', 'mystery-1'],
-    ['global.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5'],
     ['opus', 'opus', 'opus'],
     ['codex-auto-review', 'codex-auto-review', 'codex-auto-review'],
     ['acme-deployment-7', 'acme-deployment-7', 'acme-deployment-7'],
@@ -144,6 +144,97 @@ test('a model reads its family and version, and an unknown model reads its recor
   }
   assert.equal(friendlyModel(null), 'Model not recorded');
   assert.equal(friendlyModel(''), 'Model not recorded');
+});
+
+test('Bedrock model IDs use the same compact and reading names', () => {
+  for (const [model, name] of [
+    ['openai.gpt-6.2-sol', 'GPT-6.2-Sol'],
+    ['us.openai.gpt-6.2-astra', 'GPT-6.2-Astra'],
+    ['global.openai.gpt-5.6-sol', 'GPT-5.6-Sol'],
+    ['eu.openai.gpt-27.3-codex-max[1m]', 'GPT-27.3-Codex-Max'],
+    ['global.anthropic.claude-opus-5-5', 'Opus 5.5'],
+    ['anthropic.claude-3-5-haiku-20241022-v1:0', 'Haiku 3.5'],
+    ['apac.anthropic.claude-sonnet-4-6-v1:0', 'Sonnet 4.6'],
+    ['us-gov.anthropic.claude-opus-5-5[1m]', 'Opus 5.5'],
+  ]) {
+    assert.equal(compactModel(model), name, model);
+    assert.equal(friendlyModel(model), name, model);
+  }
+  for (const model of [
+    'openai.gpt-4o',
+    'us.anthropic.claude-mystery-1-20261001-v1:0',
+    'US.anthropic.claude-mystery-1-20261001',
+    'amazon.gpt-6.2-sol',
+    'openai.claude-opus-5-5',
+    'anthropic.opus',
+    'custom.openai.gpt-6.2-sol',
+  ]) {
+    assert.equal(compactModel(model), model);
+    assert.equal(friendlyModel(model), model);
+  }
+});
+
+test('Bedrock catalog labels match bare IDs and keep their source precedence', () => {
+  const sol = 'openai.gpt-6.2-sol';
+  const claude = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+  const labels = modelLabels([
+    [
+      { value: sol, label: 'gpt-6.2-sol' },
+      { value: 'gpt-6.2-sol', label: sol },
+      { value: sol, label: 'US.OPENAI.GPT-6.2-SOL' },
+      { value: claude, label: claude },
+      { value: claude, label: 'claude-haiku-4-5-20251001' },
+      { value: claude + '[1m]', label: 'Haiku 4.5 (1M context)' },
+      { value: 'default', resolvedModel: claude, label: 'Default (recommended)' },
+      { value: sol, label: 'GPT-6.2-Sol' },
+      { value: 'haiku', resolvedModel: claude, label: 'Catalog Haiku' },
+    ],
+    [{ value: 'gpt-6.2-sol', label: 'Saved Sol' }],
+  ]);
+  for (const [model, name] of [
+    [sol, 'GPT-6.2-Sol'],
+    ['gpt-6.2-sol', 'GPT-6.2-Sol'],
+    [claude + '[1m]', 'Catalog Haiku'],
+    ['claude-haiku-4-5', 'Catalog Haiku'],
+  ]) {
+    assert.equal(compactModel(model, labels), name, model);
+    assert.equal(friendlyModel(model, labels), name, model);
+  }
+  assert.equal(compactModel('haiku', labels), 'haiku');
+
+  const legacy = new Map([[claude, 'Saved Haiku']]);
+  assert.equal(compactModel(claude, legacy), 'Saved Haiku');
+  assert.equal(friendlyModel(claude, legacy), 'Saved Haiku');
+});
+
+test('Bedrock catalog model IDs match without regard to case', () => {
+  const labels = modelLabels([
+    [
+      { value: 'gpt-6.2-sol', label: 'Catalog Sol' },
+      { value: 'US.OPENAI.GPT-6.2-ASTRA', label: 'Catalog Astra' },
+    ],
+  ]);
+  for (const [model, name] of [
+    ['US.openai.gpt-6.2-sol', 'Catalog Sol'],
+    ['openai.gpt-6.2-astra', 'Catalog Astra'],
+  ]) {
+    assert.equal(compactModel(model, labels), name, model);
+    assert.equal(friendlyModel(model, labels), name, model);
+  }
+});
+
+test('a bare Claude deployment ID supplies the label for its Bedrock model', () => {
+  const model = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+  const labels = modelLabels([[{ value: 'claude-haiku-4-5-20251001-v1:0', label: 'Catalog Haiku' }]]);
+  assert.equal(compactModel(model, labels), 'Catalog Haiku');
+  assert.equal(friendlyModel(model, labels), 'Catalog Haiku');
+});
+
+test('a Bedrock catalog label that repeats the bare Claude deployment ID supplies no name', () => {
+  const model = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+  const labels = modelLabels([[{ value: model, label: 'claude-haiku-4-5-20251001-v1:0' }]]);
+  assert.equal(compactModel(model, labels), 'Haiku 4.5');
+  assert.equal(friendlyModel(model, labels), 'Haiku 4.5');
 });
 
 // The display names come from the model lists Claude Code and Codex publish, which the prompt
