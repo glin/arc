@@ -415,6 +415,8 @@ export const CHILD_EDIT_READ_BYTES = INITIAL_RAIL_READ_BYTES;
 
 export type ProgressiveRequest =
   | { kind: 'codex-context'; session: SessionFile }
+  // Saves a window's Codex opening records into the shared file, which the worker reads, merges and writes.
+  | { kind: 'codex-openings-save'; save: import('./codexopenings').CodexOpeningsSaveRequest }
   | { kind: 'child-file-edits'; source: ChildEditSource; keys: string[]; folders: string[] }
   | ({ kind: 'commit-repositories' } & CommitRepositoryRequest)
   | {
@@ -493,6 +495,7 @@ export type ProgressiveValue =
       heldNamesRecorded?: number;
     }
   | { kind: 'codex-context'; estimate: import('./codexcontext').CodexContextResult | null }
+  | { kind: 'codex-openings-save'; status: import('./codexopenings').CodexOpeningsSaveStatus }
   | {
       kind: 'child-file-edits';
       // `stale` means the child transcript changed from the requested revision before or during the read,
@@ -942,6 +945,14 @@ export class ProgressiveWorker {
   // Drop the decoded body of the compressed rollout `file`. The worker ignores a release of a body that it does not hold.
   releaseCompressedBody(file: string): void {
     this.worker?.postMessage({ releaseBody: file });
+  }
+
+  // Runs one save of the shared Codex opening records in the worker. Null means that the save got no answer.
+  async saveCodexOpenings(
+    save: import('./codexopenings').CodexOpeningsSaveRequest,
+  ): Promise<import('./codexopenings').CodexOpeningsSaveStatus | null> {
+    const result = await this.run({ kind: 'codex-openings-save', save }, 0, new AbortController().signal);
+    return result?.value.kind === 'codex-openings-save' ? result.value.status : null;
   }
 
   run(

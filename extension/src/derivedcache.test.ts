@@ -812,6 +812,7 @@ import {
 import type { CodexSessionMeta } from './codex.ts';
 import {
   CODEX_META_VERSION,
+  CODEX_OPENINGS_FILE_IO,
   CODEX_OPENINGS_LOCK_STALE_MS,
   CODEX_OPENINGS_RETRY_MS,
   CodexOpeningsWriter,
@@ -2976,12 +2977,12 @@ test('a derived cache from an earlier version keeps Codex opening rows at the cu
   assert.equal(again.reads(), 0, 'a derived cache version bump read every rollout head again');
 });
 
-test('a second workspace with no cache partition reads no opening record the shared file holds', () => {
+test('a second workspace with no cache partition reads no opening record the shared file holds', async () => {
   const { root } = rolloutTree(3);
   const shared = path.join(folder(), 'codex-openings.json');
   const first = countingCodexMetas();
   const listing = first.list(root, [root]);
-  assert.ok(saveCodexOpenings(shared, new Map(first.cache.snapshot()), listing.walked));
+  assert.ok(await saveCodexOpenings(shared, new Map(first.cache.snapshot()), listing.walked));
   const second = countingCodexMetas();
   const partition = path.join(folder(), 'second', 'derived-session-cache.json');
   second.cache.load(codexOpeningsAtStartup(shared, loadClaudeCache(partition).codexMetas).rows);
@@ -3212,12 +3213,12 @@ test('literal native child-reference generation 22 discards an excluded dispatch
   );
 });
 
-test('a deleted rollout stays gone when another window saved it earlier', () => {
+test('a deleted rollout stays gone when another window saved it earlier', async () => {
   const { root, files } = rolloutTree(3);
   const shared = path.join(folder(), 'codex-openings.json');
   const other = countingCodexMetas();
   const walked = other.list(root, [root]).walked;
-  assert.ok(saveCodexOpenings(shared, new Map(other.cache.snapshot()), walked));
+  assert.ok(await saveCodexOpenings(shared, new Map(other.cache.snapshot()), walked));
   assert.equal(loadCodexOpenings(shared)?.size, 3);
   fs.unlinkSync(files[0]);
   const window = countingCodexMetas();
@@ -3226,13 +3227,13 @@ test('a deleted rollout stays gone when another window saved it earlier', () => 
   for (const file of staleMetas(window.cache.keys(), listing.walked)) {
     window.cache.delete(file);
   }
-  assert.ok(saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked));
+  assert.ok(await saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked));
   const saved = loadCodexOpenings(shared);
   assert.equal(saved?.has(files[0]), false, 'the older file brought a deleted rollout back');
   assert.equal(saved?.size, fs.readdirSync(path.dirname(files[0])).length);
   // The first window saves again from its walk before the deletion.
   other.list(root, [root]);
-  assert.ok(saveCodexOpenings(shared, new Map(other.cache.snapshot()), walked));
+  assert.ok(await saveCodexOpenings(shared, new Map(other.cache.snapshot()), walked));
   const after = loadCodexOpenings(shared);
   assert.equal(after?.has(files[0]), false, 'an older walk brought a deleted rollout back');
   assert.equal(after?.size, fs.readdirSync(path.dirname(files[0])).length);
@@ -3253,7 +3254,7 @@ test('two windows that judge one lock abandoned leave only one of them holding i
   assert.equal(fs.readFileSync(lock, 'utf8'), second);
 });
 
-test('a save whose file replacement fails releases the lock', () => {
+test('a save whose file replacement fails releases the lock', async () => {
   const { root, files } = rolloutTree(1);
   const window = countingCodexMetas();
   const listing = window.list(root, [root]);
@@ -3261,14 +3262,14 @@ test('a save whose file replacement fails releases the lock', () => {
   const failing = () => {
     throw new Error('the replacement failed');
   };
-  assert.throws(() => saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked, failing));
+  await assert.rejects(saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked, failing));
   assert.equal(fs.existsSync(`${shared}.lock`), false, 'a failed save kept the lock');
-  assert.ok(saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked));
+  assert.ok(await saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked));
   assert.deepEqual([...(loadCodexOpenings(shared)?.keys() ?? [])], files);
 });
 
-test('a save that finds the lock busy saves once the lock is free with no further checkpoint', () => {
-  vi.useFakeTimers();
+test('a save that finds the lock busy saves once the lock is free with no further checkpoint', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const { root, files } = rolloutTree(1);
     const window = countingCodexMetas();
@@ -3276,9 +3277,12 @@ test('a save that finds the lock busy saves once the lock is free with no furthe
     const writer = new CodexOpeningsWriter(shared, window.cache, false);
     writer.setWalk(window.list(root, [root]).walked);
     fs.writeFileSync(`${shared}.lock`, 'another window');
-    assert.equal(writer.write(), false);
+    writer.write();
+    await writer.settled();
+    assert.equal(fs.existsSync(shared), false, 'a save wrote while another window held the lock');
     fs.unlinkSync(`${shared}.lock`);
     vi.advanceTimersByTime(CODEX_OPENINGS_RETRY_MS);
+    await writer.settled();
     assert.deepEqual([...(loadCodexOpenings(shared)?.keys() ?? [])], files, 'the busy save never ran again');
     writer.dispose();
   } finally {
@@ -3286,7 +3290,7 @@ test('a save that finds the lock busy saves once the lock is free with no furthe
   }
 });
 
-test('a workspace seed reaches the shared file at the first save when the walk reads nothing new', () => {
+test('a workspace seed reaches the shared file at the first save when the walk reads nothing new', async () => {
   const { root } = rolloutTree(3);
   const first = countingCodexMetas();
   first.list(root, [root]);
@@ -3313,30 +3317,32 @@ test('a workspace seed reaches the shared file at the first save when the walk r
   assert.equal(window.reads(), 0);
   // The first checkpoint writes both files and removes the workspace opening seed.
   saveClaudeCache(workspace, cached.titles, cached.claudeChildReferences);
-  assert.ok(writer.write());
+  writer.write();
+  await writer.settled();
+  assert.ok(writer.seedPersisted);
   const next = countingCodexMetas();
   next.cache.load(codexOpeningsAtStartup(shared, loadClaudeCache(workspace).codexMetas).rows);
   next.list(root, [root]);
   assert.equal(next.reads(), 0, 'the first checkpoint lost the rows the workspace file held');
 });
 
-test('a save skips a held lock and removes an abandoned one', () => {
+test('a save skips a held lock and removes an abandoned one', async () => {
   const { root, files } = rolloutTree(1);
   const window = countingCodexMetas();
   const listing = window.list(root, [root]);
   const shared = path.join(folder(), 'codex-openings.json');
   const lock = `${shared}.lock`;
   fs.writeFileSync(lock, '');
-  assert.equal(saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked), false);
+  assert.equal(await saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked), false);
   assert.equal(fs.existsSync(shared), false, 'a save wrote while another window held the lock');
   const abandoned = (Date.now() - CODEX_OPENINGS_LOCK_STALE_MS - 1_000) / 1000;
   fs.utimesSync(lock, abandoned, abandoned);
-  assert.equal(saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked), true);
+  assert.equal(await saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked), true);
   assert.deepEqual([...(loadCodexOpenings(shared)?.keys() ?? [])], files);
   assert.equal(fs.existsSync(lock), false);
 });
 
-test('a holder paused past the stale age replaces nothing once another window took its lock over and saved', () => {
+test('a holder paused past the stale age replaces nothing once another window took its lock over and saved', async () => {
   const paused = rolloutTree(1);
   const other = rolloutTree(1);
   const pausedWindow = countingCodexMetas();
@@ -3348,23 +3354,26 @@ test('a holder paused past the stale age replaces nothing once another window to
   let tookOver = false;
   // The paused window stops in its merge, after it read the file and before it checks its
   // token. Its lock ages past the stale age, and the other window takes it over and saves.
-  const pausedSave = saveCodexOpenings(
+  const pausedSave = await saveCodexOpenings(
     shared,
     new Map(pausedWindow.cache.snapshot()),
     pausedListing.walked,
     fs.renameSync,
-    (rollout) => {
-      if (!tookOver) {
-        tookOver = true;
-        const abandoned = (Date.now() - CODEX_OPENINGS_LOCK_STALE_MS - 1_000) / 1000;
-        fs.utimesSync(lock, abandoned, abandoned);
-        assert.equal(
-          saveCodexOpenings(shared, new Map(otherWindow.cache.snapshot()), otherListing.walked),
-          true,
-          'the other window never took the stale lock over',
-        );
-      }
-      return fs.existsSync(rollout);
+    {
+      ...CODEX_OPENINGS_FILE_IO,
+      exists: async (rollout) => {
+        if (!tookOver) {
+          tookOver = true;
+          const abandoned = (Date.now() - CODEX_OPENINGS_LOCK_STALE_MS - 1_000) / 1000;
+          fs.utimesSync(lock, abandoned, abandoned);
+          assert.equal(
+            await saveCodexOpenings(shared, new Map(otherWindow.cache.snapshot()), otherListing.walked),
+            true,
+            'the other window never took the stale lock over',
+          );
+        }
+        return fs.existsSync(rollout);
+      },
     },
   );
   assert.ok(tookOver, 'the paused window never paused');
@@ -3444,7 +3453,7 @@ test(
       }
       let saved = false;
       for (let attempt = 0; attempt < 3 && !saved; attempt++) {
-        saved = saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked);
+        saved = await saveCodexOpenings(shared, new Map(window.cache.snapshot()), listing.walked);
       }
       assert.ok(saved, `${death}: a window that died in a takeover blocked every later save`);
       assert.deepEqual(
@@ -3496,13 +3505,13 @@ const replace = (temporary, target) => {
   poll(() => peerSaid('read') || peerSaid('busy'));
   fs.renameSync(temporary, target);
 };
-poll(() => {
-  if (saveCodexOpenings(shared, rows, JSON.parse(walkedJson), replace)) {
-    return true;
-  }
+while (!(await saveCodexOpenings(shared, rows, JSON.parse(walkedJson), replace))) {
   signal('busy');
-  return false;
-});
+  if (Date.now() > deadline) {
+    throw new Error(self + ' waited past its deadline');
+  }
+  Atomics.wait(pause, 0, 0, 5);
+}
 `;
 
 test(
@@ -3515,7 +3524,7 @@ test(
     const metas = new Map(all.cache.snapshot());
     const base = files.slice(0, 2);
     const shared = path.join(folder(), 'codex-openings.json');
-    assert.ok(saveCodexOpenings(shared, new Map(base.map((file) => [file, metas.get(file)!])), base));
+    assert.ok(await saveCodexOpenings(shared, new Map(base.map((file) => [file, metas.get(file)!])), base));
     const signals = folder();
     const script = path.join(signals, 'window.mjs');
     fs.writeFileSync(script, WINDOW_SCRIPT);
