@@ -585,6 +585,10 @@ interface TickHost {
   gcStops: number;
   // The observer of garbage collection fails to register.
   gcFails: boolean;
+  // The processor time of the host thread alone, or null for a runtime without the reading.
+  threadCpu: { user: number; system: number } | null;
+  // The cumulative idle and active time of the host event loop.
+  loop: { idle: number; active: number };
 }
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
@@ -601,6 +605,8 @@ function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {
     gc: undefined,
     gcStops: 0,
     gcFails: false,
+    threadCpu: { user: 0, system: 0 },
+    loop: { idle: 0, active: 0 },
   };
   const samplers: HostSamplers = {
     cpuUsage: () => ({ ...host.cpu }),
@@ -613,6 +619,8 @@ function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {
         host.gc = undefined;
       };
     },
+    threadCpuUsage: () => (host.threadCpu ? { ...host.threadCpu } : null),
+    eventLoopUtilization: () => ({ ...host.loop }),
   };
   const advance = (ms: number) => {
     clock.at += ms;
@@ -971,6 +979,54 @@ test('a late tick gives the processor time since the previous tick and the memor
       projected.counters.largestLoopDelays.map((delay) => [delay.delayMs, delay.cpuMs, delay.rssMb, delay.heapUsedMb]),
       readings,
     );
+  } finally {
+    done();
+  }
+});
+
+test('a late tick gives the loop utilization, the host thread time and the steps that ended while it was overdue', () => {
+  const { counters, clock, host, tick, largest, done } = lateTicks();
+  try {
+    host.loop = { idle: 900, active: 100 };
+    host.threadCpu = { user: 50_000, system: 10_000 };
+    tick(500);
+    // A step that ends before the next due time is not part of the next late tick.
+    counters.hostStep('early', () => {
+      clock.at += 5;
+    });
+    clock.at += LOOP_DELAY_PERIOD_MS + 200;
+    counters.hostStep('codexOpenings:post', () =>
+      counters.hostStep('workerPost:codex-openings-save', () => {
+        clock.at += 3;
+      }),
+    );
+    counters.hostStep('webviewPost:health', () => {
+      clock.at += 4;
+    });
+    host.loop = { idle: 1_400, active: 9_100 };
+    host.threadCpu = { user: 8_050_000, system: 510_000 };
+    tick(1_800);
+    // Without a thread reading the host thread time is null, and the step totals start again at zero.
+    host.threadCpu = null;
+    host.loop = { idle: 1_500, active: 12_100 };
+    tick(3_000);
+    const readings = [
+      [3_012, 9_000, 500, 8_500, 3, 10],
+      [3_000, 3_000, 100, null, 0, 0],
+    ];
+    const fields = (delay: ReturnType<typeof largest>[number]) => [
+      delay.delayMs,
+      delay.loopActiveMs,
+      delay.loopIdleMs,
+      delay.hostCpuMs,
+      delay.stepCount,
+      delay.stepTotalMs,
+    ];
+    assert.deepEqual(largest().map(fields), readings);
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { largestLoopDelays: ReturnType<typeof largest> };
+    };
+    assert.deepEqual(projected.counters.largestLoopDelays.map(fields), readings);
   } finally {
     done();
   }
