@@ -508,6 +508,19 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number): Gen
     else if (turn) yield* rolloutTurn(turnId(entry.sessionId, turn), at, complete, filler);
     else yield* rolloutRecords(entry.sessionId, entry.cwd, at, complete, filler, meta);
   }
+  // The unfinished turn of a running rollout ends in a tool call with no output, which the panel lists as a running
+  // activity. The call is the last record, written at the modification time of the file.
+  if (entry.kind === 'codex-running')
+    yield {
+      type: 'response_item',
+      timestamp: new Date(entry.at * 1000).toISOString(),
+      payload: {
+        type: 'function_call',
+        name: 'shell_command',
+        arguments: JSON.stringify({ command: 'npm test' }),
+        call_id: `call-${entry.sessionId}`,
+      },
+    };
 }
 
 // Serialize records to newline-ended lines in pieces of about a mebibyte.
@@ -714,6 +727,8 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
     throw new Error('This Node.js has no zstd, so the generator cannot write compressed rollouts.');
   const output = path.resolve(options.output);
   if (fs.existsSync(output)) throw new Error(`The fixture directory already exists: ${output}`);
+  // A clock that the plan refuses stops the generator before it creates the directory.
+  planFixture(output, shape, seed, clock);
   fs.mkdirSync(output, { recursive: true });
   // The real path keeps an 8.3 short name or a linked temporary directory out of the project slug.
   const root = fs.realpathSync.native(output);
