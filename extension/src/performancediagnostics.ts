@@ -220,11 +220,12 @@ export interface StartupCounts {
 // ended after the tick was due and before it fired. `inProgress` names the reasons of refreshes still in progress when it
 // fired.
 // `steps` gives the longest host steps that ended while the tick was overdue, in the order they ended.
-// `cpuMs` gives the processor time of the process since the previous tick, or since the counters started.
+// CPU and loop measurements span the samples of consecutive ticks. The first samples come from counter construction.
+// `cpuMs` gives the processor time of the process.
 // `rssMb` gives the resident memory of the process when the tick fires.
 // `heapUsedMb` gives the used JavaScript heap of the host thread when the tick fires.
-// `loopActiveMs` and `loopIdleMs` give the active and idle time of the host event loop since the previous tick.
-// `hostCpuMs` gives the processor time of the host thread alone since the previous tick, or null without a thread reading.
+// `loopActiveMs` and `loopIdleMs` give the active and idle time of the host event loop, or null if either sample is missing.
+// `hostCpuMs` gives the processor time of the host thread alone, or null if either thread CPU sample is missing.
 // `stepCount` and `stepTotalMs` give the count and summed duration of every host step that ended while the tick was
 // overdue. A nested step counts on its own and inside its outer step.
 export interface LoopDelayRecord {
@@ -237,8 +238,8 @@ export interface LoopDelayRecord {
   cpuMs: number;
   rssMb: number;
   heapUsedMb: number;
-  loopActiveMs: number;
-  loopIdleMs: number;
+  loopActiveMs: number | null;
+  loopIdleMs: number | null;
   hostCpuMs: number | null;
   stepCount: number;
   stepTotalMs: number;
@@ -277,9 +278,8 @@ export interface HostSamplers {
   // Processor time of the host thread alone in microseconds, as `process.threadCpuUsage()` gives it, or null when the
   // runtime has no such reading.
   threadCpuUsage(): { user: number; system: number } | null;
-  // Idle and active time of the host event loop in milliseconds since the loop started, as
-  // `performance.eventLoopUtilization()` gives them.
-  eventLoopUtilization(): { idle: number; active: number };
+  // Idle and active time of the host event loop in milliseconds since the loop started, or null without a reading.
+  eventLoopUtilization(): { idle: number; active: number } | null;
 }
 
 // The parts of an event loop delay histogram that the counters use.
@@ -321,7 +321,7 @@ const systemSamplers: HostSamplers = {
   },
   eventLoopUtilization: () => {
     const { idle, active } = performance.eventLoopUtilization();
-    return { idle, active };
+    return idle === 0 && active === 0 ? null : { idle, active };
   },
   memory: () => {
     const { rss, heapUsed } = process.memoryUsage();
@@ -795,7 +795,7 @@ export class PanelPerformanceCounters {
   private cpuAtTick: { user: number; system: number };
   // The host thread CPU reading and the event loop reading at the last tick, or when the counters start.
   private threadCpuAtTick: { user: number; system: number } | null;
-  private loopAtTick: { idle: number; active: number };
+  private loopAtTick: ReturnType<HostSamplers['eventLoopUtilization']>;
   // The count and summed duration of the host steps that ended after the next tick was due, since the last tick.
   private overdueStepCount = 0;
   private overdueStepTotalMs = 0;
@@ -833,7 +833,6 @@ export class PanelPerformanceCounters {
     this.loopDelay.enable();
     // This clock reading sets the first tick's deadline one period after the counters start.
     this.loopTickAt = now();
-    // The processor time of the first tick counts from the same instant as its delay.
     this.cpuAtTick = samplers.cpuUsage();
     this.threadCpuAtTick = samplers.threadCpuUsage();
     this.loopAtTick = samplers.eventLoopUtilization();
@@ -935,8 +934,12 @@ export class PanelPerformanceCounters {
         : null;
     this.threadCpuAtTick = threadCpu;
     const loop = this.samplers.eventLoopUtilization();
-    const loopActiveMs = loop.active - this.loopAtTick.active;
-    const loopIdleMs = loop.idle - this.loopAtTick.idle;
+    let loopActiveMs: number | null = null;
+    let loopIdleMs: number | null = null;
+    if (loop && this.loopAtTick) {
+      loopActiveMs = loop.active - this.loopAtTick.active;
+      loopIdleMs = loop.idle - this.loopAtTick.idle;
+    }
     this.loopAtTick = loop;
     const due = this.loopTickAt + LOOP_DELAY_PERIOD_MS;
     const endedDuring = [...this.endedRefreshes];

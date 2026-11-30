@@ -3,7 +3,7 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { constants } from 'node:perf_hooks';
+import { constants, performance } from 'node:perf_hooks';
 import {
   PERFORMANCE_CAPTURE_NAME_ATTEMPTS,
   PERFORMANCE_DIAGNOSTICS_DIRECTORY_VARIABLE,
@@ -594,7 +594,7 @@ interface TickHost {
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
 // its due time. The histogram holds no sample, because the kept delays do not depend on it. `startup` runs after the clock
 // advances by `startAfterMs` and before the timer starts.
-function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {}) {
+function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {}, { useSystemSamplers = false } = {}) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
   const now = vi.fn<() => number>(() => clock.at);
@@ -634,7 +634,7 @@ function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {
       { enabled: () => false, emit: () => {} },
       now,
       histogram(),
-      samplers,
+      useSystemSamplers ? undefined : samplers,
     );
     advance(startAfterMs);
     startup(host);
@@ -1029,6 +1029,27 @@ test('a late tick gives the loop utilization, the host thread time and the steps
     assert.deepEqual(projected.counters.largestLoopDelays.map(fields), readings);
   } finally {
     done();
+  }
+});
+
+test('a late tick reports null loop times when the runtime gives two zero readings', () => {
+  const loop = vi.spyOn(performance, 'eventLoopUtilization').mockReturnValue({ idle: 0, active: 0, utilization: 0 });
+  try {
+    const { counters, tick, largest, done } = lateTicks(0, undefined, { useSystemSamplers: true });
+    try {
+      tick(2_000);
+      const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+        counters: { largestLoopDelays: ReturnType<typeof largest> };
+      };
+      assert.deepEqual(
+        projected.counters.largestLoopDelays.map((delay) => [delay.loopActiveMs, delay.loopIdleMs]),
+        [[null, null]],
+      );
+    } finally {
+      done();
+    }
+  } finally {
+    loop.mockRestore();
   }
 });
 
