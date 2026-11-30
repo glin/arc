@@ -369,7 +369,7 @@ const pendingReceiptKeys = new Map<string, { store: string; keyed: { cwd: string
 function receiptLaunchSkipped(scan: ReceiptScan, launchId: string): boolean {
   const key = receiptKeys?.store === scan.storeIdentity ? receiptKeys.launches.get(launchId) : undefined;
   if (key === undefined) return false;
-  return key === null || !relatesToScope([key.repository, key.folder], scan.scopeKeys);
+  return key === null || !relatesToScope([key.repository, key.folder, key.written], scan.scopeKeys);
 }
 // Records a skipped launch. The scan holds nothing else of it, so it owes no read, holds no link and never counts as deleted.
 function skipReceiptLaunch(scan: ReceiptScan, launchId: string): void {
@@ -418,7 +418,7 @@ function indexReceiptKeys(scan: ReceiptScan, scope: string): void {
       }
       if (!folders.has(keyed.cwd)) {
         const keys = folderKeys(keyed.cwd, platform);
-        folders.set(keyed.cwd, keys ? { repository: keys.repository, folder: keys.folder } : undefined);
+        folders.set(keyed.cwd, keys ?? undefined);
       }
       const key = folders.get(keyed.cwd);
       if (key) entries.set(launchId, key);
