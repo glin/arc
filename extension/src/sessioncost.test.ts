@@ -101,10 +101,27 @@ test('cost receipt discovery reads every launch whatever the key index holds', (
   // The index calls the launch one that never links, which every window skips.
   assert.equal(fx.receipts.writeKeyIndex(new Map([[launchId, null]])), true);
   const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
-  assert.deepEqual(
-    sessionCostReport(fx.parent.file, { roots }).children.map((child) => child.sessionId),
-    [fx.child.sessionId],
-  );
+  // Every filesystem call that names the index file, whatever the reader does with the result.
+  const touched: string[] = [];
+  for (const name of ['openSync', 'readFileSync', 'statSync', 'lstatSync', 'existsSync'] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, name) as unknown as { mockImplementation(next: (...args: unknown[]) => unknown): void };
+    spy.mockImplementation((file: unknown, ...args: unknown[]) => {
+      if (String(file).includes('dispatch-keys.json')) touched.push(`${name} ${String(file)}`);
+      return original(file, ...args);
+    });
+  }
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(
+      sessionCostReport(fx.parent.file, { roots }).children.map((child) => child.sessionId),
+      [fx.child.sessionId],
+    );
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(touched, [], 'the cost reader read the key index');
 });
 
 test('cost receipt discovery revisits pending identity and cooperatively cancels a large store', async () => {
