@@ -952,12 +952,22 @@ test('terminal extension shutdown closes recorder admission before draining work
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let closePanel!: () => void;
+  const panelClosed = new Promise<void>((resolve) => {
+    closePanel = resolve;
+  });
   const exports: { deactivate?: () => Promise<void> } = {};
   const module = { exports };
   vm.runInNewContext(shutdown, {
     module,
     exports,
     windowChannel: { dispose: () => Promise.resolve() },
+    panelProvider: {
+      closed: () => {
+        calls.push('panel');
+        return panelClosed;
+      },
+    },
     snapshotSetup: { dispose: () => Promise.resolve() },
     usageRecorder: {
       dispose: () => {
@@ -982,10 +992,14 @@ test('terminal extension shutdown closes recorder admission before draining work
   const result = module.exports.deactivate!().then(() => {
     settled = true;
   });
-  assert.deepEqual(calls, ['closed', 'usage', 'settings']);
+  assert.deepEqual(calls, ['closed', 'usage', 'settings', 'panel']);
   await Promise.resolve();
   assert.equal(settled, false);
   release();
+  // The shutdown also waits for the panel's save of the shared Codex opening records.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'the shutdown ended before the panel closed');
+  closePanel();
   await result;
 });
 

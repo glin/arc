@@ -1,6 +1,6 @@
 import type { RelationshipCauseCounters } from './transcript';
 import { Worker } from 'node:worker_threads';
-import { CODEX_META_VERSION } from './codexopenings';
+import { CODEX_META_VERSION, CODEX_OPENINGS_LOCK_STALE_MS } from './codexopenings';
 import { brotliDecompressSync } from 'node:zlib';
 import { CODEX_TITLE_BYTES, type CodexSessionMeta, type CodexSubagentFile } from './codex';
 import type { ClaudeChildReferenceCacheEntry, DerivedTitleEntry } from './derivedcache';
@@ -732,6 +732,11 @@ export interface WindowReadObservation {
 }
 
 const RECENT_WINDOW_READS = 4;
+// A request that a stopping worker still answers.
+interface EndingSave {
+  resolve(value: ProgressiveResult | null): void;
+  dispose(): void;
+}
 // How long a stopping worker that opened a store has to release its leases before the host ends it.
 const STORE_RELEASE_MS = 250;
 
@@ -1281,25 +1286,45 @@ export class ProgressiveWorker {
   }
 
   // A worker that opened a store releases its leases first, so a later window takes them at once. A worker that does not
-  // answer in time leaves a lock for the 30 s takeover.
-  private endWorker(worker: Worker): void {
-    if (!this.workerOpenedStores) {
+  // answer in time leaves a lock for the 30 s takeover. A worker that runs saves of the shared Codex opening records ends
+  // them first, so each save removes its lock and its writer hears the answer. It has until the lock of a save becomes
+  // stale, because later the other windows take the lock over anyway.
+  private endWorker(worker: Worker, saves: Map<number, EndingSave> = new Map()): void {
+    let releasing = this.workerOpenedStores;
+    this.workerOpenedStores = false;
+    if (!releasing && !saves.size) {
       void worker.terminate();
       return;
     }
-    this.workerOpenedStores = false;
     let ended = false;
     const end = () => {
       if (ended) return;
       ended = true;
       clearTimeout(timer);
+      for (const held of saves.values()) {
+        held.dispose();
+        held.resolve(null);
+      }
+      saves.clear();
       void worker.terminate();
     };
-    const timer = setTimeout(end, STORE_RELEASE_MS);
+    const timer = setTimeout(end, saves.size ? CODEX_OPENINGS_LOCK_STALE_MS : STORE_RELEASE_MS);
     timer.unref?.();
-    worker.on('message', (message: { storesReleased?: boolean }) => {
-      if (message?.storesReleased) end();
-    });
+    worker.on(
+      'message',
+      (message: { id?: number; result?: ProgressiveResult; progress?: boolean; storesReleased?: boolean }) => {
+        if (message?.storesReleased) releasing = false;
+        const held = message?.id === undefined || message.progress ? undefined : saves.get(message.id);
+        if (held) {
+          saves.delete(message.id!);
+          held.dispose();
+          held.resolve(message.result ?? null);
+        }
+        if (!releasing && !saves.size) end();
+      },
+    );
+    worker.once('exit', end);
+    if (!releasing) return;
     try {
       worker.postMessage({ releaseStores: true });
     } catch {
@@ -1314,12 +1339,23 @@ export class ProgressiveWorker {
     this.discoveryWaiter = undefined;
     const worker = this.worker;
     this.worker = null;
-    if (worker) this.endWorker(worker);
+    // A save of the shared Codex opening records keeps its request until the stopping worker answers it.
+    const saves = new Map<number, EndingSave>();
+    if (worker) for (const [id, held] of this.pending) if (held.kind === 'codex-openings-save') saves.set(id, held);
     for (const [id, held] of this.pending) {
+      if (saves.has(id)) continue;
       this.settleWindow(id, held, 'stopped');
       held.dispose();
       held.resolve(null);
+      // The worker runs on while it ends a save, so it stops the other requests.
+      if (saves.size) worker?.postMessage({ cancel: id });
     }
     this.pending.clear();
+    if (worker) this.endWorker(worker, saves);
+  }
+
+  // True when no request waits for the worker.
+  get idle(): boolean {
+    return !this.pending.size && !this.discoveryWaiter && !this.discoveryActive;
   }
 }
