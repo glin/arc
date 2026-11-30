@@ -39,28 +39,38 @@ jobs:
     steps:
       # The run directories go under the system temporary directory. Keeping it on the fixture's volume lets the
       # runner link the transcripts instead of copying them. The runner context is not available in a job-level
-      # `env`, so this step sets the paths for the later steps.
+      # `env`, so this step sets the paths for the later steps. It also writes `status.md`, so a job that stops before the
+      # comparison still publishes and uploads a report.
       - name: Set the work paths
+        id: paths
         shell: pwsh
         run: |
+          $report = Join-Path $env:RUNNER_TEMP 'arc-compare'
+          New-Item -ItemType Directory -Force -Path $report | Out-Null
+          'The job started. The comparison has not written a report.' | Out-File -FilePath (Join-Path $report 'status.md') -Encoding utf8
           "FIXTURE=$env:RUNNER_TEMP/arc-fixture" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "REPORT=$env:RUNNER_TEMP/arc-compare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # Each run of a build takes about 10 minutes beside its idle minutes, and each of the two builds runs `repeat`
-      # times. The limit keeps the comparison inside the job timeout.
+      # times. The job has 240 minutes. The runs take at most 200 of them, and setup and publication keep the other 40.
+      # A value of more than three digits is refused before any arithmetic, so no value overflows the shell.
       - name: Check the run length
+        id: length
         env:
           REPEAT: ${{ inputs.repeat || '3' }}
           IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
         run: |
           for name in repeat idle_minutes; do
             value=$REPEAT
-            if [ "$name" = idle_minutes ]; then value=$IDLE_MINUTES; fi
+            limit=20
+            if [ "$name" = idle_minutes ]; then value=$IDLE_MINUTES; limit=60; fi
             case "$value" in
               '' | *[!0-9]*) echo "::error::$name takes a whole number of at least 1."; exit 1 ;;
             esac
+            if [ "${#value}" -gt 3 ]; then echo "::error::$name takes a whole number of at most $limit."; exit 1; fi
             if [ "$((10#$value))" -lt 1 ]; then echo "::error::$name takes a whole number of at least 1."; exit 1; fi
+            if [ "$((10#$value))" -gt "$limit" ]; then echo "::error::$name takes a whole number of at most $limit."; exit 1; fi
           done
           minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 10)))
           if [ "$minutes" -gt 200 ]; then
@@ -68,10 +78,12 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v7
+        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
+        id: node
         with:
           node-version: 22
           cache: npm
@@ -80,12 +92,16 @@ jobs:
             extension/package-lock.json
             cli/package-lock.json
       - name: Install root dependencies
+        id: root-dependencies
         run: npm ci
       - name: Install extension dependencies
+        id: extension-dependencies
         run: npm --prefix extension ci
       - name: Install CLI dependencies
+        id: cli-dependencies
         run: npm --prefix cli ci
       - name: Install VS Code
+        id: editor
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'vscode.zip'
@@ -105,6 +121,7 @@ jobs:
       # In the first hour of a UTC day the clock is the hour before, because rollouts of the clock day need room after
       # midnight.
       - name: Generate the fixture
+        id: fixture
         working-directory: extension
         run: |
           now=$(date -u +%s)
@@ -112,15 +129,21 @@ jobs:
           clock=$(date -u -d "@$now" +%Y-%m-%dT%H:00:00Z)
           npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock"
       - name: Show free disk and memory
+        id: resources
         shell: pwsh
         run: |
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
           Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, TotalVisibleMemorySize
+      # The step fails when the primary display does not read 1920 by 1080 after the change.
       - name: Set the display resolution
+        id: display
         shell: pwsh
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          Get-DisplayResolution
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "The display is $($bounds.Width) by $($bounds.Height), not 1920 by 1080." }
+          "The display is $($bounds.Width) by $($bounds.Height)."
       - name: Compare the builds
         working-directory: extension
         env:
@@ -130,10 +153,34 @@ jobs:
           IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
         run: >-
           npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT"
+      # Without `compare.md`, the summary takes `status.md` and the outcome of each setup step. `RUNNER_TEMP` names the
+      # report directory, because a failed first step leaves `REPORT` unset.
       - name: Publish the comparison
         if: always()
+        env:
+          SETUP_OUTCOMES: |
+            | Setup step | Outcome |
+            | --- | --- |
+            | Set the work paths | ${{ steps.paths.outcome }} |
+            | Check the run length | ${{ steps.length.outcome }} |
+            | Check out the repository | ${{ steps.checkout.outcome }} |
+            | Set up Node.js | ${{ steps.node.outcome }} |
+            | Install root dependencies | ${{ steps.root-dependencies.outcome }} |
+            | Install extension dependencies | ${{ steps.extension-dependencies.outcome }} |
+            | Install CLI dependencies | ${{ steps.cli-dependencies.outcome }} |
+            | Install VS Code | ${{ steps.editor.outcome }} |
+            | Choose the compared commits | ${{ steps.refs.outcome }} |
+            | Generate the fixture | ${{ steps.fixture.outcome }} |
+            | Show free disk and memory | ${{ steps.resources.outcome }} |
+            | Set the display resolution | ${{ steps.display.outcome }} |
         run: |
-          if [ -f "$REPORT/compare.md" ]; then cat "$REPORT/compare.md" >> "$GITHUB_STEP_SUMMARY"; else echo 'The comparison wrote no report.' >> "$GITHUB_STEP_SUMMARY"; fi
+          report="$RUNNER_TEMP/arc-compare"
+          if [ -f "$report/compare.md" ]; then
+            cat "$report/compare.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            if [ -f "$report/status.md" ]; then cat "$report/status.md" >> "$GITHUB_STEP_SUMMARY"; else echo 'The comparison wrote no report.' >> "$GITHUB_STEP_SUMMARY"; fi
+            printf '\n%s\n' "$SETUP_OUTCOMES" >> "$GITHUB_STEP_SUMMARY"
+          fi
       # The report directory also holds the packaged builds. The artifact keeps the reports, the runner results and
       # the runner logs. The diagnostics logs of each run stay in its run directory.
       # A failed upload leaves the job result to the comparison.
@@ -145,6 +192,7 @@ jobs:
           path: |
             ${{ runner.temp }}/arc-compare/compare.md
             ${{ runner.temp }}/arc-compare/compare.json
+            ${{ runner.temp }}/arc-compare/status.md
             ${{ runner.temp }}/arc-compare/*-result*.json
             ${{ runner.temp }}/arc-compare/*.log
             ${{ runner.temp }}/arc-fixture/manifest.json
