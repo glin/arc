@@ -486,6 +486,7 @@ import {
   generateFixture,
   planFixture,
   rootNormalizer,
+  stampOrder,
   type FixtureShape,
 } from '../scripts/panel-startup-measure/generate';
 import { zstdFrames } from './compressedrollouts';
@@ -3573,6 +3574,29 @@ test('a shape refuses launches of other repositories without a repository, and a
     /needs at least one launch/,
   );
   assert.equal(checkShape({ ...GENERATED_SHAPE, foreignLaunches: 0, foreignRepositories: 0 }).foreignLaunches, 0);
+  // A shape file written before these values reads them as 0.
+  const older: Record<string, unknown> = { ...GENERATED_SHAPE };
+  delete older.foreignLaunches;
+  delete older.foreignRepositories;
+  const read = checkShape(older);
+  assert.deepEqual([read.foreignLaunches, read.foreignRepositories], [0, 0]);
+});
+
+test('the generator stamps files in one order on every platform', () => {
+  // A native sort puts `aZ.json` before `a/b.json` on Windows only, because a backslash sorts after `Z` and a forward
+  // slash before it.
+  const cases: Array<[path.PlatformPath, string]> = [
+    [path.win32, 'C:\\fixture'],
+    [path.posix, '/fixture'],
+  ];
+  for (const [paths, root] of cases) {
+    const files = ['aZ.json', 'a/b.json', 'a/a.json', 'A.json'].map((name) => paths.join(root, ...name.split('/')));
+    assert.deepEqual(
+      stampOrder(root, files, paths).map((file) => paths.relative(root, file).split(paths.sep).join('/')),
+      ['A.json', 'a/a.json', 'a/b.json', 'aZ.json'],
+      paths.sep,
+    );
+  }
 });
 
 test('a generated layout is the same under Windows, macOS and Linux path rules', () => {
