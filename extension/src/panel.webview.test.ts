@@ -27,6 +27,7 @@ import { SessionFilterRequests, FILTER_LIMITS } from './sessionfilter.ts';
 import { createSavedState } from './webview/state.ts';
 import { inlineText } from './webview/inline-text.ts';
 import type { QueuedSubmission, TurnComment } from './turnview.ts';
+import * as turnviewModule from './turnview.ts';
 import { resolveResponseSession, pendingResponseSessionAdmitted, sessionLinkContext } from './domain/session-link';
 import { nativeCitationPath } from './domain/file-citation';
 import { externalOpenEligible, externalOpenPath, type ExternalOpenFs } from './externalopen';
@@ -37949,24 +37950,47 @@ test('a discovery continuation retires its diagnostic entry when the host abando
   assert.deepEqual([entries.begun.length, entries.active()], [2, []]);
 });
 
-test('a provider whose construction fails disposes its counters', () => {
+test('a provider whose construction fails runs no loop delay timer, and a constructed provider runs one', () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const state = path.join(tempDir('malformed-measurement-state-'), 'state.json');
   fs.writeFileSync(state, '{');
   const saved = [MEASUREMENT_ENVIRONMENT.blockAgents, MEASUREMENT_ENVIRONMENT.state].map(
     (name) => [name, process.env[name]] as const,
   );
-  process.env[MEASUREMENT_ENVIRONMENT.blockAgents] = '1';
-  process.env[MEASUREMENT_ENVIRONMENT.state] = state;
-  const disposed = vi.spyOn(PanelPerformanceCounters.prototype, 'dispose');
-  try {
-    assert.throws(() => new PanelProvider('', {} as vscode.Uri), SyntaxError);
-    assert.equal(disposed.mock.calls.length, 1);
-  } finally {
-    disposed.mockRestore();
+  const restore = () => {
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+  };
+  const disposed = vi.spyOn(PanelPerformanceCounters.prototype, 'dispose');
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  try {
+    // A field initializer after the counters throws before the constructor body runs.
+    const field = vi.spyOn(turnviewModule, 'normalizePanelState').mockImplementationOnce(() => {
+      throw new RangeError('unreadable panel state');
+    });
+    assert.throws(() => new PanelProvider('', {} as vscode.Uri), /unreadable panel state/);
+    field.mockRestore();
+    assert.equal(vi.getTimerCount(), 0, 'a failed field initializer left the timer running');
+    // The constructor body throws on a malformed saved state.
+    process.env[MEASUREMENT_ENVIRONMENT.blockAgents] = '1';
+    process.env[MEASUREMENT_ENVIRONMENT.state] = state;
+    assert.throws(() => new PanelProvider('', {} as vscode.Uri), SyntaxError);
+    assert.equal(vi.getTimerCount(), 0, 'a failed constructor body left the timer running');
+    assert.equal(disposed.mock.calls.length, 1);
+    restore();
+    const owner = new PanelProvider('', {} as vscode.Uri);
+    assert.equal(vi.getTimerCount(), 1);
+    owner.dispose();
+    assert.equal(vi.getTimerCount(), 0);
+  } finally {
+    listener.mockRestore();
+    disposed.mockRestore();
+    restore();
+    vi.useRealTimers();
   }
 });
 

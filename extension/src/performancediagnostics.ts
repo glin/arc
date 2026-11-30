@@ -215,6 +215,9 @@ export interface LoopDelayRecord {
   inProgress: string[];
 }
 
+// The parts of an event loop delay histogram that the counters use.
+export type LoopDelayHistogram = Pick<IntervalHistogram, 'enable' | 'disable' | 'count' | 'max' | 'percentile'>;
+
 // The timer ticks once a second. A tick more than one second past its due time keeps its delay. The five largest stay.
 // Each reason list of a kept delay holds at most `LOOP_DELAY_REASONS` distinct names, in order of first occurrence.
 export const LOOP_DELAY_PERIOD_MS = 1000;
@@ -628,7 +631,7 @@ export class PanelPerformanceCounters {
   private rowsGapCount = 0;
   private readonly work = new Map<string, number>();
   private readonly gauges = new Map<string, number>();
-  private readonly loopDelay: IntervalHistogram = monitorEventLoopDelay({ resolution: 10 });
+  private readonly loopDelay: LoopDelayHistogram;
   private ledgerSaveCount = 0;
   private readonly refreshes = new Map<string, OperationCounts>();
   private readonly refreshStages: Record<RefreshStage, number> = {
@@ -670,13 +673,22 @@ export class PanelPerformanceCounters {
     sink: PerformanceEventSink = UNWATCHED,
     // The clock of the startup stages, in milliseconds after the start of the extension host process.
     now: () => number = () => performance.now(),
+    // The event loop delay histogram, which reads nanoseconds.
+    loopDelay: LoopDelayHistogram = monitorEventLoopDelay({ resolution: 10 }),
   ) {
     this.sourceId = typeof sourceIdOrSink === 'string' ? sourceIdOrSink : randomUUID();
     this.sink = typeof sourceIdOrSink === 'string' ? sink : sourceIdOrSink;
     this.startedAt = new Date(startedAt).toISOString();
     this.now = now;
+    this.loopDelay = loopDelay;
     this.loopDelay.enable();
+    // The first tick of the loop delay timer is due one period after the counters start.
     this.loopTickAt = now();
+  }
+
+  // Start the loop delay timer. The owner calls this once it holds the counters. A call while the timer runs does nothing.
+  startLoopDelayTimer(): void {
+    if (this.loopTimer) return;
     this.loopTimer = setInterval(() => this.loopTick(), LOOP_DELAY_PERIOD_MS);
     this.loopTimer.unref?.();
   }
