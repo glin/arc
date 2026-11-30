@@ -271,6 +271,8 @@ A measure regresses when the candidate exceeds the baseline by more than its mar
 
 The `perf-compare` workflow in `.github/workflows/perf-compare.yml` runs a comparison on a GitHub Windows runner. It generates a fixture with the default shape outside the checkout. The fixture clock is the start of the current UTC hour, or the hour before in the first hour of a UTC day. The job refuses a `repeat` or `idle_minutes` below 1. It also refuses inputs whose product of `repeat`, 2 and `idle_minutes` plus 10 exceeds 200 minutes. A manual run takes the `baseline`, `candidate`, `repeat` and `idle_minutes` inputs. A push to a `ci/perf-*` branch also starts the job. `scripts/perf-compare-refs.mjs` chooses the commits. A named input wins. Else the `Perf-Baseline:` and `Perf-Candidate:` trailers of the tip commit decide, also when a named candidate is another commit. Else the candidate is the tip, and the baseline is the merge base of the candidate with `origin/main`. The job installs the newest stable VS Code archive and names it in `ARC_MEASURE_EDITOR`. It uploads `compare.md`, `compare.json`, the runner results and the runner logs, and adds `compare.md` to the step summary. The job takes the exit status of the comparison, also when the upload fails.
 
+The measure opens the editor maximized, and the session list needs a panel width of 700 px. The GitHub job sets a 1920 by 1080 display.
+
 ### Session list publication measurement
 
 Measure the session list publication path without an editor:

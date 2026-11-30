@@ -116,6 +116,11 @@ jobs:
         run: |
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
           Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, TotalVisibleMemorySize
+      - name: Set the display resolution
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Get-DisplayResolution
       - name: Compare the builds
         working-directory: extension
         env:
