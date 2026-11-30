@@ -4230,6 +4230,8 @@ export class PanelProvider implements vscode.Disposable {
     // its last step. A constructor that throws disposes them, because no owner registers a provider that failed to
     // construct.
     try {
+      // The constructor's atomic writes follow, so each leftover scan of an atomic write on the host thread is a step.
+      this.untimeTemporaryLists = timeTemporaryLists((name, run) => this.hostStep(name, run));
       this.editorIconPaths = {
         light: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-light.svg'),
         dark: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-dark.svg'),
@@ -4367,9 +4369,9 @@ export class PanelProvider implements vscode.Disposable {
       this.wireEditorListeners();
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
-      this.untimeTemporaryLists = timeTemporaryLists((name, run) => this.hostStep(name, run));
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
+      this.untimeTemporaryLists?.();
       this.performanceCounters.dispose();
       throw error;
     }

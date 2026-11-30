@@ -2438,7 +2438,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   panel.onInitialNameReadiness = (session, cwd, wake) => {
     const child = host.find('codex', session);
-    const subscription = watchInitialCodexName(session, cwd, wake);
+    const subscription = watchInitialCodexName(session, cwd, wake, (name, run) => panel.hostStep(name, run));
     return {
       current: () => {
         const ready = subscription.current();
