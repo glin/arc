@@ -809,7 +809,7 @@ export class CodexWire {
   }
 
   private refreshCommandCatalog(): void {
-    this.skills.clear();
+    if (!this.optionalSkipped) this.skills.clear();
     this.optionalAdmitted = false;
     if (this.sessionSkills) this.emit({ kind: 'commands', commands: [], optionalOnly: true });
     if (this.closed) {
@@ -831,7 +831,7 @@ export class CodexWire {
             this.emit({ kind: 'commands', commands, commandOutcome: 'success' });
           }
         } catch {
-          // Autocomplete retains its last complete catalog. Attachments require a successful current read.
+          // Autocomplete retains its last complete catalog.
           if (!this.closed) this.emit({ kind: 'commands', commands: [], commandOutcome: 'failed' });
         }
       } while (this.skillRefreshAgain && !this.closed && !this.optionalFailure);
