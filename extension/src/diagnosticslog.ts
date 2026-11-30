@@ -692,6 +692,13 @@ export class StartupHistory {
         this.held(name, at);
         if (name === 'coldPassPrimed') this.write('cold-pass-complete');
       }
+      // A tab that the editor restores after another panel completed, and a sweep that returns after completion, also
+      // reach a later record.
+      if ((name === 'panelRevived' || name === 'sweepEnded') && this.stages[name] === undefined) {
+        this.stages[name] = at;
+        this.held(name, at);
+        this.write(name === 'panelRevived' ? 'panel-revived' : 'sweep-ended');
+      }
       return;
     }
     if (this.stages[name] === undefined) {

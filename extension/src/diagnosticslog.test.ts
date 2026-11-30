@@ -682,6 +682,57 @@ test('startup history counts the time with no visible panel after the first pane
   }
 });
 
+test('startup history keeps the first restore and the first sweep after the startup completed', async () => {
+  const directory = tempDir('startup-late-stages');
+  vi.useFakeTimers();
+  let clock = 0;
+  const startup: { sweepMs?: number } = {};
+  const held: [string, number][] = [];
+  const history = new StartupHistory(
+    directory,
+    () => ({ counters: { startup: { ...startup } } }),
+    () => clock,
+    0,
+    (name, at) => held.push([name, at]),
+  );
+  try {
+    history.stage('panelOpened');
+    clock = 20;
+    history.stage('completeRender');
+    const records = () =>
+      fs.readdirSync(directory).flatMap((file) => readLines(path.join(directory, file))) as {
+        outcome: string;
+        stages: Record<string, number>;
+        counters?: { startup: { sweepMs?: number } };
+      }[];
+    history.stage('panelRevived', 50);
+    await vi.waitFor(() =>
+      assert.equal(records().find((line) => line.outcome === 'panel-revived')?.stages.panelRevived, 50),
+    );
+    startup.sweepMs = 40;
+    history.stage('sweepEnded', 60);
+    history.stage('panelRevived', 70);
+    history.stage('sweepEnded', 80);
+    history.stage('firstCard', 90);
+    await vi.waitFor(() => {
+      const swept = records().at(-1)!;
+      assert.equal(swept.outcome, 'sweep-ended');
+      assert.deepEqual(
+        [swept.stages.panelRevived, swept.stages.sweepEnded, swept.stages.firstCard],
+        [50, 60, undefined],
+      );
+      assert.equal(swept.counters?.startup.sweepMs, 40);
+    });
+    assert.deepEqual(held.slice(-2), [
+      ['panelRevived', 50],
+      ['sweepEnded', 60],
+    ]);
+  } finally {
+    history.dispose();
+    vi.useRealTimers();
+  }
+});
+
 function readLines(file: string): Record<string, unknown>[] {
   return fs
     .readFileSync(file, 'utf8')
