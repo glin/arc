@@ -278,8 +278,7 @@ export interface Repetition {
 
 export type Side = 'baseline' | 'candidate';
 
-// The order of the two sides in one repetition. The first repetition runs the baseline first, and each later one
-// swaps the order, so a change of the fixture at a fixed time of day falls on both sides alike.
+// The first repetition runs the baseline first. Each later repetition swaps the order of the one before.
 export function sidesOf(index: number): readonly Side[] {
   return index % 2 === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
 }
@@ -470,6 +469,11 @@ export interface RunDate {
   date: string | null;
 }
 
+function runDate(side: Side, run: number, result: RunResult): RunDate {
+  const launchedAt = Date.parse(result.launchedAt ?? '');
+  return { side, run, date: Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString().slice(0, 10) : null };
+}
+
 // The line that names the first repetition whose two measured launches start on different UTC dates, or null when the
 // two sides start each repetition on one date.
 export function midnightNote(dates: RunDate[]): string | null {
@@ -515,6 +519,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     const [a, b] = [results, args[args.indexOf('--results') + 2]];
     baselineResults = [JSON.parse(fs.readFileSync(a, 'utf8')) as RunResult];
     candidateResults = [JSON.parse(fs.readFileSync(b, 'utf8')) as RunResult];
+    utcDates.push(runDate('baseline', 1, baselineResults[0]), runDate('candidate', 1, candidateResults[0]));
     baselineLabel = baselineResults[0].source?.slice(0, 9) ?? 'baseline';
     candidateLabel = candidateResults[0].source?.slice(0, 9) ?? 'candidate';
   } else {
@@ -566,12 +571,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       );
       if (repetition.file) fs.copyFileSync(repetition.file, path.join(output, `${side}-result${suffix}.json`));
       // A warm-up can move the measured launch past midnight, so the date comes from the measured launch.
-      const launchedAt = Date.parse(repetition.result.launchedAt ?? '');
-      utcDates.push({
-        side,
-        run: index + 1,
-        date: Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString().slice(0, 10) : null,
-      });
+      utcDates.push(runDate(side, index + 1, repetition.result));
       return repetition;
     };
     const repetitions = await runRepetitions({
@@ -600,7 +600,6 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
   // The run order and the mark of a repetition whose sides read different clock days follow the table. The gate reads
   // neither.
   const midnight = midnightNote(utcDates);
-  const dates = new Set(utcDates.map((entry) => entry.date).filter((date) => date !== null));
   const table = [
     markdownTable(measures, baselineLabel, candidateLabel),
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
@@ -625,7 +624,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       floors: FLOORS,
       bounds,
       runOrder,
-      crossedUtcMidnight: dates.size > 1,
+      crossedUtcMidnight: midnight !== null,
       utcDates,
       measureMargins: margins,
       measures,

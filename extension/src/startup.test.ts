@@ -2251,6 +2251,10 @@ test('a candidate that reads the launches of other repositories at startup fails
     });
   assert.equal(await replay('replay-reading', reading, '--fixture', manifest), 1);
   assert.equal(await replay('replay-correct', correct, '--fixture', manifest), 0);
+  const short = { ...correct, receiptLaunchesSkippedByScope: 999 };
+  assert.equal(await replay('replay-short', short, '--fixture', manifest), 1);
+  const shortReport = JSON.parse(fs.readFileSync(path.join(output, 'replay-short', 'compare.json'), 'utf8'));
+  assert.deepEqual(shortReport.regressions, ['receiptLaunchesSkippedByScope']);
   // Without the manifest, a replay has no bound on these counts.
   assert.equal(await replay('replay-unbounded', reading), 0);
 });
@@ -2259,6 +2263,11 @@ test('a comparison marks a repetition whose measured launches start on different
   const output = tempDir('compare-midnight');
   const manifest = path.join(output, 'manifest.json');
   fs.writeFileSync(manifest, '{}');
+  const readReport = (name: string) => {
+    const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
+    const text = fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8');
+    return { crossed: report.crossedUtcMidnight, dates: report.utcDates, last: text.trimEnd().split('\n').at(-1) };
+  };
   // Each value is the start of a measured launch, in run order. A run starts its warm-up before it, so the run itself
   // can start on the date before.
   const compare = async (name: string, starts: number[]) => {
@@ -2277,14 +2286,7 @@ test('a comparison marks a repetition whose measured launches start on different
         discard: () => {},
       },
     );
-    const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
-    const text = fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8');
-    return {
-      status,
-      crossed: report.crossedUtcMidnight,
-      dates: report.utcDates,
-      last: text.trimEnd().split('\n').at(-1),
-    };
+    return { status, ...readReport(name) };
   };
   // The runs go baseline 1, candidate 1, candidate 2, baseline 2. The measured launch of candidate 1 starts after
   // midnight, though its run starts before it.
@@ -2309,7 +2311,7 @@ test('a comparison marks a repetition whose measured launches start on different
     'between',
     [0, 15, 25, 40].map((minutes) => late + minutes * 60_000),
   );
-  assert.equal(between.crossed, true);
+  assert.equal(between.crossed, false);
   assert.match(between.last ?? '', /^Run order: /);
   const within = await compare(
     'within',
@@ -2317,6 +2319,21 @@ test('a comparison marks a repetition whose measured launches start on different
   );
   assert.equal(within.crossed, false);
   assert.match(within.last ?? '', /^Run order: /);
+
+  const baseline = path.join(output, 'baseline.json');
+  const candidate = path.join(output, 'candidate.json');
+  fs.writeFileSync(baseline, JSON.stringify({ ...runnerResult(), launchedAt: '2026-11-30T23:40:00Z' }));
+  fs.writeFileSync(candidate, JSON.stringify({ ...runnerResult(), launchedAt: '2026-12-01T00:05:00Z' }));
+  const replay = (name: string) =>
+    runComparison(['--results', baseline, candidate, '--output', path.join(output, name)], { installed: () => null });
+  assert.equal(await replay('replayed'), 0);
+  assert.deepEqual(readReport('replayed'), { crossed: true, dates: crossed.dates.slice(0, 2), last: crossed.last });
+
+  fs.writeFileSync(candidate, JSON.stringify(runnerResult()));
+  assert.equal(await replay('undated'), 0);
+  const undated = readReport('undated');
+  assert.equal(undated.crossed, false);
+  assert.deepEqual(undated.dates, [crossed.dates[0], { side: 'candidate', run: 1, date: null }]);
 });
 
 test('a warm-up hold fails at the limit that the run names', async () => {
