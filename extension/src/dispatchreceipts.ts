@@ -9,6 +9,7 @@ import type { LaunchPolicy } from './launchpolicy';
 import { canonicalToolPath } from './toolownership';
 import { meterRead } from './readmeter';
 import { isCompressedRollout } from './compressedrollouts';
+import { validKeyPath } from './repositorykey';
 import type { ClaudeDispatchSessionReference, SessionFile } from './transcript';
 
 export const DISPATCH_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -306,13 +307,16 @@ export interface DispatchRelationshipStep extends DispatchRelationshipAllowance 
   // The final step of a launch that the scope of a scan skipped. The scan read no file of the launch.
   skipped?: true;
 }
-// What the key index holds for one launch: the repository key and the working folder of a standalone launch, in key form,
-// or null for a launch that never links.
-export type DispatchLaunchKey = { repository: string; folder: string } | null;
+// What the key index holds for one launch, or null for a launch that never links. A standalone launch holds the repository
+// key root and the real path of its working folder in key form, and its working folder as written in the form that the
+// catalog compares.
+export type DispatchLaunchKey = { repository: string; folder: string; written: string } | null;
 // The launches that a receipt scan skips without a read.
 export interface DispatchReceiptScope {
   skip(launchId: string): boolean;
 }
+// The version of the key index file. It changes whenever a rule of `repositoryKeyRoot` or the entry format changes, so a
+// reader drops a file whose entries follow other rules.
 const KEY_INDEX_VERSION = 1;
 const KEY_INDEX_BYTES = 64 * 1024 * 1024;
 // The names in the store root by launch ID, sorted and joined, with a slash after a directory name. `complete` is true after
@@ -577,13 +581,14 @@ export class DispatchReceipts {
     return paths.join(paths.dirname(this.root), 'cache', 'dispatch-keys.json');
   }
   // The launch keys of the index file of this store. The relationships iterator never reads them. A file of another store
-  // identity or another version, or one that does not parse, gives none. An entry that does not validate is left out.
+  // identity or another version, or one that does not parse, gives none. An entry that does not validate is left out, so its
+  // launch stays unknown. A valid entry holds positions of three paths that are absolute and in comparison form.
   readKeyIndex(store = this.storeIdentity()): Map<string, DispatchLaunchKey> {
     const keys = new Map<string, DispatchLaunchKey>();
     if (!store) return keys;
     let value: unknown;
     try {
-      value = JSON.parse(read(this.keyIndexFile(), KEY_INDEX_BYTES));
+      value = JSON.parse(read(this.keyIndexFile(), KEY_INDEX_BYTES, true));
     } catch {
       return keys;
     }
@@ -600,22 +605,30 @@ export class DispatchReceipts {
       typeof index.launches !== 'object'
     )
       return keys;
-    const at = (position: unknown) =>
-      Number.isSafeInteger(position) && (position as number) >= 0 && (position as number) < roots.length;
+    const forms = ['key', 'key', 'written'] as const;
+    const valid = (position: unknown, slot: number) =>
+      Number.isSafeInteger(position) &&
+      (position as number) >= 0 &&
+      (position as number) < roots.length &&
+      validKeyPath(roots[position as number], forms[slot], this.platform);
     for (const [id, entry] of Object.entries(index.launches as Record<string, unknown>)) {
       if (!DISPATCH_ID.test(id)) continue;
       if (entry === -1) keys.set(id, null);
-      else if (Array.isArray(entry) && entry.length === 2 && entry.every(at))
-        keys.set(id, { repository: roots[entry[0]], folder: roots[entry[1]] });
+      else if (Array.isArray(entry) && entry.length === 3 && entry.every(valid))
+        keys.set(id, { repository: roots[entry[0]], folder: roots[entry[1]], written: roots[entry[2]] });
     }
     return keys;
   }
-  // Adds launch keys to the index file, or returns false when the store cannot be read. The key of a launch never changes,
-  // so the write takes the union with the file as it reads now. Then it drops each launch that `listed`, the IDs of a
+  // Writes launch keys to the index file of the store whose identity is `store`, or returns false when the store directory
+  // now has another identity or cannot be read. Each entry of `entries` replaces the entry that the file holds for its
+  // launch. Every other launch of the file keeps its entry. Then the write drops each launch that `listed`, the IDs of a
   // complete listing of the store root, lacks.
-  writeKeyIndex(entries: ReadonlyMap<string, DispatchLaunchKey>, listed?: ReadonlySet<string>): boolean {
-    const store = this.storeIdentity();
-    if (!store) return false;
+  writeKeyIndex(
+    entries: ReadonlyMap<string, DispatchLaunchKey>,
+    listed?: ReadonlySet<string>,
+    store = this.storeIdentity(),
+  ): boolean {
+    if (!store || this.storeIdentity() !== store) return false;
     const merged = this.readKeyIndex(store);
     for (const [id, key] of entries) merged.set(id, key);
     const roots: string[] = [];
@@ -629,11 +642,11 @@ export class DispatchReceipts {
       }
       return at;
     };
-    const launches: Record<string, [number, number] | -1> = {};
+    const launches: Record<string, [number, number, number] | -1> = {};
     for (const id of [...merged.keys()].sort()) {
       if (listed && !listed.has(id)) continue;
       const key = merged.get(id)!;
-      launches[id] = key ? [position(key.repository), position(key.folder)] : -1;
+      launches[id] = key ? [position(key.repository), position(key.folder), position(key.written)] : -1;
     }
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
     const home = paths.dirname(this.root);
