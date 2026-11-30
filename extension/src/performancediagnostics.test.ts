@@ -587,14 +587,18 @@ interface TickHost {
   gcFails: boolean;
   // The processor time of the host thread alone, or null for a runtime without the reading.
   threadCpu: { user: number; system: number } | null;
-  // The cumulative idle and active time of the host event loop.
-  loop: { idle: number; active: number };
+  // The cumulative idle and active time of the host event loop, or null when the reading is missing.
+  loop: { idle: number; active: number } | null;
 }
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
 // its due time. The histogram holds no sample, because the kept delays do not depend on it. `startup` runs after the clock
 // advances by `startAfterMs` and before the timer starts.
-function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {}, { useSystemSamplers = false } = {}) {
+function lateTicks(
+  startAfterMs = 0,
+  startup: (host: TickHost) => void = () => {},
+  { useSystemSamplers = false, initialLoop = { idle: 0, active: 0 } } = {},
+) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
   const now = vi.fn<() => number>(() => clock.at);
@@ -606,7 +610,7 @@ function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {
     gcStops: 0,
     gcFails: false,
     threadCpu: { user: 0, system: 0 },
-    loop: { idle: 0, active: 0 },
+    loop: initialLoop,
   };
   const samplers: HostSamplers = {
     cpuUsage: () => ({ ...host.cpu }),
@@ -620,7 +624,7 @@ function lateTicks(startAfterMs = 0, startup: (host: TickHost) => void = () => {
       };
     },
     threadCpuUsage: () => (host.threadCpu ? { ...host.threadCpu } : null),
-    eventLoopUtilization: () => ({ ...host.loop }),
+    eventLoopUtilization: () => (host.loop ? { ...host.loop } : null),
   };
   const advance = (ms: number) => {
     clock.at += ms;
@@ -1050,6 +1054,31 @@ test('a late tick reports null loop times when the runtime gives two zero readin
     }
   } finally {
     loop.mockRestore();
+  }
+});
+
+test('late ticks report null loop times on both sides of a missing reading', () => {
+  const { host, tick, largest, done } = lateTicks(0, undefined, { initialLoop: { idle: 200, active: 100 } });
+  try {
+    host.loop = { idle: 2_500, active: 800 };
+    tick(2_000);
+    host.loop = null;
+    tick(2_000);
+    host.loop = { idle: 4_100, active: 5_200 };
+    tick(2_000);
+    host.loop = { idle: 5_900, active: 6_400 };
+    tick(2_000);
+    assert.deepEqual(
+      largest().map((delay) => [delay.loopActiveMs, delay.loopIdleMs]),
+      [
+        [700, 2_300],
+        [null, null],
+        [null, null],
+        [1_200, 1_800],
+      ],
+    );
+  } finally {
+    done();
   }
 });
 
