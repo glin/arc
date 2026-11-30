@@ -928,11 +928,12 @@ function launchEditor(
     receipt(null, null, error.message);
   });
   child.on('exit', (code: number | null, signal: string | null) => {
+    const exitedAt = Date.now();
     receipt(code, signal);
     if (code === 0) {
       return;
     }
-    launch.failedAt = Date.now();
+    launch.failedAt = exitedAt;
     launch.failure = `The editor exited with ${signal ?? String(code)} before the run finished.`;
   });
   child.unref();
