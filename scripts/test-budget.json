@@ -442,6 +442,11 @@
       "budget": 16,
       "margin": 0
     },
+    "cold start | workerRequest:codex-openings-save": {
+      "reason": "Each checkpoint that changed the opening records sends one save of the shared opening file to the worker. A rise means a checkpoint saves again without a change.",
+      "budget": 1,
+      "margin": 0
+    },
     "cold start | workerRequest:window": {
       "reason": "The host sends a worker request only for work that held state cannot answer. A rise means a step asks the worker to read again.",
       "budget": 1,
@@ -565,6 +570,11 @@
     "collision walk | workerRequest:claude-children": {
       "reason": "The host sends a worker request only for work that held state cannot answer. A rise means a step asks the worker to read again.",
       "budget": 2,
+      "margin": 0
+    },
+    "collision walk | workerRequest:codex-openings-save": {
+      "reason": "Each checkpoint that changed the opening records sends one save of the shared opening file to the worker. A rise means a checkpoint saves again without a change.",
+      "budget": 1,
       "margin": 0
     },
     "collision walk | workerRequest:metadata": {
