@@ -964,13 +964,22 @@ test('isolated startup requires visible rows and the frozen selected newest turn
   const narrowRow = { ...hiddenRow, observation: { viewportWidth: 640 } };
   const narrow = outcomeOf([...milestones, narrowRow, card], 'current', null, selection);
   assert.equal(narrow.complete, false);
-  assert.equal(
-    narrow.note,
-    'The panel reported no usable session-list rows line. The session list was hidden at a panel width of 640 px. It needs 700 px.',
-  );
+  const widthNote = (width: number) =>
+    `The panel reported no usable session-list rows line. The latest accepted session-list paint saw a panel width of ${width} px. The session list needs 700 px.`;
+  assert.equal(narrow.note, widthNote(640));
   const withoutWidth = outcomeOf([...milestones, narrowRow, hiddenRow, card], 'current', null, selection);
   assert.equal(withoutWidth.complete, false);
   assert.equal(withoutWidth.note, 'The panel reported no usable session-list rows line.');
+  // Only the latest accepted paint supplies the width, and a width of 700 px fits the session list.
+  const noteOf = (...rows: object[]) => outcomeOf([...milestones, ...rows, card], 'current', null, selection).note;
+  const wideRow = { ...hiddenRow, observation: { viewportWidth: 900 } };
+  assert.equal(noteOf(wideRow, { ...narrowRow, accepted: false }), withoutWidth.note);
+  assert.equal(noteOf({ ...hiddenRow, observation: { viewportWidth: 700 } }), withoutWidth.note);
+  assert.equal(noteOf({ ...hiddenRow, observation: { viewportWidth: 900, railMediaMatches: false } }), widthNote(900));
+  assert.equal(
+    noteOf({ ...hiddenRow, observation: { viewportWidth: 640, railMediaMatches: true } }),
+    withoutWidth.note,
+  );
   assert.equal(outcomeOf(complete, 'current', null, { session: 'selected' }).complete, false);
   const formatted = {
     ...selection,
