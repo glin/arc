@@ -45,8 +45,8 @@ interface RunResult {
   startupRecord?: { stages?: Record<string, number> } | null;
   memory?: { peakWorkingSetBytes?: number | null; sampledMaximumWorkingSetBytes?: number | null };
   soak?: { end?: Record<string, number> | null };
-  // The snapshot that the runner takes after a `--warm-until` hold ends.
-  warmUp?: { hold?: { snapshot?: Record<string, number> | null } | null } | null;
+  // The snapshot that the runner takes after a `--warm-until` hold ends, and the complete render of the warm-up launch.
+  warmUp?: { hold?: { snapshot?: Record<string, number> | null } | null; completeRenderMs?: number | null } | null;
   // The measures the runner computes from files after the editor exits.
   runner?: Record<string, number> | null;
 }
@@ -61,6 +61,9 @@ const COUNTS = new Set([
   'receiptLaunchesRead',
   'receiptLaunchesRejectedAtRequester',
   'receiptScanTurns',
+  'receiptLaunchesSkippedByScope',
+  'receiptKeysIndexed',
+  'receiptKeyIndexings',
   'catalogWalks',
   'compressedRows',
   'compressedMerge',
@@ -93,6 +96,10 @@ export const REPORT_ONLY = new Set([
   'receiptLaunchesRead',
   'receiptLaunchesRejectedAtRequester',
   'receiptScanTurns',
+  'receiptLaunchesSkippedByScope',
+  'receiptKeysIndexed',
+  'receiptKeyIndexings',
+  'warmUpCompleteRenderMs',
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
@@ -141,6 +148,8 @@ export function measuresOf(result: RunResult): Map<string, { kind: Kind; value: 
   // Both startup times come from the measured host's startup record, so every value shares the host's clock origin.
   out.set('firstUsableRowMs', { kind: 'time', value: result.startupRecord?.stages?.firstUsableRow ?? null });
   out.set('firstPassMs', { kind: 'time', value: result.startupRecord?.stages?.completeRender ?? null });
+  // The complete render of the warm-up launch, the first start of the run's Arc home.
+  out.set('warmUpCompleteRenderMs', { kind: 'time', value: result.warmUp?.completeRenderMs ?? null });
   const hold = result.warmUp?.hold?.snapshot ?? null;
   for (const [name, value] of Object.entries(result.soak?.end ?? {}))
     if (!hold || !readFromHold(name)) out.set(name, { kind: kindOf(name), value });
@@ -408,6 +417,25 @@ export interface ComparisonDependencies {
   measure?: (args: string[], log: string) => Promise<Repetition>;
   installed?: () => ReturnType<typeof installedCommit>;
   discard?: (scratch: string) => void;
+  now?: () => number;
+}
+
+// The measure that a generated fixture with launches of other repositories bounds from its manifest.
+export const SKIPPED_BY_SCOPE = 'receiptLaunchesSkippedByScope';
+
+// The UTC date at the start of one run of one side.
+export interface RunDate {
+  side: Side;
+  run: number;
+  date: string;
+}
+
+// The line that names the first run on a later UTC date than the first run, or null when every run starts on one date.
+export function midnightNote(dates: RunDate[]): string | null {
+  const later = dates.find((entry) => entry.date !== dates[0].date);
+  return later
+    ? `The ${later.side} run ${later.run} is the first run on the later UTC date ${later.date}. The two sides then read different clock days.`
+    : null;
 }
 
 // Run one comparison from its command line arguments, and answer the exit status.
@@ -427,6 +455,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
   let baselineLabel: string;
   let candidateLabel: string;
   let fixture: Record<string, unknown> | null = null;
+  const utcDates: RunDate[] = [];
   const results = value('--results');
   if (results) {
     // Compare two saved runner results without launching an editor.
@@ -455,14 +484,25 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     );
     fs.mkdirSync(output, { recursive: true });
     const manifestText = fs.readFileSync(manifest);
+    const parsed = JSON.parse(manifestText.toString('utf8')) as {
+      frozen?: unknown;
+      generated?: { expected?: { foreignLaunches?: unknown } };
+    };
     fixture = {
       manifest: path.resolve(manifest),
       sha256: createHash('sha256').update(manifestText).digest('hex'),
-      frozen: (JSON.parse(manifestText.toString('utf8')) as { frozen?: unknown }).frozen ?? null,
+      frozen: parsed.frozen ?? null,
     };
+    // Each launch of another repository is skipped at least once in the measured launch, unless the command line bounds
+    // the measure itself.
+    const foreignLaunches = parsed.generated?.expected?.foreignLaunches;
+    if (typeof foreignLaunches === 'number' && foreignLaunches > 0 && !bounds[SKIPPED_BY_SCOPE])
+      bounds[SKIPPED_BY_SCOPE] = { floor: foreignLaunches };
+    const now = dependencies.now ?? Date.now;
     const refs: Record<Side, string> = { baseline, candidate };
     // Each repetition runs its warm-up launch and its measured launch back to back. The builds never overlap.
     const run = async (side: Side, index: number, buildDirectory: string) => {
+      utcDates.push({ side, run: index + 1, date: new Date(now()).toISOString().slice(0, 10) });
       const suffix = repeat > 1 ? `-${index + 1}` : '';
       const repetition = await (dependencies.measure ?? runMeasure)(
         [
@@ -510,7 +550,9 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     !missing.baseline.length &&
     !missing.candidate.length;
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
-  const table = markdownTable(measures, baselineLabel, candidateLabel);
+  // A run on a later UTC date reads another clock day, so the mark follows the table. The gate does not read it.
+  const midnight = utcDates.length ? midnightNote(utcDates) : null;
+  const table = markdownTable(measures, baselineLabel, candidateLabel) + (midnight ? `\n\n${midnight}` : '');
   const sideReport = (label: string, runs: RunResult[]) => ({
     label,
     source: runs[0]?.source ?? null,
@@ -529,6 +571,8 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       margins: MARGINS,
       floors: FLOORS,
       bounds,
+      crossedUtcMidnight: midnight !== null,
+      utcDates,
       measureMargins: margins,
       measures,
       missing,

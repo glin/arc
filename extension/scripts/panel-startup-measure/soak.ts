@@ -387,6 +387,9 @@ export function soakMeasures(snapshot: {
     'receiptLaunchesRead',
     'receiptLaunchesRejectedAtRequester',
     'receiptScanTurns',
+    'receiptLaunchesSkippedByScope',
+    'receiptKeysIndexed',
+    'receiptKeyIndexings',
     ...DISCOVERY_CAUSE_MEASURES,
   ])
     if (typeof discovery[name] === 'number') out[name] = discovery[name];
