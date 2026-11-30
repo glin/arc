@@ -579,7 +579,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       // Request servers when the child reports readiness, before the reader opens Servers. Exclude provisional draft children from this automatic request.
       if (event.kind === 'ready' && ![...draftMcpKeys.values()].includes(key)) {
-        void readMcpFrom(key);
+        void readMcpFrom(key, undefined, true);
       }
       if (agent && event.kind === 'rateLimit') {
         const source = host.get(key)?.usageSource;
@@ -1576,9 +1576,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Request MCP status afresh, including while startup is still settling its fields.
   // Turn-end requests refresh server status because server failures emit no unsolicited status event.
-  // A null answer leaves the retained list unchanged. An empty array reports no configured servers.
-  // Keep automatic failures silent and retain the previous server list.
-  const readMcpFrom = async (key: string, owner?: string): Promise<void> => {
+  // A null answer leaves the retained list unchanged. Claude can answer an empty array until its claude.ai
+  // connectors load, so a settling request asks a newly started child again while its list is empty.
+  // A turn-end request joins a settling read in flight, so it neither ends that read nor keeps its empty
+  // answer, and otherwise asks once. Keep automatic failures silent and retain the previous server list.
+  const readMcpFrom = async (key: string, owner?: string, settle = false): Promise<void> => {
     const generation = mcpSurfaceGeneration;
     const state = host.get(key)?.state();
     const identity = owner ?? state?.sessionId;
@@ -1586,9 +1588,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return;
     }
     const revision = mcp.change(identity);
+    const current = () => generation === mcpSurfaceGeneration && revision === mcp.revision(identity);
     await host.withActivity(key, async (session) => {
       try {
-        const servers = await session.mcpStatus();
+        const servers = await (settle || session.mcpSettlingInFlight()
+          ? host.settledMcpStatus(session, current)
+          : session.mcpStatus());
         if (servers && noteMcp(identity, servers, revision, generation)) {
           publishMcp();
         }
@@ -1614,7 +1619,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!plan) {
       return false;
     }
-    const servers = await askIdleMcp(plan, spawner);
+    const servers = await askIdleMcp(plan, spawner, undefined, {
+      current: () => generation === mcpSurfaceGeneration && revision === mcp.revision(owner),
+    });
     if (!servers) {
       return false;
     }
@@ -1732,7 +1739,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               // An idle child runs without the session's launch policy. Claude's policy restricts MCP configuration and skills.
               // Codex's policy changes only the approval policy, the approvals reviewer, and the sandbox.
               if (mcpLive) {
-                void readMcpFrom(mcpLive.key, resolvedMcpOwner);
+                void readMcpFrom(mcpLive.key, resolvedMcpOwner, true);
               } else {
                 const revision = mcp.beginInitialRead(resolvedMcpOwner, requestedMcpRevision);
                 if (revision !== null) {
@@ -2189,13 +2196,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const revision = mcp.change(owner);
         const generation = mcpSurfaceGeneration;
         const plan = freshPlanForDraft(draft);
-        await openDraftMcp(host, key, plan, mcpRefreshes, owner, (servers) => {
-          const accepted = noteMcp(owner, servers, revision, generation);
-          if (accepted) {
-            publishMcp();
-          }
-          return accepted;
-        });
+        await openDraftMcp(
+          host,
+          key,
+          plan,
+          mcpRefreshes,
+          owner,
+          (servers) => {
+            const accepted = noteMcp(owner, servers, revision, generation);
+            if (accepted) {
+              publishMcp();
+            }
+            return accepted;
+          },
+          () => generation === mcpSurfaceGeneration && revision === mcp.revision(owner),
+        );
         return;
       }
       if (draft) {
@@ -2205,7 +2220,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         .states()
         .find((state) => state.agent === which && !state.exited && !state.busy && state.sessionId === owner);
       if (live) {
-        await readMcpFrom(live.key, owner);
+        await readMcpFrom(live.key, owner, true);
         return;
       }
       const directory = cwd ?? workspaceCwd();
@@ -2268,6 +2283,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     openPanelControl?.(owner, agent, control, draft, cwd);
   };
   panel.onSelectionChanged = (session, agent, cwd) => {
+    // An automatic initial server read for a session the reader left stops asking, and a revisit reads again.
+    mcp.leaveInitialReads(session);
     if (activeMcpOwner && activeMcpOwner !== session) {
       mcp.change(activeMcpOwner);
       mcpRefreshes.cancel(activeMcpOwner);
