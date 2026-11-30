@@ -401,10 +401,10 @@ export function instrumentSelection(tree: string): void {
   );
   patch(
     'panelhost.ts',
-    'const posted = host.webview.postMessage(message);',
+    'const post = () => host.webview.postMessage(message);',
     `const tagged = { ...(message as any), __arcMeasure: selectionContext.getStore() };
     selectionTrace('host-post', {message:tagged.__arcMeasure === undefined ? {type:tagged.type} : tagged, bytes:Buffer.byteLength(JSON.stringify(tagged))});
-    const posted = host.webview.postMessage(tagged);`,
+    const post = () => host.webview.postMessage(tagged);`,
   );
   patch(
     'panelhost.ts',
