@@ -3084,7 +3084,7 @@ export function deactivate(): Thenable<void> {
     windowChannel?.dispose(),
     usageWrites.drain(),
     sessionSettingsWrites.drain(),
-    // The panel ends the save of the shared Codex opening records within a bound.
+    // The panel stops waiting for the save of the shared Codex opening records at a bound.
     panelProvider?.closed(),
   ]).then(() => undefined);
 }

@@ -4467,7 +4467,9 @@ export class PanelProvider implements vscode.Disposable {
         if (state.over) return;
         state.over = true;
         if (bound) clearTimeout(bound);
-        // Past the bound the worker stops with the save, and the next start reads the rows again.
+        // The provider stops waiting and stops the worker, which cancels the other requests. A save that still runs at the
+        // bound keeps its thread until it answers or until CODEX_OPENINGS_LOCK_STALE_MS passes, and then the thread ends.
+        // The next start reads again the rows that no save wrote.
         this.progressiveWorker.stop();
         const after = this.afterShutdownSave;
         this.afterShutdownSave = undefined;
@@ -4589,8 +4591,8 @@ export class PanelProvider implements vscode.Disposable {
     if (this.derivedCacheCheckpointState.dirty && this.writeDerivedCache()) {
       this.derivedCacheCheckpointState.markSaved(Date.now());
     }
-    // The opening records end their running save and save their newest rows. The worker stops after that or at the
-    // shutdown bound. With no save to run the shutdown ends here.
+    // The opening records end their running save and save their newest rows. The provider stops the worker after that or
+    // at the shutdown bound, as `end` describes. With no save to run the shutdown ends here.
     const shutdown = this.shutdownSave();
     if (this.codexOpenings?.saving) {
       shutdown.arm();
