@@ -154,7 +154,7 @@ Pricing tests must use fixed quote times or controlled clocks. Review promotion 
 8. Reuse shared rates only when published provider rates establish equivalence. Set a provider rate override when they differ.
 9. Before landing each Claude row, compare global and non-global category rates with the AWS `AmazonBedrockFoundationModels` price list. Record the price list publication date and regional coverage in the plan entry.
 10. Keep service tiers specific to their provider. Price recorded cache tokens without inferring caching support or a lifetime.
-11. Extend the independent exhaustive support matrix in `pricing.test.ts` before adding any model or provider route. Include rates, request bands, tiers, windows, accepted identities, cache policies, and effort-change retention.
+11. Extend the independent exhaustive support matrix in `pricing.test.ts` before adding any model or provider route. Include rates, request bands, tiers, windows, accepted identities, cache policies, and effort-change retention. Require compact and reading names for each supported Bedrock model ID without a catalog.
 12. Extend existing independent effort-change policy tests for exact identities, dated snapshots, context suffixes, broad-row exceptions, and detectable provider routes.
 13. Require documented duration, recorded duration, unsupported caching, or sourced unknown duration. Never infer duration from token-field names.
 14. Add symptom regressions to the existing pricing and consumer tests. Include saved usage and both request bands.

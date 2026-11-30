@@ -1713,22 +1713,23 @@ test('the cost popovers name models with the display names their CLIs list', () 
 
 // The compact names on a card read the model list's spelling, then the hyphenated GPT spelling.
 test('a GPT turn names its models with the model list spelling in the header, child rows and log', () => {
-  const labels = modelLabels([[{ value: 'gpt-6-astra', label: 'GPT-6 Astra Listed' }]]);
   const shown = turn({
     agent: 'codex',
     model: 'gpt-6.1-sol',
     steps: [step({ name: 'spawn_agent', id: 'agent-1', detail: 'Audit the parser' })],
     stepCount: 1,
-    agents: [agent({ toolUseId: 'agent-1', model: 'gpt-6-astra', effort: 'high', spend: [] })],
+    agents: [agent({ toolUseId: 'agent-1', model: 'openai.gpt-6.2-sol', effort: 'high', spend: [] })],
   });
-  const listed = toCard(shown, true, NOW, [], null, false, new Set(), [], null, labels);
-  assert.equal(listed.model, 'GPT-6.1-Sol');
-  assert.equal(listed.agents[0].model, 'GPT-6 Astra Listed');
-  assert.equal(logOf(shown, null, true, NOW, labels).rows[0].figure, 'GPT-6 Astra Listed · high');
-  assert.match(listed.chips.find((chip) => chip.metric === 'agents')!.detail, /GPT-6 Astra Listed · high/);
   const plain = toCard(shown, true, NOW);
   assert.equal(plain.model, 'GPT-6.1-Sol');
-  assert.equal(plain.agents[0].model, 'GPT-6-Astra');
+  assert.equal(plain.agents[0].model, 'GPT-6.2-Sol');
+
+  const labels = modelLabels([[{ value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol Listed' }]]);
+  const listed = toCard(shown, true, NOW, [], null, false, new Set(), [], null, labels);
+  assert.equal(listed.model, 'GPT-6.1-Sol');
+  assert.equal(listed.agents[0].model, 'GPT-6.2 Sol Listed');
+  assert.equal(logOf(shown, null, true, NOW, labels).rows[0].figure, 'GPT-6.2 Sol Listed · high');
+  assert.match(listed.chips.find((chip) => chip.metric === 'agents')!.detail, /GPT-6\.2 Sol Listed · high/);
 });
 
 // A Claude turn header reads the name the model picker shows, with or without a model list.
@@ -11545,7 +11546,7 @@ test('indexed lifetime cost does not call an indeterminate published tier an abs
   const detail = sessionCostStats([priced, indeterminateTier])[0].detail;
   assert.match(
     detail,
-    /Cost unavailable for openai\.gpt-5\.6-sol · Amazon Bedrock: reliable list-price estimate unavailable\./,
+    /Cost unavailable for GPT-5\.6-Sol · Amazon Bedrock: reliable list-price estimate unavailable\./,
   );
   assert.match(detail, /Some usage could not be priced, so the estimated total may be low/);
 });

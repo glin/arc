@@ -33,6 +33,7 @@ import {
 
 import { TurnUsage } from './transcript.ts';
 import { codexModelShorthands } from './launchpolicy.ts';
+import { compactModel, friendlyModel } from './turnformat.ts';
 import { COMPACTION_SAMPLES, previousContextOf, type CompactionCalibrationRow } from './turnfixtures.ts';
 
 // Keep expected model ids independent of the price table so missing rows fail the test.
@@ -1158,6 +1159,13 @@ test('every supported pricing route has independently reviewed complete pricing 
           }
         }
       }
+      if (!definition.providers) {
+        const name = friendlyModel(model);
+        assert.notEqual(name, model, model);
+        const regional = 'us.anthropic.' + model;
+        assert.equal(compactModel(regional), name, regional);
+        assert.equal(friendlyModel(regional), name, regional);
+      }
       for (const prefix of prefixes) {
         const id = `${prefix ? prefix + '.' : ''}openai.${model}`;
         const expected = definition.bedrock;
@@ -1171,6 +1179,10 @@ test('every supported pricing route has independently reviewed complete pricing 
         assert.deepEqual(resolved.cachePolicy, expected.cachePolicy, id);
         assert.equal(resolved.window, expected.window, id);
         assert.equal(resolved.regionalMultiplier, prefix === 'global' ? 1 : 1.1, id);
+        const name = friendlyModel(model);
+        assert.notEqual(name, model, id);
+        assert.equal(compactModel(id), name, id);
+        assert.equal(friendlyModel(id), name, id);
       }
     }
   }

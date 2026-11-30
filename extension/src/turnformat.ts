@@ -10,7 +10,7 @@ export {
 } from './view/time.ts';
 export type { RelativeStep } from './view/time.ts';
 export { formatTokens } from './view/tokens.ts';
-import { modelWindowOf, normalizeModelIdentity } from './domain/model-identity.ts';
+import { modelWindowOf, normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity.ts';
 import type { ListedModel } from './domain/model-catalog.ts';
 import { canonicalPriceTier } from './pricing';
 
@@ -94,8 +94,20 @@ export function modelWithSpeed(part: ModelTierIdentity, labels?: ModelLabels, sh
 
 const MODEL_WORD = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
-// Display names keyed by model ID without a context window suffix or a snapshot date, as
-// `modelLabels` builds them.
+const BEDROCK_MODEL_PREFIX = /^(?:(?:[a-z]{2}|global|apac|us-gov)\.)?(?:anthropic\.(?=claude-)|openai\.(?=gpt-))/i;
+const CLAUDE_DEPLOYMENT_SUFFIX = /-v\d+(?::\d+)?(?=\[[^\]]*\]$|$)/i;
+
+function displayModelBase(model: string): string {
+  const base = model.replace(BEDROCK_MODEL_PREFIX, '');
+  return /^claude-/i.test(base) ? base.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : base;
+}
+
+// Catalog lookup and export capture use the same display key for bare and Bedrock IDs.
+export function modelDisplayKey(model: string): string {
+  return normalizeModelIdentity(displayModelBase(model.trim()));
+}
+
+// Display names keyed by modelDisplayKey. Version-1 exports can also hold keys with Bedrock prefixes.
 export type ModelLabels = ReadonlyMap<string, string>;
 
 // Display names from the model lists the CLIs publish, earlier lists first. Each entry names its
@@ -109,16 +121,22 @@ export function modelLabels(lists: readonly (readonly ListedModel[])[]): Map<str
     for (const entry of list) {
       const label = entry.label.trim();
       const ids = [entry.value, entry.resolvedModel].filter((id): id is string => !!id?.trim());
+      const qualifiedLabel = BEDROCK_MODEL_PREFIX.test(label);
+      const labelKey = qualifiedLabel || label === label.toLowerCase() ? modelDisplayKey(label) : null;
       if (
         !label ||
         entry.value.trim().toLowerCase() === 'default' ||
-        ids.includes(label) ||
+        ids.some(
+          (id) =>
+            id === label ||
+            (modelDisplayKey(id) === labelKey && (qualifiedLabel || BEDROCK_MODEL_PREFIX.test(id.trim()))),
+        ) ||
         ids.some((id) => modelWindowOf(id) !== '')
       ) {
         continue;
       }
       for (const id of ids) {
-        const key = normalizeModelIdentity(id);
+        const key = modelDisplayKey(id);
         if (key && !labels.has(key)) labels.set(key, label);
       }
     }
@@ -134,23 +152,22 @@ export function sameModelLabels(left: ModelLabels, right: ModelLabels): boolean 
 // A context suffix such as `[1m]` and a snapshot date name the same model.
 const bareModel = (model: string): string =>
   model
-    .replace(/\[[^\]]*\]$/, '')
+    .replace(WINDOW_SUFFIX, '')
     .replace(/-\d{8}$/, '')
     .replace(/-\d{4}-\d{2}-\d{2}$/, '');
 
 // The spelling the Codex model list uses for an OpenAI GPT ID without a display name, so
 // `gpt-6.1-sol` reads `GPT-6.1-Sol`. Null for any other ID.
 function gptModelName(model: string): string | null {
-  const gpt = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(bareModel(model));
+  const gpt = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(model);
   if (!gpt) return null;
   return [`GPT-${gpt[1]}`, ...gpt[2].split('-').filter(Boolean).map(MODEL_WORD)].join('-');
 }
 
 // A model's compact name, for turn headers, child rows and the prompt box. An ID that starts with
 // `claude-` reads its reading name, as `Opus 5.5`, or its `shortModel` form when nothing names it.
-// A GPT ID reads the display name a CLI's model list gives it, then the `gptModelName` spelling.
-// Any other model reads its `shortModel` form, so a bare alias such as `opus` stays as recorded and
-// never claims the model the list maps that alias to today.
+// GPT and qualified Bedrock IDs use their reading names. Other IDs use shortModel, so a bare
+// alias such as opus stays as recorded.
 export function compactModel(model: string | null | undefined, labels?: ModelLabels): string | null {
   if (!model) {
     return null;
@@ -159,10 +176,10 @@ export function compactModel(model: string | null | undefined, labels?: ModelLab
     const name = friendlyModel(model, labels);
     return name === model ? shortModel(model) : name;
   }
-  if (!/^gpt-/i.test(model)) {
-    return shortModel(model);
+  if (/^gpt-/i.test(model) || BEDROCK_MODEL_PREFIX.test(model)) {
+    return friendlyModel(model, labels);
   }
-  return labels?.get(normalizeModelIdentity(model)) ?? gptModelName(model) ?? model;
+  return shortModel(model);
 }
 
 // A model's reading name. The display name a CLI's model list gives it comes first. Otherwise
@@ -172,11 +189,12 @@ export function friendlyModel(model: string | null | undefined, labels?: ModelLa
   if (!model) {
     return 'Model not recorded';
   }
-  const listed = labels?.get(normalizeModelIdentity(model));
+  // An older export can hold the qualified ID as its key.
+  const listed = labels?.get(normalizeModelIdentity(model)) ?? labels?.get(modelDisplayKey(model));
   if (listed) {
     return listed;
   }
-  const bare = bareModel(model);
+  const bare = bareModel(BEDROCK_MODEL_PREFIX.test(model) ? displayModelBase(model) : model);
   // Newer Claude IDs put the family first, as `claude-opus-5-5`. Older ones put it last, as `claude-3-5-haiku`.
   const named = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?$/.exec(bare);
   const versioned = /^claude-(\d+)(?:-(\d+))?-(opus|sonnet|haiku|fable|mythos)$/.exec(bare);
@@ -186,7 +204,7 @@ export function friendlyModel(model: string | null | undefined, labels?: ModelLa
       : [versioned![3], versioned![1], versioned![2]];
     return `${MODEL_WORD(family)} ${major}${minor ? `.${minor}` : ''}`;
   }
-  return gptModelName(model) ?? model;
+  return gptModelName(bare) ?? model;
 }
 
 // Formats binary megabytes with one decimal below 10 MB and whole numbers above it.
