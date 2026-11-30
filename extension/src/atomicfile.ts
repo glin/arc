@@ -74,19 +74,35 @@ export interface ReplacementPolicy {
   pause?: (milliseconds: number) => void;
 }
 
+// The error of a replacement whose check returned false. The target stays as it was.
+export class ReplacementRefused extends Error {
+  constructor() {
+    super('The replacement check refused the write.');
+  }
+}
+
+// The rename of a temporary over its target. A write with a `check` calls it immediately before each rename attempt, and a
+// check that returns false refuses the write with `ReplacementRefused`.
+export type Replacement = (temporary: string, target: string, check?: () => boolean) => void;
+
+const checkedRename: Replacement = (temporary, target, check) => {
+  if (check && !check()) throw new ReplacementRefused();
+  fs.renameSync(temporary, target);
+};
+
 // Retry only replacement and reuse the same temporary file between attempts.
 // Callers that hold a write lock retain it during retries.
 export function retryingReplace({
   windowMs = 2000,
   now = () => performance.now(),
   pause = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
-}: ReplacementPolicy = {}): (temporary: string, target: string) => void {
-  return (temporary, target) => {
+}: ReplacementPolicy = {}): Replacement {
+  return (temporary, target, check) => {
     const deadline = now() + windowMs;
     let delay = 10;
     while (true) {
       try {
-        fs.renameSync(temporary, target);
+        checkedRename(temporary, target, check);
         return;
       } catch (error) {
         if (!['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error;
@@ -106,14 +122,16 @@ export function retryingReplace({
 // `writerToken` replaces the process ID in the temporary name, so a caller with several writers in one process can tell
 // its own temporaries from another writer's. Leftover scans do not recognize such a name.
 // `flush` syncs the temporary before the rename and the directory after it, for a file whose readers delete its sources.
+// `check` passes to `replace`, which calls it before each rename attempt.
 export function writeFileAtomically(
   target: string,
   text: string,
-  replace: (temporary: string, target: string) => void = fs.renameSync,
+  replace: Replacement = checkedRename,
   mode?: number,
   cleanup = true,
   writerToken?: string,
   flush = false,
+  check?: () => boolean,
 ): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   // Remove leftovers before writing. A previous temporary from this process can have the same name as the new one.
@@ -131,7 +149,7 @@ export function writeFileAtomically(
     } else {
       fs.writeFileSync(temporary, text, { encoding: 'utf8', mode });
     }
-    replace(temporary, target);
+    replace(temporary, target, check);
     if (flush) syncDirectory(path.dirname(target));
   } finally {
     // The rename takes the temporary when it succeeds. This removes what a failure left.
