@@ -118,9 +118,14 @@ main() {
   ARC_INSTALL_SKILLS=skipped
   ARC_INSTALL_HOOKS=skipped
   ARC_INSTALL_CHILD=''
+  local menu_active=0
   cancel_install() {
     ARC_INSTALL_SIGNALS=$((ARC_INSTALL_SIGNALS + 1))
     if [ "$ARC_INSTALL_CANCEL" -eq 0 ]; then ARC_INSTALL_CANCEL="$1"; fi
+    if [ "$menu_active" -eq 1 ]; then
+      menu_active=0
+      exit "$ARC_INSTALL_CANCEL"
+    fi
     # Keep the shell's unreaped child and await settlement without forwarding.
   }
   run_child() {
@@ -292,6 +297,8 @@ positron|$HOME/Applications/Positron.app/Contents/Resources/app/bin/code
 codium|/Applications/VSCodium.app/Contents/Resources/app/bin/codium
 EOF
     if [ "${#CLIS[@]}" -gt 1 ]; then
+      menu_active=1
+      if [ "$ARC_INSTALL_CANCEL" -ne 0 ]; then exit "$ARC_INSTALL_CANCEL"; fi
       echo 'Choose editors:' >&2
       printf -v candidate '%s, ' "${CLIS[@]}"
       echo "1) All detected editors (${candidate%, })" >&2
@@ -306,6 +313,8 @@ EOF
         echo 'error: select a listed editor number.' >&2; exit 2
       fi
       if [ "$choice" -gt 1 ]; then CLIS=("${CLIS[$((choice - 2))]}"); fi
+      menu_active=0
+      if [ "$ARC_INSTALL_CANCEL" -ne 0 ]; then exit "$ARC_INSTALL_CANCEL"; fi
     fi
   fi
   [ "${#CLIS[@]}" -gt 0 ] || { echo 'error: no editor CLI found. Install its shell command or pass its full path.' >&2; exit 2; }

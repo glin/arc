@@ -306,8 +306,8 @@
   },
   "scripts/editor-cli.test.js": {
     "reason": "Editor launch and installer shell commands must preserve quoting, cancellation, native entry selection, existing dependencies, lockfile reconciliation, and component outcomes. Default installation must preserve personal skills and global hook configuration. Explicit selectors must retain cancellation and conflict behavior. Commit installs must select frozen source and preserve the checkout and index.",
-    "cases": 61,
-    "matricesSha256": "06f87938e6990f83238d6f7e8cf10b0a1b5ed3b43083b0454bbf85e50d5b1eea"
+    "cases": 64,
+    "matricesSha256": "ea2cd66a80c28188549a1739745fe17f06e01a44e6df40e026ccc4805249430b"
   },
   "scripts/extension-test-runner.test.js": {
     "reason": "Real runner commands must classify files, reject invalid selection, and preserve browser readiness status.",

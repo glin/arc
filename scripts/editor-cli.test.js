@@ -2332,6 +2332,81 @@ test.concurrent.each([
   }
 });
 
+test.concurrent.each([
+  ['INT', 130],
+  ['TERM', 143],
+  ['HUP', 129],
+])('editor menu cancellation on %s stops before installation', SUBPROCESS, async (signal, status) => {
+  const f = installerFixture();
+  try {
+    const script = path.join(f.source, 'install.sh');
+    const original = fs.readFileSync(script, 'utf8');
+    const stub = `read() { kill -${signal} "$$"; echo read-resumed >> "$ARC_TEST_LOG"; return 99; }\n      `;
+    fs.writeFileSync(
+      script,
+      original.replace('      if ! { read -r choice', () => stub + 'if ! { read -r choice'),
+    );
+    const r = await f.run(['--remote', '--no-hooks'], {}, { stdin: true, terminalInput: '\n' });
+    assert.equal(r.status, status, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).cancellation, status);
+    assert.doesNotMatch(r.commands, /read-resumed|curl|npm|editor/);
+    assert.doesNotMatch(r.stderr, /1 \(all detected editors\)/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test.concurrent('editor menu cancellation preserves the first pending signal', SUBPROCESS, async () => {
+  const f = installerFixture();
+  try {
+    const script = path.join(f.source, 'install.sh');
+    const original = fs.readFileSync(script, 'utf8');
+    fs.writeFileSync(
+      script,
+      original.replace(
+        '    if [ "${#CLIS[@]}" -gt 1 ]; then',
+        () => '    kill -TERM "$$"\n    kill -INT "$$"\n    if [ "${#CLIS[@]}" -gt 1 ]; then',
+      ),
+    );
+    const r = await f.run(['--remote', '--no-hooks'], {}, { stdin: true, terminalInput: '\n' });
+    assert.equal(r.status, 143, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).cancellation, 143);
+    assert.doesNotMatch(r.stderr, /Choose editors:|Editor number|all detected editors/i);
+    assert.doesNotMatch(r.commands, /curl|npm|editor/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test.concurrent(
+  'editor menu cancellation after selection awaits the child and retains source',
+  SUBPROCESS,
+  async () => {
+    const f = installerFixture();
+    try {
+      const npm = path.join(f.bin, 'npm');
+      fs.writeFileSync(
+        npm,
+        `#!/bin/bash\necho child-start >> "$ARC_TEST_LOG"\n: > "$ARC_TEST_ROOT/child-ready"\ndeadline=$((SECONDS + 10))\nwhile [ ! -f "$ARC_TEST_ROOT/child-release" ]; do [ "$SECONDS" -lt "$deadline" ] || exit 98; done\n[ -f "$PWD/package.json" ] || exit 97\necho child-finish >> "$ARC_TEST_LOG"\n`,
+      );
+      const script = path.join(f.source, 'install.sh');
+      const original = fs.readFileSync(script, 'utf8');
+      const injection = `    if [ "$1" = npm ]; then\n      deadline=$((SECONDS + 10))\n      while [ ! -f "$ARC_TEST_ROOT/child-ready" ]; do [ "$SECONDS" -lt "$deadline" ] || return 98; done\n      kill -INT "$$"\n      [ -f "$REPO/extension/package.json" ] || return 97\n      : > "$ARC_TEST_ROOT/child-release"\n    fi\n`;
+      fs.writeFileSync(
+        script,
+        original.replace('    ARC_INSTALL_CHILD=$!\n', () => '    ARC_INSTALL_CHILD=$!\n' + injection),
+      );
+      const r = await f.run(['--remote', '--no-hooks'], {}, { stdin: true, terminalInput: '2\n' });
+      assert.equal(r.status, 130, r.stdout + r.stderr);
+      assert.match(r.commands, /child-start[\s\S]*child-finish/);
+      assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).cancellation, 130);
+      assert.deepEqual(fs.readdirSync(f.temporary), []);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
 test.concurrent.each(['0\n', '4\n', 'invalid\n', '999999999\n'])(
   'the editor menu refuses choice %j before installation',
   SUBPROCESS,
