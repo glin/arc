@@ -18114,6 +18114,189 @@ test('two unchanged polls after a refresh count one quiet poll and run one refre
   }
 });
 
+// A quiet poll harness whose discovery requests reach the real reply handling. Each reply is complete and settled, so a
+// walk that lists the same members as the last reply keeps that reply. `backstop` lets the backstop walk become due and
+// runs the poll that walks. `count` reads one work counter.
+function settledPollHarness(scope: Record<string, unknown> = {}, extraMethods: string[] = []) {
+  vi.stubEnv('ARC_HOME', tempDir('settled-poll-arc-'));
+  const harness = quietPollHarness(scope, extraMethods);
+  const { provider, counters, poll, at } = harness;
+  provider.prepareClaudeChildren = Object.getPrototypeOf(provider).prepareClaudeChildren;
+  provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number) => ({
+    generation,
+    value: {
+      compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+      kind: 'claude-children',
+      roots: request.kind === 'claude-children' ? request.parents : [],
+      complete: true,
+      continuation: false,
+      membershipSettled: true,
+      references: [],
+      dispatchFacts: [],
+      children: [],
+      referenceEntries: [],
+      receiptRevision: { store: new DispatchReceipts().storeRevision(), observedAt: Date.now() },
+    },
+  });
+  const count = (name: string) => counters.snapshot().work[name] ?? 0;
+  const backstop = async () => {
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    await poll();
+  };
+  // The start walk, one poll that records the state, and one quiet poll.
+  const baseline = async () => {
+    await harness.start();
+    await poll();
+    await poll();
+    assert.equal(count('poll:quiet'), 1, 'the poll after the first poll refresh was not quiet');
+  };
+  return { ...harness, count, backstop, baseline };
+}
+
+test('a poll after a backstop walk that kept the settled discovery is quiet', async () => {
+  const { baseline, backstop, poll, counters, count } = settledPollHarness();
+  try {
+    await baseline();
+    await backstop();
+    assert.equal(count('walk:requested:poll:backstop'), 1, 'the backstop did not walk');
+    assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 2, refreshes: 1 });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a backstop walk that lists a new member records no quiet basis', async () => {
+  const { baseline, backstop, poll, counters, count, hidden, other, create, listed } = settledPollHarness();
+  // The poll's directory stats miss this directory, so only the backstop lists its new transcript.
+  hidden.add(other);
+  try {
+    await baseline();
+    const joined = create(path.join(other, 'joined.jsonl'));
+    await backstop();
+    assert.ok(listed(joined), 'the backstop walk did not list the new transcript');
+    assert.equal(count('discoveryRequest:walkKept:members'), 1, 'the walk kept discovery over a new member');
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, 'poll:quiet': 1, refreshes: 2 });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a shown transcript that grows after a backstop walk that kept discovery makes the next poll refresh', async () => {
+  const { baseline, backstop, poll, counters, count, parent } = settledPollHarness();
+  try {
+    await baseline();
+    await backstop();
+    assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
+    // The append moves the file's size, and the directory keeps its time.
+    fs.appendFileSync(parent, '{"type":"assistant"}\n');
+    await poll();
+    assert.deepEqual(quietPolls(counters), {
+      'poll:quietMiss:basis': 1,
+      'poll:quietMiss:shownFile': 1,
+      'poll:quiet': 1,
+      refreshes: 2,
+    });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a new transcript in a listed directory after a backstop walk that kept discovery walks at the next poll', async () => {
+  const { baseline, backstop, poll, count, walks, project, create, listed } = settledPollHarness();
+  try {
+    await baseline();
+    await backstop();
+    assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
+    const added = create(path.join(project, 'added.jsonl'));
+    await poll();
+    assert.ok(listed(added), 'the new transcript waited for the next backstop');
+    assert.deepEqual(walks(), {
+      'walk:requested:startup': 1,
+      'walk:requested:poll:backstop': 1,
+      'walk:requested:poll:directory': 1,
+    });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a content search walk during the discovery check of a backstop walk leaves the next poll to show the append', async () => {
+  const harness = settledPollHarness();
+  const { baseline, backstop, poll, counters, count, provider, project } = harness;
+  // The transcript exists before the start walk, so the first poll finds no moved directory.
+  const unshown = path.join(project, 'unshown.jsonl');
+  fs.writeFileSync(unshown, '{"type":"user"}\n');
+  const row = () =>
+    provider.authoritativeCatalog.find(
+      (session: SessionFile) => normalizeFsPath(session.file) === normalizeFsPath(unshown),
+    );
+  try {
+    await baseline();
+    const keeps = provider.walkKeepsDiscovery;
+    let searched = false;
+    // The check reads the transcript first. Another window appends to it with no watcher event, and a content search walks
+    // the sources again before the check answers.
+    provider.walkKeepsDiscovery = async (...args: unknown[]) => {
+      const kept = await keeps.apply(provider, args);
+      if (!searched) {
+        searched = true;
+        fs.appendFileSync(unshown, '{"type":"assistant"}\n');
+        provider.allSessions(false, false, undefined, undefined, 'requested:search');
+      }
+      return kept;
+    };
+    await backstop();
+    assert.ok(searched, 'the backstop walk ran no discovery check');
+    assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
+    assert.equal(count('walk:requested:search'), 1, 'the content search did not walk');
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, 'poll:quiet': 1, refreshes: 2 });
+    assert.equal(row()?.size, fs.statSync(unshown).size, 'the row kept the revision from before the append');
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a watcher that fails to open during a backstop walk that kept discovery makes the next poll refresh', async () => {
+  const { baseline, backstop, poll, counters, count, provider, project } = settledPollHarness(
+    { productionWatchDirs: watchDirs },
+    ['watchDirectories'],
+  );
+  // The real watcher registration, with watchers that report nothing.
+  delete provider.watchDirectories;
+  provider.watchers = new Map();
+  let refused = true;
+  const watch = vi.spyOn(mutableFs, 'watch').mockImplementation(((directory: string) => {
+    if (refused && normalizeFsPath(directory) === normalizeFsPath(project))
+      throw Object.assign(new Error('too many watchers'), { code: 'EMFILE' });
+    return { on() {}, close() {} };
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    await baseline();
+    await backstop();
+    assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
+    assert.equal(provider.watchers.has(project), false, 'the watcher of the project directory opened');
+    refused = false;
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, 'poll:quiet': 1, refreshes: 2 });
+    assert.equal(provider.watchers.has(project), true, 'the poll after the walk did not open the watcher');
+  } finally {
+    watch.mockRestore();
+    syncBuiltinESMExports();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
 // A quiet poll harness with the real prompt admission. The shown parent holds a prompt. `pending.jsonl` holds one typed
 // prompt that no model answered, so its complete scan finds no prompt and the catalog still lists it.
 function promptlessHarness(scope: Record<string, unknown> = {}) {
