@@ -385,7 +385,7 @@ test('Codex records a skill discovery that misses its deadline once', async () =
   }
 });
 
-test.each(['acknowledged', 'unanswered', 'nonempty'] as const)(
+test.each(['acknowledged', 'acknowledged late', 'unanswered', 'nonempty'] as const)(
   'Codex handles a post-registration listing timeout when withdrawal is %s',
   async (withdrawal) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -395,7 +395,7 @@ test.each(['acknowledged', 'unanswered', 'nonempty'] as const)(
       // Keep a session open so a prompt reaches the check for failed skill discovery.
       await h.wire.startThread({ cwd: process.cwd() });
       h.state.holdRegisteredList = true;
-      h.state.holdWithdrawal = withdrawal === 'unanswered';
+      h.state.holdWithdrawal = withdrawal === 'unanswered' || withdrawal === 'acknowledged late';
       h.state.invalidWithdrawAck = withdrawal === 'nonempty';
       let settled = false;
       const opening = h.wire
@@ -415,20 +415,27 @@ test.each(['acknowledged', 'unanswered', 'nonempty'] as const)(
         roots.map((message) => message.params.extraRoots),
         [[h.release.codexRoot], []],
       );
+      if (withdrawal === 'acknowledged late') {
+        // Codex starts the removal only after the abandoned listing ends.
+        await vi.advanceTimersByTimeAsync(12_000);
+        assert.equal(settled, false);
+        h.held[1]();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       if (withdrawal === 'unanswered') {
-        await vi.advanceTimersByTimeAsync(4_999);
+        await vi.advanceTimersByTimeAsync(19_999);
         assert.equal(settled, false);
         await vi.advanceTimersByTimeAsync(1);
       }
       assert.equal(settled, true);
       const result = await opening;
-      if (withdrawal === 'acknowledged') {
+      if (withdrawal === 'acknowledged' || withdrawal === 'acknowledged late') {
         assert.deepEqual(result, CODEX_COMMANDS);
         assert.equal(h.state.registered, false);
         assert.equal(await h.wire.prompt('$arc-sessions continue'), TURN);
         assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: '$arc-sessions continue' }]);
       } else {
-        const message = 'Codex did not confirm the Arc session skill in time';
+        const message = 'Codex did not confirm removal of the Arc session skill';
         assert.ok(result instanceof Error);
         assert.equal(result.message, message);
         await assert.rejects(h.wire.prompt('continue'), { message });

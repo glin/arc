@@ -188,7 +188,8 @@ interface McpStartup {
 // Bounds request waits so an unanswered read cannot block later reads or retain an idle child indefinitely.
 // Turn event streams continue independently of request deadlines.
 export const CODEX_DEADLINE_MS = 60_000;
-const CODEX_SKILL_WITHDRAWAL_DEADLINE_MS = 5_000;
+// Codex starts the removal of Arc's skill root only after an abandoned skill listing ends.
+const CODEX_SKILL_WITHDRAWAL_DEADLINE_MS = 20_000;
 
 // Approval verdicts accepted by Codex.
 // The panel sends accept or decline. acceptForSession grants approval for the session. cancel requests a turn stop.
@@ -738,6 +739,8 @@ export class CodexWire {
       if (error instanceof NoAnswer) {
         if (this.optionalRootsAcknowledged) await withdraw(CODEX_SKILL_WITHDRAWAL_DEADLINE_MS).catch(() => {});
         if (!this.optionalRoots) this.optionalSkipped = true;
+        else if (this.optionalRootsAcknowledged)
+          this.optionalFailure = new Error('Codex did not confirm removal of the Arc session skill');
         else this.optionalFailure = new NoAnswer('Codex did not confirm the Arc session skill in time');
       } else {
         this.optionalFailure = error instanceof Error ? error : new Error(String(error));
