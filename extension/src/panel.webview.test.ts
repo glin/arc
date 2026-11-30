@@ -38071,11 +38071,18 @@ test('activation disposes the provider and stops its loop delay timer after comm
   const originalWorkspace = workspace.registerTextDocumentContentProvider;
   const originalOutput = window.createOutputChannel;
   const originalCommand = commands.registerCommand;
-  Object.assign(workspace, { registerTextDocumentContentProvider: () => ({ dispose() {} }) });
+  const disposeContentProvider = vi.fn<() => void>();
+  const disposeCommand = vi.fn<() => void>(() => {
+    throw new Error('command disposal failed');
+  });
+  Object.assign(workspace, {
+    registerTextDocumentContentProvider: () => ({ dispose: disposeContentProvider }),
+  });
   Object.assign(window, { createOutputChannel: () => output });
   Object.assign(commands, {
     registerCommand(id: string) {
-      assert.equal(id, 'arc.savePerformanceDiagnostics');
+      if (id === 'arc.savePerformanceDiagnostics') return { dispose: disposeCommand };
+      assert.equal(id, 'arc.openDiagnosticsLog');
       throw registrationError;
     },
   });
@@ -38090,10 +38097,13 @@ test('activation disposes the provider and stops its loop delay timer after comm
       () => registerPanel(context, directory, cache),
       (error) => error === registrationError,
     );
-    assert.ok(vi.getTimerCount() > 0);
-    for (const subscription of context.subscriptions) subscription.dispose();
     assert.equal(disposed.mock.calls.length, 1, 'activation left the provider undisposed');
+    assert.equal(disposeContentProvider.mock.calls.length, 1);
+    assert.equal(disposeCommand.mock.calls.length, 1);
+    assert.ok(disposeCommand.mock.invocationCallOrder[0] < disposeContentProvider.mock.invocationCallOrder[0]);
+    assert.ok(disposeContentProvider.mock.invocationCallOrder[0] < disposed.mock.invocationCallOrder[0]);
     assert.equal(vi.getTimerCount(), 0, 'activation left the loop delay timer running');
+    assert.deepEqual(context.subscriptions, []);
   } finally {
     if (disposed.mock.calls.length === 0) (listener.mock.contexts[0] as PanelProviderType | undefined)?.dispose();
     listener.mockRestore();
