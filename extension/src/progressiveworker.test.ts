@@ -70,6 +70,7 @@ import { railCacheMarkOf, sessionParentIndex, agentRunAnswer } from './turnrail'
 import { logOf, toCard, turnCost } from './turncard';
 import { codexAgentSpendVersion, codexSpendIndex, type CodexSubagentFile } from './codex';
 import { agentSpendDependencyKey } from './transcript';
+import { writtenKeyPath } from './repositorykey';
 import { openSpendBand, openSpendBandMs } from './agentspend';
 import {
   readClaudeSessionIncremental,
@@ -688,7 +689,7 @@ async function indexedReceiptKeys(home: string, launchIds: readonly string[]) {
     () => {
       const index = JSON.parse(fs.readFileSync(file, 'utf8')) as {
         keys: string[];
-        launches: Record<string, [number, number] | -1>;
+        launches: Record<string, [number, number, number] | -1>;
       };
       for (const launchId of launchIds) assert.ok(launchId in index.launches, `the index lacks ${launchId}`);
       return index;
@@ -797,6 +798,30 @@ test('a launch in a worktree of another repository inside the open folder links 
   }
 });
 
+// The catalog compares a session by its working folder as written, so a launch whose folder is a link inside the open folder
+// lies in the window's scope even when the link leads to another repository.
+test('a launch whose working folder is a link inside the open folder to another repository reads the same in every window', async () => {
+  const root = tempDir('receipt-keys-link-');
+  const a = path.join(root, 'a');
+  const b = path.join(root, 'b');
+  const link = path.join(a, 'link');
+  const fx = receiptDispatchFixture(a, 'claude', 'codex');
+  fs.mkdirSync(path.join(a, '.git'));
+  fs.mkdirSync(path.join(b, '.git'), { recursive: true });
+  fs.symlinkSync(b, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const dispatched = fx.write('codex', 'dddddddd-1111-2222-3333-444444444444');
+  const { launchId } = fx.launch(fx.parent, dispatched, true, true, 0, link);
+  ageReceiptStore(fx);
+  const catalog = [...fx.catalog, dispatched];
+  // The first worker reads the launch, which the key index lacks, and the second one has its key.
+  const first = await settledReceiptView(fx.home, catalog, [a], { indexed: [launchId] });
+  const second = await settledReceiptView(fx.home, catalog, [a]);
+  assert.equal(second.counts.receiptLaunchesSkippedByScope, 0, 'the second window skipped the launch');
+  assert.deepEqual(second.view, first.view);
+  // The reader refuses a working folder whose path passes a link, so the launch gives no link in either window.
+  assert.equal(sessionParentIndex(first.result.references).get(dispatched.sessionId), undefined);
+});
+
 // A receipt store beside repositories `a` and `b`, with one launch in each whose dispatched session the catalog holds.
 function twoRepositoryReceipts(prefix: string) {
   const root = tempDir(prefix);
@@ -831,8 +856,8 @@ test('a launch that the key index lacks is read in full and gets its entry', asy
     const entry = index.launches[launchId];
     return entry === -1 ? -1 : entry.map((position) => index.keys[position]);
   };
-  assert.deepEqual(paths(two.launchA), [keyForm(two.a), keyForm(two.a)]);
-  assert.deepEqual(paths(two.launchB), [keyForm(two.b), keyForm(two.b)]);
+  assert.deepEqual(paths(two.launchA), [keyForm(two.a), keyForm(two.a), writtenKeyPath(two.a, process.platform)]);
+  assert.deepEqual(paths(two.launchB), [keyForm(two.b), keyForm(two.b), writtenKeyPath(two.b, process.platform)]);
 });
 
 test('once the key index holds two repositories, a scan of one makes no file call on the launch of the other', async () => {
@@ -973,7 +998,11 @@ test('a forged key index entry gives no link', async () => {
     two.b,
   ).launchId;
   ageReceiptStore(two.fx);
-  const [a, b] = [two.a, two.b].map((folder) => ({ repository: keyForm(folder), folder: keyForm(folder) }));
+  const [a, b] = [two.a, two.b].map((folder) => ({
+    repository: keyForm(folder),
+    folder: keyForm(folder),
+    written: writtenKeyPath(folder, process.platform),
+  }));
   // The entry of the launch in `a` names `b`, and the entry of the unmatched launch in `b` names `a`.
   assert.equal(
     two.fx.receipts.writeKeyIndex(

@@ -19,6 +19,7 @@ import type { NativeEvent } from './agentwire';
 import { savedDispatchResponse, SESSION_READ_LIMITS } from './sessionreads';
 import { revisionOf, type SessionFile } from './transcript';
 import { ClaudeWire } from './claudewire';
+import { comparableKeyPath, writtenKeyPath } from './repositorykey';
 import type { DispatchRelationshipAllowance, DispatchRelationshipStep } from './dispatchreceipts';
 
 const origin = 'a'.repeat(24);
@@ -313,6 +314,9 @@ test('a launch that the scope skips gives one step, reads no file of it and keep
   fx.receipts.checkpointRelationships();
   const cache = path.join(fx.home, 'cache', 'dispatch-relationships', `${fx.launch.launchId}.json`);
   assert.ok(fs.existsSync(cache));
+  // The cache entry of a launch that the store no longer holds, which the prune at the end of the scan removes.
+  const orphan = path.join(path.dirname(cache), 'abababab-9999-2222-3333-444444444444.json');
+  fs.copyFileSync(cache, orphan);
   const root: { names: Map<string, string>; complete: boolean } = { names: new Map(), complete: false };
   const { steps, touched } = scanTouching(
     new DispatchReceipts(fx.home).relationships(fx.catalog, undefined, root, true, {
@@ -327,6 +331,7 @@ test('a launch that the scope skips gives one step, reads no file of it and keep
   );
   assert.ok(root.complete && root.names.has(fx.launch.launchId), 'the listing lost the names of the skipped launch');
   assert.ok(fs.existsSync(cache), 'the scan pruned the relationship cache entry of the skipped launch');
+  assert.ok(!fs.existsSync(orphan), 'the scan kept the cache entry of a launch that the store lacks');
 });
 
 test('the final step of a launch names what the key index holds for it', () => {
@@ -345,9 +350,18 @@ test('the final step of a launch names what the key index holds for it', () => {
     requester: { provider: 'claude', id: 'dddddddd-1111-2222-3333-444444444444' },
     standalone: settings(fx.home, { cwd: path.join(fx.home, 'Elsewhere') }),
   });
+  // A launch whose receipt text no longer matches the digest of its anchor ends its read before the parse.
+  const torn = fx.receipts.reserve({
+    ...fx.launch,
+    transport: 'standalone',
+    standalone: settings(fx.home, { cwd: path.join(fx.home, 'Torn') }),
+  });
+  const tornFile = path.join(fx.receipts.root, torn.launchId, 'receipt.json');
+  fs.writeFileSync(tornFile, fs.readFileSync(tornFile, 'utf8').replace('Torn', 'Tore'));
   const keyed = new Map<string, DispatchRelationshipStep['keyed']>();
   const { steps } = scanTouching(fx.receipts.relationships(fx.catalog), '\0');
   for (const step of steps) if (step.launchId) keyed.set(step.launchId, step.keyed);
+  assert.ok(keyed.has(torn.launchId) && keyed.get(torn.launchId) === undefined, 'a read before the parse named a key');
   assert.equal(keyed.get(hosted.launchId), 'never');
   assert.deepEqual(keyed.get(unmatched.launchId), { cwd: path.join(fx.home, 'Elsewhere') });
   assert.ok(
@@ -358,13 +372,27 @@ test('the final step of a launch names what the key index holds for it', () => {
   assert.deepEqual(linked.keyed, { cwd: fx.home });
 });
 
-test('the key index binds its store, keeps the union of writes and drops launches that a complete listing lacks', () => {
+test('the key index binds its store, replaces the entries of a write, keeps the others and drops launches that a complete listing lacks', () => {
   const fx = relationshipFixture('claude', 'codex');
-  const [one, two, three] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map((part) => `${part}-9999-2222-3333-444444444444`);
-  const a = { repository: '/work/a', folder: '/work/a/src' };
-  const b = { repository: '/work/b', folder: '/work/b' };
+  const [one, two, three, four, five, six] = [
+    'aaaaaaaa',
+    'bbbbbbbb',
+    'cccccccc',
+    'dddddddd',
+    'eeeeeeee',
+    'ffffffff',
+  ].map((part) => `${part}-9999-2222-3333-444444444444`);
+  const platform = process.platform;
+  // The repository key root, the real folder and the written folder of a folder in the home. Equal paths share a position.
+  const key = (folder: string) => ({
+    repository: comparableKeyPath(fx.home, platform),
+    folder: comparableKeyPath(path.join(fx.home, folder), platform),
+    written: writtenKeyPath(path.join(fx.home, folder), platform),
+  });
+  const a = key('A');
+  const b = key('B');
   assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]])), true);
-  // Another window writes its own launches. The union keeps both.
+  // Another window writes its own launches. The write keeps the entries that the file holds.
   new DispatchReceipts(fx.home).writeKeyIndex(new Map([[two, null]]));
   fx.receipts.writeKeyIndex(new Map([[three, b]]));
   assert.deepEqual(
@@ -379,9 +407,27 @@ test('the key index binds its store, keeps the union of writes and drops launche
   const written = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(written.version, 1);
   assert.equal(written.store, fx.receipts.storeIdentity());
-  assert.equal(written.keys.length, 3);
+  assert.deepEqual(written.keys, [a.repository, a.folder, b.folder]);
+  assert.deepEqual(written.launches[one], [0, 1, 1]);
   assert.equal(written.launches[two], -1);
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // The entry of a later write replaces the entry of its launch.
+  fx.receipts.writeKeyIndex(new Map([[one, b]]));
+  assert.deepEqual(fx.receipts.readKeyIndex().get(one), b);
+  // A write for a store identity that the store directory no longer has changes nothing.
+  const held = fs.readFileSync(file, 'utf8');
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[two, a]]), undefined, '1:2'), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), held);
+  // The read allocates for the size of the file, not for the read ceiling.
+  const allocated: number[] = [];
+  const alloc = Buffer.alloc.bind(Buffer);
+  vi.spyOn(Buffer, 'alloc').mockImplementation((size: number, ...rest: unknown[]) => {
+    allocated.push(size);
+    return alloc(size, ...(rest as []));
+  });
+  assert.equal(fx.receipts.readKeyIndex().size, 3);
+  vi.restoreAllMocks();
+  assert.ok(Math.max(...allocated) <= fs.statSync(file).size + 1, `the read allocated ${Math.max(...allocated)} bytes`);
   fx.receipts.writeKeyIndex(new Map(), new Set([one, three]));
   assert.deepEqual([...fx.receipts.readKeyIndex().keys()].sort(), [one, three].sort());
   // A file of another store, another version, or one that does not parse gives no keys.
@@ -393,9 +439,34 @@ test('the key index binds its store, keeps the union of writes and drops launche
     fs.writeFileSync(file, text);
     assert.equal(fx.receipts.readKeyIndex().size, 0, text);
   }
-  // An entry that does not validate is left out.
-  fs.writeFileSync(file, JSON.stringify({ ...written, launches: { [one]: [0, 9], [three]: [0, 1], nonsense: -1 } }));
+  // An entry with a position outside the keys, a path that is not absolute or not in comparison form, or two paths is left
+  // out, and its launch stays unknown.
+  const keys = [
+    a.repository,
+    a.folder,
+    'relative/folder',
+    `${a.repository}/inner/..`,
+    a.folder.replaceAll('/', '\\'),
+    `${a.folder}/`,
+  ];
+  const launches: Record<string, unknown> = {
+    [one]: [0, 9, 1],
+    [two]: [2, 1, 1],
+    [three]: [0, 1, 1],
+    [four]: [3, 1, 1],
+    [five]: [0, 1, 4],
+    [six]: [0, 1, 5],
+    nonsense: -1,
+    'abababab-9999-2222-3333-444444444444': [0, 1],
+  };
+  fs.writeFileSync(file, JSON.stringify({ ...written, keys, launches }));
   assert.deepEqual([...fx.receipts.readKeyIndex().keys()], [three]);
+  // Windows compares paths with letter case folded, so an entry in other case is not in comparison form there.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ ...written, keys: [a.repository.toUpperCase(), a.folder], launches: { [three]: [0, 1, 1] } }),
+  );
+  assert.equal(fx.receipts.readKeyIndex().size, process.platform === 'win32' ? 0 : 1);
 });
 
 test('concurrent verification publications preserve a retained receipt link during validation', () => {
