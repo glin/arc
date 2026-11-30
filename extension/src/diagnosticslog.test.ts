@@ -705,28 +705,62 @@ test('startup history keeps the first restore and the first sweep after the star
         stages: Record<string, number>;
         counters?: { startup: { sweepMs?: number } };
       }[];
+    await history.written();
+    const before = records().length;
+    // A restore and a sweep that arrive before the writer appends the first of them each reach the file, in order. A
+    // repeated stage writes nothing.
     history.stage('panelRevived', 50);
-    await vi.waitFor(() =>
-      assert.equal(records().find((line) => line.outcome === 'panel-revived')?.stages.panelRevived, 50),
-    );
     startup.sweepMs = 40;
     history.stage('sweepEnded', 60);
     history.stage('panelRevived', 70);
     history.stage('sweepEnded', 80);
     history.stage('firstCard', 90);
-    await vi.waitFor(() => {
-      const swept = records().at(-1)!;
-      assert.equal(swept.outcome, 'sweep-ended');
-      assert.deepEqual(
-        [swept.stages.panelRevived, swept.stages.sweepEnded, swept.stages.firstCard],
-        [50, 60, undefined],
-      );
-      assert.equal(swept.counters?.startup.sweepMs, 40);
-    });
+    await history.written();
+    const late = records().slice(before);
+    assert.deepEqual(
+      late.map((line) => [line.outcome, line.stages.panelRevived, line.stages.sweepEnded, line.stages.firstCard]),
+      [
+        ['panel-revived', 50, undefined, undefined],
+        ['sweep-ended', 50, 60, undefined],
+      ],
+    );
+    assert.deepEqual(
+      late.map((line) => line.counters?.startup.sweepMs),
+      [undefined, 40],
+    );
     assert.deepEqual(held.slice(-2), [
       ['panelRevived', 50],
       ['sweepEnded', 60],
     ]);
+  } finally {
+    history.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('a disposed startup history finishes its waiting records and writes no later stage', async () => {
+  const directory = tempDir('startup-disposed-stages');
+  vi.useFakeTimers();
+  let clock = 0;
+  const history = new StartupHistory(
+    directory,
+    () => ({}),
+    () => clock,
+    0,
+  );
+  try {
+    history.stage('panelOpened');
+    clock = 20;
+    history.stage('completeRender');
+    history.stage('panelRevived', 50);
+    history.dispose();
+    history.stage('sweepEnded', 60);
+    await history.written();
+    const outcomes = fs
+      .readdirSync(directory)
+      .flatMap((file) => readLines(path.join(directory, file)))
+      .map((line) => line.outcome);
+    assert.deepEqual(outcomes, ['background-complete', 'panel-revived']);
   } finally {
     history.dispose();
     vi.useRealTimers();

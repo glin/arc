@@ -37818,14 +37818,13 @@ test('a capture holds the early startup stages with the values of the startup hi
     provider.startupHistory.stage('completeRender', 260);
     owner.noteSweep(40, 120);
     // The record that the end of the sweep writes carries its duration.
-    await vi.waitFor(() => {
-      const records = fs
-        .readdirSync(directory)
-        .flatMap((file) => fs.readFileSync(path.join(directory, file), 'utf8').trim().split('\n'))
-        .map((line) => JSON.parse(line));
-      const swept = records.find((record) => record.outcome === 'sweep-ended');
-      assert.deepEqual([swept?.stages.sweepEnded, swept?.counters.startup.sweepMs], [120, 40]);
-    });
+    await provider.startupHistory.written();
+    const records = fs
+      .readdirSync(directory)
+      .flatMap((file) => fs.readFileSync(path.join(directory, file), 'utf8').trim().split('\n'))
+      .map((line) => JSON.parse(line));
+    const swept = records.find((record) => record.outcome === 'sweep-ended');
+    assert.deepEqual([swept?.stages.sweepEnded, swept?.counters.startup.sweepMs], [120, 40]);
     provider.startupHistory.stage('panelRevived', 200);
     const held: Record<string, number> = provider.startupHistory.stages;
     const captured = (
