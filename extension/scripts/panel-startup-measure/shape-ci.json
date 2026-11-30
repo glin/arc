@@ -12,6 +12,8 @@
   "compressedTruncated": 4,
   "receiptsCodex": 24,
   "receiptsClaude": 6,
+  "foreignLaunches": 1000,
+  "foreignRepositories": 8,
   "collisions": 3,
   "largeTranscripts": 1,
   "largeBytes": 204000000,

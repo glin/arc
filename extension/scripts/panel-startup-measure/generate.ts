@@ -15,6 +15,7 @@ import {
 } from '../../src/budgetworkspace.ts';
 import { zstdFrames } from '../../src/compressedrollouts.ts';
 import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
+import { comparableKeyPath, folderKeys, relatesToScope, repositoryScopeKeys } from '../../src/repositorykey.ts';
 import { projectSlug } from '../../src/transcript.ts';
 import {
   CODEX_ZSTD_LEVEL,
@@ -56,6 +57,9 @@ export interface FixtureShape {
   compressedTruncated: number;
   receiptsCodex: number;
   receiptsClaude: number;
+  // Dispatch launches of repositories other than the workspace, spread over that many repositories.
+  foreignLaunches: number;
+  foreignRepositories: number;
   collisions: number;
   largeTranscripts: number;
   largeBytes: number;
@@ -83,6 +87,8 @@ const COUNTS = [
   'compressedTruncated',
   'receiptsCodex',
   'receiptsClaude',
+  'foreignLaunches',
+  'foreignRepositories',
   'collisions',
   'largeTranscripts',
   'largeBytes',
@@ -125,6 +131,10 @@ export function checkShape(raw: Record<string, unknown>): FixtureShape {
     throw new Error('Large transcripts and Claude receipt targets each take a parent other than the selected one.');
   if (shape.collisions > shape.claudeParents) throw new Error('Each collision shares the id of its own Claude parent.');
   if (shape.dayFolders < 1) throw new Error('The shape needs at least one day folder.');
+  if (shape.foreignLaunches > 0 && shape.foreignRepositories < 1)
+    throw new Error('Launches of other repositories need at least one repository.');
+  if (shape.foreignRepositories > shape.foreignLaunches)
+    throw new Error('Each repository of the other launches needs at least one launch.');
   return shape;
 }
 
@@ -159,7 +169,8 @@ export type FileKind =
   | 'compressed-workspace'
   | 'compressed-other'
   | 'compressed-undecodable'
-  | 'compressed-truncated';
+  | 'compressed-truncated'
+  | 'foreign-target';
 
 export interface PlannedFile extends BudgetSource {
   kind: FileKind;
@@ -176,6 +187,21 @@ export interface PlannedFile extends BudgetSource {
   dispatched: boolean;
 }
 
+// A repository beside the workspace: its main checkout and the folders of its three linked worktrees.
+export interface FixtureRepository {
+  main: string;
+  worktrees: string[];
+}
+
+// A dispatch launch whose working folder lies in another repository. The requester has no transcript, so the catalog
+// never holds it. `repository` is the main checkout, and `gone` marks a launch folder that the generator removes.
+export interface ForeignLaunch {
+  requester: BudgetSource;
+  target: PlannedFile;
+  repository: string;
+  gone: boolean;
+}
+
 export interface FixturePlan {
   root: string;
   workspace: string;
@@ -185,6 +211,8 @@ export interface FixturePlan {
   files: PlannedFile[];
   selected: PlannedFile;
   dispatches: Array<{ requester: PlannedFile; target: PlannedFile }>;
+  repositories: FixtureRepository[];
+  foreign: ForeignLaunch[];
 }
 
 const DAY_SECONDS = 86_400;
@@ -304,7 +332,14 @@ export function planFixture(
   let workspaceRollouts = 0;
   // Workspace rollouts fill the day folders first, so each day folder holds one. Every other rollout takes a day that
   // its age picks among them.
-  const rollout = (kind: FileKind, id: string, cwd: string, quantiles: Quantiles | null, compressed: boolean) => {
+  const rollout = (
+    kind: FileKind,
+    id: string,
+    cwd: string,
+    quantiles: Quantiles | null,
+    compressed: boolean,
+    base = codex,
+  ) => {
     const inWorkspace = cwd === workspace;
     const day =
       inWorkspace && workspaceRollouts < shape.dayFolders
@@ -322,7 +357,7 @@ export function planFixture(
       kind,
       agent: 'codex',
       sessionId: id,
-      file: paths.join(codex, ...name.slice(0, 3), compressed ? `${name[3]}.zst` : name[3]),
+      file: paths.join(base, ...name.slice(0, 3), compressed ? `${name[3]}.zst` : name[3]),
       cwd,
       at,
       fillerBytes: bytes,
@@ -377,6 +412,30 @@ export function planFixture(
   for (let index = 0; index < shape.compressedOther; index++)
     rollout('compressed-other', sessionId(5, index), folders[index % folders.length], shape.compressedBytes, true);
 
+  // Each repository holds a main checkout and three linked worktrees. Launch i takes repository i modulo the count, and
+  // its folder cycles through the main checkout and the worktrees. Its target rollout lies outside the Codex root.
+  const repositoryRoot = paths.join(root, 'repositories');
+  const repositories: FixtureRepository[] = Array.from({ length: shape.foreignRepositories }, (_, index) => {
+    const main = paths.join(repositoryRoot, `repo-${index}`);
+    return { main, worktrees: [0, 1, 2].map((worktree) => paths.join(main, '.claude', 'worktrees', `w${worktree}`)) };
+  });
+  const foreign: ForeignLaunch[] = Array.from({ length: shape.foreignLaunches }, (_, index) => {
+    const repository = repositories[index % repositories.length];
+    const slot = Math.floor(index / repositories.length) % 4;
+    const folder = slot === 0 ? repository.main : repository.worktrees[slot - 1];
+    const target = rollout(
+      'foreign-target',
+      sessionId(13, index),
+      folder,
+      null,
+      false,
+      paths.join(repositoryRoot, 'sessions'),
+    );
+    target.dispatched = true;
+    const requester: BudgetSource = { agent: 'claude', sessionId: sessionId(12, index), file: '', cwd: folder };
+    return { requester, target, repository: repository.main, gone: slot === 3 };
+  });
+
   // Claude targets come from the oldest parents, and the requesters from the parents before them.
   const claudeTargets = parents.slice(parents.length - shape.receiptsClaude);
   const requesters = parents.slice(0, parents.length - shape.receiptsClaude);
@@ -386,7 +445,7 @@ export function planFixture(
   }));
   for (const { target } of dispatches) target.dispatched = true;
   files.sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0));
-  return { root, workspace, projects, codex, store, files, selected: parents[0], dispatches };
+  return { root, workspace, projects, codex, store, files, selected: parents[0], dispatches, repositories, foreign };
 }
 
 // Seeded word text that fills transcripts. Each file reads slices of it at offsets of its own seed.
@@ -426,7 +485,7 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number): Gen
   const start = entry.at - entry.turns * TURN_SECONDS;
   // Dispatched rollouts keep the exec source that `codex exec` writes. Others name the interactive client.
   const meta = entry.dispatched ? {} : { source: 'cli' };
-  if (entry.kind === 'codex-other') {
+  if (entry.kind === 'codex-other' || entry.kind === 'foreign-target') {
     yield rolloutRecords(entry.sessionId, entry.cwd, start * 1000, true, [], meta).next().value;
     return;
   }
@@ -591,6 +650,43 @@ function sha256Of(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// Each repository holds a `.git` directory with a `HEAD` file. Each linked worktree holds a `.git` file that names its
+// Git directory, and that directory names the main Git directory in `commondir` and the worktree in `gitdir`.
+function writeRepositories(repositories: FixtureRepository[]): void {
+  for (const { main, worktrees } of repositories) {
+    const git = path.join(main, '.git');
+    fs.mkdirSync(git, { recursive: true });
+    fs.writeFileSync(path.join(git, 'HEAD'), 'ref: refs/heads/main\n');
+    for (const worktree of worktrees) {
+      const linked = path.join(git, 'worktrees', path.basename(worktree));
+      fs.mkdirSync(linked, { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${linked}\n`);
+      fs.writeFileSync(path.join(linked, 'commondir'), '../..\n');
+      fs.writeFileSync(path.join(linked, 'gitdir'), `${path.join(worktree, '.git')}\n`);
+    }
+  }
+}
+
+// Check that each launch folder of another repository resolves the main checkout of its repository, and that no such
+// launch relates to the scope of the workspace. Answer the count of distinct repository keys.
+function checkForeignLaunches(plan: FixturePlan): number {
+  const scope = repositoryScopeKeys([plan.workspace], process.platform);
+  const keys = new Set<string>();
+  for (const { target, repository } of plan.foreign) {
+    const expected = comparableKeyPath(fs.realpathSync.native(repository), process.platform);
+    const found = folderKeys(target.cwd, process.platform);
+    if (found?.repository !== expected)
+      throw new Error(
+        `The launch folder ${target.cwd} resolves the repository ${found?.repository ?? 'nothing'}, not ${expected}.`,
+      );
+    if (relatesToScope([found.repository, found.folder, found.written], scope))
+      throw new Error(`The launch folder ${target.cwd} relates to the workspace ${plan.workspace}.`);
+    keys.add(found.repository);
+  }
+  return keys.size;
+}
+
 // Write a fixture that measure.ts and compare.ts accept. The output directory must not exist.
 export async function generateFixture(options: GenerateOptions): Promise<Generated> {
   const shape = checkShape(options.shape as unknown as Record<string, unknown>);
@@ -623,8 +719,19 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   // receipts to its own copies with rebindDispatch.
   let launch = 0;
   const receipts = new DispatchReceipts(plan.store, process.platform, {}, () => sessionId(8, launch++));
-  for (const [index, dispatch] of plan.dispatches.entries())
-    writeDispatchReceipt(receipts, dispatch, index, { projects: plan.projects, codex: plan.codex });
+  const roots = { projects: plan.projects, codex: plan.codex };
+  for (const [index, dispatch] of plan.dispatches.entries()) writeDispatchReceipt(receipts, dispatch, index, roots);
+  // The launches of other repositories come after the workspace launches, so the workspace launches keep their IDs.
+  writeRepositories(plan.repositories);
+  for (const [index, launch] of plan.foreign.entries())
+    writeDispatchReceipt(receipts, launch, plan.dispatches.length + index, roots);
+  // The last worktree of each repository loses its folder. Its Git directory stays, and its launches keep the key of
+  // the main checkout.
+  for (const { worktrees } of plan.repositories) {
+    fs.rmSync(path.join(worktrees[2], '.git'));
+    fs.rmdirSync(worktrees[2]);
+  }
+  const foreignRepositories = checkForeignLaunches(plan);
   // Write locks and their release marks carry random names, and the freezer leaves them out too.
   for (const file of filesUnder(receipts.root)) if (DISPATCH_SKIPPED.test(path.basename(file))) fs.rmSync(file);
   // An accepting intent names the pending file it came from with a random name. The intent takes a seeded name and the
@@ -647,6 +754,7 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   };
   const storeFiles = filesUnder(plan.store);
   for (const file of storeFiles) stamp(file);
+  for (const { main } of plan.repositories) for (const file of filesUnder(main)) stamp(file);
 
   const state = path.join(root, 'state.json');
   fs.writeFileSync(state, JSON.stringify({ showing: plan.selected.sessionId }));
@@ -713,7 +821,12 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
             truncated: kinds('compressed-truncated').length,
             rollouts,
           },
-          dispatch: { files: storeFiles.length, bytes: storeBytes, excluded: 0, prefixes: plan.dispatches.length },
+          dispatch: {
+            files: storeFiles.length,
+            bytes: storeBytes,
+            excluded: 0,
+            prefixes: plan.dispatches.length + plan.foreign.length,
+          },
         },
         generated: {
           seed,
@@ -743,6 +856,8 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
             compressedTruncated: kinds('compressed-truncated').length,
             receiptsCodex: plan.dispatches.filter(({ target }) => target.agent === 'codex').length,
             receiptsClaude: plan.dispatches.filter(({ target }) => target.agent === 'claude').length,
+            foreignLaunches: plan.foreign.length,
+            foreignRepositories,
             dayFolders,
           },
         },
