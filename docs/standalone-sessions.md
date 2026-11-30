@@ -8,9 +8,11 @@ When a launch specifies a Codex tier, Arc starts a temporary read-only app-serve
 
 ## Link a launched session
 
-Arc links direct `claude --bg` and `claude -p --output-format json` launches from IDs in parent Bash results. Fresh `codex exec --json` launches require their paired stdout `thread.started` event. Claude and Codex parents support Codex launches and wrapper receipts.
+Claude and Codex parents both support wrapper markers and fresh `codex exec --json` launches. A Claude parent supplies transcript evidence for shell launches only through its Bash tool. A Codex parent's direct `claude` launch supplies no transcript evidence for a link. [Dispatch evidence](session-discovery.md#dispatch-evidence) defines which launch output qualifies.
 
-Wrappers opt in with a standalone `--arc-dispatch` argument:
+`arc run` records the requesting session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` with or without `--arc-dispatch`. It refuses the launch when both variables have values. When neither variable has a value, the receipt has no requester. In that case, only a marker line can link the run. An `arc start` receipt supplies no parent link.
+
+Pass `--arc-dispatch` as a separate argument to a wrapper.
 
 ```bash
 python review.py --arc-dispatch task.md
@@ -24,8 +26,6 @@ ARC_DISPATCH_SESSION={"agent":"codex","session_id":"aaaaaaaa-1111-1111-1111-1111
 ```
 
 `name` is optional. Add `"owned":true` for reader-requested work. No other `owned` value qualifies. Codex requires a full UUID. Claude accepts a full UUID or eight hexadecimal characters from background launch. Resolve within the named provider's current project. Detached wrappers must capture identity before printing.
-
-Reject malformed, oversized, repeated, and ambiguous receipts. Direct Codex links require fresh launch and exactly one top-level stdout start event. Resumes, nested or quoted events, mixed launch modes, and stderr events establish no link.
 
 ## Standalone observation contracts
 
@@ -47,9 +47,11 @@ Foreground process identity uses Windows creation and command data, Linux boot i
 
 ### Receipts and reports
 
-Reserve private directories under `${ARC_HOME:-~/.arc}/dispatch` before spawning. Bound complete serialized receipts before reservation. Retain activation, requester, policy, prompt digest, completion route, and native argument/command-line digests. Bind prepared file identity before publishing accepted native turn identity. Missing root witnesses recover only matching binding bytes and identity. Observation admission checks complete saved bytes and status metadata. Retry transient publication replacement errors only within the finite deadline.
+Arc reserves private directories in the [dispatch receipt store](data-sources.md#source-catalog) before spawning. Bound complete serialized receipts before reservation. Retain activation, requester, policy, prompt digest, completion route, and native argument/command-line digests. Bind prepared file identity before publishing accepted native turn identity. Missing root witnesses recover only matching binding bytes and identity. Observation admission checks complete saved bytes and status metadata. Retry transient publication replacement errors only within the finite deadline.
 
 Immutable events retain private Markdown report paths and digests. Aliases supply no authoritative bytes. Refresh reads launch-private reports through retained physical identity. Claims and dispositions bind exact events. Receipts supply no usage or billing evidence. Relationship discovery retains reader ownership and original-source cost attribution. [`run.ts`](../cli/src/run.ts) owns dispatch-marker output, separate from worker output.
+
+Discovery drops a removed launch folder's receipt claim when it next reads the store and publishes the updated links. If the receipt supplies the only link, the session lists without a parent and the parent's cost excludes it.
 
 Saved response reads reuse provider reducers and bounded forward recovery through the accepted scoped catalog. Keep complete raw JSON text through 49 MiB before metadata reduction. Each source retains at most 512 MiB of conservative payload charge. Retain at most 32 sources. Frozen UTF-8 reports have an independent eight MiB limit. Claude agreement requires complete final text and message identity. Codex requires exact native turn identity. Missing evidence stays pending. Receipt errors preserve observations for retry without changing accepted delivery.
 
