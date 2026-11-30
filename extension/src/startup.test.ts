@@ -8491,6 +8491,7 @@ test('two running sessions whose limits differ each draw as stopped at the poll 
       'the stopped unshown session stayed drawn as running',
     );
     assert.equal(states.at(-1)!.statuses.get('parent'), 'running');
+    assert.equal(fixture.work['poll:noBasis:statusChanged'], 1, 'the render of a moved status named another reason');
     // The render's comparison stopped at the moved status, so the next poll refreshes. That refresh renders nothing and
     // records the later limit, and the poll after it is quiet.
     await fixture.poll(now + TURN_QUIET_MS + 2_000);
@@ -17782,6 +17783,7 @@ test('a refresh that checked more session files without a prompt than the limit 
     await poll();
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, refreshes: 2 });
+    assert.equal(work()['poll:noBasis:promptFiles'], 2, 'a poll refresh over the limit named another reason');
   } finally {
     vi.useRealTimers();
   }
@@ -17798,6 +17800,7 @@ test('a session file without a prompt that grew after the listing keeps its poll
     fs.appendFileSync(file, '{"type":"system"}\n');
     await poll();
     assert.equal(quietPolls(counters)['poll:quietMiss:promptFiles'], 1);
+    assert.equal(work()['poll:noBasis:promptChecks'], 1, 'the refresh that scanned the file named another reason');
   } finally {
     vi.useRealTimers();
   }
