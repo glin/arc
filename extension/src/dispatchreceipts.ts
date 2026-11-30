@@ -2,7 +2,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { retryingReplace, writeFileAtomically, type ReplacementPolicy } from './atomicfile';
+import {
+  ReplacementRefused,
+  retryingReplace,
+  writeFileAtomically,
+  type Replacement,
+  type ReplacementPolicy,
+} from './atomicfile';
 import { arcHome } from './store';
 import { payloadSha256, type RequesterIdentity } from './sessionwrites';
 import type { LaunchPolicy } from './launchpolicy';
@@ -539,7 +545,7 @@ class RelationshipReader {
 export class DispatchReceipts {
   readonly root: string;
   private readonly verifiedRelationships = new Map<string, string>();
-  private readonly replace: (temporary: string, target: string) => void;
+  private readonly replace: Replacement;
   // `newLaunchId` names each reserved launch. A generated fixture passes seeded identifiers.
   constructor(
     home = arcHome(),
@@ -641,8 +647,8 @@ export class DispatchReceipts {
   // `listing` holds the IDs of a complete listing of the store root and the key index revision from before that listing.
   // With a listing, the merge leaves out each entry of `entries` that the listing lacks. When the file still has that
   // revision, the listing is not older than the file, and the merge also drops each launch that the listing lacks. The
-  // merge writes the file only when its result differs from the entries that the file holds, and it checks the store
-  // identity last, before the replace. It returns the merged keys and the count of launches that it added, or null when the
+  // merge writes the file only when its result differs from the entries that the file holds. It checks the store identity
+  // before it writes the temporary file and again immediately before each rename attempt. It returns the merged keys and the count of launches that it added, or null when the
   // store directory now has another identity or cannot be read.
   writeKeyIndex(
     entries: ReadonlyMap<string, DispatchLaunchKey>,
@@ -690,13 +696,21 @@ export class DispatchReceipts {
     if (!fs.existsSync(cache)) fs.mkdirSync(cache, { mode: 0o700 });
     safePath(cache);
     if (this.storeIdentity() !== store) return null;
-    writeFileAtomically(
-      this.keyIndexFile(),
-      JSON.stringify({ version: KEY_INDEX_VERSION, store, keys: roots, launches }),
-      this.replace,
-      0o600,
-      false,
-    );
+    try {
+      writeFileAtomically(
+        this.keyIndexFile(),
+        JSON.stringify({ version: KEY_INDEX_VERSION, store, keys: roots, launches }),
+        this.replace,
+        0o600,
+        false,
+        undefined,
+        false,
+        () => this.storeIdentity() === store,
+      );
+    } catch (error) {
+      if (error instanceof ReplacementRefused) return null;
+      throw error;
+    }
     return { launches: merged, added, written: true };
   }
   // Callers publish completed verification separately from receipt discovery.

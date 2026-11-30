@@ -518,6 +518,65 @@ test('a key index merge reads the file, writes only a change, and prunes only wi
   assert.equal(fs.readFileSync(file, 'utf8'), held);
 });
 
+// A new store directory takes the place of the store while a merge of the old store writes. The writer of the new store then
+// writes its own index.
+test.each(['temporary file write', 'rename retry'] as const)(
+  'a store swap during the %s of a key index merge leaves the index of the new store unchanged',
+  (interval) => {
+    const one = 'aaaaaaaa-9999-2222-3333-444444444444';
+    const two = 'bbbbbbbb-9999-2222-3333-444444444444';
+    const home = scratch('arc-dispatch-key-swap-');
+    const key = (folder: string) => ({
+      repository: comparableKeyPath(home, process.platform),
+      folder: comparableKeyPath(path.join(home, folder), process.platform),
+      written: writtenKeyPath(path.join(home, folder), process.platform),
+    });
+    const file = path.join(home, 'cache', 'dispatch-keys.json');
+    let swapped = false;
+    let held = '';
+    const swap = () => {
+      if (swapped) return;
+      swapped = true;
+      const root = path.join(home, 'dispatch');
+      fs.renameSync(root, `${root}.old`);
+      fs.mkdirSync(root);
+      assert.equal(new DispatchReceipts(home).writeKeyIndex(new Map([[two, key('B')]]))?.written, true);
+      held = fs.readFileSync(file, 'utf8');
+    };
+    let renames = 0;
+    const receipts = new DispatchReceipts(home, process.platform, {
+      pause: () => {
+        if (interval === 'rename retry') swap();
+      },
+    });
+    fs.mkdirSync(receipts.root, { recursive: true });
+    const write = fs.writeFileSync;
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((target, ...rest) => {
+      write(target, ...rest);
+      if (interval === 'temporary file write' && String(target).endsWith('.tmp')) swap();
+    });
+    // The first rename of the index fails as a busy file does on Windows.
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (interval === 'rename retry' && !swapped && String(to) === file && renames++ === 0)
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      rename(from, to);
+    });
+    try {
+      assert.equal(receipts.writeKeyIndex(new Map([[one, key('A')]])), null);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    assert.ok(swapped, 'the store was not swapped');
+    assert.equal(fs.readFileSync(file, 'utf8'), held);
+    assert.deepEqual(
+      fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith('.tmp')),
+      [],
+      'the refused write left its temporary file',
+    );
+  },
+);
+
 test('concurrent verification publications preserve a retained receipt link during validation', () => {
   const cwd = scratch('arc-dispatch-worker-');
   const fx = relationshipFixture('claude', 'codex', false, cwd);
