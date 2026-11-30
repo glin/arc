@@ -14211,6 +14211,7 @@ test('polling discovers a completed transcript turn without a snapshot trigger',
     catalogWalk: null,
     pollInFlight: null,
     performanceCounters: { recordWork() {} },
+    hostStep: (_name: string, run: () => unknown) => run(),
     pollDirectories: () => null,
     settleCompressedSpend: () => false,
     refreshFrom(reason: string) {
@@ -20346,7 +20347,7 @@ test('a Codex thread being named is a reason to repaint', () => {
   assert.ok(body.length > 100, 'refresh has gone, so this guard cannot see what it compares');
   sourceMatch(
     body,
-    /this\.threadNames = readThreadNames\(codexSessionIndexPath\(\), this\.threadNames\);[\s\S]*const listed: ListingFacts = \{/,
+    /this\.threadNames = readThreadNames\(codexSessionIndexPath\(\), this\.threadNames,[\s\S]*const listed: ListingFacts = \{/,
     'the thread names are not read before the signature, so a session being named cannot reach it',
   );
   sourceMatch(
@@ -28342,7 +28343,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
   );
   sourceMatch(
     panelHostSource,
-    /onDidReceiveMessage\(\(msg\) => void this\.onMessage\(msg, host\)\)/,
+    /onDidReceiveMessage\(\(msg\) =>[\s\S]{0,200}?void this\.onMessage\(msg, host\)/,
     'browser staging messages have no host identity',
   );
   const hostDisposeAt = layoutIndexOf(panelHostSource, 'mine.push(host.onDidDispose(() => {');
