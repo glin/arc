@@ -3494,6 +3494,7 @@ test('the fixture identity replaces the root only where a path stands, in each s
         ['projects/C--Users-Runner-Fixture-Root-workspace/a.jsonl', 'projects/<slug>-workspace/a.jsonl'],
         ['C:\\Users\\Runner\\Fixture-Root2\\a', 'C:\\Users\\Runner\\Fixture-Root2\\a'],
         ['model-C--Users-Runner-Fixture-Root', 'model-C--Users-Runner-Fixture-Root'],
+        ['C:\\Users\\Runner\\Fixture-Root\u00e4\\a', 'C:\\Users\\Runner\\Fixture-Root\u00e4\\a'],
       ],
     ],
     [
@@ -3519,6 +3520,8 @@ test('the fixture identity replaces the root only where a path stands, in each s
         ['/SONNET/workspace', '/SONNET/workspace'],
         ['/srv/sonnet/a', '/srv/sonnet/a'],
         ['/sonnets/a', '/sonnets/a'],
+        ['/sonneté/a', '/sonneté/a'],
+        ['/sonnet\\a', '/sonnet\\a'],
       ],
     ],
   ];
