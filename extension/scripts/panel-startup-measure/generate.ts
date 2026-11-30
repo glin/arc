@@ -556,23 +556,31 @@ async function writePlanned(entry: PlannedFile, text: string, random: () => numb
 
 // Replace every spelling of the fixture root, and the project slug that it starts, with tokens. Each spelling also
 // counts in its JSON-escaped form. A token replaces only a whole path: no name character stands before the root or after
-// it, and the slug starts a path component. A path below the root takes forward slashes, so the text reads the same on
-// every platform. Windows and macOS paths match in any case, and Linux paths in their own case.
+// it, and the slug starts a path component. A name character is a Unicode letter or digit, `_`, `.` or `-`, and on macOS
+// and Linux also a backslash, because there only `/` separates components. A path below the root takes forward slashes,
+// so the text reads the same on every platform. Windows and macOS paths match in any case, and Linux paths in their own
+// case.
 export function rootNormalizer(root: string, platform: NodeJS.Platform = process.platform): (text: string) => string {
-  const trimmed = root.replace(/[\\/]+$/, '');
+  const windows = platform === 'win32';
+  const trimmed = root.replace(windows ? /[\\/]+$/ : /\/+$/, '');
   const spellings = [
     ...new Set(pathSpellings(trimmed).flatMap((spelling) => [spelling, JSON.stringify(spelling).slice(1, -1)])),
   ].sort((a, b) => b.length - a.length);
-  const flags = platform === 'linux' ? 'g' : 'gi';
-  const name = '[A-Za-z0-9_.-]';
-  const separator = String.raw`(?:\\\\|\\|/)`;
+  const flags = platform === 'linux' ? 'gu' : 'giu';
+  const nameClass = windows ? String.raw`\p{L}\p{N}_.` : String.raw`\p{L}\p{N}_.\\`;
+  const name = `[${nameClass}-]`;
+  const separator = windows ? String.raw`(?:\\\\|\\|/)` : '/';
   const below = new RegExp(
     `(?<!${name})(?:${spellings.map(escapeRegExp).join('|')})((?:${separator}${name}+)*)(?!${name})`,
     flags,
   );
-  const slug = new RegExp(`(?<=^|[\\\\/])${escapeRegExp(projectSlug(trimmed))}(?![A-Za-z0-9_.])`, flags);
-  return (text) =>
-    text.replace(below, (_match, tail: string) => `<root>${tail.replace(/\\\\|\\/g, '/')}`).replace(slug, '<slug>');
+  // The slug of the workspace continues with `-workspace`, so a hyphen after the slug ends it.
+  const slug = new RegExp(
+    `(?<=^|${windows ? String.raw`[\\/]` : '/'})${escapeRegExp(projectSlug(trimmed))}(?![${nameClass}])`,
+    flags,
+  );
+  const forward = (tail: string) => (windows ? tail.replace(/\\\\|\\/g, '/') : tail);
+  return (text) => text.replace(below, (_match, tail: string) => `<root>${forward(tail)}`).replace(slug, '<slug>');
 }
 
 // Receipt lengths and digests cover bytes that hold the root, so the identity reads them as derived values.
