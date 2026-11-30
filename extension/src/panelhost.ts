@@ -1664,8 +1664,9 @@ interface SelectionBasis extends BasisInputs {
   readonly shown: ReadonlySet<string>;
 }
 
-// What a refresh of the held catalog read, when it named no path, read no file and asked for no follow-up. A poll that finds
-// the same state and a clock before `until` would take the exit that renders nothing, so it runs no refresh.
+// What a refresh of the held catalog, or a walk that kept the settled discovery, read when it named no path, read no file
+// and asked for no follow-up. A poll that finds the same state and a clock before `until` would take the exit that renders
+// nothing, so it runs no refresh.
 interface QuietBasis {
   readonly inputs: BasisInputs;
   // The held catalog, and its row that the poll's refresh checks, which is the first row of the shown session.
@@ -4784,7 +4785,9 @@ export class PanelProvider implements vscode.Disposable {
   // Polling also detects writes without watcher events, including network and synchronized files.
   // Idle Codex rollouts retain cached stats until CODEX_STAT_REVALIDATE_MS.
   // Clear held rollout stats when closing a watcher because it will report no further writes.
-  private watchDirectories(dirs: string[]): void {
+  // Returns the number of directories whose watcher failed to open.
+  private watchDirectories(dirs: string[]): number {
+    let failed = 0;
     for (const [dir, watcher] of this.watchers) {
       if (dirs.includes(dir)) {
         continue;
@@ -4821,9 +4824,11 @@ export class PanelProvider implements vscode.Disposable {
         });
         this.watchers.set(dir, watcher);
       } catch {
-        /* the directory went between the listing and here */
+        // The directory went between the listing and here, or the system refused another watcher.
+        failed++;
       }
     }
+    return failed;
   }
 
   // Schedule watcher refreshes in batches to avoid parsing the same file for each append.
@@ -12300,15 +12305,30 @@ export class PanelProvider implements vscode.Disposable {
           reuseCatalog = false;
         }
       }
-      // The held catalog of a refresh that listed it as a poll's refresh does: with no walk, no relist, no named path, no
-      // prompt file check and no more than the limit of files without a prompt. Only such a refresh records a quiet basis.
-      // The basis takes the files of this admission pass. A later discovery pass adds none.
       const promptFiles = [...humanPromptWork.promptless];
+      // The listing that admission and the sweep left, taken before the discovery check yields. A walk of another reader,
+      // such as a content search, can install a newer listing during that check.
+      const admittedListing = this.catalog;
+      // A walk keeps recent settled discovery when every compared input matches.
+      let walkKept = false;
+      if (!selectedOnly && !reuseCatalog && this.catalogWalked) {
+        const unchanged = await this.walkKeepsDiscovery(this.settledDiscovery);
+        if (controller.signal.aborted || generation !== this.refreshGeneration) return;
+        if (unchanged) {
+          reuseCatalog = true;
+          walkKept = true;
+          this.performanceCounters.recordWork('discoveryRequest:unchangedWalk');
+        }
+      }
+      // A refresh records a quiet basis only from the held catalog or from a walk that kept the settled discovery. Either
+      // listing revalidated what the refresh of the held catalog that a poll runs would. The refresh also needs no primed
+      // enumeration, no relist, no named path, no prompt file check and no more than the limit of files without a prompt.
+      // The basis takes the files of this admission pass. A later discovery pass adds none.
       const listingMiss = !reuseCatalog
         ? 'walk'
         : targetedRefreshPaths?.length
           ? 'paths'
-          : deferredWalk.needed
+          : deferredWalk.needed && !walkKept
             ? 'deferredWalk'
             : primed || primedEnumeration
               ? 'primed'
@@ -12320,16 +12340,7 @@ export class PanelProvider implements vscode.Disposable {
                     ? 'promptFiles'
                     : '';
       if (listingMiss) noBasis = listingMiss;
-      const quietListing = !selectedOnly && !listingMiss ? this.catalog : null;
-      // A walk keeps recent settled discovery when every compared input matches.
-      if (!selectedOnly && !reuseCatalog && this.catalogWalked) {
-        const unchanged = await this.walkKeepsDiscovery(this.settledDiscovery);
-        if (controller.signal.aborted || generation !== this.refreshGeneration) return;
-        if (unchanged) {
-          reuseCatalog = true;
-          this.performanceCounters.recordWork('discoveryRequest:unchangedWalk');
-        }
-      }
+      const quietListing = !selectedOnly && !listingMiss ? admittedListing : null;
       const dispatchCatalog =
         !selectedOnly && this.claudeChildReferences?.length
           ? new Map(all.map((session) => [session.sessionId, session]))
@@ -12604,6 +12615,9 @@ export class PanelProvider implements vscode.Disposable {
       this.lastSpendSourceSignature = sourceSignature;
       const signedRows = this.spendSourceRows ?? [];
       if (!selectedOnly) this.spendSourceRows = all;
+      // The directories whose watcher failed to open in this refresh. A refresh of the held catalog opens them again, and a
+      // quiet poll does not.
+      let unwatched = 0;
       if (!selectedOnly) {
         const targeted = new Set((targetedRefreshPaths ?? []).map(normalizeFsPath));
         if (sourcesMoved) {
@@ -12626,12 +12640,15 @@ export class PanelProvider implements vscode.Disposable {
           : trustedListedRevisions(all, this.catalogWalked, this.showing);
         this.updateProjectSpendIntegrity?.(all);
         if (this.watching) {
-          this.watchDirectories(watchDirs(all, this.spendIntegrity?.warmFiles()));
+          unwatched = this.watchDirectories(watchDirs(all, this.spendIntegrity?.warmFiles()));
         }
         if (this.projectSpendHydrated && sourcesMoved) {
           this.scheduleProjectSpendIndex(listedRevisions, targeted);
         }
       }
+      // A walk that kept the settled discovery records no basis while a watcher failed to open, so the next poll refreshes and
+      // opens it. A refresh of the held catalog keeps its basis, so a watcher that never opens adds no refresh to each poll.
+      const keptUnwatched = walkKept ? unwatched : 0;
       // Newly enriched metadata can change unread answers without changing transcript revisions.
       const glanced = this.windows.size;
       const heldWindows = this.windows;
@@ -12746,7 +12763,15 @@ export class PanelProvider implements vscode.Disposable {
           ) {
             this.refreshFrom('enrichment', enrichment.changed, true, enrichment.stale.length ? enrichment.stale : null);
             if (quiet) noBasis = 'followUp';
-          } else if (quiet) noBasis = this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
+          } else if (quiet)
+            noBasis = this.commitQuietBasis(
+              quiet,
+              readsBefore,
+              generation,
+              controller.signal,
+              walkGeneration,
+              keptUnwatched,
+            );
           recordStage('enrichment', performance.now() - enrichmentStarted);
         }
         return;
@@ -13271,7 +13296,15 @@ export class PanelProvider implements vscode.Disposable {
         if ((changed || enrichment.progress) && !controller.signal.aborted && generation === this.refreshGeneration) {
           this.refreshFrom('enrichment', changed, true, enrichment.stale.length ? enrichment.stale : null);
           if (quiet) noBasis = 'followUp';
-        } else if (quiet) noBasis = this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
+        } else if (quiet)
+          noBasis = this.commitQuietBasis(
+            quiet,
+            readsBefore,
+            generation,
+            controller.signal,
+            walkGeneration,
+            keptUnwatched,
+          );
       }
       recordStage('enrichment', performance.now() - enrichmentStarted);
     } catch (error) {
@@ -13547,7 +13580,7 @@ export class PanelProvider implements vscode.Disposable {
     if (clock.at.length > this.sessionRows.length + 256) this.railClock = null;
   }
 
-  // What a refresh of the held catalog read, taken where it decides whether to render. It returns nothing when the shown row
+  // What a refresh read, taken where it decides whether to render. It returns nothing when the shown row
   // that its listing checked no longer belongs to the shown session.
   private quietSnapshot(
     listing: { folders: string; sessions: SessionFile[] },
@@ -13583,8 +13616,19 @@ export class PanelProvider implements vscode.Disposable {
 
   // Keeps the snapshot as the quiet basis when the refresh read no session file and asked for no follow-up. A writer that
   // moved the state after the snapshot makes the next poll refresh. Returns an empty string when it keeps the snapshot, and
-  // otherwise the `commit:` name of the first state that refused it.
-  private commitQuietBasis(snapshot: QuietBasis, readsBefore: number, generation: number, signal: AbortSignal): string {
+  // otherwise the `commit:` name of the first state that refused it. `walkGeneration` is the walk generation of the refresh's
+  // listing. Four more states refuse it: a replaced listing, a newer walk, a walk that no sweep checked and a directory whose
+  // watcher failed to open. The refresh of the held catalog that the next poll runs lists the current rows, sweeps the walk
+  // and opens the watcher, and a quiet poll does none of these.
+  private commitQuietBasis(
+    snapshot: QuietBasis,
+    readsBefore: number,
+    generation: number,
+    signal: AbortSignal,
+    walkGeneration: number,
+    unwatched: number,
+  ): string {
+    const walk = this.catalogWalk?.generation ?? 0;
     const refused = signal.aborted
       ? 'aborted'
       : generation !== this.refreshGeneration
@@ -13597,7 +13641,15 @@ export class PanelProvider implements vscode.Disposable {
               ? 'commitChecks'
               : (this.sessionReads ?? 0) !== readsBefore
                 ? 'sessionReads'
-                : '';
+                : this.catalog !== snapshot.listing
+                  ? 'listing'
+                  : walk !== walkGeneration
+                    ? 'walk'
+                    : walk > this.sweptWalkGeneration
+                      ? 'unswept'
+                      : unwatched > 0
+                        ? 'unwatched'
+                        : '';
     if (refused) return `commit:${refused}`;
     this.quietBasis = snapshot;
     return '';
