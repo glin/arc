@@ -1177,9 +1177,13 @@ const REPLACED_EXIT_MS = 5_000;
 // Expiry prevents an unrelated later interrupted turn from consuming the abandoned turn's debt.
 export const STOP_ENDING_GRACE_MS = 60_000;
 
-export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+export function withDeadline<T>(
+  work: Promise<T>,
+  ms: number,
+  message = `nothing came back within ${Math.round(ms / 1000)} seconds`,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`nothing came back within ${Math.round(ms / 1000)} seconds`)), ms);
+    const timer = setTimeout(() => reject(new Error(message)), ms);
     work.then(
       (value) => {
         clearTimeout(timer);
@@ -1398,7 +1402,12 @@ export class AgentSession {
     try {
       // Bound an opening that starts but never answers, including a CLI waiting for terminal authentication.
       const commandVersion = this.commandVersion;
-      const commands = await withDeadline(this.driver.open(), this.openingDeadlineMs);
+      const name = this.agent === 'claude' ? 'Claude Code' : 'Codex';
+      const commands = await withDeadline(
+        this.driver.open(),
+        this.openingDeadlineMs,
+        `${name} did not open the session within ${Math.round(this.openingDeadlineMs / 1000)} seconds`,
+      );
       if (this.commandVersion === commandVersion) {
         this.commands = commands;
         this.commandOutcome = 'success';

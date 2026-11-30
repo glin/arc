@@ -148,6 +148,14 @@ const CLAUDE = { command: 'C:\\claude.exe', leadingArgs: [], env: {} };
 const CODEX = { command: 'node', leadingArgs: ['C:\\codex.js'], env: {} };
 const WS = 'C:\\ws';
 const CODEX_CLIENT = { name: 'arc', title: 'Arc', version: '0.1.0' };
+const SESSION_SKILL_RELEASE = {
+  contentId: 'a'.repeat(64),
+  directory: '/release',
+  claudePlugin: '/release/session-plugin',
+  codexRoot: '/release/skills',
+  claudeDefinition: '/release/session-plugin/skills/arc-sessions/SKILL.md',
+  codexDefinition: '/release/skills/arc-sessions/SKILL.md',
+};
 
 const recoveryOrigin = 'a'.repeat(32);
 function recoveryAt(
@@ -4068,6 +4076,98 @@ test('a send whose opening never answers says that the opening failed', async ()
   }
 });
 
+test('a Codex send resumes and delivers its prompt when skill discovery misses its deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    const { host, children } = fakeHost();
+    const release = SESSION_SKILL_RELEASE;
+    const withheld = vi.fn<(record: SessionComponentsWithheld) => void>();
+    const plan = codexPlan(
+      { ...CODEX, sessionSkills: { current: () => release, withheld } },
+      { cwd: WS, clientInfo: CODEX_CLIENT, resume: 'thread-7' },
+    );
+    let openingError: unknown;
+    const sending = host
+      .withSessionActivity('cx', plan, (session) => session.prompt('continue'))
+      .catch((error: unknown) => {
+        openingError = error;
+      });
+    const child = children[0];
+    child.replyTo('initialize', { userAgent: 'codex' });
+    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'skills/list'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => {
+      if (openingError) throw openingError;
+      assert.equal(child.sent().at(-1)?.method, 'thread/resume');
+    });
+    child.replyTo('thread/resume', { thread: { id: 'thread-7' } });
+    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/start'));
+    child.replyTo('turn/start', { turn: { id: 'turn-1' } });
+    assert.equal(typeof (await sending), 'number');
+    assert.equal(
+      child.sent().some((message) => message.method === 'skills/extraRoots/set'),
+      false,
+    );
+    assert.deepEqual(withheld.mock.calls, [
+      [
+        {
+          provider: 'codex',
+          stage: 'running',
+          cwd: WS,
+          withheld: { skill: 'deadline' },
+          error: 'Codex did not answer a skill request in time.',
+          method: 'skills/list',
+        },
+      ],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ['initialize', 'Codex did not start within 60 seconds.'],
+  ['thread/resume', 'Codex did not open the session within 60 seconds.'],
+  ['skills/extraRoots/set', 'Codex did not confirm the Arc session skill in time.'],
+] as const)('a Codex send names the opening deadline for %s', async (method, detail) => {
+  const sessionSkills = method === 'skills/extraRoots/set' ? { current: () => SESSION_SKILL_RELEASE } : undefined;
+  if (sessionSkills) {
+    const releaseCheck = vi.spyOn(await import('./sessionskills.js'), 'retainedSessionSkill').mockReturnValue(true);
+    onTestFinished(() => {
+      releaseCheck.mockRestore();
+    });
+  }
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    const { host, children } = fakeHost();
+    const plan = codexPlan({ ...CODEX, sessionSkills }, { cwd: WS, clientInfo: CODEX_CLIENT, resume: 'thread-7' });
+    const sending = host
+      .withSessionActivity('cx', plan, (session) => session.prompt('continue'))
+      .catch((error: unknown) => error);
+    const child = children[0];
+    if (method !== 'initialize') {
+      child.replyTo('initialize', { userAgent: 'codex' });
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'skills/list'));
+      child.replyTo('skills/list', { data: [{ cwd: WS, errors: [], skills: [] }] });
+      if (sessionSkills) {
+        await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'config/read'));
+        child.replyTo('config/read', { config: {}, origins: {}, layers: [] });
+        await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'configRequirements/read'));
+        child.replyTo('configRequirements/read', { requirements: null });
+      }
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, method));
+    } else {
+      assert.equal(child.sent().at(-1)?.method, method);
+    }
+    await vi.advanceTimersByTimeAsync(sessionSkills ? 15_000 : OPENING_DEADLINE_MS);
+    const result = await sending;
+    assert.ok(result instanceof Error);
+    assert.equal(result.message, `The agent could not finish opening the session: ${detail}`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a child that exits cleanly is not reported as an error', async () => {
   const { host, children } = fakeHost();
   const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
@@ -6870,14 +6970,24 @@ test('an opening that never answers gives up, rather than waiting for ever', asy
 test('a child that starts and then says nothing does not hold the send button for ever', async () => {
   // The case a dead child does not cover: an unauthenticated CLI comes up and waits on a
   // terminal it does not have, so it never answers the handshake and never exits either.
-  const { host, children } = fakeHost(20);
-  const session = await host.session('one', claudePlan(CLAUDE, { cwd: WS }));
-  assert.equal(children.length, 1);
-  assert.match(
-    session.state().lastError ?? '',
-    /opening/,
-    'without a deadline this call never returns and the reader is told nothing',
-  );
+  vi.useFakeTimers();
+  try {
+    const { host, children } = fakeHost(30_000);
+    const plan = claudePlan(CLAUDE, { cwd: WS });
+    const sending = host
+      .withSessionActivity('one', plan, (session) => session.prompt('continue'))
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    assert.equal(children.length, 1);
+    const result = await sending;
+    assert.ok(result instanceof Error);
+    assert.equal(
+      result.message,
+      'The agent could not finish opening the session: Claude Code did not open the session within 30 seconds.',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('an opening that answers in time keeps its answer, and its deadline is dropped', async () => {
@@ -14174,14 +14284,7 @@ test('every live and idle construction prepares its own plan before its single s
 
 // A Claude session plan that loaded Arc's session skill, and the records of what the running check withheld.
 function preparedSkillPlan(): { plan: AgentPlan; withheld: SessionComponentsWithheld[]; plugin: string } {
-  const release = {
-    contentId: 'a'.repeat(64),
-    directory: '/release',
-    claudePlugin: '/release/session-plugin',
-    codexRoot: '/release/skills',
-    claudeDefinition: '/release/session-plugin/skills/arc-sessions/SKILL.md',
-    codexDefinition: '/release/skills/arc-sessions/SKILL.md',
-  };
+  const release = SESSION_SKILL_RELEASE;
   const withheld: SessionComponentsWithheld[] = [];
   const options = { cwd: WS, sessionId: 'session' };
   const plan = claudePlan({ ...CLAUDE, sessionSkills: { current: () => release } }, options, {
