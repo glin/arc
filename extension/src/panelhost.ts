@@ -17662,8 +17662,8 @@ export class PanelProvider implements vscode.Disposable {
   // the held catalog. A walked row carries the size, time, device and inode of the stat that listed it.
   // Discovery roots skip the same way when the discovery request sent the same row. A selected-only refresh, the
   // relist after a replaced file, and every other discovery root recheck every file. In `skip` mode, a file whose complete
-  // scan found no prompt gets one file check. At the revision of that scan, it counts in no `work.checks` and joins
-  // `work.promptless`.
+  // scan found no prompt gets one file check while the file is at the revision of that scan and the scan reached its end.
+  // Such a file counts in no `work.checks` and joins `work.promptless`. Any other such file gets the full check.
   private async prepareHumanPrompts(
     sessions: SessionFile[],
     sizeCurrent: boolean,
@@ -17765,10 +17765,12 @@ export class PanelProvider implements vscode.Disposable {
         continue;
       }
       // A file at the revision of its complete scan without a prompt holds the bytes that the scan read, so a scan of it
-      // finds the same answer. A quiet poll compares the file with this revision.
+      // finds the same answer. A quiet poll compares the file with this revision. A discovery scan that read to a smaller
+      // listed size takes the larger revision of its stat, so the bytes after its end still need a scan.
       if (
         cause === 'noPrompt' &&
         previous?.source &&
+        previous.bytes === revision.size &&
         String(previous.source.dev) === String(revision.dev) &&
         String(previous.source.ino) === String(revision.ino) &&
         sameSessionRevision(previous.source, revision)

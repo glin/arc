@@ -4575,6 +4575,27 @@ test('a catalog refresh admits settled sessions without a file check after a wal
   assert.deepEqual(work, ['humanPromptStat:noPrompt', 'humanPromptStat:noPrompt']);
   assert.equal(provider.humanScans.get(silent.file)?.bytes, end, 'the session was not scanned to its new end');
 
+  // A discovery root scanned to the size its request sent holds a complete scan at the larger revision of its stat. A
+  // catalog refresh at that revision scans the rest of the file and counts a prompt file check.
+  const short = row(write('short', [peer]), 'short');
+  fs.appendFileSync(short.file, JSON.stringify(peer) + '\n');
+  await prepare.call(provider, [short], true, signal());
+  const partial = provider.humanScans.get(short.file);
+  const long = row(short.file, 'short');
+  assert.equal(partial?.complete, true, 'the discovery scan was not complete');
+  assert.equal(partial?.found, false, 'the discovery scan found a prompt');
+  assert.equal(partial?.source?.size, long.size, 'the discovery scan did not take the revision of its stat');
+  assert.ok(partial!.bytes < long.size, 'the discovery scan read past the size its request sent');
+  stats = 0;
+  work.length = 0;
+  const admission = { bytes: 0, sources: 0, reads: 0, checks: 0, promptless: [] as unknown[], unknown: new Set() };
+  assert.deepEqual(files(await prepare.call(provider, [long], false, signal(), admission, 0, undefined, 'skip')), []);
+  assert.equal(stats, 2, 'a scan that stopped before the end of its revision was not checked before and after a scan');
+  assert.deepEqual(work, ['humanPromptStat:noPrompt', 'humanPromptStat:noPrompt']);
+  assert.equal(provider.humanScans.get(short.file)?.bytes, long.size, 'the rest of the file was not scanned');
+  assert.equal(admission.checks, 1, 'the scan of the rest of the file counted no prompt file check');
+  assert.deepEqual(admission.promptless, [], 'a file with bytes after its scan joined the files a quiet poll checks');
+
   const unscanned = row(write('unscanned'), 'unscanned');
   stats = 0;
   work.length = 0;
@@ -4739,6 +4760,16 @@ return admitRoots;`,
   assert.deepEqual([...new Set(checked)], [replaced], 'a walk checked a file other than the replaced one');
   assert.deepEqual(fileChecks(), Array(stats).fill('humanPromptStat:moved'), 'a replaced file counted another cause');
   assert.equal(String(wired.humanScans.get(replaced)?.source?.ino), String(after.ino));
+
+  // Discovery sends a root without a prompt at the size it listed, and a human prompt reaches the file before the root is
+  // checked. The next walk lists the larger revision and lists the session.
+  const late = walkFile('late', peerLine);
+  const sent = row(late, 'late');
+  fs.appendFileSync(late, JSON.stringify(human) + '\n');
+  assert.deepEqual(await discover([sent], [sent]), [], 'discovery read past the size it sent');
+  assert.equal(wired.humanScans.get(late)?.complete, true, 'discovery left the root without a complete scan');
+  assert.equal(wired.humanScans.get(late)?.source?.size, fs.statSync(late).size);
+  assert.deepEqual(await poll(), [growing, kept, late].sort(), 'a prompt after the size discovery read stayed hidden');
 });
 
 test('refresh human admission shares read and source allowances and resumes cancelled scans', async () => {
