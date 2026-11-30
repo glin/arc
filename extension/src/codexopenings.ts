@@ -249,14 +249,15 @@ export function releaseCodexOpeningsLock(lock: string, token: string): void {
 export interface CodexOpeningsFileIo {
   // The text of the shared file, or null when it cannot be read.
   read(file: string): Promise<string | null>;
-  // True when the rollout exists, as `fs.existsSync` answers.
+  // True when the rollout exists, as `fs.existsSync` answers. A link whose target is missing does not exist.
   exists(rollout: string): Promise<boolean>;
 }
 
 export const CODEX_OPENINGS_FILE_IO: CodexOpeningsFileIo = {
   read: (file) => fs.promises.readFile(file, 'utf8').catch(() => null),
+  // `stat` follows a link on every platform. On Windows, `access` answers for the link itself.
   exists: (rollout) =>
-    fs.promises.access(rollout).then(
+    fs.promises.stat(rollout).then(
       () => true,
       () => false,
     ),
@@ -336,8 +337,9 @@ export async function saveCodexOpenings(
         .sort((a, b) => a.file.localeCompare(b.file)),
     };
     const next = JSON.stringify(data);
-    // A merge that gives the text the save read leaves the file as it is.
-    if (next === text) return true;
+    // A merge that gives the text the save read leaves the file as it is. It saved only while the lock still holds its token,
+    // because a window that took the lock over can have replaced the file since the read.
+    if (next === text) return readText(lock) === token;
     let held = true;
     writeFileAtomically(file, next, (temporary, target) => {
       held = readText(lock) === token;
