@@ -7773,8 +7773,10 @@ test('folderless ownership survives tab closure, pending checkpoint, reclamation
     return () => close();
   };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const hostStep = vi.spyOn(provider.performanceCounters, 'hostStep');
   try {
     provider.writeDerivedCache();
+    assert.ok(hostStep.mock.calls.map(([name]) => name).includes('derivedCacheWrite'));
     const generation = fs.readFileSync(path.join(partition.root, FOLDERLESS_OWNER_FILE), 'utf8');
     const close = attach();
     provider.derivedCacheCheckpointState.markChanged();
@@ -7794,6 +7796,7 @@ test('folderless ownership survives tab closure, pending checkpoint, reclamation
     assert.equal(fs.readFileSync(path.join(partition.root, FOLDERLESS_OWNER_FILE), 'utf8'), generation);
     closeAgain();
   } finally {
+    hostStep.mockRestore();
     owner.dispose();
     vi.useRealTimers();
     listener.mockRestore();
@@ -13484,8 +13487,17 @@ test("the host counts a dispatched session in its parent's cost once and files i
     });
     const before = cardOf(host, newest);
     assert.match(costOf(before)!.label, /[+]$/);
-    Object.assign(host, { cards: [before] });
+    const steps: string[] = [];
+    const hostStep = <T>(name: string, run: () => T): T => {
+      steps.push(name);
+      return run();
+    };
+    Object.assign(host, { cards: [before], performanceCounters: { hostStep, recordWork: () => {} } });
     host.hydrateProjectSpend('w', 1, null);
+    assert.deepEqual(
+      steps.filter((name) => name.startsWith('spend')),
+      ['spendHydrate', 'spendLedgerLoad'],
+    );
     assert.equal(posted.length, 1);
     assert.equal(posted[0].type, 'activity');
     assertCounted(posted[0].cards[0], 1, 'hydration redraw');
@@ -14697,7 +14709,7 @@ test('performance diagnostics are a redacted read-only snapshot of held state', 
 
   // Post the message before measuring its serialized size.
   const sendBody = methodBody('private sendToHost(');
-  const postedAt = layoutIndexOf(sendBody, 'const posted = host.webview.postMessage(message);');
+  const postedAt = layoutIndexOf(sendBody, 'host.webview.postMessage(message)');
   const measuredAt = layoutIndexOf(
     sendBody,
     'const serializedBytes = budget === null ? null : serializedMessageBytes(message);',

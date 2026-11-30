@@ -146,7 +146,12 @@ import { tempDir } from './temproot.ts';
 import { AgentHost, claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
 import { QuestionRecovery } from './questionrecovery';
 import { buildSync, transformSync } from 'esbuild';
-import { messageByteBudget, PanelPerformanceCounters, serializedMessageBytes } from './performancediagnostics';
+import {
+  messageByteBudget,
+  PanelPerformanceCounters,
+  serializedMessageBytes,
+  timedHostStep,
+} from './performancediagnostics';
 import { SessionLoadingLine } from './sessionloadingline';
 import {
   HostReadPersistence,
@@ -3652,6 +3657,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
   new Function(
     'module',
     'exports',
+    'timedHostStep',
     'createPanelVisibility',
     'orderSessionCatalog',
     'mergeRefreshRequests',
@@ -3674,6 +3680,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
   )(
     module,
     module.exports,
+    timedHostStep,
     createPanelVisibility,
     orderSessionCatalog,
     mergeRefreshRequests,
@@ -3778,6 +3785,7 @@ function completeDiscoveryHarness(
   assert.ok(owner);
   scope = {
     CommitRepositories,
+    timedHostStep,
     RepositoryCommits,
     saveSavedSpendSources,
     savedSpendSourcesOf,
@@ -4146,6 +4154,7 @@ function completeDiscoveryHarness(
   new Function(
     'module',
     'exports',
+    'timedHostStep',
     'createPanelVisibility',
     'orderSessionCatalog',
     'placeInSessionCatalog',
@@ -4216,6 +4225,7 @@ function completeDiscoveryHarness(
   )(
     module,
     module.exports,
+    timedHostStep,
     createPanelVisibility,
     orderSessionCatalog,
     placeInSessionCatalog,
@@ -4365,6 +4375,7 @@ function railEnrichmentHarness(
   new Function(
     'module',
     'exports',
+    'timedHostStep',
     'createPanelVisibility',
     'INITIAL_RAIL_READ_BYTES',
     'RAIL_ENRICHMENT_READ_BYTES',
@@ -4384,6 +4395,7 @@ function railEnrichmentHarness(
   )(
     module,
     module.exports,
+    timedHostStep,
     createPanelVisibility,
     INITIAL_RAIL_READ_BYTES,
     RAIL_ENRICHMENT_READ_BYTES,
@@ -4493,6 +4505,7 @@ function metadataHarness(
   const module = { exports: {} as any };
   const scope = {
     CommitRepositories,
+    timedHostStep,
     INITIAL_RAIL_READ_BYTES,
     metadataReadBudget,
     sameSessionRevision,
@@ -4661,6 +4674,7 @@ function selectedWindowHarness(
   new Function(
     'module',
     'exports',
+    'timedHostStep',
     'createPanelVisibility',
     'sameSessionRevision',
     'transcriptReadCacheKey',
@@ -4711,6 +4725,7 @@ function selectedWindowHarness(
   )(
     module,
     module.exports,
+    timedHostStep,
     createPanelVisibility,
     sameSessionRevision,
     transcriptReadCacheKey,
@@ -34540,6 +34555,7 @@ function derivedCacheMigrationHarness(
   const module = { exports: {} as any };
   const scope = {
     CommitRepositories,
+    timedHostStep,
     DerivedCacheCheckpointState,
     DERIVED_CACHE_CHECKPOINT_MS: 5 * 60 * 1000,
     CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
@@ -36164,6 +36180,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     .join('\n');
   const scope = {
     crypto: { randomUUID },
+    timedHostStep,
     ReadPersistenceUnknownError,
     ReadPublicationError,
     queuedSubmission,

@@ -3,16 +3,20 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { constants } from 'node:perf_hooks';
 import {
   PERFORMANCE_CAPTURE_NAME_ATTEMPTS,
   PERFORMANCE_DIAGNOSTICS_DIRECTORY_VARIABLE,
   PERFORMANCE_DIAGNOSTICS_SCHEMA_VERSION,
   createPerformanceCaptureFile,
   DISPATCH_ROOT_RECORDS,
+  gcPauseKind,
   LOOP_DELAY_PERIOD_MS,
   PanelPerformanceCounters,
   PerformanceDiagnosticState,
   type PerformanceDiagnosticsFailure,
+  type GcPauseRecord,
+  type HostSamplers,
   messageByteBudget,
   performanceDiagnosticsFileName,
   projectPerformanceDiagnostics,
@@ -446,6 +450,8 @@ test('performance counters correlate posts and replies for every open panel', ()
     gauges: { compressedRows: 9 },
     loopDelay: null,
     largestLoopDelays: [],
+    largestHostSteps: [],
+    largestGcPauses: [],
     ledgerSaveCount: 1,
     lastWatcherOperation: {
       id: 2,
@@ -576,6 +582,24 @@ function lateTicks(startAfterMs = 0) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
   const now = vi.fn<() => number>(() => clock.at);
+  const host = {
+    cpu: { user: 0, system: 0 },
+    rss: 0,
+    heapUsed: 0,
+    gc: undefined as ((pause: GcPauseRecord) => void) | undefined,
+    gcStops: 0,
+  };
+  const samplers: HostSamplers = {
+    cpuUsage: () => ({ ...host.cpu }),
+    memory: () => ({ rss: host.rss, heapUsed: host.heapUsed }),
+    observeGc: (record) => {
+      host.gc = record;
+      return () => {
+        host.gcStops++;
+        host.gc = undefined;
+      };
+    },
+  };
   const advance = (ms: number) => {
     clock.at += ms;
     vi.advanceTimersByTime(ms);
@@ -588,6 +612,7 @@ function lateTicks(startAfterMs = 0) {
       { enabled: () => false, emit: () => {} },
       now,
       histogram(),
+      samplers,
     );
     advance(startAfterMs);
     counters.startLoopDelayTimer();
@@ -604,7 +629,7 @@ function lateTicks(startAfterMs = 0) {
     counters.dispose();
     vi.useRealTimers();
   };
-  return { counters, clock, now, advance, tick, largest, done };
+  return { counters, clock, now, advance, tick, largest, done, host };
 }
 
 test('the first loop delay tick uses the original deadline and later ticks use a full period', () => {
@@ -772,6 +797,139 @@ test('a loop delay lists the refreshes that ended during it and the refreshes st
   } finally {
     done();
   }
+});
+
+test('a loop delay names the host steps that ended during it, and a step that throws keeps its span', () => {
+  const { counters, clock, tick, largest, done } = lateTicks();
+  try {
+    counters.hostStep('early', () => {
+      clock.at += 100;
+    });
+    tick(2_000);
+    clock.at += 1_500;
+    counters.hostStep('spendHydrate', () =>
+      counters.hostStep('spendLedgerLoad', () => {
+        clock.at += 600;
+      }),
+    );
+    assert.throws(
+      () =>
+        counters.hostStep('thrower', () => {
+          clock.at += 700;
+          throw new Error('step failed');
+        }),
+      /step failed/,
+    );
+    counters.hostStep('short', () => {
+      clock.at += 10;
+    });
+    tick(2_000);
+    tick(1_500);
+    const steps = [[], ['spendLedgerLoad', 'spendHydrate', 'thrower', 'short'], []];
+    const spans = [
+      { name: 'spendLedgerLoad', startMs: 4_600, durationMs: 600 },
+      { name: 'spendHydrate', startMs: 4_600, durationMs: 600 },
+      { name: 'thrower', startMs: 5_200, durationMs: 700 },
+    ];
+    const snapshot = counters.snapshot();
+    assert.deepEqual(
+      largest().map((delay) => delay.steps),
+      steps,
+    );
+    assert.deepEqual(snapshot.largestHostSteps, spans);
+    const projected = projectPerformanceDiagnostics(state(snapshot), 2_000) as {
+      counters: { largestHostSteps: unknown; largestLoopDelays: { steps: string[] }[] };
+    };
+    assert.deepEqual(projected.counters.largestHostSteps, spans);
+    assert.deepEqual(
+      projected.counters.largestLoopDelays.map((delay) => delay.steps),
+      steps,
+    );
+  } finally {
+    done();
+  }
+});
+
+test('the host step list keeps the five longest steps of at least 500 ms in the order they ended', () => {
+  const { counters, clock, done } = lateTicks();
+  try {
+    for (const duration of [500, 499]) {
+      counters.hostStep(`s${duration}`, () => {
+        clock.at += duration;
+      });
+    }
+    assert.deepEqual(counters.snapshot().largestHostSteps, [{ name: 's500', startMs: 0, durationMs: 500 }]);
+    for (const duration of [900, 700, 800, 600, 1_000, 550]) {
+      counters.hostStep(`s${duration}`, () => {
+        clock.at += duration;
+      });
+    }
+    assert.deepEqual(counters.snapshot().largestHostSteps, [
+      { name: 's900', startMs: 999, durationMs: 900 },
+      { name: 's700', startMs: 1_899, durationMs: 700 },
+      { name: 's800', startMs: 2_599, durationMs: 800 },
+      { name: 's600', startMs: 3_399, durationMs: 600 },
+      { name: 's1000', startMs: 3_999, durationMs: 1_000 },
+    ]);
+  } finally {
+    done();
+  }
+});
+
+test('a late tick gives the processor time since the previous tick and the memory of the host', () => {
+  const { counters, host, tick, largest, done } = lateTicks();
+  try {
+    host.cpu = { user: 400_000, system: 100_000 };
+    tick(500);
+    host.cpu = { user: 2_400_000, system: 600_000 };
+    host.rss = 3 * 1024 ** 3;
+    host.heapUsed = 512 * 1024 ** 2;
+    tick(2_000);
+    const readings = [[2_000, 2_500, 3_072, 512]];
+    assert.deepEqual(
+      largest().map((delay) => [delay.delayMs, delay.cpuMs, delay.rssMb, delay.heapUsedMb]),
+      readings,
+    );
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { largestLoopDelays: ReturnType<typeof largest> };
+    };
+    assert.deepEqual(
+      projected.counters.largestLoopDelays.map((delay) => [delay.delayMs, delay.cpuMs, delay.rssMb, delay.heapUsedMb]),
+      readings,
+    );
+  } finally {
+    done();
+  }
+});
+
+test('the garbage collection list keeps the five longest pauses of at least 100 ms and stops with the counters', () => {
+  const { counters, host, done } = lateTicks();
+  try {
+    const floor: GcPauseRecord = { startMs: 20, durationMs: 100, kind: 'major' };
+    host.gc!({ startMs: 10, durationMs: 99, kind: 'minor' });
+    host.gc!(floor);
+    assert.deepEqual(counters.snapshot().largestGcPauses, [floor]);
+    const pauses: GcPauseRecord[] = [
+      { startMs: 30, durationMs: 400, kind: 'incremental' },
+      { startMs: 40, durationMs: 150, kind: 'major' },
+      { startMs: 50, durationMs: 300, kind: 'weakcb' },
+      { startMs: 60, durationMs: 250, kind: 'unknown' },
+      { startMs: 70, durationMs: 120, kind: 'major' },
+    ];
+    for (const pause of pauses) host.gc!(pause);
+    const snapshot = counters.snapshot();
+    assert.deepEqual(snapshot.largestGcPauses, pauses);
+    const projected = projectPerformanceDiagnostics(state(snapshot), 2_000) as {
+      counters: { largestGcPauses: unknown };
+    };
+    assert.deepEqual(projected.counters.largestGcPauses, pauses);
+    assert.equal(gcPauseKind(constants.NODE_PERFORMANCE_GC_MAJOR), 'major');
+    assert.equal(gcPauseKind(constants.NODE_PERFORMANCE_GC_MINOR), 'minor');
+    assert.equal(gcPauseKind(undefined), 'unknown');
+  } finally {
+    done();
+  }
+  assert.equal(host.gcStops, 1);
 });
 
 test('disposed counters stop the loop delay sampler', () => {

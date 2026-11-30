@@ -1,7 +1,12 @@
 import * as path from 'node:path';
 import { promises as nodeFiles } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
+import {
+  monitorEventLoopDelay,
+  PerformanceObserver,
+  constants as perfConstants,
+  type IntervalHistogram,
+} from 'node:perf_hooks';
 
 import { ARC_IDENTITY } from './identity';
 
@@ -160,6 +165,10 @@ export interface PerformanceCounterSnapshot {
   loopDelay: { maxMs: number; p99Ms: number } | null;
   // The largest late ticks of the loop delay timer, in time order.
   largestLoopDelays: LoopDelayRecord[];
+  // The longest named host steps, in the order they ended.
+  largestHostSteps: HostStepRecord[];
+  // The longest garbage collection pauses, in the order the observer reported them.
+  largestGcPauses: GcPauseRecord[];
   ledgerSaveCount: number;
   lastWatcherOperation: WatcherOperation | null;
   lastLedgerSave: LedgerSaveOperation | null;
@@ -207,12 +216,46 @@ export interface StartupCounts {
 // latest time at or before `atMs` when the snapshot is built. `endedDuring` names the reasons of panel host refreshes that
 // ended after the tick was due and before it fired. `inProgress` names the reasons of refreshes still in progress when it
 // fired.
+// `steps` lists the distinct host steps that ended while the tick was overdue.
+// `cpuMs` gives the processor time of the process since the previous tick.
+// `rssMb` gives the resident memory of the process when the tick fires.
+// `heapUsedMb` gives the used JavaScript heap of the host thread when the tick fires.
 export interface LoopDelayRecord {
   atMs: number;
   delayMs: number;
   afterStage: string | null;
   endedDuring: string[];
   inProgress: string[];
+  steps: string[];
+  cpuMs: number;
+  rssMb: number;
+  heapUsedMb: number;
+}
+
+// One named synchronous step of the host thread. `startMs` uses the clock of the startup stages.
+export interface HostStepRecord {
+  name: string;
+  startMs: number;
+  durationMs: number;
+}
+
+export type GcPauseKind = 'minor' | 'major' | 'incremental' | 'weakcb' | 'unknown';
+
+// One garbage collection pause of the host thread. `startMs` uses the clock of the startup stages.
+export interface GcPauseRecord {
+  startMs: number;
+  durationMs: number;
+  kind: GcPauseKind;
+}
+
+// The process readings of the counters. Tests inject their own.
+export interface HostSamplers {
+  // Processor time of the whole process in microseconds, as `process.cpuUsage()` gives it.
+  cpuUsage(): { user: number; system: number };
+  // Bytes, as `process.memoryUsage()` gives them.
+  memory(): { rss: number; heapUsed: number };
+  // Starts to report garbage collection pauses and returns the call that stops it.
+  observeGc(record: (pause: GcPauseRecord) => void): () => void;
 }
 
 // The parts of an event loop delay histogram that the counters use.
@@ -224,6 +267,59 @@ export const LOOP_DELAY_PERIOD_MS = 1000;
 export const LOOP_DELAY_FLOOR_MS = 1000;
 export const LOOP_DELAY_KEPT = 5;
 export const LOOP_DELAY_REASONS = 8;
+export const HOST_STEP_FLOOR_MS = 500;
+export const HOST_STEPS_KEPT = 5;
+export const GC_PAUSE_FLOOR_MS = 100;
+export const GC_PAUSES_KEPT = 5;
+
+export function gcPauseKind(kind: number | undefined): GcPauseKind {
+  switch (kind) {
+    case perfConstants.NODE_PERFORMANCE_GC_MINOR:
+      return 'minor';
+    case perfConstants.NODE_PERFORMANCE_GC_MAJOR:
+      return 'major';
+    case perfConstants.NODE_PERFORMANCE_GC_INCREMENTAL:
+      return 'incremental';
+    case perfConstants.NODE_PERFORMANCE_GC_WEAKCB:
+      return 'weakcb';
+    default:
+      return 'unknown';
+  }
+}
+
+const systemSamplers: HostSamplers = {
+  cpuUsage: () => process.cpuUsage(),
+  memory: () => {
+    const { rss, heapUsed } = process.memoryUsage();
+    return { rss, heapUsed };
+  },
+  observeGc: (record) => {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          record({
+            startMs: entry.startTime,
+            durationMs: entry.duration,
+            kind: gcPauseKind((entry as { detail?: { kind?: number } | null }).detail?.kind),
+          });
+        }
+      });
+      observer.observe({ entryTypes: ['gc'] });
+      return () => observer.disconnect();
+    } catch {
+      return () => {};
+    }
+  },
+};
+
+// Runs `run` as the named host step of `counters`. Without a `hostStep` method, it only runs `run`.
+export function timedHostStep<T>(
+  counters: { hostStep?: <R>(name: string, run: () => R) => R } | null | undefined,
+  name: string,
+  run: () => T,
+): T {
+  return typeof counters?.hostStep === 'function' ? counters.hostStep(name, run) : run();
+}
 
 // Catalog refresh stages include started work, coalesced requests, unchanged content, posted renders, deadline abandonment,
 // and catalog walks stopped at their own deadline.
@@ -655,6 +751,16 @@ export class PanelPerformanceCounters {
   private loopTimer: ReturnType<typeof setTimeout> | null = null;
   private loopTickAt: number;
   private readonly largestDelays: Omit<LoopDelayRecord, 'afterStage'>[] = [];
+  // The longest host steps, in the order they ended.
+  private readonly largestSteps: HostStepRecord[] = [];
+  // The distinct steps that ended after the next tick was due, since the last tick.
+  private readonly endedSteps = new Set<string>();
+  // The longest garbage collection pauses, in the order the observer reported them.
+  private readonly largestGc: GcPauseRecord[] = [];
+  // The process CPU reading at the last tick, or when the timer starts.
+  private cpuAtTick: { user: number; system: number } | null = null;
+  // The call that stops the garbage collection observer.
+  private stopGc: (() => void) | null = null;
   // The first time of every startup stage that the counters or the startup history hold, in the order of recording.
   private readonly stageTimes = new Map<string, number>();
   private nextRefreshId = 0;
@@ -675,6 +781,7 @@ export class PanelPerformanceCounters {
     now: () => number = () => performance.now(),
     // The event loop delay histogram, which reads nanoseconds.
     loopDelay: LoopDelayHistogram = monitorEventLoopDelay({ resolution: 10 }),
+    private readonly samplers: HostSamplers = systemSamplers,
   ) {
     this.sourceId = typeof sourceIdOrSink === 'string' ? sourceIdOrSink : randomUUID();
     this.sink = typeof sourceIdOrSink === 'string' ? sink : sourceIdOrSink;
@@ -690,6 +797,8 @@ export class PanelPerformanceCounters {
   // The owner calls this once it holds the counters. A call while the timer runs does nothing.
   startLoopDelayTimer(): void {
     if (this.loopTimer) return;
+    this.cpuAtTick = this.samplers.cpuUsage();
+    this.stopGc ??= this.samplers.observeGc((pause) => this.noteGcPause(pause));
     const remaining = Math.max(0, this.loopTickAt + LOOP_DELAY_PERIOD_MS - this.now());
     this.loopTimer = setTimeout(() => {
       this.loopTick();
@@ -699,12 +808,14 @@ export class PanelPerformanceCounters {
     this.loopTimer.unref?.();
   }
 
-  // Stop the loop delay samplers. A snapshot after this keeps the delays recorded before it.
+  // Stop the loop delay samplers and garbage collection observer. Snapshots keep the measurements already recorded.
   dispose(): void {
     for (const panel of this.pendingSelections.keys()) this.abandonSelection(panel, 'host-disposed');
     this.loopDelay.disable();
     if (this.loopTimer) clearTimeout(this.loopTimer);
     this.loopTimer = null;
+    this.stopGc?.();
+    this.stopGc = null;
   }
 
   // A panel host refresh started. The returned call ends it, and a later call does nothing.
@@ -718,12 +829,48 @@ export class PanelPerformanceCounters {
     };
   }
 
+  hostStep<T>(name: string, run: () => T): T {
+    const started = this.now();
+    try {
+      return run();
+    } finally {
+      const ended = this.now();
+      if (this.loopTimer && this.endedSteps.size < LOOP_DELAY_REASONS && ended > this.loopTickAt + LOOP_DELAY_PERIOD_MS)
+        this.endedSteps.add(name);
+      const durationMs = ended - started;
+      if (durationMs >= HOST_STEP_FLOOR_MS) {
+        this.largestSteps.push({ name, startMs: started, durationMs });
+        if (this.largestSteps.length > HOST_STEPS_KEPT) {
+          let smallest = 0;
+          for (let index = 1; index < this.largestSteps.length; index++)
+            if (this.largestSteps[index].durationMs < this.largestSteps[smallest].durationMs) smallest = index;
+          this.largestSteps.splice(smallest, 1);
+        }
+      }
+    }
+  }
+
+  private noteGcPause(pause: GcPauseRecord): void {
+    if (pause.durationMs < GC_PAUSE_FLOOR_MS) return;
+    this.largestGc.push({ ...pause });
+    if (this.largestGc.length <= GC_PAUSES_KEPT) return;
+    let smallest = 0;
+    for (let index = 1; index < this.largestGc.length; index++)
+      if (this.largestGc[index].durationMs < this.largestGc[smallest].durationMs) smallest = index;
+    this.largestGc.splice(smallest, 1);
+  }
+
   private loopTick(): void {
     const at = this.now();
+    const cpu = this.samplers.cpuUsage();
+    const cpuMs = this.cpuAtTick ? (cpu.user - this.cpuAtTick.user + cpu.system - this.cpuAtTick.system) / 1000 : 0;
+    this.cpuAtTick = cpu;
     const due = this.loopTickAt + LOOP_DELAY_PERIOD_MS;
     const endedDuring = [...this.endedRefreshes];
+    const steps = [...this.endedSteps];
     this.loopTickAt = at;
     this.endedRefreshes.clear();
+    this.endedSteps.clear();
     const delayMs = at - due;
     if (!(delayMs > LOOP_DELAY_FLOOR_MS)) return;
     const inProgress = new Set<string>();
@@ -731,7 +878,17 @@ export class PanelPerformanceCounters {
       if (inProgress.size >= LOOP_DELAY_REASONS) break;
       inProgress.add(reason);
     }
-    this.largestDelays.push({ atMs: at, delayMs, endedDuring, inProgress: [...inProgress] });
+    const memory = this.samplers.memory();
+    this.largestDelays.push({
+      atMs: at,
+      delayMs,
+      endedDuring,
+      inProgress: [...inProgress],
+      steps,
+      cpuMs,
+      rssMb: memory.rss / (1024 * 1024),
+      heapUsedMb: memory.heapUsed / (1024 * 1024),
+    });
     if (this.largestDelays.length <= LOOP_DELAY_KEPT) return;
     // The list stays in time order, so removing its smallest delay keeps the order.
     let smallest = 0;
@@ -1064,7 +1221,13 @@ export class PanelPerformanceCounters {
         afterStage: this.stageAt(delay.atMs),
         endedDuring: [...delay.endedDuring],
         inProgress: [...delay.inProgress],
+        steps: [...delay.steps],
+        cpuMs: delay.cpuMs,
+        rssMb: delay.rssMb,
+        heapUsedMb: delay.heapUsedMb,
       })),
+      largestHostSteps: this.largestSteps.map((step) => ({ ...step })),
+      largestGcPauses: this.largestGc.map((pause) => ({ ...pause })),
       ledgerSaveCount: this.ledgerSaveCount,
       lastWatcherOperation: this.lastWatcherOperation
         ? { ...this.lastWatcherOperation, broadReasons: [...this.lastWatcherOperation.broadReasons] }
@@ -1240,7 +1403,10 @@ export function projectPerformanceDiagnostics(state: PerformanceDiagnosticState,
         ...delay,
         endedDuring: [...delay.endedDuring],
         inProgress: [...delay.inProgress],
+        steps: [...delay.steps],
       })),
+      largestHostSteps: state.counters.largestHostSteps.map((step) => ({ ...step })),
+      largestGcPauses: state.counters.largestGcPauses.map((pause) => ({ ...pause })),
       ledgerSaveCount: state.counters.ledgerSaveCount,
       lastWatcherOperation: state.counters.lastWatcherOperation
         ? {

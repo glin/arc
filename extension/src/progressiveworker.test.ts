@@ -7721,6 +7721,35 @@ test('discovery admission coalesces the waiter and keeps selected reads independ
   }
 });
 
+test('a worker request and its reply each run as a named host step', async () => {
+  const steps: string[] = [];
+  const worker = new ProgressiveWorker(
+    `const p=require('node:worker_threads').parentPort;p.on('message',m=>{if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}}});});`,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    <T>(name: string, run: () => T): T => {
+      steps.push(name);
+      return run();
+    },
+  );
+  try {
+    const reply = await worker.run(
+      { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
+      1,
+      new AbortController().signal,
+    );
+    assert.equal(reply?.value.kind, 'stale');
+    assert.deepEqual(steps, ['workerPost:metadata', 'workerMessage:metadata']);
+  } finally {
+    worker.stop();
+  }
+});
+
 test.each([1, 2])('Claude unparseable terminal releases protection and finishes with %i sources', async (count) => {
   const directory = tempDir('relationship-terminal-release-');
   const parents = Array.from({ length: count }, (_, index) => {

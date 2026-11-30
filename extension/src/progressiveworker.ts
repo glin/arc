@@ -805,6 +805,8 @@ export class ProgressiveWorker {
     private readonly onCompressedStoreWrite?: (bytes: number) => void,
     // Hears each batch of entries that the backfill published.
     private readonly onCompressedFacts?: (batch: import('./compressedbackfill').CompressedBackfillBatch) => void,
+    // Times one synchronous host step under a name.
+    private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
   ) {}
 
   snapshot(): {
@@ -1023,100 +1025,113 @@ export class ProgressiveWorker {
           compressedStoreWrite?: number;
           compressedFacts?: import('./compressedbackfill').CompressedBackfillBatch;
         }) => {
-          if (message.compressedFacts) {
-            if (this.worker === worker) this.onCompressedFacts?.(message.compressedFacts);
-            return;
-          }
-          if (message.compressedStoreWrite !== undefined) {
-            this.onCompressedStoreWrite?.(message.compressedStoreWrite);
-            return;
-          }
-          if (message.compressedDecode !== undefined) {
-            this.onCompressedDecode?.();
-            worker.postMessage({ compressedDecodeAck: message.compressedDecode });
-            return;
-          }
-          if (message.dispatchSpend) {
-            if (this.worker !== worker) return;
-            const [file, entry] = message.dispatchSpend;
-            const bytes = Buffer.byteLength(JSON.stringify(entry));
-            this.dispatchSpendBytes -= this.dispatchSpends.get(file)?.bytes ?? 0;
-            this.dispatchSpends.delete(file);
-            if (bytes <= 32 * 1024 * 1024) {
-              this.dispatchSpends.set(file, { entry, bytes });
-              this.dispatchSpendBytes += bytes;
+          const kind = message.compressedFacts
+            ? 'compressedFacts'
+            : message.compressedStoreWrite !== undefined
+              ? 'compressedStoreWrite'
+              : message.compressedDecode !== undefined
+                ? 'compressedDecode'
+                : message.dispatchSpend
+                  ? 'dispatchSpend'
+                  : message.repeatedCoverage !== undefined
+                    ? 'repeatedCoverage'
+                    : (this.pending.get(message.id)?.kind ?? 'unknown');
+          this.hostStep(`workerMessage:${kind}`, () => {
+            if (message.compressedFacts) {
+              if (this.worker === worker) this.onCompressedFacts?.(message.compressedFacts);
+              return;
             }
-            while (this.dispatchSpendBytes > 32 * 1024 * 1024 || this.dispatchSpends.size > 200) {
-              const oldest = this.dispatchSpends.keys().next().value!;
-              this.dispatchSpendBytes -= this.dispatchSpends.get(oldest)!.bytes;
-              this.dispatchSpends.delete(oldest);
+            if (message.compressedStoreWrite !== undefined) {
+              this.onCompressedStoreWrite?.(message.compressedStoreWrite);
+              return;
             }
-            return;
-          }
-          if (message.repeatedCoverage !== undefined) {
-            if (this.worker === worker) this.onRepeatedCoverage?.(message.repeatedCoverage);
-            return;
-          }
-          const held = this.pending.get(message.id);
-          if (!held || this.worker !== worker) {
-            return;
-          }
-          // The worker takes the entries before it can send any result, so a result proves that the thread holds them. A
-          // request that the worker drops unread sends no result.
-          if (held.referenceSeed && message.result) this.referenceSeedThread = worker.threadId;
-          if (message.windowEntered) {
-            if (held.window) held.window.entered = performance.now();
-            return;
-          }
-          if (message.result && message.result.generation !== held.generation) {
-            if (!message.progress) {
-              this.settleWindow(message.id, held, 'superseded', message.windowRead);
-              this.pending.delete(message.id);
-              held.dispose();
-              held.resolve(null);
+            if (message.compressedDecode !== undefined) {
+              this.onCompressedDecode?.();
+              worker.postMessage({ compressedDecodeAck: message.compressedDecode });
+              return;
             }
-            return;
-          }
-          const arrived = this.unmeasuredNow();
-          const replyBytes = this.countTransport(message, true);
-          const memory = message.result?.workerMemory;
-          if (memory) {
-            this.workerMemory = {
-              heapUsed: memory.heapUsed,
-              heapTotal: memory.heapTotal,
-              heapLimit: memory.heapLimit,
-              external: memory.external,
-            };
-            this.workerMemoryAt = performance.now();
-            this.workerMemoryThreadId = this.workerThreadId;
-            this.workerMemoryRequestId = message.id;
-          }
-          if (message.progress) {
-            this.discoveryReply(held, message.result, replyBytes, false, arrived);
-            if (message.result) held.progress?.(message.result);
-            return;
-          }
-          this.discoveryReply(held, message.error ? undefined : message.result, replyBytes, true, arrived);
-          if (message.error) this.failure('request', message.error);
-          this.settleWindow(
-            message.id,
-            held,
-            message.error ? 'error' : message.result?.value.kind === 'window' ? 'window' : 'stale',
-            message.windowRead,
-          );
-          this.pending.delete(message.id);
-          held.dispose();
-          if (message.error) {
-            held.reject(Object.assign(new Error('Session reading failed.'), workerErrorIdentity(message.error)));
-          } else {
-            if (message.result && message.hidden) {
-              const hidden = message.hidden;
-              progressiveTurns(message.result.value).forEach((turn, index) =>
-                applyHiddenTurnFields(turn, hidden.turns[index], hidden.redefinesDetail),
-              );
+            if (message.dispatchSpend) {
+              if (this.worker !== worker) return;
+              const [file, entry] = message.dispatchSpend;
+              const bytes = Buffer.byteLength(JSON.stringify(entry));
+              this.dispatchSpendBytes -= this.dispatchSpends.get(file)?.bytes ?? 0;
+              this.dispatchSpends.delete(file);
+              if (bytes <= 32 * 1024 * 1024) {
+                this.dispatchSpends.set(file, { entry, bytes });
+                this.dispatchSpendBytes += bytes;
+              }
+              while (this.dispatchSpendBytes > 32 * 1024 * 1024 || this.dispatchSpends.size > 200) {
+                const oldest = this.dispatchSpends.keys().next().value!;
+                this.dispatchSpendBytes -= this.dispatchSpends.get(oldest)!.bytes;
+                this.dispatchSpends.delete(oldest);
+              }
+              return;
             }
-            held.resolve(message.result ?? null);
-          }
+            if (message.repeatedCoverage !== undefined) {
+              if (this.worker === worker) this.onRepeatedCoverage?.(message.repeatedCoverage);
+              return;
+            }
+            const held = this.pending.get(message.id);
+            if (!held || this.worker !== worker) {
+              return;
+            }
+            // The worker takes the entries before it can send any result, so a result proves that the thread holds them. A
+            // request that the worker drops unread sends no result.
+            if (held.referenceSeed && message.result) this.referenceSeedThread = worker.threadId;
+            if (message.windowEntered) {
+              if (held.window) held.window.entered = performance.now();
+              return;
+            }
+            if (message.result && message.result.generation !== held.generation) {
+              if (!message.progress) {
+                this.settleWindow(message.id, held, 'superseded', message.windowRead);
+                this.pending.delete(message.id);
+                held.dispose();
+                held.resolve(null);
+              }
+              return;
+            }
+            const arrived = this.unmeasuredNow();
+            const replyBytes = this.countTransport(message, true);
+            const memory = message.result?.workerMemory;
+            if (memory) {
+              this.workerMemory = {
+                heapUsed: memory.heapUsed,
+                heapTotal: memory.heapTotal,
+                heapLimit: memory.heapLimit,
+                external: memory.external,
+              };
+              this.workerMemoryAt = performance.now();
+              this.workerMemoryThreadId = this.workerThreadId;
+              this.workerMemoryRequestId = message.id;
+            }
+            if (message.progress) {
+              this.discoveryReply(held, message.result, replyBytes, false, arrived);
+              if (message.result) held.progress?.(message.result);
+              return;
+            }
+            this.discoveryReply(held, message.error ? undefined : message.result, replyBytes, true, arrived);
+            if (message.error) this.failure('request', message.error);
+            this.settleWindow(
+              message.id,
+              held,
+              message.error ? 'error' : message.result?.value.kind === 'window' ? 'window' : 'stale',
+              message.windowRead,
+            );
+            this.pending.delete(message.id);
+            held.dispose();
+            if (message.error) {
+              held.reject(Object.assign(new Error('Session reading failed.'), workerErrorIdentity(message.error)));
+            } else {
+              if (message.result && message.hidden) {
+                const hidden = message.hidden;
+                progressiveTurns(message.result.value).forEach((turn, index) =>
+                  applyHiddenTurnFields(turn, hidden.turns[index], hidden.redefinesDetail),
+                );
+              }
+              held.resolve(message.result ?? null);
+            }
+          });
         },
       );
       worker.on('error', (error) => {
@@ -1232,7 +1247,7 @@ export class ProgressiveWorker {
       const posting = this.pending.get(id);
       if (posting) posting.posted = this.unmeasuredNow();
       try {
-        this.worker!.postMessage(message);
+        this.hostStep(`workerPost:${request.kind}`, () => this.worker!.postMessage(message));
       } catch (error) {
         this.failure('request', error);
         const held = this.pending.get(id);

@@ -752,6 +752,7 @@ import {
   projectPerformanceDiagnostics,
   savePerformanceDiagnosticsSnapshot,
   serializedMessageBytes,
+  timedHostStep,
   type LedgerSaveOperation,
   type PerformanceEventSink,
   type StartupMilestone,
@@ -1740,7 +1741,8 @@ export class PanelProvider implements vscode.Disposable {
     (sample) => this.performanceCounters?.recordDiscoveryTransport?.(sample),
     () => this.performanceCounters?.recordWork('compressedDecodes'),
     (bytes) => this.performanceCounters?.recordWork('compressedStoreWriteBytes', bytes),
-    (batch) => this.applyCompressedBatch(batch),
+    (batch) => timedHostStep(this.performanceCounters, 'applyCompressedBatch', () => this.applyCompressedBatch(batch)),
+    <T>(name: string, run: () => T): T => timedHostStep(this.performanceCounters, name, run),
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
   private readonly commitRepositoryReplies = new Map<string, { key: string; reply: CommitRepositoryReply }>();
@@ -5804,7 +5806,7 @@ export class PanelProvider implements vscode.Disposable {
   private applyCompressedRows(): void {
     const dirty = this.compressedRowsDirty;
     try {
-      this.mergeCompressedRows();
+      timedHostStep(this.performanceCounters, 'mergeCompressedRows', () => this.mergeCompressedRows());
     } catch (error) {
       this.compressedRowsDirty = dirty;
       this.armCompressedRowsTimer();
@@ -6523,7 +6525,8 @@ export class PanelProvider implements vscode.Disposable {
     const kind = typeof type === 'string' ? type : 'unknown';
     // Post before measuring the message. Serialize only message kinds with a byte budget.
     // Count other message kinds without byte measurements.
-    const posted = host.webview.postMessage(message);
+    const post = () => host.webview.postMessage(message);
+    const posted = timedHostStep(this.performanceCounters, `webviewPost:${kind}`, post);
     const budget = messageByteBudget(kind);
     const measuring = budget === null ? 0 : this.health?.begin('serialize');
     const serializedBytes = budget === null ? null : serializedMessageBytes(message);
@@ -14012,31 +14015,32 @@ export class PanelProvider implements vscode.Disposable {
           ),
         );
       const settled = this.settledSpendSources;
-      const write = () => {
-        saveDerivedCache(
-          file,
-          this.titles,
-          this.claudeChildReferenceEntries,
-          this.carriedNames,
-          undefined,
-          this.discoveryCheckpoint,
-          this.commitRepositories.snapshot(),
-          undefined,
-          this.savedLinks,
-          [...(this.savedPromptScans ?? []), ...(this.humanScans ?? [])],
-          [...(this.adoptionsUnsettled ?? [])].map(([plain, held]): [string, string] => [plain, held.twin]),
-          { parents: parentOpenings, children: childOpenings },
-          (dropped) => {
-            for (const agent of ['claude', 'codex'] as const)
-              this.performanceCounters?.recordGauge?.(`relationshipSaveCapDropped:${agent}`, dropped[agent]);
-          },
-        );
-        // The source set changes only at a settled reply, so a write for another reason leaves its file alone.
-        if (settled && !settled.saved) {
-          this.writeSettledSpendSources(this.spendSourcesFile(file), settled);
-          settled.saved = true;
-        }
-      };
+      const write = () =>
+        timedHostStep(this.performanceCounters, 'derivedCacheWrite', () => {
+          saveDerivedCache(
+            file,
+            this.titles,
+            this.claudeChildReferenceEntries,
+            this.carriedNames,
+            undefined,
+            this.discoveryCheckpoint,
+            this.commitRepositories.snapshot(),
+            undefined,
+            this.savedLinks,
+            [...(this.savedPromptScans ?? []), ...(this.humanScans ?? [])],
+            [...(this.adoptionsUnsettled ?? [])].map(([plain, held]): [string, string] => [plain, held.twin]),
+            { parents: parentOpenings, children: childOpenings },
+            (dropped) => {
+              for (const agent of ['claude', 'codex'] as const)
+                this.performanceCounters?.recordGauge?.(`relationshipSaveCapDropped:${agent}`, dropped[agent]);
+            },
+          );
+          // The source set changes only at a settled reply, so a write for another reason leaves its file alone.
+          if (settled && !settled.saved) {
+            this.writeSettledSpendSources(this.spendSourcesFile(file), settled);
+            settled.saved = true;
+          }
+        });
       const published = this.workspaceCache
         ? this.workspaceCache.write(write, this.cacheShutdownFlushing, file)
         : (write(), true);
@@ -15098,45 +15102,50 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private hydrateProjectSpend(workspace: string, generation: number, tick: ReturnType<typeof setTimeout>): void {
-    if (this.projectSpendHydrationTick === tick) {
-      this.projectSpendHydrationTick = null;
-    }
-    if (
-      this.disposed ||
-      generation !== this.refreshGeneration ||
-      workspace !== this.projectSpendWorkspace ||
-      this.projectSpendHydrated ||
-      !this.projectSpendStorageDir
-    ) {
-      return;
-    }
-    const epoch = this.projectSpendEpoch;
-    const revision = this.projectSpendRevision;
-    const ledger = loadSpendLedger(this.projectSpendStorageDir, workspace);
-    if (epoch !== this.projectSpendEpoch || revision !== this.projectSpendRevision) {
-      this.scheduleProjectSpendHydration(this.refreshGeneration);
-      return;
-    }
-    const resumable = pruneSpendFilesWithResult(ledger.files);
-    const visible = pruneSpendFilesWithResult(ledger.completeFiles);
-    this.projectSpendFiles = resumable.files;
-    this.projectSpendVisibleFiles = visible.files;
-    this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
-    this.projectSpendHydrated = true;
-    this.resumeCompressedAdoptions();
-    if (this.watching) this.spendIntegrity?.start();
-    this.projectSpendRevision++;
-    this.invalidateProjectSpendSnapshot();
-    if (resumable.pruned || visible.pruned) {
-      this.scheduleProjectSpendSave();
-    }
-    this.scheduleProjectSpendMidnight();
-    const catalog = this.authoritativeCatalog ?? [];
-    this.scheduleProjectSpendIndex(trustedListedRevisions(catalog, this.catalogWalked, this.showing), null);
-    this.postProjectSpend();
-    // Hydration adds lifetime figures without replacing catalog-derived order or status.
-    this.postRail(true, 'hydrateProjectSpend', undefined, false);
-    this.postDispatchedCostsIfMoved('hydrate');
+    timedHostStep(this.performanceCounters, 'spendHydrate', () => {
+      if (this.projectSpendHydrationTick === tick) {
+        this.projectSpendHydrationTick = null;
+      }
+      if (
+        this.disposed ||
+        generation !== this.refreshGeneration ||
+        workspace !== this.projectSpendWorkspace ||
+        this.projectSpendHydrated ||
+        !this.projectSpendStorageDir
+      ) {
+        return;
+      }
+      const epoch = this.projectSpendEpoch;
+      const revision = this.projectSpendRevision;
+      const storageDir = this.projectSpendStorageDir;
+      const ledger = timedHostStep(this.performanceCounters, 'spendLedgerLoad', () =>
+        loadSpendLedger(storageDir, workspace),
+      );
+      if (epoch !== this.projectSpendEpoch || revision !== this.projectSpendRevision) {
+        this.scheduleProjectSpendHydration(this.refreshGeneration);
+        return;
+      }
+      const resumable = pruneSpendFilesWithResult(ledger.files);
+      const visible = pruneSpendFilesWithResult(ledger.completeFiles);
+      this.projectSpendFiles = resumable.files;
+      this.projectSpendVisibleFiles = visible.files;
+      this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
+      this.projectSpendHydrated = true;
+      this.resumeCompressedAdoptions();
+      if (this.watching) this.spendIntegrity?.start();
+      this.projectSpendRevision++;
+      this.invalidateProjectSpendSnapshot();
+      if (resumable.pruned || visible.pruned) {
+        this.scheduleProjectSpendSave();
+      }
+      this.scheduleProjectSpendMidnight();
+      const catalog = this.authoritativeCatalog ?? [];
+      this.scheduleProjectSpendIndex(trustedListedRevisions(catalog, this.catalogWalked, this.showing), null);
+      this.postProjectSpend();
+      // Hydration adds lifetime figures without replacing catalog-derived order or status.
+      this.postRail(true, 'hydrateProjectSpend', undefined, false);
+      this.postDispatchedCostsIfMoved('hydrate');
+    });
   }
 
   private displayedProjectSpendFiles(): readonly SpendFileIndex[] {
@@ -15345,7 +15354,9 @@ export class PanelProvider implements vscode.Disposable {
             const saving = this.health?.begin('ledgerSave');
             let saved = false;
             try {
-              saveSpendLedger(directory, workspace, this.projectSpendFiles, this.projectSpendVisibleFiles);
+              timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
+                saveSpendLedger(directory, workspace, this.projectSpendFiles, this.projectSpendVisibleFiles),
+              );
               saved = true;
             } finally {
               if (saving) this.health?.settle(saving, saved ? 'returned' : 'failed');
