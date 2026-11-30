@@ -459,6 +459,7 @@ import {
   compressedStoreBytes,
   runnerMeasures,
   COMPRESSED_STORES,
+  keepWarmUpOpen,
 } from '../scripts/panel-startup-measure/measure';
 import {
   boundsOf,
@@ -2249,6 +2250,28 @@ test('a warm-up hold fails at the limit that the run names', async () => {
   assert.match(hold.note ?? '', /within 6 min of its launch/);
   assert.equal(readOptions(['--fixture', 'f', '--warm-cap-minutes', '45']).warmCapMinutes, 45);
   assert.equal(readOptions(['--fixture', 'f']).warmCapMinutes, WARM_UNTIL_CAP_MS / 60_000);
+});
+
+test('the warm-up stays open for its open time and stops with a note when its editor fails', async () => {
+  const launchedAt = 1_000_000;
+  let clock = launchedAt;
+  const options = {
+    launchedAt,
+    now: () => clock,
+    wait: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  assert.equal(await keepWarmUpOpen({ ...options, failure: () => null }), null);
+  assert.equal(clock - launchedAt, WARM_UP_OPEN_MS);
+  clock = launchedAt;
+  const exited = 'The editor exited with 1 before the run finished.';
+  const failure = () => (clock - launchedAt >= 60_000 ? exited : null);
+  assert.equal(
+    await keepWarmUpOpen({ ...options, failure }),
+    `The warm-up editor stopped before its open time ended. ${exited}`,
+  );
+  assert.equal(clock - launchedAt, 60_000);
 });
 
 test('--warm-cap-minutes refuses a value that does not bound the hold', () => {

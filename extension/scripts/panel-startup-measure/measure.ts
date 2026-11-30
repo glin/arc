@@ -1264,6 +1264,26 @@ export function warmCapRefusal(minutes: number): string | null {
 // The hold checks the warm-up editor at this interval while it keeps the minimum open time.
 const WARM_UP_CHECK_MS = 5_000;
 
+// Keep the warm-up open for `minimumMs` after its launch, and check the editor at each interval. Answer null when the open
+// time ends, or a note when the editor fails before it ends.
+export async function keepWarmUpOpen(options: {
+  launchedAt: number;
+  failure: () => string | null;
+  minimumMs?: number;
+  now?: () => number;
+  wait?: (ms: number) => Promise<void>;
+}): Promise<string | null> {
+  const now = options.now ?? Date.now;
+  const wait = options.wait ?? delay;
+  const end = options.launchedAt + (options.minimumMs ?? WARM_UP_OPEN_MS);
+  for (;;) {
+    const failure = options.failure();
+    if (failure) return `The warm-up editor stopped before its open time ended. ${failure}`;
+    if (now() >= end) return null;
+    await wait(Math.min(WARM_UP_CHECK_MS, end - now()));
+  }
+}
+
 export interface WarmHold {
   reached: boolean;
   reads: number;
@@ -1720,9 +1740,9 @@ async function measure(commandLine: string, workspace: string, options: Options)
           (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
           if (!hold.reached) return { ...warm, complete: false, note: `The warm-up hold failed. ${hold.note ?? ''}` };
         } else {
-          while (Date.now() < warmAt + WARM_UP_OPEN_MS && warmLaunch.failure === null)
-            await delay(Math.min(5_000, warmAt + WARM_UP_OPEN_MS - Date.now()));
+          const stopped = await keepWarmUpOpen({ launchedAt: warmAt, failure: () => warmLaunch.failure });
           (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
+          if (stopped) return { ...warm, complete: false, note: stopped };
         }
       } finally {
         recordStop(await stopEditor(WARM_USER_DATA));
