@@ -4278,6 +4278,7 @@ export class PanelProvider implements vscode.Disposable {
         }),
         undefined,
         activationAt,
+        (stage, at) => this.performanceCounters.adoptStartupStage(stage, at),
       );
     if (startupDirectory && this.extensionUri.fsPath)
       void readStartupArtifact(path.join(this.extensionUri.fsPath, 'dist')).then((identity) => {
@@ -4328,6 +4329,13 @@ export class PanelProvider implements vscode.Disposable {
     this.pendingQueueDrains = new Set(Object.keys(this.queues));
     this.wireEditorListeners();
     if (this.derivedMigrationPending) this.checkpointDerivedCache();
+    this.startupHistory?.stage('providerConstructed');
+  }
+
+  // The snapshot sweep of activation returned. Its end and its duration reach the startup history and the counters.
+  noteSweep(durationMs: number, at = performance.now()): void {
+    this.startupHistory?.stage('sweepEnded', at);
+    this.performanceCounters.recordSweep(durationMs);
   }
 
   dispose(): void {

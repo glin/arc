@@ -161,7 +161,7 @@ export interface PerformanceCounterSnapshot {
   ledgerSaveCount: number;
   lastWatcherOperation: WatcherOperation | null;
   lastLedgerSave: LedgerSaveOperation | null;
-  startup?: { id: number; milestones: Partial<Record<StartupStage, number>> };
+  startup?: StartupCounts;
   // Dispatched spend by root session ID, summed over complete discovery replies. The roots with the most bytes keep
   // their own record, and `other` sums the rest with their count, so the snapshot stays within a fixed size.
   dispatchRoots: Record<string, DispatchRootRecord>;
@@ -182,6 +182,24 @@ export type StartupStage =
   | 'metadataPrepared'
   | 'firstRenderPosted'
   | 'railPaintArrived';
+
+// The stages that the startup history records and the counters copy from it.
+export const STARTUP_HISTORY_STAGES = [
+  'activation',
+  'panelRevived',
+  'panelOpened',
+  'providerConstructed',
+  'sweepEnded',
+] as const;
+export type StartupHistoryStage = (typeof STARTUP_HISTORY_STAGES)[number];
+
+// Stage times in milliseconds after the start of the extension host process. `sweepMs` is the duration of the snapshot
+// sweep that ends at `sweepEnded`.
+export interface StartupCounts {
+  id: number;
+  milestones: Partial<Record<StartupStage | StartupHistoryStage, number>>;
+  sweepMs?: number;
+}
 
 // Catalog refresh stages include started work, coalesced requests, unchanged content, posted renders, deadline abandonment,
 // and catalog walks stopped at their own deadline.
@@ -387,6 +405,14 @@ function dispatchRootSnapshot(roots: ReadonlyMap<string, DispatchRootCharges>): 
     records.other = other;
   }
   return records;
+}
+
+function startupSnapshot(startup: StartupCounts): StartupCounts {
+  return {
+    id: startup.id,
+    milestones: { ...startup.milestones },
+    ...(startup.sweepMs === undefined ? {} : { sweepMs: startup.sweepMs }),
+  };
 }
 
 export class PanelPerformanceCounters {
@@ -600,7 +626,7 @@ export class PanelPerformanceCounters {
   private readonly panelReplies = new Map<string, Map<string, OperationCounts>>();
   private lastWatcherOperation: WatcherOperation | null = null;
   private lastLedgerSave: LedgerSaveOperation | null = null;
-  private startup: { id: number; milestones: Partial<Record<StartupStage, number>> } | null = null;
+  private startup: StartupCounts | null = null;
   private nextSelectionId = 0;
   private readonly selectionTimings: SelectionTiming[] = [];
   private readonly pendingSelections = new Map<object, SelectionTiming>();
@@ -724,6 +750,19 @@ export class PanelPerformanceCounters {
     this.startup.milestones[milestone] = finiteDuration(at);
     // Emit startup milestones even when detailed events are disabled, so the sink can retain startup history.
     this.sink.emit('startup', { milestone, elapsedMs: Math.round(finiteDuration(at)) });
+  }
+
+  // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing.
+  adoptStartupStage(stage: string, at: number): void {
+    if (!(STARTUP_HISTORY_STAGES as readonly string[]).includes(stage)) return;
+    this.startup ??= { id: 1, milestones: {} };
+    this.startup.milestones[stage as StartupHistoryStage] ??= finiteDuration(at);
+  }
+
+  // The duration of the snapshot sweep. The first sweep keeps its value.
+  recordSweep(durationMs: number): void {
+    this.startup ??= { id: 1, milestones: {} };
+    this.startup.sweepMs ??= finiteDuration(durationMs);
   }
 
   recordRefresh(reason: string, durationMs: number): void {
@@ -913,7 +952,7 @@ export class PanelPerformanceCounters {
         ? { ...this.lastWatcherOperation, broadReasons: [...this.lastWatcherOperation.broadReasons] }
         : null,
       lastLedgerSave: this.lastLedgerSave ? { ...this.lastLedgerSave } : null,
-      ...(this.startup ? { startup: { id: this.startup.id, milestones: { ...this.startup.milestones } } } : {}),
+      ...(this.startup ? { startup: startupSnapshot(this.startup) } : {}),
       dispatchRoots: dispatchRootSnapshot(this.dispatchRoots),
     };
   }
@@ -1087,9 +1126,7 @@ export function projectPerformanceDiagnostics(state: PerformanceDiagnosticState,
           }
         : null,
       lastLedgerSave: state.counters.lastLedgerSave ? { ...state.counters.lastLedgerSave } : null,
-      ...(state.counters.startup
-        ? { startup: { id: state.counters.startup.id, milestones: { ...state.counters.startup.milestones } } }
-        : {}),
+      ...(state.counters.startup ? { startup: startupSnapshot(state.counters.startup) } : {}),
       dispatchRoots: Object.fromEntries(
         Object.entries(state.counters.dispatchRoots).map(([sessionId, root]) => [sessionId, { ...root }]),
       ),
