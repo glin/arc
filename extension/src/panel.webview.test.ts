@@ -1877,7 +1877,7 @@ import { USAGE_AGENT_ORDER, UsageBook, usageBar } from './usageview.ts';
 import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
-import { STORED_STATE_KEYS } from './identity.ts';
+import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity.ts';
 import { claudeDispatchTranscript, codexContextRecords, turn as fixtureTurn } from './turnfixtures';
 import { readCodexContext } from './codexcontext';
 import { normalizeContext, unavailableContext } from './domain/context-detail';
@@ -2372,6 +2372,8 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
       recordRowPost() {},
       recordRowsGap() {},
       recordRefreshStage() {},
+      refreshBegan: () => () => {},
+
       recordRefresh() {},
       recordStartup() {},
     },
@@ -4617,7 +4619,7 @@ test('a catalog refresh admits settled sessions without a file check after a wal
   );
   const runSource = ts.transpileModule(
     `async function run(selectedOnly = false) {
-    const reuseCatalog = true; let generation, controller, primedEnumeration, codexRelist, refreshReason;
+    const reuseCatalog = true; let generation, controller, primedEnumeration, codexRelist, refreshReason; const refreshEnded = () => {};
     ${segment}
     clearTimeout(this.refreshDeadline);
     return all;
@@ -4809,7 +4811,7 @@ test('refresh human admission shares read and source allowances and resumes canc
   );
   const runSource = ts.transpileModule(
     `async function run(selectedOnly = false) {
-    const reuseCatalog = false; const previousSelection = this.previousSelection ?? null; let generation, controller, primedEnumeration, codexRelist, refreshReason;
+    const reuseCatalog = false; const previousSelection = this.previousSelection ?? null; let generation, controller, primedEnumeration, codexRelist, refreshReason; const refreshEnded = () => {};
     ${segment}
     clearTimeout(this.refreshDeadline);
     return all;
@@ -10184,6 +10186,8 @@ test(
         registerPanel() {},
         releasePanel() {},
         recordRefreshStage() {},
+        refreshBegan: () => () => {},
+
         recordRefresh() {},
         recordStartup() {},
       };
@@ -10448,6 +10452,8 @@ test.each([
         registerPanel() {},
         releasePanel() {},
         recordRefreshStage() {},
+        refreshBegan: () => () => {},
+
         recordRefresh() {},
         recordStartup() {},
       };
@@ -10670,6 +10676,8 @@ function dispatchedRefreshFixture(sessions: any[], worker: ProgressiveWorker, tu
       registerPanel() {},
       releasePanel() {},
       recordRefreshStage() {},
+      refreshBegan: () => () => {},
+
       recordRefresh() {},
       recordStartup() {},
     },
@@ -20506,6 +20514,8 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
       registerPanel() {},
       releasePanel() {},
       recordRefreshStage() {},
+      refreshBegan: () => () => {},
+
       recordRefresh() {},
       recordStartup() {},
     },
@@ -37146,6 +37156,8 @@ test.each([false, true])('the first reader child selection includes its parent (
       recordRowPost() {},
       recordRowsGap() {},
       recordRefreshStage() {},
+      refreshBegan: () => () => {},
+
       recordRefresh() {},
       recordStartup() {},
     },
@@ -37780,10 +37792,11 @@ test('saved performance diagnostics omit the local health path', async () => {
   }
 });
 
-test('a capture holds the early startup stages with the values of the startup history', () => {
+test('a capture holds the early startup stages with the values of the startup history', async () => {
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
     .mockImplementation(() => {});
+  const directory = tempDir('startup-stages-');
   const owner = new PanelProvider(
     '',
     {} as vscode.Uri,
@@ -37796,13 +37809,24 @@ test('a capture holds the early startup stages with the values of the startup hi
     undefined,
     undefined,
     5,
-    tempDir('startup-stages-'),
+    directory,
   );
   const provider = owner as unknown as Record<string, any>;
   try {
-    owner.noteSweep(40, 120);
-    provider.startupHistory.stage('panelRevived', 200);
+    // The sweep and the restore of a tab arrive after another panel completed its startup.
     provider.startupHistory.stage('panelOpened', 250);
+    provider.startupHistory.stage('completeRender', 260);
+    owner.noteSweep(40, 120);
+    // The record that the end of the sweep writes carries its duration.
+    await vi.waitFor(() => {
+      const records = fs
+        .readdirSync(directory)
+        .flatMap((file) => fs.readFileSync(path.join(directory, file), 'utf8').trim().split('\n'))
+        .map((line) => JSON.parse(line));
+      const swept = records.find((record) => record.outcome === 'sweep-ended');
+      assert.deepEqual([swept?.stages.sweepEnded, swept?.counters.startup.sweepMs], [120, 40]);
+    });
+    provider.startupHistory.stage('panelRevived', 200);
     const held: Record<string, number> = provider.startupHistory.stages;
     const captured = (
       provider.performanceDiagnostics(Date.now()) as {
@@ -37820,6 +37844,155 @@ test('a capture holds the early startup stages with the values of the startup hi
     owner.dispose();
     listener.mockRestore();
   }
+});
+
+// Counters that hold the refresh entries in progress, as the loop delay timer reads them.
+function refreshEntries() {
+  const active = new Map<number, string>();
+  const begun: string[] = [];
+  let next = 0;
+  return {
+    active: () => [...active.values()],
+    begun,
+    refreshBegan(reason: string) {
+      const id = ++next;
+      active.set(id, reason);
+      begun.push(reason);
+      return () => {
+        active.delete(id);
+      };
+    },
+  };
+}
+
+test('a refresh retires its diagnostic entry when its cleanup throws', async () => {
+  const entries = refreshEntries();
+  const provider = Object.assign(Object.create(PanelProvider.prototype), {
+    refreshReason: 'poll',
+    anyVisible: () => false,
+    performanceCounters: {
+      refreshBegan: entries.refreshBegan,
+      recordRefresh() {
+        throw new Error('cleanup failed');
+      },
+    },
+  });
+  await assert.rejects(PanelProvider.prototype.refresh.call(provider), /cleanup failed/);
+  assert.deepEqual([entries.begun, entries.active()], [['poll'], []]);
+});
+
+test('a refresh that the host abandons retires its diagnostic entry when its controller aborts', async () => {
+  const entries = refreshEntries();
+  const seen: string[][] = [];
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    refreshReason: 'watcher',
+    refreshGeneration: 0,
+    anyVisible: () => true,
+    completeSelectedWindow: async () => {},
+    drainCompressedRows() {},
+    runPendingRefresh() {},
+    scheduleDiscoveryContinuation() {},
+    performanceCounters: {
+      refreshBegan: entries.refreshBegan,
+      recordRefreshStage() {},
+
+      recordRefresh() {},
+      recordWork() {},
+    },
+    // The walk of an abandoned refresh stays blocked after the host aborts its controller.
+    allSessions() {
+      seen.push(entries.active());
+      provider.refreshController.abort();
+      seen.push(entries.active());
+      throw new Error('walk stopped');
+    },
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await PanelProvider.prototype.refresh.call(provider, true);
+  } finally {
+    warn.mockRestore();
+  }
+  assert.deepEqual(seen, [['watcher'], []]);
+  assert.deepEqual(entries.active(), []);
+});
+
+test('a discovery continuation retires its diagnostic entry when the host abandons it or its cleanup throws', async () => {
+  const entries = refreshEntries();
+  let release: (discovered: boolean) => void = () => {};
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    dispatchDiscoveryPending: true,
+    refreshGeneration: 0,
+    anyVisible: () => true,
+    catalog: { sessions: [] },
+    repositoryScopeReady: true,
+    drainCompressedRows() {},
+    runPendingRefresh() {},
+    scheduleDiscoveryContinuation() {},
+    prepareClaudeChildren: () => new Promise<boolean>((resolve) => (release = resolve)),
+    performanceCounters: {
+      refreshBegan: entries.refreshBegan,
+      recordRefresh() {
+        throw new Error('cleanup failed');
+      },
+    },
+  });
+  const abandoned = provider.continueDiscovery();
+  assert.deepEqual(entries.active(), ['discovery-continuation']);
+  provider.refreshController.abort();
+  assert.deepEqual(entries.active(), []);
+  release(false);
+  await assert.rejects(abandoned, /cleanup failed/);
+  const settled = provider.continueDiscovery();
+  assert.deepEqual(entries.active(), ['discovery-continuation']);
+  release(false);
+  await assert.rejects(settled, /cleanup failed/);
+  assert.deepEqual([entries.begun.length, entries.active()], [2, []]);
+});
+
+test('a provider whose construction fails disposes its counters', () => {
+  const state = path.join(tempDir('malformed-measurement-state-'), 'state.json');
+  fs.writeFileSync(state, '{');
+  const saved = [MEASUREMENT_ENVIRONMENT.blockAgents, MEASUREMENT_ENVIRONMENT.state].map(
+    (name) => [name, process.env[name]] as const,
+  );
+  process.env[MEASUREMENT_ENVIRONMENT.blockAgents] = '1';
+  process.env[MEASUREMENT_ENVIRONMENT.state] = state;
+  const disposed = vi.spyOn(PanelPerformanceCounters.prototype, 'dispose');
+  try {
+    assert.throws(() => new PanelProvider('', {} as vscode.Uri), SyntaxError);
+    assert.equal(disposed.mock.calls.length, 1);
+  } finally {
+    disposed.mockRestore();
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('the deferred snapshot sweep passes its end and its duration to the panel, and a sweep that throws passes nothing', () => {
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  sourceMatch(declarationSource(extensionSource, 'activate'), /setTimeout\(\(\) => sweepSnapshots\(root, panel\), 0\)/);
+  const compiled = ts.transpileModule(declarationSource(extensionSource, 'sweepSnapshots'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const clock = { at: 100 };
+  const sweep = (fails: boolean) => {
+    const notes: number[][] = [];
+    const sweepSnapshots = new Function('sweepOldSessions', 'performance', `${compiled}\nreturn sweepSnapshots;`)(
+      (root: string) => {
+        assert.equal(root, 'sessions');
+        clock.at += 40;
+        if (fails) throw new Error('unreadable folder');
+      },
+      { now: () => clock.at },
+    );
+    sweepSnapshots('sessions', { noteSweep: (durationMs: number, at: number) => notes.push([durationMs, at]) });
+    return notes;
+  };
+  assert.deepEqual(sweep(false), [[40, 140]]);
+  assert.deepEqual(sweep(true), []);
 });
 
 test('host health distinguishes retained tabs from actual provider attachments and readiness', () => {

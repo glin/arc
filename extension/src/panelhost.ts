@@ -4204,138 +4204,146 @@ export class PanelProvider implements vscode.Disposable {
     private readonly legacyDerivedCacheFile?: string,
     private readonly previousDerivedCacheFile?: string,
   ) {
-    this.editorIconPaths = {
-      light: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-light.svg'),
-      dark: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-dark.svg'),
-    };
-    this.performanceOutput = performanceOutput ?? null;
-    this.responseRates = savedResponseRates(this.memento?.get(STORED_STATE_KEYS.responseRates));
-    this.repositoryScope = this.createRepositoryScope(nodeGitRunner());
-    // A transcript append can record a final response that a turn Claude started by itself waits for.
-    this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) => {
-      this.runPendingWatch(event);
-      this.settleRecordedReplies();
-    });
-    this.projectSpendSaveScheduler = this.newProjectSpendSaveScheduler();
-    this.compressedLoadPending = !!this.derivedCacheFile;
-    const cached = this.derivedCacheFile ? loadDerivedCache(this.derivedCacheFile, this.derivedCacheImports) : null;
-    if (cached) {
-      this.adoptionsUnsettled = new Map(
-        [...(cached.unsettledAdoptions ?? [])].map(([plain, twin]) => [plain, { twin, row: null, running: false }]),
-      );
-      this.titles = cached.titles;
-      // Cached negative answers require current classifier evidence after restart.
-      for (const [file, entry] of this.titles) {
-        if (entry.agentRun === false) this.titles.set(file, { ...entry, agentRun: null, foldedLabel: undefined });
-      }
-      this.claudeChildReferenceEntries = cached.claudeChildReferences;
-      this.discoveryCheckpoint = cached.discovery;
-      this.relationshipRejections = [...(cached.relationshipRejections?.keys() ?? [])];
-      for (const [reason, count] of Object.entries(cached.reuse?.relationshipRejected ?? {}))
-        this.performanceCounters?.recordWork?.(`relationshipLoadRejected:${reason}`, count);
-      this.savedLinks = cached.links;
-      this.savedLinksMalformed = cached.linksMalformed === true;
-      this.savedPromptScans = cached.promptScans ?? new Map();
-      for (const [file, opening] of cached.claudeOpenings?.parents ?? [])
-        this.cwds.set(file, { ...opening, saved: true });
-      this.savedChildOpenings = cached.claudeOpenings?.children ?? null;
-      this.carriedNames = cached.carriedNames;
-      this.commitRepositories.load(cached.commitRepositories ?? []);
-      this.derivedMigrationPending = cached.migrationPending === true;
-      this.derivedMigrationNeedsOpenings = this.derivedMigrationPending && cached.codexMetas.size > 0;
-      if (this.derivedMigrationPending) this.derivedCacheCheckpointState.markChanged(true);
-    }
-    if (this.derivedCacheFile) {
-      const loaded = loadSavedSpendSources(this.spendSourcesFile(this.derivedCacheFile));
-      this.savedSpendSources = loaded.sources;
-      this.savedSpendSourcesRefused = loaded.refused;
-    }
-    this.startupCache = {
-      file: this.derivedCacheFile ?? null,
-      generation: METADATA_GENERATIONS,
-      relationshipGeneration: CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
-      reuse: cached?.reuse ?? { reason: 'unconfigured' },
-      loadedTitles: cached?.titles.size ?? 0,
-      loadedRelationships: cached?.claudeChildReferences.size ?? 0,
-      migration: this.derivedMigrationPending ? 'unsaved' : 'unneeded',
-    };
-    if (startupDirectory)
-      this.startupHistory = new StartupHistory(
-        startupDirectory,
-        () => ({
-          workspaceRoots: this.repositoryScopeRoots,
-          selectedSession: this.showing,
-          cache: this.startupCache,
-          artifact: this.startupArtifact,
-          counters: this.performanceCounters.snapshot(),
-          worker: this.progressiveWorker.snapshot(),
-          workerTransport: {
-            ...this.progressiveWorker.transport,
-            byteScope: this.diagnostics.enabled() ? 'JSON content proxy, not native transport bytes' : 'not measured',
-          },
-          knownSources: this.claudeParents?.length ?? 0,
-          representedSourceBytes: this.claudeParents?.reduce((sum, row) => sum + row.size, 0) ?? 0,
-        }),
-        undefined,
-        activationAt,
-        (stage, at) => this.performanceCounters.adoptStartupStage(stage, at),
-      );
-    if (startupDirectory && this.extensionUri.fsPath)
-      void readStartupArtifact(path.join(this.extensionUri.fsPath, 'dist')).then((identity) => {
-        this.startupArtifact = identity;
+    // The counters start their loop delay timer before this body runs. A constructor that throws disposes them, because
+    // no owner registers a provider that failed to construct.
+    try {
+      this.editorIconPaths = {
+        light: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-light.svg'),
+        dark: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-dark.svg'),
+      };
+      this.performanceOutput = performanceOutput ?? null;
+      this.responseRates = savedResponseRates(this.memento?.get(STORED_STATE_KEYS.responseRates));
+      this.repositoryScope = this.createRepositoryScope(nodeGitRunner());
+      // A transcript append can record a final response that a turn Claude started by itself waits for.
+      this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) => {
+        this.runPendingWatch(event);
+        this.settleRecordedReplies();
       });
-    if (this.codexOpeningsFile) {
-      const openings = codexOpeningsAtStartup(this.codexOpeningsFile, cached?.codexMetas);
-      this.codexMetas.load(openings.rows);
-      this.savedCodexOpeningFiles = [...this.codexMetas.keys()];
-      this.codexOpenings = new CodexOpeningsWriter(this.codexOpeningsFile, this.codexMetas, openings.seeded, () => {
-        if (this.derivedMigrationPending) this.checkpointDerivedCache();
-      });
-      // Save seeded opening records even when the first walk finds no new entries.
-      if (openings.seeded) {
-        this.derivedCacheCheckpointState.markChanged(true);
+      this.projectSpendSaveScheduler = this.newProjectSpendSaveScheduler();
+      this.compressedLoadPending = !!this.derivedCacheFile;
+      const cached = this.derivedCacheFile ? loadDerivedCache(this.derivedCacheFile, this.derivedCacheImports) : null;
+      if (cached) {
+        this.adoptionsUnsettled = new Map(
+          [...(cached.unsettledAdoptions ?? [])].map(([plain, twin]) => [plain, { twin, row: null, running: false }]),
+        );
+        this.titles = cached.titles;
+        // Cached negative answers require current classifier evidence after restart.
+        for (const [file, entry] of this.titles) {
+          if (entry.agentRun === false) this.titles.set(file, { ...entry, agentRun: null, foldedLabel: undefined });
+        }
+        this.claudeChildReferenceEntries = cached.claudeChildReferences;
+        this.discoveryCheckpoint = cached.discovery;
+        this.relationshipRejections = [...(cached.relationshipRejections?.keys() ?? [])];
+        for (const [reason, count] of Object.entries(cached.reuse?.relationshipRejected ?? {}))
+          this.performanceCounters?.recordWork?.(`relationshipLoadRejected:${reason}`, count);
+        this.savedLinks = cached.links;
+        this.savedLinksMalformed = cached.linksMalformed === true;
+        this.savedPromptScans = cached.promptScans ?? new Map();
+        for (const [file, opening] of cached.claudeOpenings?.parents ?? [])
+          this.cwds.set(file, { ...opening, saved: true });
+        this.savedChildOpenings = cached.claudeOpenings?.children ?? null;
+        this.carriedNames = cached.carriedNames;
+        this.commitRepositories.load(cached.commitRepositories ?? []);
+        this.derivedMigrationPending = cached.migrationPending === true;
+        this.derivedMigrationNeedsOpenings = this.derivedMigrationPending && cached.codexMetas.size > 0;
+        if (this.derivedMigrationPending) this.derivedCacheCheckpointState.markChanged(true);
       }
+      if (this.derivedCacheFile) {
+        const loaded = loadSavedSpendSources(this.spendSourcesFile(this.derivedCacheFile));
+        this.savedSpendSources = loaded.sources;
+        this.savedSpendSourcesRefused = loaded.refused;
+      }
+      this.startupCache = {
+        file: this.derivedCacheFile ?? null,
+        generation: METADATA_GENERATIONS,
+        relationshipGeneration: CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
+        reuse: cached?.reuse ?? { reason: 'unconfigured' },
+        loadedTitles: cached?.titles.size ?? 0,
+        loadedRelationships: cached?.claudeChildReferences.size ?? 0,
+        migration: this.derivedMigrationPending ? 'unsaved' : 'unneeded',
+      };
+      if (startupDirectory)
+        this.startupHistory = new StartupHistory(
+          startupDirectory,
+          () => ({
+            workspaceRoots: this.repositoryScopeRoots,
+            selectedSession: this.showing,
+            cache: this.startupCache,
+            artifact: this.startupArtifact,
+            counters: this.performanceCounters.snapshot(),
+            worker: this.progressiveWorker.snapshot(),
+            workerTransport: {
+              ...this.progressiveWorker.transport,
+              byteScope: this.diagnostics.enabled() ? 'JSON content proxy, not native transport bytes' : 'not measured',
+            },
+            knownSources: this.claudeParents?.length ?? 0,
+            representedSourceBytes: this.claudeParents?.reduce((sum, row) => sum + row.size, 0) ?? 0,
+          }),
+          undefined,
+          activationAt,
+          (stage, at) => this.performanceCounters.adoptStartupStage(stage, at),
+        );
+      if (startupDirectory && this.extensionUri.fsPath)
+        void readStartupArtifact(path.join(this.extensionUri.fsPath, 'dist')).then((identity) => {
+          this.startupArtifact = identity;
+        });
+      if (this.codexOpeningsFile) {
+        const openings = codexOpeningsAtStartup(this.codexOpeningsFile, cached?.codexMetas);
+        this.codexMetas.load(openings.rows);
+        this.savedCodexOpeningFiles = [...this.codexMetas.keys()];
+        this.codexOpenings = new CodexOpeningsWriter(this.codexOpeningsFile, this.codexMetas, openings.seeded, () => {
+          if (this.derivedMigrationPending) this.checkpointDerivedCache();
+        });
+        // Save seeded opening records even when the first walk finds no new entries.
+        if (openings.seeded) {
+          this.derivedCacheCheckpointState.markChanged(true);
+        }
+      }
+      const stored =
+        process.env[MEASUREMENT_ENVIRONMENT.blockAgents] === '1' && process.env[MEASUREMENT_ENVIRONMENT.state]
+          ? JSON.parse(fs.readFileSync(process.env[MEASUREMENT_ENVIRONMENT.state]!, 'utf8'))
+          : this.memento?.get(STATE_KEY);
+      // Remove abandoned provisional-session labels before normalization.
+      // Normalization also runs during writes, when active drafts must retain their labels.
+      this.saved = normalizePanelState(withSweptDraftLabels(stored));
+      restoreInitialSessionNames(this.saved.initialNames ?? {});
+      // Initialize the unread floor only when the workspace has no saved state. Existing work then starts as read.
+      // Save the floor immediately so reopening the window does not mark intervening turns as read.
+      if (stored === undefined) {
+        this.saved.since = Date.now();
+        void this.persistHostState().catch(() => {});
+      }
+      this.readOwner();
+      // Restore rail visibility before the first payload. The panel also posts its saved state on load.
+      this.hidden = new Set(this.saved.hidden);
+      this.pinnedTop = new Set(this.saved.pinnedTop);
+      // Restore the selected session before a ready host requests its first window.
+      this.showing = this.saved.showing || null;
+      // Copy restored drafts so typing does not mutate saved state before rememberDrafts runs.
+      this.drafts = { ...this.saved.drafts };
+      // Restore submitted prompts that the transcript has not recorded yet.
+      this.sentPrompts = restoredSentPrompts(this.saved);
+      this.storedSentPrompts = JSON.stringify(this.saved.sentPrompts ?? {});
+      // Restore sessions started here before metadata classifies their agent runs.
+      this.startedHere = new Set(this.saved.started);
+      this.assets = normalizePromptAssetBook(this.saved.assets);
+      this.queues = normalizeQueuedSubmissions(this.saved.queues);
+      this.draftCommentIds = normalizeDraftCommentIds(this.saved.draftCommentIds);
+      this.pendingQueueDrains = new Set(Object.keys(this.queues));
+      this.wireEditorListeners();
+      if (this.derivedMigrationPending) this.checkpointDerivedCache();
+      this.startupHistory?.stage('providerConstructed');
+    } catch (error) {
+      this.performanceCounters.dispose();
+      throw error;
     }
-    const stored =
-      process.env[MEASUREMENT_ENVIRONMENT.blockAgents] === '1' && process.env[MEASUREMENT_ENVIRONMENT.state]
-        ? JSON.parse(fs.readFileSync(process.env[MEASUREMENT_ENVIRONMENT.state]!, 'utf8'))
-        : this.memento?.get(STATE_KEY);
-    // Remove abandoned provisional-session labels before normalization.
-    // Normalization also runs during writes, when active drafts must retain their labels.
-    this.saved = normalizePanelState(withSweptDraftLabels(stored));
-    restoreInitialSessionNames(this.saved.initialNames ?? {});
-    // Initialize the unread floor only when the workspace has no saved state. Existing work then starts as read.
-    // Save the floor immediately so reopening the window does not mark intervening turns as read.
-    if (stored === undefined) {
-      this.saved.since = Date.now();
-      void this.persistHostState().catch(() => {});
-    }
-    this.readOwner();
-    // Restore rail visibility before the first payload. The panel also posts its saved state on load.
-    this.hidden = new Set(this.saved.hidden);
-    this.pinnedTop = new Set(this.saved.pinnedTop);
-    // Restore the selected session before a ready host requests its first window.
-    this.showing = this.saved.showing || null;
-    // Copy restored drafts so typing does not mutate saved state before rememberDrafts runs.
-    this.drafts = { ...this.saved.drafts };
-    // Restore submitted prompts that the transcript has not recorded yet.
-    this.sentPrompts = restoredSentPrompts(this.saved);
-    this.storedSentPrompts = JSON.stringify(this.saved.sentPrompts ?? {});
-    // Restore sessions started here before metadata classifies their agent runs.
-    this.startedHere = new Set(this.saved.started);
-    this.assets = normalizePromptAssetBook(this.saved.assets);
-    this.queues = normalizeQueuedSubmissions(this.saved.queues);
-    this.draftCommentIds = normalizeDraftCommentIds(this.saved.draftCommentIds);
-    this.pendingQueueDrains = new Set(Object.keys(this.queues));
-    this.wireEditorListeners();
-    if (this.derivedMigrationPending) this.checkpointDerivedCache();
-    this.startupHistory?.stage('providerConstructed');
   }
 
-  // The snapshot sweep of activation returned. Its end and its duration reach the startup history and the counters.
+  // The snapshot sweep of activation returned. Its end and its duration reach the startup history and the counters. The
+  // counters take the duration first, so the startup record that the end writes carries it.
   noteSweep(durationMs: number, at = performance.now()): void {
-    this.startupHistory?.stage('sweepEnded', at);
     this.performanceCounters.recordSweep(durationMs);
+    this.startupHistory?.stage('sweepEnded', at);
   }
 
   dispose(): void {
@@ -11770,7 +11778,6 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     const refreshStarted = performance.now();
-    const refreshEnded = this.performanceCounters.refreshBegan?.(this.refreshReason);
     const previousSelection = this.previousSelection;
     const refreshReason = this.refreshReason;
     const checkCommits = refreshReason !== 'commit-repositories';
@@ -11793,6 +11800,8 @@ export class PanelProvider implements vscode.Disposable {
       if (owedServing) this.serveOwedWalk(owedServing, generation);
       owedServing = null;
     };
+    // The entry of the refresh ends first in the `finally`, or when the host abandons the refresh and aborts its controller.
+    const refreshEnded = this.performanceCounters.refreshBegan(refreshReason);
     try {
       if (!this.anyVisible()) {
         return;
@@ -11906,6 +11915,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       generation = selectedOnly ? this.refreshGeneration : ++this.refreshGeneration;
       controller = new AbortController();
+      controller.signal.addEventListener('abort', refreshEnded, { once: true });
       if (!selectedOnly) {
         this.claimCatalogRefresh(controller);
       }
@@ -13080,6 +13090,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       console.warn('Arc: session reading failed.', error);
     } finally {
+      refreshEnded();
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
       // starts of a newer refresh keeps them.
       const carried = controller && this.carriedStarts?.get(controller.signal);
@@ -13099,7 +13110,6 @@ export class PanelProvider implements vscode.Disposable {
       if (selectedOnly && --this.selectedRefreshes === 0) this.drainCompressedRows();
       const owned = !selectedOnly && controller !== null && this.releaseCatalogRefresh(controller);
       this.performanceCounters.recordRefresh(refreshReason, performance.now() - refreshStarted);
-      refreshEnded?.();
       this.health?.observe('refresh', performance.now() - refreshStarted);
       // Run triggers retained during opening reads even when refresh ended before acquiring its controller.
       if (owned || (primed && !this.refreshController)) {
@@ -13660,7 +13670,6 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     const started = performance.now();
-    const continuationEnded = this.performanceCounters.refreshBegan?.('discovery-continuation');
     // The continuation keeps the refresh generation, so a selection refresh in flight stays current. A catalog refresh that
     // replaces the continuation moves the generation. A reply then still saves its checkpoint, but it changes no catalog.
     const generation = this.refreshGeneration;
@@ -13668,6 +13677,10 @@ export class PanelProvider implements vscode.Disposable {
     this.claimCatalogRefresh(controller);
     this.discoveryContinuation = controller;
     let refresh = false;
+    // The entry of the continuation ends first in the `finally`, or when the host abandons the continuation and aborts its
+    // controller.
+    const continuationEnded = this.performanceCounters.refreshBegan('discovery-continuation');
+    controller.signal.addEventListener('abort', continuationEnded, { once: true });
     try {
       if (!this.dispatchDiscoveryPending) {
         // Settled members publish meanwhile. A catalog refresh draws a moved dispatched figure. While replies ask for more,
@@ -13703,11 +13716,11 @@ export class PanelProvider implements vscode.Disposable {
       }
       console.warn('Arc: session reading failed.', error);
     } finally {
+      continuationEnded();
       const owned = this.releaseCatalogRefresh(controller);
       if (this.discoveryContinuation === controller) this.discoveryContinuation = null;
       this.keptContinuations?.delete(controller);
       this.performanceCounters.recordRefresh('discovery-continuation', performance.now() - started);
-      continuationEnded?.();
       if (owned && refresh) {
         // The follow-up refresh runs before a waiting request. It accepts a complete reply before any further request, and it
         // sends the next request itself after a reply that added a started session.

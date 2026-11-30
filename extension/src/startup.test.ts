@@ -3622,7 +3622,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
       railOrder = []; boxText = {}; sessionRows = [{ id: 'selected', agentKey: 'claude' }]; refreshGeneration = 0; refreshController = null;
       refreshUsageHandler = null; initialCatalogRefreshPending = false; initialCatalogRefreshRequested = false;
       progressiveWorker = { stop() {} };
-      performanceCounters = { recordRowPost() {}, recordRowsGap() {}, recordWork() {}, recordWatcherOperation() {}, registerPanel() {}, releasePanel() {}, recordStartup() {}, recordMessage() {}, recordRefresh() {}, recordRefreshStage() {}, dispose() {} };
+      performanceCounters = { recordRowPost() {}, recordRowsGap() {}, recordWork() {}, recordWatcherOperation() {}, registerPanel() {}, releasePanel() {}, recordStartup() {}, recordMessage() {}, recordRefresh() {}, refreshBegan() { return () => {}; }, recordRefreshStage() {}, dispose() {} };
       poll = null; watching = true; codexStats = null; pendingWatch = new Map(); watchScheduler = { cancel() {} };
       watchDirectories() {}
       pendingRefresh = null; showing = 'selected'; repositoryScopeReady = true; repositoryScopeRoots = ['project']; awaitingSessionRecords = {}; newDrafts = {}; selectionGeneration = 0; selectionWork = null; selectionFailures = new Map();
@@ -4062,7 +4062,7 @@ function completeDiscoveryHarness(
       posts = []; markStartedPresses() {} postAcceptedResponses() {}
       post(message) { this.posts.push(message); return Promise.resolve(); }
       progressiveWorker = { run() { return Promise.resolve(null); }, yieldDiscovery() {} };
-      performanceCounters = { recordRowPost() {}, recordRowsGap() {}, recordWork() {}, recordWatcherOperation() {}, recordMessage() {}, recordRefresh() {}, recordRefreshStage() {}, recordStartup() {}, dispose() {} };
+      performanceCounters = { recordRowPost() {}, recordRowsGap() {}, recordWork() {}, recordWatcherOperation() {}, recordMessage() {}, recordRefresh() {}, refreshBegan() { return () => {}; }, recordRefreshStage() {}, recordStartup() {}, dispose() {} };
       warnedMessageBudgets = new Set(); performanceOutput = null; icons = { fontFaces() { return []; } };
       diagnostics = { log() {}, warn() {}, file() { return null; }, enabled() { return false; } };
       get showing() { return this._showing; }
@@ -4429,7 +4429,10 @@ function metadataHarness(
   let restore = '';
   let drawing = '';
   if (derivedCacheFile) {
-    const statements = owner.members.find(ts.isConstructorDeclaration)?.body?.statements ?? [];
+    // The constructor body runs inside a `try` that disposes the counters when it throws.
+    const statements = (owner.members.find(ts.isConstructorDeclaration)?.body?.statements ?? []).flatMap((statement) =>
+      ts.isTryStatement(statement) ? [...statement.tryBlock.statements] : [statement],
+    );
     const at = statements.findIndex((statement) =>
       statement.getText(file).startsWith('const cached = this.derivedCacheFile ? loadDerivedCache('),
     );
@@ -34348,7 +34351,9 @@ function derivedCacheMigrationHarness(
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
   );
   assert.ok(owner);
+  // The constructor body runs inside a `try` that disposes the counters when it throws.
   const statements = (owner.members.find(ts.isConstructorDeclaration)?.body?.statements ?? [])
+    .flatMap((statement) => (ts.isTryStatement(statement) ? [...statement.tryBlock.statements] : [statement]))
     .map((statement) => statement.getText(file))
     .filter(
       (text) =>
