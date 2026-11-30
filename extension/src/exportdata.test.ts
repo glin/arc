@@ -223,7 +223,7 @@ test('export capture retains child advisor usage origins beside executor spend',
   );
   assert.equal(saved.agents[0].spend[1].usage.input, 44_807);
 });
-function claudeTurn(id: string, second = 0, finished = true, sidechain = false): object[] {
+function claudeTurn(id: string, second = 0, finished = true, sidechain = false, model = 'claude-sonnet-4-5'): object[] {
   return [
     record('user', second, {
       uuid: `${id}-p`,
@@ -239,7 +239,7 @@ function claudeTurn(id: string, second = 0, finished = true, sidechain = false):
       message: {
         id: `${id}-a`,
         role: 'assistant',
-        model: 'claude-sonnet-4-5',
+        model,
         ...(finished ? { stop_reason: 'end_turn' } : {}),
         content: [{ type: 'text', text: `answer ${id}` }],
         usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 30 },
@@ -283,7 +283,7 @@ function codexTurn(id: string, second = 0, finished = true): object[] {
     ...(finished ? [record('event_msg', second + 2, { payload: { type: 'task_complete', turn_id: id } })] : []),
   ];
 }
-function fixture() {
+function fixture(rootRecords = claudeTurn('root')) {
   const directory = tempDir('export-capture-');
   const claude = path.join(directory, 'projects');
   const codex = path.join(directory, 'sessions');
@@ -296,7 +296,7 @@ function fixture() {
     fs.writeFileSync(file, records.map((item) => JSON.stringify(item)).join('\n') + (newline ? '\n' : ''));
     return file;
   };
-  const root = write(path.join(claude, 'project', 'root.jsonl'), claudeTurn('root'));
+  const root = write(path.join(claude, 'project', 'root.jsonl'), rootRecords);
   const claudeSession = (id: string, records = claudeTurn(id), project = 'external') =>
     write(path.join(claude, project, `${id}.jsonl`), records);
   const codexSession = (id: string, parent?: string, records = codexTurn(id)) =>
@@ -1870,14 +1870,27 @@ test('capturing a Codex parent includes its recorded background review on the ow
 });
 
 test('export captures represented catalog labels and retains own-tier facts without requiring them in version one', async () => {
-  const f = fixture();
+  const qualified = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+  const f = fixture([...claudeTurn('root'), ...claudeTurn('next', 3, true, false, qualified)]);
   const writer = await ExportTransaction.create(f.output);
   try {
     const capture = await captureSessionExport(
-      { ...f.options, modelLabels: { 'claude-sonnet-4-5': 'Catalog Sonnet', unrepresented: 'Unused' } },
+      {
+        ...f.options,
+        modelLabels: {
+          'global.anthropic.claude-sonnet-4-5': 'Catalog Sonnet',
+          'claude-haiku-4-5': 'Catalog Haiku',
+          unrepresented: 'Unused',
+        },
+      },
       writer,
     );
-    assert.deepEqual(capture.model.modelLabels, { 'claude-sonnet-4-5': 'Catalog Sonnet' });
+    assert.deepEqual(capture.model.modelLabels, {
+      'claude-sonnet-4-5': 'Catalog Sonnet',
+      'claude-haiku-4-5': 'Catalog Haiku',
+    });
+    const pages = await readPages(capture.model, writer);
+    assert.ok(pages.some((page) => page.turns.some((turn) => turn.model === qualified)));
     const model = 'gpt-6.1-sol';
     const source = turn({
       model,
