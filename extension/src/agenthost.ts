@@ -1042,6 +1042,36 @@ const AGENT_HOST_TIMER: AgentHostTimer = {
   clear: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
 
+// How often Arc asks again for MCP status that is still settling, and for how long. A settling
+// read measures its window from the child's opening exchange, a pending refresh from its first answer.
+const MCP_SETTLE_DELAY_MS = 250;
+const MCP_SETTLE_WINDOW_MS = 10_000;
+
+// Settles with the answer, or with undefined when `ms` passes first. A failure after that point is ignored.
+function answerWithin<T>(work: Promise<T>, timer: AgentHostTimer, ms: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const handle = timer.set(() => resolve(undefined), ms);
+    work.then(
+      (value) => {
+        timer.clear(handle);
+        resolve(value);
+      },
+      (error: unknown) => {
+        timer.clear(handle);
+        reject(error);
+      },
+    );
+  });
+}
+
+// The timer, clock, and caller check of a settling MCP status read on an idle child.
+export interface McpSettleOptions {
+  timer?: AgentHostTimer;
+  now?: () => number;
+  // The read stops asking again once this returns false.
+  current?: () => boolean;
+}
+
 // Frames complete JSON lines from arbitrary stdout chunks. Chunks can contain partial lines or several complete lines.
 export class LineReader {
   private buffer = '';
@@ -1284,6 +1314,10 @@ export class AgentSession {
   // The error the opening exchange failed on, kept whole for a caller that throws it.
   private openingFailure: Error | null = null;
   private ready = false;
+  // When the opening exchange completed, on the session clock.
+  private readyAt: number | null = null;
+  // The settling MCP status read in flight and the checks of the callers that share it.
+  private mcpSettling: { promise: Promise<McpServer[] | null>; callers: (() => boolean)[] } | null = null;
   private exited = false;
   private childTerminated = false;
   private disposePromise: Promise<void> | null = null;
@@ -1413,6 +1447,7 @@ export class AgentSession {
         this.commandOutcome = 'success';
       }
       this.ready = true;
+      this.readyAt = this.now();
     } catch (error) {
       this.openingFailure = error instanceof Error ? error : new Error(String(error));
       if (keepComponentRefusal && this.componentsRefused()) return;
@@ -2090,6 +2125,63 @@ export class AgentSession {
     return this.driver.mcpStatus ? await this.driver.mcpStatus() : null;
   }
 
+  // Claude can answer an empty MCP list until its claude.ai connectors load, shortly after the
+  // opening exchange. While the list is empty, this read asks a Claude child again every
+  // MCP_SETTLE_DELAY_MS until MCP_SETTLE_WINDOW_MS after that exchange. It returns the first
+  // nonempty list, or the last list once the window closes. A failed retry keeps the last list.
+  // An older child and a Codex child get one request. Concurrent callers share one read. A
+  // `fresh` caller starts its own read instead, so its answer comes from a request sent after the
+  // call, and later callers share that read. The read stops when the child exits or when no
+  // caller's `current` check still holds, and a stopped read returns null.
+  settledMcpStatus(
+    timer: AgentHostTimer,
+    current: () => boolean = () => true,
+    fresh = false,
+  ): Promise<McpServer[] | null> {
+    if (this.mcpSettling && !fresh) {
+      this.mcpSettling.callers.push(current);
+      return this.mcpSettling.promise;
+    }
+    const callers = [current];
+    const settling = {
+      callers,
+      promise: this.settleMcpStatus(timer, () => callers.some((caller) => caller())),
+    };
+    this.mcpSettling = settling;
+    const clear = () => {
+      if (this.mcpSettling === settling) this.mcpSettling = null;
+    };
+    settling.promise.then(clear, clear);
+    return settling.promise;
+  }
+
+  // Whether a settling MCP status read is in flight on this child.
+  mcpSettlingInFlight(): boolean {
+    return this.mcpSettling !== null;
+  }
+
+  // Milliseconds left in the settling window, or zero when this child gets no further request.
+  private mcpSettleRemaining(): number {
+    if (this.agent !== 'claude' || this.readyAt === null) return 0;
+    return Math.max(0, this.readyAt + MCP_SETTLE_WINDOW_MS - this.now());
+  }
+
+  private async settleMcpStatus(timer: AgentHostTimer, current: () => boolean): Promise<McpServer[] | null> {
+    let servers = await this.mcpStatus();
+    while (servers?.length === 0 && this.mcpSettleRemaining() > 0) {
+      if (this.exited || !current()) return null;
+      await new Promise<void>((resolve) => timer.set(resolve, MCP_SETTLE_DELAY_MS));
+      if (this.exited || !current()) return null;
+      const remaining = this.mcpSettleRemaining();
+      if (remaining === 0) break;
+      // A retry that gets no answer ends the read at the window end with the last list.
+      const next = await answerWithin(this.mcpStatus(), timer, remaining);
+      if (next === undefined) break;
+      if (next !== null) servers = next;
+    }
+    return servers;
+  }
+
   // Sets one server's enabled state when the driver exposes a toggle operation.
   async mcpToggle(serverName: string, enabled: boolean): Promise<void> {
     if (this.driver.mcpToggle) {
@@ -2448,12 +2540,14 @@ export class AgentSession {
 }
 
 // Reads MCP status through one idle child for an explicit reader request.
-// The CLI waits for server connections before answering this status request.
+// Claude can list a local server as pending before it connects, and can answer an empty list until
+// claude.ai connectors load, so the child stays open while its settling read asks again.
 // Returns null for an opening failure, a status failure, or an unavailable status operation.
 export async function askIdleMcp(
   plan: AgentPlan,
   spawner: Spawner,
   openingDeadlineMs: number = OPENING_DEADLINE_MS,
+  settle: McpSettleOptions = {},
 ): Promise<McpServer[] | null> {
   const session = new AgentSession(
     'idle-mcp',
@@ -2462,13 +2556,15 @@ export async function askIdleMcp(
     () => {},
     () => {},
     openingDeadlineMs,
+    undefined,
+    settle.now,
   );
   try {
     await session.start();
     if (session.state().lastError) {
       return null;
     }
-    return await session.mcpStatus();
+    return await session.settledMcpStatus(settle.timer ?? AGENT_HOST_TIMER, settle.current);
   } catch {
     return null;
   } finally {
@@ -2500,6 +2596,7 @@ export async function askIdleMcpChange(
   spawner: Spawner,
   changes: readonly McpChange[],
   openingDeadlineMs: number = OPENING_DEADLINE_MS,
+  settle: McpSettleOptions = {},
 ): Promise<McpChangeResult> {
   const session = new AgentSession(
     'idle-mcp-set',
@@ -2508,6 +2605,8 @@ export async function askIdleMcpChange(
     () => {},
     () => {},
     openingDeadlineMs,
+    undefined,
+    settle.now,
   );
   try {
     await session.start();
@@ -2528,7 +2627,7 @@ export async function askIdleMcpChange(
         failures.push(`${change.serverName} (${(error as Error).message})`);
       }
     }
-    const servers = await session.mcpStatus();
+    const servers = await session.settledMcpStatus(settle.timer ?? AGENT_HOST_TIMER, settle.current);
     return { servers, failures, refusal: '' };
   } catch (error) {
     return { servers: null, failures: [], refusal: (error as Error).message };
@@ -2592,7 +2691,7 @@ export async function askIdle(
     const commandOutcome = session.state().commandOutcome;
     options.onCommands?.(commands, commandOutcome);
     if (options.controls === false) return { usage: null, usageFailure: '', models: null, commands, commandOutcome };
-    // Exclude MCP status here because that read waits for server connections.
+    // Exclude MCP status here because that read asks again while claude.ai connectors load.
     // Account usage and model requests run independently through the same child.
     let usageFailure = '';
     let publishUsage = true;
@@ -3168,6 +3267,14 @@ export class McpBook {
     this.initialReadsInFlight.clear();
   }
 
+  // Ends the initial read in flight for every owner except `kept`, and leaves each ended owner eligible
+  // for another initial read.
+  leaveInitialReads(kept: string | null): void {
+    for (const owner of [...this.initialReadsInFlight.keys()]) {
+      if (owner !== kept) this.change(owner);
+    }
+  }
+
   noteSilent(agent: string, revision: number): void {
     this.finishInitialRead(agent, revision, true);
   }
@@ -3244,8 +3351,8 @@ export class McpPendingRefreshes {
   ) {
     this.timer = options.timer ?? AGENT_HOST_TIMER;
     this.now = options.now ?? Date.now;
-    this.delayMs = options.delayMs ?? 250;
-    this.deadlineMs = options.deadlineMs ?? 10_000;
+    this.delayMs = options.delayMs ?? MCP_SETTLE_DELAY_MS;
+    this.deadlineMs = options.deadlineMs ?? MCP_SETTLE_WINDOW_MS;
   }
 
   follow(
@@ -4035,12 +4142,32 @@ export class AgentHost {
       }
       let servers: McpServer[] | null = null;
       try {
-        servers = await sessions.get(keys[0])!.mcpStatus();
+        // A settling read started before the changes cannot answer for them.
+        servers = await this.settledMcpStatus(sessions.get(keys[0])!, undefined, true);
       } catch {
         /* Keep the last complete reading. */
       }
       return { failures, servers };
     });
+  }
+
+  // Reads `session`'s MCP status on the host timer, asking a newly started Claude child again while
+  // its list is empty. The read also stops when the host closes, when the child is targeted for
+  // retirement, or when an operation that retires the child waits for its exclusive activity.
+  settledMcpStatus(
+    session: AgentSession,
+    current: () => boolean = () => true,
+    fresh = false,
+  ): Promise<McpServer[] | null> {
+    return session.settledMcpStatus(
+      this.timer,
+      () =>
+        !this.disposed &&
+        !this.exclusiveActivityWaiters.has(session) &&
+        ![...this.targetedRetirements.keys()].some((key) => this.sessions.get(key) === session) &&
+        current(),
+      fresh,
+    );
   }
 
   // Opens or reuses a session and holds it through the operation that asked for it. The
@@ -4693,9 +4820,16 @@ export async function openDraftMcp(
   refreshes: McpPendingRefreshes,
   owner: string,
   publish: (servers: McpServer[]) => boolean,
+  current: () => boolean = () => true,
 ): Promise<boolean> {
+  // The first read settles through claude.ai connector loading. Pending refreshes ask once each.
   const read = () => host.withSessionActivity(key, plan, (session) => session.mcpStatus());
-  const servers = await read();
+  // A stopped read answers undefined, which the activity does not report as a closed session.
+  const servers = await host.withSessionActivity(
+    key,
+    plan,
+    async (session) => (await host.settledMcpStatus(session, current)) ?? undefined,
+  );
   if (!servers || !publish(servers)) {
     return false;
   }

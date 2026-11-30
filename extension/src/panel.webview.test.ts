@@ -17069,6 +17069,19 @@ test('live process operations hold an AgentHost activity lease', () => {
     /withActivity\(key,[\s\S]*session\.mcpStatus\(/,
     'an MCP status read can outlive the process retirement guard',
   );
+  // Claude answers an empty MCP list until its claude.ai connectors load. These reads ask a young child again.
+  sourceMatch(
+    mcp,
+    /settle \|\| session\.mcpSettlingInFlight\(\)\s*\? host\.settledMcpStatus\(session, current\)\s*: session\.mcpStatus\(\)/,
+    'a settling MCP read keeps the empty answer Claude gives before its connectors load',
+  );
+  for (const call of [
+    'void readMcpFrom(key, undefined, true);',
+    'void readMcpFrom(mcpLive.key, resolvedMcpOwner, true);',
+    'await readMcpFrom(live.key, owner, true);',
+  ]) {
+    assert.ok(extensionSource.includes(call), `${call} keeps the empty answer Claude gives before its connectors load`);
+  }
   const sendAt = extensionSource.indexOf('panel.onSendPrompt = async');
   const send = extensionSource.slice(sendAt, extensionSource.indexOf('// Compaction is', sendAt));
   sourceMatch(

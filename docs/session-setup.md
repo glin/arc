@@ -42,6 +42,8 @@ Opening Servers reuses a running Claude draft child through pending server start
 
 Claude supports status, toggle, and reconnect. Codex supplies status only. Only `disabled` means off. Preserve unfamiliar states without treating them as disabled.
 
+Claude sometimes answers a status request with an empty list until its claude.ai connectors load, shortly after the child starts. When a Claude child answers an empty list within 10 seconds of its opening exchange, Arc asks again every 250 milliseconds until the list fills or that window closes. A failed retry keeps the last list. The read stops when the child exits or retires, or when no caller's check holds. Opening Servers again replaces the earlier caller of a read in flight, and a read that no caller still wants stops. Selecting another session stops the first read of a session that is not running. A stopped read leaves the server list unchanged. A turn-end read joins a read that is still asking, and otherwise sends one request. A refresh of pending servers stops at an empty list.
+
 Claude persists some MCP changes only during orderly shutdown. Close child input before killing an unresponsive process. Status reads started before a toggle cannot overwrite its result.
 
 [`agenthost.ts`](../extension/src/agenthost.ts) owns MCP discovery and child shutdown. Authentication and server configuration have no panel workflow.
