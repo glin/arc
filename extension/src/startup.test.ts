@@ -2744,6 +2744,10 @@ test('the receipt scan counters reach the report as count rows and an older base
     const shown = kind === 'bytes' ? `${(value / 1024 / 1024).toFixed(1)} MiB` : value;
     assert.ok(table.includes(`| ${name} | not reported | ${shown} | n/a | report only | reported |`), name);
   }
+  // The complete render of the warm-up launch reaches the report as a time row.
+  const warm = compareResults([runnerResult()], [{ ...runnerResult(), warmUp: { completeRenderMs: 41_000 } }]);
+  const row = warm.find((measure) => measure.name === 'warmUpCompleteRenderMs');
+  assert.deepEqual([row?.kind, row?.baseline, row?.candidate, row?.reportOnly], ['time', null, 41_000, true]);
 });
 
 test('the counters that name why walks and passes ran reach the measures as report-only rows', () => {
@@ -2781,10 +2785,6 @@ test('the counters that name why walks and passes ran reach the measures as repo
       name,
     );
   }
-  // The complete render of the warm-up launch reaches the report as a time row.
-  const warm = compareResults([runnerResult()], [{ ...runnerResult(), warmUp: { completeRenderMs: 41_000 } }]);
-  const row = warm.find((measure) => measure.name === 'warmUpCompleteRenderMs');
-  assert.deepEqual([row?.kind, row?.baseline, row?.candidate, row?.reportOnly], ['time', null, 41_000, true]);
 });
 
 test('a launch whose readers read nothing reports 0 for every source, and an older build reports none', async () => {
