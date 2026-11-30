@@ -1745,6 +1745,8 @@ export class PanelProvider implements vscode.Disposable {
   private discoveryContinuation: AbortController | null = null;
   // Continuations that a repository scope change left running after they lost the refresh slot.
   private keptContinuations?: Set<AbortController>;
+  // The call that ends the diagnostic entry of each refresh and continuation, by its controller.
+  private refreshEntryEnds?: WeakMap<AbortController, () => void>;
   private pendingRefresh: RefreshRequest | null = null;
   private refreshDeadline: ReturnType<typeof setTimeout> | null = null;
   private refreshOverdue = false;
@@ -11851,6 +11853,9 @@ export class PanelProvider implements vscode.Disposable {
           void this.settleBackgroundColdPass(cold, priming, coldRoot, coldStartedAt);
         } else {
           let listed = false;
+          // The refresh waits on the pass before it owns a controller, so an abandon that aborts the pass also ends the
+          // entry of the refresh.
+          controller.signal.addEventListener('abort', refreshEnded, { once: true });
           try {
             const pass = await priming;
             // Mark cold-pass metadata for persistence because its reads precede the catalog's revision comparison.
@@ -11920,6 +11925,7 @@ export class PanelProvider implements vscode.Disposable {
       generation = selectedOnly ? this.refreshGeneration : ++this.refreshGeneration;
       controller = new AbortController();
       controller.signal.addEventListener('abort', refreshEnded, { once: true });
+      (this.refreshEntryEnds ??= new WeakMap()).set(controller, refreshEnded);
       if (!selectedOnly) {
         this.claimCatalogRefresh(controller);
       }
@@ -13610,8 +13616,11 @@ export class PanelProvider implements vscode.Disposable {
 
   // The catalog refresh slot. A catalog refresh requested while the slot is held waits behind its holder, and a holder
   // past the deadline is abandoned for the waiting request. A holder whose catalog walk runs at the deadline is not
-  // abandoned, and `walkCatalog` claims the slot again when the walk ends.
+  // abandoned, and `walkCatalog` claims the slot again when the walk ends. A holder that another controller replaces keeps
+  // running, and its diagnostic entry ends.
   private claimCatalogRefresh(controller: AbortController): void {
+    const replaced = this.refreshController;
+    if (replaced && replaced !== controller) this.refreshEntryEnds?.get(replaced)?.();
     this.refreshController = controller;
     this.refreshOverdue = false;
     if (this.refreshDeadline) {
@@ -13685,6 +13694,7 @@ export class PanelProvider implements vscode.Disposable {
     // controller.
     const continuationEnded = this.performanceCounters.refreshBegan('discovery-continuation');
     controller.signal.addEventListener('abort', continuationEnded, { once: true });
+    (this.refreshEntryEnds ??= new WeakMap()).set(controller, continuationEnded);
     try {
       if (!this.dispatchDiscoveryPending) {
         // Settled members publish meanwhile. A catalog refresh draws a moved dispatched figure. While replies ask for more,
