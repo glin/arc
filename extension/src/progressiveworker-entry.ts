@@ -361,6 +361,12 @@ interface ReceiptScan {
   passReads: Set<string>;
   // The launch that the store iterator reads, from its scope check to its final step.
   reading?: string;
+  // The token of the read of `reading` and of the read of `retry`. `readTokens` holds the token of the newest read of each
+  // launch in a read. Only a read whose token `readTokens` still holds applies its final step. A launch that leaves the scope
+  // drops its token, so each of its reads in progress applies nothing.
+  readingToken?: number;
+  retryToken?: number;
+  readTokens: Map<string, number>;
   // The listing whose names `rootNames` holds. Only a complete listing changes the key index.
   rootListing: ReceiptListing;
 }
@@ -372,6 +378,8 @@ interface ReceiptListing extends DispatchRootNames {
   index: string | null;
 }
 let receiptListings = 0;
+// The count of launch reads that receipt scans of the worker started. Each read takes the next count as its token.
+let receiptReadTokens = 0;
 function receiptListing(store: DispatchReceipts): ReceiptListing {
   return { names: new Map(), complete: false, order: ++receiptListings, index: store.keyIndexRevision() };
 }
@@ -411,13 +419,15 @@ function receiptLaunchSkipped(scan: ReceiptScan, launchId: string): boolean {
 }
 // Moves a launch of a scan between the skipped set and the read state. Every path that skips a launch, sends a skipped launch
 // to be read or records a read goes through it, so no launch is both skipped and visited. A skipped launch holds nothing
-// else in the scan: it owes no read, waits for no read, holds no link and never counts as deleted. `retry` takes a launch
+// else in the scan: it owes no read, waits for no read, holds no link, never counts as deleted, and no read of it in
+// progress applies its final step. `retry` takes a launch
 // out of the skipped set and sends it to be read again. `read` records the final step of a read. A launch counts as skipped
 // once each time it enters the skipped set, unless the scan recorded its read since the consumer last counted skips.
 function moveReceiptLaunch(scan: ReceiptScan, launchId: string, state: 'skipped' | 'retry' | 'read'): void {
   if (state === 'skipped') {
     if (!scan.skipped.has(launchId) && !scan.passReads.has(launchId)) scan.skips.add(launchId);
     scan.skipped.add(launchId);
+    scan.readTokens.delete(launchId);
     for (const held of [
       scan.launches,
       scan.references,
@@ -772,6 +782,9 @@ function reusedReceiptScan(
     retry: null,
     retryId: undefined,
     reading: undefined,
+    readingToken: undefined,
+    retryToken: undefined,
+    readTokens: new Map(),
     storeRead: false,
     competitionRefused: false,
     unproved: false,
@@ -2100,6 +2113,8 @@ async function execute(
             skip: (launchId) => {
               const skip = receiptLaunchSkipped(scan, launchId);
               scan.reading = skip ? undefined : launchId;
+              scan.readingToken = skip ? undefined : ++receiptReadTokens;
+              if (!skip) scan.readTokens.set(launchId, scan.readingToken!);
               return skip;
             },
           }),
@@ -2120,6 +2135,7 @@ async function execute(
           scopeRoots: JSON.stringify(epoch.repositoryRoots),
           skips: new Set(),
           passReads: new Set(),
+          readTokens: new Map(),
           rootListing: listing,
         };
         receiptScan = scan;
@@ -2206,6 +2222,8 @@ async function execute(
       }
       if (retryId !== undefined) {
         activeReceipts.retryId = retryId;
+        activeReceipts.retryToken = ++receiptReadTokens;
+        activeReceipts.readTokens.set(retryId, activeReceipts.retryToken);
         activeReceipts.retry = activeReceipts.store.relationship(
           retryId,
           () => activeReceipts.catalog,
@@ -2224,6 +2242,7 @@ async function execute(
         if (activeReceipts.retry) {
           activeReceipts.retry = null;
           activeReceipts.retryId = undefined;
+          activeReceipts.retryToken = undefined;
         } else {
           activeReceipts.storeRead = true;
           activeReceipts.reading = undefined;
@@ -2244,11 +2263,23 @@ async function execute(
         !(step.value.keyed === 'never' && receiptKeys.launches.get(launchId) === null)
       )
         pendingReceiptKeys.set(launchId, { store: activeReceipts.storeIdentity, keyed: step.value.keyed });
-      // A launch that left the scope during its read, by a scope change or a changed key index entry, records nothing of the
-      // read and publishes no link.
-      const left = launchId !== undefined && (!!step.value.skipped || receiptLaunchSkipped(activeReceipts, launchId));
+      // A read applies its final step only while it is the newest read of its launch. A read whose launch left the scope during
+      // it, by a scope change or a changed key index entry, applies nothing: no link, no deletion, no stop and no refusal. So
+      // does a read that a newer read of its launch replaced.
+      const token =
+        launchId === undefined || step.value.skipped
+          ? undefined
+          : retried
+            ? activeReceipts.retryToken
+            : activeReceipts.readingToken;
+      const superseded = token !== undefined && activeReceipts.readTokens.get(launchId!) !== token;
+      if (token !== undefined && !superseded) activeReceipts.readTokens.delete(launchId!);
+      const left =
+        !superseded &&
+        launchId !== undefined &&
+        (!!step.value.skipped || receiptLaunchSkipped(activeReceipts, launchId));
       if (left) moveReceiptLaunch(activeReceipts, launchId, 'skipped');
-      else if (launchId !== undefined) {
+      else if (launchId !== undefined && !superseded) {
         const identities = step.value.identities;
         // A launch that a reused scan sent to be read again counts when its read ends.
         const reused = activeReceipts.reuseRetries.get(launchId);
@@ -2281,13 +2312,14 @@ async function execute(
           ]);
         else activeReceipts.launches.delete(launchId);
       }
-      if (step.value.reference && !left) {
+      if (step.value.reference && !left && !superseded) {
         activeReceipts.references.set(launchId ?? `step-${activeReceipts.references.size}`, step.value.reference);
         activeReceipts.store.checkpointRelationships();
       }
-      if (step.value.refusal) activeReceipts.unproved = true;
-      if (step.value.refusal && ('launchId' in step.value.refusal || step.value.refusal.storeOpened))
-        activeReceipts.competitionRefused = true;
+      // A refusal of a launch counts only while the launch is in the scope. A refusal of the store listing always counts.
+      const refusal = left || superseded ? undefined : step.value.refusal;
+      if (refusal) activeReceipts.unproved = true;
+      if (refusal && ('launchId' in refusal || refusal.storeOpened)) activeReceipts.competitionRefused = true;
       receiptSteps++;
       if (++turnSteps >= RECEIPT_TURN_STEPS || windowReads.size > 0) {
         turnSteps = 0;

@@ -724,7 +724,8 @@ async function settledReceiptView(
   try {
     const { result, counts } = await settledReceiptReply(worker, catalog, roots, 1);
     if (options.indexed) await indexedReceiptKeys(home, options.indexed);
-    if (options.indexing) await indexingEnd(worker, catalog, roots, 1);
+    // A continuation of the settled reply can already count the indexing.
+    if (options.indexing) await indexingEnd(worker, catalog, roots, 1, 1 - counts.receiptKeyIndexings);
     const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
     return {
       view: {
@@ -771,7 +772,8 @@ async function settledReceiptReply(
 }
 // Sends discovery requests for `roots` after the request of `generation` until the replies count `needed` indexings that
 // reached their end. The worker reaches that end without a time limit of its own, and after it the key index of the pass
-// changes no more. Returns the generation of the last request.
+// changes no more. A caller whose earlier replies counted an indexing subtracts it from `needed`. Returns the generation of
+// the last request.
 async function indexingEnd(
   worker: ProgressiveWorker,
   catalog: import('./transcript').SessionFile[],
@@ -779,6 +781,7 @@ async function indexingEnd(
   generation: number,
   needed = 1,
 ): Promise<number> {
+  if (needed <= 0) return generation;
   let indexings = 0;
   await vi.waitFor(
     async () => {
@@ -1197,6 +1200,16 @@ const narrowReceiptRequest = (catalog: import('./transcript').SessionFile[], roo
   discoveryBytes: 32 * 1024,
 });
 
+// The worker source that posts `final-step` when the receipt scan takes the final step of a read of `launchId`.
+function finalStepProbe(code: string, launchId: string): string {
+  const step = 'const launchId = step.value.launchId;';
+  assert.equal(code.split(step).length - 1, 1, 'The final step of a receipt read did not match');
+  return code.replace(
+    step,
+    `${step}if (launchId === ${JSON.stringify(launchId)}) require('node:worker_threads').parentPort.postMessage({ repeatedCoverage: 'final-step' });`,
+  );
+}
+
 // The read of the launch of b takes more than one slice, because its receipt holds more bytes than one request grants. The
 // roots lose b while the read is in progress, and the launch then leaves the scan at its final step.
 test.each(['open', 'kept'] as const)(
@@ -1205,12 +1218,14 @@ test.each(['open', 'kept'] as const)(
     const two = twoRepositoryReceipts(`receipt-keys-reading-${variant}-`, 36 * 1024);
     await settledReceiptView(two.fx.home, two.catalog, [two.a, two.b], { indexed: [two.launchA, two.launchB] });
     const touched: string[] = [];
+    let finalSteps = 0;
     const worker = new ProgressiveWorker(
       `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}${fileCallProbe(two.launchB)}` +
-        narrowReceiptBudget(source),
+        finalStepProbe(narrowReceiptBudget(source), two.launchB),
       undefined,
       (message) => {
         if (message.startsWith('touched ')) touched.push(message);
+        if (message === 'final-step') finalSteps++;
       },
     );
     try {
@@ -1230,8 +1245,11 @@ test.each(['open', 'kept'] as const)(
       let changed = false;
       let skipped = 0;
       let reuses = 0;
+      // The final steps of reads of the launch of b before the roots change.
+      let stepsBefore = 0;
       let completed: ProgressiveResult | null = null;
       for (let pass = 0; pass < 200 && !completed; pass++) {
+        const before = finalSteps;
         const result = await worker.run(
           narrowReceiptRequest(two.catalog, changed ? [two.a] : [two.a, two.b]),
           generation++,
@@ -1241,10 +1259,13 @@ test.each(['open', 'kept'] as const)(
         const charges = (result.value as { charges?: import('./progressiveworker').DiscoveryCharges }).charges;
         skipped += charges?.receiptLaunchesSkippedByScope ?? 0;
         reuses += charges?.receiptScanReuses ?? 0;
+        if (!changed) stepsBefore += finalSteps - before;
         if (result.value.kind === 'claude-children' && !result.value.continuation) completed = result;
         else if (touched.length) changed = true;
       }
       assert.ok(changed, 'the scan completed before it read the launch of b');
+      if (variant === 'open')
+        assert.equal(stepsBefore, 0, 'the read of the launch of b ended before the roots changed');
       if (completed?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
       assert.equal(reuses, variant === 'kept' ? 1 : 0);
       assert.deepEqual(receiptParents(completed.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
@@ -1255,6 +1276,83 @@ test.each(['open', 'kept'] as const)(
   },
 );
 
+// The worker source whose receipt slice ends after the first metadata check of `file` by a receipt read, and again at the next
+// `holds` slice boundaries after it. So the read of the launch that checks the file stays in progress across requests. With
+// `refused`, each later opening of `file` fails with EACCES. The worker posts `transcript-checked` at the check.
+function pausedTranscriptRead(file: string, holds: number, refused: boolean): string {
+  const limit = 'receiptSteps >= RECEIPT_STEPS ||';
+  assert.equal(source.split(limit).length - 1, 1, 'The receipt step limit did not match');
+  const gate =
+    `const pauseFs=require('node:fs'),pausePort=require('node:worker_threads').parentPort;let pauseArmed=true,pauses=0;` +
+    `globalThis.receiptPause=()=>{if(pauses<1)return false;pauses--;return true};` +
+    `const pauseLstat=pauseFs.lstatSync;pauseFs.lstatSync=function(file,...rest){const stat=pauseLstat.call(this,file,...rest);` +
+    `if(pauseArmed&&String(file)===${JSON.stringify(file)}&&rest[0]?.bigint){pauseArmed=false;pauses=${1 + holds};pausePort.postMessage({repeatedCoverage:'transcript-checked'});}return stat};` +
+    `const pauseOpen=pauseFs.openSync;pauseFs.openSync=function(file,...rest){if(${refused}&&!pauseArmed&&String(file)===${JSON.stringify(file)}){const error=new Error('EACCES: permission denied');error.code='EACCES';throw error;}return pauseOpen.call(this,file,...rest)};`;
+  return gate + source.replace(limit, `${limit} globalThis.receiptPause() ||`);
+}
+
+// The main read of the launch of b checks its dispatched transcript and pauses. The roots then lose b. With `readmitted`, the
+// transcript grows and the roots take b back before the paused read resumes, so a read of b again verifies the unchanged
+// opening and links b. The paused read then finds the changed transcript. With `refused`, the paused read fails on a
+// permission error. Neither final step changes what the reply holds.
+test.each(['readmitted', 'refused'] as const)(
+  'a read of a launch whose root left the scope during it applies nothing at its final step, when the launch is %s',
+  async (variant) => {
+    const two = twoRepositoryReceipts(`receipt-keys-superseded-${variant}-`);
+    await settledReceiptView(two.fx.home, two.catalog, [two.a, two.b], { indexed: [two.launchA, two.launchB] });
+    const heard: string[] = [];
+    const worker = new ProgressiveWorker(
+      `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}` +
+        pausedTranscriptRead(two.inB.file, variant === 'readmitted' ? 1 : 0, variant === 'refused'),
+      undefined,
+      (message) => heard.push(message),
+    );
+    const request = (roots: string[]) => ({
+      kind: 'claude-children' as const,
+      parents: two.catalog,
+      catalog: two.catalog,
+      repositoryRoots: roots,
+      sliceReply: true as const,
+    });
+    let generation = 0;
+    let otherPassEnds = 0;
+    const run = async (roots: string[]) => {
+      const result = await worker.run(request(roots), ++generation, new AbortController().signal);
+      assert.ok(result);
+      otherPassEnds += (result.value as { charges?: { otherPassEnds?: number } }).charges?.otherPassEnds ?? 0;
+      return result;
+    };
+    try {
+      for (let pass = 0; !heard.includes('transcript-checked'); pass++) {
+        assert.ok(pass < 100, 'the scan never checked the dispatched transcript of b');
+        assert.notEqual((await run([two.a, two.b])).value.kind, 'claude-children', 'the scan completed first');
+      }
+      await run([two.a]);
+      const roots = variant === 'readmitted' ? [two.a, two.b] : [two.a];
+      if (variant === 'readmitted') fs.appendFileSync(two.inB.file, `${JSON.stringify({ type: 'ignored' })}\n`);
+      let completed: ProgressiveResult | null = null;
+      for (let pass = 0; pass < 100 && !completed; pass++) {
+        const result = await run(roots);
+        if (result.value.kind === 'claude-children' && !result.value.continuation) completed = result;
+      }
+      if (completed?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
+      assert.deepEqual(
+        receiptParents(completed.value.references),
+        [
+          [two.inA.sessionId, two.fx.parent.sessionId],
+          ...(variant === 'readmitted' ? [[two.inB.sessionId, two.fx.parent.sessionId]] : []),
+        ].sort(),
+      );
+      // A refusal that counts ends the pass and opens the next scan at the first store entry.
+      assert.equal(otherPassEnds, 0, 'a refusal ended the pass');
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
+// The indexing slices wait until the follow of a reused scan opens the store root. They run inside that opening, so the
+// merge with the file changes the key index entry while the scan is open.
 test('a skipped launch whose key index entry another window corrects is read before the reply completes', async () => {
   const two = twoRepositoryReceipts('receipt-keys-corrected-');
   const [a, b] = [two.a, two.b].map((folder) => ({
@@ -1271,36 +1369,39 @@ test('a skipped launch whose key index entry another window corrects is read bef
     )?.written,
   );
   const worker = new ProgressiveWorker(
-    `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}` + source,
+    `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}` + gatedIndexing(two.fx.receipts.root),
   );
   try {
     const first = await settledReceiptReply(worker, two.catalog, [two.a], 1);
     assert.deepEqual(receiptParents(first.result.value.references), []);
     assert.equal(first.counts.receiptLaunchesSkippedByScope, 2);
-    let generation = await indexingEnd(worker, two.catalog, [two.a], 1);
     // Another window writes the entry that a read of the launch of a finds. The store root then moves, so the next scan
-    // lists it again and the merge of its indexing takes the entry from the file.
+    // follows it.
     assert.ok(two.fx.receipts.writeKeyIndex(new Map([[two.launchA, a]]))?.written);
     ageReceiptStore(two.fx);
-    generation = await indexingEnd(worker, two.catalog, [two.a], generation);
-    const last = await settledReceiptReply(worker, two.catalog, [two.a], generation + 1);
-    assert.deepEqual(receiptParents(last.result.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+    const second = await settledReceiptReply(worker, two.catalog, [two.a], 2);
+    assert.deepEqual(receiptParents(second.result.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+    // The launch of b stays skipped, and the reply counts no launch that the first reply counted.
+    assert.equal(second.counts.receiptLaunchesSkippedByScope, 0);
   } finally {
     worker.stop();
   }
 });
 
-// The worker source whose indexing slices wait until the first file call on a launch after the second opening of the store
-// root, which a follow of a reused scan makes once its listing is complete. The held slices then run in that call.
-function gatedIndexing(store: string, launchId: string): string {
+// The worker source whose indexing slices wait until the first file call on `launchId` after the second opening of the store
+// root, which a follow of a reused scan makes. The held slices then run in that call. Without `launchId` they run in the
+// second opening itself, before the follow lists the root.
+function gatedIndexing(store: string, launchId?: string): string {
   const schedule = 'setImmediate(() => indexReceiptSlice(job));';
   assert.equal(source.split(schedule).length - 1, 2, 'The indexing schedule did not match');
+  const release = `{gateOpen=true;for(const callback of gateHeld.splice(0))callback();}`;
   const gate =
     `const gateFs=require('node:fs');const gateHeld=[];let gateOpens=0;let gateOpen=false;` +
     `globalThis.indexingGate=(callback)=>{if(gateOpen)return setImmediate(callback);gateHeld.push(callback)};` +
-    `const gateDir=gateFs.opendirSync;gateFs.opendirSync=function(file,...rest){if(String(file)===${JSON.stringify(store)})gateOpens++;return gateDir.call(this,file,...rest)};` +
+    `const gateDir=gateFs.opendirSync;gateFs.opendirSync=function(file,...rest){const dir=gateDir.call(this,file,...rest);if(String(file)===${JSON.stringify(store)})gateOpens++;` +
+    `if(${launchId === undefined}&&!gateOpen&&gateOpens>1)${release}return dir};` +
     `for(const name of ['lstatSync','statSync','openSync']){const original=gateFs[name];gateFs[name]=function(file,...rest){` +
-    `if(!gateOpen&&gateOpens>1&&String(file).includes(${JSON.stringify(launchId)})){gateOpen=true;for(const callback of gateHeld.splice(0))callback();}` +
+    `if(${launchId !== undefined}&&!gateOpen&&gateOpens>1&&String(file).includes(${JSON.stringify(launchId ?? '')}))${release}` +
     `return original.call(this,file,...rest)};}`;
   return gate + source.replaceAll(schedule, '(globalThis.indexingGate ?? setImmediate)(() => indexReceiptSlice(job));');
 }
@@ -1350,8 +1451,8 @@ test('a listing newer than the index file drops a launch that only the file hold
     `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}` + source,
   );
   try {
-    await settledReceiptReply(worker, two.catalog, [two.a, two.b], 1);
-    let generation = await indexingEnd(worker, two.catalog, [two.a, two.b], 1);
+    const first = await settledReceiptReply(worker, two.catalog, [two.a, two.b], 1);
+    let generation = await indexingEnd(worker, two.catalog, [two.a, two.b], 1, 1 - first.counts.receiptKeyIndexings);
     // Another window indexes a launch that the store does not hold. The store root then moves, so the next scan lists it.
     const ghost = 'abababab-1111-2222-3333-444444444444';
     assert.ok(
