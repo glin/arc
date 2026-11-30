@@ -557,7 +557,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
           timeout,
           '--build-cache',
           buildDirectory,
-          ...(side === 'candidate' ? warmUntil : []),
+          ...(side === 'candidate' ? [...warmUntil, '--require-key-index'] : []),
           ...(minimumFree != null ? ['--min-free-gb', minimumFree] : []),
           ...(warmCap != null ? ['--warm-cap-minutes', warmCap] : []),
           ...(args.includes('--keep') ? ['--keep'] : []),

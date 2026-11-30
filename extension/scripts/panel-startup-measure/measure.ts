@@ -71,6 +71,8 @@ let selectionRequested = false;
 let responseRequested = false;
 let expectedSelection: { session: string; key?: string; prompt?: string; summary?: string } | null = null;
 let soakRequested = false;
+// The launches of other repositories that a generated fixture names in `generated.expected.foreignLaunches`.
+let foreignLaunches = 0;
 // A warm-up hold reads its measures through the soak overlay.
 let warmUntilRequested = false;
 // The variables that the isolated editor driver keeps from the editor, loaded at startup.
@@ -121,6 +123,8 @@ export interface Options {
   countCompressed: string | null;
   minimumFreeGb: number;
   warmCapMinutes: number;
+  // A warm-up of a fixture with launches of other repositories that ends without the key index fails the run.
+  requireKeyIndex: boolean;
 }
 
 export interface WarmCondition {
@@ -192,6 +196,7 @@ export function readOptions(argv: string[]): Options {
     // 1.5 times the largest extension host peak working set that saved measurements record.
     minimumFreeGb: 5.4,
     warmCapMinutes: WARM_UNTIL_CAP_MS / 60_000,
+    requireKeyIndex: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -211,6 +216,10 @@ export function readOptions(argv: string[]): Options {
     }
     if (flag === '--keep') {
       options.keep = true;
+      continue;
+    }
+    if (flag === '--require-key-index') {
+      options.requireKeyIndex = true;
       continue;
     }
     if (value === undefined) {
@@ -530,6 +539,8 @@ function loadFixture(manifest: string): void {
   const live = liveDirectories(root);
   const raw = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   fixture = frozenFixturePaths(root, raw, live);
+  const expected = raw.generated?.expected?.foreignLaunches;
+  foreignLaunches = typeof expected === 'number' && expected > 0 ? expected : 0;
   const selected = sanitizeMeasurementState(JSON.parse(fs.readFileSync(fixture.state, 'utf8'))).showing;
   expectedSelection = typeof selected === 'string' ? { session: selected, ...raw.expectedSelection } : null;
   if (!expectedSelection || expectedSelection.session !== selected)
@@ -858,9 +869,12 @@ export function outcomeOf(
   };
 }
 
-// Editor launch failure state. A successful CLI exit leaves the measured window running.
+// Editor launch failure state and the time of the failure. A successful CLI exit leaves the measured window running.
+// The runner sees only the launcher process, so a launcher that exits 0 after it opens the window hides a later crash
+// of the editor.
 interface Launch {
   failure: string | null;
+  failedAt?: number | null;
 }
 
 // Launches an isolated editor window through its CLI and releases the launcher process.
@@ -870,7 +884,7 @@ function launchEditor(
   profile = USER_DATA,
   run: string = MEASUREMENT_RUN,
 ): Launch {
-  const launch: Launch = { failure: null };
+  const launch: Launch = { failure: null, failedAt: null };
   const prefix = profile === USER_DATA ? '' : 'warm-';
   const shell = process.platform === 'win32';
   const args = [
@@ -909,6 +923,7 @@ function launchEditor(
     );
   receipt(null, null);
   child.on('error', (error: Error) => {
+    launch.failedAt = Date.now();
     launch.failure = `The editor did not start: ${error.message}`;
     receipt(null, null, error.message);
   });
@@ -917,6 +932,7 @@ function launchEditor(
     if (code === 0) {
       return;
     }
+    launch.failedAt = Date.now();
     launch.failure = `The editor exited with ${signal ?? String(code)} before the run finished.`;
   });
   child.unref();
@@ -1272,11 +1288,13 @@ export function warmCapRefusal(minutes: number): string | null {
 // The hold checks the warm-up editor at this interval while it keeps the minimum open time.
 const WARM_UP_CHECK_MS = 5_000;
 
-// Keep the warm-up open for `minimumMs` after its launch, and check the editor at each interval. Answer null when the open
-// time ends, or a note when the editor fails before it ends.
+// Keep the warm-up open for `minimumMs` after its launch, and check the launcher process at each interval. Answer null
+// when the open time ends, or a note when the launcher failed before it ended. A failure at or after the end of the open
+// time gives null too.
 export async function keepWarmUpOpen(options: {
   launchedAt: number;
   failure: () => string | null;
+  failedAt: () => number | null | undefined;
   minimumMs?: number;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
@@ -1286,9 +1304,55 @@ export async function keepWarmUpOpen(options: {
   const end = options.launchedAt + (options.minimumMs ?? WARM_UP_OPEN_MS);
   for (;;) {
     const failure = options.failure();
-    if (failure) return `The warm-up editor stopped before its open time ended. ${failure}`;
+    if (failure) {
+      const at = options.failedAt();
+      return typeof at === 'number' && at >= end
+        ? null
+        : `The warm-up launcher failed before its open time ended. ${failure}`;
+    }
     if (now() >= end) return null;
     await wait(Math.min(WARM_UP_CHECK_MS, end - now()));
+  }
+}
+
+// The worker writes the key index of the dispatch store to `cache/dispatch-keys.json` in the Arc home, as
+// `keyIndexFile` in `extension/src/dispatchreceipts.ts` names it.
+export function keyIndexFile(home: string): string {
+  return path.join(home, 'cache', 'dispatch-keys.json');
+}
+
+// The modification time of a file in milliseconds, or null when it does not exist.
+function modifiedAt(file: string): number | null {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+// A warm-up waits for the key index until this long after its launch.
+export const KEY_INDEX_WAIT_MS = 10 * 60_000;
+const KEY_INDEX_CHECK_MS = 5_000;
+
+// Wait until `written` holds or the deadline passes. Answer null when the key index is written, or when the deadline
+// passes and `required` is false. A build older than the key index never writes it. Answer a note when the deadline
+// passes and `required` is true.
+export async function awaitKeyIndex(options: {
+  written: () => boolean;
+  deadline: number;
+  required: boolean;
+  now?: () => number;
+  wait?: (ms: number) => Promise<void>;
+}): Promise<string | null> {
+  const now = options.now ?? Date.now;
+  const wait = options.wait ?? delay;
+  for (;;) {
+    if (options.written()) return null;
+    if (now() >= options.deadline)
+      return options.required
+        ? `The warm-up wrote no key index of the launches of other repositories within ${KEY_INDEX_WAIT_MS / 60_000} min of its launch.`
+        : null;
+    await wait(Math.min(KEY_INDEX_CHECK_MS, options.deadline - now()));
   }
 }
 
@@ -1719,6 +1783,8 @@ async function measure(commandLine: string, workspace: string, options: Options)
       const warmRun = `${MEASUREMENT_RUN}-warm`;
       const warmTempBefore = compressedTempNames(listTemp());
       const pending = await compressedPendingInput(options, workspace, ARC_STORE);
+      // A key index left in the seeded store does not count. Only a write after the warm-up launch does.
+      const keyIndexBefore = modifiedAt(keyIndexFile(ARC_STORE));
       const warmAt = Date.now();
       const warmLaunch = launchEditor(commandLine, workspace, WARM_USER_DATA, warmRun);
       try {
@@ -1748,9 +1814,26 @@ async function measure(commandLine: string, workspace: string, options: Options)
           (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
           if (!hold.reached) return { ...warm, complete: false, note: `The warm-up hold failed. ${hold.note ?? ''}` };
         } else {
-          const stopped = await keepWarmUpOpen({ launchedAt: warmAt, failure: () => warmLaunch.failure });
+          const stopped = await keepWarmUpOpen({
+            launchedAt: warmAt,
+            failure: () => warmLaunch.failure,
+            failedAt: () => warmLaunch.failedAt,
+          });
           (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
           if (stopped) return { ...warm, complete: false, note: stopped };
+        }
+        // The measured launch skips the launches of other repositories only when the warm-up wrote their key index.
+        if (foreignLaunches > 0) {
+          const missingIndex = await awaitKeyIndex({
+            written: () => {
+              const at = modifiedAt(keyIndexFile(ARC_STORE));
+              return at !== null && at !== keyIndexBefore;
+            },
+            deadline: warmAt + KEY_INDEX_WAIT_MS,
+            required: options.requireKeyIndex,
+          });
+          (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
+          if (missingIndex) return { ...warm, complete: false, note: missingIndex };
         }
       } finally {
         recordStop(await stopEditor(WARM_USER_DATA));

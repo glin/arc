@@ -460,6 +460,8 @@ import {
   runnerMeasures,
   COMPRESSED_STORES,
   keepWarmUpOpen,
+  awaitKeyIndex,
+  KEY_INDEX_WAIT_MS,
 } from '../scripts/panel-startup-measure/measure';
 import {
   boundsOf,
@@ -2096,6 +2098,7 @@ test('repeat builds each side once', async () => {
   const warmUntil: string[] = [];
   const floors: number[] = [];
   const caps: number[] = [];
+  const keyIndex: string[] = [];
   // The measure runner of each repetition reads the arguments that the comparison passes, as `measure.ts` reads them.
   const measure = async (args: string[]): Promise<Repetition> => {
     const options = readOptions(args);
@@ -2104,6 +2107,7 @@ test('repeat builds each side once', async () => {
     const index = order.filter((name) => name.startsWith(side)).length;
     order.push(`${side}-${index}`);
     if (options.warmUntil.length) warmUntil.push(side);
+    if (options.requireKeyIndex) keyIndex.push(side);
     floors.push(options.minimumFreeGb);
     preparedBuild(options.buildCache, buildKeyOf(options, side), () => {
       builds.push(side);
@@ -2135,6 +2139,7 @@ test('repeat builds each side once', async () => {
   // Each repetition swaps the order of the one before.
   assert.deepEqual(order, ['baseline-0', 'candidate-0', 'candidate-1', 'baseline-1', 'baseline-2', 'candidate-2']);
   assert.deepEqual(warmUntil, ['candidate', 'candidate', 'candidate']);
+  assert.deepEqual(keyIndex, ['candidate', 'candidate', 'candidate'], 'a baseline must run without the key index');
   assert.deepEqual(floors, [0, 0, 0, 0, 0, 0], 'a launch did not get the free memory floor of the comparison');
   assert.deepEqual(caps, [45, 45, 45, 45, 45, 45], 'a launch did not get the warm-up limit of the comparison');
   // Each repetition deletes the scratch of the one before it, and the last one stays for the report.
@@ -2346,16 +2351,51 @@ test('the warm-up stays open for its open time and stops with a note when its ed
       clock += ms;
     },
   };
-  assert.equal(await keepWarmUpOpen({ ...options, failure: () => null }), null);
+  assert.equal(await keepWarmUpOpen({ ...options, failure: () => null, failedAt: () => null }), null);
   assert.equal(clock - launchedAt, WARM_UP_OPEN_MS);
   clock = launchedAt;
   const exited = 'The editor exited with 1 before the run finished.';
-  const failure = () => (clock - launchedAt >= 60_000 ? exited : null);
+  // The launcher exits `exitMs` after the launch, and the first check after that sees the failure.
+  const stopAt = (exitMs: number) => ({
+    failure: () => (clock - launchedAt >= exitMs ? exited : null),
+    failedAt: () => (clock - launchedAt >= exitMs ? launchedAt + exitMs : null),
+  });
   assert.equal(
-    await keepWarmUpOpen({ ...options, failure }),
-    `The warm-up editor stopped before its open time ended. ${exited}`,
+    await keepWarmUpOpen({ ...options, ...stopAt(57_000) }),
+    `The warm-up launcher failed before its open time ended. ${exited}`,
   );
   assert.equal(clock - launchedAt, 60_000);
+  // A launcher that exits at the end of the open time, seen by the last check, did not stop the warm-up early.
+  clock = launchedAt;
+  assert.equal(await keepWarmUpOpen({ ...options, ...stopAt(WARM_UP_OPEN_MS) }), null);
+  assert.equal(clock - launchedAt, WARM_UP_OPEN_MS);
+});
+
+test('a warm-up waits for the key index, and only a candidate fails without it', async () => {
+  const launchedAt = 1_000_000;
+  let clock = launchedAt;
+  const options = {
+    deadline: launchedAt + KEY_INDEX_WAIT_MS,
+    now: () => clock,
+    wait: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  const writtenAfter = (ms: number) => () => clock - launchedAt >= ms;
+  assert.equal(await awaitKeyIndex({ ...options, written: writtenAfter(400_000), required: true }), null);
+  assert.equal(clock - launchedAt, 400_000, 'the warm-up ended before the key index existed');
+  clock = launchedAt;
+  assert.equal(
+    await awaitKeyIndex({ ...options, written: () => false, required: true }),
+    'The warm-up wrote no key index of the launches of other repositories within 10 min of its launch.',
+  );
+  assert.equal(clock - launchedAt, KEY_INDEX_WAIT_MS);
+  // A baseline older than the key index never writes it, and still runs.
+  clock = launchedAt;
+  assert.equal(await awaitKeyIndex({ ...options, written: () => false, required: false }), null);
+  assert.equal(clock - launchedAt, KEY_INDEX_WAIT_MS);
+  assert.equal(readOptions(['--fixture', 'f', '--require-key-index']).requireKeyIndex, true);
+  assert.equal(readOptions(['--fixture', 'f']).requireKeyIndex, false);
 });
 
 test('--warm-cap-minutes refuses a value that does not bound the hold', () => {
