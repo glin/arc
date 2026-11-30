@@ -37917,6 +37917,65 @@ test('a refresh that the host abandons retires its diagnostic entry when its con
   assert.deepEqual(entries.active(), []);
 });
 
+test('a refresh that the host abandons during the cold opening pass retires its diagnostic entry', () => {
+  const entries = refreshEntries();
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    refreshReason: 'watcher',
+    refreshGeneration: 0,
+    anyVisible: () => true,
+    completeSelectedWindow: async () => {},
+    authoritativeCatalog: [],
+    // The opening reads of the pass wait on a file call that never returns.
+    codexColdReads: () => new Promise(() => {}),
+    performanceCounters: {
+      refreshBegan: entries.refreshBegan,
+      recordRefreshStage() {},
+      recordRefresh() {},
+      recordWork() {},
+    },
+  });
+  void PanelProvider.prototype.refresh.call(provider);
+  assert.deepEqual(entries.active(), ['watcher']);
+  provider.abandonCatalogRefresh();
+  assert.deepEqual(entries.active(), []);
+});
+
+test('a refresh whose slot another controller takes retires its diagnostic entry and keeps its controller', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const entries = refreshEntries();
+  const seen: unknown[] = [];
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    refreshReason: 'watcher',
+    refreshGeneration: 0,
+    anyVisible: () => true,
+    completeSelectedWindow: async () => {},
+    drainCompressedRows() {},
+    runPendingRefresh() {},
+    scheduleDiscoveryContinuation() {},
+    performanceCounters: {
+      refreshBegan: entries.refreshBegan,
+      recordRefreshStage() {},
+      recordRefresh() {},
+      recordWork() {},
+    },
+    allSessions() {
+      const holder: AbortController = provider.refreshController;
+      seen.push(entries.active());
+      provider.claimCatalogRefresh(new AbortController());
+      seen.push(entries.active(), holder.signal.aborted);
+      throw new Error('walk stopped');
+    },
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await PanelProvider.prototype.refresh.call(provider, true);
+  } finally {
+    warn.mockRestore();
+    vi.useRealTimers();
+  }
+  assert.deepEqual(seen, [['watcher'], [], false]);
+});
+
 test('a discovery continuation retires its diagnostic entry when the host abandons it or its cleanup throws', async () => {
   const entries = refreshEntries();
   let release: (discovered: boolean) => void = () => {};
