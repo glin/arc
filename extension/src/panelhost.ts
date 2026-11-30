@@ -800,6 +800,7 @@ import {
   acceptsProgressiveResult,
   metadataReadBudget,
   preservesLoadedHistory,
+  repositoryScopeRunner,
   sameProgressiveRevision,
   unreadHeadBytes,
   INITIAL_RAIL_READ_BYTES,
@@ -4248,7 +4249,7 @@ export class PanelProvider implements vscode.Disposable {
       };
       this.performanceOutput = performanceOutput ?? null;
       this.responseRates = savedResponseRates(this.memento?.get(STORED_STATE_KEYS.responseRates));
-      this.repositoryScope = this.createRepositoryScope(nodeGitRunner());
+      this.repositoryScope = this.createRepositoryScope(this.scopeGitRunner());
       // A transcript append can record a final response that a turn Claude started by itself waits for.
       this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) => {
         this.runPendingWatch(event);
@@ -5397,6 +5398,21 @@ export class PanelProvider implements vscode.Disposable {
       if (facts) this.dispatchFacts.set(reference.sessionId, { ...facts, refreshAt: 0 });
     }
     this.refreshFrom('repeated-record-coverage', true, true, [file]);
+  }
+
+  // The Git runner of the repository scope. A running session reader worker starts the Git process of each scope read, so the
+  // start does not hold the host thread. The gauge holds the longest synchronous start that the worker reported.
+  private scopeGitRunner(): GitRunner {
+    let longestWorkerStart = 0;
+    return repositoryScopeRunner(() => this.progressiveWorker, nodeGitRunner(), {
+      work: (name) => this.performanceCounters?.recordWork(name),
+      step: (name, run) => this.hostStep(name, run),
+      workerStart: (ms) => {
+        if (ms <= longestWorkerStart) return;
+        longestWorkerStart = ms;
+        this.performanceCounters?.recordGauge?.('repositoryScopeWorkerGitStartMs', ms);
+      },
+    });
   }
 
   // Builds the repository scope over a Git runner. A change of its roots runs repositoryScopeChanged, and each decision it makes about a

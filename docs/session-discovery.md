@@ -52,6 +52,8 @@ Repository scope includes recorded working directories inside open folders or re
 
 Scope reads ask Git again after 15 seconds. Removals require a second answer after 5 seconds, because Git can briefly omit registered worktrees. Failed answers preserve held removals. Confirmation retries at 5 seconds stop after three failures and return to the regular interval.
 
+While the session reader worker runs, the worker starts the Git process of each scope read, with the arguments of the host runner and the environment that the host holds at the request. The scope read starts no worker. With no running worker, the host starts the process. A worker read that gets no reply within 10 seconds of its post, that the worker rejects, or that ends when the worker stops or exits counts as a failed read. The host does not ask Git again for it, and the next due read chooses its route again. A reply after the deadline, a folder change or a disposal changes nothing.
+
 Open folders always remain. Removal confirmation uses unfiltered per-folder answers, including nested roots hidden by published roots. Nested-only changes move no scope revision and cancel no selection.
 
 Registered checkout identities remain independent of discovery roots. Identity-only changes refresh headings without moving discovery revision or cancelling selection. [`startingWorktree`](../extension/src/repositoryscope.ts) owns heading worktree selection.

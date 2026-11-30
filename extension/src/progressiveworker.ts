@@ -27,8 +27,57 @@ import type {
 } from './transcript';
 import type { HistoryPage, HistoryPageOutcome } from './historypages';
 import { applyHiddenTurnFields, hiddenTurnFields, type HiddenTurnFields } from './parserstate';
+import type { GitRunner } from './gitcommits';
 
 declare const PROGRESSIVE_WORKER_BROTLI: string;
+
+// How long the host waits for the reply to a worktree list in the worker, from the post. It covers the Git time limit of
+// 5 seconds and a wait while the worker ends other work.
+export const WORKTREE_LIST_DEADLINE_MS = 10 * 1000;
+
+// How a worktree list in the worker ended. `answered` carries the Git output, which is null when Git failed. `transport`
+// means that the request failed or ended without a reply. `expired` means that no reply came before the deadline.
+export type WorktreeListOutcome =
+  | { kind: 'answered'; stdout: string | null; startMs: number }
+  | { kind: 'transport' }
+  | { kind: 'expired' };
+
+// What the Git runner of the repository scope records. `work` counts each read by route and outcome. `step` times the
+// synchronous start of a Git process on the host. `workerStart` takes the start time that the worker reports.
+export interface RepositoryScopeReads {
+  work(name: string): void;
+  step<T>(name: string, run: () => T): T;
+  workerStart(ms: number): void;
+}
+
+// The Git runner of the repository scope. While the session reader worker runs, the worker starts Git, so the process start
+// never holds the host thread. With no running worker, `host` starts Git on the host thread inside the step
+// `repositoryScope:gitStart`. A worker read that fails in transport or expires returns null, as a failed Git read does, and
+// the host does not ask Git again for it. The next read chooses its route again.
+export function repositoryScopeRunner(
+  worker: () => Pick<ProgressiveWorker, 'listWorktrees'>,
+  host: GitRunner,
+  reads: RepositoryScopeReads,
+): GitRunner {
+  return {
+    async run(dir: string, args: string[]): Promise<string | null> {
+      const asked = worker().listWorktrees(dir, args);
+      if (!asked) {
+        reads.work('repositoryScope:host');
+        return reads.step('repositoryScope:gitStart', () => host.run(dir, args));
+      }
+      reads.work('repositoryScope:worker');
+      const outcome = await asked;
+      if (outcome.kind === 'answered') {
+        reads.workerStart(outcome.startMs);
+        if (outcome.stdout === null) reads.work('repositoryScope:workerGitFailure');
+        return outcome.stdout;
+      }
+      reads.work(outcome.kind === 'expired' ? 'repositoryScope:expired' : 'repositoryScope:transportFailure');
+      return null;
+    },
+  };
+}
 
 export const INITIAL_RAIL_READ_BYTES = 64 * 1024 * 1024;
 export const RAIL_ENRICHMENT_READ_BYTES = 16 * 1024 * 1024;
@@ -463,6 +512,8 @@ export type ProgressiveRequest =
       reduceAboveBytes?: number;
     }
   | { kind: 'starts'; session: SessionFile; agentRunScan?: AgentRunScan }
+  // Runs the Git command of the repository scope in `folder` with the environment that the host held at the request.
+  | { kind: 'worktree-list'; folder: string; args: string[]; env: NodeJS.ProcessEnv }
   | { kind: 'window'; input: ProgressiveInput; checkpoint?: ProgressiveCheckpoint }
   | {
       kind: 'retained';
@@ -579,6 +630,8 @@ export type ProgressiveValue =
       reset?: boolean;
     }
   | { kind: 'starts'; starts: TurnStarts; agentRunScan?: AgentRunScan }
+  // `stdout` is null when Git failed. `startMs` is the time that the worker spent in the synchronous start of the process.
+  | { kind: 'worktree-list'; stdout: string | null; startMs: number }
   | {
       kind: 'window';
       read: SessionRead;
@@ -960,6 +1013,35 @@ export class ProgressiveWorker {
     return result?.value.kind === 'codex-openings-save' ? result.value.status : null;
   }
 
+  // Runs one worktree list of the repository scope in the running worker, with the environment that the host holds now.
+  // Returns null when no worker runs, so this request never starts a worker. A request with no reply after
+  // WORKTREE_LIST_DEADLINE_MS settles as `expired`, the worker keeps running, and a later reply changes nothing.
+  listWorktrees(folder: string, args: string[]): Promise<WorktreeListOutcome> | null {
+    if (!this.worker) return null;
+    const controller = new AbortController();
+    return new Promise((resolve) => {
+      const deadline = setTimeout(() => {
+        resolve({ kind: 'expired' });
+        controller.abort();
+      }, WORKTREE_LIST_DEADLINE_MS);
+      deadline.unref?.();
+      this.run({ kind: 'worktree-list', folder, args, env: { ...process.env } }, 0, controller.signal).then(
+        (result) => {
+          clearTimeout(deadline);
+          resolve(
+            result?.value.kind === 'worktree-list'
+              ? { kind: 'answered', stdout: result.value.stdout, startMs: result.value.startMs }
+              : { kind: 'transport' },
+          );
+        },
+        () => {
+          clearTimeout(deadline);
+          resolve({ kind: 'transport' });
+        },
+      );
+    });
+  }
+
   run(
     request: ProgressiveRequest,
     generation: number,
@@ -1225,8 +1307,14 @@ export class ProgressiveWorker {
         held.dispose();
         held.resolve(null);
         this.worker?.postMessage({ cancel: id });
-        // A cancelled discovery request leaves the worker running, so its discovery state carries into the next request.
-        if (!this.pending.size && !this.discoveryWaiter && request.kind !== 'claude-children') {
+        // A cancelled discovery request leaves the worker running, so its discovery state carries into the next request. An
+        // expired worktree list leaves it running too, so the session reader keeps what it holds.
+        if (
+          !this.pending.size &&
+          !this.discoveryWaiter &&
+          request.kind !== 'claude-children' &&
+          request.kind !== 'worktree-list'
+        ) {
           this.stop();
         }
       };

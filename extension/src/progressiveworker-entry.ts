@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readCodexContext } from './codexcontext';
 import { CodexOpeningsMirrors, runCodexOpeningsSave } from './codexopenings';
+import { nodeGitRunner } from './gitcommits';
 import { randomUUID } from 'node:crypto';
 import {
   beginForwardSessionRecovery,
@@ -1314,6 +1315,17 @@ function noteCompressedNames(
   return 'recorded';
 }
 
+// Runs the Git command of the repository scope as the host runner does, with the environment of the request. The process
+// start runs on this thread, so `startMs` is the time that the start holds the worker.
+async function executeWorktreeList(
+  request: Extract<ProgressiveRequest, { kind: 'worktree-list' }>,
+): Promise<ProgressiveValue> {
+  const started = performance.now();
+  const answer = nodeGitRunner(undefined, request.env).run(request.folder, request.args);
+  const startMs = performance.now() - started;
+  return { kind: 'worktree-list', stdout: await answer, startMs };
+}
+
 async function execute(
   request: ProgressiveRequest,
   signal: AbortSignal,
@@ -1334,6 +1346,7 @@ async function execute(
     };
   }
   if (request.kind === 'commit-repositories') return executeCommitRepositories(request, signal);
+  if (request.kind === 'worktree-list') return executeWorktreeList(request);
   if (request.kind === 'child-file-edits') return executeChildFileEdits(request, signal);
   if (request.kind === 'metadata-recovery') {
     if (isCompressedRollout(request.session.file)) return { kind: 'stale', unread: true };
@@ -3583,6 +3596,12 @@ async function handleMessage(message: {
       // The save runs to its end, so a cancel leaves the file and its lock as the save protocol leaves them.
       const value = await execute(request, controller.signal);
       parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
+      return;
+    }
+    if (request.kind === 'worktree-list') {
+      const value = await executeWorktreeList(request);
+      if (!controller.signal.aborted)
+        parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
       return;
     }
     if (request.kind === 'child-file-edits') {

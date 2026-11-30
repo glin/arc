@@ -100,6 +100,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import mutableFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import childProcessBuiltin from 'node:child_process';
 import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -175,6 +176,7 @@ import {
   sessionQueryRevision,
 } from './sessionreads.ts';
 import { REPOSITORY_SCOPE_CONFIRM_MS, REPOSITORY_SCOPE_REFRESH_MS, RepositoryScope } from './repositoryscope';
+import { repositoryScopeRunner, type WorktreeListOutcome } from './progressiveworker';
 import {
   CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
   agentRunScanUnread,
@@ -364,7 +366,7 @@ import {
 } from './composerview';
 import { countedDispatchedCosts, pendingAskPosition, toCard, TURN_QUIET_MS } from './turncard';
 import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
-import { RepositoryCommits, intentKey } from './gitcommits';
+import { RepositoryCommits, intentKey, nodeGitRunner } from './gitcommits';
 import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
 import {
@@ -18353,6 +18355,69 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
     );
   } finally {
     steps.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('quiet polls record the host Git start of the scope as a step and count scope reads by route and outcome', async () => {
+  const { start, poll, provider, counters, count } = settledPollHarness(
+    { RepositoryScope, repositoryScopeRunner, nodeGitRunner },
+    ['createRepositoryScope', 'scopeGitRunner'],
+  );
+  const [folder] = provider.folders();
+  const output = `worktree ${folder}\0HEAD a\0\0`;
+  const hostStarts = vi.spyOn(childProcessBuiltin, 'execFile').mockImplementation(((
+    _file: string,
+    _args: string[],
+    _options: unknown,
+    callback: (error: Error | null, stdout: string) => void,
+  ) => {
+    queueMicrotask(() => callback(null, output));
+    return {};
+  }) as never);
+  syncBuiltinESMExports();
+  // The worker answers, fails in Git, fails in transport and expires, in that order. Before the first poll no worker runs.
+  const outcomes: WorktreeListOutcome[] = [
+    { kind: 'answered', stdout: output, startMs: 4 },
+    { kind: 'answered', stdout: null, startMs: 9 },
+    { kind: 'transport' },
+    { kind: 'expired' },
+  ];
+  let workerRuns = false;
+  provider.progressiveWorker.listWorktrees = () => (workerRuns ? Promise.resolve(outcomes.shift()!) : null);
+  const steps = vi.spyOn(counters, 'hostStep');
+  const names = () => steps.mock.calls.map(([name]) => name);
+  try {
+    await start();
+    provider.repositoryScopeChanged = () => {};
+    provider.repositoryScope = provider.createRepositoryScope(provider.scopeGitRunner());
+    steps.mockClear();
+    await poll();
+    assert.deepEqual(
+      names()
+        .filter((name) => name.startsWith('repositoryScope:'))
+        .slice(0, 2),
+      ['repositoryScope:snapshot', 'repositoryScope:gitStart'],
+      'the host Git start of the scope was no step inside the scope check',
+    );
+    workerRuns = true;
+    for (let period = 0; period < 4; period++) for (let at = 0; at < 3; at++) await poll();
+    assert.equal(hostStarts.mock.calls.length, 1, 'a scope read started Git on the host while the worker ran');
+    assert.equal(names().filter((name) => name === 'repositoryScope:gitStart').length, 1);
+    const { work, gauges } = counters.snapshot();
+    assert.deepEqual(Object.fromEntries(Object.entries(work).filter(([name]) => name.startsWith('repositoryScope:'))), {
+      'repositoryScope:host': 1,
+      'repositoryScope:worker': 4,
+      'repositoryScope:workerGitFailure': 1,
+      'repositoryScope:transportFailure': 1,
+      'repositoryScope:expired': 1,
+    });
+    assert.equal(gauges.repositoryScopeWorkerGitStartMs, 9, 'the gauge did not hold the longest worker start');
+    assert.ok(count('poll:quiet') > 0, 'no poll was quiet');
+  } finally {
+    hostStarts.mockRestore();
+    syncBuiltinESMExports();
     vi.useRealTimers();
     vi.unstubAllEnvs();
   }
