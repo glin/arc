@@ -11,11 +11,13 @@ import {
 } from './codex';
 import {
   CODEX_META_VERSION,
+  CODEX_OPENINGS_FILE_IO,
   CodexOpeningsWriter,
   loadCodexOpenings,
   localCodexOpeningsSave,
   saveCodexOpenings,
   storedCodexMetas,
+  type CodexOpeningsFileIo,
   type CodexOpeningsSave,
   type CodexOpeningsSaveRequest,
 } from './codexopenings';
@@ -348,4 +350,64 @@ test('a save whose merge gives the text it read leaves the file as it is', async
   const [next, nextMeta] = openingRollout(root, 'next.jsonl', '/window');
   assert.equal(await saveCodexOpenings(shared, new Map([...rows, [next, nextMeta]]), [rollout, next], replace), true);
   assert.equal(replaced, 2);
+});
+
+test('an unchanged merge after another window took the lock over during the existence checks is not a save', async () => {
+  const root = tempDir('codex-openings-takeover-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [walked, walkedMeta] = openingRollout(root, 'Walked.jsonl', '/window');
+  const [outside, outsideMeta] = openingRollout(root, 'outside.jsonl', '/other');
+  const rows = new Map([[walked, walkedMeta]]);
+  assert.equal(await saveCodexOpenings(shared, new Map([...rows, [outside, outsideMeta]]), [walked, outside]), true);
+  const text = fs.readFileSync(shared, 'utf8');
+  const lock = `${shared}.lock`;
+  // The save pauses past the takeover age on its existence check, and another window takes the lock over meanwhile.
+  const io: CodexOpeningsFileIo = {
+    read: CODEX_OPENINGS_FILE_IO.read,
+    exists: async (rollout) => {
+      fs.writeFileSync(lock, 'another window');
+      return CODEX_OPENINGS_FILE_IO.exists(rollout);
+    },
+  };
+  assert.equal(
+    await saveCodexOpenings(shared, rows, [walked], fs.renameSync, io),
+    false,
+    'a save without its lock saved',
+  );
+  assert.equal(fs.readFileSync(shared, 'utf8'), text);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'another window', 'the save removed the lock of the other window');
+});
+
+test('a row outside the walk whose rollout is a link to a missing target leaves the shared file', async () => {
+  const root = tempDir('codex-openings-link-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [walked, walkedMeta] = openingRollout(root, 'Walked.jsonl', '/window');
+  const [dangling, danglingMeta] = openingRollout(root, 'Dangling-Link.jsonl', '/other', false);
+  const [live, liveMeta] = openingRollout(root, 'live-Link.jsonl', '/other', false);
+  const moved = path.join(root, 'Moved-Target');
+  const kept = path.join(root, 'kept-target');
+  fs.mkdirSync(moved);
+  fs.mkdirSync(kept);
+  // A junction on Windows and a symbolic link elsewhere, so neither needs elevated rights.
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(moved, dangling, kind);
+  fs.symlinkSync(kept, live, kind);
+  fs.rmdirSync(moved);
+  assert.equal(await CODEX_OPENINGS_FILE_IO.exists(dangling), false, 'a link to a missing target exists');
+  assert.equal(await CODEX_OPENINGS_FILE_IO.exists(live), true);
+  fs.writeFileSync(
+    shared,
+    JSON.stringify({
+      codexMetaVersion: CODEX_META_VERSION,
+      codexMetas: [
+        { file: dangling, meta: danglingMeta },
+        { file: live, meta: liveMeta },
+      ],
+    }),
+  );
+  assert.equal(await saveCodexOpenings(shared, new Map([[walked, walkedMeta]]), [walked]), true);
+  const saved = loadCodexOpenings(shared);
+  assert.equal(saved?.has(dangling), false, 'the row of a missing rollout stayed');
+  assert.ok(saved?.has(live));
+  assert.ok(saved?.has(walked));
 });
