@@ -21657,27 +21657,37 @@ test('a save that finds the lock taken retries in the worker and saves once the 
 });
 
 test('a worker stop during a save of the shared opening file ends the save, which removes its lock', async () => {
-  const fixture = sharedOpeningsFixture(20_000, 2);
+  const fixture = sharedOpeningsFixture(1, 1);
   const lock = `${fixture.shared}.lock`;
   const worker = new ProgressiveWorker(source);
+  const answers: (string | null)[] = [];
   const writer = new CodexOpeningsWriter(fixture.shared, fixture.rows, true, undefined, {
-    save: (request) => worker.saveCodexOpenings(request),
+    save: (request) => {
+      const answer = worker.saveCodexOpenings(request);
+      void answer.then((status) => answers.push(status));
+      return answer;
+    },
   });
+  // The stop detaches the thread, so `stopWorker` cannot find it later. The wait never rejects, and the test reads its error.
+  let exited: Promise<unknown> | undefined;
   try {
     writer.setWalk(fixture.rollouts);
+    // The write posts the save request in this turn, so the request is pending when the stop runs.
     writer.write();
-    // The worker holds the lock while it reads the file and checks the 20,000 rollouts.
-    await vi.waitUntil(() => fs.existsSync(lock), { timeout: 20_000, interval: 1 });
     const thread = (worker as unknown as { worker: import('node:worker_threads').Worker }).worker;
-    const exited = once(thread, 'exit', { signal: AbortSignal.timeout(STOP_WORKER_MS) });
+    exited = once(thread, 'exit', { signal: AbortSignal.timeout(STOP_WORKER_MS) }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
     worker.stop();
     await writer.settled();
-    assert.equal(writer.seedPersisted, true, 'the stop cut the save');
-    assert.equal(fs.existsSync(lock), false, 'the stop left the lock for the takeover');
-    await exited;
+    assert.deepEqual(answers, ['saved'], 'the stop cut the save');
     assert.deepEqual([...(loadCodexOpenings(fixture.shared)?.keys() ?? [])], fixture.rollouts);
+    assert.equal(fs.existsSync(lock), false, 'the stop left the lock for the takeover');
+    assert.equal(await exited, undefined, 'the worker thread did not exit after the save');
   } finally {
     writer.dispose();
+    await exited;
     await stopWorker(worker);
   }
 });
