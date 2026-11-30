@@ -157,7 +157,9 @@ export interface PerformanceCounterSnapshot {
   // Named host values that their producer replaces. A gauge is absent until its producer sets it.
   gauges: Record<string, number>;
   // The event loop delay of the extension host since the counters started. It is null before the first sample.
-  loopDelay: { maxMs: number; p99Ms: number; largest: LoopDelayRecord[] } | null;
+  loopDelay: { maxMs: number; p99Ms: number } | null;
+  // The largest late ticks of the loop delay timer, in time order.
+  largestLoopDelays: LoopDelayRecord[];
   ledgerSaveCount: number;
   lastWatcherOperation: WatcherOperation | null;
   lastLedgerSave: LedgerSaveOperation | null;
@@ -201,19 +203,24 @@ export interface StartupCounts {
   sweepMs?: number;
 }
 
-// One late tick of the loop delay timer. `atMs` uses the clock of the startup stages. `afterStage` names the latest stage
-// held at that time. `duringRefresh` names the reason of a panel host refresh that ran while the timer was overdue.
+// One late tick of the loop delay timer. `atMs` uses the clock of the startup stages. `afterStage` names the stage with the
+// latest time at or before `atMs` when the snapshot is built. `endedDuring` names the reasons of panel host refreshes that
+// ended after the tick was due and before it fired. `inProgress` names the reasons of refreshes still in progress when it
+// fired.
 export interface LoopDelayRecord {
   atMs: number;
   delayMs: number;
   afterStage: string | null;
-  duringRefresh?: string;
+  endedDuring: string[];
+  inProgress: string[];
 }
 
 // The timer ticks once a second. A tick more than one second past its due time keeps its delay. The five largest stay.
+// Each reason list of a kept delay holds at most `LOOP_DELAY_REASONS` distinct names, in order of first occurrence.
 export const LOOP_DELAY_PERIOD_MS = 1000;
 export const LOOP_DELAY_FLOOR_MS = 1000;
 export const LOOP_DELAY_KEPT = 5;
+export const LOOP_DELAY_REASONS = 8;
 
 // Catalog refresh stages include started work, coalesced requests, unchanged content, posted renders, deadline abandonment,
 // and catalog walks stopped at their own deadline.
@@ -644,12 +651,14 @@ export class PanelPerformanceCounters {
   private readonly now: () => number;
   private loopTimer: ReturnType<typeof setInterval> | null = null;
   private loopTickAt: number;
-  private readonly largestDelays: LoopDelayRecord[] = [];
+  private readonly largestDelays: Omit<LoopDelayRecord, 'afterStage'>[] = [];
+  // The first time of every startup stage that the counters or the startup history hold, in the order of recording.
+  private readonly stageTimes = new Map<string, number>();
   private nextRefreshId = 0;
   // Refreshes in progress, in the order they started.
   private readonly activeRefreshes = new Map<number, string>();
-  // Refreshes that ended since the last tick of the loop delay timer.
-  private endedRefreshes: { reason: string; endedAt: number }[] = [];
+  // The distinct reasons of refreshes that ended after the next tick was due, since the last tick.
+  private readonly endedRefreshes = new Set<string>();
   private nextSelectionId = 0;
   private readonly selectionTimings: SelectionTiming[] = [];
   private readonly pendingSelections = new Map<object, SelectionTiming>();
@@ -680,33 +689,31 @@ export class PanelPerformanceCounters {
     this.loopTimer = null;
   }
 
-  // A panel host refresh started. The returned call ends it.
+  // A panel host refresh started. The returned call ends it, and a later call does nothing.
   refreshBegan(reason: string): () => void {
     const id = ++this.nextRefreshId;
     this.activeRefreshes.set(id, reason);
     return () => {
       if (!this.activeRefreshes.delete(id) || !this.loopTimer) return;
-      this.endedRefreshes.push({ reason, endedAt: this.now() });
+      if (this.endedRefreshes.size < LOOP_DELAY_REASONS && this.now() > this.loopTickAt + LOOP_DELAY_PERIOD_MS)
+        this.endedRefreshes.add(reason);
     };
   }
 
   private loopTick(): void {
     const at = this.now();
     const due = this.loopTickAt + LOOP_DELAY_PERIOD_MS;
-    const ended = this.endedRefreshes;
+    const endedDuring = [...this.endedRefreshes];
     this.loopTickAt = at;
-    this.endedRefreshes = [];
+    this.endedRefreshes.clear();
     const delayMs = at - due;
     if (!(delayMs > LOOP_DELAY_FLOOR_MS)) return;
-    // A refresh still in progress comes first. A refresh that ended after the due time also ran during the delay.
-    const duringRefresh =
-      [...this.activeRefreshes.values()].at(-1) ?? ended.filter((refresh) => refresh.endedAt > due).at(-1)?.reason;
-    this.largestDelays.push({
-      atMs: at,
-      delayMs,
-      afterStage: this.stageAt(at),
-      ...(duringRefresh === undefined ? {} : { duringRefresh }),
-    });
+    const inProgress = new Set<string>();
+    for (const reason of this.activeRefreshes.values()) {
+      if (inProgress.size >= LOOP_DELAY_REASONS) break;
+      inProgress.add(reason);
+    }
+    this.largestDelays.push({ atMs: at, delayMs, endedDuring, inProgress: [...inProgress] });
     if (this.largestDelays.length <= LOOP_DELAY_KEPT) return;
     // The list stays in time order, so removing its smallest delay keeps the order.
     let smallest = 0;
@@ -715,12 +722,12 @@ export class PanelPerformanceCounters {
     this.largestDelays.splice(smallest, 1);
   }
 
-  // The latest startup stage held at `at`.
+  // The stage with the latest time at or before `at`. Of stages with equal times, the one recorded later wins.
   private stageAt(at: number): string | null {
     let latest: string | null = null;
     let latestAt = -Infinity;
-    for (const [stage, stageAt] of Object.entries(this.startup?.milestones ?? {})) {
-      if (stageAt !== undefined && stageAt <= at && stageAt > latestAt) {
+    for (const [stage, stageAt] of this.stageTimes) {
+      if (stageAt <= at && stageAt >= latestAt) {
         latest = stage;
         latestAt = stageAt;
       }
@@ -827,15 +834,22 @@ export class PanelPerformanceCounters {
       return;
     }
     this.startup.milestones[milestone] = finiteDuration(at);
+    this.holdStage(milestone, at);
     // Emit startup milestones even when detailed events are disabled, so the sink can retain startup history.
     this.sink.emit('startup', { milestone, elapsedMs: Math.round(finiteDuration(at)) });
   }
 
-  // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing.
+  // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing. Every stage can
+  // name a late tick, and the milestones hold the stages of `STARTUP_HISTORY_STAGES`.
   adoptStartupStage(stage: string, at: number): void {
+    this.holdStage(stage, at);
     if (!(STARTUP_HISTORY_STAGES as readonly string[]).includes(stage)) return;
     this.startup ??= { id: 1, milestones: {} };
     this.startup.milestones[stage as StartupHistoryStage] ??= finiteDuration(at);
+  }
+
+  private holdStage(stage: string, at: number): void {
+    if (!this.stageTimes.has(stage)) this.stageTimes.set(stage, finiteDuration(at));
   }
 
   // The duration of the snapshot sweep. The first sweep keeps its value.
@@ -1024,12 +1038,15 @@ export class PanelPerformanceCounters {
       gauges: sortedRecord(this.gauges, (value) => value),
       // The histogram records nanoseconds.
       loopDelay: this.loopDelay.count
-        ? {
-            maxMs: this.loopDelay.max / 1e6,
-            p99Ms: this.loopDelay.percentile(99) / 1e6,
-            largest: this.largestDelays.map((delay) => ({ ...delay })),
-          }
+        ? { maxMs: this.loopDelay.max / 1e6, p99Ms: this.loopDelay.percentile(99) / 1e6 }
         : null,
+      largestLoopDelays: this.largestDelays.map((delay) => ({
+        atMs: delay.atMs,
+        delayMs: delay.delayMs,
+        afterStage: this.stageAt(delay.atMs),
+        endedDuring: [...delay.endedDuring],
+        inProgress: [...delay.inProgress],
+      })),
       ledgerSaveCount: this.ledgerSaveCount,
       lastWatcherOperation: this.lastWatcherOperation
         ? { ...this.lastWatcherOperation, broadReasons: [...this.lastWatcherOperation.broadReasons] }
@@ -1200,12 +1217,12 @@ export function projectPerformanceDiagnostics(state: PerformanceDiagnosticState,
       rowsGapCount: state.counters.rowsGapCount,
       work: { ...state.counters.work },
       gauges: { ...state.counters.gauges },
-      loopDelay: state.counters.loopDelay
-        ? {
-            ...state.counters.loopDelay,
-            largest: state.counters.loopDelay.largest.map((delay) => ({ ...delay })),
-          }
-        : null,
+      loopDelay: state.counters.loopDelay ? { ...state.counters.loopDelay } : null,
+      largestLoopDelays: state.counters.largestLoopDelays.map((delay) => ({
+        ...delay,
+        endedDuring: [...delay.endedDuring],
+        inProgress: [...delay.inProgress],
+      })),
       ledgerSaveCount: state.counters.ledgerSaveCount,
       lastWatcherOperation: state.counters.lastWatcherOperation
         ? {
