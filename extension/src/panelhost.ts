@@ -11770,6 +11770,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     const refreshStarted = performance.now();
+    const refreshEnded = this.performanceCounters.refreshBegan?.(this.refreshReason);
     const previousSelection = this.previousSelection;
     const refreshReason = this.refreshReason;
     const checkCommits = refreshReason !== 'commit-repositories';
@@ -13098,6 +13099,7 @@ export class PanelProvider implements vscode.Disposable {
       if (selectedOnly && --this.selectedRefreshes === 0) this.drainCompressedRows();
       const owned = !selectedOnly && controller !== null && this.releaseCatalogRefresh(controller);
       this.performanceCounters.recordRefresh(refreshReason, performance.now() - refreshStarted);
+      refreshEnded?.();
       this.health?.observe('refresh', performance.now() - refreshStarted);
       // Run triggers retained during opening reads even when refresh ended before acquiring its controller.
       if (owned || (primed && !this.refreshController)) {
@@ -13658,6 +13660,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     const started = performance.now();
+    const continuationEnded = this.performanceCounters.refreshBegan?.('discovery-continuation');
     // The continuation keeps the refresh generation, so a selection refresh in flight stays current. A catalog refresh that
     // replaces the continuation moves the generation. A reply then still saves its checkpoint, but it changes no catalog.
     const generation = this.refreshGeneration;
@@ -13704,6 +13707,7 @@ export class PanelProvider implements vscode.Disposable {
       if (this.discoveryContinuation === controller) this.discoveryContinuation = null;
       this.keptContinuations?.delete(controller);
       this.performanceCounters.recordRefresh('discovery-continuation', performance.now() - started);
+      continuationEnded?.();
       if (owned && refresh) {
         // The follow-up refresh runs before a waiting request. It accepts a complete reply before any further request, and it
         // sends the next request itself after a reply that added a started session.

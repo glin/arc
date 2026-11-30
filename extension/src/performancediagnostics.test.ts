@@ -9,6 +9,7 @@ import {
   PERFORMANCE_DIAGNOSTICS_SCHEMA_VERSION,
   createPerformanceCaptureFile,
   DISPATCH_ROOT_RECORDS,
+  LOOP_DELAY_PERIOD_MS,
   PanelPerformanceCounters,
   PerformanceDiagnosticState,
   type PerformanceDiagnosticsFailure,
@@ -559,7 +560,111 @@ test('the loop delay measures read milliseconds from the extension host loop', a
   const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
     counters: { loopDelay: unknown };
   };
-  assert.deepEqual(Object.keys(projected.counters.loopDelay as object).sort(), ['maxMs', 'p99Ms']);
+  assert.deepEqual(Object.keys(projected.counters.loopDelay as object).sort(), ['largest', 'maxMs', 'p99Ms']);
+});
+
+// Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
+// its due time. Before the first tick it waits for the first histogram sample, which makes `loopDelay` present.
+async function lateTicks() {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const clock = { at: 0 };
+  const counters = new PanelPerformanceCounters(
+    1_000,
+    'window-a',
+    { enabled: () => false, emit: () => {} },
+    () => clock.at,
+  );
+  await vi.waitFor(() => assert.ok(counters.snapshot().loopDelay), { timeout: 5_000, interval: 10 });
+  const tick = (delayMs: number) => {
+    clock.at += LOOP_DELAY_PERIOD_MS + delayMs;
+    vi.advanceTimersByTime(LOOP_DELAY_PERIOD_MS);
+  };
+  const largest = () => counters.snapshot().loopDelay!.largest;
+  const done = () => {
+    counters.dispose();
+    vi.useRealTimers();
+  };
+  return { counters, clock, tick, largest, done };
+}
+
+test('the loop delay list keeps the five largest delays above one second in time order', async () => {
+  const { counters, tick, largest, done } = await lateTicks();
+  try {
+    for (const delayMs of [2_000, 5_000, 1_500, 9_000, 3_000, 4_000]) {
+      tick(delayMs);
+      tick(0);
+    }
+    assert.deepEqual(
+      largest().map((delay) => delay.delayMs),
+      [2_000, 5_000, 9_000, 3_000, 4_000],
+    );
+    const times = largest().map((delay) => delay.atMs);
+    assert.deepEqual(times, [3_000, 10_000, 24_500, 29_500, 35_500]);
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { loopDelay: { largest: unknown } };
+    };
+    assert.deepEqual(projected.counters.loopDelay.largest, largest());
+  } finally {
+    done();
+  }
+});
+
+test('a loop delay names the latest startup stage held at its end', async () => {
+  const { counters, clock, tick, largest, done } = await lateTicks();
+  try {
+    counters.adoptStartupStage('activation', 100);
+    counters.recordStartup('shellReady', 300);
+    tick(2_000);
+    counters.recordStartup('catalogReady', clock.at + 500);
+    tick(2_000);
+    assert.deepEqual(
+      largest().map((delay) => delay.afterStage),
+      ['shellReady', 'catalogReady'],
+    );
+  } finally {
+    done();
+  }
+});
+
+test('a loop delay of one second or less is not kept', async () => {
+  const { tick, largest, done } = await lateTicks();
+  try {
+    tick(500);
+    tick(1_000);
+    tick(1_001);
+    assert.deepEqual(
+      largest().map((delay) => delay.delayMs),
+      [1_001],
+    );
+  } finally {
+    done();
+  }
+});
+
+test('a loop delay names the refresh that ran during it, and a delay outside a refresh names none', async () => {
+  const { counters, clock, tick, largest, done } = await lateTicks();
+  try {
+    counters.refreshBegan('poll')();
+    tick(2_000);
+    const watcherEnded = counters.refreshBegan('watcher');
+    tick(3_000);
+    watcherEnded();
+    // A refresh that ends after the due time of the tick ran while the timer was overdue.
+    const triggerEnded = counters.refreshBegan('trigger');
+    clock.at += LOOP_DELAY_PERIOD_MS + 500;
+    triggerEnded();
+    tick(1_500);
+    assert.deepEqual(
+      largest().map((delay) => [delay.delayMs, delay.duringRefresh ?? null]),
+      [
+        [2_000, null],
+        [3_000, 'watcher'],
+        [3_000, 'trigger'],
+      ],
+    );
+  } finally {
+    done();
+  }
 });
 
 test('disposed counters stop the loop delay sampler', () => {
