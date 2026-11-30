@@ -999,7 +999,13 @@ export function enumerateRolloutFiles(root: string): SourceEnumeration {
 const initialNameIndexes = new Map<string, { users: number; revision: string; names: ThreadNames | null }>();
 
 // Observe accepted-session metadata independently of panel visibility and catalog admission.
-export function watchInitialCodexName(session: string, cwd: string, wake: () => void): InitialNameSubscription {
+// `step` times the reread of the session index as the step `threadNamesRead`.
+export function watchInitialCodexName(
+  session: string,
+  cwd: string,
+  wake: () => void,
+  step?: <T>(name: string, run: () => T) => T,
+): InitialNameSubscription {
   const root = codexSessionsRoot();
   const files = new Set<string>();
   const directories = new Set<string>([path.dirname(root), root]);
@@ -1091,7 +1097,7 @@ export function watchInitialCodexName(session: string, cwd: string, wake: () => 
         /* no index on this machine yet */
       }
       if (!index.names || index.revision !== indexRevision) {
-        index.names = readThreadNames(indexFile, null);
+        index.names = readThreadNames(indexFile, null, step);
         index.revision = index.names.stamp ? indexRevision : '';
       }
       const item = openings.length === 1 ? openings[0] : null;
