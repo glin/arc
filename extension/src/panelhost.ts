@@ -21666,28 +21666,45 @@ export function registerPanel(
     path.join(workspaceCache.root, 'derived-session-cache-v1.json'),
   );
   provider.usageMetrics = usageMetrics;
-  context.subscriptions.push(provider);
-  context.subscriptions.push(
-    vscode.workspace.registerTextDocumentContentProvider(PATCH_SCHEME, {
-      provideTextDocumentContent: (uri) => provider.patches.get(uri.toString()) ?? '',
-    }),
+  const subscriptions: vscode.Disposable[] = [provider];
+  try {
+    subscriptions.push(
+      vscode.workspace.registerTextDocumentContentProvider(PATCH_SCHEME, {
+        provideTextDocumentContent: (uri) => provider.patches.get(uri.toString()) ?? '',
+      }),
+    );
     // Accept an optional output path. Non-string command arguments use the default destination.
-    registerCommand('arc.savePerformanceDiagnostics', (target?: unknown) =>
-      provider.savePerformanceDiagnostics(typeof target === 'string' ? target : undefined),
-    ),
-    registerCommand('arc.openDiagnosticsLog', () => provider.openDiagnosticsLog()),
-    registerCommand('arc.showProjectSpend', () => provider.showProjectSpend()),
-    registerCommand('arc.newSession', () => provider.newSession()),
+    subscriptions.push(
+      registerCommand('arc.savePerformanceDiagnostics', (target?: unknown) =>
+        provider.savePerformanceDiagnostics(typeof target === 'string' ? target : undefined),
+      ),
+    );
+    subscriptions.push(registerCommand('arc.openDiagnosticsLog', () => provider.openDiagnosticsLog()));
+    subscriptions.push(registerCommand('arc.showProjectSpend', () => provider.showProjectSpend()));
+    subscriptions.push(registerCommand('arc.newSession', () => provider.newSession()));
     // Register commands that create the editor panel and its beside variant.
-    registerCommand('arc.openInEditor', () => provider.openInEditor()),
-    registerCommand('arc.openBeside', () => provider.openInEditor(vscode.ViewColumn.Beside)),
+    subscriptions.push(registerCommand('arc.openInEditor', () => provider.openInEditor()));
+    subscriptions.push(registerCommand('arc.openBeside', () => provider.openInEditor(vscode.ViewColumn.Beside)));
     // Reattach editor-restored webview tabs after a window reload.
-    vscode.window.registerWebviewPanelSerializer(PANEL_TYPE, {
-      deserializeWebviewPanel: async (panel, state) => {
-        await provider.revivePanel(panel, state);
-      },
-    }),
-  );
+    subscriptions.push(
+      vscode.window.registerWebviewPanelSerializer(PANEL_TYPE, {
+        deserializeWebviewPanel: async (panel, state) => {
+          await provider.revivePanel(panel, state);
+        },
+      }),
+    );
+  } catch (error) {
+    // The editor disposes subscriptions only after activation returns.
+    for (const subscription of subscriptions.reverse()) {
+      try {
+        subscription.dispose();
+      } catch {
+        // Keep disposing after a cleanup error.
+      }
+    }
+    throw error;
+  }
+  context.subscriptions.push(...subscriptions);
   return provider;
 }
 
