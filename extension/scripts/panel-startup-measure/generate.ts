@@ -98,7 +98,12 @@ const COUNTS = [
 const QUANTILES = ['claudeBytes', 'childBytes', 'codexBytes', 'compressedBytes', 'ageDays'] as const;
 const SHAPE_KEYS: readonly string[] = [...COUNTS, 'childrenPerParent', ...QUANTILES];
 
-export function checkShape(raw: Record<string, unknown>): FixtureShape {
+// Shape values that a shape file can leave out, with the value that a missing one takes.
+const OPTIONAL_COUNTS = { foreignLaunches: 0, foreignRepositories: 0 } as const;
+
+export function checkShape(given: Record<string, unknown>): FixtureShape {
+  const raw: Record<string, unknown> = { ...OPTIONAL_COUNTS };
+  for (const [key, value] of Object.entries(given)) if (value !== undefined) raw[key] = value;
   const unknown = Object.keys(raw).filter((key) => !SHAPE_KEYS.includes(key));
   if (unknown.length) throw new Error(`The shape names unknown values: ${unknown.join(', ')}.`);
   for (const key of COUNTS) {
@@ -671,6 +676,17 @@ function sha256Of(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// The order in which the generator stamps the files under `root`: by their path below `root` with forward slashes, in
+// code unit order. A native path sorts by its own separator, so the order would differ between Windows and the other
+// platforms.
+export function stampOrder(root: string, files: string[], paths: path.PlatformPath = path): string[] {
+  const key = (file: string) => paths.relative(root, file).split(paths.sep).join('/');
+  return files
+    .map((file) => [key(file), file] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, file]) => file);
+}
+
 // Each repository holds a `.git` directory with a `HEAD` file. Each linked worktree holds a `.git` file that names its
 // Git directory, and that directory names the main Git directory in `commondir` and the worktree in `gitdir`.
 function writeRepositories(repositories: FixtureRepository[]): void {
@@ -775,9 +791,9 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
     late.add(second);
     fs.utimesSync(file, second, second);
   };
-  const storeFiles = filesUnder(plan.store);
+  const storeFiles = stampOrder(plan.store, filesUnder(plan.store));
   for (const file of storeFiles) stamp(file);
-  for (const { main } of plan.repositories) for (const file of filesUnder(main)) stamp(file);
+  for (const { main } of plan.repositories) for (const file of stampOrder(main, filesUnder(main))) stamp(file);
 
   const state = path.join(root, 'state.json');
   fs.writeFileSync(state, JSON.stringify({ showing: plan.selected.sessionId }));
