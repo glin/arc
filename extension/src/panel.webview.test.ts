@@ -4407,11 +4407,11 @@ test('a saved prompt scan settles a row at its revision without a file check and
     [silent.file],
     'admission did not follow the saved scans',
   );
-  assert.equal(stats, 2, 'the saved scan that found a prompt was checked, or the one without a prompt was not');
+  assert.equal(stats, 1, 'the saved scan that found a prompt was checked, or the one without a prompt was not');
   assert.deepEqual(
     work,
-    ['humanPromptSettled', 'humanPromptStat:noPrompt', 'humanPromptStat:noPrompt'],
-    'a saved scan at its revision counted as unscanned',
+    ['humanPromptSettled', 'humanPromptStat:noPrompt'],
+    'a saved scan at its revision counted as unscanned, or its unchanged file was scanned again',
   );
   assert.equal(provider.savedPromptScans.size, 0, 'an adopted saved scan stayed in the saved set');
   assert.equal(changes, 0, 'a saved scan that a check confirmed changed the derived cache');
@@ -4507,10 +4507,10 @@ test('a catalog refresh admits settled sessions without a file check after a wal
     [first.file, second.file],
     'a session whose complete scan found no prompt was listed',
   );
-  assert.ok(stats >= 1, 'the session without a prompt was not checked');
+  assert.equal(stats, 1, 'the unchanged session without a prompt was not checked once');
   assert.deepEqual(
     work,
-    ['humanPromptSettled', 'humanPromptSettled', ...Array(stats).fill('humanPromptStat:noPrompt')],
+    ['humanPromptSettled', 'humanPromptSettled', 'humanPromptStat:noPrompt'],
     'a settled session was checked again, or a check without a prompt was counted under another cause',
   );
 
@@ -4548,7 +4548,7 @@ test('a catalog refresh admits settled sessions without a file check after a wal
     [first.file, second.file],
     'a grown session without a prompt was listed',
   );
-  assert.ok(stats >= 1, 'a session without a prompt whose file grew was not checked');
+  assert.equal(stats, 2, 'a session without a prompt whose file grew was not checked before and after its scan');
   assert.deepEqual(
     work,
     ['humanPromptSettled', 'humanPromptSettled', ...Array(stats).fill('humanPromptStat:moved')],
@@ -4559,6 +4559,21 @@ test('a catalog refresh admits settled sessions without a file check after a wal
     grown.size,
     'the grown session was not scanned to its new end',
   );
+
+  // A session without a prompt whose file grew after the catalog listed it at the revision of its scan is checked under
+  // `noPrompt`, scanned to its new end, and checked again.
+  fs.appendFileSync(silent.file, JSON.stringify(peer) + '\n');
+  const end = fs.statSync(silent.file).size;
+  stats = 0;
+  work.length = 0;
+  assert.deepEqual(files(await prepare.call(provider, [grown], false, signal(), undefined, 0, undefined, 'skip')), []);
+  assert.equal(
+    stats,
+    2,
+    'a session without a prompt that grew after its listing was not checked before and after its scan',
+  );
+  assert.deepEqual(work, ['humanPromptStat:noPrompt', 'humanPromptStat:noPrompt']);
+  assert.equal(provider.humanScans.get(silent.file)?.bytes, end, 'the session was not scanned to its new end');
 
   const unscanned = row(write('unscanned'), 'unscanned');
   stats = 0;
@@ -20689,6 +20704,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     'prunePlaces',
     'setTimeout',
     'CATALOG_REFRESH_DEADLINE_MS',
+    'QUIET_POLL_PROMPT_FILE_LIMIT',
     'readThreadNames',
     'codexSessionIndexPath',
     refreshCode,
@@ -20708,6 +20724,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     prunePlaces,
     () => null,
     1,
+    64,
     (_path: string, names: unknown) => names,
     () => 'index',
   );

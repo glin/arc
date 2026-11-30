@@ -813,6 +813,10 @@ export const POLL_BACKSTOP_WALK_MS = 60_000;
 // rotation.
 export const POLL_DIRECTORY_STAT_LIMIT = 500;
 
+// The most session files without a prompt that a quiet poll stats. A refresh of the held catalog that checked more of
+// them records no quiet basis.
+export const QUIET_POLL_PROMPT_FILE_LIMIT = 64;
+
 // The directories the last walk enumerated. A new entry in a `listing` directory, such as a project, rollout date or
 // source root, needs a walk. A new entry in a `children` directory, a session's `subagents` directory, needs child
 // discovery for the session that owns it.

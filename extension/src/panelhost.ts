@@ -722,6 +722,7 @@ import {
   CATALOG_REFRESH_DEADLINE_MS,
   CATALOG_WALK_DEADLINE_MS,
   DISPATCH_FIGURES_REFRESH_MS,
+  QUIET_POLL_PROMPT_FILE_LIMIT,
   mergeRefreshRequests,
   settleWalkFold,
   COLD_PASS_PAINT_LIMIT_MS,
@@ -820,6 +821,12 @@ interface DiscoveryWork {
   reads: number;
   unknown: Set<string>;
   discoveryWaitMs?: number;
+}
+
+// A session file whose complete scan found no prompt, and the revision of the file check that found the scan current.
+interface PromptlessFile {
+  readonly file: string;
+  readonly revision: ReturnType<typeof fileRevisionOf>;
 }
 
 // What the opening reads of a Claude listing found, apart from the working directories.
@@ -1670,6 +1677,8 @@ interface QuietBasis {
   // files of nested and Codex children. A poll computes it again for these rows.
   readonly agentRows: readonly SessionFile[];
   readonly agents: string;
+  // The session files whose complete scan found no prompt, with the revision that the refresh's prompt check read.
+  readonly promptFiles: readonly PromptlessFile[];
   // The earliest time at which a running turn, a live child, a counted background command or a held dispatch fact changes
   // with no file change.
   readonly until: number;
@@ -12015,11 +12024,12 @@ export class PanelProvider implements vscode.Disposable {
       const walkGeneration = this.catalogWalk?.generation ?? 0;
       const listingWalked = this.catalogWalked || codexRelisted !== null || walkGeneration > this.sweptWalkGeneration;
       // A discovery request of this refresh also returns the time that it waited for the worker in `discoveryWaitMs`.
-      const humanPromptWork: DiscoveryWork & { checks: number } = {
+      const humanPromptWork: DiscoveryWork & { checks: number; promptless: PromptlessFile[] } = {
         bytes: 0,
         sources: 0,
         reads: 0,
         checks: 0,
+        promptless: [],
         unknown: new Set<string>(),
       };
       if (
@@ -12149,19 +12159,26 @@ export class PanelProvider implements vscode.Disposable {
           reuseCatalog = false;
         }
       }
-      // The held catalog of a refresh that listed it as a poll's refresh does: with no walk, no relist, no named path and no
-      // prompt file check. Only such a refresh records a quiet basis.
-      const quietListing =
-        !selectedOnly &&
-        reuseCatalog &&
-        !targetedRefreshPaths?.length &&
-        !deferredWalk.needed &&
-        !primed &&
-        !primedEnumeration &&
-        !codexRelist &&
-        humanPromptWork.checks === 0
-          ? this.catalog
-          : null;
+      // The held catalog of a refresh that listed it as a poll's refresh does: with no walk, no relist, no named path, no
+      // prompt file check and no more than the limit of files without a prompt. Only such a refresh records a quiet basis.
+      // The basis takes the files of this admission pass. A later discovery pass adds none.
+      const promptFiles = [...humanPromptWork.promptless];
+      const listingMiss = !reuseCatalog
+        ? 'walk'
+        : targetedRefreshPaths?.length
+          ? 'paths'
+          : deferredWalk.needed
+            ? 'deferredWalk'
+            : primed || primedEnumeration
+              ? 'primed'
+              : codexRelist
+                ? 'relist'
+                : humanPromptWork.checks
+                  ? 'promptChecks'
+                  : promptFiles.length > QUIET_POLL_PROMPT_FILE_LIMIT
+                    ? 'promptFiles'
+                    : '';
+      const quietListing = !selectedOnly && !listingMiss ? this.catalog : null;
       // A walk keeps recent settled discovery when every compared input matches.
       if (!selectedOnly && !reuseCatalog && this.catalogWalked) {
         const unchanged = await this.walkKeepsDiscovery(this.settledDiscovery);
@@ -12549,13 +12566,15 @@ export class PanelProvider implements vscode.Disposable {
             this.selectionSources = { ...this.selectionSources, catalog: this.authoritativeCatalog };
           this.selectionBasis = { ...basisBefore, catalog: this.authoritativeCatalog };
         }
+        const exitMiss = dispatchChanged ? 'dispatchChanged' : replyHeld ? 'replyHeld' : '';
         const quiet =
-          quietListing && !dispatchChanged && !replyHeld
+          quietListing && !exitMiss
             ? this.quietSnapshot(
                 quietListing,
                 shownSource,
                 childVersions,
                 { rows: sessions, stamp: children },
+                promptFiles,
                 quietUntil,
                 now,
               )
@@ -13034,7 +13053,18 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       let quiet: QuietBasis | undefined;
-      if (quietListing && !dispatchChanged && !replyHeld && !swept && !statusChanged && collectedBefore > 0) {
+      const exitMiss = dispatchChanged
+        ? 'dispatchChanged'
+        : replyHeld
+          ? 'replyHeld'
+          : swept
+            ? 'swept'
+            : statusChanged
+              ? 'statusChanged'
+              : collectedBefore > 0
+                ? ''
+                : 'noCollection';
+      if (quietListing && !exitMiss) {
         // The next refresh compares the newest drawn turns and the outcomes of every other session at the render clock. The
         // comparison before the render noted the outcomes of the sessions that no render drew. It noted the sessions that this
         // render stopped drawing by their drawn turns, so their outcomes join the drawn turns here. After a status that
@@ -13049,6 +13079,7 @@ export class PanelProvider implements vscode.Disposable {
           shownSource,
           childVersions,
           { rows: sessions, stamp: children },
+          promptFiles,
           quietUntil,
           now,
         );
@@ -13368,6 +13399,7 @@ export class PanelProvider implements vscode.Disposable {
     shownSource: SessionFile | undefined,
     childVersions: ReadonlyMap<string, string> | null,
     agents: { rows: readonly SessionFile[]; stamp: string },
+    promptFiles: readonly PromptlessFile[],
     until: number,
     now: number,
   ): QuietBasis | undefined {
@@ -13389,6 +13421,7 @@ export class PanelProvider implements vscode.Disposable {
       childVersions: new Map(childVersions ?? []),
       agentRows: agents.rows,
       agents: agents.stamp,
+      promptFiles,
       until,
     };
   }
@@ -13428,7 +13461,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // The first input that differs from the quiet basis, or an empty string when a refresh would find the state that the basis
   // holds and take the exit that renders nothing. The checks read no listed session. File checks run last: the child files
-  // that the live child check read, the agent stamp of the shown rows, and the shown session's file.
+  // that the live child check read, the agent stamp of the shown rows, the shown session's file, and the session files
+  // whose complete scan found no prompt.
   private quietPollMiss(now: number): string {
     const basis = this.quietBasis;
     if (!basis) return 'basis';
@@ -13503,6 +13537,28 @@ export class PanelProvider implements vscode.Disposable {
         !sameSessionRevision(shown, revision)
       )
         return 'shownFile';
+    }
+    // The shown file changes most often, so its single stat runs before the stats of the files without a prompt.
+    let promptStats = 0;
+    try {
+      for (const { file, revision } of basis.promptFiles) {
+        promptStats++;
+        let current: ReturnType<typeof fileRevisionOf> | null = null;
+        try {
+          current = fileRevisionOf(fs.statSync(file, { bigint: true }));
+        } catch {
+          // A missing file refreshes.
+        }
+        if (
+          !current ||
+          String(current.dev) !== String(revision.dev) ||
+          String(current.ino) !== String(revision.ino) ||
+          !sameSessionRevision(revision, current)
+        )
+          return 'promptFiles';
+      }
+    } finally {
+      if (promptStats) this.performanceCounters.recordWork('pollPromptFileStats', promptStats);
     }
     return '';
   }
@@ -17587,12 +17643,21 @@ export class PanelProvider implements vscode.Disposable {
   // holds now. A catalog refresh skips the sessions whose listed revision did not move, after a walk or with
   // the held catalog. A walked row carries the size, time, device and inode of the stat that listed it.
   // Discovery roots skip the same way when the discovery request sent the same row. A selected-only refresh, the
-  // relist after a replaced file, and every other discovery root recheck every file.
+  // relist after a replaced file, and every other discovery root recheck every file. In `skip` mode, a file whose complete
+  // scan found no prompt gets one file check. At the revision of that scan, it counts in no `work.checks` and joins
+  // `work.promptless`.
   private async prepareHumanPrompts(
     sessions: SessionFile[],
     sizeCurrent: boolean,
     signal: AbortSignal,
-    work: { bytes: number; sources: number; reads: number; checks?: number; unknown: Set<string> } = {
+    work: {
+      bytes: number;
+      sources: number;
+      reads: number;
+      checks?: number;
+      promptless?: PromptlessFile[];
+      unknown: Set<string>;
+    } = {
       bytes: 0,
       sources: 0,
       reads: 0,
@@ -17671,16 +17736,30 @@ export class PanelProvider implements vscode.Disposable {
         if (!currentRefresh()) return finish([]);
       }
       work.sources++;
-      if (work.checks !== undefined) work.checks++;
       let previous = this.humanScans.get(session.file);
       let revision;
       this.performanceCounters?.recordWork(`humanPromptStat:${cause}`);
       try {
         revision = fileRevisionOf(fs.statSync(session.file, { bigint: true }));
       } catch {
+        if (work.checks !== undefined) work.checks++;
         lower('promptStat', session.file);
         continue;
       }
+      // A file at the revision of its complete scan without a prompt holds the bytes that the scan read, so a scan of it
+      // finds the same answer. A quiet poll compares the file with this revision.
+      if (
+        cause === 'noPrompt' &&
+        previous?.source &&
+        String(previous.source.dev) === String(revision.dev) &&
+        String(previous.source.ino) === String(revision.ino) &&
+        sameSessionRevision(previous.source, revision)
+      ) {
+        work.promptless?.push({ file: session.file, revision });
+        if (promptScanLists(previous)) admitted.push(session);
+        continue;
+      }
+      if (work.checks !== undefined) work.checks++;
       if (
         previous?.source &&
         (previous.source.dev !== revision.dev ||
