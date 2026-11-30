@@ -11808,6 +11808,9 @@ export class PanelProvider implements vscode.Disposable {
     let codexRelist: SourceEnumeration | undefined;
     let owedServing: OwedWalkServe | null = null;
     let generation = this.refreshGeneration;
+    // The first fact that keeps this refresh from recording a quiet basis, or an empty string when it records one. A poll's
+    // refresh counts it as `poll:noBasis:`.
+    let noBasis = 'exit';
     // The refresh checks the owed walk once, after its work and before it requests a follow-up of its own.
     const serveOwed = () => {
       if (owedServing) this.serveOwedWalk(owedServing, generation);
@@ -12178,6 +12181,7 @@ export class PanelProvider implements vscode.Disposable {
                   : promptFiles.length > QUIET_POLL_PROMPT_FILE_LIMIT
                     ? 'promptFiles'
                     : '';
+      if (listingMiss) noBasis = listingMiss;
       const quietListing = !selectedOnly && !listingMiss ? this.catalog : null;
       // A walk keeps recent settled discovery when every compared input matches.
       if (!selectedOnly && !reuseCatalog && this.catalogWalked) {
@@ -12579,6 +12583,7 @@ export class PanelProvider implements vscode.Disposable {
                 now,
               )
             : undefined;
+        if (!listingMiss) noBasis = exitMiss || (quiet ? 'exit' : 'snapshot');
         if (!selectedOnly) this.performanceCounters.recordRefreshStage('unchanged');
         if (!selectedOnly && this.repositoryScopeReady) this.onSessionRowsRefreshed?.();
         if (!selectedOnly && this.repositoryScopeReady) this.onDispatchEvidence?.();
@@ -12596,7 +12601,8 @@ export class PanelProvider implements vscode.Disposable {
             generation === this.refreshGeneration
           ) {
             this.refreshFrom('enrichment', enrichment.changed, true, enrichment.stale.length ? enrichment.stale : null);
-          } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
+            if (quiet) noBasis = 'followUp';
+          } else if (quiet) noBasis = this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
           recordStage('enrichment', performance.now() - enrichmentStarted);
         }
         return;
@@ -13084,6 +13090,7 @@ export class PanelProvider implements vscode.Disposable {
           now,
         );
       }
+      if (!listingMiss) noBasis = exitMiss || (quiet ? 'exit' : 'snapshot');
       // Post an accepted selected window before the next bounded metadata batch.
       const factsRevision = this.metadataFactsRevision ?? 0;
       if (metadataAfterRender) {
@@ -13111,6 +13118,7 @@ export class PanelProvider implements vscode.Disposable {
       ) {
         serveOwed();
         this.refreshFrom('progressive', true, true, null, true);
+        if (quiet) noBasis = 'followUp';
       } else {
         const enrichment = await this.prepareRailEnrichment(all, generation, controller.signal);
         this.postSessionLoading(generation, controller.signal);
@@ -13118,7 +13126,8 @@ export class PanelProvider implements vscode.Disposable {
         const changed = enrichment.changed || factsMoved;
         if ((changed || enrichment.progress) && !controller.signal.aborted && generation === this.refreshGeneration) {
           this.refreshFrom('enrichment', changed, true, enrichment.stale.length ? enrichment.stale : null);
-        } else if (quiet) this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
+          if (quiet) noBasis = 'followUp';
+        } else if (quiet) noBasis = this.commitQuietBasis(quiet, readsBefore, generation, controller.signal);
       }
       recordStage('enrichment', performance.now() - enrichmentStarted);
     } catch (error) {
@@ -13130,6 +13139,8 @@ export class PanelProvider implements vscode.Disposable {
       console.warn('Arc: session reading failed.', error);
     } finally {
       refreshEnded();
+      if (!selectedOnly && refreshReason === 'poll' && noBasis)
+        this.performanceCounters.recordWork(`poll:noBasis:${noBasis}`);
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
       // starts of a newer refresh keeps them.
       const carried = controller && this.carriedStarts?.get(controller.signal);
@@ -13427,18 +13438,25 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Keeps the snapshot as the quiet basis when the refresh read no session file and asked for no follow-up. A writer that
-  // moved the state after the snapshot makes the next poll refresh.
-  private commitQuietBasis(snapshot: QuietBasis, readsBefore: number, generation: number, signal: AbortSignal): void {
-    if (
-      signal.aborted ||
-      generation !== this.refreshGeneration ||
-      this.pendingRefresh ||
-      this.selectedRefreshes ||
-      this.commitChecksSkipped ||
-      (this.sessionReads ?? 0) !== readsBefore
-    )
-      return;
+  // moved the state after the snapshot makes the next poll refresh. Returns an empty string when it keeps the snapshot, and
+  // otherwise the `commit:` name of the first state that refused it.
+  private commitQuietBasis(snapshot: QuietBasis, readsBefore: number, generation: number, signal: AbortSignal): string {
+    const refused = signal.aborted
+      ? 'aborted'
+      : generation !== this.refreshGeneration
+        ? 'generation'
+        : this.pendingRefresh
+          ? 'pendingRefresh'
+          : this.selectedRefreshes
+            ? 'selectedRefreshes'
+            : this.commitChecksSkipped
+              ? 'commitChecks'
+              : (this.sessionReads ?? 0) !== readsBefore
+                ? 'sessionReads'
+                : '';
+    if (refused) return `commit:${refused}`;
     this.quietBasis = snapshot;
+    return '';
   }
 
   // The sessions that each panel shows, in panel order.
