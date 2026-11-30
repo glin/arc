@@ -2167,7 +2167,14 @@ test('a generated fixture with launches of other repositories bounds the launche
       {
         measure: async (args) => {
           const skipped = readOptions(args).commit === 'base' ? baseline : runs.shift()!;
-          const end: Record<string, number> = skipped === null ? {} : { receiptLaunchesSkippedByScope: skipped };
+          const end: Record<string, number> =
+            skipped === null
+              ? {}
+              : {
+                  receiptLaunchesSkippedByScope: skipped,
+                  receiptLaunchesRejectedAtRequester: 0,
+                  receiptKeysIndexed: 0,
+                };
           return { file: null, scratch: null, result: runnerResult(end) };
         },
         installed: () => null,
@@ -2176,17 +2183,65 @@ test('a generated fixture with launches of other repositories bounds the launche
     );
     return { status, bounds: JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8')).bounds };
   };
-  assert.deepEqual(await compare('short', [3, 4], 4), {
+  // The median of 3 and 5 holds the floor of 4, so only a check of each run fails it.
+  const limits = { receiptLaunchesRejectedAtRequester: { limit: 0 }, receiptKeysIndexed: { limit: 0 } };
+  assert.deepEqual(await compare('short', [3, 5], 4), {
     status: 1,
-    bounds: { receiptLaunchesSkippedByScope: { floor: 4 } },
+    bounds: { receiptLaunchesSkippedByScope: { floor: 4 }, ...limits },
   });
   assert.equal((await compare('held', [4, 4], 4)).status, 0);
   assert.equal((await compare('uncounted', [null, null], 4)).status, 2);
   assert.equal((await compare('older baseline', [4, 4], null)).status, 0);
   assert.deepEqual(await compare('named', [3, 4], 4, '--floor', 'receiptLaunchesSkippedByScope=2'), {
     status: 0,
-    bounds: { receiptLaunchesSkippedByScope: { floor: 2 } },
+    bounds: { receiptLaunchesSkippedByScope: { floor: 2 }, ...limits },
   });
+});
+
+test('a candidate that reads the launches of other repositories at startup fails live and on replay', async () => {
+  const output = tempDir('compare-read-at-startup');
+  const manifest = path.join(output, 'manifest.json');
+  fs.writeFileSync(manifest, JSON.stringify({ generated: { expected: { foreignLaunches: 1000 } } }));
+  const correct = { receiptLaunchesSkippedByScope: 1000, receiptLaunchesRejectedAtRequester: 0, receiptKeysIndexed: 0 };
+  // A build that ignores the saved key index rejects each launch at its requester, indexes it, and skips it at a later
+  // poll, so its count of skips still reaches the floor.
+  const reading = {
+    receiptLaunchesSkippedByScope: 1000,
+    receiptLaunchesRejectedAtRequester: 1000,
+    receiptKeysIndexed: 1000,
+  };
+  const live = (name: string, candidate: Record<string, number>) =>
+    runComparison(
+      [
+        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next'],
+        ...['--output', path.join(output, name)],
+      ],
+      {
+        measure: async (args) => ({
+          file: null,
+          scratch: null,
+          result: runnerResult(readOptions(args).commit === 'base' ? correct : candidate),
+        }),
+        installed: () => null,
+        discard: () => {},
+      },
+    );
+  assert.equal(await live('live-reading', reading), 1);
+  assert.equal(await live('live-correct', correct), 0);
+  const saved = (name: string, end: Record<string, number>) => {
+    const file = path.join(output, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify(runnerResult(end)));
+    return file;
+  };
+  const baseline = saved('baseline', correct);
+  const replay = (name: string, candidate: Record<string, number>, ...flags: string[]) =>
+    runComparison(['--results', baseline, saved(name, candidate), '--output', path.join(output, name), ...flags], {
+      installed: () => null,
+    });
+  assert.equal(await replay('replay-reading', reading, '--fixture', manifest), 1);
+  assert.equal(await replay('replay-correct', correct, '--fixture', manifest), 0);
+  // Without the manifest, a replay has no bound on these counts.
+  assert.equal(await replay('replay-unbounded', reading), 0);
 });
 
 test('a comparison marks the first run on a later UTC date and keeps its gate', async () => {
