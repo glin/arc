@@ -4336,8 +4336,6 @@ export class PanelProvider implements vscode.Disposable {
       this.wireEditorListeners();
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
-      // The constructor runs without an await. The first tick is due one period after the counters started, so a
-      // constructor that holds the loop for more than one second still gives an entry.
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.performanceCounters.dispose();
@@ -21668,8 +21666,8 @@ export function registerPanel(
     path.join(workspaceCache.root, 'derived-session-cache-v1.json'),
   );
   provider.usageMetrics = usageMetrics;
+  context.subscriptions.push(provider);
   context.subscriptions.push(
-    provider,
     vscode.workspace.registerTextDocumentContentProvider(PATCH_SCHEME, {
       provideTextDocumentContent: (uri) => provider.patches.get(uri.toString()) ?? '',
     }),

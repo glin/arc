@@ -38010,7 +38010,7 @@ test('a discovery continuation retires its diagnostic entry when the host abando
 });
 
 test('a provider whose construction fails runs no loop delay timer, and a constructed provider runs one', () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const state = path.join(tempDir('malformed-measurement-state-'), 'state.json');
   fs.writeFileSync(state, '{');
   const saved = [MEASUREMENT_ENVIRONMENT.blockAgents, MEASUREMENT_ENVIRONMENT.state].map(
@@ -38049,6 +38049,58 @@ test('a provider whose construction fails runs no loop delay timer, and a constr
     listener.mockRestore();
     disposed.mockRestore();
     restore();
+    vi.useRealTimers();
+  }
+});
+
+test('activation disposes the provider and stops its loop delay timer after command registration fails', async () => {
+  const { registerPanel } = await import('./panelhost.ts');
+  const directory = tempDir('failed-panel-registration-');
+  const context = {
+    extensionUri: { fsPath: directory },
+    globalStorageUri: { fsPath: directory },
+    workspaceState: { get: () => ({}) },
+    subscriptions: [] as vscode.Disposable[],
+  } as unknown as vscode.ExtensionContext;
+  const cache = new WorkspaceCachePartition(directory, normalizedWorkspaceIdentity([]));
+  const registrationError = new Error('command already registered');
+  const output = { appendLine() {}, dispose() {} };
+  const workspace = vscode.workspace as Partial<typeof vscode.workspace>;
+  const window = vscode.window as Partial<typeof vscode.window>;
+  const commands = vscode.commands as Partial<typeof vscode.commands>;
+  const originalWorkspace = workspace.registerTextDocumentContentProvider;
+  const originalOutput = window.createOutputChannel;
+  const originalCommand = commands.registerCommand;
+  Object.assign(workspace, { registerTextDocumentContentProvider: () => ({ dispose() {} }) });
+  Object.assign(window, { createOutputChannel: () => output });
+  Object.assign(commands, {
+    registerCommand(id: string) {
+      assert.equal(id, 'arc.savePerformanceDiagnostics');
+      throw registrationError;
+    },
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  // The mock records the provider that activation constructs as the receiver of its first call.
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const disposed = vi.spyOn(PanelPerformanceCounters.prototype, 'dispose');
+  try {
+    assert.throws(
+      () => registerPanel(context, directory, cache),
+      (error) => error === registrationError,
+    );
+    assert.ok(vi.getTimerCount() > 0);
+    for (const subscription of context.subscriptions) subscription.dispose();
+    assert.equal(disposed.mock.calls.length, 1, 'activation left the provider undisposed');
+    assert.equal(vi.getTimerCount(), 0, 'activation left the loop delay timer running');
+  } finally {
+    if (disposed.mock.calls.length === 0) (listener.mock.contexts[0] as PanelProviderType | undefined)?.dispose();
+    listener.mockRestore();
+    disposed.mockRestore();
+    Object.assign(workspace, { registerTextDocumentContentProvider: originalWorkspace });
+    Object.assign(window, { createOutputChannel: originalOutput });
+    Object.assign(commands, { registerCommand: originalCommand });
     vi.useRealTimers();
   }
 });
