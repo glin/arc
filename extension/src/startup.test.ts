@@ -2132,7 +2132,8 @@ test('repeat builds each side once', async () => {
   );
   assert.equal(status, 0);
   assert.deepEqual(builds, ['baseline', 'candidate'], 'a side built more than once');
-  assert.deepEqual(order, ['baseline-0', 'candidate-0', 'baseline-1', 'candidate-1', 'baseline-2', 'candidate-2']);
+  // Each repetition swaps the order of the one before.
+  assert.deepEqual(order, ['baseline-0', 'candidate-0', 'candidate-1', 'baseline-1', 'baseline-2', 'candidate-2']);
   assert.deepEqual(warmUntil, ['candidate', 'candidate', 'candidate']);
   assert.deepEqual(floors, [0, 0, 0, 0, 0, 0], 'a launch did not get the free memory floor of the comparison');
   assert.deepEqual(caps, [45, 45, 45, 45, 45, 45], 'a launch did not get the warm-up limit of the comparison');
@@ -2145,6 +2146,11 @@ test('repeat builds each side once', async () => {
   const report = JSON.parse(fs.readFileSync(path.join(output, 'report', 'compare.json'), 'utf8'));
   const row = report.measures.find((measure: { name: string }) => measure.name === 'firstUsableRowMs');
   assert.deepEqual([report.repeat, row.baseline, row.candidate], [3, 60_000, 70_000]);
+  const runOrder = ['baseline 1', 'candidate 1', 'candidate 2', 'baseline 2', 'baseline 3', 'candidate 3'];
+  assert.deepEqual(report.runOrder, runOrder);
+  assert.ok(
+    fs.readFileSync(path.join(output, 'report', 'compare.md'), 'utf8').includes(`Run order: ${runOrder.join(', ')}.`),
+  );
 });
 
 test('a generated fixture with launches of other repositories bounds the launches that the candidate skips', async () => {
@@ -2244,10 +2250,12 @@ test('a candidate that reads the launches of other repositories at startup fails
   assert.equal(await replay('replay-unbounded', reading), 0);
 });
 
-test('a comparison marks the first run on a later UTC date and keeps its gate', async () => {
+test('a comparison marks a repetition whose measured launches start on different UTC dates and keeps its gate', async () => {
   const output = tempDir('compare-midnight');
   const manifest = path.join(output, 'manifest.json');
   fs.writeFileSync(manifest, '{}');
+  // Each value is the start of a measured launch, in run order. A run starts its warm-up before it, so the run itself
+  // can start on the date before.
   const compare = async (name: string, starts: number[]) => {
     const status = await runComparison(
       [
@@ -2255,10 +2263,13 @@ test('a comparison marks the first run on a later UTC date and keeps its gate', 
         ...['--output', path.join(output, name)],
       ],
       {
-        measure: async () => ({ file: null, scratch: null, result: runnerResult() }),
+        measure: async () => ({
+          file: null,
+          scratch: null,
+          result: { ...runnerResult(), launchedAt: new Date(starts.shift()!).toISOString() },
+        }),
         installed: () => null,
         discard: () => {},
-        now: () => starts.shift()!,
       },
     );
     const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
@@ -2270,29 +2281,37 @@ test('a comparison marks the first run on a later UTC date and keeps its gate', 
       last: text.trimEnd().split('\n').at(-1),
     };
   };
-  // The baseline runs first, so the second baseline run is the first run after midnight.
+  // The runs go baseline 1, candidate 1, candidate 2, baseline 2. The measured launch of candidate 1 starts after
+  // midnight, though its run starts before it.
   const late = Date.parse('2026-11-30T23:40:00Z');
   const crossed = await compare(
     'crossed',
-    [0, 10, 25, 40].map((minutes) => late + minutes * 60_000),
+    [0, 25, 40, 55].map((minutes) => late + minutes * 60_000),
   );
   assert.deepEqual(crossed, {
     status: 0,
     crossed: true,
     dates: [
       { side: 'baseline', run: 1, date: '2026-11-30' },
-      { side: 'candidate', run: 1, date: '2026-11-30' },
-      { side: 'baseline', run: 2, date: '2026-12-01' },
+      { side: 'candidate', run: 1, date: '2026-12-01' },
       { side: 'candidate', run: 2, date: '2026-12-01' },
+      { side: 'baseline', run: 2, date: '2026-12-01' },
     ],
-    last: 'The baseline run 2 is the first run on the later UTC date 2026-12-01. The two sides then read different clock days.',
+    last: 'The measured launches of repetition 1 start on the UTC date 2026-11-30 for the baseline and 2026-12-01 for the candidate. The two sides then read different clock days.',
   });
+  // Midnight falls between the repetitions, so both sides read each clock day alike.
+  const between = await compare(
+    'between',
+    [0, 15, 25, 40].map((minutes) => late + minutes * 60_000),
+  );
+  assert.equal(between.crossed, true);
+  assert.match(between.last ?? '', /^Run order: /);
   const within = await compare(
     'within',
     [0, 10, 25, 40].map((minutes) => late - 60 * 60_000 + minutes * 60_000),
   );
   assert.equal(within.crossed, false);
-  assert.match(within.last ?? '', /^\| /);
+  assert.match(within.last ?? '', /^Run order: /);
 });
 
 test('a warm-up hold fails at the limit that the run names', async () => {

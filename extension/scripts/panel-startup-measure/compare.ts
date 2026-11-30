@@ -49,6 +49,8 @@ interface RunResult {
   warmUp?: { hold?: { snapshot?: Record<string, number> | null } | null; completeRenderMs?: number | null } | null;
   // The measures the runner computes from files after the editor exits.
   runner?: Record<string, number> | null;
+  // The start time of the measured launch, as an ISO time.
+  launchedAt?: string | null;
 }
 
 const COUNTS = new Set([
@@ -276,7 +278,13 @@ export interface Repetition {
 
 export type Side = 'baseline' | 'candidate';
 
-// Run the sides in turn, baseline first, `repeat` times each. Each side passes one build directory to every
+// The order of the two sides in one repetition. The first repetition runs the baseline first, and each later one
+// swaps the order, so a change of the fixture at a fixed time of day falls on both sides alike.
+export function sidesOf(index: number): readonly Side[] {
+  return index % 2 === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+}
+
+// Run the sides in turn, `repeat` times each, in the order of `sidesOf`. Each side passes one build directory to every
 // repetition, so the runner builds it once. Every repetition runs in its own scratch directory with its own Arc home,
 // profile and store. Before each repetition, the runner deletes the scratch of the one before, unless `keep` is set.
 export async function runRepetitions(options: {
@@ -289,7 +297,7 @@ export async function runRepetitions(options: {
   const out: Record<Side, Repetition[]> = { baseline: [], candidate: [] };
   let previous: string | null = null;
   for (let index = 0; index < options.repeat; index++)
-    for (const side of ['baseline', 'candidate'] as const) {
+    for (const side of sidesOf(index)) {
       if (previous && !options.keep) (options.discard ?? discardScratch)(previous);
       const repetition = await options.run(side, index, options.buildDirectory(side));
       out[side].push(repetition);
@@ -417,7 +425,6 @@ export interface ComparisonDependencies {
   measure?: (args: string[], log: string) => Promise<Repetition>;
   installed?: () => ReturnType<typeof installedCommit>;
   discard?: (scratch: string) => void;
-  now?: () => number;
 }
 
 // The measures that a generated fixture with launches of other repositories bounds from its manifest. Each such launch
@@ -456,19 +463,24 @@ function readManifest(manifest: string) {
   };
 }
 
-// The UTC date at the start of one run of one side.
+// The UTC date at the start of the measured launch of one run of one side. A run without that start has no date.
 export interface RunDate {
   side: Side;
   run: number;
-  date: string;
+  date: string | null;
 }
 
-// The line that names the first run on a later UTC date than the first run, or null when every run starts on one date.
+// The line that names the first repetition whose two measured launches start on different UTC dates, or null when the
+// two sides start each repetition on one date.
 export function midnightNote(dates: RunDate[]): string | null {
-  const later = dates.find((entry) => entry.date !== dates[0].date);
-  return later
-    ? `The ${later.side} run ${later.run} is the first run on the later UTC date ${later.date}. The two sides then read different clock days.`
-    : null;
+  const dateOf = (side: Side, run: number) => dates.find((entry) => entry.side === side && entry.run === run)?.date;
+  for (const { run } of dates.filter((entry) => entry.side === 'baseline')) {
+    const baseline = dateOf('baseline', run);
+    const candidate = dateOf('candidate', run);
+    if (baseline && candidate && baseline !== candidate)
+      return `The measured launches of repetition ${run} start on the UTC date ${baseline} for the baseline and ${candidate} for the candidate. The two sides then read different clock days.`;
+  }
+  return null;
 }
 
 // Run one comparison from its command line arguments, and answer the exit status.
@@ -489,6 +501,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
   let candidateLabel: string;
   let fixture: Record<string, unknown> | null = null;
   const utcDates: RunDate[] = [];
+  const runOrder: string[] = [];
   const results = value('--results');
   if (results) {
     // Compare two saved runner results without launching an editor. A named manifest adds its bounds, as it does to a
@@ -526,11 +539,10 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     const read = readManifest(manifest);
     fixture = read.fixture;
     manifestBounds(read.parsed, bounds);
-    const now = dependencies.now ?? Date.now;
     const refs: Record<Side, string> = { baseline, candidate };
     // Each repetition runs its warm-up launch and its measured launch back to back. The builds never overlap.
     const run = async (side: Side, index: number, buildDirectory: string) => {
-      utcDates.push({ side, run: index + 1, date: new Date(now()).toISOString().slice(0, 10) });
+      runOrder.push(`${side} ${index + 1}`);
       const suffix = repeat > 1 ? `-${index + 1}` : '';
       const repetition = await (dependencies.measure ?? runMeasure)(
         [
@@ -553,6 +565,13 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
         path.join(output, `${side}${suffix}.log`),
       );
       if (repetition.file) fs.copyFileSync(repetition.file, path.join(output, `${side}-result${suffix}.json`));
+      // A warm-up can move the measured launch past midnight, so the date comes from the measured launch.
+      const launchedAt = Date.parse(repetition.result.launchedAt ?? '');
+      utcDates.push({
+        side,
+        run: index + 1,
+        date: Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString().slice(0, 10) : null,
+      });
       return repetition;
     };
     const repetitions = await runRepetitions({
@@ -578,9 +597,15 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     !missing.baseline.length &&
     !missing.candidate.length;
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
-  // A run on a later UTC date reads another clock day, so the mark follows the table. The gate does not read it.
-  const midnight = utcDates.length ? midnightNote(utcDates) : null;
-  const table = markdownTable(measures, baselineLabel, candidateLabel) + (midnight ? `\n\n${midnight}` : '');
+  // The run order and the mark of a repetition whose sides read different clock days follow the table. The gate reads
+  // neither.
+  const midnight = midnightNote(utcDates);
+  const dates = new Set(utcDates.map((entry) => entry.date).filter((date) => date !== null));
+  const table = [
+    markdownTable(measures, baselineLabel, candidateLabel),
+    ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
+    ...(midnight ? [midnight] : []),
+  ].join('\n\n');
   const sideReport = (label: string, runs: RunResult[]) => ({
     label,
     source: runs[0]?.source ?? null,
@@ -599,7 +624,8 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       margins: MARGINS,
       floors: FLOORS,
       bounds,
-      crossedUtcMidnight: midnight !== null,
+      runOrder,
+      crossedUtcMidnight: dates.size > 1,
       utcDates,
       measureMargins: margins,
       measures,

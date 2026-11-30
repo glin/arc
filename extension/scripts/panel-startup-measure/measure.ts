@@ -1763,6 +1763,7 @@ async function measure(commandLine: string, workspace: string, options: Options)
     const memory = new MemoryWatch();
     const tempBefore = compressedTempNames(listTemp());
     const launchedAt = Date.now();
+    runRecord.launchedAt = new Date(launchedAt).toISOString();
     const launch = launchEditor(commandLine, workspace);
     const sampler =
       process.platform === 'darwin'
