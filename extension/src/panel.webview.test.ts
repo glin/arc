@@ -421,6 +421,279 @@ test('registered checkout identity changes reach the host metadata refresh callb
   }
 });
 
+// A provider built by its constructor. Its session reader worker runs on a controlled thread, and each Git process that the host
+// starts is recorded and fails. `start` starts the worker with a request that the thread answers. `worktreeLists` holds each
+// worktree list that a thread received, and `reply` answers one of them with Git output that lists `roots`.
+function scopeRouteFixture() {
+  const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});
+  let provider: any;
+  try {
+    provider = new PanelProvider('', {} as vscode.Uri);
+  } finally {
+    listener.mockRestore();
+  }
+  let changes = 0;
+  provider.repositoryScopeChanged = () => changes++;
+  provider.refreshFrom = () => {};
+  class ControlledThread extends EventEmitter {
+    readonly threadId = threads.length + 1;
+    readonly posted: any[] = [];
+    refuse = false;
+    postMessage(message: any) {
+      if (this.refuse && message.request?.kind === 'worktree-list') throw new Error('The request could not be copied.');
+      this.posted.push(message);
+    }
+    terminate() {
+      return Promise.resolve(0);
+    }
+  }
+  const threads: ControlledThread[] = [];
+  const workerThreads = createRequire(__filename)('node:worker_threads');
+  const childProcess = createRequire(__filename)('node:child_process');
+  const created = vi.spyOn(workerThreads, 'Worker').mockImplementation(function () {
+    const thread = new ControlledThread();
+    threads.push(thread);
+    return thread;
+  } as never);
+  const hostStarts: string[] = [];
+  const started = vi.spyOn(childProcess, 'execFile').mockImplementation(((
+    _file: string,
+    args: string[],
+    _options: unknown,
+    callback: (error: Error) => void,
+  ) => {
+    hostStarts.push(args[1]);
+    queueMicrotask(() => callback(new Error('not a git repository')));
+    return new EventEmitter();
+  }) as never);
+  syncBuiltinESMExports();
+  provider.progressiveWorker.source = 'controlled thread';
+  const worktreeLists = () =>
+    threads.flatMap((thread) =>
+      thread.posted
+        .filter((message) => message.request?.kind === 'worktree-list')
+        .map((message) => ({ thread, message })),
+    );
+  const reply = (index: number, roots: string[] | null) => {
+    const { thread, message } = worktreeLists()[index];
+    const stdout = roots && roots.map((root) => `worktree ${root}\0HEAD a\0`).join('\0') + '\0';
+    thread.emit('message', {
+      id: message.id,
+      result: { generation: message.generation, revision: null, value: { kind: 'worktree-list', stdout, startMs: 3 } },
+    });
+  };
+  const start = async () => {
+    const session = { file: 'missing.jsonl', sessionId: 'missing', agent: 'claude', size: 0, mtimeMs: 0 };
+    const run = provider.progressiveWorker.run({ kind: 'starts', session }, 0, new AbortController().signal);
+    const thread = threads.at(-1)!;
+    const id = thread.posted.at(-1).id;
+    thread.emit('message', { id, result: { generation: 0, revision: null, value: { kind: 'stale' } } });
+    await run;
+  };
+  const work = (name: string) => provider.performanceCounters.snapshot().work[name] ?? 0;
+  const restore = () => {
+    created.mockRestore();
+    started.mockRestore();
+    syncBuiltinESMExports();
+    provider.dispose();
+  };
+  return { provider, threads, hostStarts, worktreeLists, reply, start, work, restore, changes: () => changes };
+}
+
+const SCOPE_FOLDER = path.resolve('/scope/Project');
+const SCOPE_WORKTREE = path.resolve('/scope/Project-Topic');
+const WORKTREE_LIST = ['worktree', 'list', '--porcelain', '-z'];
+
+test('due scope checks with a running session reader send one worktree list to it each period and start no host Git', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const check = () => fixture.provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+  try {
+    await fixture.start();
+    check();
+    const [first] = fixture.worktreeLists();
+    assert.deepEqual(
+      [first?.message.request.folder, first?.message.request.args, first?.message.request.env],
+      [SCOPE_FOLDER, WORKTREE_LIST, { ...process.env }],
+    );
+    fixture.reply(0, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(check().ready, true, 'the worker answer did not settle the scope');
+    // Three periods pass, with a poll every 5 seconds.
+    for (let poll = 0; poll < 9; poll++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      check();
+      const sent = fixture.worktreeLists().length;
+      fixture.reply(sent - 1, [SCOPE_FOLDER]);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    assert.equal(fixture.worktreeLists().length, 4, 'the scope did not ask the worker once for each period');
+    assert.deepEqual(fixture.hostStarts, [], 'the host started Git while the worker ran');
+    assert.deepEqual(
+      [fixture.work('repositoryScope:worker'), fixture.work('repositoryScope:host'), fixture.threads.length],
+      [4, 0, 1],
+    );
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
+test('a worker answer that names a new worktree lists the sessions of that worktree', async () => {
+  const home = tempDir('scope-route-codex-');
+  vi.stubEnv('CODEX_HOME', home);
+  vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir('scope-route-claude-'));
+  vi.stubEnv('ARC_IGNORE_ROOTS', undefined);
+  const folder = path.join(home, 'Project');
+  const worktree = path.join(home, 'Project-Topic');
+  const day = path.join(home, 'sessions', '2026', '11', '30');
+  fs.mkdirSync(day, { recursive: true });
+  const rollout = (id: string, cwd: string) => {
+    const file = path.join(day, `rollout-2026-11-30T12-00-00-${id}.jsonl`);
+    const at = '2026-11-30T12:00:00.000Z';
+    fs.writeFileSync(
+      file,
+      [
+        { timestamp: at, type: 'session_meta', payload: { id, cwd, source: 'vscode', timestamp: at } },
+        {
+          timestamp: at,
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        },
+      ]
+        .map((record) => JSON.stringify(record) + '\n')
+        .join(''),
+    );
+    return file;
+  };
+  const main = rollout('0198a000-0000-7000-8000-000000000001', folder);
+  const topic = rollout('0198a000-0000-7000-8000-000000000002', worktree);
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  provider.folders = () => [folder];
+  const listed = () =>
+    new Set(provider.allSessions().map((session: { file: string }) => normalizeFsPath(session.file)));
+  try {
+    await fixture.start();
+    assert.equal(listed().size, 0, 'the list did not wait for the first scope answer');
+    fixture.reply(0, [folder]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(listed(), new Set([normalizeFsPath(main)]));
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+    listed();
+    fixture.reply(1, [folder, worktree]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(
+      listed(),
+      new Set([normalizeFsPath(main), normalizeFsPath(topic)]),
+      'the new worktree session is missing',
+    );
+    assert.deepEqual(fixture.hostStarts, []);
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
+test('an unanswered worktree list expires at its deadline, and its late reply changes no scope and starts no host Git', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  const other = path.resolve('/scope/Other');
+  try {
+    await fixture.start();
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    fixture.reply(0, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    const late = fixture.worktreeLists()[1]?.message;
+    assert.ok(late, 'the due check sent no worktree list');
+    await vi.advanceTimersByTimeAsync(WORKTREE_LIST_DEADLINE_MS - 1);
+    assert.equal(fixture.work('repositoryScope:expired'), 0, 'the request expired before its deadline');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(fixture.work('repositoryScope:expired'), 1, 'the request did not expire at its deadline');
+    assert.ok(
+      fixture.threads[0].posted.some((message) => message.cancel === late.id),
+      'the worker kept the request',
+    );
+    assert.notEqual(provider.progressiveWorker.currentThreadId, null, 'the expiry stopped the worker');
+
+    // The scope is not stuck: the next due check sends a new request.
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS - WORKTREE_LIST_DEADLINE_MS);
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    assert.equal(fixture.worktreeLists().length, 3, 'the expired request kept the scope from asking again');
+    fixture.reply(2, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The late reply names a new worktree after a folder change, and again after the provider closes.
+    const changes = fixture.changes();
+    provider.repositoryScope.snapshot([other]);
+    fixture.reply(1, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(provider.repositoryScope.snapshot([other]).roots, [other]);
+    provider.dispose();
+    fixture.reply(1, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+    fixture.reply(3, [other, SCOPE_WORKTREE]);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+    assert.deepEqual(provider.repositoryScope.snapshot([other]).roots, [other], 'a late reply moved the scope');
+    assert.equal(fixture.changes(), changes, 'a late reply changed the scope');
+    assert.deepEqual(fixture.hostStarts, [], 'the host started Git');
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['worker error', 'post failure', 'stop', 'exit', 'disposal'])(
+  'a worktree list that ends by %s keeps the scope roots and starts no host Git',
+  async (end) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const fixture = scopeRouteFixture();
+    const { provider } = fixture;
+    try {
+      await fixture.start();
+      provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+      fixture.reply(0, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+      const [thread] = fixture.threads;
+      thread.refuse = end === 'post failure';
+      provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+      // A worker error and a post failure reject the request. A stop, an exit and the disposal end it with no reply.
+      if (end === 'worker error') thread.emit('error', new Error('The worker failed.'));
+      if (end === 'stop') provider.progressiveWorker.stop();
+      if (end === 'exit') thread.emit('exit', 1);
+      if (end === 'disposal') provider.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      assert.deepEqual(provider.repositoryScope.snapshot([SCOPE_FOLDER]).roots, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+      assert.equal(fixture.work('repositoryScope:transportFailure'), 1, `${end} did not count a transport failure`);
+      provider.dispose();
+      await vi.advanceTimersByTimeAsync(WORKTREE_LIST_DEADLINE_MS);
+      assert.deepEqual(fixture.hostStarts, [], `the host started Git after ${end}`);
+      assert.equal(fixture.work('repositoryScope:expired'), 0);
+    } finally {
+      fixture.restore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a scope check with no running session reader starts Git on the host and starts no worker', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  try {
+    fixture.provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    assert.deepEqual(fixture.hostStarts, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(fixture.provider.repositoryScope.snapshot([SCOPE_FOLDER]).ready, true, 'the failed host read hung');
+    assert.deepEqual([fixture.threads.length, fixture.work('repositoryScope:host')], [0, 1]);
+    assert.equal(fixture.provider.progressiveWorker.currentThreadId, null, 'the scope check started a worker');
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
 test('clicked local links open outside workspace folders through their existing editor routes', async () => {
   const { linkCandidates, linkLocation, linkTargetIsVideo, isInside } = await import('./transcript.js');
   const source = ts.transpileModule(declarationSource(panelHostSource, 'openLink'), {
@@ -2790,7 +3063,12 @@ import {
   type CompactChild,
 } from './compactrequest.ts';
 import { currentRecordsBySession, turnKey } from './turnread.ts';
-import { ProgressiveWorker, acceptsProgressiveResult, type ProgressiveInput } from './progressiveworker.ts';
+import {
+  ProgressiveWorker,
+  WORKTREE_LIST_DEADLINE_MS,
+  acceptsProgressiveResult,
+  type ProgressiveInput,
+} from './progressiveworker.ts';
 import { handleNavigationPress, navigationButton, ROVING_SELECTOR } from './webview/navigation.ts';
 import { emptyTrail, prunePlaces, stepBack, stepForward, trailPlace, visitPlace } from './turnplaces.ts';
 import {

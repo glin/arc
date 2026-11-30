@@ -60,7 +60,8 @@ const HEAD_LOG_FORMAT = '%gs%x00%H%x00%gD';
 // Limit the HEAD reflog entries inspected for a commit window.
 const REFLOG_LIMIT = 40;
 
-export function nodeGitRunner(timeoutMs: number = GIT_TIMEOUT_MS): GitRunner {
+// `env` replaces the environment of each `run` process. Without it, the process inherits the environment of its thread.
+export function nodeGitRunner(timeoutMs: number = GIT_TIMEOUT_MS, env?: NodeJS.ProcessEnv): GitRunner {
   return {
     identity(dir) {
       return new Promise((resolve) => {
@@ -86,7 +87,7 @@ export function nodeGitRunner(timeoutMs: number = GIT_TIMEOUT_MS): GitRunner {
         execFile(
           'git',
           ['-C', dir, ...args],
-          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(env ? { env } : {}) },
           (err, stdout) => resolve(err ? null : stdout),
         );
       });
