@@ -648,7 +648,7 @@ export class CodexWire {
         }
       }
     }
-    if (!this.closed && !this.skillRefreshAgain) this.skills = skills;
+    if (!this.closed && (this.optionalSkipped || !this.skillRefreshAgain)) this.skills = skills;
     return commands;
   }
 
@@ -827,7 +827,7 @@ export class CodexWire {
         this.skillRefreshAgain = false;
         try {
           const commands = await this.commandCatalog(true, deadline, skippedBudget);
-          if (!this.closed && (!this.sessionSkills || !this.skillRefreshAgain)) {
+          if (!this.closed && (!this.sessionSkills || this.optionalSkipped || !this.skillRefreshAgain)) {
             this.emit({ kind: 'commands', commands, commandOutcome: 'success' });
           }
         } catch {
