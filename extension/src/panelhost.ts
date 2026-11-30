@@ -134,7 +134,13 @@ import {
   WorkspaceCachePartition,
 } from './store';
 import { timeTemporaryLists } from './atomicfile';
-import { codexOpeningsAtStartup, CodexOpeningsWriter } from './codexopenings';
+import {
+  CODEX_OPENINGS_SHUTDOWN_MS,
+  codexOpeningsAtStartup,
+  CodexOpeningsWriter,
+  type CodexOpeningsSaveRequest,
+  type CodexOpeningsSaveStatus,
+} from './codexopenings';
 import { baselineUri, turnFileUri, PATCH_SCHEME } from './uris';
 import { readSetting, writeSetting } from './config';
 import { saveTimelineLayout } from './view/timeline-layout';
@@ -4324,10 +4330,11 @@ export class PanelProvider implements vscode.Disposable {
             if (this.derivedMigrationPending) this.checkpointDerivedCache();
           },
           {
-            save: (request) => this.progressiveWorker.saveCodexOpenings(request),
+            save: (request) => this.saveCodexOpenings(request),
             hostStep: (name, run) => timedHostStep(this.performanceCounters, name, run),
             // A failed save keeps the checkpoint owed, so the next checkpoint saves the rows again.
             onUnsaved: () => this.derivedCacheCheckpointState.markChanged(),
+            thread: () => this.progressiveWorker.currentThreadId,
           },
         );
         // Save seeded opening records even when the first walk finds no new entries.
@@ -4425,13 +4432,84 @@ export class PanelProvider implements vscode.Disposable {
         this.cacheShutdownFlushing = false;
       }
     };
-    if (this.workspaceCache) this.workspaceCache.close(finish);
+    // A migration that waits for its opening seed publishes after the shutdown save of the opening records, so the cache
+    // partition closes after that save.
+    const seedPending = this.derivedMigrationNeedsOpenings && this.codexOpenings?.seedPersisted === false;
+    const cache = this.workspaceCache;
+    if (seedPending)
+      this.afterShutdownSave = () =>
+        cache ? cache.close(() => this.publishShutdownMigration()) : this.publishShutdownMigration();
+    if (cache && !seedPending) cache.close(finish);
     else finish();
     if (shutdown) this.health?.settle(shutdown);
     this.health?.dispose();
   }
 
   private cacheShutdownFlushing = false;
+
+  // The shutdown save of the opening records. `over` turns true when it ends or when its bound passes.
+  private shutdownSaveState?: { promise: Promise<void>; over: boolean; arm(): void; end(): void };
+  // Runs once when the shutdown save ends or its bound passes, before `closed` settles.
+  private afterShutdownSave?: () => void;
+
+  private shutdownSave(): NonNullable<typeof this.shutdownSaveState> {
+    if (this.shutdownSaveState) return this.shutdownSaveState;
+    let resolve!: () => void;
+    let bound: ReturnType<typeof setTimeout> | null = null;
+    const state = {
+      promise: new Promise<void>((done) => (resolve = done)),
+      over: false,
+      arm: () => {
+        if (bound || state.over) return;
+        bound = setTimeout(state.end, CODEX_OPENINGS_SHUTDOWN_MS);
+      },
+      end: () => {
+        if (state.over) return;
+        state.over = true;
+        if (bound) clearTimeout(bound);
+        // Past the bound the worker stops with the save, and the next start reads the rows again.
+        this.progressiveWorker.stop();
+        const after = this.afterShutdownSave;
+        this.afterShutdownSave = undefined;
+        try {
+          after?.();
+        } finally {
+          resolve();
+        }
+      },
+    };
+    return (this.shutdownSaveState = state);
+  }
+
+  // Settles when the shutdown save of the opening records ends, and at the latest CODEX_OPENINGS_SHUTDOWN_MS after the
+  // shutdown or after this call, whichever comes first.
+  closed(): Promise<void> {
+    const shutdown = this.shutdownSave();
+    shutdown.arm();
+    return shutdown.promise;
+  }
+
+  // Runs each opening save in the worker. A save that ends while no panel is visible stops the worker when no other request
+  // waits for it. Past the shutdown bound a save gets no answer.
+  private async saveCodexOpenings(request: CodexOpeningsSaveRequest): Promise<CodexOpeningsSaveStatus | null> {
+    if (this.shutdownSaveState?.over) return null;
+    try {
+      return await this.progressiveWorker.saveCodexOpenings(request);
+    } finally {
+      if (!this.disposed && !this.anyVisible() && this.progressiveWorker.idle) this.progressiveWorker.stop();
+    }
+  }
+
+  // Publishes a migration whose opening seed the shutdown save made durable.
+  private publishShutdownMigration(): void {
+    if (!this.derivedMigrationPending || this.codexOpenings?.seedPersisted !== true) return;
+    this.cacheShutdownFlushing = true;
+    try {
+      this.writeDerivedCache();
+    } finally {
+      this.cacheShutdownFlushing = false;
+    }
+  }
 
   private disposeOwned(): void {
     this.startupHistory?.dispose();
@@ -4511,10 +4589,15 @@ export class PanelProvider implements vscode.Disposable {
     if (this.derivedCacheCheckpointState.dirty && this.writeDerivedCache()) {
       this.derivedCacheCheckpointState.markSaved(Date.now());
     }
-    // A save of the opening records that still runs ends in the worker, and the worker stops after it.
-    if (this.codexOpenings) {
-      this.codexOpenings.dispose();
-      void this.codexOpenings.settled().finally(() => this.progressiveWorker.stop());
+    // The opening records end their running save and save their newest rows. The worker stops after that or at the
+    // shutdown bound. With no save to run the shutdown ends here.
+    const shutdown = this.shutdownSave();
+    if (this.codexOpenings?.saving) {
+      shutdown.arm();
+      void this.codexOpenings.close().finally(shutdown.end);
+    } else {
+      this.codexOpenings?.dispose();
+      shutdown.end();
     }
     this.untimeTemporaryLists?.();
     this.performanceOutput?.dispose();
