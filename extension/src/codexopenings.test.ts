@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import {
   CodexMetaCache,
   readCodexSessionMeta,
@@ -409,5 +409,41 @@ test('a row outside the walk whose rollout is a link to a missing target leaves 
   const saved = loadCodexOpenings(shared);
   assert.equal(saved?.has(dangling), false, 'the row of a missing rollout stayed');
   assert.ok(saved?.has(live));
+  assert.ok(saved?.has(walked));
+});
+
+test('a row outside the walk whose rollout answers access but fails stat leaves the shared file on every host', async () => {
+  const root = tempDir('codex-openings-access-');
+  const shared = path.join(root, 'codex-openings.json');
+  const [walked, walkedMeta] = openingRollout(root, 'Walked.jsonl', '/window');
+  const [gone, goneMeta] = openingRollout(root, 'Gone-Target.jsonl', '/other', false);
+  fs.writeFileSync(
+    shared,
+    JSON.stringify({ codexMetaVersion: CODEX_META_VERSION, codexMetas: [{ file: gone, meta: goneMeta }] }),
+  );
+  assert.ok(loadCodexOpenings(shared)?.has(gone));
+  // The rollout answers as a link whose target is missing: `access` reaches the link and `stat` finds no target.
+  const access = fs.promises.access;
+  const stat = fs.promises.stat;
+  const accessed = vi
+    .spyOn(fs.promises, 'access')
+    .mockImplementation((file, mode) => (file === gone ? Promise.resolve() : access(file, mode)));
+  const stated = vi
+    .spyOn(fs.promises, 'stat')
+    .mockImplementation((file: fs.PathLike, options?: fs.StatOptions) =>
+      file === gone
+        ? Promise.reject(
+            Object.assign(new Error(`ENOENT: no such file or directory, stat '${gone}'`), { code: 'ENOENT' }),
+          )
+        : stat(file, options),
+    );
+  try {
+    assert.equal(await saveCodexOpenings(shared, new Map([[walked, walkedMeta]]), [walked]), true);
+  } finally {
+    accessed.mockRestore();
+    stated.mockRestore();
+  }
+  const saved = loadCodexOpenings(shared);
+  assert.equal(saved?.has(gone), false, 'the row of a rollout that access found and stat did not stayed');
   assert.ok(saved?.has(walked));
 });
