@@ -13327,7 +13327,7 @@ export class PanelProvider implements vscode.Disposable {
       console.warn('Arc: session reading failed.', error);
     } finally {
       refreshEnded();
-      if (!selectedOnly && refreshReason === 'poll' && noBasis)
+      if (!selectedOnly && noBasis && (refreshReason === 'poll' || refreshReason?.startsWith('poll:')))
         this.performanceCounters.recordWork(`poll:noBasis:${noBasis}`);
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
       // starts of a newer refresh keeps them.
@@ -16322,7 +16322,7 @@ export class PanelProvider implements vscode.Disposable {
     if (parts && !supplied) parts.ms.listing += performance.now() - listingStarted;
     if (!enumeration || signal.aborted) return null;
     const workspaceFolders = this.folders();
-    const scope = this.repositoryScope.snapshot(workspaceFolders);
+    const scope = this.hostStep('repositoryScope:snapshot', () => this.repositoryScope.snapshot(workspaceFolders));
     if (!scope.ready) return { enumeration };
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
     const folderPrint = `${workspaceFolders.join('\n')}\0${scope.revision}`;
