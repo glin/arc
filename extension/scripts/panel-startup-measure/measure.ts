@@ -144,6 +144,8 @@ interface LogLine {
   usableRows?: boolean;
   observation?: {
     viewportWidth?: number;
+    // Whether the panel matched the media query that shows the session list.
+    railMediaMatches?: boolean;
     session?: string;
     key?: string;
     prompt?: string;
@@ -593,7 +595,8 @@ export function instrumentStartup(tree: string): void {
             const normalize = (text: string) => text.replace(/\\s+/g, ' ').trim();
             return { session: article?.dataset.session, key: article?.dataset.key,
               prompt: card?.prompt, summary: card?.summary, responseRegion,
-              viewportWidth: document.documentElement.clientWidth,
+              viewportWidth: window.innerWidth,
+              railMediaMatches: window.matchMedia('(min-width: ${RAIL_MIN_WIDTH}px)').matches,
               visibleResponse: region?.innerText ?? '',
               renderedResponse: normalize(content?.textContent ?? ''),
               expectedRenderedResponse: normalize(expected.textContent || (responseRegion === 'headline' ? card?.headline ?? '' : '')) };
@@ -813,9 +816,14 @@ export function outcomeOf(
     const paints = timely.filter((line) => line.event === 'measurementPaint' && line.accepted === true);
     if (!paints.some((line) => line.stage === 'railReady' && line.usableRows === true)) {
       missing.push('usable session-list rows');
-      const viewportWidth = paints.filter((line) => line.stage === 'railReady').at(-1)?.observation?.viewportWidth;
-      if (typeof viewportWidth === 'number' && viewportWidth < RAIL_MIN_WIDTH) {
-        widthNote = ` The session list was hidden at a panel width of ${viewportWidth} px. It needs ${RAIL_MIN_WIDTH} px.`;
+      // A recorded media match decides. A paint without one falls back to its width.
+      const latest = paints.filter((line) => line.stage === 'railReady').at(-1)?.observation;
+      const viewportWidth = latest?.viewportWidth;
+      const narrow =
+        latest?.railMediaMatches === false ||
+        (latest?.railMediaMatches === undefined && typeof viewportWidth === 'number' && viewportWidth < RAIL_MIN_WIDTH);
+      if (typeof viewportWidth === 'number' && narrow) {
+        widthNote = ` The latest accepted session-list paint saw a panel width of ${viewportWidth} px. The session list needs ${RAIL_MIN_WIDTH} px.`;
       }
     }
     if (
