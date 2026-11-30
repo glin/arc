@@ -141,6 +141,7 @@ import { queuedSubmissionBookFits } from './turnview';
 import * as ts from 'typescript';
 import { LaunchPolicyStore } from './launchpolicystore.ts';
 import * as esbuild from 'esbuild';
+import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
 import { callSources, declarationSource, statementFrom, sourceMatch } from '../test/source-contract.ts';
 import { commandConfiguration } from './commandcatalog';
 
@@ -4914,7 +4915,7 @@ test('archiving during an MCP change keeps every target through the final status
     .sent()
     .some((message) => (message.request as { subtype?: string } | undefined)?.subtype === 'mcp_status');
   if (statusRead) {
-    children[0].answerControl('mcp_status', { mcpServers: [] });
+    children[0].answerControl('mcp_status', { mcpServers: [{ name: 'notes', status: 'connected', tools: [] }] });
   }
 
   const result = await changing;
@@ -4925,7 +4926,11 @@ test('archiving during an MCP change keeps every target through the final status
   );
   assert.equal(secondChanged, true, 'the later target never received the MCP change');
   assert.equal(statusRead, true, 'retirement skipped the final MCP status read');
-  assert.deepEqual(result, { failures: [], servers: [] });
+  assert.deepEqual(result?.failures, []);
+  assert.deepEqual(
+    result?.servers?.map((server) => server.name),
+    ['notes'],
+  );
   assert.equal(host.get('first'), null);
   assert.equal(host.get('second'), null);
 });
@@ -9652,12 +9657,15 @@ function idleMcpDiscovery(
   });
   let releaseServers!: (servers: McpServer[] | null) => void;
   let serverAnswer: Promise<McpServer[] | null> = Promise.resolve(SOME_SERVERS);
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
   const scope = {
     mcp,
     usageReads,
     models,
     askIdle,
-    askIdleMcp,
+    askIdleMcp: (...[plan, spawner, deadline, settle]: Parameters<typeof askIdleMcp>) =>
+      askIdleMcp(plan, spawner, deadline, { ...settle, timer, now: () => clock.now }),
     liveMcpTarget,
     usage: new UsageBook(),
     discoverCommands: async (...args: unknown[]) => {
@@ -9772,6 +9780,12 @@ function idleMcpDiscovery(
       });
     },
     releaseServers: (servers: McpServer[] | null) => releaseServers(servers),
+    // Every later status request gets this answer.
+    answerServers: (servers: McpServer[] | null) => {
+      serverAnswer = Promise.resolve(servers);
+    },
+    timer,
+    clock,
   };
 }
 
@@ -9876,6 +9890,12 @@ for (const agent of ['claude', 'codex'] as const) {
     const retry = fixture.readIdleMcp(agent, '/Users/reader/Work', 'owner-b', retryRevision, 1);
     await vi.waitFor(() => assert.equal(fixture.children.length, 3));
     fixture.releaseServers([]);
+    if (agent === 'claude') {
+      // The settling window closes before the next request, so the empty answer is final.
+      await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1));
+      fixture.clock.now += 10_000;
+      fireSettleWait(fixture.timer, fixture.clock);
+    }
     assert.equal(await retry, true);
     assert.deepEqual(fixture.mcp.get('owner-b'), []);
     assert.equal(fixture.mcp.needsInitialRead('owner-b'), false);
@@ -10066,7 +10086,7 @@ test('the production draft MCP factory rebuilds one captured random session iden
   const callback = statementFrom(source, callbackAt);
   assert.match(
     callback,
-    /const plan = freshPlanForDraft\(draft\);[\s\S]*openDraftMcp\(host, key, plan,/,
+    /const plan = freshPlanForDraft\(draft\);[\s\S]*openDraftMcp\(\s*host,\s*key,\s*plan,/,
     'the production boundary can evaluate the random plan again while AgentHost waits',
   );
 
@@ -10134,6 +10154,444 @@ test('a new Claude draft keeps one child while pending MCP servers settle and th
   assert.equal(timer.activeCount(), 1, 'settled servers left a pending refresh timer');
 });
 
+// Claude answers an empty server list until its claude.ai connectors load, then the full list.
+const LOADED_SERVERS = [
+  { name: 'notes', status: 'connected', error: '', tools: [], scope: '', title: '' },
+  { name: 'search', status: 'connected', error: '', tools: [], scope: '', title: '' },
+];
+
+function statusRequests(child: FakeChild) {
+  return child
+    .sent()
+    .filter((message) => (message.request as { subtype?: string } | undefined)?.subtype === 'mcp_status');
+}
+
+function answerLatestStatus(child: FakeChild, mcpServers: unknown[]): void {
+  const status = statusRequests(child).at(-1);
+  if (!status) throw new Error('nothing asked mcp_status');
+  child.say(
+    JSON.stringify({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: status.request_id, response: { mcpServers } },
+    }) + '\n',
+  );
+}
+
+// The settling waits still scheduled. A fired wait counts as cleared.
+function settleWaits(timer: FakeAgentHostTimer) {
+  return timer.tasks.filter((task) => task.delayMs === 250 && !task.cleared);
+}
+
+// Fires the latest settling wait and advances the clock with it, because firing does not.
+function fireSettleWait(timer: FakeAgentHostTimer, clock: { now: number }): void {
+  const task = settleWaits(timer).at(-1);
+  if (!task) throw new Error('no settling wait was scheduled');
+  clock.now += task.delayMs;
+  task.cleared = true;
+  task.callback();
+}
+
+function idleMcpFixture(current?: () => boolean) {
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const children: FakeChild[] = [];
+  const spawner: import('./agenthost').Spawner = () => {
+    const child = new FakeChild();
+    child.stdin.end = () => {
+      child.ended = true;
+      child.exit(0);
+      child.close();
+    };
+    children.push(child);
+    return child;
+  };
+  return { timer, clock, children, spawner, settle: { timer, now: () => clock.now, current } };
+}
+
+test('an idle Claude Servers read that first answers no servers ends with the servers', async () => {
+  const f = idleMcpFixture();
+  const reading = askIdleMcp(claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }), f.spawner, undefined, f.settle);
+  f.children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(f.children[0], []);
+  await tick();
+  fireSettleWait(f.timer, f.clock);
+  await tick();
+  answerLatestStatus(f.children[0], LOADED_SERVERS);
+  assert.deepEqual(
+    (await reading)?.map((server) => server.name),
+    ['notes', 'search'],
+  );
+  assert.equal(statusRequests(f.children[0]).length, 2);
+  assert.equal(f.timer.activeCount(), 0, 'the settled read left a timer');
+  assert.equal(f.children[0].ended, true, 'the idle child stayed open after its read');
+});
+
+test('a Claude draft Servers menu that first answers no servers publishes only the servers', async () => {
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const { host, children } = fakeHost(undefined, () => clock.now, { timer });
+  const refreshes = new McpPendingRefreshes({ timer, now: () => clock.now });
+  onTestFinished(() => refreshes.dispose());
+  const published: string[][] = [];
+  const opening = openDraftMcp(
+    host,
+    freshHostKey('claude', 'draft-1'),
+    claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }),
+    refreshes,
+    'draft-1',
+    (servers) => {
+      published.push(servers.map((server) => server.name));
+      return true;
+    },
+  );
+  children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(children[0], []);
+  await tick();
+  fireSettleWait(timer, clock);
+  await tick();
+  answerLatestStatus(children[0], LOADED_SERVERS);
+  assert.equal(await opening, true);
+  assert.deepEqual(published, [['notes', 'search']], 'the menu published the empty first answer');
+});
+
+test('callers of a newly ready Claude child share one settling read that ends with the servers', async () => {
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const { host, children } = fakeHost(undefined, () => clock.now, { timer });
+  const opening = host.session('live', claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }));
+  children[0].answerHandshake();
+  await opening;
+  const reads = [1, 2].map(() => host.withActivity('live', (session) => host.settledMcpStatus(session)));
+  await tick();
+  assert.equal(statusRequests(children[0]).length, 1, 'concurrent callers each asked for status');
+  answerLatestStatus(children[0], []);
+  await tick();
+  fireSettleWait(timer, clock);
+  await tick();
+  answerLatestStatus(children[0], LOADED_SERVERS);
+  for (const servers of await Promise.all(reads)) {
+    assert.deepEqual(
+      servers?.map((server) => server.name),
+      ['notes', 'search'],
+    );
+  }
+  assert.equal(statusRequests(children[0]).length, 2);
+});
+
+test('a Claude server change on a fresh idle child that first answers no servers returns the servers', async () => {
+  const f = idleMcpFixture();
+  const changing = askIdleMcpChange(
+    claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }),
+    f.spawner,
+    [],
+    undefined,
+    f.settle,
+  );
+  f.children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(f.children[0], []);
+  await tick();
+  fireSettleWait(f.timer, f.clock);
+  await tick();
+  answerLatestStatus(f.children[0], LOADED_SERVERS);
+  const result = await changing;
+  assert.deepEqual(
+    result.servers?.map((server) => server.name),
+    ['notes', 'search'],
+  );
+  assert.equal(result.refusal, '');
+});
+
+test('a Claude folder with no servers gets one empty answer after a bounded settling window', async () => {
+  const f = idleMcpFixture();
+  let answered: McpServer[] | null | undefined;
+  const reading = askIdleMcp(claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }), f.spawner, undefined, f.settle);
+  void reading.then((servers) => (answered = servers));
+  f.children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(f.children[0], []);
+  await tick();
+  for (let fired = 0; fired <= 10_000 / 250 + 1 && settleWaits(f.timer).length > 0; fired++) {
+    const asked = statusRequests(f.children[0]).length;
+    fireSettleWait(f.timer, f.clock);
+    await tick();
+    if (statusRequests(f.children[0]).length > asked) answerLatestStatus(f.children[0], []);
+    await tick();
+  }
+  assert.deepEqual(answered, [], 'the empty folder read did not settle within its window');
+  assert.equal(f.timer.activeCount(), 0, 'the settled read left a timer');
+  assert.ok(statusRequests(f.children[0]).length <= 10_000 / 250, 'the read asked past its window');
+  assert.equal(f.children[0].ended, true, 'the idle child stayed open after its read');
+});
+
+test('an unanswered settling request ends the read at the window end and releases its child', async () => {
+  const f = idleMcpFixture();
+  let answered: McpServer[] | null | undefined;
+  void askIdleMcp(claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }), f.spawner, undefined, f.settle).then(
+    (servers) => (answered = servers),
+  );
+  f.children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(f.children[0], []);
+  await tick();
+  fireSettleWait(f.timer, f.clock);
+  await tick();
+  assert.equal(statusRequests(f.children[0]).length, 2);
+  const windowEnd = f.timer.tasks.find((task) => task.delayMs === 10_000 - 250 && !task.cleared);
+  assert.ok(windowEnd, 'the unanswered request is not bounded by the window');
+  f.clock.now = 10_000;
+  windowEnd.cleared = true;
+  windowEnd.callback();
+  await tick();
+  assert.deepEqual(answered, []);
+  assert.equal(f.timer.activeCount(), 0, 'the ended read left a timer');
+  assert.equal(f.children[0].ended, true, 'the unanswered read held its child');
+});
+
+test('an older Claude child and a Codex child each get one request for an empty server list', async () => {
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const { host, children } = fakeHost(undefined, () => clock.now, { timer });
+  const opening = host.session('old', claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }));
+  children[0].answerHandshake();
+  const old = await opening;
+  clock.now = 10_000;
+  const reading = host.settledMcpStatus(old);
+  await tick();
+  answerLatestStatus(children[0], []);
+  assert.deepEqual(await reading, []);
+  assert.equal(statusRequests(children[0]).length, 1);
+
+  let codexReads = 0;
+  const bare = answeringPlan({ usage: () => Promise.resolve(null), models: () => Promise.resolve(null) });
+  const codex = await host.session('codex', {
+    ...bare,
+    agent: 'codex',
+    driver: (...args) => ({
+      ...bare.driver(...args),
+      mcpStatus: () => {
+        codexReads++;
+        return Promise.resolve([]);
+      },
+    }),
+  });
+  assert.deepEqual(await host.settledMcpStatus(codex), []);
+  assert.equal(codexReads, 1);
+  assert.equal(settleWaits(timer).length, 0, 'an empty answer that is final scheduled another request');
+});
+
+test('a reopened Servers menu and a removed draft each stop the settling read', async () => {
+  let live = true;
+  const f = idleMcpFixture(() => live);
+  const reading = askIdleMcp(claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }), f.spawner, undefined, f.settle);
+  f.children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(f.children[0], []);
+  await tick();
+  live = false;
+  fireSettleWait(f.timer, f.clock);
+  assert.equal(await reading, null, 'a stopped read reported the empty answer');
+  assert.equal(statusRequests(f.children[0]).length, 1, 'a stale read asked again');
+
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const { host, children } = fakeHost(undefined, () => clock.now, { timer });
+  const key = freshHostKey('claude', 'draft-1');
+  const refreshes = new McpPendingRefreshes({ timer, now: () => clock.now });
+  onTestFinished(() => refreshes.dispose());
+  const opening = openDraftMcp(
+    host,
+    key,
+    claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }),
+    refreshes,
+    'draft-1',
+    () => true,
+  );
+  children[0].answerHandshake();
+  await tick();
+  answerLatestStatus(children[0], []);
+  await tick();
+  const retiring = host.retireSession(key);
+  await tick();
+  fireSettleWait(timer, clock);
+  assert.equal(await opening, false, 'a removed draft published the empty answer');
+  assert.equal(statusRequests(children[0]).length, 1, 'a removed draft asked again');
+  await tick();
+  assert.equal(children[0].ended, true, 'the removed draft kept its child');
+  children[0].exit(0);
+  await retiring;
+});
+
+function answerStatusAt(child: FakeChild, index: number, mcpServers: unknown[]): void {
+  const status = statusRequests(child)[index];
+  if (!status) throw new Error(`mcp_status request ${index} was never sent`);
+  child.say(
+    JSON.stringify({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: status.request_id, response: { mcpServers } },
+    }) + '\n',
+  );
+}
+
+// Starts the initial idle read the way askAgent does and records whether it answered.
+function startInitialIdleRead(fixture: ReturnType<typeof idleMcpDiscovery>, owner: string) {
+  const revision = fixture.mcp.beginInitialRead(owner)!;
+  const read: { answered?: boolean } = {};
+  void fixture.readIdleMcp('claude', '/Users/reader/Work', owner, revision, 0).then((answered) => {
+    fixture.mcp.finishInitialRead(owner, revision, answered);
+    read.answered = answered;
+  });
+  return read;
+}
+
+test('an idle Claude Servers read that first answers no servers publishes only the servers', async () => {
+  const fixture = idleMcpDiscovery('claude', '/Users/reader/Work');
+  fixture.holdServers();
+  const read = startInitialIdleRead(fixture, 'owner-c');
+  await vi.waitFor(() => assert.equal(fixture.children.length, 1));
+  fixture.releaseServers([]);
+  await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1));
+  fixture.answerServers(LOADED_SERVERS);
+  fireSettleWait(fixture.timer, fixture.clock);
+  await vi.waitFor(() => assert.equal(read.answered, true));
+  assert.deepEqual(fixture.mcp.get('owner-c'), LOADED_SERVERS);
+  assert.deepEqual(
+    fixture.publications.filter((publication) => publication === 'MCP'),
+    ['MCP'],
+    'the Servers menu published the empty first answer',
+  );
+});
+
+test('paging past a Claude session stops its initial server read and reads it again on a revisit', async () => {
+  const fixture = idleMcpDiscovery('claude', '/Users/reader/Work');
+  fixture.holdServers();
+  const read = startInitialIdleRead(fixture, 'owner-c');
+  await vi.waitFor(() => assert.equal(fixture.children.length, 1));
+  fixture.releaseServers([]);
+  await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1));
+  fixture.panel.onSelectionChanged('owner-d', 'claude', '/Users/reader/Work');
+  fireSettleWait(fixture.timer, fixture.clock);
+  await vi.waitFor(() => assert.equal(read.answered, false), { timeout: 200 });
+  assert.equal(settleWaits(fixture.timer).length, 0, 'a read for a session the reader left kept asking');
+  assert.equal(fixture.mcp.get('owner-c'), null, 'a stopped read kept the empty answer');
+  assert.equal(fixture.mcp.needsInitialRead('owner-c'), true, 'a revisit would not read the servers again');
+});
+
+test('an interrupted Claude server read publishes nothing, and a failed retry keeps asking', async () => {
+  const fixture = idleMcpDiscovery('claude', '/Users/reader/Work');
+  fixture.holdServers();
+  const interrupted = startInitialIdleRead(fixture, 'owner-c');
+  await vi.waitFor(() => assert.equal(fixture.children.length, 1));
+  fixture.releaseServers([]);
+  await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1));
+  fixture.children[0].exit(0);
+  fireSettleWait(fixture.timer, fixture.clock);
+  await vi.waitFor(() => assert.equal(interrupted.answered, false));
+  assert.equal(fixture.mcp.get('owner-c'), null, 'an interrupted read kept the empty answer');
+  assert.equal(fixture.mcp.needsInitialRead('owner-c'), true, 'a revisit would not read the servers again');
+
+  fixture.holdServers();
+  const retried = startInitialIdleRead(fixture, 'owner-d');
+  await vi.waitFor(() => assert.equal(fixture.children.length, 2));
+  fixture.releaseServers([]);
+  await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1));
+  fixture.answerServers(null);
+  fireSettleWait(fixture.timer, fixture.clock);
+  await vi.waitFor(() => assert.equal(settleWaits(fixture.timer).length, 1), { timeout: 200 });
+  fixture.answerServers(LOADED_SERVERS);
+  fireSettleWait(fixture.timer, fixture.clock);
+  await vi.waitFor(() => assert.equal(retried.answered, true));
+  assert.deepEqual(fixture.mcp.get('owner-d'), LOADED_SERVERS);
+});
+
+// Evaluates the extension's live-child server reads and changes over a host with an injected timer and clock.
+async function liveMcpReads() {
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const timer = new FakeAgentHostTimer();
+  const clock = { now: 0 };
+  const { host, children } = fakeHost(undefined, () => clock.now, { timer });
+  const opening = host.session('live', claudePlan(CLAUDE, { cwd: WS, sessionId: 'session-1' }));
+  children[0].answerHandshake();
+  await opening;
+  const mcp = new McpBook();
+  const published: McpServer[][] = [];
+  const scope = {
+    mcp,
+    host,
+    liveMcpTarget,
+    failedServers,
+    mcpToggleWanted,
+    MCP_RECONNECT,
+    draftMcpKeys: new Map<string, string>(),
+    publishMcp: () => published.push(mcp.get('session-1') ?? []),
+  };
+  const statements = ['const noteMcp =', 'const readMcpFrom =', 'const setMcpFor ='].map((needle) =>
+    statementFrom(source, source.indexOf(needle)),
+  );
+  const code = esbuild.transformSync(
+    `let mcpSurfaceGeneration = 0;
+    ${statements.join('\n')}
+    return { readMcpFrom, setMcpFor };`,
+    { loader: 'ts' },
+  ).code;
+  const compiled = runInNewContext(`(() => { ${code} })()`, scope) as {
+    readMcpFrom(key: string, owner?: string, settle?: boolean): Promise<void>;
+    setMcpFor(agent: string, owner: string, cwd: string | null, value: string): Promise<void>;
+  };
+  return { ...compiled, mcp, child: children[0], timer, clock, published };
+}
+
+test('a turn that ends while a new Claude child loads its connectors still publishes the connectors', async () => {
+  const f = await liveMcpReads();
+  const ready = f.readMcpFrom('live', undefined, true);
+  await vi.waitFor(() => assert.equal(statusRequests(f.child).length, 1));
+  answerLatestStatus(f.child, []);
+  await vi.waitFor(() => assert.equal(settleWaits(f.timer).length, 1));
+  const turnEnd = f.readMcpFrom('live');
+  await tick();
+  if (statusRequests(f.child).length === 2) answerLatestStatus(f.child, []);
+  await tick();
+  fireSettleWait(f.timer, f.clock);
+  await tick();
+  if (statusRequests(f.child).length === 2) answerLatestStatus(f.child, LOADED_SERVERS);
+  await Promise.all([ready, turnEnd]);
+  assert.deepEqual(
+    f.published.at(-1)?.map((server) => server.name),
+    ['notes', 'search'],
+    'the turn end left the empty list',
+  );
+});
+
+test('a server change on a new Claude child publishes a status requested after the change', async () => {
+  const f = await liveMcpReads();
+  f.mcp.note('session-1', [{ name: 'notes', status: 'connected', error: '', tools: [], scope: '', title: '' }]);
+  const ready = f.readMcpFrom('live', undefined, true);
+  await vi.waitFor(() => assert.equal(statusRequests(f.child).length, 1));
+  answerLatestStatus(f.child, []);
+  await vi.waitFor(() => assert.equal(settleWaits(f.timer).length, 1));
+  fireSettleWait(f.timer, f.clock);
+  await vi.waitFor(() => assert.equal(statusRequests(f.child).length, 2));
+  const changing = f.setMcpFor('claude', 'session-1', null, 'notes');
+  await vi.waitFor(() =>
+    assert.ok(f.child.sent().some((message) => (message.request as { subtype?: string })?.subtype === 'mcp_toggle')),
+  );
+  f.child.answerControl('mcp_toggle', {});
+  await tick();
+  // The request sent before the toggle answers with the state the toggle replaced.
+  answerStatusAt(f.child, 1, [{ name: 'notes', status: 'connected', tools: [] }]);
+  await tick();
+  if (statusRequests(f.child).length === 3)
+    answerStatusAt(f.child, 2, [{ name: 'notes', status: 'disabled', tools: [] }]);
+  await Promise.all([ready, changing]);
+  assert.deepEqual(
+    f.published.at(-1)?.map((server) => server.status),
+    ['disabled'],
+    'the change published a status read started before it',
+  );
+});
+
 test('an MCP change waits for an opening child and reuses it after the handshake', async () => {
   const { host, children } = fakeHost();
   const key = freshHostKey('claude', 'draft-1');
@@ -10156,8 +10614,13 @@ test('an MCP change waits for an opening child and reuses it after the handshake
   await tick();
   children[0].answerControl('mcp_toggle', {});
   await tick();
-  children[0].answerControl('mcp_status', { mcpServers: [] });
-  assert.deepEqual(await changed, { failures: [], servers: [] });
+  children[0].answerControl('mcp_status', { mcpServers: [{ name: 'notes', status: 'connected', tools: [] }] });
+  const result = await changed;
+  assert.deepEqual(result?.failures, []);
+  assert.deepEqual(
+    result?.servers?.map((server) => server.name),
+    ['notes'],
+  );
   assert.equal(children.length, 1, 'the server change started another child instead of reusing the opening one');
 });
 
