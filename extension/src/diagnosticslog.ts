@@ -637,8 +637,8 @@ export class HostHealth {
 
 // Sparse startup history remains available with detailed logging disabled.
 export class StartupHistory {
-  // Records that wait for the writer, in order. A record replaces the last waiting one unless that one is kept. The
-  // records from `completeRender` on are kept, so each late record reaches the file.
+  // Records that wait for the writer, in order. The queue always appends and keeps `panel-revived` and `sweep-ended`.
+  // Every other record replaces the last waiting record if that record is not kept, and appends otherwise.
   private readonly pending: { line: string; kept: boolean }[] = [];
   private writing = false;
   private flushed: Promise<void> = Promise.resolve();
@@ -804,9 +804,10 @@ export class StartupHistory {
     } catch {
       return;
     }
+    const record = { line, kept: outcome === 'panel-revived' || outcome === 'sweep-ended' };
     const last = this.pending.at(-1);
-    if (last && !last.kept) this.pending[this.pending.length - 1] = { line, kept: this.background };
-    else this.pending.push({ line, kept: this.background });
+    if (!record.kept && last && !last.kept) this.pending[this.pending.length - 1] = record;
+    else this.pending.push(record);
     if (!this.writing) this.flushed = this.flush();
   }
 
