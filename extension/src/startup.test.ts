@@ -17718,6 +17718,11 @@ test('a poll after a refresh that checked an unchanged session file without a pr
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
     assert.equal(work().pollPromptFileStats, 1, 'the quiet poll did not stat the file without a prompt once');
+    assert.deepEqual(
+      Object.keys(work()).filter((name) => name.startsWith('poll:noBasis:')),
+      [],
+      'the refresh that recorded the basis counted a reason for recording none',
+    );
   } finally {
     vi.useRealTimers();
   }
@@ -17751,6 +17756,9 @@ test.each(['removed', 'replaced'])(
   'a session file without a prompt that is %s makes the next poll refresh',
   async (change) => {
     const { start, poll, counters, file } = promptlessHarness();
+    // A whole second, so the replacement can take the same modification time.
+    const time = Math.floor(fs.statSync(file).mtimeMs / 1000);
+    fs.utimesSync(file, time, time);
     try {
       await start();
       await poll();
@@ -17759,9 +17767,19 @@ test.each(['removed', 'replaced'])(
       // The directory keeps its time, as when the poll's directory stat misses the change.
       if (change === 'removed') fs.rmSync(file);
       else {
+        // The replacement keeps the size and the modification time, so only its device or inode differs.
+        const before = fs.statSync(file, { bigint: true });
         const copy = `${file}.copy`;
         fs.copyFileSync(file, copy);
+        fs.utimesSync(copy, time, time);
         fs.renameSync(copy, file);
+        const after = fs.statSync(file, { bigint: true });
+        assert.equal(after.size, before.size, 'the replacement moved its size');
+        assert.equal(after.mtimeNs, before.mtimeNs, 'the replacement moved its modification time');
+        assert.ok(
+          after.ino !== before.ino || after.dev !== before.dev,
+          'this host gave the replacement the device and inode of the file it replaced',
+        );
       }
       await poll();
       assert.equal(
