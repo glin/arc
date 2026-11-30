@@ -63,6 +63,7 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     personalSkills: [] as Record<string, unknown>[],
     beforeReply: undefined as ((message: any) => void) | undefined,
     beforeRefresh: undefined as (() => void) | undefined,
+    afterSend: undefined as ((message: any) => void) | undefined,
   };
   const held: (() => void)[] = [];
   const sent: any[] = [];
@@ -96,6 +97,7 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     send: (line) => {
       const message = JSON.parse(line);
       sent.push(message);
+      state.afterSend?.(message);
       if (state.failStart && message.method === 'turn/start') throw new Error('native input transport failed');
       if (message.id === undefined) return;
       const respond = () => {
@@ -449,6 +451,84 @@ test('Codex offers the owner link to its bundled definition after skill discover
   }
 });
 
+test('Codex hides an entry at its bundled definition after a removed registration in a skipped child', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
+  try {
+    await h.wire.initialize();
+    h.state.holdRegisteredList = true;
+    // The listings after the removal still return the entry at the bundled path.
+    h.state.beforeReply = (message) => {
+      if (message.method === 'skills/extraRoots/set' && !message.params.extraRoots.length)
+        h.state.lingeringExact = true;
+    };
+    const opening = h.wire.commands().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.deepEqual(await opening, CODEX_COMMANDS);
+    assert.deepEqual(
+      h.sent
+        .filter((message) => message.method === 'skills/extraRoots/set')
+        .map((message) => message.params.extraRoots),
+      [[h.release.codexRoot], []],
+    );
+    await vi.waitFor(() =>
+      assert.ok(h.events.some((event) => event.kind === 'commands' && event.commandOutcome === 'success')),
+    );
+    const listed = h.events.filter((event) => event.kind === 'commands' && event.commandOutcome === 'success').at(-1)!;
+    assert.equal(
+      listed.kind === 'commands' && listed.commands.some((command) => command.name === 'arc-sessions'),
+      false,
+    );
+    await h.wire.resumeThread(THREAD);
+    assert.equal(await h.wire.prompt('$arc-sessions continue'), TURN);
+    assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: '$arc-sessions continue' }]);
+  } finally {
+    h.wire.close('closed');
+    vi.useRealTimers();
+  }
+});
+
+test('Codex sends prompts when the shared listing budget of a skipped child ends during repeated skill changes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
+  const listings = () => h.sent.filter((message) => message.method === 'skills/list').length;
+  try {
+    await h.wire.initialize();
+    // Codex answers no listing and reports a skill change during each one.
+    h.state.holdList = true;
+    h.state.afterSend = (message) => {
+      if (message.method === 'skills/list')
+        queueMicrotask(() => h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} })));
+    };
+    const opening = h.wire.commands();
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.deepEqual(await opening, CODEX_COMMANDS);
+    await vi.advanceTimersByTimeAsync(0);
+    // The listing owed after the skip starts the shared budget.
+    assert.equal(listings(), 2);
+    assert.equal(await h.wire.resumeThread(THREAD), THREAD);
+    const prompt = h.wire.prompt('continue');
+    await vi.advanceTimersByTimeAsync(14_999);
+    assert.equal(
+      h.sent.some((message) => message.method === 'turn/start'),
+      false,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    assert.ok(h.sent.some((message) => message.method === 'turn/start'));
+    assert.equal(await prompt, TURN);
+    assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: 'continue' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    assert.equal(listings(), 2);
+    // A later notification starts a new run with a new budget.
+    h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(listings(), 3);
+  } finally {
+    h.wire.close('closed');
+    vi.useRealTimers();
+  }
+});
+
 test.each(['acknowledged', 'acknowledged late', 'unanswered', 'nonempty'] as const)(
   'Codex handles a post-registration listing timeout when withdrawal is %s',
   async (withdrawal) => {
@@ -553,33 +633,64 @@ test('Codex blocks opening when registration does not answer and sends no withdr
   }
 });
 
-test('Codex opens without its skill when the budget ends before registration leaves Arc', async () => {
-  const h = sessionSkillServer();
-  let now = 0;
-  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-  try {
-    await h.wire.initialize();
-    // The release recheck runs after the settings reads, so the budget ends before the registration.
-    h.state.beforeRefresh = () => {
-      now = 15_000;
-    };
-    assert.deepEqual(await h.wire.commands(), CODEX_COMMANDS);
-    assert.equal(await h.wire.resumeThread(THREAD), THREAD);
-    assert.equal(
-      h.sent.some((message) => message.method === 'skills/extraRoots/set'),
-      false,
-    );
-    assert.deepEqual(h.logged, [
-      codexWithheld('deadline', {
-        error: 'Codex did not answer a skill request in time.',
-        method: 'skills/extraRoots/set',
-      }),
-    ]);
-  } finally {
-    h.wire.close('closed');
-    clock.mockRestore();
-  }
-});
+test.each(['before', 'right after'] as const)(
+  'Codex opens a session when the budget ends %s its registration check',
+  async (moment) => {
+    const h = sessionSkillServer();
+    let now = 0;
+    // In the second row the clock passes the deadline at its next reading after the registration check.
+    let phase: 'off' | 'check' | 'ended' = 'off';
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => {
+      if (phase === 'check') phase = 'ended';
+      else if (phase === 'ended') now = 15_000;
+      return now;
+    });
+    try {
+      await h.wire.initialize();
+      // The release recheck runs after the settings reads, so the budget ends before the registration.
+      let rechecked = false;
+      h.state.beforeRefresh = () => {
+        if (rechecked) return;
+        rechecked = true;
+        if (moment === 'before') now = 15_000;
+        else {
+          now = 14_999;
+          phase = 'check';
+        }
+      };
+      h.state.beforeReply = (message) => {
+        if (message.method === 'skills/extraRoots/set') phase = 'off';
+      };
+      const commands = await h.wire.commands();
+      assert.equal(await h.wire.resumeThread(THREAD), THREAD);
+      const registrations = h.sent.filter((message) => message.method === 'skills/extraRoots/set');
+      if (moment === 'before') {
+        assert.deepEqual(commands, CODEX_COMMANDS);
+        assert.equal(registrations.length, 0);
+        assert.deepEqual(h.logged, [
+          codexWithheld('deadline', {
+            error: 'Codex did not answer a skill request in time.',
+            method: 'skills/extraRoots/set',
+          }),
+        ]);
+      } else {
+        // The registration leaves Arc with the time that remained at the check.
+        assert.deepEqual(
+          registrations.map((message) => message.params.extraRoots),
+          [[h.release.codexRoot]],
+        );
+        assert.equal(
+          commands.find((command) => command.name === 'arc-sessions')?.sessionSkillRelease,
+          h.release.contentId,
+        );
+        assert.deepEqual(h.logged, []);
+      }
+    } finally {
+      h.wire.close('closed');
+      clock.mockRestore();
+    }
+  },
+);
 
 test('Codex records each alternating refusal once until it admits its skill', async () => {
   const h = sessionSkillServer();
@@ -3894,8 +4005,17 @@ test.each(['admission timeout', 'accepted', 'native timeout', 'missing turn', 't
       if (outcome === 'admission timeout') {
         await vi.advanceTimersByTimeAsync(15_000);
         assert.equal(h.state.registered, false);
-        // The listing that follows the skip answers.
+        // The listing that follows the skip answers, and Codex holds its reply to the fallback input.
         assert.equal(h.held.length, 2);
+        h.state.holdStart = true;
+        h.held.pop()!();
+        await vi.waitFor(() => assert.equal(h.held.length, 2));
+        assert.equal(inputs().length, 3);
+        assert.equal(
+          h.events.some((event) => event.kind === 'askResolved'),
+          false,
+          'the answer is not delivered before Codex accepts its turn',
+        );
         h.held.pop()!();
       } else {
         h.state.holdStart = outcome === 'native timeout';
