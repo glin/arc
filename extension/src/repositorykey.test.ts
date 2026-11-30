@@ -5,6 +5,8 @@ import { test } from 'vitest';
 import { tempDir } from './temproot';
 import {
   canonicalFolderKey,
+  folderKeys,
+  GIT_METADATA_BYTES,
   relatesToScope,
   repositoryKeyRoot,
   repositoryScopeKeys,
@@ -13,13 +15,15 @@ import {
 
 type Platform = 'win32' | 'darwin' | 'linux';
 // A filesystem of one platform in memory. A string is a file and null is a folder. Each ancestor of an entry is a folder.
-// A link maps a path and everything under it to its target. Windows lookups ignore letter case and answer with the stored
-// case. Other platforms match case exactly. Every path that a read reaches is recorded.
+// Each path of `others` is an entry that is neither, such as a FIFO. A link maps a path and everything under it to its
+// target. Windows lookups ignore letter case and answer with the stored case. Other platforms match case exactly. Every path
+// that a read reaches is recorded, and so is each path that a real path or a text read takes.
 function simulated(
   platform: Platform,
   entries: Record<string, string | null>,
   links: Record<string, string> = {},
-): RepositoryKeyFs & { reached: string[] } {
+  others: string[] = [],
+): RepositoryKeyFs & { reached: string[]; realpaths: string[]; texts: string[] } {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const fold = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
   const nodes = new Map<string, { stored: string; text: string | null }>();
@@ -30,7 +34,11 @@ function simulated(
       if (paths.dirname(parent) === parent) break;
     }
   }
+  for (const file of others) nodes.set(fold(file), { stored: file, text: '' });
+  const other = new Set(others.map(fold));
   const reached: string[] = [];
+  const realpaths: string[] = [];
+  const texts: string[] = [];
   const resolve = (file: string) => {
     reached.push(file);
     let current = paths.resolve(file);
@@ -43,12 +51,20 @@ function simulated(
   };
   return {
     reached,
-    realpath: (file) => resolve(file)?.stored ?? null,
+    realpaths,
+    texts,
+    realpath: (file) => {
+      realpaths.push(file);
+      return resolve(file)?.stored ?? null;
+    },
     kind: (file) => {
       const node = resolve(file);
-      return !node ? null : node.text === null ? 'directory' : 'file';
+      return !node ? null : other.has(fold(node.stored)) ? 'other' : node.text === null ? 'directory' : 'file';
     },
-    read: (file) => resolve(file)?.text ?? null,
+    read: (file) => {
+      texts.push(file);
+      return resolve(file)?.text ?? null;
+    },
   };
 }
 
@@ -83,8 +99,16 @@ function layout(platform: Platform) {
       [at('Main', 'Foreign', '.git')]: 'gitdir: ../../Bare.git/worktrees/Foreign\n',
       [at('Bare.git', 'worktrees', 'Foreign', 'commondir')]: '../..\n',
       [at('Holder', 'Wt', '.git')]: `gitdir: ${at('Main', '.git', 'worktrees', 'Wt')}\n`,
+      // A linked worktree whose gitdir passes a link to the Git directory of the main checkout.
+      [at('Main', '.git', 'worktrees', 'Lnk', 'commondir')]: '../..\n',
+      [at('Lnk', '.git')]: 'gitdir: ../GitLink/worktrees/Lnk\n',
+      // A `.git` entry that is not a regular file, and a linked worktree whose `commondir` is a folder.
+      [at('Fifo', 'Part')]: null,
+      [at('Main', '.git', 'worktrees', 'Dc', 'commondir', 'inner')]: '../..\n',
+      [at('Dc', '.git')]: 'gitdir: ../Main/.git/worktrees/Dc\n',
     },
-    { [at('Alias')]: at('Main') },
+    { [at('Alias')]: at('Main'), [at('GitLink')]: at('Main', '.git') },
+    [at('Fifo', '.git')],
   );
   return { root, at, files };
 }
@@ -96,7 +120,7 @@ const expected = (platform: Platform, relative: string) =>
 test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow the nearest repository', (platform) => {
   const { root, at, files } = layout(platform);
   const key = (...parts: string[]) => repositoryKeyRoot(at(...parts), platform, files);
-  const cases: Array<[string, string, string]> = [
+  const cases: Array<[string, string | null, string]> = [
     ['a folder of a main checkout', key('Main', 'Src'), expected(platform, 'Main')],
     ['a linked worktree with a relative gitdir', key('Side', 'Deep'), expected(platform, 'Main')],
     ['a linked worktree with an absolute gitdir and commondir', key('Abs'), expected(platform, 'Main')],
@@ -108,6 +132,10 @@ test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow t
     ['a malformed .git file', key('Broken', 'Part'), expected(platform, 'Broken')],
     ['no repository', key('Plain', 'Docs'), expected(platform, 'Plain/Docs')],
     ['a folder through a link', key('Alias', 'Src'), expected(platform, 'Main')],
+    ['a removed folder of a repository behind a link', key('Alias', 'Gone', 'Deep'), expected(platform, 'Main')],
+    ['a linked worktree whose gitdir passes a link', key('Lnk'), expected(platform, 'Main')],
+    ['a .git entry that is not a regular file', key('Fifo', 'Part'), expected(platform, 'Fifo')],
+    ['a commondir that is not a regular file', key('Dc'), expected(platform, 'Dc')],
   ];
   for (const [name, actual, want] of cases) assert.equal(actual, want, name);
   // A path in other letter case names the same folder on Windows only.
@@ -120,27 +148,102 @@ test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow t
     canonicalFolderKey(at('alias', 'SRC'), platform, files),
     platform === 'win32' ? 'c:/work/main/src' : '/Work/alias/SRC',
   );
+  // A removed folder takes the real path of the nearest folder above it that resolves.
+  assert.equal(canonicalFolderKey(at('Alias', 'Gone', 'Deep'), platform, files), expected(platform, 'Main/Gone/Deep'));
+  // Only a regular file is read.
+  const folded = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
+  for (const file of [at('Fifo', '.git'), at('Main', '.git', 'worktrees', 'Dc', 'commondir')])
+    assert.ok(!files.texts.map(folded).includes(folded(file)), `the key read ${file}, which is not a regular file`);
+  assertOwnedReads(platform, files, [root]);
+});
+
+// Each path that a key resolution reached lies in a fixture under one of `roots`, or is an entry of a folder above one that
+// the walk checks while it looks for a repository.
+function assertOwnedReads(platform: Platform, files: { reached: string[] }, roots: string[]) {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const folded = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
-  // A read reaches the fixture, or an entry of a folder above it while the walk looks for a repository.
-  const base = folded(root);
-  const above = (folder: string) => base.startsWith(folder.endsWith(paths.sep) ? folder : folder + paths.sep);
   for (const file of files.reached) {
     const reached = folded(paths.resolve(file));
-    assert.ok(
-      reached === base || reached.startsWith(base + paths.sep) || above(paths.dirname(reached)),
-      `the key read ${file}, outside the fixture`,
-    );
+    const owned = roots.some((root) => {
+      const base = folded(root);
+      const folder = paths.dirname(reached);
+      return (
+        reached === base ||
+        reached.startsWith(base + paths.sep) ||
+        base.startsWith(folder.endsWith(paths.sep) ? folder : folder + paths.sep)
+      );
+    });
+    assert.ok(owned, `the key read ${file}, outside the fixture`);
   }
-});
+}
+
+test.each(['win32', 'darwin', 'linux'] as const)(
+  'a removed working folder on %s resolves through the nearest folder that exists, and an offline volume resolves to nothing',
+  (platform) => {
+    // A temporary folder behind a link, as macOS links /tmp to /private/tmp and Windows reaches a folder through a junction.
+    const [link, real, offline] =
+      platform === 'win32'
+        ? ['C:\\Temp', 'C:\\Volumes\\Real Temp', 'E:\\Offline\\Job']
+        : platform === 'darwin'
+          ? ['/tmp', '/private/tmp', '/Volumes/Offline/Job']
+          : ['/Tmp', '/Real/Tmp', '/Offline/Job'];
+    const paths = platform === 'win32' ? path.win32 : path.posix;
+    const files = simulated(
+      platform,
+      { [paths.join(real, 'Project', '.git', 'HEAD')]: 'ref: refs/heads/main\n' },
+      { [link]: real },
+    );
+    const removed = paths.join(link, 'Project', 'Job');
+    const form = (file: string) => (platform === 'win32' ? file.replaceAll('\\', '/').toLowerCase() : file);
+    assert.deepEqual(folderKeys(removed, platform, files), {
+      repository: form(paths.join(real, 'Project')),
+      folder: form(paths.join(real, 'Project', 'Job')),
+      written: form(removed),
+    });
+    // A window that opened the project by its real path holds the removed folder.
+    const scope = repositoryScopeKeys([paths.join(real, 'Project')], platform, files);
+    const keys = folderKeys(removed, platform, files)!;
+    assert.ok(relatesToScope([keys.repository, keys.folder, keys.written], scope));
+    assertOwnedReads(platform, files, [link, real]);
+    for (const file of [offline, '\\\\Offline\\Share\\Job'].slice(0, platform === 'win32' ? 2 : 1)) {
+      const before = files.reached.length;
+      assert.equal(folderKeys(file, platform, files), null, file);
+      assert.equal(repositoryKeyRoot(file, platform, files), null, file);
+      assert.equal(canonicalFolderKey(file, platform, files), null, file);
+      // The resolution reaches only the folder and the folders above it.
+      for (const reached of files.reached.slice(before))
+        assert.ok(
+          paths
+            .relative(file, paths.resolve(reached))
+            .split(paths.sep)
+            .every((part) => part === '..' || part === ''),
+          reached,
+        );
+    }
+  },
+);
+
+test.each(['win32', 'darwin', 'linux'] as const)(
+  'the keys of a folder on %s take one real path and hold the folder as written',
+  (platform) => {
+    const { at, files } = layout(platform);
+    const keys = folderKeys(at('Alias', 'Src'), platform, files);
+    assert.deepEqual(files.realpaths, [at('Alias', 'Src')]);
+    assert.deepEqual(keys, {
+      repository: expected(platform, 'Main'),
+      folder: expected(platform, 'Main/Src'),
+      written: expected(platform, 'Alias/Src'),
+    });
+  },
+);
 
 test.each(['win32', 'darwin', 'linux'] as const)(
   'a window scope on %s holds the launches of its repositories and folders',
   (platform) => {
-    const { at, files } = layout(platform);
+    const { root, at, files } = layout(platform);
     const launch = (...parts: string[]) => [
-      repositoryKeyRoot(at(...parts), platform, files),
-      canonicalFolderKey(at(...parts), platform, files),
+      repositoryKeyRoot(at(...parts), platform, files)!,
+      canonicalFolderKey(at(...parts), platform, files)!,
     ];
     // A window that opened only a linked worktree reaches the main checkout and a sibling worktree.
     const worktree = repositoryScopeKeys([at('Side')], platform, files);
@@ -151,7 +254,7 @@ test.each(['win32', 'darwin', 'linux'] as const)(
     // inside the open folder, while the repository key does not.
     const holder = repositoryScopeKeys([at('Holder')], platform, files);
     assert.ok(relatesToScope(launch('Holder', 'Wt'), holder));
-    assert.ok(!relatesToScope([repositoryKeyRoot(at('Holder', 'Wt'), platform, files)], holder));
+    assert.ok(!relatesToScope([repositoryKeyRoot(at('Holder', 'Wt'), platform, files)!], holder));
     // A worktree of another repository inside the open folder of a repository.
     assert.equal(repositoryKeyRoot(at('Main', 'Foreign'), platform, files), expected(platform, 'Bare.git'));
     assert.ok(relatesToScope(launch('Main', 'Foreign'), repositoryScopeKeys([at('Main')], platform, files)));
@@ -162,6 +265,9 @@ test.each(['win32', 'darwin', 'linux'] as const)(
     // Containment needs a whole path component.
     assert.ok(!relatesToScope([expected(platform, 'Main2')], [expected(platform, 'Main')]));
     assert.ok(relatesToScope([expected(platform, 'Main/Src')], [expected(platform, 'Main')]));
+    // A launch path that contains a scope path, and neither equals nor lies inside it.
+    assert.ok(relatesToScope([expected(platform, 'Main')], [expected(platform, 'Main/Src')]));
+    assertOwnedReads(platform, files, [root]);
   },
 );
 
@@ -175,6 +281,7 @@ test('a Windows share keeps its server and share as one component', () => {
   assert.equal(repositoryKeyRoot('\\\\Server\\Share\\Loose', 'win32', files), '//server/share/loose');
   assert.ok(relatesToScope(['//server/share/repo'], ['//server/share']));
   assert.ok(!relatesToScope(['//server/sharex/repo'], ['//server/share']));
+  assertOwnedReads('win32', files, ['\\\\Server\\Share']);
 });
 
 test('repository keys read the real filesystem of the host', () => {
@@ -191,4 +298,23 @@ test('repository keys read the real filesystem of the host', () => {
   assert.equal(canonicalFolderKey(path.join(linked, 'src'), process.platform), form(path.join(linked, 'src')));
   assert.equal(repositoryKeyRoot(path.join(main, 'gone'), process.platform), form(main));
   assert.equal(canonicalFolderKey(path.join(main, 'gone'), process.platform), form(path.join(main, 'gone')));
+  // A removed folder below a link to the main checkout resolves through the real path of the link.
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(main, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(repositoryKeyRoot(path.join(alias, 'gone'), process.platform), form(main));
+  assert.equal(canonicalFolderKey(path.join(alias, 'gone'), process.platform), form(path.join(main, 'gone')));
+  // A gitdir line past the read limit of a `.git` file names nothing, so the file is malformed.
+  const padded = path.join(root, 'padded');
+  fs.mkdirSync(padded);
+  fs.writeFileSync(
+    path.join(padded, '.git'),
+    `${'\n'.repeat(GIT_METADATA_BYTES)}gitdir: ../main/.git/worktrees/linked\n`,
+  );
+  assert.equal(repositoryKeyRoot(padded, process.platform), form(padded));
+  // A `commondir` that is a folder is malformed.
+  fs.mkdirSync(path.join(main, '.git', 'worktrees', 'folder', 'commondir'), { recursive: true });
+  const folder = path.join(root, 'folder');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, '.git'), 'gitdir: ../main/.git/worktrees/folder\n');
+  assert.equal(repositoryKeyRoot(folder, process.platform), form(folder));
 });

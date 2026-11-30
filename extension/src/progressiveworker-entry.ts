@@ -158,7 +158,7 @@ import {
 } from './compressedstore';
 import { CompressedBackfill, DiscoveryQueue } from './compressedbackfill';
 import { folderMatcher } from './transcript';
-import { canonicalFolderKey, relatesToScope, repositoryKeyRoot, repositoryScopeKeys } from './repositorykey';
+import { folderKeys, relatesToScope, repositoryScopeKeys } from './repositorykey';
 import {
   announceCompressedDecodes,
   COMPRESSED_ROLLOUT_NAME,
@@ -409,19 +409,19 @@ function indexReceiptKeys(scan: ReceiptScan, scope: string): void {
   for (const [launchId] of pending) pendingReceiptKeys.delete(launchId);
   setImmediate(() => {
     const platform = scan.store.platform;
-    const folders = new Map<string, DispatchLaunchKey>();
+    const folders = new Map<string, DispatchLaunchKey | undefined>();
     const entries = new Map<string, DispatchLaunchKey>();
     for (const [launchId, { keyed }] of pending) {
       if (keyed === 'never') {
         entries.set(launchId, null);
         continue;
       }
-      let key = folders.get(keyed.cwd);
-      if (key === undefined) {
-        key = { repository: repositoryKeyRoot(keyed.cwd, platform), folder: canonicalFolderKey(keyed.cwd, platform) };
-        folders.set(keyed.cwd, key);
+      if (!folders.has(keyed.cwd)) {
+        const keys = folderKeys(keyed.cwd, platform);
+        folders.set(keyed.cwd, keys ? { repository: keys.repository, folder: keys.folder } : undefined);
       }
-      entries.set(launchId, key);
+      const key = folders.get(keyed.cwd);
+      if (key) entries.set(launchId, key);
     }
     if (receiptKeys?.store !== scan.storeIdentity) receiptKeys = { store: scan.storeIdentity, launches: new Map() };
     let added = 0;
