@@ -2136,6 +2136,99 @@ test('repeat builds each side once', async () => {
   assert.deepEqual([report.repeat, row.baseline, row.candidate], [3, 60_000, 70_000]);
 });
 
+test('a generated fixture with launches of other repositories bounds the launches that the candidate skips', async () => {
+  const output = tempDir('compare-skipped');
+  const manifest = path.join(output, 'manifest.json');
+  fs.writeFileSync(manifest, JSON.stringify({ generated: { expected: { foreignLaunches: 4 } } }));
+  // Each list holds the counter of each run of one side, and null for a build that does not count it.
+  const compare = async (
+    name: string,
+    candidate: Array<number | null>,
+    baseline: number | null,
+    ...flags: string[]
+  ) => {
+    const runs = [...candidate];
+    const status = await runComparison(
+      [
+        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '2'],
+        ...['--output', path.join(output, name), ...flags],
+      ],
+      {
+        measure: async (args) => {
+          const skipped = readOptions(args).commit === 'base' ? baseline : runs.shift()!;
+          const end: Record<string, number> = skipped === null ? {} : { receiptLaunchesSkippedByScope: skipped };
+          return { file: null, scratch: null, result: runnerResult(end) };
+        },
+        installed: () => null,
+        discard: () => {},
+      },
+    );
+    return { status, bounds: JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8')).bounds };
+  };
+  assert.deepEqual(await compare('short', [3, 4], 4), {
+    status: 1,
+    bounds: { receiptLaunchesSkippedByScope: { floor: 4 } },
+  });
+  assert.equal((await compare('held', [4, 4], 4)).status, 0);
+  assert.equal((await compare('uncounted', [null, null], 4)).status, 2);
+  assert.equal((await compare('older baseline', [4, 4], null)).status, 0);
+  assert.deepEqual(await compare('named', [3, 4], 4, '--floor', 'receiptLaunchesSkippedByScope=2'), {
+    status: 0,
+    bounds: { receiptLaunchesSkippedByScope: { floor: 2 } },
+  });
+});
+
+test('a comparison marks the first run on a later UTC date and keeps its gate', async () => {
+  const output = tempDir('compare-midnight');
+  const manifest = path.join(output, 'manifest.json');
+  fs.writeFileSync(manifest, '{}');
+  const compare = async (name: string, starts: number[]) => {
+    const status = await runComparison(
+      [
+        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '2'],
+        ...['--output', path.join(output, name)],
+      ],
+      {
+        measure: async () => ({ file: null, scratch: null, result: runnerResult() }),
+        installed: () => null,
+        discard: () => {},
+        now: () => starts.shift()!,
+      },
+    );
+    const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
+    const text = fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8');
+    return {
+      status,
+      crossed: report.crossedUtcMidnight,
+      dates: report.utcDates,
+      last: text.trimEnd().split('\n').at(-1),
+    };
+  };
+  // The baseline runs first, so the second baseline run is the first run after midnight.
+  const late = Date.parse('2026-11-30T23:40:00Z');
+  const crossed = await compare(
+    'crossed',
+    [0, 10, 25, 40].map((minutes) => late + minutes * 60_000),
+  );
+  assert.deepEqual(crossed, {
+    status: 0,
+    crossed: true,
+    dates: [
+      { side: 'baseline', run: 1, date: '2026-11-30' },
+      { side: 'candidate', run: 1, date: '2026-11-30' },
+      { side: 'baseline', run: 2, date: '2026-12-01' },
+      { side: 'candidate', run: 2, date: '2026-12-01' },
+    ],
+    last: 'The baseline run 2 is the first run on the later UTC date 2026-12-01. The two sides then read different clock days.',
+  });
+  const within = await compare(
+    'within',
+    [0, 10, 25, 40].map((minutes) => late - 60 * 60_000 + minutes * 60_000),
+  );
+  assert.equal(within.crossed, false);
+  assert.match(within.last ?? '', /^\| /);
+});
+
 test('a warm-up hold fails at the limit that the run names', async () => {
   const launchedAt = 1_000_000;
   let clock = launchedAt;
@@ -2597,6 +2690,9 @@ test('the receipt scan counters reach the report as count rows and an older base
     receiptLaunchesRead: 12,
     receiptLaunchesRejectedAtRequester: 40,
     receiptScanTurns: 2100,
+    receiptLaunchesSkippedByScope: 1000,
+    receiptKeysIndexed: 1030,
+    receiptKeyIndexings: 3,
     ...Object.fromEntries(
       DISCOVERY_CAUSE_MEASURES.map((name, index) => [name, (index + 1) * (name.endsWith('Bytes') ? 1024 * 1024 : 1)]),
     ),
@@ -2653,6 +2749,10 @@ test('the counters that name why walks and passes ran reach the measures as repo
       name,
     );
   }
+  // The complete render of the warm-up launch reaches the report as a time row.
+  const warm = compareResults([runnerResult()], [{ ...runnerResult(), warmUp: { completeRenderMs: 41_000 } }]);
+  const row = warm.find((measure) => measure.name === 'warmUpCompleteRenderMs');
+  assert.deepEqual([row?.kind, row?.baseline, row?.candidate, row?.reportOnly], ['time', null, 41_000, true]);
 });
 
 test('a launch whose readers read nothing reports 0 for every source, and an older build reports none', async () => {
