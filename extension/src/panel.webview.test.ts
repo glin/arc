@@ -4635,6 +4635,7 @@ test('a catalog refresh admits settled sessions without a file check after a wal
   const wired: any = {
     withHeldCompressedRows: (sessions: unknown[]) => sessions,
     claimCatalogRefresh: (PanelProvider.prototype as any).claimCatalogRefresh,
+    hostStep: (_name: string, run: () => unknown) => run(),
     humanScans: new Map(),
     refreshGeneration: 0,
     authoritativeCatalog: null,
@@ -4841,6 +4842,7 @@ test('refresh human admission shares read and source allowances and resumes canc
   )(...Object.values(dependencies));
   const provider: any = {
     claimCatalogRefresh: (PanelProvider.prototype as any).claimCatalogRefresh,
+    hostStep: (_name: string, run: () => unknown) => run(),
     humanScans: new Map(),
     refreshGeneration: 0,
     authoritativeCatalog: null,
@@ -12637,7 +12639,7 @@ test('both agents reach one list, and each session is read and named by its own 
   sourceMatch(merge, /codexSessionFiles\(codexSessionsRoot\(\)/, 'the list no longer holds Codex sessions');
   sourceMatch(
     merge,
-    /const scope = this\.repositoryScope\.snapshot\(workspaceFolders\);/,
+    /const scope = this\.hostStep\('repositoryScope:snapshot', \(\) => this\.repositoryScope\.snapshot\(workspaceFolders\)\);/,
     'the listing never asks Git which registered worktrees belong to the open project',
   );
   sourceMatch(
@@ -33961,7 +33963,7 @@ test('selection and accepted worker results avoid unnecessary catalog walks', ()
   );
   sourceMatch(
     body,
-    /revalidatedCatalog\(this\.catalog\.sessions, this\.showing,/,
+    /revalidatedCatalog\(heldCatalog\.sessions, this\.showing,/,
     'the reuse path does not state the session it is about to read',
   );
   // Retain revalidated session revisions and distinguish reuse from a catalog walk.

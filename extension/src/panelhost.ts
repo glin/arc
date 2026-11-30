@@ -4202,13 +4202,16 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private publishWindowState(): void {
-    if (!this.windowStateHandler || this.disposed) return;
-    this.windowStateHandler({
-      folders: this.folders(),
-      scopeReady: this.repositoryScopeReady,
-      panelReady: this.readyHosts.size > 0,
-      panelVisible: this.anyVisible(),
-    });
+    const handler = this.windowStateHandler;
+    if (!handler || this.disposed) return;
+    this.hostStep('windowState:publish', () =>
+      handler({
+        folders: this.folders(),
+        scopeReady: this.repositoryScopeReady,
+        panelReady: this.readyHosts.size > 0,
+        panelVisible: this.anyVisible(),
+      }),
+    );
   }
 
   // Earlier cache files that the current derived cache file imports when it is absent.
@@ -11966,9 +11969,12 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       if (!selectedOnly) {
-        for (const session of new Set([this.showing, ...(this.hostSessions?.values() ?? [])])) {
-          if (session) void this.completeSelectedWindow(session, this.selectionGeneration);
-        }
+        // The step holds each window request up to its first wait.
+        this.hostStep('selectedWindow:beforeAwait', () => {
+          for (const session of new Set([this.showing, ...(this.hostSessions?.values() ?? [])])) {
+            if (session) void this.completeSelectedWindow(session, this.selectionGeneration);
+          }
+        });
       }
       if (!selectedOnly) {
         this.performanceCounters.recordRefreshStage('started');
@@ -12205,14 +12211,19 @@ export class PanelProvider implements vscode.Disposable {
       // A Codex-only relist keeps the admission of its held Claude rows, and a Codex row needs no prompt check.
       if (!codexOnly && (selectedOnly || this.repositoryScopeReady)) {
         const promptsStarted = performance.now();
-        const prepared = await this.prepareHumanPrompts(
-          switched ? all.filter((session) => switched.has(session.sessionId)) : all,
-          false,
-          controller.signal,
-          humanPromptWork,
-          generation,
-          admissionSelection,
-          selectedOnly ? 'recheck' : 'skip',
+        const candidates = all;
+        const signal = controller.signal;
+        // The step holds the admission pass up to its first wait.
+        const prepared = await this.hostStep('promptAdmission:beforeAwait', () =>
+          this.prepareHumanPrompts(
+            switched ? candidates.filter((session) => switched.has(session.sessionId)) : candidates,
+            false,
+            signal,
+            humanPromptWork,
+            generation,
+            admissionSelection,
+            selectedOnly ? 'recheck' : 'skip',
+          ),
         );
         enumerationParts.ms.prompts += performance.now() - promptsStarted;
         if (
@@ -13712,7 +13723,7 @@ export class PanelProvider implements vscode.Disposable {
     if (now >= basis.until) return 'deadline';
     // The listing of a poll's refresh starts the same way, and the snapshot keeps the periodic check of repository roots.
     const folders = this.folders();
-    const scope = this.repositoryScope.snapshot(folders);
+    const scope = this.hostStep('repositoryScope:snapshot', () => this.repositoryScope.snapshot(folders));
     if (
       scope.ready !== this.repositoryScopeReady ||
       JSON.stringify(scope.ready ? scope.roots : []) !== JSON.stringify(this.repositoryScopeRoots) ||
@@ -13788,9 +13799,11 @@ export class PanelProvider implements vscode.Disposable {
       return false;
     }
     this.performanceCounters.recordWork('poll:quiet');
-    for (const session of new Set([this.showing, ...(this.hostSessions?.values() ?? [])])) {
-      if (session) void this.completeSelectedWindow(session, this.selectionGeneration);
-    }
+    this.hostStep('selectedWindow:beforeAwait', () => {
+      for (const session of new Set([this.showing, ...(this.hostSessions?.values() ?? [])])) {
+        if (session) void this.completeSelectedWindow(session, this.selectionGeneration);
+      }
+    });
     if (this.repositoryScopeReady) this.onSessionRowsRefreshed?.();
     if (this.repositoryScopeReady) this.onDispatchEvidence?.();
     if (this.repositoryScopeReady && this.saved.agentRead?.length) this.restoreAgentReads();
@@ -16300,7 +16313,11 @@ export class PanelProvider implements vscode.Disposable {
       startedAt: this.catalogWalkPendingAt ?? Date.now(),
     };
     const listingStarted = performance.now();
-    const enumeration = supplied ?? (await enumerateRolloutFilesAsync(root, signal));
+    const enumeration =
+      supplied ??
+      (await enumerateRolloutFilesAsync(root, signal, (dir) =>
+        this.hostStep('codexWalk:readDirectory', () => fs.readdirSync(dir, { withFileTypes: true })),
+      ));
     if (enumeration && !supplied) (this.physicalCodexEnumerations ??= new WeakSet()).add(enumeration);
     if (parts && !supplied) parts.ms.listing += performance.now() - listingStarted;
     if (!enumeration || signal.aborted) return null;
@@ -16467,7 +16484,7 @@ export class PanelProvider implements vscode.Disposable {
     claudeWalk?: ClaudeWalk,
   ): SessionFile[] {
     const workspaceFolders = this.folders();
-    const scope = this.repositoryScope.snapshot(workspaceFolders);
+    const scope = this.hostStep('repositoryScope:snapshot', () => this.repositoryScope.snapshot(workspaceFolders));
     this.repositoryScopeReady = scope.ready;
     this.repositoryScopeRoots = scope.ready ? scope.roots : [];
     this.publishWindowState();
@@ -16545,23 +16562,25 @@ export class PanelProvider implements vscode.Disposable {
     let selectedFileGone = false;
     const outsideWalk = reuseCatalog && (settled || !!this.catalogWalkRunning) && !deferWalk && !codexEnumeration;
     if (reuseCatalog && this.catalog && this.catalog.folders === folderPrint && (!namedFileChanged || outsideWalk)) {
-      // With no selection, or a draft selected, the held catalog has no row to revalidate. A draft has no file to list.
-      const revalidated =
-        !this.showing || this.newDrafts?.[this.showing]
-          ? [...this.catalog.sessions]
-          : revalidatedCatalog(this.catalog.sessions, this.showing, (file) =>
-              time('stats', () => {
-                try {
-                  return fileRevisionOf(fs.statSync(file, { bigint: true }));
-                } catch {
-                  selectedFileGone = true;
-                  return null;
-                }
-              }),
-            );
-      const held = revalidated ?? (outsideWalk ? [...this.catalog.sessions] : null);
-      // Reorder reused catalog rows after updating file revisions.
-      if (held) {
+      const heldCatalog = this.catalog;
+      const reused = this.hostStep('catalog:reuse', () => {
+        // With no selection, or a draft selected, the held catalog has no row to revalidate. A draft has no file to list.
+        const revalidated =
+          !this.showing || this.newDrafts?.[this.showing]
+            ? [...heldCatalog.sessions]
+            : revalidatedCatalog(heldCatalog.sessions, this.showing, (file) =>
+                time('stats', () => {
+                  try {
+                    return fileRevisionOf(fs.statSync(file, { bigint: true }));
+                  } catch {
+                    selectedFileGone = true;
+                    return null;
+                  }
+                }),
+              );
+        const held = revalidated ?? (outsideWalk ? [...heldCatalog.sessions] : null);
+        if (!held) return null;
+        // Reorder reused catalog rows after updating file revisions.
         const joined = this.withCompressedFactRows(held);
         const admitted = deferHumanPrompts
           ? joined
@@ -16575,7 +16594,8 @@ export class PanelProvider implements vscode.Disposable {
         if (!settled) this.catalogWalked = false;
         this.noteCompressedRowsGauge(sorted);
         return sorted;
-      }
+      });
+      if (reused) return reused;
     }
     if (outsideWalk) return [];
     // The held catalog does not serve this refresh. Name the cause, so a capture says which cause walks.
@@ -16605,16 +16625,19 @@ export class PanelProvider implements vscode.Disposable {
       deferWalk.needed = true;
       return [];
     }
-    return this.walkedSessions(
-      scope.roots,
-      workspaceFolders,
-      folderPrint,
-      deferHumanPrompts,
-      codexEnumeration,
-      parts,
-      undefined,
-      claudeWalk,
-    );
+    const listWalk = () =>
+      this.walkedSessions(
+        scope.roots,
+        workspaceFolders,
+        folderPrint,
+        deferHumanPrompts,
+        codexEnumeration,
+        parts,
+        undefined,
+        claudeWalk,
+      );
+    // Without an enumeration, the listing reads the source directories here, in one synchronous call.
+    return codexEnumeration ? listWalk() : this.hostStep('catalog:inlineWalk', listWalk);
   }
 
   // Lists the Codex rollouts of a finished cold pass beside the Claude rows the catalog holds, and reads no Claude source.
