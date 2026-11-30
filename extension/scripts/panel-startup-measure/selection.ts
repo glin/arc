@@ -399,13 +399,24 @@ export function instrumentSelection(tree: string): void {
   }
   private async measuredOnMessage(raw: unknown, host: PanelHost): Promise<void> {`,
   );
-  patch(
-    'panelhost.ts',
-    'const post = () => host.webview.postMessage(message);',
-    `const tagged = { ...(message as any), __arcMeasure: selectionContext.getStore() };
+  // Older commits post the message directly. Later commits post it from a closure that a host step times.
+  const tagPost = `const tagged = { ...(message as any), __arcMeasure: selectionContext.getStore() };
     selectionTrace('host-post', {message:tagged.__arcMeasure === undefined ? {type:tagged.type} : tagged, bytes:Buffer.byteLength(JSON.stringify(tagged))});
-    const post = () => host.webview.postMessage(tagged);`,
-  );
+    `;
+  const postShapes: [string, string][] = [
+    [
+      'const post = () => host.webview.postMessage(message);',
+      `${tagPost}const post = () => host.webview.postMessage(tagged);`,
+    ],
+    ['const posted = host.webview.postMessage(message);', `${tagPost}const posted = host.webview.postMessage(tagged);`],
+  ];
+  const panelHost = fs.readFileSync(path.join(source, 'panelhost.ts'), 'utf8');
+  const postShape = postShapes.filter(([needle]) => panelHost.includes(needle));
+  if (postShape.length !== 1)
+    throw new Error(
+      `Selection overlay boundary is ambiguous: panelhost.ts: ${postShapes.map(([needle]) => needle).join(' or ')}`,
+    );
+  patch('panelhost.ts', ...postShape[0]);
   patch(
     'panelhost.ts',
     'async refresh(force = false, reuseCatalog = false, metadataAfterRender = false, selectedOnly = false): Promise<void> {',
