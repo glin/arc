@@ -21691,3 +21691,75 @@ test('a worker stop during a save of the shared opening file ends the save, whic
     await stopWorker(worker);
   }
 });
+
+test(
+  'a worktree list in the worker answers as the host runner does, with the environment that the host holds at the request',
+  { tags: ['subprocess'] },
+  async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { nodeGitRunner } = await import('./gitcommits.js');
+    const { parseWorktreeRoots } = await import('./repositoryscope.js');
+    const root = tempDir('worker-worktree-list-');
+    const plain = path.join(root, 'Plain Folder');
+    const repository = path.join(root, 'Main Repository');
+    const nested = path.join(repository, 'Nested');
+    const linked = path.join(root, 'Linked-Tree');
+    fs.mkdirSync(plain);
+    fs.mkdirSync(nested, { recursive: true });
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' });
+    git(repository, 'init', '-q');
+    git(
+      repository,
+      '-c',
+      'user.name=Arc',
+      '-c',
+      'user.email=arc@example.invalid',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'one',
+    );
+    git(repository, 'worktree', 'add', '-q', linked);
+    const args = ['worktree', 'list', '--porcelain', '-z'];
+    const worker = new ProgressiveWorker(source);
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    try {
+      assert.equal(worker.listWorktrees(repository, args), null, 'a worktree list started a worker');
+      const missing = {
+        file: path.join(root, 'missing.jsonl'),
+        sessionId: 'missing',
+        agent: 'claude',
+        size: 0,
+        mtimeMs: 0,
+      };
+      await worker.run({ kind: 'starts', session: missing as never }, 0, new AbortController().signal);
+      // The worker thread copied the environment when it started, before the ceiling was set. Git searches no folder at or
+      // above a ceiling, so only a read with the environment of the request finds no repository for the nested folder.
+      process.env.GIT_CEILING_DIRECTORIES = [root, repository].join(path.delimiter);
+      const host = nodeGitRunner();
+      const answers: Record<string, string[] | null> = {};
+      for (const [name, folder] of Object.entries({ plain, repository, nested })) {
+        const outcome = await worker.listWorktrees(folder, args);
+        assert.equal(outcome?.kind, 'answered', `the worker read of ${name} did not answer`);
+        const stdout = outcome?.kind === 'answered' ? outcome.stdout : null;
+        const expected = await host.run(folder, args);
+        assert.equal(stdout === null, expected === null, `the routes disagree on a Git failure in ${name}`);
+        assert.deepEqual(
+          parseWorktreeRoots(stdout),
+          parseWorktreeRoots(expected),
+          `the routes list other roots for ${name}`,
+        );
+        answers[name] = stdout === null ? null : parseWorktreeRoots(stdout);
+      }
+      assert.deepEqual(
+        { plain: answers.plain, nested: answers.nested, repository: answers.repository?.length },
+        { plain: null, nested: null, repository: 2 },
+      );
+    } finally {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+      await stopWorker(worker);
+    }
+  },
+);
