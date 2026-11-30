@@ -10,6 +10,7 @@ import {
   relatesToScope,
   repositoryKeyRoot,
   repositoryScopeKeys,
+  validKeyPath,
   type RepositoryKeyFs,
 } from './repositorykey';
 
@@ -188,10 +189,14 @@ test.each(['win32', 'darwin', 'linux'] as const)(
           ? ['/tmp', '/private/tmp', '/Volumes/Offline/Job']
           : ['/Tmp', '/Real/Tmp', '/Offline/Job'];
     const paths = platform === 'win32' ? path.win32 : path.posix;
+    const fileLink = paths.join(real, 'NotesLink');
     const files = simulated(
       platform,
-      { [paths.join(real, 'Project', '.git', 'HEAD')]: 'ref: refs/heads/main\n' },
-      { [link]: real },
+      {
+        [paths.join(real, 'Project', '.git', 'HEAD')]: 'ref: refs/heads/main\n',
+        [paths.join(real, 'Notes.txt')]: 'notes\n',
+      },
+      { [link]: real, [fileLink]: paths.join(real, 'Notes.txt') },
     );
     const removed = paths.join(link, 'Project', 'Job');
     const form = (file: string) => (platform === 'win32' ? file.replaceAll('\\', '/').toLowerCase() : file);
@@ -204,6 +209,12 @@ test.each(['win32', 'darwin', 'linux'] as const)(
     const scope = repositoryScopeKeys([paths.join(real, 'Project')], platform, files);
     const keys = folderKeys(removed, platform, files)!;
     assert.ok(relatesToScope([keys.repository, keys.folder, keys.written], scope));
+    // A gone folder below a regular file, or below a link to one, has no folder to resolve through.
+    for (const file of [paths.join(real, 'Notes.txt', 'Job'), paths.join(fileLink, 'Job')]) {
+      assert.equal(folderKeys(file, platform, files), null, file);
+      assert.equal(repositoryKeyRoot(file, platform, files), null, file);
+      assert.equal(canonicalFolderKey(file, platform, files), null, file);
+    }
     assertOwnedReads(platform, files, [link, real]);
     for (const file of [offline, '\\\\Offline\\Share\\Job'].slice(0, platform === 'win32' ? 2 : 1)) {
       const before = files.reached.length;
@@ -303,14 +314,23 @@ test('repository keys read the real filesystem of the host', () => {
   fs.symlinkSync(main, alias, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(repositoryKeyRoot(path.join(alias, 'gone'), process.platform), form(main));
   assert.equal(canonicalFolderKey(path.join(alias, 'gone'), process.platform), form(path.join(main, 'gone')));
-  // A gitdir line past the read limit of a `.git` file names nothing, so the file is malformed.
+  // A `.git` file larger than the read limit is malformed, also when its first bytes end in a gitdir line that names a
+  // linked worktree.
   const padded = path.join(root, 'padded');
   fs.mkdirSync(padded);
-  fs.writeFileSync(
-    path.join(padded, '.git'),
-    `${'\n'.repeat(GIT_METADATA_BYTES)}gitdir: ../main/.git/worktrees/linked\n`,
-  );
+  const line = 'gitdir: ../main/.git/worktrees/linked';
+  fs.writeFileSync(path.join(padded, '.git'), `${'\n'.repeat(GIT_METADATA_BYTES - line.length)}${line}2\n`);
   assert.equal(repositoryKeyRoot(padded, process.platform), form(padded));
+  // So is a `commondir` file larger than the limit.
+  fs.mkdirSync(path.join(main, '.git', 'worktrees', 'long'), { recursive: true });
+  fs.writeFileSync(
+    path.join(main, '.git', 'worktrees', 'long', 'commondir'),
+    `../..${' '.repeat(GIT_METADATA_BYTES)}\n`,
+  );
+  const long = path.join(root, 'long');
+  fs.mkdirSync(long);
+  fs.writeFileSync(path.join(long, '.git'), 'gitdir: ../main/.git/worktrees/long\n');
+  assert.equal(repositoryKeyRoot(long, process.platform), form(long));
   // A `commondir` that is a folder is malformed.
   fs.mkdirSync(path.join(main, '.git', 'worktrees', 'folder', 'commondir'), { recursive: true });
   const folder = path.join(root, 'folder');
@@ -318,3 +338,33 @@ test('repository keys read the real filesystem of the host', () => {
   fs.writeFileSync(path.join(folder, '.git'), 'gitdir: ../main/.git/worktrees/folder\n');
   assert.equal(repositoryKeyRoot(folder, process.platform), form(folder));
 });
+
+// Each platform has its own expectation for each path, so the result is the same on every host. A Windows path without a
+// drive resolves against the drive of the host, so it appears only where its key form differs on every host.
+test.each(['win32', 'darwin', 'linux'] as const)(
+  'a key index path on %s is valid only in the form of its slot',
+  (platform) => {
+    // The path, its slot, and whether it is valid on Windows and on the other platforms.
+    const cases: Array<[string, 'key' | 'written', boolean, boolean]> = [
+      ['c:/work/main', 'key', true, false],
+      ['C:/Work/Main', 'key', false, false],
+      ['c:\\work\\main', 'key', false, false],
+      ['//server/share/repo', 'key', true, false],
+      ['/Work/Main', 'key', false, true],
+      ['/Work/Main/', 'key', false, false],
+      ['/Work/./Main', 'key', false, false],
+      ['/Work\\Main', 'key', false, true],
+      ['work/main', 'key', false, false],
+      ['c:/work/main', 'written', true, false],
+      ['c:/', 'written', true, false],
+      ['C:/Work/Main', 'written', false, false],
+      ['/work/main', 'written', true, true],
+      ['/Work/Main', 'written', false, true],
+      ['/Work/Main/', 'written', false, false],
+      ['/Work\\Main', 'written', false, false],
+      ['work/main', 'written', false, false],
+    ];
+    for (const [file, form, windows, other] of cases)
+      assert.equal(validKeyPath(file, form, platform), platform === 'win32' ? windows : other, `${form} ${file}`);
+  },
+);

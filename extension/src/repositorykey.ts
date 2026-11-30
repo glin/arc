@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-// The most that a key resolution reads of a `.git` file or a `commondir` file.
+// The largest `.git` file or `commondir` file that a key resolution reads. A larger one is malformed.
 export const GIT_METADATA_BYTES = 4096;
 
 // The filesystem reads of a key resolution. Each read follows links, as a stat does.
@@ -10,7 +10,8 @@ export interface RepositoryKeyFs {
   realpath(file: string): string | null;
   // The kind of entry at a path, or null when the path is missing or cannot be read. Only a regular file is a `file`.
   kind(file: string): 'file' | 'directory' | 'other' | null;
-  // The first `GIT_METADATA_BYTES` of a regular file, or null when the path is not a regular file or cannot be read.
+  // The text of a regular file of at most `GIT_METADATA_BYTES`, or null when the path is not a regular file, is larger or
+  // cannot be read.
   read(file: string): string | null;
 }
 export const nodeRepositoryKeyFs: RepositoryKeyFs = {
@@ -36,15 +37,17 @@ export const nodeRepositoryKeyFs: RepositoryKeyFs = {
     try {
       // A FIFO opened without a writer never blocks the open, and the stat of the descriptor refuses it.
       fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-      if (!fs.fstatSync(fd).isFile()) return null;
-      const buffer = Buffer.alloc(GIT_METADATA_BYTES);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > GIT_METADATA_BYTES) return null;
+      // One byte past the bound shows a file that grew after the stat.
+      const buffer = Buffer.alloc(GIT_METADATA_BYTES + 1);
       let length = 0;
       while (length < buffer.length) {
         const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
         if (!count) break;
         length += count;
       }
-      return buffer.subarray(0, length).toString('utf8');
+      return length > GIT_METADATA_BYTES ? null : buffer.subarray(0, length).toString('utf8');
     } catch {
       return null;
     } finally {
@@ -74,12 +77,13 @@ export function validKeyPath(file: string, form: 'key' | 'written', platform: No
 }
 // The native real path of a folder. A folder that is gone gives the real path of the nearest folder above it that resolves,
 // with the rest of its path appended. Null when no folder below the volume root resolves, as for an offline drive or share.
+// Null also when the nearest path above that resolves is not a directory, such as a regular file or a link to one.
 function canonicalOf(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string | null {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const rest: string[] = [];
   for (let current = paths.resolve(folder); paths.dirname(current) !== current; current = paths.dirname(current)) {
     const real = files.realpath(current);
-    if (real !== null) return paths.join(real, ...rest);
+    if (real !== null) return rest.length && files.kind(real) !== 'directory' ? null : paths.join(real, ...rest);
     rest.unshift(paths.basename(current));
   }
   return null;
@@ -125,7 +129,7 @@ export interface FolderKeys {
   written: string;
 }
 // The keys of a working folder, with one real path of the folder. Null when the folder and every folder above it below the
-// volume root fail to resolve.
+// volume root fail to resolve, or when the nearest path above a gone folder that resolves is not a directory.
 export function folderKeys(
   folder: string,
   platform: NodeJS.Platform,
@@ -150,10 +154,10 @@ export function canonicalFolderKey(
 }
 
 // The repository that a folder belongs to, in key form, or null when the folder does not resolve. The walk starts at the
-// folder itself, or at the nearest folder above it that resolves with the rest of the path appended. The nearest folder
+// folder itself, or at the nearest directory above it that resolves with the rest of the path appended. The nearest folder
 // that holds `.git`, or that is a bare repository, decides it. A linked worktree gives its main checkout, and a bare
 // common directory gives itself. A submodule or a separate Git directory without `commondir` gives the folder that holds
-// `.git`, and so does a malformed `.git` entry. A gone main checkout, or a folder outside any repository, gives the folder
+// `.git`, and so does a malformed `.git` entry or `commondir` file. A gone main checkout, or a folder outside any repository, gives the folder
 // itself.
 export function repositoryKeyRoot(
   folder: string,
