@@ -290,16 +290,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     panel.openInEditor();
 
   // Defer snapshot cleanup until activation returns. It stats every session folder on the event loop shared by the host's extensions.
-  const firstSweep = setTimeout(() => {
-    const sweepStarted = performance.now();
-    try {
-      sweepOldSessions(root);
-      const sweepEnded = performance.now();
-      panel.noteSweep(sweepEnded - sweepStarted, sweepEnded);
-    } catch {
-      /* best-effort */
-    }
-  }, 0);
+  const firstSweep = setTimeout(() => sweepSnapshots(root, panel), 0);
   context.subscriptions.push({ dispose: () => clearTimeout(firstSweep) });
 
   // Trigger changes request a refresh. Polling also discovers completed turns when a trigger event is missed.
@@ -2832,6 +2823,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         })(),
   );
   updateAgentAffordance();
+}
+
+// Run the snapshot sweep that activation defers. A sweep that returns passes its end and its duration to the panel. A sweep
+// that throws passes nothing.
+function sweepSnapshots(root: string, panel: Pick<PanelProvider, 'noteSweep'>): void {
+  const sweepStarted = performance.now();
+  try {
+    sweepOldSessions(root);
+    const sweepEnded = performance.now();
+    panel.noteSweep(sweepEnded - sweepStarted, sweepEnded);
+  } catch {
+    /* best-effort */
+  }
 }
 
 // Extract a nonempty turn key from the command's context object.
