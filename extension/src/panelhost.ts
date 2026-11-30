@@ -4305,9 +4305,20 @@ export class PanelProvider implements vscode.Disposable {
         const openings = codexOpeningsAtStartup(this.codexOpeningsFile, cached?.codexMetas);
         this.codexMetas.load(openings.rows);
         this.savedCodexOpeningFiles = [...this.codexMetas.keys()];
-        this.codexOpenings = new CodexOpeningsWriter(this.codexOpeningsFile, this.codexMetas, openings.seeded, () => {
-          if (this.derivedMigrationPending) this.checkpointDerivedCache();
-        });
+        this.codexOpenings = new CodexOpeningsWriter(
+          this.codexOpeningsFile,
+          this.codexMetas,
+          openings.seeded,
+          () => {
+            if (this.derivedMigrationPending) this.checkpointDerivedCache();
+          },
+          {
+            save: (request) => this.progressiveWorker.saveCodexOpenings(request),
+            hostStep: (name, run) => timedHostStep(this.performanceCounters, name, run),
+            // A failed save keeps the checkpoint owed, so the next checkpoint saves the rows again.
+            onUnsaved: () => this.derivedCacheCheckpointState.markChanged(),
+          },
+        );
         // Save seeded opening records even when the first walk finds no new entries.
         if (openings.seeded) {
           this.derivedCacheCheckpointState.markChanged(true);
@@ -4488,7 +4499,11 @@ export class PanelProvider implements vscode.Disposable {
     if (this.derivedCacheCheckpointState.dirty && this.writeDerivedCache()) {
       this.derivedCacheCheckpointState.markSaved(Date.now());
     }
-    this.codexOpenings?.dispose();
+    // A save of the opening records that still runs ends in the worker, and the worker stops after it.
+    if (this.codexOpenings) {
+      this.codexOpenings.dispose();
+      void this.codexOpenings.settled().finally(() => this.progressiveWorker.stop());
+    }
     this.performanceOutput?.dispose();
     this.performanceOutput = null;
     for (const d of this.disposables) {
@@ -13985,13 +14000,14 @@ export class PanelProvider implements vscode.Disposable {
     }, delay);
   }
 
-  // Return false when either cache needs another save. A busy shared-opening lock also schedules its own retry.
+  // Return false when the derived cache needs another save. The opening records save in the worker, and their writer
+  // retries a busy lock and marks the checkpoint changed after a failed save.
   private writeDerivedCache(): boolean {
     if (this.disposed && !this.cacheShutdownFlushing) return true;
-    const openings = this.codexOpenings?.write() ?? true;
+    this.codexOpenings?.write();
     if (this.derivedMigrationNeedsOpenings && this.codexOpenings?.seedPersisted !== true) return false;
     if (!this.derivedCacheFile) {
-      return openings;
+      return true;
     }
     try {
       const file = this.derivedCacheFile;
@@ -14048,7 +14064,7 @@ export class PanelProvider implements vscode.Disposable {
         this.derivedMigrationPending = false;
         this.startupCache.migration = 'saved';
       }
-      return published && openings;
+      return published;
     } catch {
       /* an optional cache must not affect the panel */
     }

@@ -245,19 +245,55 @@ export function releaseCodexOpeningsLock(lock: string, token: string): void {
   }
 }
 
+// The file reads of a save. The default reads run on the thread pool, so the calling thread keeps running while they wait.
+export interface CodexOpeningsFileIo {
+  // The text of the shared file, or null when it cannot be read.
+  read(file: string): Promise<string | null>;
+  // True when the rollout exists, as `fs.existsSync` answers.
+  exists(rollout: string): Promise<boolean>;
+}
+
+export const CODEX_OPENINGS_FILE_IO: CodexOpeningsFileIo = {
+  read: (file) => fs.promises.readFile(file, 'utf8').catch(() => null),
+  exists: (rollout) =>
+    fs.promises.access(rollout).then(
+      () => true,
+      () => false,
+    ),
+};
+
+// The most existence checks that one save keeps waiting at once.
+const EXISTENCE_LANES = 16;
+
+async function existingRollouts(
+  rollouts: readonly string[],
+  exists: (rollout: string) => Promise<boolean>,
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < rollouts.length) {
+      const rollout = rollouts[next++];
+      if (await exists(rollout)) found.add(rollout);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(EXISTENCE_LANES, rollouts.length) }, lane));
+  return found;
+}
+
 // Saves opening rows into the shared file while holding its adjacent lock.
-// A failed lock acquisition returns false without waiting.
+// A failed lock acquisition resolves false without waiting.
 //
 // For walked rollouts, rows takes precedence over the shared file.
 // A walked row absent from the shared file stays only if its rollout exists.
 // Shared rows outside the walk also stay only if their rollouts exist.
-export function saveCodexOpenings(
+export async function saveCodexOpenings(
   file: string,
   rows: ReadonlyMap<string, CodexSessionMeta>,
   walked: Iterable<string>,
   replace: (temporary: string, target: string) => void = fs.renameSync,
-  exists: (rollout: string) => boolean = fs.existsSync,
-): boolean {
+  io: CodexOpeningsFileIo = CODEX_OPENINGS_FILE_IO,
+): Promise<boolean> {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
   const token = takeCodexOpeningsLock(lock);
@@ -265,18 +301,31 @@ export function saveCodexOpenings(
     return false;
   }
   try {
-    const disk = loadCodexOpenings(file) ?? new Map<string, CodexSessionMeta>();
+    const text = await io.read(file);
+    let disk = new Map<string, CodexSessionMeta>();
+    if (text !== null) {
+      try {
+        disk = storedCodexMetas(JSON.parse(text));
+      } catch {
+        // A malformed file holds no rows.
+      }
+    }
     const seen = new Set(walked);
+    // Only a walked row that the file lacks and a file row outside the walk need an existence check.
+    const unknown: string[] = [];
+    for (const rollout of seen) if (!disk.has(rollout) && rows.has(rollout)) unknown.push(rollout);
+    for (const rollout of disk.keys()) if (!seen.has(rollout)) unknown.push(rollout);
+    const present = await existingRollouts(unknown, io.exists);
     const merged = new Map<string, CodexSessionMeta>();
     for (const rollout of seen) {
       const stored = disk.get(rollout);
       const meta = rows.get(rollout) ?? stored;
-      if (meta && (stored || exists(rollout))) {
+      if (meta && (stored || present.has(rollout))) {
         merged.set(rollout, meta);
       }
     }
     for (const [rollout, meta] of disk) {
-      if (!seen.has(rollout) && exists(rollout)) {
+      if (!seen.has(rollout) && present.has(rollout)) {
         merged.set(rollout, meta);
       }
     }
@@ -286,8 +335,11 @@ export function saveCodexOpenings(
         .map(([rollout, meta]) => ({ file: rollout, meta }))
         .sort((a, b) => a.file.localeCompare(b.file)),
     };
+    const next = JSON.stringify(data);
+    // A merge that gives the text the save read leaves the file as it is.
+    if (next === text) return true;
     let held = true;
-    writeFileAtomically(file, JSON.stringify(data), (temporary, target) => {
+    writeFileAtomically(file, next, (temporary, target) => {
       held = readText(lock) === token;
       if (held) {
         replace(temporary, target);
@@ -302,13 +354,102 @@ export function saveCodexOpenings(
 // Delay before retrying a save that failed to acquire the lock.
 export const CODEX_OPENINGS_RETRY_MS = 2_000;
 
+// One save that a window's writer asks of the thread that saves the shared file. That thread keeps a copy of the window's
+// rows and walk under `mirror`. `base` names the sequence of the copy that the request changes, and 0 asks for a new copy.
+// `rows` and `walked` add to the copy or replace in it, and `removed` and `unwalked` leave it.
+export interface CodexOpeningsSaveRequest {
+  file: string;
+  mirror: string;
+  base: number;
+  sequence: number;
+  rows: [string, CodexSessionMeta][];
+  removed: string[];
+  walked: string[];
+  unwalked: string[];
+}
+
+// `busy` means that another window held the lock or took it over during the save. `resync` means that the saving thread
+// holds no copy at the request's base, so the writer sends its whole copy. `failed` means that a file operation threw.
+export type CodexOpeningsSaveStatus = 'saved' | 'busy' | 'failed' | 'resync';
+
+// Sends one request to the saving thread. Null means that the request ended without an answer, such as when the thread stopped.
+export type CodexOpeningsSave = (request: CodexOpeningsSaveRequest) => Promise<CodexOpeningsSaveStatus | null>;
+
+// The copies of the windows' rows and walks that a saving thread holds, one for each shared file.
+export class CodexOpeningsMirrors {
+  private readonly copies = new Map<
+    string,
+    { mirror: string; sequence: number; rows: Map<string, CodexSessionMeta>; walk: Set<string> }
+  >();
+
+  // The copy after the request's changes, or null when the thread holds no copy at the request's base.
+  apply(request: CodexOpeningsSaveRequest): { rows: ReadonlyMap<string, CodexSessionMeta>; walk: Set<string> } | null {
+    let copy = this.copies.get(request.file);
+    if (request.base === 0) {
+      copy = { mirror: request.mirror, sequence: 0, rows: new Map(), walk: new Set() };
+      this.copies.set(request.file, copy);
+    } else if (!copy || copy.mirror !== request.mirror || copy.sequence !== request.base) {
+      return null;
+    }
+    for (const rollout of request.removed) copy.rows.delete(rollout);
+    for (const [rollout, meta] of request.rows) copy.rows.set(rollout, meta);
+    for (const rollout of request.unwalked) copy.walk.delete(rollout);
+    for (const rollout of request.walked) copy.walk.add(rollout);
+    copy.sequence = request.sequence;
+    return copy;
+  }
+}
+
+// Applies a request to its copy and saves the copy into the shared file.
+export async function runCodexOpeningsSave(
+  mirrors: CodexOpeningsMirrors,
+  request: CodexOpeningsSaveRequest,
+  io: CodexOpeningsFileIo = CODEX_OPENINGS_FILE_IO,
+  replace: (temporary: string, target: string) => void = fs.renameSync,
+): Promise<CodexOpeningsSaveStatus> {
+  const copy = mirrors.apply(request);
+  if (!copy) return 'resync';
+  try {
+    return (await saveCodexOpenings(request.file, copy.rows, copy.walk, replace, io)) ? 'saved' : 'busy';
+  } catch {
+    return 'failed';
+  }
+}
+
+// A save on the calling thread, for a writer that has no saving thread.
+export function localCodexOpeningsSave(io: CodexOpeningsFileIo = CODEX_OPENINGS_FILE_IO): CodexOpeningsSave {
+  const mirrors = new CodexOpeningsMirrors();
+  return (request) => runCodexOpeningsSave(mirrors, request, io);
+}
+
 // The window's opening records, whose revision moves when a row is added, removed or adopts a file identity.
 interface OpeningRows {
   readonly revision: number;
   snapshot(): Iterable<[string, CodexSessionMeta]>;
 }
 
+export interface CodexOpeningsWriterOptions {
+  // Runs each save. The panel host saves in the session reader worker. Without it, the writer saves on its own thread.
+  save?: CodexOpeningsSave;
+  // Times one synchronous part of a save on the writer's thread under a name.
+  hostStep?: <T>(name: string, run: () => T) => T;
+  // Hears a save that failed or ended without an answer. The rows wait for the next checkpoint.
+  onUnsaved?: () => void;
+}
+
+// The copy of the rows and the walk that the saving thread holds, as this writer last sent it.
+interface SentCopy {
+  mirror: string;
+  sequence: number;
+  rows: Map<string, CodexSessionMeta>;
+  walk: readonly string[];
+  walkSet: ReadonlySet<string>;
+}
+
 // Saves opening records after the first walk when their revision differs from the last saved revision.
+// One save runs at a time. A request during a save starts one more save with the newest rows when the save ends.
+// Each save sends only the rows and walked paths that changed since the saving thread's copy, and the whole copy when that
+// thread holds none. The saving thread reads, merges and writes the shared file.
 // Failed lock acquisition retries after CODEX_OPENINGS_RETRY_MS, even when no checkpoint follows.
 // Node type stripping rejects constructor parameter properties, so fields are declared separately.
 export class CodexOpeningsWriter {
@@ -319,14 +460,30 @@ export class CodexOpeningsWriter {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private seedDurable: boolean;
   private readonly onSeedPersisted?: () => void;
+  private readonly save: CodexOpeningsSave;
+  private readonly step: <T>(name: string, run: () => T) => T;
+  private readonly onUnsaved?: () => void;
+  private sent: SentCopy | null = null;
+  private running: Promise<void> | null = null;
+  private again = false;
+  private disposed = false;
 
   // Seeded workspace rows require a first shared save even if the walk adds nothing.
-  constructor(file: string, rows: OpeningRows, seeded: boolean, onSeedPersisted?: () => void) {
+  constructor(
+    file: string,
+    rows: OpeningRows,
+    seeded: boolean,
+    onSeedPersisted?: () => void,
+    options: CodexOpeningsWriterOptions = {},
+  ) {
     this.file = file;
     this.rows = rows;
     this.savedRevision = seeded ? -1 : rows.revision;
     this.seedDurable = !seeded;
     this.onSeedPersisted = onSeedPersisted;
+    this.save = options.save ?? localCodexOpeningsSave();
+    this.step = options.hostStep ?? ((_name, run) => run());
+    this.onUnsaved = options.onUnsaved;
   }
 
   get seedPersisted(): boolean {
@@ -337,35 +494,118 @@ export class CodexOpeningsWriter {
     this.walk = walked;
   }
 
-  // False when the shared file still needs this save.
-  write(): boolean {
+  // Starts a save when the rows changed since the last save. A request during a save waits for it.
+  write(): void {
+    if (this.disposed) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
     const revision = this.rows.revision;
     if (!this.walk || revision === this.savedRevision) {
-      return true;
+      return;
     }
-    let saved: boolean;
-    try {
-      saved = saveCodexOpenings(this.file, new Map(this.rows.snapshot()), this.walk);
-    } catch {
-      // An optional cache must not affect the panel. A failed write waits for the next checkpoint.
-      return false;
+    if (this.retry) {
+      clearTimeout(this.retry);
+      this.retry = null;
     }
-    if (saved) {
-      this.savedRevision = revision;
-      if (!this.seedDurable) {
-        this.seedDurable = true;
-        this.onSeedPersisted?.();
-      }
-    } else {
-      this.retry ??= setTimeout(() => {
-        this.retry = null;
-        this.write();
-      }, CODEX_OPENINGS_RETRY_MS);
-    }
-    return saved;
+    this.running = this.run(revision, this.walk).finally(() => {
+      this.running = null;
+      if (!this.again) return;
+      this.again = false;
+      this.write();
+    });
   }
 
+  // Resolves when no save runs and none waits to start. A retry timer does not count.
+  async settled(): Promise<void> {
+    while (this.running) await this.running;
+  }
+
+  private async run(revision: number, walk: readonly string[]): Promise<void> {
+    const { request, copy } = this.step('codexOpenings:changes', () => this.changes(walk));
+    let status: CodexOpeningsSaveStatus | null;
+    try {
+      status = await this.save(request);
+    } catch {
+      status = null;
+    }
+    this.step('codexOpenings:reply', () => {
+      // A save that ended without an answer leaves the saving thread's copy unknown, so the next save sends it whole.
+      this.sent = status === null || status === 'resync' ? null : copy;
+      if (this.disposed) return;
+      if (status === 'saved') {
+        this.savedRevision = revision;
+        if (!this.seedDurable) {
+          this.seedDurable = true;
+          this.onSeedPersisted?.();
+        }
+      } else if (status === 'resync') {
+        this.again = true;
+      } else if (status === 'busy') {
+        this.retry ??= setTimeout(() => {
+          this.retry = null;
+          this.write();
+        }, CODEX_OPENINGS_RETRY_MS);
+      } else {
+        // An optional cache must not affect the panel. A failed save waits for the next checkpoint.
+        this.onUnsaved?.();
+      }
+    });
+  }
+
+  // The request that brings the saving thread's copy to the current rows and walk. The comparison reads object identity.
+  private changes(walk: readonly string[]): { request: CodexOpeningsSaveRequest; copy: SentCopy } {
+    const rows = new Map(this.rows.snapshot());
+    const sent = this.sent;
+    if (!sent) {
+      const walkSet = new Set(walk);
+      const copy = { mirror: randomUUID(), sequence: 1, rows, walk, walkSet };
+      return {
+        request: {
+          file: this.file,
+          mirror: copy.mirror,
+          base: 0,
+          sequence: 1,
+          rows: [...rows],
+          removed: [],
+          walked: [...walkSet],
+          unwalked: [],
+        },
+        copy,
+      };
+    }
+    const changed: [string, CodexSessionMeta][] = [];
+    for (const [rollout, meta] of rows) if (sent.rows.get(rollout) !== meta) changed.push([rollout, meta]);
+    const removed: string[] = [];
+    for (const rollout of sent.rows.keys()) if (!rows.has(rollout)) removed.push(rollout);
+    let walkSet = sent.walkSet;
+    const walked: string[] = [];
+    const unwalked: string[] = [];
+    if (walk !== sent.walk) {
+      walkSet = new Set(walk);
+      for (const rollout of walkSet) if (!sent.walkSet.has(rollout)) walked.push(rollout);
+      for (const rollout of sent.walkSet) if (!walkSet.has(rollout)) unwalked.push(rollout);
+    }
+    const copy = { mirror: sent.mirror, sequence: sent.sequence + 1, rows, walk, walkSet };
+    return {
+      request: {
+        file: this.file,
+        mirror: sent.mirror,
+        base: sent.sequence,
+        sequence: copy.sequence,
+        rows: changed,
+        removed,
+        walked,
+        unwalked,
+      },
+      copy,
+    };
+  }
+
+  // Stops retries and later saves. A save that still runs ends in the saving thread, and `settled` waits for it.
   dispose(): void {
+    this.disposed = true;
     if (this.retry) {
       clearTimeout(this.retry);
       this.retry = null;

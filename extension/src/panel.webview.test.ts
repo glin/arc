@@ -44881,7 +44881,8 @@ test('incomplete Codex walks persist newly readable openings through recovered c
   provider.codexOpenings = writer;
   try {
     provider.allSessions();
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     assert.ok(loadCodexOpenings(shared)?.has(first));
     const second = write('22222222-2222-4222-8222-222222222222');
     const unread = path.join(codex, '2025');
@@ -44909,7 +44910,8 @@ test('incomplete Codex walks persist newly readable openings through recovered c
     try {
       provider.allSessions();
       assert.equal(provider.sourceEnumerations.codex.status, 'incomplete');
-      assert.equal(writer.write(), true);
+      writer.write();
+      await writer.settled();
       assert.ok(loadCodexOpenings(shared)?.has(omitted), 'the incomplete walk omitted its already readable opening');
     } finally {
       refused.mockRestore();
@@ -44919,7 +44921,8 @@ test('incomplete Codex walks persist newly readable openings through recovered c
     provider.allSessions();
     assert.equal(provider.sourceEnumerations.codex.status, 'complete');
     assert.equal(provider.codexMetas.revision, revision);
-    assert.equal(writer.write(), true);
+    writer.write();
+    await writer.settled();
     assert.ok(loadCodexOpenings(shared)?.has(second), 'the recovered walk never persisted its readable opening');
     assert.ok(loadCodexOpenings(shared)?.has(omitted));
   } finally {
@@ -46112,7 +46115,8 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
   'legacy migration preserves relationships and its opening seed through %s',
   { tags: ['subprocess'] },
   async (ending) => {
-    const { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, loadCodexOpenings } = await import('./codexopenings.js');
+    const { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, loadCodexOpenings, localCodexOpeningsSave } =
+      await import('./codexopenings.js');
     const { CodexMetaCache } = await import('./codex.js');
     const root = tempDir('legacy-migration-');
     const current = path.join(root, 'derived-session-cache-v1.json');
@@ -46241,8 +46245,21 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});
-    const start = () =>
-      new PanelProvider(
+    // The provider saves the opening records on the test thread through the host's file module, so the fake clock and the
+    // spied replacement reach each save. Each file call answers before the next timer.
+    const hostFileSave = () =>
+      localCodexOpeningsSave({
+        read: async (file) => {
+          try {
+            return fs.readFileSync(file, 'utf8');
+          } catch {
+            return null;
+          }
+        },
+        exists: async (rollout) => fs.existsSync(rollout),
+      });
+    const start = () => {
+      const started = new PanelProvider(
         '',
         {} as vscode.Uri,
         undefined,
@@ -46258,6 +46275,9 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
         undefined,
         legacy,
       );
+      (started as any).progressiveWorker.saveCodexOpenings = hostFileSave();
+      return started;
+    };
     let owner = start();
     let provider = owner as any;
     const assertRestored = () => {
@@ -46322,8 +46342,17 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
           replacement = undefined;
           syncBuiltinESMExports();
           owner.dispose();
+          // The shutdown save of the seed ends after the shutdown, so the next activation publishes the migration.
+          await vi.advanceTimersByTimeAsync(0);
           assert.ok(loadCodexOpenings(shared)?.has(rollout));
+          assert.equal(fs.existsSync(current), false, 'shutdown published before seed durability');
+          owner = start();
+          provider = owner as any;
+          assertRestored();
+          provider.codexOpenings.setWalk([rollout]);
+          await vi.advanceTimersByTimeAsync(0);
           assertPublished();
+          owner.dispose();
           owner = start();
           provider = owner as any;
           assertRestored();
@@ -46334,6 +46363,9 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
         syncBuiltinESMExports();
         await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       }
+      // The save of the seed ends after its checkpoint, and its end asks for the checkpoint that publishes the migration.
+      await provider.codexOpenings.settled();
+      await vi.advanceTimersToNextTimerAsync();
       assert.ok(loadCodexOpenings(shared)?.has(rollout), 'the seed never reached shared atomic storage');
       assert.equal(provider.codexOpenings.seedPersisted, true);
       assertPublished();

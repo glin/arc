@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readCodexContext } from './codexcontext';
+import { CodexOpeningsMirrors, runCodexOpeningsSave } from './codexopenings';
 import { randomUUID } from 'node:crypto';
 import {
   beginForwardSessionRecovery,
@@ -173,6 +174,8 @@ import {
 } from './compressedrollouts';
 
 const agentSpends = new AgentSpendCache();
+// The copy of each window writer's Codex opening rows and walk that saves of the shared file apply their changes to.
+const codexOpeningsMirrors = new CodexOpeningsMirrors();
 const claudeChildSessions = new ClaudeChildSessionCache();
 const claudeChildReferences = new Map<string, ClaudeChildReferenceCacheEntry>();
 // The highest source generation of each reference row that this worker thread received or wrote, by row key. The host
@@ -1317,6 +1320,8 @@ async function execute(
   acknowledge?: (value: ProgressiveValue) => void,
 ): Promise<ProgressiveValue> {
   if (request.kind === 'compressed-adopt') return executeCompressedAdopt(request);
+  if (request.kind === 'codex-openings-save')
+    return { kind: 'codex-openings-save', status: await runCodexOpeningsSave(codexOpeningsMirrors, request.save) };
   if (request.kind === 'compressed-load') return executeCompressedLoad(request, signal, acknowledge);
   if (request.kind === 'codex-context') {
     if (isCompressedRollout(request.session.file)) return { kind: 'codex-context', estimate: null };
@@ -3574,6 +3579,12 @@ async function handleMessage(message: {
   let bodyEntered = false;
   try {
     const request = message.request;
+    if (request.kind === 'codex-openings-save') {
+      // The save runs to its end, so a cancel leaves the file and its lock as the save protocol leaves them.
+      const value = await execute(request, controller.signal);
+      parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
+      return;
+    }
     if (request.kind === 'child-file-edits') {
       const value = await executeChildFileEdits(request, controller.signal);
       if (!controller.signal.aborted)

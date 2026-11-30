@@ -10008,6 +10008,7 @@ test('opening records the cold pass reads reach the checkpoint and the shared fi
     return provider.partial;
   };
   await provider.refresh(true);
+  await writer.settled();
   assert.deepEqual(
     [...(loadCodexOpenings(shared)?.keys() ?? [])],
     [rollout],

@@ -36,6 +36,7 @@ import { once } from 'node:events';
 import { createDiagnosticsLog } from './diagnosticslog';
 import { declarationSource, sourceMatch } from '../test/source-contract.ts';
 import { PanelPerformanceCounters } from './performancediagnostics';
+import { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, CodexOpeningsWriter, loadCodexOpenings } from './codexopenings';
 import type { HistoryPage } from './historypages';
 import {
   ProgressiveWorker,
@@ -63,6 +64,7 @@ import {
 import {
   createCodexUsageLineReducer,
   readCodexSession,
+  readCodexSessionMeta,
   readCodexSessionTitlePair,
   type CodexSessionMeta,
 } from './codex';
@@ -21521,4 +21523,135 @@ test('the save cap gauge holds the drops of the last save', async () => {
   const { gauges } = counters.snapshot();
   assert.equal(gauges['relationshipSaveCapDropped:claude'], 1);
   assert.equal(gauges['relationshipSaveCapDropped:codex'], 0);
+});
+
+// Records the file calls, the parses of large text, the stringify of large values and the path comparisons that the host
+// thread makes under `root` while `recording` is true. The worker thread has its own modules, so its calls stay out.
+function hostFileRecorder(root: string) {
+  const calls: string[] = [];
+  const state = { recording: false };
+  const under = (value: unknown) => typeof value === 'string' && value.startsWith(root);
+  for (const name of [
+    'existsSync',
+    'readFileSync',
+    'writeFileSync',
+    'renameSync',
+    'openSync',
+    'readdirSync',
+  ] as const) {
+    const original = mutableFs[name] as (...args: unknown[]) => unknown;
+    vi.spyOn(mutableFs, name).mockImplementation((...args: unknown[]) => {
+      if (state.recording && under(args[0])) calls.push(`${name} ${path.basename(String(args[0]))}`);
+      return original.apply(mutableFs, args) as never;
+    });
+  }
+  syncBuiltinESMExports();
+  const parse = JSON.parse;
+  vi.spyOn(JSON, 'parse').mockImplementation((text: string, reviver?: (key: string, value: unknown) => unknown) => {
+    if (state.recording && typeof text === 'string' && text.length >= 1024 * 1024) calls.push('JSON.parse');
+    return parse(text, reviver);
+  });
+  const stringify = JSON.stringify;
+  vi.spyOn(JSON, 'stringify').mockImplementation(((...args: Parameters<typeof JSON.stringify>) => {
+    const text = stringify(...args);
+    if (state.recording && typeof text === 'string' && text.length >= 1024 * 1024) calls.push('JSON.stringify');
+    return text;
+  }) as typeof JSON.stringify);
+  const compare = String.prototype.localeCompare;
+  vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, ...args) {
+    if (state.recording && under(this) && under(args[0])) calls.push('localeCompare');
+    return compare.apply(this, args);
+  });
+  const restore = () => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  };
+  return { calls, state, restore };
+}
+
+// A shared opening file of `count` rows of rollouts that no longer exist, and a window whose walk holds `walked` rollouts.
+function sharedOpeningsFixture(count: number, walked: number) {
+  const root = tempDir('codex-openings-worker-');
+  const sessions = path.join(root, 'sessions');
+  fs.mkdirSync(sessions);
+  const shared = path.join(root, 'cache', 'codex-openings.json');
+  fs.mkdirSync(path.dirname(shared));
+  const rollouts = Array.from({ length: walked }, (_, index) => {
+    const file = path.join(sessions, `rollout-${index}.jsonl`);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ type: 'session_meta', payload: { id: `walked-${index}`, cwd: root } }) + '\n',
+    );
+    return file;
+  });
+  const meta = readCodexSessionMeta(rollouts[0])!;
+  const rows = new Map(rollouts.map((file) => [file, readCodexSessionMeta(file)!]));
+  fs.writeFileSync(
+    shared,
+    JSON.stringify({
+      codexMetaVersion: CODEX_META_VERSION,
+      codexMetas: Array.from({ length: count }, (_, index) => ({
+        file: path.join(sessions, 'gone', `rollout-${index}.jsonl`),
+        meta,
+      })),
+    }),
+  );
+  return { root, shared, rollouts, rows: { revision: 1, snapshot: () => [...rows] } };
+}
+
+test('a save of a shared opening file of 20,000 rows reads, checks, merges and writes nothing on the host thread', async () => {
+  const fixture = sharedOpeningsFixture(20_000, 10);
+  const sharedBytes = fs.statSync(fixture.shared).size;
+  const worker = new ProgressiveWorker(source);
+  const recorder = hostFileRecorder(fixture.root);
+  const writer = new CodexOpeningsWriter(fixture.shared, fixture.rows, true, undefined, {
+    save: (request) => worker.saveCodexOpenings(request),
+  });
+  try {
+    writer.setWalk(fixture.rollouts);
+    recorder.state.recording = true;
+    writer.write();
+    // The wait returns a value and throws nothing, so no error stack reads a source map while the recorder runs.
+    await vi.waitUntil(() => fs.statSync(fixture.shared).size < sharedBytes, { timeout: 20_000, interval: 10 });
+    await writer.settled();
+    recorder.state.recording = false;
+    assert.deepEqual(recorder.calls, [], 'the host thread did part of the save');
+    assert.deepEqual([...(loadCodexOpenings(fixture.shared)?.keys() ?? [])], fixture.rollouts);
+  } finally {
+    recorder.restore();
+    writer.dispose();
+    await stopWorker(worker);
+  }
+});
+
+test('a save that finds the lock taken retries in the worker and saves once the lock is free', async () => {
+  const fixture = sharedOpeningsFixture(100, 2);
+  const lock = `${fixture.shared}.lock`;
+  fs.writeFileSync(lock, 'another window');
+  const worker = new ProgressiveWorker(source);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const recorder = hostFileRecorder(fixture.root);
+  const writer = new CodexOpeningsWriter(fixture.shared, fixture.rows, true, undefined, {
+    save: (request) => worker.saveCodexOpenings(request),
+  });
+  try {
+    writer.setWalk(fixture.rollouts);
+    writer.write();
+    await writer.settled();
+    assert.equal(writer.seedPersisted, false, 'a save wrote while another window held the lock');
+    fs.unlinkSync(lock);
+    recorder.state.recording = true;
+    vi.advanceTimersByTime(CODEX_OPENINGS_RETRY_MS);
+    await writer.settled();
+    recorder.state.recording = false;
+    assert.equal(writer.seedPersisted, true, 'the retry never saved');
+    assert.deepEqual(recorder.calls, [], 'the retry ran on the host thread');
+    assert.deepEqual([...(loadCodexOpenings(fixture.shared)?.keys() ?? [])], fixture.rollouts);
+    assert.equal(fs.existsSync(lock), false);
+  } finally {
+    recorder.restore();
+    vi.useRealTimers();
+    writer.dispose();
+    await stopWorker(worker);
+  }
 });
