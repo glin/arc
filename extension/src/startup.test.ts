@@ -378,6 +378,7 @@ import {
   CATALOG_REFRESH_DEADLINE_MS,
   CATALOG_WALK_DEADLINE_MS,
   DISPATCH_FIGURES_REFRESH_MS,
+  QUIET_POLL_PROMPT_FILE_LIMIT,
   mergeRefreshRequests,
   settleWalkFold,
   COLD_PASS_PAINT_LIMIT_MS,
@@ -3656,6 +3657,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     'mergeRefreshRequests',
     'CATALOG_REFRESH_DEADLINE_MS',
     'DISPATCH_FIGURES_REFRESH_MS',
+    'QUIET_POLL_PROMPT_FILE_LIMIT',
     'SessionLoadingLine',
     'COMPRESSED_FACTS_STORE',
     'COMPRESSED_OPENINGS_STORE',
@@ -3677,6 +3679,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     mergeRefreshRequests,
     CATALOG_REFRESH_DEADLINE_MS,
     DISPATCH_FIGURES_REFRESH_MS,
+    QUIET_POLL_PROMPT_FILE_LIMIT,
     SessionLoadingLine,
     COMPRESSED_FACTS_STORE,
     COMPRESSED_OPENINGS_STORE,
@@ -3758,6 +3761,7 @@ function completeDiscoveryHarness(
   scope = {
     publicPricingValidUntil,
     startingWorktree,
+    QUIET_POLL_PROMPT_FILE_LIMIT,
     orderTimelineEntries: cardConsumers.orderTimelineEntries,
     ...scope,
   };
@@ -17675,6 +17679,125 @@ test('two unchanged polls after a refresh count one quiet poll and run one refre
     await poll();
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// A quiet poll harness with the real prompt admission. The shown parent holds a prompt. `pending.jsonl` holds one typed
+// prompt that no model answered, so its complete scan finds no prompt and the catalog still lists it.
+function promptlessHarness(scope: Record<string, unknown> = {}) {
+  const harness = quietPollHarness({ humanPromptScanSteps, promptScanLists, ...scope }, ['prepareHumanPrompts']);
+  const { parent, project, counters, provider } = harness;
+  const prompt = (content: string, uuid?: string) =>
+    JSON.stringify({
+      type: 'user',
+      ...(uuid ? { uuid, timestamp: '2026-10-27T11:00:00.000Z' } : {}),
+      message: { role: 'user', content },
+    }) + '\n';
+  // Both files exist before the start walk, so the first poll finds no moved directory.
+  fs.writeFileSync(parent, prompt('actual task'));
+  const file = path.join(project, 'pending.jsonl');
+  fs.writeFileSync(file, prompt('waiting task', 'pending-prompt'));
+  const work = () => counters.snapshot().work;
+  // The scan of the pending file is complete and found no prompt, and the catalog lists the file.
+  const promptless = () => {
+    const scan = provider.humanScans.get(file);
+    return scan?.complete === true && scan.found === false && harness.listed(file);
+  };
+  return { ...harness, file, prompt, work, promptless };
+}
+
+test('a poll after a refresh that checked an unchanged session file without a prompt is quiet', async () => {
+  const { start, poll, counters, work, promptless } = promptlessHarness();
+  try {
+    await start();
+    assert.ok(promptless(), 'the fixture file was not listed with a complete scan that found no prompt');
+    await poll();
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
+    assert.equal(work().pollPromptFileStats, 1, 'the quiet poll did not stat the file without a prompt once');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a prompt that reaches a session file without a prompt makes the next poll refresh', async () => {
+  const { start, poll, counters, provider, file, prompt, listed, promptless } = promptlessHarness();
+  try {
+    await start();
+    await poll();
+    await poll();
+    assert.ok(promptless(), 'the fixture file was not listed with a complete scan that found no prompt');
+    assert.equal(quietPolls(counters)['poll:quiet'], 1, 'the poll after the basis ran a refresh');
+    // The append moves the file's size, and the directory keeps its time, as a write to a listed file does.
+    fs.appendFileSync(file, prompt('next task'));
+    await poll();
+    assert.deepEqual(quietPolls(counters), {
+      'poll:quietMiss:basis': 1,
+      'poll:quietMiss:promptFiles': 1,
+      'poll:quiet': 1,
+      refreshes: 2,
+    });
+    assert.equal(provider.humanScans.get(file)?.found, true, 'the refresh did not scan the prompt that arrived');
+    assert.ok(listed(file), 'the session with the prompt that arrived left the list');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['removed', 'replaced'])(
+  'a session file without a prompt that is %s makes the next poll refresh',
+  async (change) => {
+    const { start, poll, counters, file } = promptlessHarness();
+    try {
+      await start();
+      await poll();
+      await poll();
+      assert.equal(quietPolls(counters)['poll:quiet'], 1, 'the poll after the basis ran a refresh');
+      // The directory keeps its time, as when the poll's directory stat misses the change.
+      if (change === 'removed') fs.rmSync(file);
+      else {
+        const copy = `${file}.copy`;
+        fs.copyFileSync(file, copy);
+        fs.renameSync(copy, file);
+      }
+      await poll();
+      assert.equal(
+        quietPolls(counters)['poll:quietMiss:promptFiles'],
+        1,
+        `the poll stood in for a refresh over a ${change} file`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a refresh that checked more session files without a prompt than the limit records no quiet basis', async () => {
+  const { start, poll, counters, work, promptless } = promptlessHarness({ QUIET_POLL_PROMPT_FILE_LIMIT: 0 });
+  try {
+    await start();
+    assert.ok(promptless(), 'the fixture file was not listed with a complete scan that found no prompt');
+    await poll();
+    await poll();
+    assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, refreshes: 2 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a session file without a prompt that grew after the listing keeps its poll refresh from recording a basis', async () => {
+  const { start, poll, counters, work, file } = promptlessHarness();
+  try {
+    await start();
+    await poll();
+    await poll();
+    assert.equal(quietPolls(counters)['poll:quiet'], 1, 'the poll after the basis ran a refresh');
+    // A line that holds no prompt. The held catalog keeps the listed revision, so the refresh scans the file again.
+    fs.appendFileSync(file, '{"type":"system"}\n');
+    await poll();
+    assert.equal(quietPolls(counters)['poll:quietMiss:promptFiles'], 1);
   } finally {
     vi.useRealTimers();
   }
