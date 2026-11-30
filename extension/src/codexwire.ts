@@ -188,6 +188,7 @@ interface McpStartup {
 // Bounds request waits so an unanswered read cannot block later reads or retain an idle child indefinitely.
 // Turn event streams continue independently of request deadlines.
 export const CODEX_DEADLINE_MS = 60_000;
+const CODEX_SKILL_WITHDRAWAL_DEADLINE_MS = 5_000;
 
 // Approval verdicts accepted by Codex.
 // The panel sends accept or decline. acceptForSession grants approval for the session. cancel requests a turn stop.
@@ -435,7 +436,9 @@ export class CodexWire {
   private skills = new Map<string, { name: string; path: string } | null>();
   private readonly sessionSkills: CodexWireOptions['sessionSkills'];
   private optionalRoots = false;
+  private optionalRootsAcknowledged = false;
   private optionalUnsupported = false;
+  private optionalSkipped = false;
   private optionalAdmitted = false;
   private optionalNativeExact = false;
   private optionalRootsAttempted = false;
@@ -502,6 +505,11 @@ export class CodexWire {
       // The recovery fork uses `excludeTurns` so the server returns only the new id, and
       // app-server rejects that field unless the client opted into experimental fields.
       capabilities: { experimentalApi: true },
+    }).catch((error: unknown) => {
+      if (error instanceof NoAnswer) {
+        throw new NoAnswer(`Codex did not start within ${Math.round(this.deadlineMs / 1000)} seconds`);
+      }
+      throw error;
     });
     this.defaultsQualified = codexDefaultsQualified(str(result.userAgent));
     this.tierReadingQualified = codexDefaultsQualified(
@@ -553,7 +561,7 @@ export class CodexWire {
   private async commandCatalog(forceReload: boolean, deadline: number): Promise<PromptEntry[]> {
     const commands: PromptEntry[] = CODEX_COMMANDS.map((command) => ({ ...command }));
     const result =
-      this.sessionSkills && !this.optionalUnsupported
+      this.sessionSkills && !this.optionalUnsupported && !this.optionalSkipped
         ? await this.sessionSkillCatalog(deadline)
         : await this.request('skills/list', {
             cwds: [this.cwd],
@@ -664,11 +672,17 @@ export class CodexWire {
         ...failed,
       });
     };
-    const withdraw = async () => {
+    const withdraw = async (deadlineMs?: number) => {
       if (!this.optionalRoots) return;
-      const response = await optionalRequest('skills/extraRoots/set', { extraRoots: [] });
+      const method = 'skills/extraRoots/set';
+      const params = { extraRoots: [] };
+      const response =
+        deadlineMs === undefined
+          ? await optionalRequest(method, params)
+          : await this.request(method, params, undefined, undefined, deadlineMs, true);
       if (Object.keys(response).length) throw new Error('Codex did not confirm removal of the Arc session skill.');
       this.optionalRoots = false;
+      this.optionalRootsAcknowledged = false;
     };
     try {
       let result = await listing();
@@ -695,6 +709,7 @@ export class CodexWire {
           throw error;
         }
         if (Object.keys(response).length) throw new Error('Codex did not confirm the Arc session skill.');
+        this.optionalRootsAcknowledged = true;
       }
       result = await listing();
       raw = codexRawSkills(result, this.cwd);
@@ -720,10 +735,16 @@ export class CodexWire {
         return this.request('skills/list', { cwds: [this.cwd], forceReload: true });
       }
       withheld({ reason: error instanceof NoAnswer ? 'deadline' : 'uncertain-registration' }, error);
-      this.optionalFailure = error instanceof Error ? error : new Error(String(error));
+      if (error instanceof NoAnswer) {
+        if (this.optionalRootsAcknowledged) await withdraw(CODEX_SKILL_WITHDRAWAL_DEADLINE_MS).catch(() => {});
+        if (!this.optionalRoots) this.optionalSkipped = true;
+        else this.optionalFailure = new NoAnswer('Codex did not confirm the Arc session skill in time');
+      } else {
+        this.optionalFailure = error instanceof Error ? error : new Error(String(error));
+      }
       this.skills.clear();
       this.emit({ kind: 'commands', commands: [], optionalOnly: true });
-      throw this.optionalFailure;
+      throw this.optionalFailure ?? error;
     }
   }
 

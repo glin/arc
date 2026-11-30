@@ -20,6 +20,7 @@ import { toggleFastSelection } from './composerview.ts';
 import { SessionNameUncertain } from './sessionrename.ts';
 import * as path from 'node:path';
 import { sessionComponentsDiagnostics, type SessionComponentsWithheld } from './sessionskills';
+import { CODEX_COMMANDS } from './domain/codex-commands';
 
 // App-server fixtures retain protocol fields, including request ID 0. A truthiness check must not discard that ID.
 
@@ -45,11 +46,15 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     managed: false,
     nullSkills: false,
     withdrawFailure: false,
+    invalidWithdrawAck: false,
     invalidAck: false,
     unsupported: false,
     postCollision: false,
     lingeringExact: false,
     holdList: false,
+    holdRegisteredList: false,
+    holdRegistration: false,
+    holdWithdrawal: false,
     holdSteer: false,
     holdStart: false,
     failStart: false,
@@ -130,12 +135,14 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
             if (state.unsupported) error = { code: -32601, message: 'unsupported' };
             else if (!message.params.extraRoots.length && state.withdrawFailure)
               error = { code: -32602, message: 'withdrawal refused' };
+            else if (!message.params.extraRoots.length && state.invalidWithdrawAck) result = { extraRoots: [] };
             else {
               state.registered = message.params.extraRoots.length > 0;
               result = state.invalidAck ? null : {};
             }
             break;
           case 'thread/start':
+          case 'thread/resume':
             result = { thread: { id: THREAD } };
             break;
           case 'turn/start':
@@ -148,8 +155,12 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
         wire.receive(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
       };
       queueMicrotask(() => {
+        const holdRoots =
+          message.method === 'skills/extraRoots/set' &&
+          (message.params.extraRoots.length ? state.holdRegistration : state.holdWithdrawal);
         if (
-          (state.holdList && message.method === 'skills/list') ||
+          (message.method === 'skills/list' && (state.holdList || (state.holdRegisteredList && state.registered))) ||
+          holdRoots ||
           (state.holdSteer && message.method === 'turn/steer') ||
           (state.holdStart && message.method === 'turn/start')
         )
@@ -342,19 +353,131 @@ test.each([false, true])(
 );
 
 test('Codex records a skill discovery that misses its deadline once', async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
   try {
-    const h = sessionSkillServer();
     await h.wire.initialize();
     h.state.holdList = true;
-    const opening = assert.rejects(h.wire.commands(), /did not answer/);
-    await vi.advanceTimersByTimeAsync(16_000);
-    await opening;
+    const opening = h.wire.commands().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.deepEqual(await opening, CODEX_COMMANDS);
+    assert.deepEqual(h.events.at(-1), { kind: 'ready', commands: CODEX_COMMANDS, commandOutcome: 'failed' });
+    assert.equal(await h.wire.resumeThread(THREAD), THREAD);
+    assert.equal(await h.wire.prompt('$arc-sessions continue'), TURN);
+    assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: '$arc-sessions continue' }]);
+
+    h.state.holdList = false;
+    const beforeRefresh = h.sent.length;
+    h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
+    await vi.waitFor(() =>
+      assert.ok(h.events.some((event) => event.kind === 'commands' && event.commandOutcome === 'success')),
+    );
+    assert.deepEqual(
+      h.sent.slice(beforeRefresh).map((message) => message.method),
+      ['skills/list'],
+    );
     assert.deepEqual(h.logged, [
       codexWithheld('deadline', { error: 'Codex did not answer a skill request in time.', method: 'skills/list' }),
     ]);
-    h.wire.close('closed');
   } finally {
+    h.wire.close('closed');
+    vi.useRealTimers();
+  }
+});
+
+test.each(['acknowledged', 'unanswered', 'nonempty'] as const)(
+  'Codex handles a post-registration listing timeout when withdrawal is %s',
+  async (withdrawal) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const h = sessionSkillServer();
+    try {
+      await h.wire.initialize();
+      // Keep a session open so a prompt reaches the check for failed skill discovery.
+      await h.wire.startThread({ cwd: process.cwd() });
+      h.state.holdRegisteredList = true;
+      h.state.holdWithdrawal = withdrawal === 'unanswered';
+      h.state.invalidWithdrawAck = withdrawal === 'nonempty';
+      let settled = false;
+      const opening = h.wire
+        .commands()
+        .catch((error: unknown) => error)
+        .finally(() => {
+          settled = true;
+        });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(h.held.length, 1);
+      assert.equal(h.sent.at(-1).method, 'skills/list');
+      assert.equal(h.state.registered, true);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const roots = h.sent.filter((message) => message.method === 'skills/extraRoots/set');
+      assert.deepEqual(
+        roots.map((message) => message.params.extraRoots),
+        [[h.release.codexRoot], []],
+      );
+      if (withdrawal === 'unanswered') {
+        await vi.advanceTimersByTimeAsync(4_999);
+        assert.equal(settled, false);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      assert.equal(settled, true);
+      const result = await opening;
+      if (withdrawal === 'acknowledged') {
+        assert.deepEqual(result, CODEX_COMMANDS);
+        assert.equal(h.state.registered, false);
+        assert.equal(await h.wire.prompt('$arc-sessions continue'), TURN);
+        assert.deepEqual(h.sent.at(-1).params.input, [{ type: 'text', text: '$arc-sessions continue' }]);
+      } else {
+        const message = 'Codex did not confirm the Arc session skill in time';
+        assert.ok(result instanceof Error);
+        assert.equal(result.message, message);
+        await assert.rejects(h.wire.prompt('continue'), { message });
+        assert.equal(
+          h.sent.some((request) => request.method === 'turn/start'),
+          false,
+        );
+      }
+      assert.deepEqual(h.logged, [
+        codexWithheld('deadline', { error: 'Codex did not answer a skill request in time.', method: 'skills/list' }),
+      ]);
+    } finally {
+      h.wire.close('closed');
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('Codex blocks opening when registration does not answer and sends no withdrawal', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const h = sessionSkillServer();
+  try {
+    await h.wire.initialize();
+    h.state.holdRegistration = true;
+    const opening = h.wire.commands().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await opening;
+    const message = 'Codex did not confirm the Arc session skill in time';
+    assert.ok(result instanceof Error);
+    assert.equal(result.message, message);
+    await assert.rejects(h.wire.resumeThread(THREAD), { message });
+    assert.deepEqual(
+      h.sent
+        .filter((request) => request.method === 'skills/extraRoots/set')
+        .map((request) => request.params.extraRoots),
+      [[h.release.codexRoot]],
+    );
+    assert.equal(
+      h.sent.some((request) => request.method === 'thread/resume'),
+      false,
+    );
+    assert.deepEqual(h.logged, [
+      codexWithheld('deadline', {
+        error: 'Codex did not answer a skill request in time.',
+        method: 'skills/extraRoots/set',
+      }),
+    ]);
+  } finally {
+    h.wire.close('closed');
     vi.useRealTimers();
   }
 });
@@ -3661,7 +3784,7 @@ test.each(['admission timeout', 'accepted', 'native timeout', 'missing turn', 't
       h.state.holdSteer = true;
       assert.equal(h.wire.answer(ASYNC_QUESTION_ITEM.id, PICKED_ANSWER), true);
       await vi.waitFor(() => assert.equal(h.held.length, 1));
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       h.state.holdList = true;
       h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
       h.state.holdSteer = false;
@@ -3671,6 +3794,7 @@ test.each(['admission timeout', 'accepted', 'native timeout', 'missing turn', 't
       assert.equal(inputs().length, 2, 'only the original prompt and refused steer have attempted input');
       if (outcome === 'admission timeout') {
         await vi.advanceTimersByTimeAsync(15_000);
+        assert.equal(h.state.registered, false);
       } else {
         h.state.holdStart = outcome === 'native timeout';
         h.state.failStart = outcome === 'transport failure';
@@ -3686,25 +3810,21 @@ test.each(['admission timeout', 'accepted', 'native timeout', 'missing turn', 't
         }
       }
       await vi.waitFor(() => assert.ok(h.events.some((event) => event.kind === 'askResolved')));
-      const expected = outcome === 'admission timeout' ? 'failed' : outcome === 'accepted' ? 'answered' : 'unknown';
+      const expected = outcome === 'admission timeout' || outcome === 'accepted' ? 'answered' : 'unknown';
       assert.deepEqual(
         h.events.filter((event) => event.kind === 'askResolved'),
         [{ kind: 'askResolved', id: ASYNC_QUESTION_ITEM.id, outcome: expected }],
       );
-      assert.equal(inputs().length, outcome === 'admission timeout' ? 2 : 3, 'fallback input must not be retried');
-      assert.equal(h.wire.outlivesTurn(ASYNC_QUESTION_ITEM.id), outcome === 'admission timeout');
-      assert.equal(h.events.filter((event) => event.kind === 'ask').length, outcome === 'admission timeout' ? 2 : 1);
+      assert.equal(inputs().length, 3, 'fallback input must not be retried');
+      assert.equal(h.wire.outlivesTurn(ASYNC_QUESTION_ITEM.id), false);
+      assert.equal(h.events.filter((event) => event.kind === 'ask').length, 1);
       assert.equal(h.wire.hasOpenTurns(), true, 'the original running turn retains its busy ownership');
       h.wire.receive(TURN_COMPLETED);
       assert.equal(h.wire.hasOpenTurns(), false, 'settled answer delivery must not retain busy state');
       if (outcome === 'admission timeout' || outcome === 'native timeout') {
         h.held.shift()!();
         await vi.waitFor(() => assert.equal(vi.getTimerCount(), 0));
-        assert.equal(
-          inputs().length,
-          outcome === 'admission timeout' ? 2 : 3,
-          'late discovery must not resend an answer',
-        );
+        assert.equal(inputs().length, 3, 'late replies must not resend an answer');
         assert.equal(h.events.filter((event) => event.kind === 'askResolved').length, 1);
       }
     } finally {
@@ -3733,23 +3853,22 @@ test.each(['opening', 'refresh'] as const)(
           h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
       };
       if (operation === 'opening') {
-        await assert.rejects(h.wire.commands(), /loading its skills in time/);
-        await assert.rejects(h.wire.startThread({ cwd: process.cwd() }), /loading its skills in time/);
+        await h.wire.commands();
+        await h.wire.startThread({ cwd: process.cwd() });
         assert.equal(
-          h.events.some((event) => event.kind === 'ready'),
-          false,
+          h.events.some((event) => event.kind === 'ready' && event.commandOutcome === 'failed'),
+          true,
         );
       } else {
         h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
-        await assert.rejects(h.wire.prompt('must stay unsent'), /loading its skills in time/);
+        await h.wire.prompt('goes out without the Arc session skill');
       }
+      // A second budget for the trailing notification admits the skill again and leaves its root registered.
+      assert.equal(h.state.registered, false);
+      assert.equal(h.sent.filter((message) => message.method === 'thread/start').length, 1);
       assert.equal(
-        h.sent.filter((message) => message.method === 'thread/start').length,
+        h.sent.filter((message) => ['turn/start', 'turn/steer'].includes(message.method)).length,
         operation === 'opening' ? 0 : 1,
-      );
-      assert.equal(
-        h.sent.some((message) => ['turn/start', 'turn/steer'].includes(message.method)),
-        false,
       );
       assert.ok(now >= 15_000);
     } finally {
