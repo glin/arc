@@ -140,7 +140,9 @@ import {
   codexAgentSpendVersion,
   codexSpendIndex,
   readCodexSessionMeta,
+  readCodexSession,
 } from './codex';
+import { comparableKeyPath, folderKeys, relatesToScope, repositoryKeyRoot, repositoryScopeKeys } from './repositorykey';
 import { CODEX_META_VERSION, CodexOpeningsWriter, codexOpeningsAtStartup, loadCodexOpenings } from './codexopenings';
 import { tempDir } from './temproot.ts';
 import { AgentHost, claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
@@ -478,6 +480,7 @@ import {
   selectSession,
 } from '../scripts/panel-startup-measure/freeze';
 import {
+  checkShape,
   fixtureIdentity,
   generateFixture,
   planFixture,
@@ -3095,6 +3098,9 @@ const GENERATED_SHAPE: FixtureShape = {
   compressedTruncated: 1,
   receiptsCodex: 2,
   receiptsClaude: 1,
+  // Eight launches over two repositories reach the main checkout and each of the three worktrees.
+  foreignLaunches: 8,
+  foreignRepositories: 2,
   collisions: 1,
   largeTranscripts: 1,
   largeBytes: 300_000,
@@ -3147,7 +3153,11 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     assert.equal(fs.existsSync(path.join(inputs.workspace, '.git')), false);
     const hashes = inputHashes(fixture.root, [fixture.manifest, ...Object.values(inputs)]);
     const startups = Object.keys(hashes).filter((file) => path.basename(file) === 'startup.json');
-    assert.equal(startups.length, GENERATED_SHAPE.receiptsCodex + GENERATED_SHAPE.receiptsClaude);
+    // The targets of the launches of other repositories lie inside the fixture, outside its Codex root.
+    assert.equal(
+      startups.length,
+      GENERATED_SHAPE.receiptsCodex + GENERATED_SHAPE.receiptsClaude + GENERATED_SHAPE.foreignLaunches,
+    );
     for (const file of startups)
       assert.ok(fs.existsSync(JSON.parse(fs.readFileSync(path.join(fixture.root, file), 'utf8')).file), file);
     checkFrozenReferences(fixture.root, hashes);
@@ -3232,10 +3242,43 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
   const launches = fs.readdirSync(receipts.root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
   const rebound = rebindDispatch(receipts.root);
   assert.equal(rebound.anchors, launches.length);
-  assert.equal(rebound.openings, shape.receiptsCodex + shape.receiptsClaude);
+  assert.equal(rebound.openings, shape.receiptsCodex + shape.receiptsClaude + shape.foreignLaunches);
   assert.ok(rebound.witnesses >= launches.length, String(rebound.witnesses));
-  // The relationship reader of the panel finds one requester to target link for each receipt.
+  // Each launch of another repository resolves the main checkout of its repository and lies outside the scope of the
+  // workspace, and each workspace launch lies inside it. The folder of the last worktree is gone.
   const plan = planFixture(fixture.root, shape, 7, Date.parse(GENERATED_CLOCK));
+  const scope = repositoryScopeKeys([workspace], process.platform);
+  const keysOf = (folder: string) => {
+    const keys = folderKeys(folder, process.platform)!;
+    return [keys.repository, keys.folder, keys.written];
+  };
+  assert.equal(plan.foreign.length, shape.foreignLaunches);
+  for (const { target, repository } of plan.foreign) {
+    assert.equal(
+      repositoryKeyRoot(target.cwd, process.platform),
+      comparableKeyPath(fs.realpathSync.native(repository), process.platform),
+      target.cwd,
+    );
+    assert.equal(relatesToScope(keysOf(target.cwd), scope), false, target.cwd);
+  }
+  assert.equal(new Set(plan.foreign.map(({ target }) => repositoryKeyRoot(target.cwd, process.platform))).size, 2);
+  assert.deepEqual([...new Set(plan.foreign.map(({ target }) => path.basename(target.cwd)))].sort(), [
+    'repo-0',
+    'repo-1',
+    'w0',
+    'w1',
+    'w2',
+  ]);
+  for (const { target } of plan.dispatches) assert.equal(relatesToScope(keysOf(target.cwd), scope), true);
+  for (const { worktrees } of plan.repositories) assert.equal(fs.existsSync(worktrees[2]), false, worktrees[2]);
+  assert.equal(plan.foreign.filter(({ gone }) => gone).length, 2);
+  assert.deepEqual(
+    [manifest.generated.expected.foreignLaunches, manifest.generated.expected.foreignRepositories],
+    [8, 2],
+  );
+  // The relationship reader of the panel finds one requester to target link for each workspace receipt. Each launch of
+  // another repository has a requester with no catalog row, so it links to nothing even with its target in the catalog.
+  // Its final step names its folder for the key index.
   const catalog: SessionFile[] = plan.files
     .filter((entry) => !entry.kind.startsWith('compressed-'))
     .map(({ agent, sessionId, file }) => ({
@@ -3245,6 +3288,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
       ...revisionOf(fs.statSync(file, { bigint: true })),
     }));
   const links: string[] = [];
+  const keyed = new Map<string, unknown>();
   const scan = receipts.relationships(catalog);
   let done = false;
   for (let step = 0; step < 100_000 && !done; step++) {
@@ -3252,6 +3296,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     done = !!next.done;
     const reference = next.done ? undefined : next.value.reference;
     if (reference) links.push([reference.parentSessionId, reference.agent, reference.sessionId].join(' '));
+    if (!next.done && next.value.launchId && next.value.keyed) keyed.set(next.value.launchId, next.value.keyed);
   }
   assert.ok(done, 'The receipt scan did not finish.');
   assert.deepEqual(
@@ -3260,10 +3305,17 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
       .map(({ requester, target }) => [requester.sessionId, target.agent, target.sessionId].join(' '))
       .sort(),
   );
+  const requesters = new Map(
+    launches.map((entry) => [receipts.launch(entry.name).requester?.id, keyed.get(entry.name)] as const),
+  );
+  assert.deepEqual(
+    plan.foreign.map(({ requester }) => requesters.get(requester.sessionId)),
+    plan.foreign.map(({ target }) => ({ cwd: target.cwd })),
+  );
   const providers = launches.map((entry) => receipts.launch(entry.name).standalone?.provider);
   assert.deepEqual(
     [providers.filter((name) => name === 'codex').length, providers.filter((name) => name === 'claude').length],
-    [shape.receiptsCodex, shape.receiptsClaude],
+    [shape.receiptsCodex + shape.foreignLaunches, shape.receiptsClaude],
   );
   const expected = manifest.generated.expected;
   assert.deepEqual(
@@ -3346,6 +3398,18 @@ test('the fixture identity replaces the root only where a path stands, in each s
       `${platform} ${root}`,
     );
   }
+});
+
+test('a shape refuses launches of other repositories without a repository, and a repository without a launch', () => {
+  assert.throws(
+    () => checkShape({ ...GENERATED_SHAPE, foreignLaunches: 1, foreignRepositories: 0 }),
+    /need at least one repository/,
+  );
+  assert.throws(
+    () => checkShape({ ...GENERATED_SHAPE, foreignLaunches: 1, foreignRepositories: 2 }),
+    /needs at least one launch/,
+  );
+  assert.equal(checkShape({ ...GENERATED_SHAPE, foreignLaunches: 0, foreignRepositories: 0 }).foreignLaunches, 0);
 });
 
 test('a generated layout is the same under Windows, macOS and Linux path rules', () => {
