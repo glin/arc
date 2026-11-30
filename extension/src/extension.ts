@@ -291,8 +291,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Defer snapshot cleanup until activation returns. It stats every session folder on the event loop shared by the host's extensions.
   const firstSweep = setTimeout(() => {
+    const sweepStarted = performance.now();
     try {
       sweepOldSessions(root);
+      const sweepEnded = performance.now();
+      panel.noteSweep(sweepEnded - sweepStarted, sweepEnded);
     } catch {
       /* best-effort */
     }

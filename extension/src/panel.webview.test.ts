@@ -37780,6 +37780,48 @@ test('saved performance diagnostics omit the local health path', async () => {
   }
 });
 
+test('a capture holds the early startup stages with the values of the startup history', () => {
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const owner = new PanelProvider(
+    '',
+    {} as vscode.Uri,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    5,
+    tempDir('startup-stages-'),
+  );
+  const provider = owner as unknown as Record<string, any>;
+  try {
+    owner.noteSweep(40, 120);
+    provider.startupHistory.stage('panelRevived', 200);
+    provider.startupHistory.stage('panelOpened', 250);
+    const held: Record<string, number> = provider.startupHistory.stages;
+    const captured = (
+      provider.performanceDiagnostics(Date.now()) as {
+        counters: { startup: { milestones: Record<string, number>; sweepMs: number } };
+      }
+    ).counters.startup;
+    const stages = ['activation', 'panelRevived', 'panelOpened', 'providerConstructed', 'sweepEnded'];
+    for (const stage of stages) assert.notEqual(held[stage], undefined, `the startup history missed ${stage}`);
+    assert.deepEqual(
+      Object.fromEntries(stages.map((stage) => [stage, captured.milestones[stage]])),
+      Object.fromEntries(stages.map((stage) => [stage, held[stage]])),
+    );
+    assert.deepEqual([held.activation, held.sweepEnded, captured.sweepMs], [5, 120, 40]);
+  } finally {
+    owner.dispose();
+    listener.mockRestore();
+  }
+});
+
 test('host health distinguishes retained tabs from actual provider attachments and readiness', () => {
   const source = memberFrom(panelHostSource, panelHostSource.indexOf('  healthCounts():')).replace(
     'healthCounts():',

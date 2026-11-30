@@ -662,6 +662,8 @@ export class StartupHistory {
     private readonly details: () => DiagnosticsRecord,
     private readonly now: () => number = () => performance.now(),
     activationAt = performance.now(),
+    // Receives each stage that the history holds for the first time, with its time.
+    private readonly held: (name: string, at: number) => void = () => {},
   ) {
     this.started = activationAt;
     this.stage('activation', this.started);
@@ -687,11 +689,15 @@ export class StartupHistory {
       // A cold pass can outlast the first draw, so its stages reach a later record.
       if ((name === 'coldPassEnumerated' || name === 'coldPassPrimed') && this.stages[name] === undefined) {
         this.stages[name] = at;
+        this.held(name, at);
         if (name === 'coldPassPrimed') this.write('cold-pass-complete');
       }
       return;
     }
-    this.stages[name] ??= at;
+    if (this.stages[name] === undefined) {
+      this.stages[name] = at;
+      this.held(name, at);
+    }
     if (name === 'catalogReady') this.hiddenAtCatalog ??= this.hiddenTotalMs(at);
     if (name === 'railPaintArrived' && this.hiddenAtCatalog !== null)
       this.hiddenCatalogToPaintMs ??= this.hiddenTotalMs(at) - this.hiddenAtCatalog;
