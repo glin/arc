@@ -311,7 +311,15 @@ export interface DispatchRelationshipStep extends DispatchRelationshipAllowance 
 // key root and the real path of its working folder in key form, and its working folder as written in the form that the
 // catalog compares.
 export type DispatchLaunchKey = { repository: string; folder: string; written: string } | null;
-// The launches that a receipt scan skips without a read.
+// True when two key index entries hold the same paths, or are both absent or both a launch that never links.
+export function sameDispatchLaunchKey(one: DispatchLaunchKey | undefined, two: DispatchLaunchKey | undefined): boolean {
+  return (
+    one === two ||
+    (!!one && !!two && one.repository === two.repository && one.folder === two.folder && one.written === two.written)
+  );
+}
+// The launches that a receipt scan skips without a read. The iterator asks once for each launch directory, just before it
+// reads that launch.
 export interface DispatchReceiptScope {
   skip(launchId: string): boolean;
 }
@@ -619,18 +627,46 @@ export class DispatchReceipts {
     }
     return keys;
   }
-  // Writes launch keys to the index file of the store whose identity is `store`, or returns false when the store directory
-  // now has another identity or cannot be read. Each entry of `entries` replaces the entry that the file holds for its
-  // launch. Every other launch of the file keeps its entry. Then the write drops each launch that `listed`, the IDs of a
-  // complete listing of the store root, lacks.
+  // The device, inode, size, modification time and change time of the key index file, without following a link, `-` when
+  // the path holds nothing, or null when the path cannot be read.
+  keyIndexRevision(): string | null {
+    try {
+      return publishedEntryRevision(this.keyIndexFile());
+    } catch {
+      return null;
+    }
+  }
+  // Merges launch keys into the index file of the store whose identity is `store`. The merge reads the file. Each entry of
+  // `entries` replaces the entry that the file holds for its launch, and every other launch keeps the entry of the file.
+  // `listing` holds the IDs of a complete listing of the store root and the key index revision from before that listing.
+  // With a listing, the merge leaves out each entry of `entries` that the listing lacks. When the file still has that
+  // revision, the listing is not older than the file, and the merge also drops each launch that the listing lacks. The
+  // merge writes the file only when its result differs from the entries that the file holds, and it checks the store
+  // identity last, before the replace. It returns the merged keys and the count of launches that it added, or null when the
+  // store directory now has another identity or cannot be read.
   writeKeyIndex(
     entries: ReadonlyMap<string, DispatchLaunchKey>,
-    listed?: ReadonlySet<string>,
+    listing?: { ids: ReadonlySet<string>; index: string | null },
     store = this.storeIdentity(),
-  ): boolean {
-    if (!store || this.storeIdentity() !== store) return false;
-    const merged = this.readKeyIndex(store);
-    for (const [id, key] of entries) merged.set(id, key);
+  ): { launches: Map<string, DispatchLaunchKey>; added: number; written: boolean } | null {
+    if (!store) return null;
+    const held = this.readKeyIndex(store);
+    // A file replaced after the read has another revision, so the listing then drops nothing.
+    const revision = this.keyIndexRevision();
+    const merged = new Map(held);
+    let added = 0;
+    for (const [id, key] of entries) {
+      if (listing && !listing.ids.has(id)) continue;
+      if (!held.has(id)) added++;
+      merged.set(id, key);
+    }
+    if (listing && listing.index !== null && listing.index === revision)
+      for (const id of [...merged.keys()]) if (!listing.ids.has(id)) merged.delete(id);
+    if (
+      merged.size === held.size &&
+      [...merged].every(([id, key]) => held.has(id) && sameDispatchLaunchKey(held.get(id), key))
+    )
+      return this.storeIdentity() === store ? { launches: merged, added, written: false } : null;
     const roots: string[] = [];
     const positions = new Map<string, number>();
     const position = (root: string) => {
@@ -644,7 +680,6 @@ export class DispatchReceipts {
     };
     const launches: Record<string, [number, number, number] | -1> = {};
     for (const id of [...merged.keys()].sort()) {
-      if (listed && !listed.has(id)) continue;
       const key = merged.get(id)!;
       launches[id] = key ? [position(key.repository), position(key.folder), position(key.written)] : -1;
     }
@@ -654,6 +689,7 @@ export class DispatchReceipts {
     const cache = paths.join(home, 'cache');
     if (!fs.existsSync(cache)) fs.mkdirSync(cache, { mode: 0o700 });
     safePath(cache);
+    if (this.storeIdentity() !== store) return null;
     writeFileAtomically(
       this.keyIndexFile(),
       JSON.stringify({ version: KEY_INDEX_VERSION, store, keys: roots, launches }),
@@ -661,7 +697,7 @@ export class DispatchReceipts {
       0o600,
       false,
     );
-    return true;
+    return { launches: merged, added, written: true };
   }
   // Callers publish completed verification separately from receipt discovery.
   checkpointRelationships(): void {
