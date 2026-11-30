@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import mutableFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import * as zlib from 'node:zlib';
+import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { tempDir } from './temproot.ts';
 import {
@@ -7723,6 +7724,7 @@ test('discovery admission coalesces the waiter and keeps selected reads independ
 
 test('a worker request and its reply each run as a named host step', async () => {
   const steps: string[] = [];
+  const posts = vi.spyOn(Worker.prototype, 'postMessage');
   const worker = new ProgressiveWorker(
     `const p=require('node:worker_threads').parentPort;p.on('message',m=>{if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}}});});`,
     undefined,
@@ -7732,9 +7734,14 @@ test('a worker request and its reply each run as a named host step', async () =>
     undefined,
     undefined,
     undefined,
+    // Each name carries the number of posts to the worker thread inside its step.
     <T>(name: string, run: () => T): T => {
-      steps.push(name);
-      return run();
+      const before = posts.mock.calls.length;
+      try {
+        return run();
+      } finally {
+        steps.push(`${name} posts ${posts.mock.calls.length - before}`);
+      }
     },
   );
   try {
@@ -7744,9 +7751,10 @@ test('a worker request and its reply each run as a named host step', async () =>
       new AbortController().signal,
     );
     assert.equal(reply?.value.kind, 'stale');
-    assert.deepEqual(steps, ['workerPost:metadata', 'workerMessage:metadata']);
+    assert.deepEqual(steps, ['workerPost:metadata posts 1', 'workerMessage:metadata posts 0']);
   } finally {
     worker.stop();
+    posts.mockRestore();
   }
 });
 

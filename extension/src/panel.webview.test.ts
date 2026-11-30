@@ -14709,7 +14709,14 @@ test('performance diagnostics are a redacted read-only snapshot of held state', 
 
   // Post the message before measuring its serialized size.
   const sendBody = methodBody('private sendToHost(');
-  const postedAt = layoutIndexOf(sendBody, 'host.webview.postMessage(message)');
+  assert.ok(
+    sendBody.includes('const post = () => host.webview.postMessage(message);'),
+    'the post sends another message',
+  );
+  const postedAt = layoutIndexOf(
+    sendBody,
+    'const posted = timedHostStep(this.performanceCounters, `webviewPost:${kind}`, post);',
+  );
   const measuredAt = layoutIndexOf(
     sendBody,
     'const serializedBytes = budget === null ? null : serializedMessageBytes(message);',
