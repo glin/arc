@@ -572,34 +572,67 @@ test('the loop delay measures read milliseconds from the histogram of the extens
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
 // its due time. The histogram holds no sample, because the kept delays do not depend on it.
-function lateTicks() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+function lateTicks(startAfterMs = 0) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
+  const now = vi.fn<() => number>(() => clock.at);
+  const advance = (ms: number) => {
+    clock.at += ms;
+    vi.advanceTimersByTime(ms);
+  };
   let counters: PanelPerformanceCounters;
   try {
     counters = new PanelPerformanceCounters(
       1_000,
       'window-a',
       { enabled: () => false, emit: () => {} },
-      () => clock.at,
+      now,
       histogram(),
     );
+    advance(startAfterMs);
     counters.startLoopDelayTimer();
   } catch (error) {
     vi.useRealTimers();
     throw error;
   }
   const tick = (delayMs: number) => {
-    clock.at += LOOP_DELAY_PERIOD_MS + delayMs;
-    vi.advanceTimersByTime(LOOP_DELAY_PERIOD_MS);
+    clock.at += delayMs;
+    advance(LOOP_DELAY_PERIOD_MS);
   };
   const largest = () => counters.snapshot().largestLoopDelays;
   const done = () => {
     counters.dispose();
     vi.useRealTimers();
   };
-  return { counters, clock, tick, largest, done };
+  return { counters, clock, now, advance, tick, largest, done };
 }
+
+test('the first loop delay tick uses the original deadline and later ticks use a full period', () => {
+  const overdue = lateTicks(1_200);
+  try {
+    overdue.now.mockClear();
+    overdue.advance(0);
+    const firstTicks = overdue.now.mock.calls.length;
+    overdue.advance(LOOP_DELAY_PERIOD_MS);
+    assert.deepEqual(overdue.largest(), [], 'arming the timer late reported a false loop delay');
+    assert.equal(firstTicks, 1, 'the overdue tick did not fire immediately');
+  } finally {
+    overdue.done();
+  }
+
+  const early = lateTicks(300);
+  try {
+    early.now.mockClear();
+    early.advance(700);
+    assert.equal(early.now.mock.calls.length, 1);
+    early.advance(LOOP_DELAY_PERIOD_MS - 1);
+    assert.equal(early.now.mock.calls.length, 1);
+    early.advance(1);
+    assert.equal(early.now.mock.calls.length, 2);
+  } finally {
+    early.done();
+  }
+});
 
 test('the loop delay list keeps the five largest delays above one second in time order', () => {
   const { counters, tick, largest, done } = lateTicks();

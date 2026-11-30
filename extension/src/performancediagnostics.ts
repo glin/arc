@@ -652,7 +652,7 @@ export class PanelPerformanceCounters {
   private lastLedgerSave: LedgerSaveOperation | null = null;
   private startup: StartupCounts | null = null;
   private readonly now: () => number;
-  private loopTimer: ReturnType<typeof setInterval> | null = null;
+  private loopTimer: ReturnType<typeof setTimeout> | null = null;
   private loopTickAt: number;
   private readonly largestDelays: Omit<LoopDelayRecord, 'afterStage'>[] = [];
   // The first time of every startup stage that the counters or the startup history hold, in the order of recording.
@@ -682,14 +682,20 @@ export class PanelPerformanceCounters {
     this.now = now;
     this.loopDelay = loopDelay;
     this.loopDelay.enable();
-    // The first tick of the loop delay timer is due one period after the counters start.
+    // This clock reading sets the first tick's deadline one period after the counters start.
     this.loopTickAt = now();
   }
 
-  // Start the loop delay timer. The owner calls this once it holds the counters. A call while the timer runs does nothing.
+  // Arm the first tick for the time left until its deadline. Later ticks run at full intervals.
+  // The owner calls this once it holds the counters. A call while the timer runs does nothing.
   startLoopDelayTimer(): void {
     if (this.loopTimer) return;
-    this.loopTimer = setInterval(() => this.loopTick(), LOOP_DELAY_PERIOD_MS);
+    const remaining = Math.max(0, this.loopTickAt + LOOP_DELAY_PERIOD_MS - this.now());
+    this.loopTimer = setTimeout(() => {
+      this.loopTick();
+      this.loopTimer = setInterval(() => this.loopTick(), LOOP_DELAY_PERIOD_MS);
+      this.loopTimer.unref?.();
+    }, remaining);
     this.loopTimer.unref?.();
   }
 
@@ -697,7 +703,7 @@ export class PanelPerformanceCounters {
   dispose(): void {
     for (const panel of this.pendingSelections.keys()) this.abandonSelection(panel, 'host-disposed');
     this.loopDelay.disable();
-    if (this.loopTimer) clearInterval(this.loopTimer);
+    if (this.loopTimer) clearTimeout(this.loopTimer);
     this.loopTimer = null;
   }
 
