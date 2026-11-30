@@ -4204,8 +4204,9 @@ export class PanelProvider implements vscode.Disposable {
     private readonly legacyDerivedCacheFile?: string,
     private readonly previousDerivedCacheFile?: string,
   ) {
-    // The counters start their loop delay timer before this body runs. A constructor that throws disposes them, because
-    // no owner registers a provider that failed to construct.
+    // The counters start their loop delay histogram before this body runs, and the body starts their loop delay timer as
+    // its last step. A constructor that throws disposes them, because no owner registers a provider that failed to
+    // construct.
     try {
       this.editorIconPaths = {
         light: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-light.svg'),
@@ -4333,6 +4334,9 @@ export class PanelProvider implements vscode.Disposable {
       this.wireEditorListeners();
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
+      // The constructor runs without an await. The first tick is due one period after the counters started, so a
+      // constructor that holds the loop for more than one second still gives an entry.
+      this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.performanceCounters.dispose();
       throw error;
