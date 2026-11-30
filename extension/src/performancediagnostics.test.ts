@@ -445,6 +445,7 @@ test('performance counters correlate posts and replies for every open panel', ()
     work: { childVersionStat: 5, railPayloadBuilt: 1 },
     gauges: { compressedRows: 9 },
     loopDelay: null,
+    largestLoopDelays: [],
     ledgerSaveCount: 1,
     lastWatcherOperation: {
       id: 2,
@@ -560,26 +561,31 @@ test('the loop delay measures read milliseconds from the extension host loop', a
   const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
     counters: { loopDelay: unknown };
   };
-  assert.deepEqual(Object.keys(projected.counters.loopDelay as object).sort(), ['largest', 'maxMs', 'p99Ms']);
+  assert.deepEqual(Object.keys(projected.counters.loopDelay as object).sort(), ['maxMs', 'p99Ms']);
 });
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
-// its due time. Before the first tick it waits for the first histogram sample, which makes `loopDelay` present.
-async function lateTicks() {
+// its due time. No histogram sample is needed, because the kept delays do not depend on it.
+function lateTicks() {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const clock = { at: 0 };
-  const counters = new PanelPerformanceCounters(
-    1_000,
-    'window-a',
-    { enabled: () => false, emit: () => {} },
-    () => clock.at,
-  );
-  await vi.waitFor(() => assert.ok(counters.snapshot().loopDelay), { timeout: 5_000, interval: 10 });
+  let counters: PanelPerformanceCounters;
+  try {
+    counters = new PanelPerformanceCounters(
+      1_000,
+      'window-a',
+      { enabled: () => false, emit: () => {} },
+      () => clock.at,
+    );
+  } catch (error) {
+    vi.useRealTimers();
+    throw error;
+  }
   const tick = (delayMs: number) => {
     clock.at += LOOP_DELAY_PERIOD_MS + delayMs;
     vi.advanceTimersByTime(LOOP_DELAY_PERIOD_MS);
   };
-  const largest = () => counters.snapshot().loopDelay!.largest;
+  const largest = () => counters.snapshot().largestLoopDelays;
   const done = () => {
     counters.dispose();
     vi.useRealTimers();
@@ -587,80 +593,137 @@ async function lateTicks() {
   return { counters, clock, tick, largest, done };
 }
 
-test('the loop delay list keeps the five largest delays above one second in time order', async () => {
-  const { counters, tick, largest, done } = await lateTicks();
+test('the loop delay list keeps the five largest delays above one second in time order', () => {
+  const { counters, tick, largest, done } = lateTicks();
   try {
-    for (const delayMs of [2_000, 5_000, 1_500, 9_000, 3_000, 4_000]) {
-      tick(delayMs);
-      tick(0);
-    }
+    // The sixth delay lies between the smallest kept delay and the latest one. The seventh lies below every kept delay.
+    for (const delayMs of [3_000, 6_000, 2_000, 7_000, 9_000, 4_000, 1_500]) tick(delayMs);
     assert.deepEqual(
-      largest().map((delay) => delay.delayMs),
-      [2_000, 5_000, 9_000, 3_000, 4_000],
+      largest().map((delay) => [delay.atMs, delay.delayMs]),
+      [
+        [4_000, 3_000],
+        [11_000, 6_000],
+        [22_000, 7_000],
+        [32_000, 9_000],
+        [37_000, 4_000],
+      ],
     );
-    const times = largest().map((delay) => delay.atMs);
-    assert.deepEqual(times, [3_000, 10_000, 24_500, 29_500, 35_500]);
     const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
-      counters: { loopDelay: { largest: unknown } };
+      counters: { largestLoopDelays: unknown };
     };
-    assert.deepEqual(projected.counters.loopDelay.largest, largest());
+    assert.deepEqual(projected.counters.largestLoopDelays, largest());
   } finally {
     done();
   }
 });
 
-test('a loop delay names the latest startup stage held at its end', async () => {
-  const { counters, clock, tick, largest, done } = await lateTicks();
+test('a capture before the first histogram sample keeps the loop delays', () => {
+  const { counters, tick, done } = lateTicks();
   try {
-    counters.adoptStartupStage('activation', 100);
+    tick(2_000);
+    const snapshot = counters.snapshot();
+    // The histogram takes no sample while the test holds the thread.
+    assert.equal(snapshot.loopDelay, null);
+    const projected = projectPerformanceDiagnostics(state(snapshot), 2_000) as {
+      counters: { loopDelay: unknown; largestLoopDelays: { delayMs: number }[] };
+    };
+    assert.equal(projected.counters.loopDelay, null);
+    assert.deepEqual(
+      projected.counters.largestLoopDelays.map((delay) => delay.delayMs),
+      [2_000],
+    );
+  } finally {
+    done();
+  }
+});
+
+test('a loop delay names the stage with the latest time at or before its end when the capture is built', () => {
+  const { counters, tick, largest, done } = lateTicks();
+  try {
     counters.recordStartup('shellReady', 300);
     tick(2_000);
-    counters.recordStartup('catalogReady', clock.at + 500);
+    // A stage that only the startup history holds, adopted after the tick with an earlier time.
+    counters.adoptStartupStage('relationshipsStarted', 2_500);
+    // Two stages with equal times. The one recorded later wins.
+    counters.adoptStartupStage('panelOpened', 5_000);
+    counters.recordStartup('firstCard', 5_000);
     tick(2_000);
+    // Stages recorded last: one after both delays, and one before both.
+    counters.recordStartup('completeRender', 6_500);
+    counters.recordStartup('catalogReady', 200);
     assert.deepEqual(
-      largest().map((delay) => delay.afterStage),
-      ['shellReady', 'catalogReady'],
+      largest().map((delay) => [delay.atMs, delay.afterStage]),
+      [
+        [3_000, 'relationshipsStarted'],
+        [6_000, 'firstCard'],
+      ],
     );
+    // The capture's stage list holds the milestones and the stages of the startup history that it names.
+    assert.deepEqual(Object.keys(counters.snapshot().startup!.milestones).sort(), [
+      'catalogReady',
+      'completeRender',
+      'firstCard',
+      'panelOpened',
+      'shellReady',
+    ]);
   } finally {
     done();
   }
 });
 
-test('a loop delay of one second or less is not kept', async () => {
-  const { tick, largest, done } = await lateTicks();
+test('a loop delay longer than one second is kept, and one of one second is not', () => {
+  const { tick, largest, done } = lateTicks();
   try {
     tick(500);
     tick(1_000);
-    tick(1_001);
+    tick(1_000.5);
     assert.deepEqual(
       largest().map((delay) => delay.delayMs),
-      [1_001],
+      [1_000.5],
     );
   } finally {
     done();
   }
 });
 
-test('a loop delay names the refresh that ran during it, and a delay outside a refresh names none', async () => {
-  const { counters, clock, tick, largest, done } = await lateTicks();
+test('a loop delay lists the refreshes that ended during it and the refreshes still in progress', () => {
+  const { counters, clock, tick, largest, done } = lateTicks();
   try {
+    // A refresh that ends before the tick is due ran outside the delay.
     counters.refreshBegan('poll')();
     tick(2_000);
+    const waiting = counters.refreshBegan('worker-wait');
     const watcherEnded = counters.refreshBegan('watcher');
-    tick(3_000);
-    watcherEnded();
-    // A refresh that ends after the due time of the tick ran while the timer was overdue.
-    const triggerEnded = counters.refreshBegan('trigger');
     clock.at += LOOP_DELAY_PERIOD_MS + 500;
-    triggerEnded();
+    watcherEnded();
+    watcherEnded();
+    counters.refreshBegan('trigger')();
+    counters.refreshBegan('watcher')();
+    tick(2_000);
+    // The reasons that ended reset at each tick, and a refresh that ends before the next due time is not listed.
+    counters.refreshBegan('enrichment')();
     tick(1_500);
+    const reasons = Array.from({ length: 10 }, (_, index) => `reason-${index}`);
+    const ends = reasons.map((reason) => counters.refreshBegan(reason));
+    clock.at += LOOP_DELAY_PERIOD_MS + 100;
+    for (const end of ends.slice(0, 9)) end();
+    tick(1_200);
+    waiting();
     assert.deepEqual(
-      largest().map((delay) => [delay.delayMs, delay.duringRefresh ?? null]),
+      largest().map((delay) => [delay.delayMs, delay.endedDuring, delay.inProgress]),
       [
-        [2_000, null],
-        [3_000, 'watcher'],
-        [3_000, 'trigger'],
+        [2_000, [], []],
+        [3_500, ['watcher', 'trigger'], ['worker-wait']],
+        [1_500, [], ['worker-wait']],
+        [2_300, reasons.slice(0, 8), ['worker-wait', 'reason-9']],
       ],
+    );
+    const many = Array.from({ length: 10 }, (_, index) => counters.refreshBegan(`held-${index}`));
+    tick(5_000);
+    for (const end of many) end();
+    assert.deepEqual(
+      largest().at(-1)!.inProgress,
+      Array.from({ length: 8 }, (_, index) => (index === 0 ? 'reason-9' : `held-${index - 1}`)),
     );
   } finally {
     done();
