@@ -126,6 +126,10 @@ test('the build comparison job takes its commits from named refs, then the tip t
   const other = git('rev-parse', 'HEAD');
   assert.equal(decided('--tip', second, '--candidate', other), `baseline=${moved}\ncandidate=${other}\n`);
   assert.equal(decided('--tip', tip, '--candidate', other), `baseline=${first}\ncandidate=${other}\n`);
+  // A tip whose only trailer names a candidate on another branch takes the merge base of that candidate with main.
+  git('switch', 'ci/perf-topic');
+  git('commit', '--allow-empty', '-m', `fourth\n\nPerf-Candidate: ${other}`);
+  assert.equal(decided('--tip', git('rev-parse', 'HEAD')), `baseline=${moved}\ncandidate=${other}\n`);
   const refused = refs('--baseline', 'no-such-commit');
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /no-such-commit/);
