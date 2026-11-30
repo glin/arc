@@ -3267,6 +3267,22 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       /ends in Z or an offset/,
     );
     assert.equal(fs.existsSync(unzoned), false);
+    // A clock with an offset names the same instant as its UTC form, so it gives the same fixture.
+    const offset = await generateFixture({
+      output: path.join(tempDir('generated-identity'), 'offset'),
+      shape: GENERATED_SHAPE,
+      seed: 7,
+      clock: '2026-11-01T17:30:00+05:30',
+    });
+    assert.equal(offset.identity, first.identity);
+    // A clock too early in its UTC day is refused before the directory exists, so a retry on the same output succeeds.
+    const early = path.join(tempDir('generated-identity'), 'early');
+    await assert.rejects(
+      generateFixture({ output: early, shape: GENERATED_SHAPE, seed: 7, clock: '2026-11-01T00:05:00Z' }),
+      /minutes into its UTC day/,
+    );
+    assert.equal(fs.existsSync(early), false);
+    assert.equal((await generated(early)).identity, first.identity);
   },
 );
 
@@ -3312,14 +3328,26 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
   const inWorkspace = plain.filter((file) => opening(fs.readFileSync(file, 'utf8')).cwd === workspace);
   assert.equal(inWorkspace.length, shape.codexWorkspace + shape.codexToday + shape.codexRunning + shape.collisions);
   const clockDay = path.join(codex, ...GENERATED_CLOCK.slice(0, 10).split('-'));
-  const lastRecord = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!).payload;
+  const lastLine = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!);
+  // A turn that ends in either terminal record has ended.
+  const running = inWorkspace.filter(
+    (file) => !['task_complete', 'turn_aborted'].includes(lastLine(file).payload.type),
+  );
   assert.deepEqual(
-    [
-      inWorkspace.filter((file) => path.dirname(file) === clockDay).length,
-      inWorkspace.filter((file) => lastRecord(file).type !== 'task_complete').length,
-    ],
+    [inWorkspace.filter((file) => path.dirname(file) === clockDay).length, running.length],
     [shape.codexToday + shape.codexRunning, shape.codexRunning],
   );
+  // The running rollout ends two minutes before the clock in a tool call that the panel lists as a running activity.
+  for (const file of running) {
+    const at = Date.parse(GENERATED_CLOCK) - 120_000;
+    assert.deepEqual([Date.parse(lastLine(file).timestamp), fs.statSync(file).mtimeMs], [at, at], file);
+    const turn = readCodexSession(file, opening(fs.readFileSync(file, 'utf8')).id).turns.at(-1);
+    assert.deepEqual(
+      turn?.steps.map((step) => step.status),
+      ['running'],
+      file,
+    );
+  }
   const parentIds = new Set(parents.map((file) => path.basename(file, '.jsonl')));
   assert.equal(
     inWorkspace.filter((file) => parentIds.has(opening(fs.readFileSync(file, 'utf8')).id)).length,
