@@ -30187,6 +30187,7 @@ function ledgerFileGate() {
     write: null as ReturnType<typeof heldFileCall> | null,
     rename: null as ReturnType<typeof heldFileCall> | null,
     failWrites: 0,
+    failRenames: 0,
     holdWrite: () => (gate.write = heldFileCall()),
     holdRename: () => (gate.rename = heldFileCall()),
     files: {
@@ -30216,6 +30217,10 @@ function ledgerFileGate() {
           held.reach();
           await held.released;
         }
+        if (gate.failRenames > 0) {
+          gate.failRenames--;
+          throw heldLedgerFile();
+        }
         await fs.promises.rename(from, to);
       },
     },
@@ -30232,6 +30237,16 @@ function within<T>(wait: Promise<T>, message: string): Promise<T> {
       signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
     ),
   ]);
+}
+
+// Releases each held file call of a case and waits at most five seconds for the ledger saves of `provider` to end. A case
+// calls it in `finally`, so a failed assertion leaves no save running into the next case.
+async function releaseLedgerSaves(
+  provider: any,
+  ...held: (ReturnType<typeof heldFileCall> | null | undefined)[]
+): Promise<void> {
+  for (const call of held) call?.release();
+  await within(provider?.spendLedgerSaves?.idle() ?? Promise.resolve(), 'the ledger saves never ended').catch(() => {});
 }
 
 // A provider of the hydrated workspace `project` whose ledger saves write through `gate` into `storage`.
@@ -30425,6 +30440,177 @@ test.each(['the rename settles', 'the rename never settles', 'a write before the
     } finally {
       gate.write?.release();
       held.release();
+      vi.useRealTimers();
+    }
+  },
+);
+
+// Sets the lists of `provider` to one record of `size` and marks a save owed. Returns the bytes of those lists.
+function owedLedgerLists(provider: any, size: number): Buffer {
+  provider.projectSpendFiles = [ledgerRecord('a.jsonl', size)];
+  provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+  provider.scheduleProjectSpendSave();
+  return ledgerBytes(provider.projectSpendFiles);
+}
+
+test('a rename that starts after the bound of a close lands before the final ledger write of the shutdown', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  let provider: any;
+  let write: ReturnType<typeof heldFileCall> | undefined;
+  let rename: ReturnType<typeof heldFileCall> | undefined;
+  try {
+    const storage = tempDir('ledger-late-rename-');
+    provider = ledgerSaveProvider(storage, gate, ['closed']);
+    saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
+    const before = savedLedger(storage);
+    write = gate.holdWrite();
+    owedLedgerLists(provider, 2);
+    provider.flushProjectSpendSave();
+    await within(write.reached, 'the save never reached its file write');
+    // The close arms its bound, and the bound passes while no rename is pending.
+    void provider.closed();
+    await vi.advanceTimersByTimeAsync(SPEND_LEDGER_SHUTDOWN_MS);
+    rename = gate.holdRename();
+    write.release();
+    await within(rename.reached, 'the save never reached its rename');
+    const newest = owedLedgerLists(provider, 3);
+    provider.dispose();
+    assert.deepEqual(savedLedger(storage), before, 'a final write landed while the older rename was pending');
+    rename.release();
+    await within(provider.closed(), 'the shutdown wait did not end after the rename landed');
+    assert.deepEqual(savedLedger(storage), newest, 'the older rename landed over the final write');
+  } finally {
+    await releaseLedgerSaves(provider, write, rename, gate.write, gate.rename);
+    vi.useRealTimers();
+  }
+});
+
+test('a rename that fails while the shutdown waits for it leaves the lists of its save to the final write', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  let provider: any;
+  const rename = gate.holdRename();
+  try {
+    const storage = tempDir('ledger-failed-shutdown-rename-');
+    provider = ledgerSaveProvider(storage, gate, ['closed']);
+    saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
+    const lists = owedLedgerLists(provider, 2);
+    provider.flushProjectSpendSave();
+    await within(rename.reached, 'the save never reached its rename');
+    provider.dispose();
+    gate.failRenames = 1;
+    rename.release();
+    await within(provider.closed(), 'the shutdown wait did not end after the rename failed');
+    assert.deepEqual(savedLedger(storage), lists, 'the failed rename left the shutdown without a final write');
+    assert.deepEqual(temporariesIn(storage), []);
+  } finally {
+    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    vi.useRealTimers();
+  }
+});
+
+test.each(['waits', 'runs'] as const)(
+  'a shutdown while the flush of a left workspace %s writes that workspace once with its newest lists',
+  async (moment) => {
+    useLedgerTimers();
+    const gate = ledgerFileGate();
+    let provider: any;
+    let write: ReturnType<typeof heldFileCall> | undefined;
+    try {
+      const storage = tempDir('ledger-left-flush-');
+      const written: string[] = [];
+      provider = ledgerSaveProvider(storage, gate, [], {
+        saveSpendLedger: (...args: Parameters<typeof saveSpendLedger>) => {
+          written.push(args[1]);
+          return saveSpendLedger(...args);
+        },
+      });
+      let flushed = owedLedgerLists(provider, 1);
+      write = gate.holdWrite();
+      if (moment === 'waits') {
+        // A save of the first workspace holds a write, so the flush of the change waits behind it.
+        provider.commitProjectSpendCheckpoint('quiet');
+        await within(write.reached, 'the save never reached its file write');
+        flushed = owedLedgerLists(provider, 2);
+      }
+      provider.useFolders(['other']);
+      provider.ensureProjectSpendWorkspace();
+      if (moment === 'runs') await within(write.reached, 'the flush never reached its file write');
+      provider.dispose();
+      assert.deepEqual(written, ['project'], 'the shutdown did not write the left workspace once');
+      assert.deepEqual(
+        savedLedger(storage),
+        flushed,
+        'the shutdown did not write the newest lists of the left workspace',
+      );
+      write.release();
+      await within(provider.spendLedgerSaves.idle(), 'the stopped saves never ended');
+      assert.deepEqual(savedLedger(storage), flushed, 'a stopped save renamed over the final write');
+      assert.deepEqual(temporariesIn(storage), [], 'a stopped save left its temporary');
+    } finally {
+      await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['no rename', 'a held rename'] as const)(
+  'a shutdown with a pending opening seed and %s closes the partition once and admits no ordinary write in its ledger flush',
+  async (moment) => {
+    useLedgerTimers();
+    const gate = ledgerFileGate();
+    let provider: any;
+    let rename: ReturnType<typeof heldFileCall> | undefined;
+    try {
+      const storage = tempDir('ledger-seed-shutdown-');
+      provider = ledgerSaveProvider(storage, gate, ['closed']);
+      const partition = new WorkspaceCachePartition(
+        tempDir('ledger-partition-'),
+        normalizedWorkspaceIdentity(['project']),
+      );
+      provider.workspaceCache = partition;
+      const close = vi.spyOn(partition, 'close');
+      // The opening seed is pending at the shutdown and lands when the opening records close.
+      provider.derivedMigrationNeedsOpenings = true;
+      provider.derivedMigrationPending = true;
+      provider.codexOpenings = {
+        seedPersisted: false,
+        saving: false,
+        write() {},
+        dispose() {
+          this.seedPersisted = true;
+        },
+      };
+      const published: boolean[] = [];
+      provider.writeDerivedCache = () => {
+        const admitted = partition.write(() => {}, provider.cacheShutdownFlushing);
+        if (provider.derivedMigrationPending && provider.codexOpenings.seedPersisted) published.push(admitted);
+        return admitted;
+      };
+      // Each final ledger write reads whether the partition admits an ordinary write when it starts.
+      const ordinary: boolean[] = [];
+      const writeLedger = provider.writeProjectSpendLedger.bind(provider);
+      provider.writeProjectSpendLedger = (entry: unknown) => {
+        ordinary.push(partition.admits());
+        writeLedger(entry);
+      };
+      let newest = owedLedgerLists(provider, 2);
+      if (moment === 'a held rename') {
+        rename = gate.holdRename();
+        provider.flushProjectSpendSave();
+        await within(rename.reached, 'the save never reached its rename');
+        newest = owedLedgerLists(provider, 3);
+      }
+      provider.dispose();
+      rename?.release();
+      await within(provider.closed(), 'the shutdown wait never ended');
+      assert.deepEqual(ordinary, [false], 'the partition admitted an ordinary write during the final ledger write');
+      assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
+      assert.deepEqual(published, [true], 'the shutdown did not publish the migration of the pending seed');
+      assert.deepEqual(savedLedger(storage), newest, 'the final ledger write lost the newest lists');
+    } finally {
+      await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
       vi.useRealTimers();
     }
   },
@@ -30628,6 +30814,43 @@ test('an owed ledger save before hydration leaves the saved ledger as it was thr
   assert.deepEqual(savedLedger(storage), saved, 'a save before hydration wrote partial lists over the saved ledger');
   assert.equal(provider.spendLedgerSaves, undefined, 'a save before hydration started');
   assert.equal(provider.projectSpendSaveOwed, true, 'the save before hydration was dropped');
+});
+
+test('a ledger save whose timer fired before hydration runs after a hydration that changes nothing', async () => {
+  useLedgerTimers();
+  let provider: any;
+  try {
+    const storage = tempDir('ledger-owed-hydration-');
+    saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
+    provider = ledgerSaveProvider(storage, ledgerFileGate(), ['hydrateProjectSpend'], {
+      loadSpendLedger,
+    });
+    for (const name of [
+      'resumeCompressedAdoptions',
+      'scheduleProjectSpendIndex',
+      'postRail',
+      'postDispatchedCostsIfMoved',
+    ])
+      provider[name] = () => {};
+    provider.invalidateProjectSpendSnapshot = () => {};
+    provider.projectSpendHydrated = false;
+    // The index marks a save owed before the saved ledger loads, and the save timer fires then.
+    provider.scheduleProjectSpendSave();
+    await vi.advanceTimersByTimeAsync(PROJECT_SPEND_SAVE_MS);
+    assert.equal(provider.projectSpendSaveOwed, true);
+    assert.equal(provider.projectSpendSaveScheduler.pending, false);
+    // The load prunes nothing, and no index step changes a record.
+    provider.hydrateProjectSpend('project', provider.refreshGeneration, null);
+    assert.equal(provider.projectSpendHydrated, true, 'the hydration did not run');
+    await vi.advanceTimersByTimeAsync(PROJECT_SPEND_SAVE_MS);
+    assert.ok(provider.spendLedgerSaves, 'no save ran after the hydration');
+    await within(provider.spendLedgerSaves.idle(), 'the save after the hydration never ended');
+    assert.equal(provider.projectSpendSaveOwed, false, 'the save after the hydration left the ledger owed');
+    assert.deepEqual(savedLedger(storage), ledgerBytes([ledgerRecord('a.jsonl', 1)]));
+  } finally {
+    await releaseLedgerSaves(provider);
+    vi.useRealTimers();
+  }
 });
 
 test('a restart with an unfinished ledger keeps its settled figures until the offer has run', async () => {
