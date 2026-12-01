@@ -5,6 +5,7 @@ vi.mock('node:fs', { spy: true });
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { tempDir } from './temproot.ts';
 import {
@@ -24,13 +25,14 @@ import {
   HOST_HEALTH_SLOW_MS,
 } from './diagnosticslog.ts';
 
-test('health evidence precedes an abrupt stop and a replacement preserves unknown termination', () => {
+test('health evidence precedes an abrupt stop and a replacement preserves unknown termination', async () => {
   const directory = tempDir('host-health-restart');
   vi.useFakeTimers();
   const options = { directory, workspace: 'private-path', build: { sourceCommit: null, dirty: true, builtAt: 1 } };
   const first = new HostHealth(options);
   const work = first.begin('retention');
   first.sample();
+  await first.written();
   const prior = fs.readFileSync(first.file, 'utf8');
   assert.equal(JSON.parse(prior).termination, 'unknown');
   assert.equal(JSON.parse(prior).active[0].request, work);
@@ -38,6 +40,7 @@ test('health evidence precedes an abrupt stop and a replacement preserves unknow
   try {
     assert.notEqual(first.provider, second.provider);
     second.dispose();
+    await second.written();
     assert.equal(JSON.parse(fs.readFileSync(second.file, 'utf8')).termination, 'clean');
     assert.equal(fs.readFileSync(first.file, 'utf8'), prior);
     assert.ok(readLines(first.file.replace('.json', '.jsonl')).some((line) => line.phase === 'retention'));
@@ -48,7 +51,7 @@ test('health evidence precedes an abrupt stop and a replacement preserves unknow
   }
 });
 
-test('health caps samples, work, event rate, segment bytes and retained activations', () => {
+test('health caps samples, work, event rate, segment bytes and retained activations', async () => {
   const directory = tempDir('host-health-bounds');
   vi.useFakeTimers();
   let clock = 0;
@@ -72,6 +75,7 @@ test('health caps samples, work, event rate, segment bytes and retained activati
       clock += 10_000;
       health.sample();
     }
+    await health.written();
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.samples.length, 12);
     assert.equal(record.samples.at(-1).lagMs, 5000);
@@ -111,19 +115,24 @@ test('health recovers after transient writes and observation exceptions on later
       if (pulseFails) throw new Error('secret pulse');
     },
   });
-  const original = (await vi.importActual<typeof import('node:fs')>('node:fs')).renameSync;
-  const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
-    throw new Error('busy');
+  // The module mock spies on `fs.promises` in place, so the actual rename comes from the callback form.
+  const original = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).rename);
+  let busy = true;
+  const rename = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
+    if (!busy || to !== health.file) return original(from, to);
+    busy = false;
+    return Promise.reject(new Error('busy'));
   });
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
+    await health.written();
     assert.equal(health.status().failed, true);
-    rename.mockImplementation(original);
     observationFails = true;
     pulseFails = true;
     clock = 10000;
     assert.doesNotThrow(() => vi.advanceTimersByTime(5000));
+    await health.written();
     assert.equal(health.status().failed, false);
     let record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.elapsedMs, 10000);
@@ -133,16 +142,167 @@ test('health recovers after transient writes and observation exceptions on later
     pulseFails = false;
     clock = 15000;
     vi.advanceTimersByTime(5000);
+    await health.written();
     record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.panels.attached, 1);
     assert.equal(record.observationFailures, 2);
     assert.equal(fs.readFileSync(health.file, 'utf8').includes('secret'), false);
     health.dispose();
+    await health.written();
     assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean');
   } finally {
     rename.mockRestore();
     health.dispose();
     vi.useRealTimers();
+  }
+});
+
+// Holds the next `fs.promises.rename` to `file` until `release` runs it. `called` resolves when the writer calls it.
+async function holdRename(file: string) {
+  const actual = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).rename);
+  let release!: () => void;
+  let reached!: () => void;
+  const called = new Promise<void>((resolve) => (reached = resolve));
+  let held = false;
+  const spy = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
+    if (held || to !== file) return actual(from, to);
+    held = true;
+    reached();
+    return new Promise<void>((resolve, reject) => {
+      release = () => void actual(from, to).then(resolve, reject);
+    });
+  });
+  return { spy, called, release: () => release() };
+}
+
+test('a health tick calls no synchronous file function', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-tick');
+  const bundle = path.join(directory, 'extension.js');
+  fs.writeFileSync(bundle, 'loaded');
+  let clock = 0;
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    bundle,
+    now: () => clock,
+  });
+  const spies = (['statSync', 'mkdirSync', 'writeFileSync', 'renameSync'] as const).map((name) => {
+    const spy = vi.spyOn(fs, name);
+    spy.mockClear();
+    return [name, spy] as const;
+  });
+  try {
+    clock = 5000;
+    vi.advanceTimersByTime(5000);
+    for (const [name, spy] of spies) assert.equal(spy.mock.calls.length, 0, name);
+    await health.written();
+    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).elapsedMs, 5000);
+  } finally {
+    for (const [, spy] of spies) spy.mockRestore();
+    health.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('one health publication runs at a time and the writer stamps the text it takes', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-one-writer');
+  let clock = 0;
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => clock,
+  });
+  const rename = await holdRename(health.file);
+  const writes = vi.spyOn(fs.promises, 'writeFile');
+  writes.mockClear();
+  try {
+    clock = 5000;
+    vi.advanceTimersByTime(5000);
+    await rename.called;
+    clock = 10000;
+    vi.advanceTimersByTime(5000);
+    clock = 15000;
+    vi.advanceTimersByTime(5000);
+    assert.equal(writes.mock.calls.length, 1);
+    rename.release();
+    await health.written();
+    const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
+    assert.equal(record.elapsedMs, 15000);
+    assert.equal(record.publication.replaced, 1);
+    assert.equal(writes.mock.calls.length, 2);
+  } finally {
+    rename.spy.mockRestore();
+    writes.mockRestore();
+    health.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('a stalled health publication leaves the last complete snapshot and the next one reports its length', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-stall');
+  let clock = 0;
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => clock,
+  });
+  const read = () => JSON.parse(fs.readFileSync(health.file, 'utf8'));
+  let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
+  try {
+    clock = 5000;
+    vi.advanceTimersByTime(5000);
+    await health.written();
+    assert.equal(read().elapsedMs, 5000);
+    rename = await holdRename(health.file);
+    clock = 10000;
+    vi.advanceTimersByTime(5000);
+    await rename.called;
+    clock = 17000;
+    assert.equal(read().elapsedMs, 5000);
+    rename.release();
+    await health.written();
+    assert.equal(read().elapsedMs, 10000);
+    vi.advanceTimersByTime(5000);
+    await health.written();
+    assert.equal(read().elapsedMs, 17000);
+    assert.equal(read().publication.maxMs, 7000);
+  } finally {
+    rename?.spy.mockRestore();
+    health.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('the first health snapshot and each event line reach the disk before the call returns', () => {
+  const directory = tempDir('host-health-synchronous');
+  const steps: string[] = [];
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    hostStep: (name, run) => {
+      steps.push(name);
+      return run();
+    },
+  });
+  try {
+    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'unknown');
+    steps.length = 0;
+    const request = health.begin('send');
+    assert.ok(
+      readLines(health.file.replace('.json', '.jsonl')).some(
+        (line) => line.event === 'begin' && line.request === request,
+      ),
+    );
+    assert.deepEqual(steps, ['healthEvent']);
+  } finally {
+    health.dispose();
   }
 });
 
@@ -219,6 +379,7 @@ test('health survives shared retention entries disappearing before stat or delet
       assert.equal(health.status().failed, true);
       health.sample();
       assert.equal(health.status().failed, true);
+      await health.written();
       assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).logging, 'failed');
       append.mockImplementation(original);
       clock += 1000;
@@ -233,7 +394,7 @@ test('health survives shared retention entries disappearing before stat or delet
   }
 });
 
-test('health retains bounded settled outcomes when unrelated events exhaust admission', () => {
+test('health retains bounded settled outcomes when unrelated events exhaust admission', async () => {
   const directory = tempDir('host-health-outcomes');
   let clock = 0;
   const health = new HostHealth({
@@ -247,6 +408,7 @@ test('health retains bounded settled outcomes when unrelated events exhaust admi
     clock = 500;
     const send = health.begin('send', 1);
     health.settle(send, 'failed');
+    await health.written();
     const first = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(first.outcomes.at(-1).request, send);
     assert.equal(first.outcomes.at(-1).outcome, 'failed');
@@ -257,6 +419,7 @@ test('health retains bounded settled outcomes when unrelated events exhaust admi
     }
     clock = 15000;
     health.sample();
+    await health.written();
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.outcomes.length, 16);
     assert.equal(record.samples.at(-1).lagMs, 10000);
@@ -272,7 +435,7 @@ test('health retains bounded settled outcomes when unrelated events exhaust admi
   }
 });
 
-test('health records work without a begin only when it is slow or does not return', () => {
+test('health records work without a begin only when it is slow or does not return', async () => {
   const directory = tempDir('host-health-observed');
   let clock = 0;
   const health = new HostHealth({
@@ -287,6 +450,7 @@ test('health records work without a begin only when it is slow or does not retur
     health.observe('hostSave', 0, 'rejected');
     clock = 5000;
     health.sample();
+    await health.written();
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.deepEqual(
       record.outcomes.map(({ phase, outcome, durationMs }: any) => [phase, outcome, durationMs]),
@@ -324,23 +488,93 @@ test('health settlement events keep the panel that began the request', () => {
   }
 });
 
-test('health preserves the loaded build identity when the disk bundle changes', () => {
+test('health preserves the loaded build identity when the disk bundle changes', async () => {
   const directory = tempDir('host-health-build');
   const bundle = path.join(directory, 'extension.js');
   fs.writeFileSync(bundle, 'loaded');
   const build = { sourceCommit: 'a'.repeat(40), dirty: true, builtAt: 1234 };
   const health = new HostHealth({ directory, workspace: 'test', build, bundle });
+  const stat = vi.spyOn(fs.promises, 'stat');
   try {
     assert.deepEqual(JSON.parse(fs.readFileSync(health.file, 'utf8')).build, { ...build, diskChanged: false });
     fs.writeFileSync(bundle, 'replacement bundle');
+    // The sample starts the stat that sees the change, and the next sample reports it.
     health.sample();
+    await stat.mock.results.at(-1)!.value;
+    health.sample();
+    await health.written();
     assert.deepEqual(JSON.parse(fs.readFileSync(health.file, 'utf8')).build, { ...build, diskChanged: true });
   } finally {
+    stat.mockRestore();
     health.dispose();
   }
 });
 
-test('health excludes arbitrary strings and retains failed work without changing the caller', () => {
+test('the bundle stat runs apart from the writer and a failed stat leaves the journal running', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-bundle-stat');
+  const bundle = path.join(directory, 'extension.js');
+  fs.writeFileSync(bundle, 'loaded');
+  const build = { sourceCommit: null, dirty: null, builtAt: 1 };
+  let clock = 0;
+  const health = new HostHealth({ directory, workspace: 'test', build, bundle, now: () => clock });
+  const actual = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).stat);
+  let release!: () => void;
+  let held!: Promise<unknown>;
+  const stat = vi.spyOn(fs.promises, 'stat');
+  stat.mockClear();
+  stat.mockImplementationOnce(
+    ((file: fs.PathLike) =>
+      (held = new Promise((resolve, reject) => {
+        release = () => void actual(file).then(resolve, reject);
+      }))) as typeof fs.promises.stat,
+  );
+  const read = (file = health.file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  let failing: HostHealth | undefined;
+  try {
+    clock = 5000;
+    vi.advanceTimersByTime(5000);
+    await health.written();
+    assert.equal(stat.mock.calls.length, 1);
+    clock = 10000;
+    vi.advanceTimersByTime(5000);
+    await vi.waitFor(() => assert.equal(read().elapsedMs, 10000));
+    assert.equal(read().build.diskChanged, false);
+    fs.writeFileSync(bundle, 'replacement bundle');
+    clock = 12000;
+    release();
+    await held;
+    clock = 15000;
+    vi.advanceTimersByTime(5000);
+    await health.written();
+    const changed = read();
+    assert.equal(changed.elapsedMs, 15000);
+    assert.equal(changed.build.diskChanged, true);
+    assert.equal(changed.publication.bundleStatMaxMs, 7000);
+    assert.equal(changed.publication.bundleStatAgeMs, 3000);
+
+    failing = new HostHealth({ directory: tempDir('host-health-stat-failure'), workspace: 'test', build, bundle });
+    stat.mockImplementationOnce(() => Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' })));
+    failing.sample();
+    await (stat.mock.results.at(-1)!.value as Promise<unknown>).catch(() => {});
+    failing.event('attached');
+    failing.sample();
+    await failing.written();
+    const record = read(failing.file);
+    assert.equal(record.build.diskChanged, true);
+    assert.equal(record.ioFailures, 0);
+    assert.equal(record.logging, 'active');
+    assert.equal(failing.status().failed, false);
+    assert.equal(readLines(failing.file.replace('.json', '.jsonl')).at(-1)?.event, 'attached');
+  } finally {
+    stat.mockRestore();
+    failing?.dispose();
+    health.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('health excludes arbitrary strings and retains failed work without changing the caller', async () => {
   const directory = tempDir('host-health-redaction');
   const health = new HostHealth({
     directory,
@@ -359,6 +593,7 @@ test('health excludes arbitrary strings and retains failed work without changing
     health.event('secret event' as never);
     health.settle(work, 'failed');
     health.sample();
+    await health.written();
     const text = fs
       .readdirSync(directory)
       .map((name) => fs.readFileSync(path.join(directory, name), 'utf8'))
@@ -551,6 +786,7 @@ test('unfinished startup keeps fresh durable work after the pending deadline wit
     readBytes = 65_536;
     clock = 180_000;
     await vi.advanceTimersByTimeAsync(150_000);
+    await health.written();
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.elapsedMs, 180_000);
     assert.equal(record.work.discovery.readBytes, 65_536);
