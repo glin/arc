@@ -2844,7 +2844,8 @@ export const SPEND_LEDGER_SHUTDOWN_MS = 2_000;
 export type SpendLedgerSaveReason = 'quiet' | 'maximum' | 'flush' | 'retry';
 
 // One save of the save queue. `check` is the partition check, which runs before the save opens its temporary and right
-// before its rename. `health` holds the host health request of a running save.
+// before its rename. `health` holds the host health request of a running save. `owedSince` is the time of the oldest
+// change that its lists hold and no save wrote.
 export interface SpendLedgerSaveEntry {
   readonly target: string;
   readonly directory: string;
@@ -2853,6 +2854,7 @@ export interface SpendLedgerSaveEntry {
   readonly epoch: number;
   readonly reason: SpendLedgerSaveReason;
   readonly check: () => boolean;
+  readonly owedSince?: number | null;
   health?: number;
 }
 
@@ -2877,6 +2879,8 @@ export interface SpendLedgerSaveQueueOptions {
   settled: (entry: SpendLedgerSaveEntry, outcome: SpendLedgerSaveOutcome) => void;
   // Starts the save that `mark` asked for, once the queue has nothing else to run.
   marked: (reason: SpendLedgerSaveReason) => void;
+  // Receives an error that `settled` or `marked` threw. The queue goes on with its next save.
+  failed?: (error: unknown) => void;
   now?: () => number;
 }
 
@@ -2980,8 +2984,13 @@ export class SpendLedgerSaveQueue {
     if (!entry) {
       const reason = this.mark;
       this.mark = null;
-      if (reason) this.options.marked(reason);
-      if (!this.busy) for (const resolve of this.idleWaiters.splice(0)) resolve();
+      try {
+        if (reason) this.options.marked(reason);
+      } catch (error) {
+        this.report(error);
+      } finally {
+        if (!this.busy) for (const resolve of this.idleWaiters.splice(0)) resolve();
+      }
       return;
     }
     const controller = new AbortController();
@@ -3003,10 +3012,19 @@ export class SpendLedgerSaveQueue {
       this.running = null;
       try {
         this.options.settled(entry, { status, error, durationMs: now() - started, meter });
-      } finally {
-        this.next();
+      } catch (thrown) {
+        this.report(thrown);
       }
+      this.next();
     })();
+  }
+
+  private report(error: unknown): void {
+    try {
+      this.options.failed?.(error);
+    } catch {
+      // A failed report leaves the queue running.
+    }
   }
 }
 
