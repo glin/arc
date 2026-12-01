@@ -332,6 +332,15 @@ export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart
 // holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
 export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
 
+// The work counters of the ledger saves: the summed slice time on the host thread, the bytes that the saves wrote and the
+// failed saves. Each one appears only when the snapshot holds it. The gauge `spendLedgerSaveSliceMaxMs` passes through with
+// every other gauge.
+export const SPEND_LEDGER_MEASURES = [
+  'spendLedgerSaveHostMs',
+  'spendLedgerSaveBytes',
+  'spendLedgerSaveFailures',
+] as const;
+
 // The posts of the store load and follow that carry an entry, and their posted bytes. Each one appears only when the
 // snapshot holds it. The gauges `compressedLoadWorkerHeapMB` and `compressedLoadApplyMaxMs` pass through with every other
 // gauge.
@@ -434,7 +443,7 @@ export function soakMeasures(snapshot: {
       [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;
-  for (const name of [...COMPRESSED_FACTS_BYTES, ...COMPRESSED_LOAD_MEASURES])
+  for (const name of [...COMPRESSED_FACTS_BYTES, ...COMPRESSED_LOAD_MEASURES, ...SPEND_LEDGER_MEASURES])
     if (typeof work[name] === 'number') out[name] = work[name];
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
     if (typeof value === 'number') out[name] = value;

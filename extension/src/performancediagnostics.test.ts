@@ -17,6 +17,7 @@ import {
   type PerformanceDiagnosticsFailure,
   type GcPauseRecord,
   type HostSamplers,
+  type LedgerSaveOperation,
   messageByteBudget,
   performanceDiagnosticsFileName,
   projectPerformanceDiagnostics,
@@ -314,7 +315,15 @@ test('performance counters correlate posts and replies for every open panel', ()
   counters.recordGauge('compressedRows', 7);
   counters.recordGauge('backfillPending', undefined);
   counters.recordGauge('compressedRows', 9);
-  counters.recordLedgerSave({ reason: 'maximum', durationMs: 20, succeeded: true });
+  counters.recordLedgerSave({
+    reason: 'maximum',
+    durationMs: 20,
+    succeeded: true,
+    bytes: 0,
+    hostMs: 0,
+    sliceMaxMs: 0,
+    aborted: false,
+  });
 
   assert.deepEqual(counters.snapshot(), {
     discovery: {
@@ -519,12 +528,47 @@ test('performance counters correlate posts and replies for every open panel', ()
       broadReasons: ['createOrRename', 'missingFilename'],
       durationMs: 2,
     },
-    lastLedgerSave: { id: 1, reason: 'maximum', durationMs: 20, succeeded: true },
+    lastLedgerSave: {
+      id: 1,
+      reason: 'maximum',
+      durationMs: 20,
+      succeeded: true,
+      bytes: 0,
+      hostMs: 0,
+      sliceMaxMs: 0,
+      aborted: false,
+    },
   });
 });
 
 // The saved file is the owner's measurement. Every retained counter must reach it, or the capture cannot answer the question it was taken for.
 
+test('the ledger save rows add the rounded host time, the bytes and the failures, and keep the longest slice', () => {
+  const counters = new PanelPerformanceCounters();
+  const save = (more: Partial<Omit<LedgerSaveOperation, 'id'>>) =>
+    counters.recordLedgerSave({
+      reason: 'quiet',
+      durationMs: 50,
+      succeeded: true,
+      bytes: 100,
+      hostMs: 10.4,
+      sliceMaxMs: 3,
+      aborted: false,
+      ...more,
+    });
+  save({});
+  save({ succeeded: false, bytes: 7, hostMs: 2.6, sliceMaxMs: 9 });
+  save({ succeeded: false, aborted: true, bytes: 5, hostMs: 1, sliceMaxMs: 4 });
+  const snapshot = counters.snapshot();
+  assert.deepEqual(
+    [snapshot.work.spendLedgerSaveHostMs, snapshot.work.spendLedgerSaveBytes, snapshot.work.spendLedgerSaveFailures],
+    [14, 112, 1],
+    'a stopped save counted as a failure, or a row lost a save',
+  );
+  assert.equal(snapshot.gauges.spendLedgerSaveSliceMaxMs, 9);
+  assert.equal(snapshot.ledgerSaveCount, 3);
+  assert.equal(snapshot.lastLedgerSave?.aborted, true);
+});
 test('the saved snapshot carries refresh stages, discovery, decisions, row posts and work', () => {
   const counters = new PanelPerformanceCounters(1_000, 'window-a');
   counters.recordRefreshStage('unchanged');
