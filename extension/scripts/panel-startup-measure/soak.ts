@@ -328,6 +328,14 @@ export const CAUSE_COUNTER_PREFIXES = [
 // it. The gauges `processStartMaxMs:` pass through with every other gauge.
 export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart:', 'processStartMs:'] as const;
 
+// The bytes of the compressed facts as the worker holds them and as it posts them. Each one appears only when the snapshot
+// holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
+export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
+
+// The used heap of the host thread in MiB at each startup stage and heap point of the startup block, as
+// `startupHeapMiB:<stage>`.
+export const STARTUP_HEAP_PREFIX = 'startupHeapMiB:';
+
 // The discovery counters that name how each receipt scan opened, why relationship reads ran, and how many requests carried
 // the reference entries. A snapshot from a build that does not count one of them holds no value, so the comparison shows
 // "not reported".
@@ -375,6 +383,7 @@ export function soakMeasures(snapshot: {
     work?: Record<string, number>;
     gauges?: Record<string, number>;
     loopDelay?: { maxMs: number; p99Ms: number } | null;
+    startup?: { heapMiB?: Record<string, number> };
   };
 }): Record<string, number> {
   const discovery = snapshot.counters?.discovery ?? {};
@@ -420,8 +429,11 @@ export function soakMeasures(snapshot: {
       [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;
+  for (const name of COMPRESSED_FACTS_BYTES) if (typeof work[name] === 'number') out[name] = work[name];
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
     if (typeof value === 'number') out[name] = value;
+  for (const [stage, value] of Object.entries(snapshot.counters?.startup?.heapMiB ?? {}))
+    if (typeof value === 'number') out[`${STARTUP_HEAP_PREFIX}${stage}`] = value;
   const loopDelay = snapshot.counters?.loopDelay;
   if (loopDelay) {
     out.loopDelayMaxMs = loopDelay.maxMs;

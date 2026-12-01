@@ -107,7 +107,7 @@ import { isDeepStrictEqual } from 'node:util';
 import * as zlib from 'node:zlib';
 import { compressedRolloutsReadable, isCompressedRollout, streamCompressedRollout } from './compressedrollouts.ts';
 import { CompressedBackfill, RolloutDerivation, compressedFactsFromDerivation } from './compressedbackfill.ts';
-import { compressedSpendDisplayFiles, projectSpendWorkspace } from './projectspend.ts';
+import { compressedSpendDisplayFiles, projectSpendWorkspace, spendRecordTotal } from './projectspend.ts';
 import { MULTI_ROOT_SPEND_WORKSPACE_PREFIX } from './identity.ts';
 import { isAgentRun, isHiddenThread, staleMetas } from './codex.ts';
 import { arcHome } from './store.ts';
@@ -245,6 +245,7 @@ import {
   loadSpendLedger,
   saveSpendLedger,
   type SpendFileIndex,
+  type SpendRecordView,
   type SessionSpendSource,
   SessionSpendSourceIndex,
   indexSpendFile,
@@ -3004,6 +3005,185 @@ test('a run with no merge reports no merge row', () => {
     COMPRESSED_MERGE_MEASURES.filter((name) => name in measures),
     [],
     'a run with no merge reported a merge row',
+  );
+});
+
+// A stored fact with a recognizable reducer state, as the worker's store holds it.
+const FACT_STATE_MARK = 'state-mark-é';
+function storedFact(name: string, dollars: number, more: Record<string, unknown> = {}) {
+  return {
+    file: `${name}.jsonl.zst`,
+    pairKey: name,
+    ...compressedEntryVersions(),
+    size: 1,
+    mtimeMs: 1,
+    threadId: `thread-${name}`,
+    complete: true,
+    opening: { sessionId: `thread-${name}`, cwd: 'project-é' },
+    spend: {
+      file: name,
+      workspace: 'w',
+      size: 1,
+      mtimeMs: 1,
+      offset: 0,
+      trailing: '',
+      buckets: [],
+      lifetimeBuckets: [{ requests: dollars, reportedCost: dollars, reportedCostBasis: 'list', usage: {} }],
+      indexedAt: 1,
+      parserKind: 'codex',
+      parserState: {
+        recentRequestEvents: Array.from({ length: 64 }, () => `${FACT_STATE_MARK}${'x'.repeat(200)}`),
+        pendingOwnership: {},
+        pendingRequests: {},
+        openingSessionId: `thread-${name}`,
+      },
+    },
+    ...more,
+  };
+}
+
+const utf8Json = (entries: readonly object[]) =>
+  entries.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
+
+test('the host keeps the display form of each loaded fact, its gauge follows the map, and its byte counters follow each post', async () => {
+  const { provider } = adoptionHarness();
+  const stores = provider.compressedStorePaths();
+  fs.mkdirSync(stores.facts, { recursive: true });
+  const write = (name: string, entries: object[]) =>
+    fs.writeFileSync(path.join(stores.facts, name), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+  const a = storedFact('a', 3);
+  const b = storedFact('b', 4);
+  write('segment-1-holder-0', [a, b]);
+  let worker = titleWorker();
+  provider.progressiveWorker = worker;
+  const snapshot = () => provider.performanceCounters.snapshot();
+  const gauge = () => snapshot().gauges.compressedFactsEntries;
+  const held = () => [...provider.compressedFacts.values()];
+  try {
+    await provider.loadCompressedFacts(stores);
+    assert.deepEqual(
+      held().map((entry) => entry.file),
+      [a.file, b.file],
+    );
+    assert.equal(JSON.stringify(held()).includes(FACT_STATE_MARK), false, 'the host kept the reducer state');
+    for (const entry of held()) assert.equal('parserState' in entry.spend, false, entry.file);
+    assert.equal(gauge(), 2, 'the gauge missed a set');
+    const posted = [utf8Json(held())];
+    const full = [utf8Json([a, b])];
+    assert.equal(typeof snapshot().startup?.heapMiB?.compressedLoaded, 'number', 'the load end read no heap');
+    // A new revision of one fact replaces its entry.
+    const changed = storedFact('a', 5, { size: 2 });
+    write('segment-1-holder-1', [changed]);
+    await provider.loadCompressedFacts(stores);
+    assert.equal(provider.compressedFacts.get(a.file).size, 2, 'the follow did not replace the entry');
+    assert.equal(gauge(), 2, 'a replacement moved the gauge');
+    posted.push(utf8Json([provider.compressedFacts.get(a.file)]));
+    full.push(utf8Json([changed]));
+    // A replacement worker with no cursor posts both facts again at equal revisions, which change nothing.
+    worker.stop();
+    worker = titleWorker();
+    provider.progressiveWorker = worker;
+    provider.compressedLoadCursor = null;
+    const before = provider.compressedFactsRevision;
+    await provider.loadCompressedFacts(stores);
+    assert.equal(provider.compressedFactsRevision, before, 'an equal revision changed the facts');
+    assert.equal(gauge(), 2, 'an equal revision moved the gauge');
+    posted.push(utf8Json(held()));
+    full.push(utf8Json([changed, b]));
+    const work = snapshot().work;
+    assert.deepEqual(
+      [work.compressedFactsFullBytes, work.compressedFactsPostedBytes],
+      [full.reduce((sum, bytes) => sum + bytes), posted.reduce((sum, bytes) => sum + bytes)],
+      'the byte counters differ from the UTF-8 JSON size of the posts',
+    );
+    // A complete walk that lists neither path drops one entry, and an opening outside the folders drops the other.
+    const listing = (compressed: string[]) => ({
+      walked: [],
+      enumeration: { status: 'complete', files: [], uncertain: [], compressed },
+    });
+    provider.compressedRowsOf(listing([b.file]), () => true);
+    assert.deepEqual([provider.compressedFacts.has(a.file), gauge()], [false, 1], 'the unlisted entry stayed');
+    provider.compressedRowsOf(listing([b.file]), () => false);
+    assert.deepEqual(
+      [provider.compressedFacts.has(b.file), gauge()],
+      [false, 0],
+      'the entry outside the folders stayed',
+    );
+  } finally {
+    worker.stop();
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
+test('a host that holds a compressed $10 keeps it through a later marked $8 post with no plain record', () => {
+  const { provider } = adoptionHarness();
+  const display = (dollars: number, more: Record<string, unknown>) => {
+    const { spend, ...rest } = storedFact('kept', dollars, more);
+    const { parserState: _state, ...kept } = spend;
+    return { ...rest, spend: { ...kept, display: { pendingOwnership: false, pendingRequests: false } } };
+  };
+  const shown = () =>
+    provider.compressedSpendPick([], Date.now()).map((record: SpendRecordView) => spendRecordTotal(record).dollars);
+  provider.applyCompressedEntries([display(10, { hash: 'first' })]);
+  assert.deepEqual(shown(), [10]);
+  provider.applyCompressedEntries([display(8, { hash: 'second', undercount: true })]);
+  const entry = provider.compressedFacts.get('kept.jsonl.zst');
+  assert.deepEqual([entry.hash, entry.undercount], ['second', true], 'the marked post did not take the revision');
+  assert.deepEqual(shown(), [10], 'the marked post lowered the shown total');
+});
+
+test('the load end reads the heap apart for a failed load and a completed load', async () => {
+  const { provider } = adoptionHarness();
+  const stores = provider.compressedStorePaths();
+  let fail = true;
+  provider.progressiveWorker = {
+    run: async () => {
+      if (fail) throw new Error('worker error');
+      return { value: { kind: 'compressed-load', entries: [], done: true, fullBytes: 0, postedBytes: 0 } };
+    },
+  };
+  const heap = () => {
+    const read = provider.performanceCounters.snapshot().startup?.heapMiB ?? {};
+    return [typeof read.compressedLoadFailed, typeof read.compressedLoaded];
+  };
+  try {
+    await provider.loadCompressedFacts(stores);
+    assert.deepEqual(heap(), ['number', 'undefined'], 'a failed load read the heap as a completed load');
+    fail = false;
+    await provider.loadCompressedFacts(stores);
+    assert.deepEqual(heap(), ['number', 'number'], 'a completed load read no heap');
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
+test('the compressed fact bytes, the entry gauge and the startup heap appear in each sample as report-only rows', () => {
+  const measures = soakMeasures({
+    counters: {
+      work: { compressedFactsFullBytes: 4096, compressedFactsPostedBytes: 1024 },
+      gauges: { compressedFactsEntries: 9 },
+      startup: { heapMiB: { completeRender: 812.5, compressedLoaded: 640 } },
+    },
+  });
+  const rows = {
+    compressedFactsFullBytes: ['bytes', 4096],
+    compressedFactsPostedBytes: ['bytes', 1024],
+    compressedFactsEntries: ['count', 9],
+    'startupHeapMiB:completeRender': ['count', 812.5],
+    'startupHeapMiB:compressedLoaded': ['count', 640],
+  };
+  const compared = compareResults([runnerResult()], [runnerResult(measures)]);
+  for (const [name, [kind, value]] of Object.entries(rows)) {
+    const row = compared.find((measure) => measure.name === name);
+    assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
+  }
+  const older = soakMeasures({ counters: { work: { catalogWalk: 1 } } });
+  assert.deepEqual(
+    Object.keys(rows).filter((name) => name in older),
+    [],
+    'a snapshot without the counters reported their rows',
   );
 });
 
@@ -25157,7 +25337,8 @@ test('startup milestones keep their first measurement under one operation id', (
   counters.recordStartup('firstCard', 50);
   counters.recordStartup('completeRender', 60);
   counters.recordStartup('firstCard', 80);
-  assert.deepEqual(counters.snapshot().startup, {
+  const { heapMiB, ...startup } = counters.snapshot().startup!;
+  assert.deepEqual(startup, {
     id: 1,
     milestones: {
       shellReady: 10,
@@ -25167,6 +25348,11 @@ test('startup milestones keep their first measurement under one operation id', (
       completeRender: 60,
     },
   });
+  assert.deepEqual(
+    Object.keys(heapMiB ?? {}),
+    Object.keys(startup.milestones),
+    'a stage read no heap or read it twice',
+  );
 });
 
 test('host startup timing ignores an old generation and an unready host acknowledgement', () => {
@@ -38186,7 +38372,7 @@ test('GPT-6.2 retained figures bind quotes across hidden clock crossings', async
       let calculated = 0;
       const calculate = (
         _id: string,
-        files: readonly SpendFileIndex[],
+        files: readonly SpendRecordView[],
         _sources: unknown,
         _pending: unknown,
         at: number,
