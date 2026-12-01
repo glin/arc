@@ -64,6 +64,9 @@ import {
   pruneSpendFilesWithResult,
   publicProjectSpendPrice,
   saveSpendLedger,
+  saveSpendLedgerAsync,
+  snapshotSpendLedger,
+  spendLedgerPieces,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
   sessionRailFactsBySession,
@@ -136,8 +139,20 @@ import {
 import { addUsageTools, emptyUsage } from './agentspend.ts';
 import { CODEX_USAGE_ASSOCIATION_LIMIT, createCodexUsageLineReducer, emptyCodexUsageReducerState } from './codex.ts';
 import { tempDir } from './temproot.ts';
+import { STREAMED_WRITE_UNITS } from './atomicfile.ts';
 
 const dir = () => tempDir('project-spend-');
+
+// Fails with `message` when `wait` has not settled within five seconds.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(5_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
 const usage = () => ({
   input: 1,
   cacheWrite1h: 0,
@@ -1786,6 +1801,69 @@ test('a ledger save writes the whole ledger in pieces under 1 MiB', () => {
     Buffer.byteLength(expected),
   );
   assert.ok(Math.max(...writes) < 1024 * 1024, `one write held ${Math.max(...writes)} bytes`);
+});
+
+test('an asynchronous ledger save that yields after each piece writes the bytes of the synchronous save', async () => {
+  const shared = spendRecord('shared.jsonl', { trailing: 'a quote " a backslash \\ a euro € and 😀' });
+  const same = spendRecord('same.jsonl', { indexedAt: 2 });
+  const current = spendRecord('revised.jsonl', { size: 20, mtimeMs: 2, offset: 20 });
+  const olderRevision = spendRecord('revised.jsonl');
+  const padded = spendRecord('padded.jsonl', {
+    size: 12,
+    trailing: '\0\0',
+    trailingBytes: Buffer.alloc(2).toString('base64'),
+  });
+  const compressed = spendRecord('rollout-a.jsonl.zst');
+  const claude = spendRecord('claude.jsonl', {
+    parserKind: 'claude',
+    claudeRepeated: { through: 10, newest: 5, checkpoints: [0, 1, 2], runs: [3, 4], origin: 0, searched: 0 },
+    costStateProgress: {
+      identity: 'parent|child',
+      dependencies: [],
+      child: 1,
+      offset: 4,
+      pending: '',
+      recorded: [{}],
+      estimated: [{}],
+      activeRecorded: [{}],
+      activeEstimated: [{}],
+      totals: { 'claude-opus': { input: 1 } },
+      estimates: {},
+      blocked: [],
+      activeBlocked: [],
+    },
+  });
+  // The long record comes first, so its text starts a slice of its own and a surrogate pair spans the slice end.
+  const long = spendRecord('long.jsonl');
+  const before = JSON.stringify(long).indexOf('"trailing":""') + '"trailing":"'.length;
+  long.trailing = `${'x'.repeat(STREAMED_WRITE_UNITS - 1 - before)}${'😀'.repeat(4)}`;
+  const longText = JSON.stringify(long);
+  const high = longText.charCodeAt(STREAMED_WRITE_UNITS - 1);
+  assert.ok(high >= 0xd800 && high <= 0xdbff, 'the long record has no surrogate pair across the slice end');
+  const files = [long, shared, same, current, padded, compressed, claude];
+  // Shared by identity, the same path and content in another object, an older revision of a present path, and the rest.
+  const shown = [shared, { ...same }, olderRevision, long, padded, compressed, claude];
+  const [synchronous, sliced] = [dir(), dir()];
+  saveSpendLedger(synchronous, 'one', files, shown);
+  const snapshot = snapshotSpendLedger(files, shown);
+  await within(
+    saveSpendLedgerAsync(sliced, 'one', snapshot, { sliceMs: 0 }),
+    'the asynchronous ledger save never ended',
+  );
+  const text = [...spendLedgerPieces('one', snapshot)].filter((piece) => piece !== null).join('');
+  assert.ok(text.startsWith(`{"workspace":`) && text.includes(longText), 'the pieces do not hold the long record');
+  assert.equal(ledgerText(sliced), text, 'the sliced save changed a character of the ledger text');
+  assert.ok(
+    fs
+      .readFileSync(path.join(sliced, ledgerName(sliced)))
+      .equals(fs.readFileSync(path.join(synchronous, ledgerName(synchronous)))),
+    'the sliced save wrote other bytes than the synchronous save',
+  );
+  assert.deepEqual(
+    JSON.parse(text).displayFiles.slice(0, 2),
+    [1, 2],
+    'the shared display records were written in full',
+  );
 });
 
 test('cache rewrites preserve historical lifetime usage and missing sources in the existing array format', () => {

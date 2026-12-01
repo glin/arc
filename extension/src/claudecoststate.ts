@@ -487,6 +487,14 @@ function differentModels(left: Totals, right: Totals): string[] {
 const admitted = new WeakSet<ClaudeCostProgress>();
 const admissionScans = new WeakMap<ClaudeCostProgress, Generator<void, number>>();
 
+// A copy of `progress` that reconciliation can change while a ledger save still serializes the original. The copy keeps
+// the admission of the original. A running admission scan stays with the original, and the copy starts its own.
+export function forkClaudeCostProgress(progress: ClaudeCostProgress): ClaudeCostProgress {
+  const fork = structuredClone(progress);
+  if (admitted.has(progress)) admitted.add(fork);
+  return fork;
+}
+
 export function reconcileClaudeCostState(
   capture: ClaudeCostCapture,
   dependencies: readonly SpendFileIndex[],
