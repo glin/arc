@@ -18340,10 +18340,11 @@ export class PanelProvider implements vscode.Disposable {
       if (sliceAt !== undefined) this.hostStepSince('promptAdmission:slice', sliceAt);
       sliceAt = undefined;
     };
-    const pause = async () => {
+    // Ends the slice and returns the wait itself, so the pass resumes in the turn of the immediate. Each call site starts
+    // the next slice as its first statement after the wait.
+    const pause = (): Promise<void> => {
       endSlice();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      sliceAt = clock();
+      return new Promise<void>((resolve) => setImmediate(resolve));
     };
     const timed = <T>(name: string, run: () => T): T => {
       const started = clock();
@@ -18406,6 +18407,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       if (work.sources >= 32 || work.reads >= 32 || work.bytes >= 256 * 1024) {
         await pause();
+        sliceAt = clock();
         work.sources = 0;
         work.reads = 0;
         work.bytes = 0;
@@ -18465,6 +18467,7 @@ export class PanelProvider implements vscode.Disposable {
           work.reads++;
           if (work.bytes >= 256 * 1024 || work.reads >= 32) {
             await pause();
+            sliceAt = clock();
             work.bytes = 0;
             work.sources = 0;
             work.reads = 0;
@@ -18477,6 +18480,7 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (work.sources >= 32) {
           await pause();
+          sliceAt = clock();
           work.sources = 0;
           work.reads = 0;
           work.bytes = 0;

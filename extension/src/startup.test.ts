@@ -30587,10 +30587,56 @@ test('a prompt pass times each slice between its waits as a step and adds the ti
     );
     // The source bound ends one slice, and the return ends the last.
     assert.ok(slices.filter(({ boundary }) => boundary === 'source').length >= 2, 'no slice ended at the source bound');
+    // The slices hold all the synchronous work of the pass: two stats and two scan steps of each session.
+    assert.equal(
+      slices.reduce((total, { durationMs }) => total + durationMs, 0),
+      40 * (2 * 2 + 2 * 3),
+      'the slices do not hold all the synchronous work of the pass',
+    );
   } finally {
     globalThis.setImmediate = immediate;
     spy?.mockRestore();
     counters?.dispose();
+  }
+});
+
+test('a prompt pass resumes in the turn of its wait, before a microtask that the wait queued after it', async () => {
+  const controller = new AbortController();
+  // The wait resolves, and then the refresh is aborted in a microtask queued after the resolution.
+  const immediate = globalThis.setImmediate;
+  globalThis.setImmediate = ((callback: (...args: unknown[]) => void, ...args: unknown[]) =>
+    immediate(() => {
+      callback(...args);
+      queueMicrotask(() => controller.abort());
+    })) as unknown as typeof setImmediate;
+  try {
+    const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
+      fs: { ...fs, statSync: () => ({ size: 1, mtimeMs: 1, dev: 1, ino: 1 }) },
+      humanPromptScanSteps: function* () {
+        yield 1;
+        return { bytes: 1, found: true, complete: true };
+      },
+      promptScanLists,
+    });
+    provider.humanScans = new Map();
+    // Each session counts two sources, so the bound of 32 sources makes the pass wait before the last of 17 sessions.
+    const sessions = Array.from({ length: 17 }, (_, index) => ({
+      file: `projects/${index}.jsonl`,
+      sessionId: `session-${index}`,
+      agent: 'claude',
+      size: 1,
+      mtimeMs: 1,
+      dev: 1,
+      ino: 1,
+    }));
+    const admitted = await within<unknown[]>(
+      provider.prepareHumanPrompts(sessions, true, controller.signal),
+      'the prompt pass never ended',
+    );
+    assert.equal(controller.signal.aborted, true, 'the pass never waited');
+    assert.equal(admitted.length, 17, 'the abort queued after the wait ran before the pass resumed');
+  } finally {
+    globalThis.setImmediate = immediate;
   }
 });
 
