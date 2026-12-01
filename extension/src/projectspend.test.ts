@@ -67,7 +67,7 @@ import {
   saveSpendLedgerAsync,
   snapshotSpendLedger,
   spendLedgerPieces,
-  SpendLedgerPathsChanged,
+  SpendLedgerDuplicatePath,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
   sessionRailFactsBySession,
@@ -1893,43 +1893,97 @@ function saveWithPauses(folder: string, files: SpendFileIndex[], shown: SpendFil
   });
 }
 
-test.each(['two records come to share one path', 'a display record comes to name another path'] as const)(
-  'a sliced ledger save stops and writes nothing when %s during it',
-  async (moment) => {
+test.each(['files', 'displayFiles'] as const)(
+  'a ledger save whose %s give two records one path refuses before its first text, in slices and in one call',
+  async (list) => {
     try {
       const links = linkedPaths();
       const folder = dir();
       const [first, second] = [path.join(folder, 'p.jsonl'), path.join(folder, 'q.jsonl')];
+      // Both raw paths resolve to the first file. Neither has a normalization before the save.
       links.set(normalizeWorkspace(first), first);
-      const present =
-        moment === 'two records come to share one path'
-          ? [spendRecord(first), spendRecord(second)]
-          : [spendRecord(first)];
-      // The display record has the path and the content of the present record in another object.
-      const shown = moment === 'two records come to share one path' ? present : [{ ...present[0] }];
-      for (const record of present) normalizeSpendFile(record.file);
-      let changed = false;
-      // The first pause comes after the walk read the path of the first record. A missing-source check then drops a
-      // normalization, and its path is now a link.
-      const saving = saveWithPauses(folder, present, shown, () => {
-        if (changed) return;
-        changed = true;
-        if (moment === 'two records come to share one path') {
-          links.set(normalizeWorkspace(second), first);
-          invalidateSpendFileNormalization(present[1].file);
-        } else {
-          links.set(normalizeWorkspace(first), second);
-          invalidateSpendFileNormalization(present[0].file);
-        }
-      });
-      await assert.rejects(within(saving, 'the save never ended'), SpendLedgerPathsChanged);
-      assert.equal(changed, true, 'no path changed during the save');
-      assert.deepEqual(fs.readdirSync(folder), [], 'the save that read two path views left a file');
+      links.set(normalizeWorkspace(second), first);
+      const one = { ...spendRecord('p.jsonl'), file: first };
+      const two = { ...spendRecord('q.jsonl'), file: second };
+      // The display list of the first case holds one of the two records, so only `files` repeats a path there.
+      const [present, shown] = list === 'files' ? [[one, two], [one]] : [[one], [one, two]];
+      saveSpendLedger(folder, 'one', [spendRecord(path.join(folder, 'kept.jsonl'))]);
+      const before = ledgerText(folder);
+      const snapshot = snapshotSpendLedger(present, shown);
+      const text: string[] = [];
+      assert.throws(() => {
+        for (const piece of spendLedgerPieces('one', snapshot)) if (piece !== null) text.push(piece);
+      }, SpendLedgerDuplicatePath);
+      assert.deepEqual(text, [], 'the refused save gave a text piece');
+      assert.throws(() => saveSpendLedger(folder, 'one', present, shown), SpendLedgerDuplicatePath);
+      await assert.rejects(
+        within(saveSpendLedgerAsync(folder, 'one', snapshot, { sliceMs: 0 }), 'the sliced save never ended'),
+        SpendLedgerDuplicatePath,
+      );
+      assert.equal(ledgerText(folder), before, 'a refused save changed the ledger on disk');
+      assert.deepEqual(
+        fs.readdirSync(folder).filter((name) => name.endsWith('.tmp')),
+        [],
+        'a refused save left a temporary',
+      );
     } finally {
       vi.restoreAllMocks();
     }
   },
 );
+
+test('a ledger save normalizes each raw path once and writes that path for each record of it in both lists', () => {
+  const calls = new Map<string, number>();
+  // Each later normalization of a raw path gives another path, as a link that changes during the save does.
+  const normalize = (file: string) => {
+    const call = (calls.get(file) ?? 0) + 1;
+    calls.set(file, call);
+    return `${file}#${call}`;
+  };
+  const walked = spendRecord('walked.jsonl');
+  // Another object of the same raw path with other content, so the display list holds it in full.
+  const revision = { ...walked, size: 20, mtimeMs: 2, offset: 20 };
+  const other = spendRecord('other.jsonl');
+  const snapshot = snapshotSpendLedger([walked, other], [revision, other]);
+  const ledger = JSON.parse(
+    [...spendLedgerPieces('one', snapshot, normalize)].filter((piece) => piece !== null).join(''),
+  );
+  assert.deepEqual([...calls.values()], [1, 1], 'the save normalized a raw path more than once');
+  assert.equal(ledger.files[0].file, `${walked.file}#1`);
+  assert.equal(ledger.displayFiles[0].file, `${walked.file}#1`, 'the display record took another path than the walk');
+  assert.deepEqual(ledger.displayFiles.slice(1), [1]);
+});
+
+test('a display record of the path of a present record serializes as its index while that path changes during the save', async () => {
+  try {
+    const links = linkedPaths();
+    const folder = dir();
+    const [file, moved] = [path.join(folder, 'p.jsonl'), path.join(folder, 'q.jsonl')];
+    links.set(normalizeWorkspace(file), file);
+    const present = [spendRecord(file)];
+    // The display record has the path and the content of the present record in another object.
+    const shown = [{ ...present[0] }];
+    const expected = dir();
+    saveSpendLedger(expected, 'one', present, shown);
+    let changed = false;
+    // The first pause comes after the walk read the path. A missing-source check then drops its normalization, and the
+    // path is now a link to another file.
+    await within(
+      saveWithPauses(folder, present, shown, () => {
+        if (changed) return;
+        changed = true;
+        links.set(normalizeWorkspace(present[0].file), moved);
+        invalidateSpendFileNormalization(present[0].file);
+      }),
+      'the save never ended',
+    );
+    assert.equal(changed, true, 'no path changed during the save');
+    assert.deepEqual(JSON.parse(ledgerText(folder)).displayFiles, [0], 'the display record was written in full');
+    assert.equal(ledgerText(folder), ledgerText(expected), 'the save did not write the ledger of its lists');
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 test('a sliced ledger save completes while each pause drops the normalization of a missing source', async () => {
   try {
@@ -1944,12 +1998,14 @@ test('a sliced ledger save completes while each pause drops the normalization of
     await assert.doesNotReject(
       within(
         saveWithPauses(folder, files, files, () => {
+          // An index step normalizes the missing source again, and its next check drops that value.
+          normalizeSpendFile(files[1].file);
           dropped++;
           invalidateSpendFileNormalization(files[1].file);
         }),
         'the save never ended',
       ),
-      'the save stopped although the missing source kept its path',
+      'the save stopped while the missing source kept its path',
     );
     assert.ok(dropped > 1, `the normalization dropped ${dropped} times`);
     assert.equal(ledgerText(folder), ledgerText(expected), 'the save did not write the ledger of its lists');

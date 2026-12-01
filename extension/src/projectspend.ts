@@ -994,19 +994,9 @@ export function normalizeSpendFile(file: string): string {
   return canonicalPath(file);
 }
 
-// The normalizations that each running ledger save watches: for each file whose normalization an invalidation dropped
-// during the save, every value that was dropped.
-const normalizationWatches = new Set<Map<string, Set<string>>>();
-
 export function invalidateSpendFileNormalization(file: string): void {
-  const dropped = canonicalPaths.get(file);
   if (canonicalPaths.delete(file)) {
     spendFileNormalizationGeneration++;
-    for (const watch of normalizationWatches) {
-      const values = watch.get(file) ?? new Set<string>();
-      values.add(dropped!);
-      watch.set(file, values);
-    }
   }
 }
 
@@ -2750,50 +2740,56 @@ export function snapshotSpendLedger(
   return { present, shown, held };
 }
 
-// The error of a ledger save whose file paths changed their normalization while it ran. The save then read two path
-// views, so it stops before its rename, as a stopped write does.
-export class SpendLedgerPathsChanged extends WriteAborted {}
-
-// The text of a saved ledger, piece by piece in file order. A null piece holds no text and marks the end of one step of
-// the walk before the text, so a caller that writes in slices can stop there.
-// A save reads one path view. When an invalidation drops the normalization of a file during the save, and the file now
-// normalizes to another value than a dropped one, the last step throws `SpendLedgerPathsChanged`. A missing source that
-// each refresh invalidates keeps its value, so its saves complete.
-export function* spendLedgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Generator<string | null, void> {
-  const dropped = new Map<string, Set<string>>();
-  normalizationWatches.add(dropped);
-  try {
-    yield* ledgerPieces(workspace, snapshot);
-    for (const [file, values] of dropped) {
-      const current = normalizeSpendFile(file);
-      for (const value of values) if (value !== current) throw new SpendLedgerPathsChanged();
-    }
-    yield ']}';
-  } finally {
-    normalizationWatches.delete(dropped);
+// The refusal of a ledger save whose lists give two records of one list the same normalized path. The loader rejects
+// such a ledger, so the save writes no text and leaves the file on disk as it is.
+export class SpendLedgerDuplicatePath extends Error {
+  constructor(list: 'files' | 'displayFiles') {
+    super(`The ledger lists two records of one path in ${list}.`);
   }
 }
 
-function* ledgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Generator<string | null, void> {
+// The text of a saved ledger, piece by piece in file order. A null piece holds no text and marks the end of one step of
+// the walk before the text, so a caller that writes in slices can stop there.
+// The walk before the text normalizes each raw path of both lists once, and the text reads only those paths. A save then
+// reads one path view, also when a normalization changes during the save. When that view gives two records of one list
+// the same path, the walk throws `SpendLedgerDuplicatePath` before the first text piece. `normalize` is the path rule.
+export function* spendLedgerPieces(
+  workspace: string,
+  snapshot: SpendLedgerSnapshot,
+  normalize: (file: string) => string = normalizeSpendFile,
+): Generator<string | null, void> {
   const { present, shown } = snapshot;
+  // The normalized path of each raw path of the save.
+  const paths = new Map<string, string>();
+  const pathOf = (record: SpendFileIndex): string => {
+    let normalized = paths.get(record.file);
+    if (normalized === undefined) {
+      normalized = normalize(record.file);
+      paths.set(record.file, normalized);
+    }
+    return normalized;
+  };
   const sameRecord = new Map<SpendFileIndex, number>();
   const samePath = new Map<string, number>();
-  // The normalized file of each present record, read once, so a path whose normalization changes during the save keeps
-  // the file of the walk.
-  const presentFiles: string[] = [];
   for (let at = 0; at < present.length; at++) {
     const record = present[at];
     if (!sameRecord.has(record)) {
       sameRecord.set(record, at);
     }
-    const normalizedFile = normalizeSpendFile(record.file);
-    presentFiles.push(normalizedFile);
-    if (!samePath.has(normalizedFile)) {
-      samePath.set(normalizedFile, at);
-    }
+    const normalizedFile = pathOf(record);
+    if (samePath.has(normalizedFile)) throw new SpendLedgerDuplicatePath('files');
+    samePath.set(normalizedFile, at);
     yield null;
   }
-  const checkpoint = (record: SpendFileIndex, normalizedFile = normalizeSpendFile(record.file)): SpendFileIndex => {
+  const shownPaths = new Set<string>();
+  for (const record of shown) {
+    const normalizedFile = pathOf(record);
+    if (shownPaths.has(normalizedFile)) throw new SpendLedgerDuplicatePath('displayFiles');
+    shownPaths.add(normalizedFile);
+    yield null;
+  }
+  const checkpoint = (record: SpendFileIndex): SpendFileIndex => {
+    const normalizedFile = paths.get(record.file)!;
     const state = withRetainedRequestEvents(record.parserState);
     const bounded =
       state === record.parserState && normalizedFile === record.file
@@ -2811,8 +2807,7 @@ function* ledgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Genera
       `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
       `,"files":[`
   );
-  for (let at = 0; at < present.length; at++)
-    yield (at ? ',' : '') + JSON.stringify(checkpoint(present[at], presentFiles[at]));
+  for (let at = 0; at < present.length; at++) yield (at ? ',' : '') + JSON.stringify(checkpoint(present[at]));
   yield '],"displayFiles":[';
   // Store display records as indexes when they match files by identity or by normalized path and serialized content.
   // Write differing records in full.
@@ -2824,14 +2819,13 @@ function* ledgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Genera
       yield separator + String(shared);
       continue;
     }
-    const found = samePath.get(normalizeSpendFile(record.file));
+    const found = samePath.get(paths.get(record.file)!);
     const text = JSON.stringify(checkpoint(record));
     const same =
-      found !== undefined &&
-      sameScalars(present[found], record) &&
-      JSON.stringify(checkpoint(present[found], presentFiles[found])) === text;
+      found !== undefined && sameScalars(present[found], record) && JSON.stringify(checkpoint(present[found])) === text;
     yield separator + (same ? String(found) : text);
   }
+  yield ']}';
 }
 
 // Saves the ledger in one synchronous call and returns the number of bytes written. A `meter` keeps the bytes of the
