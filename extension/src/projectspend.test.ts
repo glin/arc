@@ -145,9 +145,9 @@ import { STREAMED_WRITE_UNITS } from './atomicfile.ts';
 
 const dir = () => tempDir('project-spend-');
 
-// Fails with `message` when `wait` has not settled within five seconds.
+// Fails with `message` when `wait` has not settled within four seconds.
 function within<T>(wait: Promise<T>, message: string): Promise<T> {
-  const signal = AbortSignal.timeout(5_000);
+  const signal = AbortSignal.timeout(4_000);
   return Promise.race([
     wait,
     new Promise<never>((_, reject) =>
@@ -2021,32 +2021,36 @@ test.each(['settled', 'marked'] as const)(
     const failures: string[] = [];
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    const queue = new SpendLedgerSaveQueue({
-      save: () => held,
-      settled: () => {
-        if (call === 'settled') throw new Error('settled threw');
-      },
-      marked: () => {
-        if (call === 'marked') throw new Error('marked threw');
-      },
-      failed: (error) => failures.push(error instanceof Error ? error.message : String(error)),
-    });
-    queue.enqueue({
-      target: 'ledger.json',
-      directory: 'storage',
-      workspace: 'one',
-      snapshot: snapshotSpendLedger([]),
-      epoch: 0,
-      reason: 'quiet',
-      check: () => true,
-    });
-    // One more save is asked for while the first one runs, so the queue calls `marked` when it runs empty.
-    queue.ask('quiet');
-    const idle = queue.idle();
-    release();
-    await within(idle, `the idle wait never ended after the ${call} call threw`);
-    assert.deepEqual(failures, [`${call} threw`], `the queue did not report the error of its ${call} call`);
-    assert.equal(queue.busy, false);
+    try {
+      const queue = new SpendLedgerSaveQueue({
+        save: () => held,
+        settled: () => {
+          if (call === 'settled') throw new Error('settled threw');
+        },
+        marked: () => {
+          if (call === 'marked') throw new Error('marked threw');
+        },
+        failed: (error) => failures.push(error instanceof Error ? error.message : String(error)),
+      });
+      queue.enqueue({
+        target: 'ledger.json',
+        directory: 'storage',
+        workspace: 'one',
+        snapshot: snapshotSpendLedger([]),
+        epoch: 0,
+        reason: 'quiet',
+        check: () => true,
+      });
+      // One more save is asked for while the first one runs, so the queue calls `marked` when it runs empty.
+      queue.ask('quiet');
+      const idle = queue.idle();
+      release();
+      await within(idle, `the idle wait never ended after the ${call} call threw`);
+      assert.deepEqual(failures, [`${call} threw`], `the queue did not report the error of its ${call} call`);
+      assert.equal(queue.busy, false);
+    } finally {
+      release();
+    }
   },
 );
 
