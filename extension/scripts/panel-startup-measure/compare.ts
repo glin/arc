@@ -130,6 +130,8 @@ export const REPORT_ONLY = new Set([
   'spendLedgerSaveSliceMaxMs',
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
+// The gauges of the largest posted size of a worker message, by kind.
+const WORKER_MESSAGE_BYTES_PREFIX = 'workerMessageBytesMax:';
 export const REPORT_ONLY_PREFIXES = [
   'refreshMs:',
   'refreshMaxMs:',
@@ -141,6 +143,8 @@ export const REPORT_ONLY_PREFIXES = [
   ...PROCESS_START_COUNTER_PREFIXES,
   'processStartMaxMs:',
   STARTUP_HEAP_PREFIX,
+  'workerMessageWaitMaxMs:',
+  WORKER_MESSAGE_BYTES_PREFIX,
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -156,7 +160,7 @@ function kindOf(name: string): Kind {
     name.startsWith(STARTUP_HEAP_PREFIX) ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
-    : BYTES.has(name)
+    : BYTES.has(name) || name.startsWith(WORKER_MESSAGE_BYTES_PREFIX)
       ? 'bytes'
       : 'time';
 }
