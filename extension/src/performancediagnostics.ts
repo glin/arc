@@ -920,6 +920,11 @@ export class PanelPerformanceCounters {
     return this.now();
   }
 
+  // The clock of the counters, for a time that a caller measures and records as a gauge.
+  clockMs(): number {
+    return this.now();
+  }
+
   // One process start of `caller` ended. It counts under `processStart:<caller>`, adds its time to
   // `processStartMs:<caller>` and raises the gauge `processStartMaxMs:<caller>`. It is also the host step
   // `processStart:<caller>`.

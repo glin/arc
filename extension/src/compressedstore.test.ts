@@ -13,7 +13,9 @@ import {
   compressedEntryCurrent,
   compressedEntrySeed,
   compressedEntryVersions,
-  compressedFactsForHost,
+  compressedFactDisplay,
+  compressedFactsPost,
+  compressedPollItem,
   CompressedStoreFollower,
   CompressedStoreHolder,
   COMPRESSED_FACTS_VERSION,
@@ -159,7 +161,7 @@ test('a follower seeded with host offsets reads only the appended bytes and keep
   });
   const changed = await follower.poll();
   assert.deepEqual(
-    changed.map((entry) => entry.file),
+    changed.map((item) => item.entry.file),
     ['b.jsonl.zst'],
     'a seeded follower read the store from the start or let a lower rank through',
   );
@@ -264,7 +266,7 @@ test('a failed adoption from a later window never outranks a good one at the sam
     async () => {},
   );
   const followed = await follower.poll();
-  assert.equal(followed.find((item) => item.file === twin)?.adopted, true);
+  assert.equal(followed.find((item) => item.entry.file === twin)?.entry.adopted, true);
   // A takeover compacts the two segments and keeps the first-ranked entry.
   clock.advance(1);
   const compactor = make();
@@ -1162,7 +1164,7 @@ test('a follower reads only the bytes appended since its last poll and a compact
     async () => {},
   );
   assert.deepEqual(
-    (await follower.poll()).map((item) => item.file),
+    (await follower.poll()).map((item) => item.entry.file),
     ['a.jsonl.zst'],
   );
   const firstBytes = follower.bytesRead;
@@ -1170,7 +1172,7 @@ test('a follower reads only the bytes appended since its last poll and a compact
   const segment = names().find((name) => name.startsWith('segment-'))!;
   const grown = fs.statSync(path.join(directory, segment)).size;
   assert.deepEqual(
-    (await follower.poll()).map((item) => item.file),
+    (await follower.poll()).map((item) => item.entry.file),
     ['a2.jsonl.zst'],
     'the appended entry did not arrive',
   );
@@ -1189,7 +1191,7 @@ test('a follower reads only the bytes appended since its last poll and a compact
     .map((name) => fs.statSync(path.join(directory, name)).size)
     .reduce((sum, size) => sum + size, 0);
   assert.deepEqual(
-    (await follower.poll()).map((item) => item.file),
+    (await follower.poll()).map((item) => item.entry.file),
     ['b.jsonl.zst'],
     "the other window's entry did not arrive",
   );
@@ -1205,17 +1207,121 @@ test('a follower reads only the bytes appended since its last poll and a compact
     'the compaction did not run',
   );
   assert.deepEqual(
-    (await follower.poll()).map((item) => item.file).sort(),
+    (await follower.poll()).map((item) => item.entry.file).sort(),
     ['c.jsonl.zst', 'd.jsonl.zst'],
     'a compaction repeated a known entry',
   );
   third.dispose();
 });
 
+// A fact whose reducer state is large and recognizable, with UTF-8 text outside ASCII in its posted fields.
+const STATE_MARK = 'state-mark-é';
+function factWithState(file: string, overrides: Partial<CompressedFactEntry> = {}): CompressedFactEntry {
+  return entry(file, {
+    carriedName: { label: `name-é-${file}`, fullLabel: `full-é-${file}` },
+    spend: {
+      file,
+      buckets: [],
+      parserKind: 'codex',
+      parserState: {
+        recentRequestEvents: Array.from({ length: 50 }, () => `${STATE_MARK}${'x'.repeat(500)}`),
+        pendingOwnership: { turn: true },
+      },
+    } as unknown as SpendFileIndex,
+    ...overrides,
+  });
+}
+
+// The lines of each store file in reading order, as the test counts them.
+const storeLines = (directory: string) =>
+  fs
+    .readdirSync(directory)
+    .filter((name) => name.startsWith('segment-'))
+    .sort()
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(directory, name))
+        .toString('utf8')
+        .split('\n')
+        .filter((line) => line.length),
+    );
+
+test('a follower holds only the display entry of each fact, with the length of its stored line', async () => {
+  const directory = tempDir('store-follow-display-');
+  const write = (name: string, facts: object[]) =>
+    fs.writeFileSync(path.join(directory, name), facts.map((fact) => `${JSON.stringify(fact)}\n`).join(''));
+  write('segment-1-holder-0', [factWithState('b.jsonl.zst'), factWithState('a.jsonl.zst')]);
+  const follower = new CompressedStoreFollower(
+    directory,
+    () => null,
+    async () => {},
+  );
+  const check = (items: Awaited<ReturnType<CompressedStoreFollower['poll']>>, lines: string[]) => {
+    assert.deepEqual(
+      items.map((item) => item.entry.file),
+      lines.map((line) => (JSON.parse(line) as CompressedFactEntry).file),
+      'the items lost the store order',
+    );
+    for (const [at, item] of items.entries()) {
+      assert.equal(JSON.stringify(item).includes(STATE_MARK), false, `${item.entry.file} held the reducer state`);
+      assert.equal('parserState' in item.entry.spend!, false, item.entry.file);
+      assert.equal(item.entry.spend?.display.pendingOwnership, true, item.entry.file);
+      assert.equal(item.fullBytes, Buffer.byteLength(lines[at]), `${item.entry.file} counted another full length`);
+      assert.equal(
+        item.postedBytes,
+        Buffer.byteLength(JSON.stringify(item.entry)),
+        `${item.entry.file} counted another posted length`,
+      );
+    }
+  };
+  check(await follower.poll(), storeLines(directory));
+  // An append gives only the new fact.
+  write('segment-1-holder-1', [factWithState('c.jsonl.zst', { hash: 'é'.repeat(40) })]);
+  check(await follower.poll(), storeLines(directory).slice(2));
+  assert.deepEqual(await follower.poll(), [], 'an unchanged store gave an item');
+});
+
+test('a malformed old line keeps its row and the rows after it', async () => {
+  const directory = tempDir('store-follow-malformed-');
+  const shapes: Record<string, unknown>[] = [
+    { spend: 'text' },
+    { spend: 7 },
+    { spend: [1, 'two'] },
+    { spend: null },
+    { spend: { file: 'x', buckets: [], parserState: null } },
+    { spend: { file: 'x', buckets: [], display: { pendingOwnership: 'yes' }, parserState: {} } },
+    { spend: { file: 'x', buckets: [], parserState: { pendingRequests: { t: null } } } },
+    { title: { label: 'x', fullLabel: 'x', stats: { turns: null } } },
+  ];
+  const facts = [
+    entry('first.jsonl.zst'),
+    ...shapes.map((shape, at) => ({ ...entry(`malformed-${at}.jsonl.zst`), ...shape })),
+    entry('last.jsonl.zst'),
+  ];
+  fs.writeFileSync(
+    path.join(directory, 'segment-1-holder-0'),
+    facts.map((fact) => `${JSON.stringify(fact)}\n`).join(''),
+  );
+  const follower = new CompressedStoreFollower(
+    directory,
+    () => null,
+    async () => {},
+  );
+  assert.deepEqual(
+    (await follower.poll()).map((item) => item.entry.file),
+    facts.map((fact) => fact.file),
+    'a malformed line lost its row or a later row',
+  );
+  assert.deepEqual(await follower.poll(), [], 'an unchanged store gave an item');
+});
+
 test('successive load batches wait one second between posts', async () => {
   vi.useFakeTimers();
   try {
-    const big = (name: string) => entry(name, { threadId: 'x'.repeat(3 * 1024 * 1024) });
+    const big = (name: string) => {
+      const full = entry(name, { threadId: 'x'.repeat(3 * 1024 * 1024) });
+      return compressedPollItem(full, Buffer.byteLength(JSON.stringify(full)));
+    };
     const posted: string[][] = [];
     const answer = postCompressedBatches([big('a'), big('b'), big('c')], new AbortController().signal, (batch) =>
       posted.push(batch.entries.map((item) => item.file)),
@@ -1231,6 +1337,56 @@ test('successive load batches wait one second between posts', async () => {
       (await answer).entries.map((item) => item.file),
       ['c'],
       'the last batch was not left for the reply',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a load batch holds at most 4 MiB of posted JSON, or one larger item alone', async () => {
+  vi.useFakeTimers();
+  try {
+    const MiB = 1024 * 1024;
+    // Each item is 3 MiB as stored and 1.5 MiB as posted. One item is 5 MiB as posted.
+    const item = (name: string, postedBytes = 1.5 * MiB) => ({
+      entry: compressedFactDisplay(entry(name)),
+      fullBytes: 3 * MiB,
+      postedBytes,
+    });
+    const items = [item('a'), item('b'), item('large', 5 * MiB), item('c'), item('d'), item('e')];
+    const posted: { files: string[]; at: number; postedBytes: number }[] = [];
+    const answer = postCompressedBatches(items, new AbortController().signal, (batch) =>
+      posted.push({ files: batch.entries.map((one) => one.file), at: Date.now(), postedBytes: batch.postedBytes }),
+    );
+    const started = Date.now();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(
+      posted.map((post) => post.files),
+      [['a', 'b']],
+      'the first post did not take two items of 1.5 MiB',
+    );
+    await vi.advanceTimersByTimeAsync(999);
+    assert.equal(posted.length, 1, 'a second post came before one second passed');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.deepEqual(
+      posted.map((post) => [post.files, post.at - started, post.postedBytes]),
+      [
+        [['a', 'b'], 0, 3 * MiB],
+        [['large'], 1_000, 5 * MiB],
+      ],
+      'the large item did not go alone at one second',
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.deepEqual(
+      posted.map((post) => post.files),
+      [['a', 'b'], ['large'], ['c', 'd']],
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    const last = await answer;
+    assert.deepEqual(
+      [last.entries.map((one) => one.file), last.fullBytes, last.postedBytes],
+      [['e'], 3 * MiB, 1.5 * MiB],
+      'the last group was not left for the reply',
     );
   } finally {
     vi.useRealTimers();
@@ -1283,7 +1439,7 @@ test('the posted bytes of an old entry with an empty spend value equal the JSON 
     }),
   ];
   const json = (held: readonly object[]) => held.map((one) => Buffer.byteLength(JSON.stringify(one)));
-  const posted = compressedFactsForHost(entries, json(entries));
+  const posted = compressedFactsPost(entries.map((one, at) => compressedPollItem(one, json(entries)[at])));
   const sum = (lengths: number[]) => lengths.reduce((total, length) => total + length, 0);
   assert.deepEqual(
     [posted.fullBytes, posted.postedBytes],

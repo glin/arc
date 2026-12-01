@@ -85,43 +85,54 @@ export function compressedFactDisplay(entry: CompressedFactEntry): CompressedFac
   return spend ? { ...rest, spend: spendDisplayRecord(spend) } : rest;
 }
 
-// Entries in display form and their sizes as JSON: `fullBytes` as the worker holds them and `postedBytes` as it posts
-// them.
+// Entries in display form and their sizes as JSON in UTF-8 bytes: `fullBytes` as the store lines hold them and
+// `postedBytes` as the worker posts them.
 export interface CompressedFactsPost {
   entries: CompressedFactDisplay[];
   fullBytes: number;
   postedBytes: number;
 }
 
-const STATE_KEY_BYTES = Buffer.byteLength('"parserState":,');
-const DISPLAY_KEY_BYTES = Buffer.byteLength('"display":,');
-const SPEND_KEY_BYTES = Buffer.byteLength('"spend":,');
+// One entry in display form, as the worker holds it until it posts it. `fullBytes` is the length of its store line
+// without the line break, and `postedBytes` the length of the display entry as JSON.
+export interface CompressedPollItem {
+  entry: CompressedFactDisplay;
+  fullBytes: number;
+  postedBytes: number;
+}
 
-// The display form of each entry and the byte counts. `lengths` holds the size of each full entry, which the batching
-// measured. The posted size of an entry is its full size, less the reducer state with its key, plus the display values
-// with theirs. An old entry with an empty spend value posts without that value and its key. Only the reducer state and
-// the display values serialize again.
-export function compressedFactsForHost(
-  entries: readonly CompressedFactEntry[],
-  lengths: readonly number[],
-): CompressedFactsPost {
+// The item of one entry. The caller passes the length of the stored line, so only the display entry serializes.
+export function compressedPollItem(entry: CompressedFactEntry, fullBytes: number): CompressedPollItem {
+  const display = compressedFactDisplay(entry);
+  return { entry: display, fullBytes, postedBytes: Buffer.byteLength(JSON.stringify(display)) };
+}
+
+// The entries of the items and the sums of their sizes.
+export function compressedFactsPost(items: readonly CompressedPollItem[]): CompressedFactsPost {
   let fullBytes = 0;
   let postedBytes = 0;
-  const posted = entries.map((entry, at) => {
-    const display = compressedFactDisplay(entry);
-    fullBytes += lengths[at];
-    postedBytes += lengths[at];
-    if (entry.spend && display.spend) {
-      const state = JSON.stringify(entry.spend.parserState) as string | undefined;
-      if (state !== undefined) postedBytes -= STATE_KEY_BYTES + Buffer.byteLength(state);
-      postedBytes += DISPLAY_KEY_BYTES + Buffer.byteLength(JSON.stringify(display.spend.display));
-    } else if (entry.spend !== undefined && !display.spend) {
-      const empty = JSON.stringify(entry.spend) as string | undefined;
-      if (empty !== undefined) postedBytes -= SPEND_KEY_BYTES + Buffer.byteLength(empty);
-    }
-    return display;
-  });
-  return { entries: posted, fullBytes, postedBytes };
+  for (const item of items) {
+    fullBytes += item.fullBytes;
+    postedBytes += item.postedBytes;
+  }
+  return { entries: items.map((item) => item.entry), fullBytes, postedBytes };
+}
+
+// The number of leading items that one batch takes: items up to `bytes` of the given size, or one larger item alone.
+export function compressedBatchLength<Item>(
+  items: Iterable<Item>,
+  size: (item: Item) => number,
+  bytes = COMPRESSED_BATCH_BYTES,
+): number {
+  let taken = 0;
+  let total = 0;
+  for (const item of items) {
+    const length = size(item);
+    if (taken && total + length > bytes) break;
+    taken++;
+    total += length;
+  }
+  return taken;
 }
 
 export interface CompressedStorePaths {
@@ -461,7 +472,7 @@ interface RankFields {
   nameOnly?: boolean;
 }
 
-function rankFields(entry: CompressedFactEntry): RankFields {
+function rankFields(entry: RankFields): RankFields {
   return {
     file: entry.file,
     pairKey: entry.pairKey,
@@ -507,8 +518,24 @@ export function compareRankedEntries(
   right: RankedEntry,
   stat: { size: number; mtimeMs: number } | null,
 ): number {
-  const a = left.entry;
-  const b = right.entry;
+  const fields = compareRankFields(left.entry, right.entry, stat);
+  if (fields) return fields;
+  if (left.epoch !== right.epoch) return left.epoch - right.epoch;
+  if (left.token !== right.token) return left.token > right.token ? 1 : -1;
+  return left.seq - right.seq || left.offset - right.offset;
+}
+
+// True when `later`, a line written after `earlier` was read, ranks first or ties it, because a later line wins a tie.
+export function compressedLaterEntryRanks(
+  later: RankFields,
+  earlier: RankFields,
+  stat: { size: number; mtimeMs: number } | null,
+): boolean {
+  return compareRankFields(rankFields(later), rankFields(earlier), stat) >= 0;
+}
+
+// The part of the merge ranking that reads the fields of the entries and not their place in the store.
+function compareRankFields(a: RankFields, b: RankFields, stat: { size: number; mtimeMs: number } | null): number {
   const version =
     Number(a.factsVersion === COMPRESSED_FACTS_VERSION) - Number(b.factsVersion === COMPRESSED_FACTS_VERSION);
   if (version) return version;
@@ -523,11 +550,7 @@ export function compareRankedEntries(
   if (decoded) return decoded;
   const withFacts = (entry: RankFields) => (entry.adoptionFailed || entry.nameOnly ? 0 : 1);
   // An `unreadable` entry with no facts carries `nameOnly`, so this rank also orders it below an entry with facts.
-  const facts = withFacts(a) - withFacts(b);
-  if (facts) return facts;
-  if (left.epoch !== right.epoch) return left.epoch - right.epoch;
-  if (left.token !== right.token) return left.token > right.token ? 1 : -1;
-  return left.seq - right.seq || left.offset - right.offset;
+  return withFacts(a) - withFacts(b);
 }
 
 interface StoreView {
@@ -651,40 +674,19 @@ function* storeReadSteps(
   return { entries, names };
 }
 
-// One batch and the size of each of its entries as JSON.
-export interface CompressedEntryBatch {
-  entries: CompressedFactEntry[];
-  lengths: number[];
-}
-
-// Split entries into batches of at most `bytes`. A single larger record forms its own batch.
-export function sizedCompressedEntryBatches(
-  entries: readonly CompressedFactEntry[],
-  bytes = COMPRESSED_BATCH_BYTES,
-): CompressedEntryBatch[] {
-  const batches: CompressedEntryBatch[] = [];
-  let current: CompressedEntryBatch = { entries: [], lengths: [] };
-  let size = 0;
-  for (const entry of entries) {
-    const length = Buffer.byteLength(JSON.stringify(entry));
-    if (current.entries.length && size + length > bytes) {
-      batches.push(current);
-      current = { entries: [], lengths: [] };
-      size = 0;
-    }
-    current.entries.push(entry);
-    current.lengths.push(length);
-    size += length;
-  }
-  if (current.entries.length) batches.push(current);
-  return batches;
-}
-
+// Split entries into batches of at most `bytes` of JSON. A single larger record forms its own batch.
 export function compressedEntryBatches(
   entries: readonly CompressedFactEntry[],
   bytes = COMPRESSED_BATCH_BYTES,
 ): CompressedFactEntry[][] {
-  return sizedCompressedEntryBatches(entries, bytes).map((batch) => batch.entries);
+  const lengths = entries.map((entry) => Buffer.byteLength(JSON.stringify(entry)));
+  const batches: CompressedFactEntry[][] = [];
+  for (let at = 0; at < entries.length;) {
+    const length = compressedBatchLength(lengths.slice(at), (bytesOf) => bytesOf, bytes);
+    batches.push(entries.slice(at, at + length));
+    at += length;
+  }
+  return batches;
 }
 
 // The line that starts at `offset`, or null when it has no line break. A file that cannot be read throws.
@@ -801,13 +803,14 @@ export class CompressedStoreFollower {
     return this.seeds;
   }
 
-  // The entries that are new or changed since the last poll.
-  async poll(): Promise<CompressedFactEntry[]> {
+  // The entries that are new or changed since the last poll, in display form. The follower keeps no full entry after
+  // the read of its line.
+  async poll(): Promise<CompressedPollItem[]> {
     const names = listDirectory(this.directory);
     const view = storeView(this.directory, names);
     const present = new Set(names);
     for (const name of this.consumed.keys()) if (!present.has(name)) this.consumed.delete(name);
-    const changed = new Map<string, CompressedFactEntry>();
+    const changed = new Map<string, CompressedPollItem>();
     for (const input of view.inputs) {
       if (this.readInput(input, changed)) await this.yieldStep();
     }
@@ -815,7 +818,7 @@ export class CompressedStoreFollower {
   }
 
   // True when the input had new bytes.
-  private readInput(input: StoreName, changed: Map<string, CompressedFactEntry>): boolean {
+  private readInput(input: StoreName, changed: Map<string, CompressedPollItem>): boolean {
     const file = path.join(this.directory, input.name);
     let size: number;
     try {
@@ -840,7 +843,7 @@ export class CompressedStoreFollower {
           end = offset + line.length + 1;
           const entry = parseEntry(line.toString('utf8'));
           if (!entry || !readableFactsVersion(entry.factsVersion)) return;
-          this.rank(entry, input, offset, changed);
+          this.rank(entry, line.length, input, offset, changed);
         },
         openForRead,
         consumed,
@@ -852,11 +855,14 @@ export class CompressedStoreFollower {
     return true;
   }
 
+  // A winning line with a new mark becomes a poll item before the follower records its mark and seed. `fullBytes` is
+  // the length of the line without its line break.
   private rank(
     entry: CompressedFactEntry,
+    fullBytes: number,
     input: StoreName,
     offset: number,
-    changed: Map<string, CompressedFactEntry>,
+    changed: Map<string, CompressedPollItem>,
   ): void {
     const ranked: RankedEntry = {
       entry: rankFields(entry),
@@ -869,30 +875,37 @@ export class CompressedStoreFollower {
     const held = this.best.get(entry.file);
     if (held && compareRankedEntries(ranked, held.ranked, this.statOf(entry.file)) <= 0) return;
     const mark = compressedEntryMark(entry);
+    const item = held?.mark === mark ? null : compressedPollItem(entry, fullBytes);
     this.best.set(entry.file, { ranked, mark });
     this.seeds.set(entry.file, compressedEntrySeed(entry));
-    if (held?.mark !== mark) changed.set(entry.file, entry);
+    if (item) changed.set(entry.file, item);
   }
 }
 
-// Post entries as batches of at most 4 MiB of full entries, at most one batch per second. Each batch goes in display
-// form. The last batch stays for the reply.
+// Post items as batches of at most 4 MiB of posted JSON, or one larger item alone, at most one batch per second. The
+// last batch stays for the reply. `keep` runs right before each post and before the reply, and an item it refuses
+// leaves its batch.
 export async function postCompressedBatches(
-  entries: readonly CompressedFactEntry[],
+  items: readonly CompressedPollItem[],
   signal: AbortSignal,
   post: (batch: CompressedFactsPost) => void,
   wait: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  keep: (item: CompressedPollItem) => boolean = () => true,
 ): Promise<CompressedFactsPost> {
-  const batches = sizedCompressedEntryBatches(entries);
+  const batches: CompressedPollItem[][] = [];
+  for (let at = 0; at < items.length;) {
+    const length = compressedBatchLength(items.slice(at), (item) => item.postedBytes);
+    batches.push(items.slice(at, at + length));
+    at += length;
+  }
   for (let at = 0; at < batches.length - 1 && !signal.aborted; at++) {
-    post(compressedFactsForHost(batches[at].entries, batches[at].lengths));
+    const kept = batches[at].filter(keep);
+    if (kept.length) post(compressedFactsPost(kept));
     await wait(COMPRESSED_BATCH_INTERVAL_MS);
   }
   const last = batches.at(-1);
-  return signal.aborted || !last
-    ? { entries: [], fullBytes: 0, postedBytes: 0 }
-    : compressedFactsForHost(last.entries, last.lengths);
+  return compressedFactsPost(signal.aborted || !last ? [] : last.filter(keep));
 }
 
 export interface CompressedStoreOptions {

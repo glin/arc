@@ -18,22 +18,28 @@ import {
 } from './codex';
 import { readCompressedFirstRecord, streamCompressedRollout, type CompressedStreamRead } from './compressedrollouts';
 import {
-  COMPRESSED_BATCH_BYTES,
   COMPRESSED_ENTRY_TITLE_BYTES,
   boundedCompressedEntry,
-  sizedCompressedEntryBatches,
+  compressedBatchLength,
   compressedEntryCurrent,
   compressedEntrySame,
   compressedEntrySeed,
   compressedEntryVersions,
+  compressedFactsPost,
+  compressedLaterEntryRanks,
   compressedOpeningEntry,
   compressedPairKey,
+  compressedPollItem,
+  compressedStoreLine,
   compressedTitleCurrent,
   readCompressedStoreInSteps,
   sessionKeyOf,
   withKeptUndercount,
   type CompressedEntrySeed,
   type CompressedFactEntry,
+  type CompressedFactsPost,
+  type CompressedPollItem,
+  type CompressedStoredLine,
   type CompressedStoreHolder,
 } from './compressedstore';
 import type { DerivedTitleEntry } from './derivedcache';
@@ -327,12 +333,8 @@ export function compressedFactsFromDerivation(
   };
 }
 
-// `lengths` holds the size of each entry as JSON.
-export interface CompressedBackfillBatch {
-  entries: CompressedFactEntry[];
-  lengths: number[];
-  backfillMs: number;
-}
+// A batch of the backfill in display form, with the active slice time since the last batch.
+export type CompressedBackfillBatch = CompressedFactsPost & { backfillMs: number };
 
 export interface CompressedBackfillOptions {
   facts: CompressedStoreHolder;
@@ -386,7 +388,11 @@ export class CompressedBackfill {
   private inFolders: (cwd: string) => boolean;
   private rootsKey: string;
   private decoding: { file: string; controller: AbortController } | null = null;
-  private readonly outbox = new Map<string, CompressedFactEntry>();
+  private readonly outbox = new Map<string, CompressedPollItem>();
+  // The number of batches that the backfill posted, and for each path the number of the last batch that carried it and
+  // the entry that batch carried.
+  private flushCount = 0;
+  private readonly flushed = new Map<string, { flush: number; entry: CompressedEntrySeed }>();
   private cancelFlush: (() => void) | null = null;
   private cancelReplan: (() => void) | null = null;
   private turnEnded: (() => void) | null = null;
@@ -492,10 +498,27 @@ export class CompressedBackfill {
   }
 
   // True for the line of an entry that a batch already carried to the host. An entry that waits for its batch stays in a
-  // load reply, so the offsets of that reply cover only entries that reach the host.
-  published(entry: CompressedFactEntry): boolean {
+  // load reply. The offsets of that reply cover entries that reach the host, and entries that a newer batch replaced.
+  published(entry: CompressedEntrySeed): boolean {
     const held = this.results.get(entry.file);
     return !!held && !this.outbox.has(entry.file) && compressedEntrySame(held, entry);
+  }
+
+  // The number of batches posted so far. A load reads it before its poll.
+  get flushes(): number {
+    return this.flushCount;
+  }
+
+  // True when a batch after batch number `since` carried another revision of the entry's path that ranks first or ties
+  // it. The host takes any revision with another mark, so a load leaves the entry out and the newer row stays.
+  replaced(entry: CompressedEntrySeed, since: number): boolean {
+    const carried = this.flushed.get(entry.file);
+    return (
+      !!carried &&
+      carried.flush > since &&
+      !compressedEntrySame(carried.entry, entry) &&
+      compressedLaterEntryRanks(carried.entry, entry, this.statOf(entry.file))
+    );
   }
 
   private factsOf(file: string): CompressedEntrySeed | undefined {
@@ -890,14 +913,18 @@ export class CompressedBackfill {
       previous = stored.get(next.file) ?? previous;
     }
     const entry = boundedCompressedEntry(withKeptUndercount(previous, next));
-    const [written] = await this.options.facts.append([entry]);
+    let stored: CompressedStoredLine | undefined;
+    const [written] = await this.options.facts.append([entry], undefined, (line) => (stored = line));
     // An entry that did not reach the disk plans its name again.
     if (!written && !(await this.options.facts.durable([entry]))) {
       this.dirty = true;
       return false;
     }
     this.results.set(entry.file, compressedEntrySeed(entry));
-    this.outbox.set(entry.file, entry);
+    // The batch carries the display form. The writer measured the stored line, and a writer that gave no line has it
+    // measured here. `bytes` counts the line break.
+    const line = stored ?? compressedStoreLine(entry);
+    this.outbox.set(entry.file, compressedPollItem(line.entry, line.bytes - 1));
     // A held opening of this revision needs no second write.
     const held = this.openingEntries.get(entry.file);
     const openingWritten =
@@ -919,19 +946,23 @@ export class CompressedBackfill {
     });
   }
 
-  // At most one batch per second, of 4 MiB or one larger record.
+  // At most one batch per second, of 4 MiB of stored lines or one larger record. The walk stops at the first boundary.
   private flush(): void {
     if (!this.outbox.size || this.disposed) return;
     if (this.cancelFlush || this.now() < this.lastFlush + BATCH_INTERVAL_MS) return this.armFlush();
-    const [{ entries: batch, lengths }] = sizedCompressedEntryBatches(
-      [...this.outbox.values()],
-      COMPRESSED_BATCH_BYTES,
-    );
-    for (const entry of batch) this.outbox.delete(entry.file);
+    const length = compressedBatchLength(this.outbox.values(), (item) => item.fullBytes);
+    const batch: CompressedPollItem[] = [];
+    for (const [file, item] of this.outbox) {
+      if (batch.length === length) break;
+      batch.push(item);
+      this.outbox.delete(file);
+    }
     this.lastFlush = this.now();
+    const flush = ++this.flushCount;
+    for (const item of batch) this.flushed.set(item.entry.file, { flush, entry: compressedEntrySeed(item.entry) });
     const backfillMs = Math.round(this.unpostedMs);
     this.unpostedMs -= backfillMs;
-    this.options.post({ entries: batch, lengths, backfillMs });
+    this.options.post({ ...compressedFactsPost(batch), backfillMs });
     this.armFlush();
   }
 }
