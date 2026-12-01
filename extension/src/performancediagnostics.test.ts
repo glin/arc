@@ -12,7 +12,6 @@ import {
   DISPATCH_ROOT_RECORDS,
   gcPauseKind,
   LOOP_DELAY_PERIOD_MS,
-  LOOP_DELAY_STEP_NAMES,
   PanelPerformanceCounters,
   PerformanceDiagnosticState,
   type PerformanceDiagnosticsFailure,
@@ -224,7 +223,6 @@ test('the startup block holds the host heap at the first occurrence of each stag
 });
 
 test('the startup block holds the peak heap of the ticks and one settled reading a minute after the first complete render', () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const mib = 1024 * 1024;
   let heap = 100 * mib;
   let clock = 0;
@@ -247,24 +245,33 @@ test('the startup block holds the peak heap of the ticks and one settled reading
     reads++;
     return { sessions, worker: { observed: { heapUsed: 50 * mib, heapLimit: 2_048 * mib }, ageSinceReceiptMs: 1_500 } };
   };
-  // Each timer of the settled delay is recorded when it is armed and when it is unref'd.
-  const fakeSetTimeout = globalThis.setTimeout;
   const settledTimers: string[] = [];
-  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
-    const handle = fakeSetTimeout(callback, ms);
-    if (ms !== STARTUP_SETTLED_MS) return handle;
-    settledTimers.push('armed');
-    const unref = handle.unref.bind(handle);
-    handle.unref = () => {
-      settledTimers.push('unref');
-      return unref();
-    };
-    return handle;
-  }) as unknown as typeof setTimeout;
-  const counters = new PanelPerformanceCounters(0, 'settled-heap', undefined, () => clock, histogram(), samplers);
-  const disposed = new PanelPerformanceCounters(0, 'settled-disposed', undefined, () => clock, histogram(), samplers);
-  const renderedLate = new PanelPerformanceCounters(0, 'settled-late', undefined, () => clock, histogram(), samplers);
+  let fakeSetTimeout: typeof setTimeout | undefined;
+  const built: PanelPerformanceCounters[] = [];
+  const build = (name: string) => {
+    const made = new PanelPerformanceCounters(0, name, undefined, () => clock, histogram(), samplers);
+    built.push(made);
+    return made;
+  };
   try {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    // Each timer of the settled delay is recorded when it is armed and when it is unref'd.
+    const faked = globalThis.setTimeout;
+    fakeSetTimeout = faked;
+    globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+      const handle = faked(callback, ms);
+      if (ms !== STARTUP_SETTLED_MS) return handle;
+      settledTimers.push('armed');
+      const unref = handle.unref.bind(handle);
+      handle.unref = () => {
+        settledTimers.push('unref');
+        return unref();
+      };
+      return handle;
+    }) as unknown as typeof setTimeout;
+    const counters = build('settled-heap');
+    const disposed = build('settled-disposed');
+    const renderedLate = build('settled-late');
     counters.readSettledFrom(source);
     counters.startLoopDelayTimer();
     // The peak follows the highest reading of the ticks.
@@ -320,10 +327,8 @@ test('the startup block holds the peak heap of the ticks and one settled reading
     advance(60_000);
     assert.deepEqual([reads, renderedLate.snapshot().startup?.settled], [0, undefined]);
   } finally {
-    globalThis.setTimeout = fakeSetTimeout;
-    counters.dispose();
-    disposed.dispose();
-    renderedLate.dispose();
+    if (fakeSetTimeout) globalThis.setTimeout = fakeSetTimeout;
+    for (const made of built) made.dispose();
     vi.useRealTimers();
   }
 });
@@ -1195,19 +1200,20 @@ test('a late tick sums the steps of names past its bound under other, and counts
   try {
     clock.at += LOOP_DELAY_PERIOD_MS + 500;
     // The first names fill the map with steps of 1 ms. The steps of the later names take 100 ms each.
+    const bound = 32;
     const names = 40;
     for (let index = 0; index < names; index++)
       counters.hostStep(`webviewMessage:type-${index}`, () => {
-        clock.at += index < LOOP_DELAY_STEP_NAMES ? 1 : 100;
+        clock.at += index < bound ? 1 : 100;
       });
     const held = (counters as unknown as { overdueStepNames: Map<string, unknown> }).overdueStepNames.size;
-    assert.ok(held <= LOOP_DELAY_STEP_NAMES + 1, `one tick held ${held} step names`);
+    assert.ok(held <= bound + 1, `one tick held ${held} step names`);
     advance(LOOP_DELAY_PERIOD_MS);
     const [delay] = largest();
-    const later = names - LOOP_DELAY_STEP_NAMES;
+    const later = names - bound;
     assert.deepEqual(
       [delay.stepCount, delay.stepTotalMs, delay.stepNames[0]],
-      [names, LOOP_DELAY_STEP_NAMES + later * 100, { name: 'other', count: later, totalMs: later * 100 }],
+      [names, bound + later * 100, { name: 'other', count: later, totalMs: later * 100 }],
     );
   } finally {
     done();

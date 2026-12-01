@@ -3049,15 +3049,36 @@ test('worker message wait and size gauges and the settled and peak heap report w
     assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
   }
   // The work counters of the waits, the worker starts and the prompt admission times reach no row that gates.
-  const work = {
-    'workerMessageWait:metadata': 2,
-    'workerMessageWaitMs:metadata': 80,
+  // Each kind that the host records has a count and a total of its waits.
+  const kinds = [
+    'compressedFacts',
+    'compressedStoreWrite',
+    'compressedDecode',
+    'dispatchSpend',
+    'repeatedCoverage',
+    'metadata',
+    'unknown',
+  ];
+  const work: Record<string, number> = {
+    ...Object.fromEntries(
+      kinds.flatMap((kind) => [
+        [`workerMessageWait:${kind}`, 2],
+        [`workerMessageWaitMs:${kind}`, 80],
+      ]),
+    ),
     workerMessageWaitSkew: 1,
     workerStarts: 1,
     'promptAdmission:statMs': 40,
     'promptAdmission:readMs': 60,
   };
   const counted = soakMeasures({ counters: { work } });
+  assert.deepEqual(
+    Object.keys(counted).filter(
+      (name) => name.startsWith('workerMessageWait:') || name.startsWith('workerMessageWaitMs:'),
+    ),
+    [],
+    'a work counter of the waits of one kind became a measure',
+  );
   assert.deepEqual(
     compareResults([runnerResult()], [runnerResult(counted)])
       .filter((row) => Object.hasOwn(work, row.name) && !row.reportOnly)
@@ -19658,14 +19679,21 @@ test('a poll times its spend rebuild, its session list post and its backstop, an
     };
   };
   for (const method of ['settleCompressedSpend', 'postRail', 'refreshFrom']) observe(provider, method);
-  for (const method of ['read', 'readOne'])
-    observe(provider.metadataCacheFigures, method, `metadataCacheFigures.${method}`);
+  // The step holds two readers: the stat figures and the cache figures.
+  const readers = ['metadataStatFigures', 'metadataCacheFigures'];
+  for (const reader of readers)
+    for (const method of ['read', 'readOne']) observe(provider[reader], method, `${reader}.${method}`);
   const names = () => steps.mock.calls.map(([name]) => name);
   try {
     await within(start(), 'the start refresh never ended');
     assert.ok(names().includes('metadataFigures'), 'the catalog refresh recorded no metadataFigures step');
-    const figures = ran.filter(([label]) => label.startsWith('metadataCacheFigures.'));
+    const figures = ran.filter(([label]) => readers.some((reader) => label.startsWith(`${reader}.`)));
     assert.ok(figures.length > 0, 'the catalog refresh read no metadata figures');
+    for (const reader of readers)
+      assert.ok(
+        figures.some(([label]) => label.startsWith(`${reader}.`)),
+        `the catalog refresh never read ${reader}`,
+      );
     assert.deepEqual(
       figures.filter(([, step]) => step !== 'metadataFigures'),
       [],
