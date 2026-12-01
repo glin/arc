@@ -30819,6 +30819,60 @@ test.each(['no rename', 'a held rename'] as const)(
   },
 );
 
+test('a rename that fails after the ledger bound while the opening seed holds the partition leaves its lists to the final write', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  let provider: any;
+  const rename = gate.holdRename();
+  const seed = heldFileCall();
+  try {
+    const storage = tempDir('ledger-seed-failed-rename-');
+    provider = ledgerSaveProvider(storage, gate, ['closed']);
+    const partition = new WorkspaceCachePartition(
+      tempDir('ledger-partition-'),
+      normalizedWorkspaceIdentity(['project']),
+    );
+    provider.workspaceCache = partition;
+    const close = vi.spyOn(partition, 'close');
+    // The migration waits for an opening seed whose save runs at the shutdown and ends when the test releases it.
+    provider.derivedMigrationNeedsOpenings = true;
+    provider.derivedMigrationPending = true;
+    provider.codexOpenings = {
+      seedPersisted: false,
+      saving: true,
+      write() {},
+      dispose() {},
+      close() {
+        return seed.released.then(() => (this.seedPersisted = true));
+      },
+    };
+    provider.writeDerivedCache = () => partition.write(() => {}, provider.cacheShutdownFlushing);
+    saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
+    const before = savedLedger(storage);
+    const lists = owedLedgerLists(provider, 2);
+    provider.flushProjectSpendSave();
+    await within(rename.reached, 'the save never reached its rename');
+    const closing = provider.closed();
+    provider.dispose();
+    // The bound of the ledger wait passes while the opening seed still holds the partition.
+    await vi.advanceTimersByTimeAsync(SPEND_LEDGER_SHUTDOWN_MS);
+    assert.equal(close.mock.calls.length, 0, 'the partition closed while the opening seed held it');
+    gate.failRenames = 1;
+    rename.release();
+    await within(provider.spendLedgerSaves.idle(), 'the failed rename never ended');
+    assert.deepEqual(savedLedger(storage), before, 'a final write ran while the opening seed held the partition');
+    seed.release();
+    await within(closing, 'the shutdown wait did not end after the opening seed landed');
+    assert.deepEqual(savedLedger(storage), lists, 'the rename that failed after the ledger bound lost its lists');
+    assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
+    assert.deepEqual(temporariesIn(storage), []);
+  } finally {
+    seed.release();
+    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    vi.useRealTimers();
+  }
+});
+
 test("a ledger save that runs at a workspace change stops, and the next workspace loads after the old one's flush", async () => {
   useLedgerTimers();
   const gate = ledgerFileGate();

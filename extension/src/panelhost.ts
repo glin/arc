@@ -2947,7 +2947,7 @@ export class PanelProvider implements vscode.Disposable {
   private spendLedgerSaves?: SpendLedgerSaveQueue;
   // The final ledger writes of the shutdown, in the order they run.
   private shutdownLedgerEntries?: SpendLedgerSaveEntry[];
-  // True when a ledger save whose rename has started holds the final ledger writes at the shutdown.
+  // True from the shutdown until the final ledger writes run, when a ledger save whose rename has started holds them.
   private shutdownLedgerWaits?: boolean;
   private projectSpendRailOwed = false;
   private projectSpendIndexing = false;
@@ -15771,10 +15771,11 @@ export class PanelProvider implements vscode.Disposable {
         });
       },
       settled: (entry, outcome) => this.projectSpendSaveSettled(entry, outcome),
-      // A rename that fails while the shutdown waits for it leaves its lists to the final writes, unless a newer final
-      // write of its ledger follows. The cleanup of its temporary does not delay this.
+      // A rename that fails after the shutdown and before the final writes run leaves its lists to them, unless a newer
+      // final write of its ledger follows. This holds past the bound of the ledger wait while the opening seed holds the
+      // final writes. The cleanup of its temporary does not delay this.
       renameFailed: (entry) => {
-        if (!this.disposed || !this.shutdownLedgerWaits || this.shutdownLedgerState?.over !== false) return;
+        if (!this.disposed || !this.shutdownLedgerWaits) return;
         const entries = (this.shutdownLedgerEntries ??= []);
         if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
       },
@@ -15869,6 +15870,7 @@ export class PanelProvider implements vscode.Disposable {
   private writeShutdownLedger(): void {
     const entries = this.shutdownLedgerEntries ?? [];
     this.shutdownLedgerEntries = undefined;
+    this.shutdownLedgerWaits = false;
     const newest = new Map(entries.map((entry) => [entry.target, entry]));
     const queue = this.spendLedgerSaves;
     const flushing = this.cacheShutdownFlushing;
