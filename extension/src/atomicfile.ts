@@ -208,8 +208,11 @@ export const STREAMED_WRITE_UNITS = 64 * 1024;
 class StreamedBatches {
   private batch: string[] = [];
   private units = 0;
+  private readonly emit: (text: string) => void;
 
-  constructor(private readonly emit: (text: string) => void) {}
+  constructor(emit: (text: string) => void) {
+    this.emit = emit;
+  }
 
   add(text: string): void {
     if (this.units + text.length > STREAMED_WRITE_UNITS) this.flush();
@@ -239,13 +242,15 @@ class StreamedBatches {
 // Writes the text that `produce` passes to `write`, in order, with the replacement rules of
 // `writeFileAtomically`. The whole text never exists as one string: pieces collect into batches of
 // at most `STREAMED_WRITE_UNITS` code units, and a longer piece is written in slices of at most
-// that size. Returns the number of bytes written.
+// that size. Returns the number of bytes written. A `meter` adds the bytes of each completed file write, so it keeps them
+// when the write fails later.
 export function writeFileStreamAtomically(
   target: string,
   produce: (write: (text: string) => void) => void,
   replace: (temporary: string, target: string) => void = fs.renameSync,
   mode?: number,
   cleanup = true,
+  meter?: StreamedWriteMeter,
 ): number {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   if (cleanup) removeStaleTemporaries(target);
@@ -255,7 +260,9 @@ export function writeFileStreamAtomically(
     const descriptor = fs.openSync(temporary, 'w', mode);
     try {
       const batches = new StreamedBatches((text) => {
-        bytes += writeAll(descriptor, text);
+        const written = writeAll(descriptor, text);
+        bytes += written;
+        if (meter) meter.bytes += written;
       });
       produce((text) => batches.add(text));
       batches.flush();
@@ -320,6 +327,24 @@ export function streamedWriteMeter(): StreamedWriteMeter {
   return { bytes: 0, hostMs: 0, sliceMaxMs: 0, slices: 0 };
 }
 
+// Runs one slice of host work through `step` and adds its duration on `now` to `meter`.
+export function meteredSlice<T>(
+  meter: StreamedWriteMeter,
+  run: () => T,
+  step: <R>(run: () => R) => R = (work) => work(),
+  now: () => number = () => performance.now(),
+): T {
+  const started = now();
+  try {
+    return step(run);
+  } finally {
+    const elapsed = now() - started;
+    meter.hostMs += elapsed;
+    meter.slices++;
+    if (elapsed > meter.sliceMaxMs) meter.sliceMaxMs = elapsed;
+  }
+}
+
 export interface StreamedWriteOptions {
   // Stops the write at its next check, up to the replacement check. A stopped write rejects with `WriteAborted`.
   signal?: AbortSignal;
@@ -360,31 +385,28 @@ export async function writeFileStreamAtomicallyAsync(
   const meter = options.meter ?? streamedWriteMeter();
   const sliceMs = options.sliceMs ?? STREAMED_WRITE_SLICE_MS;
   const { signal, check } = options;
-  const slice = <T>(run: () => T): T => {
-    const started = now();
-    try {
-      return step(run);
-    } finally {
-      const elapsed = now() - started;
-      meter.hostMs += elapsed;
-      meter.slices++;
-      if (elapsed > meter.sliceMaxMs) meter.sliceMaxMs = elapsed;
-    }
-  };
+  const slice = <T>(run: () => T): T => meteredSlice(meter, run, step, now);
   const live = () => {
     if (signal?.aborted) throw new WriteAborted();
+  };
+  // A file call that fails after the signal stopped the write ends a stopped write, not a failed one.
+  const stopped = (error: unknown): never => {
+    live();
+    throw error;
   };
   live();
   if (check && !slice(check)) throw new ReplacementRefused();
   const directory = path.dirname(target);
-  await files.mkdir(directory);
+  await files.mkdir(directory).catch(stopped);
   live();
   if (options.cleanup !== false) await removeStaleTemporariesAsync(target, files, live);
+  live();
   const temporary = `${target}.${process.pid}.${temporaryStamp()}.tmp`;
   const key = path.resolve(temporary);
   liveTemporaries.add(key);
   let handle: StreamedFileHandle | null = null;
   let renamed = false;
+  let submitted = false;
   try {
     handle = await files.open(temporary, options.mode);
     live();
@@ -408,10 +430,11 @@ export async function writeFileStreamAtomicallyAsync(
       if (bytes) {
         for (let at = 0; at < bytes.length;) {
           const { bytesWritten } = await handle.write(bytes, at, bytes.length - at);
-          live();
           if (!(bytesWritten > 0)) throw new Error('The write of a temporary made no progress.');
+          // The bytes of a completed file write count, also when the signal stopped the write during it.
           at += bytesWritten;
           meter.bytes += bytesWritten;
+          live();
         }
       } else if (done) break;
       else {
@@ -426,12 +449,22 @@ export async function writeFileStreamAtomicallyAsync(
     let renaming!: Promise<void>;
     slice(() => {
       if (check && !check()) throw new ReplacementRefused();
+      submitted = true;
       options.submitted?.();
       renaming = files.rename(temporary, target);
     });
     await renaming;
     renamed = true;
+  } catch (error) {
+    if (submitted) throw error;
+    stopped(error);
   } finally {
+    // A write that ends early closes its producer, so the producer ends its own work.
+    try {
+      pieces.return?.();
+    } catch {
+      // The producer is already running or closed.
+    }
     const open = handle;
     if (open) await quietly(() => open.close());
     // The rename takes the temporary when it succeeds. This removes what a failure left.

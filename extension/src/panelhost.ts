@@ -138,7 +138,7 @@ import {
   cacheRoot,
   WorkspaceCachePartition,
 } from './store';
-import { timeTemporaryLists } from './atomicfile';
+import { meteredSlice, streamedWriteMeter, timeTemporaryLists } from './atomicfile';
 import {
   CODEX_OPENINGS_SHUTDOWN_MS,
   codexOpeningsAtStartup,
@@ -646,8 +646,10 @@ import {
   spendLedgerFile,
   SpendLedgerSaveQueue,
   SPEND_LEDGER_SHUTDOWN_MS,
+  SpendLedgerPathsChanged,
   type SpendLedgerSaveEntry,
   type SpendLedgerSaveOutcome,
+  type SpendLedgerSnapshot,
 } from './projectspend';
 import {
   IconTheme,
@@ -15784,21 +15786,30 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // A save of the lists of `snapshot`, by default the current lists. The partition check runs before the save opens its
-  // temporary and right before its rename.
+  // temporary and right before its rename. The snapshot of the current lists is the first slice of the save, so its
+  // measures start with that step.
   private projectSpendSaveEntry(
     reason: LedgerSaveOperation['reason'],
     directory: string,
     workspace: string,
-    snapshot = snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles, true),
+    snapshot?: SpendLedgerSnapshot,
   ): SpendLedgerSaveEntry {
+    const meter = streamedWriteMeter();
     return {
       target: spendLedgerFile(directory, workspace),
       directory,
       workspace,
-      snapshot,
+      snapshot:
+        snapshot ??
+        meteredSlice(
+          meter,
+          () => snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles, true),
+          (run) => timedHostStep(this.performanceCounters, 'spendLedgerSaveSlice', run),
+        ),
       epoch: this.projectSpendEpoch,
       reason,
       check: () => (this.workspaceCache ? this.workspaceCache.admits(this.cacheShutdownFlushing, directory) : true),
+      meter,
       owedSince: this.projectSpendSaveOwedSince,
     };
   }
@@ -15841,6 +15852,9 @@ export class PanelProvider implements vscode.Disposable {
         const entries = (this.shutdownLedgerEntries ??= []);
         if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
       }
+    } else if (outcome.error instanceof SpendLedgerPathsChanged && current) {
+      // A save that read two path views wrote nothing, so its lists stay owed.
+      this.scheduleProjectSpendSave();
     } else if (outcome.status === 'saved' && current && !this.projectSpendSaveOwed) {
       this.projectSpendSaveOwedSince = null;
       this.cancelProjectSpendSaveRetry();
@@ -15868,16 +15882,15 @@ export class PanelProvider implements vscode.Disposable {
   private writeProjectSpendLedger(entry: SpendLedgerSaveEntry): void {
     const started = performance.now();
     let status: 'saved' | 'failed' | 'refused' = 'failed';
-    let bytes = 0;
+    const meter = streamedWriteMeter();
     try {
       const write = () => {
         const saving = this.health?.begin('ledgerSave');
         let saved = false;
         try {
-          const written = timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
-            saveSpendLedger(entry.directory, entry.workspace, entry.snapshot.present, entry.snapshot.shown),
+          timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
+            saveSpendLedger(entry.directory, entry.workspace, entry.snapshot.present, entry.snapshot.shown, meter),
           );
-          if (typeof written === 'number') bytes = written;
           saved = true;
         } finally {
           if (saving) this.health?.settle(saving, saved ? 'returned' : 'failed');
@@ -15904,7 +15917,7 @@ export class PanelProvider implements vscode.Disposable {
         reason: entry.reason,
         durationMs,
         succeeded: status === 'saved',
-        bytes,
+        bytes: meter.bytes,
         hostMs: durationMs,
         sliceMaxMs: 0,
         aborted: status === 'refused',
@@ -16354,13 +16367,7 @@ export class PanelProvider implements vscode.Disposable {
                   .map((source) => normalizeSpendFile(source.file)),
               )).has(key),
             })
-        : // The Codex reducer changes arrays of the state it resumes, so a state that a ledger save holds resumes as a copy.
-          (state: unknown) =>
-            createCodexUsageLineReducer(
-              (this.spendLedgerSaves?.holds(state) ? structuredClone(state) : state) as Parameters<
-                typeof createCodexUsageLineReducer
-              >[0],
-            );
+        : (state: unknown) => createCodexUsageLineReducer(state as Parameters<typeof createCodexUsageLineReducer>[0]);
     let result: ReturnType<typeof indexSpendFile>;
     try {
       result = indexSpendFile(previous, next.file, workspace, makeReducer);
@@ -16478,6 +16485,11 @@ export class PanelProvider implements vscode.Disposable {
     const dependencies = owner && dependencyIndex.dependencies(owner);
     const capture = (record?.parserState as ClaudeUsageReducerState | undefined)?.costState;
     if (!dependencies || !capture) return this.projectSpendCostQueue.length > 0;
+    // Reconciliation changes the progress it resumes, so progress that a ledger save holds resumes as a copy.
+    const progress =
+      record.costStateProgress && this.spendLedgerSaves?.holds(record.costStateProgress)
+        ? forkClaudeCostProgress(record.costStateProgress)
+        : record.costStateProgress;
     const result = reconcileClaudeCostState(
       capture,
       dependencies,
@@ -16486,12 +16498,16 @@ export class PanelProvider implements vscode.Disposable {
           childTranscript: true,
           retainAllRequests: true,
         }),
-      // Reconciliation changes the progress it resumes, so progress that a ledger save holds resumes as a copy.
-      record.costStateProgress && this.spendLedgerSaves?.holds(record.costStateProgress)
-        ? forkClaudeCostProgress(record.costStateProgress)
-        : record.costStateProgress,
+      progress,
     );
     if (result.invalidated) {
+      // The record takes the copy, as it keeps progress that reconciliation changed in place when no save holds it. A later
+      // step then copies the held progress no second time.
+      if (progress !== record.costStateProgress) {
+        this.projectSpendFiles[at] = { ...record, costStateProgress: progress };
+        const checked = this.spendChecks?.get(record);
+        if (checked !== undefined) this.spendChecks.set(this.projectSpendFiles[at], checked);
+      }
       this.projectSpendCostQueue = null;
       if (this.spendIntegrity)
         this.spendIntegrity.promote(dependencies.map((dependency) => normalizeFsPath(dependency.file)));

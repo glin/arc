@@ -67,6 +67,7 @@ import {
   saveSpendLedgerAsync,
   snapshotSpendLedger,
   spendLedgerPieces,
+  SpendLedgerPathsChanged,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
   sessionRailFactsBySession,
@@ -1864,6 +1865,97 @@ test('an asynchronous ledger save that yields after each piece writes the bytes 
     [1, 2],
     'the shared display records were written in full',
   );
+});
+
+// Resolves each path through `links`, by its normalized form, and treats a path without a link as missing.
+function linkedPaths(): Map<string, string> {
+  const links = new Map<string, string>();
+  vi.spyOn(fs.realpathSync, 'native').mockImplementation((candidate: fs.PathLike) => {
+    const target = links.get(normalizeWorkspace(String(candidate)));
+    if (target !== undefined) return target;
+    throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${String(candidate)}'`), {
+      code: 'ENOENT',
+    });
+  });
+  return links;
+}
+
+// Saves `files` in slices that yield after each piece. `change` runs at each pause before the save goes on.
+function saveWithPauses(folder: string, files: SpendFileIndex[], shown: SpendFileIndex[], change: () => void) {
+  let pauses = 0;
+  return saveSpendLedgerAsync(folder, 'one', snapshotSpendLedger(files, shown), {
+    sliceMs: 0,
+    pause: async () => {
+      if (++pauses > 100_000) throw new Error('the save paused past its cap');
+      change();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  });
+}
+
+test.each(['two records come to share one path', 'a display record comes to name another path'] as const)(
+  'a sliced ledger save stops and writes nothing when %s during it',
+  async (moment) => {
+    try {
+      const links = linkedPaths();
+      const folder = dir();
+      const [first, second] = [path.join(folder, 'p.jsonl'), path.join(folder, 'q.jsonl')];
+      links.set(normalizeWorkspace(first), first);
+      const present =
+        moment === 'two records come to share one path'
+          ? [spendRecord(first), spendRecord(second)]
+          : [spendRecord(first)];
+      // The display record has the path and the content of the present record in another object.
+      const shown = moment === 'two records come to share one path' ? present : [{ ...present[0] }];
+      for (const record of present) normalizeSpendFile(record.file);
+      let changed = false;
+      // The first pause comes after the walk read the path of the first record. A missing-source check then drops a
+      // normalization, and its path is now a link.
+      const saving = saveWithPauses(folder, present, shown, () => {
+        if (changed) return;
+        changed = true;
+        if (moment === 'two records come to share one path') {
+          links.set(normalizeWorkspace(second), first);
+          invalidateSpendFileNormalization(present[1].file);
+        } else {
+          links.set(normalizeWorkspace(first), second);
+          invalidateSpendFileNormalization(present[0].file);
+        }
+      });
+      await assert.rejects(within(saving, 'the save never ended'), SpendLedgerPathsChanged);
+      assert.equal(changed, true, 'no path changed during the save');
+      assert.deepEqual(fs.readdirSync(folder), [], 'the save that read two path views left a file');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+
+test('a sliced ledger save completes while each pause drops the normalization of a missing source', async () => {
+  try {
+    const links = linkedPaths();
+    const folder = dir();
+    const [present, missing] = [path.join(folder, 'present.jsonl'), path.join(folder, 'missing.jsonl')];
+    links.set(normalizeWorkspace(present), present);
+    const files = [spendRecord(present), spendRecord(missing)];
+    const expected = dir();
+    saveSpendLedger(expected, 'one', files);
+    let dropped = 0;
+    await assert.doesNotReject(
+      within(
+        saveWithPauses(folder, files, files, () => {
+          dropped++;
+          invalidateSpendFileNormalization(files[1].file);
+        }),
+        'the save never ended',
+      ),
+      'the save stopped although the missing source kept its path',
+    );
+    assert.ok(dropped > 1, `the normalization dropped ${dropped} times`);
+    assert.equal(ledgerText(folder), ledgerText(expected), 'the save did not write the ledger of its lists');
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 test('cache rewrites preserve historical lifetime usage and missing sources in the existing array format', () => {
