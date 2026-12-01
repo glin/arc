@@ -1442,6 +1442,27 @@ test('the first late tick counts a pause that the observer reports during the fi
   }
 });
 
+test('a garbage collection pause that the observer reports after disposal changes no snapshot value', () => {
+  const { counters, host, tick, done } = lateTicks();
+  try {
+    // The late tick fires at 3 s and holds the span from 0 to 3 s.
+    tick(2_000);
+    host.gc!({ startMs: 500, durationMs: 300, kind: 'major' });
+    const record = host.gc!;
+    counters.dispose();
+    const values = () => {
+      const { largestGcPauses, largestLoopDelays } = counters.snapshot();
+      return { largestGcPauses, largestLoopDelays };
+    };
+    const before = values();
+    record({ startMs: 1_500, durationMs: 400, kind: 'minor' });
+    record({ startMs: 3_500, durationMs: 400, kind: 'major' });
+    assert.deepEqual(values(), before, 'a pause reported after disposal changed the snapshot');
+  } finally {
+    done();
+  }
+});
+
 test('the capture says whether the garbage collection observer registered', () => {
   for (const gcFails of [false, true]) {
     const { counters, done } = lateTicks(0, undefined, { gcFails });
