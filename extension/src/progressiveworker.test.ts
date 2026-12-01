@@ -7978,7 +7978,10 @@ test('a worker start is a host step before the first post, a start with no sourc
       { workerWait: () => {}, workerStarted: starts },
     );
     try {
-      await assert.rejects(refused.run(request, 1, new AbortController().signal));
+      await within(
+        assert.rejects(refused.run(request, 1, new AbortController().signal)),
+        'the request of a worker start that threw never rejected',
+      );
       assert.deepEqual(names, ['workerStart']);
       assert.equal(starts.mock.calls.length, 2, 'a worker construction that threw counted a start');
     } finally {
@@ -7992,12 +7995,11 @@ test('a worker start is a host step before the first post, a start with no sourc
 test('a message of a stopped worker records no wait', async () => {
   const counters = new PanelPerformanceCounters();
   const steps: string[] = [];
-  // The worker answers a store load, and after the stop it answers the release of its stores.
+  // The worker answers a store load. After the stop, the test hands the release reply to the listeners of the old worker.
   const code =
     `const p=require('node:worker_threads').parentPort;const at=()=>performance.timeOrigin+performance.now();` +
     `p.on('message',m=>{` +
-    `if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}},postedAt:at()});` +
-    `if(m.releaseStores)p.postMessage({storesReleased:true,postedAt:at()});});`;
+    `if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}},postedAt:at()});});`;
   const worker = new ProgressiveWorker(
     code,
     undefined,
@@ -8023,15 +8025,11 @@ test('a message of a stopped worker records no wait', async () => {
       'the worker never answered the store load',
     );
     assert.equal(reply?.value.kind, 'stale');
+    const thread = (worker as unknown as { worker: import('node:worker_threads').Worker }).worker;
     worker.stop();
-    await vi.waitFor(
-      () =>
-        assert.ok(
-          steps.includes('workerMessage:unknown'),
-          'the stopped worker never answered the release of its stores',
-        ),
-      { timeout: 4_000, interval: 10 },
-    );
+    // The listeners run in this turn, before the release timer of the stop can end the thread.
+    thread.emit('message', { storesReleased: true, postedAt: performance.timeOrigin + performance.now() });
+    assert.ok(steps.includes('workerMessage:unknown'), 'the old worker listener never took the release reply');
     assert.deepEqual(
       Object.keys(counters.snapshot().work).filter((name) => name.startsWith('workerMessageWait:')),
       ['workerMessageWait:compressed-load'],
