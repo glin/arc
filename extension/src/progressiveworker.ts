@@ -529,6 +529,11 @@ export type ProgressiveRequest =
 // A backfill batch as the host receives it.
 export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
 
+// The diagnostics of the worker: `workerStarted` hears each start that did not throw.
+export interface WorkerTiming {
+  workerStarted(): void;
+}
+
 export type ProgressiveValue =
   | {
       kind: 'compressed-adopt';
@@ -877,6 +882,8 @@ export class ProgressiveWorker {
     private readonly onCompressedFacts?: (batch: CompressedFactsBatch) => void,
     // Times one synchronous host step under a name.
     private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
+    // Hears each worker start.
+    private readonly timing?: WorkerTiming,
   ) {}
 
   snapshot(): {
@@ -1106,13 +1113,17 @@ export class ProgressiveWorker {
       let worker: Worker;
       try {
         const source =
-          this.source ?? brotliDecompressSync(Buffer.from(PROGRESSIVE_WORKER_BROTLI, 'base64')).toString('utf8');
-        worker = new Worker(source, { eval: true, name: 'arc-session-reader' });
+          this.source ??
+          this.hostStep('workerSourceDecode', () =>
+            brotliDecompressSync(Buffer.from(PROGRESSIVE_WORKER_BROTLI, 'base64')).toString('utf8'),
+          );
+        worker = this.hostStep('workerStart', () => new Worker(source, { eval: true, name: 'arc-session-reader' }));
       } catch (error) {
         this.state = 'failed';
         this.failure('error', error);
         return Promise.reject(error);
       }
+      this.timing?.workerStarted();
       this.worker = worker;
       this.workerThreadId = worker.threadId;
       this.workerOpenedStores = false;

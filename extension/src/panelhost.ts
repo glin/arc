@@ -1767,6 +1767,7 @@ export class PanelProvider implements vscode.Disposable {
     (bytes) => this.performanceCounters?.recordWork('compressedStoreWriteBytes', bytes),
     (batch) => timedHostStep(this.performanceCounters, 'applyCompressedBatch', () => this.applyCompressedBatch(batch)),
     <T>(name: string, run: () => T): T => timedHostStep(this.performanceCounters, name, run),
+    { workerStarted: () => this.performanceCounters?.recordWork('workerStarts') },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
   private readonly commitRepositoryReplies = new Map<string, { key: string; reply: CommitRepositoryReply }>();
@@ -2797,6 +2798,11 @@ export class PanelProvider implements vscode.Disposable {
   // Times one synchronous call on the host thread under a name.
   hostStep<T>(name: string, run: () => T): T {
     return timedHostStep(this.performanceCounters, name, run);
+  }
+
+  // Ends a host step that started at `startedAt` on the clock of the counters, for a step that spans a wait.
+  hostStepSince(name: string, startedAt: number): void {
+    this.performanceCounters?.hostStepSince?.(name, startedAt);
   }
 
   // Times a process start on the host thread. Both calls read the counters when they run, so a field initializer can
@@ -4755,17 +4761,18 @@ export class PanelProvider implements vscode.Disposable {
   private async pollCatalog(): Promise<void> {
     // Each synchronous half of the poll, before and after its directory stats, is a host step.
     const poll = this.hostStep('pollCatalog:before', () => {
-      if (this.settleCompressedSpend()) this.postRail(true, 'compressedSpend', undefined, false);
+      if (this.hostStep('pollCatalog:spendSources', () => this.settleCompressedSpend()))
+        this.hostStep('pollCatalog:rail', () => this.postRail(true, 'compressedSpend', undefined, false));
       if (this.pollInFlight) {
         // Stats that never answer, such as on a lost network share, still leave the backstop walk.
         const since = (time: number | null | undefined) => Date.now() - (time ?? 0) >= POLL_BACKSTOP_WALK_MS;
         // The owed walk follows its own clocks, so a stat that has not answered yet does not delay it.
         if (!this.catalogWalkRunning && !this.codexPriming) {
           if (since(this.pollInFlight) && since(this.catalogWalk?.startedAt) && since(this.catalogWalkPendingAt))
-            this.refreshFrom('poll:backstop');
+            this.hostStep('pollCatalog:backstop', () => this.refreshFrom('poll:backstop'));
           else if (this.owedWalkDue()) {
             this.performanceCounters.recordWork('poll:owedWalk');
-            this.refreshFrom('poll:backstop');
+            this.hostStep('pollCatalog:backstop', () => this.refreshFrom('poll:backstop'));
           }
         }
         return null;
@@ -13070,50 +13077,52 @@ export class PanelProvider implements vscode.Disposable {
         this.drainInitialCatalogRefresh();
         this.drainPendingQueues();
       }
-      const metadata = all.map((session) => [session.sessionId, this.metaFor(session)] as const);
-      if (selectionScope) {
-        // The shared figures keep their identity, and the session list keys compare each entry.
-        const markNow = Date.now();
-        for (const [sessionId, meta] of metadata) {
-          this.metadataStatsBySession = this.metadataStatFigures.readOne(
-            sessionId,
-            derivedTitleStats(meta),
+      this.hostStep('metadataFigures', () => {
+        const metadata = all.map((session) => [session.sessionId, this.metaFor(session)] as const);
+        if (selectionScope) {
+          // The shared figures keep their identity, and the session list keys compare each entry.
+          const markNow = Date.now();
+          for (const [sessionId, meta] of metadata) {
+            this.metadataStatsBySession = this.metadataStatFigures.readOne(
+              sessionId,
+              derivedTitleStats(meta),
+              (facts, _sessionId, quotedAt) => sessionStatsFromFacts(facts, undefined, quotedAt),
+            );
+            this.metadataRailCaches = this.metadataCacheFigures.readOne(
+              sessionId,
+              derivedTitleCacheStats(meta),
+              (facts) => this.noteRailMark(sessionId, railCacheMarkOf(facts, markNow)),
+              (mark) => mark === null || mark.expiresAt > markNow,
+            );
+          }
+          // Only the shown sessions hold a timeline mark, so their revisions are computed again.
+          const railRevisions: Record<string, RailCacheRevision | null> = {};
+          for (const sessionId of Object.keys(this.parsedRailCaches))
+            for (const source of this.selectionSources!.byId.get(sessionId) ?? [])
+              railRevisions[sessionId] = derivedTitleCacheRevision(this.metaFor(source));
+          this.metadataRailRevisions = railRevisions;
+        } else {
+          this.metadataStatsBySession = this.metadataStatFigures.read(
+            metadata.map(([sessionId, meta]) => [sessionId, derivedTitleStats(meta)] as const),
             (facts, _sessionId, quotedAt) => sessionStatsFromFacts(facts, undefined, quotedAt),
           );
-          this.metadataRailCaches = this.metadataCacheFigures.readOne(
-            sessionId,
-            derivedTitleCacheStats(meta),
-            (facts) => this.noteRailMark(sessionId, railCacheMarkOf(facts, markNow)),
+          // Recompute expired cache marks so the cached value becomes null.
+          const markNow = Date.now();
+          this.metadataRailCaches = this.metadataCacheFigures.read(
+            metadata.map(([sessionId, meta]) => [sessionId, derivedTitleCacheStats(meta)] as const),
+            (facts, sessionId) => this.noteRailMark(sessionId, railCacheMarkOf(facts, markNow)),
             (mark) => mark === null || mark.expiresAt > markNow,
           );
-        }
-        // Only the shown sessions hold a timeline mark, so their revisions are computed again.
-        const railRevisions: Record<string, RailCacheRevision | null> = {};
-        for (const sessionId of Object.keys(this.parsedRailCaches))
-          for (const source of this.selectionSources!.byId.get(sessionId) ?? [])
-            railRevisions[sessionId] = derivedTitleCacheRevision(this.metaFor(source));
-        this.metadataRailRevisions = railRevisions;
-      } else {
-        this.metadataStatsBySession = this.metadataStatFigures.read(
-          metadata.map(([sessionId, meta]) => [sessionId, derivedTitleStats(meta)] as const),
-          (facts, _sessionId, quotedAt) => sessionStatsFromFacts(facts, undefined, quotedAt),
-        );
-        // Recompute expired cache marks so the cached value becomes null.
-        const markNow = Date.now();
-        this.metadataRailCaches = this.metadataCacheFigures.read(
-          metadata.map(([sessionId, meta]) => [sessionId, derivedTitleCacheStats(meta)] as const),
-          (facts, sessionId) => this.noteRailMark(sessionId, railCacheMarkOf(facts, markNow)),
-          (mark) => mark === null || mark.expiresAt > markNow,
-        );
-        // Only a session with a timeline mark compares revisions. The other sessions keep their list mark.
-        const railRevisions: Record<string, RailCacheRevision | null> = {};
-        for (const [sessionId, meta] of metadata) {
-          if (Object.hasOwn(this.parsedRailCaches, sessionId)) {
-            railRevisions[sessionId] = derivedTitleCacheRevision(meta);
+          // Only a session with a timeline mark compares revisions. The other sessions keep their list mark.
+          const railRevisions: Record<string, RailCacheRevision | null> = {};
+          for (const [sessionId, meta] of metadata) {
+            if (Object.hasOwn(this.parsedRailCaches, sessionId)) {
+              railRevisions[sessionId] = derivedTitleCacheRevision(meta);
+            }
           }
+          this.metadataRailRevisions = railRevisions;
         }
-        this.metadataRailRevisions = railRevisions;
-      }
+      });
       // The first reading holds unless a listed child reaches its quiet limit during this refresh.
       const statusClock = Date.now();
       const childExpired = statusClock > childExpiry;
@@ -14857,118 +14866,120 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private lifetimeFiguresBySession(): LifetimeFigures {
-    const labels: ModelLabels | undefined = this.modelLabels;
-    const quotedAt = Date.now();
-    // Cache lifetime figures by session sources, displayed records, pending-source state, and model display names.
-    return this.lifetimeFigures.read(
-      this.lifetimeDisplayFiles(quotedAt),
-      this.rowSpendSources(),
-      (sessionId, files, sources, pending, quotedAt): SessionPricedFigures | undefined => {
-        // The contributions are priced here, once per change, so a card draw only looks them up.
-        const contributions = sources.some((source) => source.dispatchedVia !== undefined)
-          ? dispatchedSpendPartsBySession(files, sources, pending)[sessionId]
-          : undefined;
-        const dispatched = contributions
-          ? Object.fromEntries(
-              Object.entries(contributions).map(([via, contribution]): [string, HeldDispatchedCost] => [
-                via,
-                {
-                  costs: priceDispatchedParts(
-                    Object.values(contribution.parts).flatMap((parts) =>
-                      parts.map((part): DispatchedCostUsage => {
-                        const usage = sessionCostUsageOf(part);
-                        return contribution.own?.parts.includes(part) ? { ...usage, own: true } : usage;
-                      }),
+    return this.hostStep('lifetimeFigures', () => {
+      const labels: ModelLabels | undefined = this.modelLabels;
+      const quotedAt = Date.now();
+      // Cache lifetime figures by session sources, displayed records, pending-source state, and model display names.
+      return this.lifetimeFigures.read(
+        this.lifetimeDisplayFiles(quotedAt),
+        this.rowSpendSources(),
+        (sessionId, files, sources, pending, quotedAt): SessionPricedFigures | undefined => {
+          // The contributions are priced here, once per change, so a card draw only looks them up.
+          const contributions = sources.some((source) => source.dispatchedVia !== undefined)
+            ? dispatchedSpendPartsBySession(files, sources, pending)[sessionId]
+            : undefined;
+          const dispatched = contributions
+            ? Object.fromEntries(
+                Object.entries(contributions).map(([via, contribution]): [string, HeldDispatchedCost] => [
+                  via,
+                  {
+                    costs: priceDispatchedParts(
+                      Object.values(contribution.parts).flatMap((parts) =>
+                        parts.map((part): DispatchedCostUsage => {
+                          const usage = sessionCostUsageOf(part);
+                          return contribution.own?.parts.includes(part) ? { ...usage, own: true } : usage;
+                        }),
+                      ),
+                      quotedAt,
                     ),
-                    quotedAt,
-                  ),
-                  short: contribution.short,
-                  ...(contribution.own
-                    ? { own: { file: contribution.own.file, record: contribution.own.record } }
-                    : {}),
-                },
-              ]),
-            )
-          : undefined;
-        const coverage = new Map<string, SessionSpendCoverage>();
-        const indexed = sessionSpendPartsBySession(files, sources, undefined, pending, coverage)[sessionId];
-        const turns = sessionTurnStatsBySession(files, sources)[sessionId];
-        const cache = sessionCacheFactsBySession(files, sources)[sessionId];
-        if (!indexed && !turns && !cache) {
-          return dispatched ? { dispatched } : undefined;
-        }
-        const parts = (indexed ?? []).map(sessionCostUsageOf);
-        const covered = coverage.get(sessionId);
-        const later: SessionStatChip[] = [
-          ...sessionTurnStats(turns),
-          ...sessionCacheExpiryStats(
-            cache?.expiry ?? {
-              counts: { '5m': 0, '30m': 0, '1h': 0 },
-              longestGapMs: null,
-              returns: [],
-              excluded: 0,
-              unavailable: 0,
-              truncated: false,
-            },
-          ),
-        ];
-        const contextDetail = sessionCompactionContextDetail(cache?.compactions ?? []);
-        // The cost projection is the step that reads the model display names.
-        const lifetime = (labels: ModelLabels | undefined): SessionLifetimeFigures => {
-          const cost = sessionCostProjection(parts, covered, {
-            compactionCount: turns?.compactionCount ?? null,
-            expiry: cache?.expiry ?? null,
-            labels,
-            quotedAt,
-          });
-          return {
-            stats: [...cost.stats, ...later],
-            cost: cost.total,
-            contextDetail,
-            // Cache-expiry counts remain unknown without available complete primary-source cache facts.
-            cacheExpiryCount: cache ? cacheExpiryReturnCount(cache.expiry) : null,
-            cacheExpiryFacts: cache?.expiry ?? null,
+                    short: contribution.short,
+                    ...(contribution.own
+                      ? { own: { file: contribution.own.file, record: contribution.own.record } }
+                      : {}),
+                  },
+                ]),
+              )
+            : undefined;
+          const coverage = new Map<string, SessionSpendCoverage>();
+          const indexed = sessionSpendPartsBySession(files, sources, undefined, pending, coverage)[sessionId];
+          const turns = sessionTurnStatsBySession(files, sources)[sessionId];
+          const cache = sessionCacheFactsBySession(files, sources)[sessionId];
+          if (!indexed && !turns && !cache) {
+            return dispatched ? { dispatched } : undefined;
+          }
+          const parts = (indexed ?? []).map(sessionCostUsageOf);
+          const covered = coverage.get(sessionId);
+          const later: SessionStatChip[] = [
+            ...sessionTurnStats(turns),
+            ...sessionCacheExpiryStats(
+              cache?.expiry ?? {
+                counts: { '5m': 0, '30m': 0, '1h': 0 },
+                longestGapMs: null,
+                returns: [],
+                excluded: 0,
+                unavailable: 0,
+                truncated: false,
+              },
+            ),
+          ];
+          const contextDetail = sessionCompactionContextDetail(cache?.compactions ?? []);
+          // The cost projection is the step that reads the model display names.
+          const lifetime = (labels: ModelLabels | undefined): SessionLifetimeFigures => {
+            const cost = sessionCostProjection(parts, covered, {
+              compactionCount: turns?.compactionCount ?? null,
+              expiry: cache?.expiry ?? null,
+              labels,
+              quotedAt,
+            });
+            return {
+              stats: [...cost.stats, ...later],
+              cost: cost.total,
+              contextDetail,
+              // Cache-expiry counts remain unknown without available complete primary-source cache facts.
+              cacheExpiryCount: cache ? cacheExpiryReturnCount(cache.expiry) : null,
+              cacheExpiryFacts: cache?.expiry ?? null,
+            };
           };
-        };
-        return { lifetime, ...(dispatched ? { dispatched } : {}) };
-      },
-      (held) => {
-        const stats: Record<string, SessionStatChip[]> = {};
-        const costs: Record<string, SessionCostTotal> = {};
-        const contextDetails: Record<string, SessionContextDetail> = {};
-        const cacheExpiryCounts: Record<string, CacheExpiryCountFact | null> = {};
-        const cacheExpiryFacts: Record<string, CacheExpiryFacts> = {};
-        const dispatched: Record<string, Record<string, HeldDispatchedCost>> = {};
-        for (const [sessionId, { lifetime: figure, dispatched: contributions }] of held) {
-          if (contributions) {
-            dispatched[sessionId] = contributions;
+          return { lifetime, ...(dispatched ? { dispatched } : {}) };
+        },
+        (held) => {
+          const stats: Record<string, SessionStatChip[]> = {};
+          const costs: Record<string, SessionCostTotal> = {};
+          const contextDetails: Record<string, SessionContextDetail> = {};
+          const cacheExpiryCounts: Record<string, CacheExpiryCountFact | null> = {};
+          const cacheExpiryFacts: Record<string, CacheExpiryFacts> = {};
+          const dispatched: Record<string, Record<string, HeldDispatchedCost>> = {};
+          for (const [sessionId, { lifetime: figure, dispatched: contributions }] of held) {
+            if (contributions) {
+              dispatched[sessionId] = contributions;
+            }
+            if (!figure) {
+              continue;
+            }
+            stats[sessionId] = figure.stats;
+            costs[sessionId] = figure.cost;
+            cacheExpiryCounts[sessionId] = figure.cacheExpiryCount;
+            if (figure.cacheExpiryFacts) {
+              cacheExpiryFacts[sessionId] = figure.cacheExpiryFacts;
+            }
+            if (figure.contextDetail) {
+              contextDetails[sessionId] = figure.contextDetail;
+            }
           }
-          if (!figure) {
-            continue;
-          }
-          stats[sessionId] = figure.stats;
-          costs[sessionId] = figure.cost;
-          cacheExpiryCounts[sessionId] = figure.cacheExpiryCount;
-          if (figure.cacheExpiryFacts) {
-            cacheExpiryFacts[sessionId] = figure.cacheExpiryFacts;
-          }
-          if (figure.contextDetail) {
-            contextDetails[sessionId] = figure.contextDetail;
-          }
-        }
-        return { stats, costs, contextDetails, cacheExpiryCounts, cacheExpiryFacts, dispatched };
-      },
-      (file, record) => this.projectSpendHolds(file, record),
-      // New display names draw the held figures again. They read no file, run no spend-part function, and price no dispatched cost.
-      {
-        input: labels,
-        project: ({ lifetime, dispatched }) => ({
-          ...(lifetime ? { lifetime: lifetime(labels) } : {}),
-          ...(dispatched ? { dispatched } : {}),
-        }),
-      },
-      quotedAt,
-    );
+          return { stats, costs, contextDetails, cacheExpiryCounts, cacheExpiryFacts, dispatched };
+        },
+        (file, record) => this.projectSpendHolds(file, record),
+        // New display names draw the held figures again. They read no file, run no spend-part function, and price no dispatched cost.
+        {
+          input: labels,
+          project: ({ lifetime, dispatched }) => ({
+            ...(lifetime ? { lifetime: lifetime(labels) } : {}),
+            ...(dispatched ? { dispatched } : {}),
+          }),
+        },
+        quotedAt,
+      );
+    });
   }
 
   // Project dispatched costs from cached lifetime contributions. Pending source reads withhold the settled-turn timestamp.
@@ -18307,8 +18318,32 @@ export class PanelProvider implements vscode.Disposable {
       gaps ??= new Map();
       gaps.set(arm, (gaps.get(arm) ?? 0) + 1);
     };
+    // Each slice from the entry or from a resumption to the next wait or the return is the host step
+    // `promptAdmission:slice`. The work counters `promptAdmission:statMs` and `promptAdmission:readMs` add the time of each
+    // file stat and of each scan step.
+    const clock = (): number | undefined => this.performanceCounters?.clockMs?.();
+    let sliceAt = clock();
+    const endSlice = () => {
+      if (sliceAt !== undefined) this.hostStepSince('promptAdmission:slice', sliceAt);
+      sliceAt = undefined;
+    };
+    const pause = async () => {
+      endSlice();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceAt = clock();
+    };
+    const timed = <T>(name: string, run: () => T): T => {
+      const started = clock();
+      try {
+        return run();
+      } finally {
+        const ended = clock();
+        if (started !== undefined && ended !== undefined) this.performanceCounters?.recordWork(name, ended - started);
+      }
+    };
     const finish = (admitted: SessionFile[]): SessionFile[] => {
       for (const [arm, sources] of gaps ?? []) this.performanceCounters?.recordWork(`admissionGap:${arm}`, sources);
+      endSlice();
       return admitted;
     };
     const admitted: SessionFile[] = [];
@@ -18357,7 +18392,7 @@ export class PanelProvider implements vscode.Disposable {
         cause = !held ? (scan?.source ? 'moved' : 'unscanned') : scan?.complete ? 'noPrompt' : 'unscanned';
       }
       if (work.sources >= 32 || work.reads >= 32 || work.bytes >= 256 * 1024) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await pause();
         work.sources = 0;
         work.reads = 0;
         work.bytes = 0;
@@ -18368,7 +18403,7 @@ export class PanelProvider implements vscode.Disposable {
       let revision;
       this.performanceCounters?.recordWork(`humanPromptStat:${cause}`);
       try {
-        revision = fileRevisionOf(fs.statSync(session.file, { bigint: true }));
+        revision = fileRevisionOf(timed('promptAdmission:statMs', () => fs.statSync(session.file, { bigint: true })));
       } catch {
         if (work.checks !== undefined) work.checks++;
         lower('promptStat', session.file);
@@ -18409,21 +18444,22 @@ export class PanelProvider implements vscode.Disposable {
         },
       );
       try {
-        let step = steps.next();
+        const next = () => timed('promptAdmission:readMs', () => steps.next());
+        let step = next();
         while (!step.done) {
           work.bytes += step.value;
           work.reads++;
           if (work.bytes >= 256 * 1024 || work.reads >= 32) {
-            await new Promise<void>((resolve) => setImmediate(resolve));
+            await pause();
             work.bytes = 0;
             work.sources = 0;
             work.reads = 0;
             if (!currentRefresh()) return finish([]);
           }
-          step = steps.next();
+          step = next();
         }
         if (work.sources >= 32) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          await pause();
           work.sources = 0;
           work.reads = 0;
           work.bytes = 0;
@@ -18431,7 +18467,9 @@ export class PanelProvider implements vscode.Disposable {
         }
         work.sources++;
         this.performanceCounters?.recordWork(`humanPromptStat:${cause}`);
-        const current = fileRevisionOf(fs.statSync(session.file, { bigint: true }));
+        const current = fileRevisionOf(
+          timed('promptAdmission:statMs', () => fs.statSync(session.file, { bigint: true })),
+        );
         if (!currentRefresh()) return finish([]);
         if (
           revision.dev !== current.dev ||
@@ -18474,8 +18512,7 @@ export class PanelProvider implements vscode.Disposable {
         steps.return({ bytes: 0, found: false });
       }
     }
-    if (gaps) finish(admitted);
-    return admitted;
+    return finish(admitted);
   }
 
   // Reuse confirmed admission. Pending and withdrawn commands resume from the retained cursor.
@@ -19253,12 +19290,16 @@ export class PanelProvider implements vscode.Disposable {
   // Held per session against the same key as the lifetime figures. A session's rail facts read
   // only its own primary record.
   private lifetimeRailFacts(): Readonly<Record<string, SessionRailFacts>> {
-    return this.lifetimeRail.read(
-      this.lifetimeDisplayFiles(),
-      this.sessionSpendSources,
-      (sessionId, files, sources) =>
-        sessionRailFactsBySession(Object.fromEntries(files.map((record) => [record.file, record])), sources)[sessionId],
-      (facts) => Object.fromEntries(facts),
+    return this.hostStep('lifetimeRailFacts', () =>
+      this.lifetimeRail.read(
+        this.lifetimeDisplayFiles(),
+        this.sessionSpendSources,
+        (sessionId, files, sources) =>
+          sessionRailFactsBySession(Object.fromEntries(files.map((record) => [record.file, record])), sources)[
+            sessionId
+          ],
+        (facts) => Object.fromEntries(facts),
+      ),
     );
   }
 

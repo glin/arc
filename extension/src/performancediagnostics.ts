@@ -244,6 +244,7 @@ export interface StartupCounts {
 // `hostCpuMs` gives the processor time of the host thread alone, or null if either thread CPU sample is missing.
 // `stepCount` and `stepTotalMs` give the count and summed duration of every host step that ended while the tick was
 // overdue. A nested step counts on its own and inside its outer step.
+// `stepNames` gives the names with the largest summed duration of those steps, with their counts.
 export interface LoopDelayRecord {
   atMs: number;
   delayMs: number;
@@ -259,12 +260,20 @@ export interface LoopDelayRecord {
   hostCpuMs: number | null;
   stepCount: number;
   stepTotalMs: number;
+  stepNames: LoopDelayStepName[];
 }
 
 // A host step that ended while a tick was overdue.
 export interface LoopDelayStep {
   name: string;
   durationMs: number;
+}
+
+// The count and summed duration of the steps of one name that ended while a tick was overdue.
+export interface LoopDelayStepName {
+  name: string;
+  count: number;
+  totalMs: number;
 }
 
 // One named synchronous step of the host thread. `startMs` uses the clock of the startup stages.
@@ -829,6 +838,8 @@ export class PanelPerformanceCounters {
   private readonly largestSteps: HostStepRecord[] = [];
   // The longest steps that ended after the next tick was due, since the last tick, in the order they ended.
   private readonly overdueSteps: LoopDelayStep[] = [];
+  // The count and summed duration of each name of the steps that ended after the next tick was due, since the last tick.
+  private readonly overdueStepNames = new Map<string, { count: number; totalMs: number }>();
   // The longest garbage collection pauses, in the order the observer reported them.
   private readonly largestGc: GcPauseRecord[] = [];
   // The process CPU reading at the last tick, or when the counters start.
@@ -925,6 +936,12 @@ export class PanelPerformanceCounters {
     }
   }
 
+  // A host step that started at `startedAt` on the clock of `clockMs` ends now. A step that spans a wait times its whole
+  // span, including the wait.
+  hostStepSince(name: string, startedAt: number): void {
+    this.noteHostStep(name, startedAt, this.now(), HOST_STEP_FLOOR_MS);
+  }
+
   processStartBegan(): number {
     return this.now();
   }
@@ -961,6 +978,11 @@ export class PanelPerformanceCounters {
       this.overdueStepCount++;
       this.overdueStepTotalMs += durationMs;
       this.noteOverdueStep(name, durationMs);
+      const named = this.overdueStepNames.get(name);
+      if (named) {
+        named.count++;
+        named.totalMs += durationMs;
+      } else this.overdueStepNames.set(name, { count: 1, totalMs: durationMs });
     }
     if (durationMs >= floorMs) {
       this.largestSteps.push({ name, startMs: started, durationMs });
@@ -1021,12 +1043,19 @@ export class PanelPerformanceCounters {
     const steps = this.overdueSteps.splice(0);
     const stepCount = this.overdueStepCount;
     const stepTotalMs = this.overdueStepTotalMs;
+    const named = [...this.overdueStepNames];
     this.overdueStepCount = 0;
     this.overdueStepTotalMs = 0;
+    this.overdueStepNames.clear();
     this.loopTickAt = at;
     this.endedRefreshes.clear();
     const delayMs = at - due;
     if (!(delayMs > LOOP_DELAY_FLOOR_MS)) return;
+    // The sort is stable, so names with equal totals keep the order of their first step.
+    const stepNames = named
+      .sort(([, left], [, right]) => right.totalMs - left.totalMs)
+      .slice(0, LOOP_DELAY_STEPS)
+      .map(([name, { count, totalMs }]) => ({ name, count, totalMs }));
     const inProgress = new Set<string>();
     for (const reason of this.activeRefreshes.values()) {
       if (inProgress.size >= LOOP_DELAY_REASONS) break;
@@ -1047,6 +1076,7 @@ export class PanelPerformanceCounters {
       hostCpuMs,
       stepCount,
       stepTotalMs,
+      stepNames,
     });
     if (this.largestDelays.length <= LOOP_DELAY_KEPT) return;
     // The list stays in time order, so removing its smallest delay keeps the order.
@@ -1418,6 +1448,7 @@ export class PanelPerformanceCounters {
         hostCpuMs: delay.hostCpuMs,
         stepCount: delay.stepCount,
         stepTotalMs: delay.stepTotalMs,
+        stepNames: delay.stepNames.map((step) => ({ ...step })),
       })),
       largestHostSteps: this.largestSteps.map((step) => ({ ...step })),
       largestGcPauses: this.largestGc.map((pause) => ({ ...pause })),
@@ -1598,6 +1629,7 @@ export function projectPerformanceDiagnostics(state: PerformanceDiagnosticState,
         endedDuring: [...delay.endedDuring],
         inProgress: [...delay.inProgress],
         steps: delay.steps.map((step) => ({ ...step })),
+        stepNames: delay.stepNames.map((step) => ({ ...step })),
       })),
       largestHostSteps: state.counters.largestHostSteps.map((step) => ({ ...step })),
       largestGcPauses: state.counters.largestGcPauses.map((pause) => ({ ...pause })),

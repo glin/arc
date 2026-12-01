@@ -1029,6 +1029,55 @@ test('a late tick lists the longest steps that ended while it was overdue with t
   }
 });
 
+test('a step that spans a wait records its full span, and a late tick sums its steps by name', () => {
+  const { counters, clock, advance, largest, done } = lateTicks();
+  try {
+    // The step starts before a wait of 600 ms and ends after it, before the first tick is due.
+    const began = counters.clockMs();
+    clock.at += 600;
+    counters.hostStepSince('promptAdmission:slice', began);
+    assert.deepEqual(counters.snapshot().largestHostSteps, [
+      { name: 'promptAdmission:slice', startMs: 0, durationMs: 600 },
+    ]);
+    // Six short slices and four longer steps of other names end while the tick is overdue.
+    clock.at += LOOP_DELAY_PERIOD_MS;
+    for (let slice = 0; slice < 6; slice++) {
+      const sliceBegan = counters.clockMs();
+      clock.at += 150;
+      counters.hostStepSince('promptAdmission:slice', sliceBegan);
+    }
+    for (const [name, duration] of [
+      ['a', 200],
+      ['b', 250],
+      ['c', 300],
+      ['d', 350],
+    ] as const)
+      counters.hostStep(name, () => {
+        clock.at += duration;
+      });
+    advance(LOOP_DELAY_PERIOD_MS);
+    const [delay] = largest();
+    assert.deepEqual(
+      delay.steps.map((step) => step.name),
+      ['a', 'b', 'c', 'd'],
+      'a short slice entered the longest steps',
+    );
+    const stepNames = [
+      { name: 'promptAdmission:slice', count: 6, totalMs: 900 },
+      { name: 'd', count: 1, totalMs: 350 },
+      { name: 'c', count: 1, totalMs: 300 },
+      { name: 'b', count: 1, totalMs: 250 },
+    ];
+    assert.deepEqual(delay.stepNames, stepNames);
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { largestLoopDelays: { stepNames: unknown }[] };
+    };
+    assert.deepEqual(projected.counters.largestLoopDelays[0].stepNames, stepNames);
+  } finally {
+    done();
+  }
+});
+
 test('the host step list keeps the ten longest steps of at least 500 ms in the order they ended', () => {
   const { counters, clock, done } = lateTicks();
   try {
