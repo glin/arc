@@ -18455,6 +18455,7 @@ export class PanelProvider implements vscode.Disposable {
           if (currentRefresh()) this.humanScans.set(session.file, { ...scan, source: revision });
         },
       );
+      // A cancelled pass closes its scan before it ends its slice, so the slice holds the file close.
       try {
         const next = () => timed('promptAdmission:readMs', () => steps.next());
         let step = next();
@@ -18466,7 +18467,10 @@ export class PanelProvider implements vscode.Disposable {
             work.bytes = 0;
             work.sources = 0;
             work.reads = 0;
-            if (!currentRefresh()) return finish([]);
+            if (!currentRefresh()) {
+              steps.return({ bytes: 0, found: false });
+              return finish([]);
+            }
           }
           step = next();
         }
@@ -18475,14 +18479,20 @@ export class PanelProvider implements vscode.Disposable {
           work.sources = 0;
           work.reads = 0;
           work.bytes = 0;
-          if (!currentRefresh()) return finish([]);
+          if (!currentRefresh()) {
+            steps.return({ bytes: 0, found: false });
+            return finish([]);
+          }
         }
         work.sources++;
         this.performanceCounters?.recordWork(`humanPromptStat:${cause}`);
         const current = fileRevisionOf(
           timed('promptAdmission:statMs', () => fs.statSync(session.file, { bigint: true })),
         );
-        if (!currentRefresh()) return finish([]);
+        if (!currentRefresh()) {
+          steps.return({ bytes: 0, found: false });
+          return finish([]);
+        }
         if (
           revision.dev !== current.dev ||
           revision.ino !== current.ino ||

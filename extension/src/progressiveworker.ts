@@ -1165,7 +1165,8 @@ export class ProgressiveWorker {
                   : message.repeatedCoverage !== undefined
                     ? 'repeatedCoverage'
                     : (this.pending.get(message.id)?.kind ?? 'unknown');
-          if (typeof message.postedAt === 'number')
+          // A message of a stopped worker records no wait.
+          if (typeof message.postedAt === 'number' && this.worker === worker)
             this.timing?.workerWait(
               kind,
               message.postedAt,
