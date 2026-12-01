@@ -30846,8 +30846,10 @@ test('a rename that fails after the ledger bound while the opening seed holds th
     await within(rename.reached, 'the save never reached its rename');
     const closing = provider.closed();
     provider.dispose();
-    // The bound of the ledger wait passes while the opening seed still holds the partition.
-    await vi.advanceTimersByTimeAsync(SPEND_LEDGER_SHUTDOWN_MS);
+    // The bound of the ledger wait passes while the opening seed still holds the partition. The clock passes the bound in
+    // one synchronous step, so the ledger wait is over before the rename can fail.
+    vi.advanceTimersByTime(SPEND_LEDGER_SHUTDOWN_MS);
+    assert.equal(provider.shutdownLedgerState.over, true, 'the ledger wait was not over at its bound');
     assert.equal(close.mock.calls.length, 0, 'the partition closed while the opening seed held it');
     gate.failRenames = 1;
     rename.release();
@@ -35661,7 +35663,6 @@ test('a failed ledger write stays owed, leaves no temporary and writes the curre
 });
 
 test('a ledger whose two records normalize to one path stays owed through a refused save and a refused shutdown write', async () => {
-  useLedgerTimers();
   const gate = ledgerFileGate();
   const real = fs.realpathSync.native;
   let provider: any;
@@ -35674,6 +35675,7 @@ test('a ledger whose two records normalize to one path stays owed through a refu
       normalizeWorkspace(String(candidate)) === normalizeWorkspace(second) ? first : real(candidate),
     );
   try {
+    useLedgerTimers();
     const storage = tempDir('ledger-duplicate-path-');
     const counters = new PanelPerformanceCounters();
     const warnings: string[] = [];
