@@ -26,7 +26,7 @@ import {
   compressedEntrySeed,
   compressedEntryVersions,
   compressedFactsPost,
-  compressedLaterEntryRanks,
+  compareRankedEntries,
   compressedOpeningEntry,
   compressedPairKey,
   compressedPollItem,
@@ -41,6 +41,7 @@ import {
   type CompressedPollItem,
   type CompressedStoredLine,
   type CompressedStoreHolder,
+  type CompressedStorePosition,
 } from './compressedstore';
 import type { DerivedTitleEntry } from './derivedcache';
 import { ForwardRecoveryLimit, frameRecovery, type ForwardRecoveryControl } from './history';
@@ -389,10 +390,13 @@ export class CompressedBackfill {
   private rootsKey: string;
   private decoding: { file: string; controller: AbortController } | null = null;
   private readonly outbox = new Map<string, CompressedPollItem>();
-  // The number of batches that the backfill posted, and for each path the number of the last batch that carried it and
-  // the entry that batch carried.
+  // The number of batches that the backfill posted, and for each path the number of the last batch that carried it, the
+  // entry that batch carried and the place of its store line, when the writer reported one.
   private flushCount = 0;
-  private readonly flushed = new Map<string, { flush: number; entry: CompressedEntrySeed }>();
+  private readonly flushed = new Map<
+    string,
+    { flush: number; entry: CompressedEntrySeed; position?: CompressedStorePosition }
+  >();
   private cancelFlush: (() => void) | null = null;
   private cancelReplan: (() => void) | null = null;
   private turnEnded: (() => void) | null = null;
@@ -509,15 +513,19 @@ export class CompressedBackfill {
     return this.flushCount;
   }
 
-  // True when a batch after batch number `since` carried another revision of the entry's path that ranks first or ties
-  // it. The host takes any revision with another mark, so a load leaves the entry out and the newer row stays.
-  replaced(entry: CompressedEntrySeed, since: number): boolean {
-    const carried = this.flushed.get(entry.file);
+  // True when a batch after batch number `since` carried another revision of the item's path that the store ranks first,
+  // by the rank of the merge with the place of each line. The host takes any revision with another mark, so a load
+  // leaves the item out and the backfill row stays. A revision without a known place in the store leaves no item out.
+  replaced(item: CompressedPollItem, since: number): boolean {
+    const carried = this.flushed.get(item.entry.file);
+    if (!carried || carried.flush <= since || !carried.position || !item.position) return false;
+    if (compressedEntrySame(carried.entry, item.entry)) return false;
     return (
-      !!carried &&
-      carried.flush > since &&
-      !compressedEntrySame(carried.entry, entry) &&
-      compressedLaterEntryRanks(carried.entry, entry, this.statOf(entry.file))
+      compareRankedEntries(
+        { entry: carried.entry, ...carried.position },
+        { entry: item.entry, ...item.position },
+        this.statOf(item.entry.file),
+      ) > 0
     );
   }
 
@@ -921,10 +929,10 @@ export class CompressedBackfill {
       return false;
     }
     this.results.set(entry.file, compressedEntrySeed(entry));
-    // The batch carries the display form. The writer measured the stored line, and a writer that gave no line has it
-    // measured here. `bytes` counts the line break.
-    const line = stored ?? compressedStoreLine(entry);
-    this.outbox.set(entry.file, compressedPollItem(line.entry, line.bytes - 1));
+    // The batch carries the display form. The writer measured the stored line and reported its place, and a writer that
+    // gave no line has it measured here, with no place. `bytes` counts the line break.
+    const line: CompressedStoredLine = stored ?? compressedStoreLine(entry);
+    this.outbox.set(entry.file, compressedPollItem(line.entry, line.bytes - 1, line.position));
     // A held opening of this revision needs no second write.
     const held = this.openingEntries.get(entry.file);
     const openingWritten =
@@ -959,7 +967,8 @@ export class CompressedBackfill {
     }
     this.lastFlush = this.now();
     const flush = ++this.flushCount;
-    for (const item of batch) this.flushed.set(item.entry.file, { flush, entry: compressedEntrySeed(item.entry) });
+    for (const item of batch)
+      this.flushed.set(item.entry.file, { flush, entry: compressedEntrySeed(item.entry), position: item.position });
     const backfillMs = Math.round(this.unpostedMs);
     this.unpostedMs -= backfillMs;
     this.options.post({ ...compressedFactsPost(batch), backfillMs });

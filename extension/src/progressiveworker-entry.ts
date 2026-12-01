@@ -1256,7 +1256,7 @@ async function executeCompressedLoad(
       acknowledge?.({ kind: 'compressed-load', ...batch, done: false, workerHeapMB });
     },
     undefined,
-    ({ entry }) => !fenced?.replaced(entry, flushesBefore),
+    (item) => !fenced?.replaced(item, flushesBefore),
   );
   return {
     kind: 'compressed-load',
