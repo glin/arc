@@ -9,7 +9,6 @@ import {
   adoptCompressedTwin,
   compareRankedEntries,
   compressedPairKey,
-  compressedEntryBatches,
   compressedEntryCurrent,
   compressedEntrySeed,
   compressedEntryVersions,
@@ -1298,10 +1297,16 @@ test('a malformed old line keeps its row and the rows after it', async () => {
     ...shapes.map((shape, at) => ({ ...entry(`malformed-${at}.jsonl.zst`), ...shape })),
     entry('last.jsonl.zst'),
   ];
-  fs.writeFileSync(
-    path.join(directory, 'segment-1-holder-0'),
-    facts.map((fact) => `${JSON.stringify(fact)}\n`).join(''),
-  );
+  // A name-only line whose title nests deeper than JSON.stringify can follow. JSON.parse reads it, and the follower
+  // treats it as a malformed line.
+  let nested = '{}';
+  for (let depth = 0; depth < 100_000; depth++) nested = `{"0":${nested}}`;
+  const parsed: unknown = JSON.parse(nested);
+  assert.throws(() => JSON.stringify(parsed), RangeError, 'the nested title serializes on this runtime');
+  const deep = `${JSON.stringify(entry('nested.jsonl.zst', { nameOnly: true })).slice(0, -1)},"title":${nested}}`;
+  const lines = facts.map((fact) => JSON.stringify(fact));
+  lines.splice(1, 0, deep);
+  fs.writeFileSync(path.join(directory, 'segment-1-holder-0'), lines.map((line) => `${line}\n`).join(''));
   const follower = new CompressedStoreFollower(
     directory,
     () => null,
@@ -1391,17 +1396,6 @@ test('a load batch holds at most 4 MiB of posted JSON, or one larger item alone'
   } finally {
     vi.useRealTimers();
   }
-});
-
-test('a batch of entries holds at most 4 MiB, or one larger record', () => {
-  const big = entry('big', { threadId: 'x'.repeat(5 * 1024 * 1024) });
-  const small = entry('small');
-  const batches = compressedEntryBatches([small, big, small]);
-  assert.equal(batches.length, 3);
-  assert.deepEqual(
-    batches.map((batch) => batch.map((item) => item.file)),
-    [['small'], ['big'], ['small']],
-  );
 });
 
 test('a marked derivation never replaces a higher spend record and takes the mark', () => {
