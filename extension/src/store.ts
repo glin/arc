@@ -209,6 +209,7 @@ export class WorkspaceCachePartition {
   private materialized = false;
   private closed = false;
   private flushing = false;
+  private sealed = false;
   private owner: CacheOwner | null = null;
   root: string;
   constructor(
@@ -256,9 +257,18 @@ export class WorkspaceCachePartition {
     }
   }
 
-  close(flush: () => void = () => {}): void {
+  // Refuses ordinary writes from now on. Flush writes pass until `close` runs its flush and releases the partition.
+  seal(): void {
     if (this.closed) return;
     this.closed = true;
+    this.sealed = true;
+    this.flushing = true;
+  }
+
+  close(flush: () => void = () => {}): void {
+    if (this.closed && !this.sealed) return;
+    this.closed = true;
+    this.sealed = false;
     this.flushing = true;
     try {
       flush();
@@ -283,6 +293,8 @@ export class WorkspaceCachePartition {
     this.owner = null;
     this.materialized = false;
     this.closed = false;
+    this.sealed = false;
+    this.flushing = false;
   }
 }
 

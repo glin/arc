@@ -2904,6 +2904,8 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendHydrated = false;
   private projectSpendHydrationReady = false;
   private projectSpendHydrationTick: ReturnType<typeof setTimeout> | null = null;
+  // The workspace epoch whose hydration waits for the ledger save queue to run empty.
+  private projectSpendHydrationWait: number | null = null;
   // Integrity queues supplement targeted source events with independent periodic checks.
   private spendIntegrity?: IntegrityScheduler;
   private spendSourcesByFile = new Map<string, { file: string; agent: AgentKind; primary?: boolean }>();
@@ -4485,10 +4487,12 @@ export class PanelProvider implements vscode.Disposable {
     // partition closes after that save.
     const seedPending = this.derivedMigrationNeedsOpenings && this.codexOpenings?.seedPersisted === false;
     // A ledger save whose rename has started holds the final ledger writes until that rename settles or the bound of the
-    // final ledger write passes, so the cache partition closes after that too.
-    const ledger = this.shutdownLedger();
+    // final ledger write passes, so the cache partition closes after that too. A bound that `closed` armed can pass
+    // before a rename starts. A rename that is pending here then gets a bound of its own from the shutdown.
     const queue = this.spendLedgerSaves;
-    const ledgerHeld = !ledger.over && queue?.submitted === true;
+    const ledgerHeld = queue?.submitted === true && queue.runningTarget !== this.shutdownLedgerDropped;
+    if (ledgerHeld && this.shutdownLedgerState?.over) this.shutdownLedgerState = undefined;
+    const ledger = this.shutdownLedger();
     const cache = this.workspaceCache;
     let holds = (seedPending ? 1 : 0) + (ledgerHeld ? 1 : 0);
     // The partition closes once, when the last of the two waits ends.
@@ -4506,8 +4510,12 @@ export class PanelProvider implements vscode.Disposable {
       this.shutdownLedgerWaits = true;
       this.afterShutdownLedger = release;
       ledger.arm();
-      void queue?.runningEnded().then(() => ledger.end());
+      const end = () => ledger.end();
+      void queue?.runningEnded().then(end, end);
     }
+    // When only the opening seed holds the partition, the final ledger writes run in `finish`. Ordinary writes stop
+    // before them, and the final writes still pass until the partition closes.
+    if (cache && holds && !ledgerHeld) cache.seal();
     if (cache && !holds) cache.close(finish);
     else finish();
     if (shutdown) this.health?.settle(shutdown);
@@ -15493,7 +15501,11 @@ export class PanelProvider implements vscode.Disposable {
       const saves = this.spendLedgerSaves;
       if (saves?.busy) {
         if (this.projectSpendHydrationTick === tick) this.projectSpendHydrationTick = null;
+        // One wait for each workspace epoch, however often a refresh asks.
+        if (this.projectSpendHydrationWait === epoch) return;
+        this.projectSpendHydrationWait = epoch;
         void saves.idle().then(() => {
+          if (this.projectSpendHydrationWait === epoch) this.projectSpendHydrationWait = null;
           if (epoch === this.projectSpendEpoch) this.scheduleProjectSpendHydration(this.refreshGeneration);
         });
         return;
@@ -15543,6 +15555,9 @@ export class PanelProvider implements vscode.Disposable {
       this.invalidateProjectSpendSnapshot();
       if (resumable.pruned || visible.pruned) {
         this.scheduleProjectSpendSave();
+      } else if (this.projectSpendSaveOwed && !this.projectSpendSaveScheduler.pending) {
+        // A save timer that fired before hydration left the save owed with no timer, so hydration offers it again.
+        this.projectSpendSaveScheduler.offer();
       }
       this.scheduleProjectSpendMidnight();
       const catalog = this.authoritativeCatalog ?? [];
@@ -15761,6 +15776,10 @@ export class PanelProvider implements vscode.Disposable {
       },
       settled: (entry, outcome) => this.projectSpendSaveSettled(entry, outcome),
       marked: (reason) => this.commitProjectSpendCheckpoint(reason),
+      failed: (error) =>
+        this.diagnostics.warn('projectSpendSaveCallbackFailed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
     }));
   }
 
@@ -15780,6 +15799,7 @@ export class PanelProvider implements vscode.Disposable {
       epoch: this.projectSpendEpoch,
       reason,
       check: () => (this.workspaceCache ? this.workspaceCache.admits(this.cacheShutdownFlushing, directory) : true),
+      owedSince: this.projectSpendSaveOwedSince,
     };
   }
 
@@ -15811,7 +15831,15 @@ export class PanelProvider implements vscode.Disposable {
       });
       if (current) {
         this.projectSpendSaveOwed = true;
+        // The failed lists stay owed from the time of their oldest change.
+        const since = entry.owedSince ?? Date.now();
+        this.projectSpendSaveOwedSince = Math.min(since, this.projectSpendSaveOwedSince ?? since);
         this.retryProjectSpendSave();
+      } else if (this.disposed && this.shutdownLedgerWaits && this.shutdownLedgerState?.over === false) {
+        // A rename that fails while the shutdown waits for it leaves its lists to the final writes, unless a newer final
+        // write of its ledger follows.
+        const entries = (this.shutdownLedgerEntries ??= []);
+        if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
       }
     } else if (outcome.status === 'saved' && current && !this.projectSpendSaveOwed) {
       this.projectSpendSaveOwedSince = null;
@@ -15819,14 +15847,18 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
-  // Writes the final ledger saves of the shutdown in order, in one synchronous run inside the partition close.
+  // Writes the final ledger saves of the shutdown in order, in one synchronous run inside the partition close. The entries
+  // come in the order of their lists, so only the last entry of each ledger writes.
   private writeShutdownLedger(): void {
     const entries = this.shutdownLedgerEntries ?? [];
     this.shutdownLedgerEntries = undefined;
+    const newest = new Map(entries.map((entry) => [entry.target, entry]));
     const flushing = this.cacheShutdownFlushing;
     this.cacheShutdownFlushing = true;
     try {
-      for (const entry of entries) if (entry.target !== this.shutdownLedgerDropped) this.writeProjectSpendLedger(entry);
+      for (const entry of entries)
+        if (newest.get(entry.target) === entry && entry.target !== this.shutdownLedgerDropped)
+          this.writeProjectSpendLedger(entry);
     } finally {
       this.cacheShutdownFlushing = flushing;
     }
@@ -15905,8 +15937,10 @@ export class PanelProvider implements vscode.Disposable {
         // A save of this workspace runs, so one more save takes a fresh snapshot when the queue runs empty.
         this.spendLedgerSaves.ask(reason);
       } else {
+        const entry = this.projectSpendSaveEntry(reason, directory, workspace);
         this.projectSpendSaveOwed = false;
-        this.projectSpendSaveQueue().enqueue(this.projectSpendSaveEntry(reason, directory, workspace));
+        this.projectSpendSaveOwedSince = null;
+        this.projectSpendSaveQueue().enqueue(entry);
       }
     }
     // Defer the owed session-list update until indexing completes so it publishes settled lifetime figures.
