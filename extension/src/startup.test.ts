@@ -3822,6 +3822,7 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
   const gate = ledgerFileGate();
   let provider: any;
   let write: ReturnType<typeof heldFileCall> | undefined;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-save-rows-');
     // Each slice of a save takes the next of these milliseconds on the injected clock.
@@ -3894,8 +3895,11 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
       const row = compared.find((measure) => measure.name === name);
       assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
     }
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, write, gate.write, gate.rename);
   }
 });
 
@@ -3903,6 +3907,7 @@ test('the ledger save rows count the snapshot step, and the wall time of the sav
   useLedgerTimers();
   const gate = ledgerFileGate();
   let provider: any;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-snapshot-rows-');
     // The snapshot step takes 9 ms on the injected clock, and each later slice of the save takes 2 ms.
@@ -3957,8 +3962,11 @@ test('the ledger save rows count the snapshot step, and the wall time of the sav
     const save = captured.lastLedgerSave!;
     // The injected clock moves only in the snapshot step and in the slices, so the wall time counts each of them once.
     assert.equal(save.durationMs, 9 + 2 * slices, 'the wall time does not count the snapshot step and each slice once');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, gate.write, gate.rename);
   }
 });
 
@@ -30737,14 +30745,17 @@ function within<T>(wait: Promise<T>, message: string): Promise<T> {
 
 // Releases each held file call of a case, waits for the ledger saves of `provider` to end, and then restores the real
 // timers. A case calls it in `finally`, so a failed assertion leaves no save running into the next case. A save that has
-// not ended within four seconds fails the case.
+// not ended within four seconds fails a case whose body passed. When the body failed, the case keeps the body's error.
 async function releaseLedgerSaves(
   provider: any,
+  bodyFailed: boolean,
   ...held: (ReturnType<typeof heldFileCall> | null | undefined)[]
 ): Promise<void> {
   try {
     for (const call of held) call?.release();
     await within(provider?.spendLedgerSaves?.idle() ?? Promise.resolve(), 'the ledger saves never ended');
+  } catch (error) {
+    if (!bodyFailed) throw error;
   } finally {
     vi.useRealTimers();
   }
@@ -30892,6 +30903,7 @@ test.each(['the rename settles', 'the rename never settles', 'a write before the
     const gate = ledgerFileGate();
     const held = moment === 'a write before the rename is held' ? gate.holdWrite() : gate.holdRename();
     let provider: any;
+    let caseFailed = false;
     try {
       const storage = tempDir('ledger-shutdown-');
       provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -30945,8 +30957,11 @@ test.each(['the rename settles', 'the rename never settles', 'a write before the
       held.release();
       await within(provider.spendLedgerSaves.runningEnded(), 'the released rename never ended');
       assert.deepEqual(savedLedger(storage), older, 'the ledger does not hold the bytes of the submitted save');
+    } catch (error) {
+      caseFailed = true;
+      throw error;
     } finally {
-      await releaseLedgerSaves(provider, held, gate.write, gate.rename);
+      await releaseLedgerSaves(provider, caseFailed, held, gate.write, gate.rename);
     }
   },
 );
@@ -30965,6 +30980,7 @@ test('a rename that starts after the bound of a close lands before the final led
   let provider: any;
   let write: ReturnType<typeof heldFileCall> | undefined;
   let rename: ReturnType<typeof heldFileCall> | undefined;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-late-rename-');
     provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -30986,8 +31002,11 @@ test('a rename that starts after the bound of a close lands before the final led
     rename.release();
     await within(provider.closed(), 'the shutdown wait did not end after the rename landed');
     assert.deepEqual(savedLedger(storage), newest, 'the older rename landed over the final write');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, write, rename, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, write, rename, gate.write, gate.rename);
   }
 });
 
@@ -30996,6 +31015,7 @@ test('a rename that fails while the shutdown waits for it leaves the lists of it
   const gate = ledgerFileGate();
   let provider: any;
   const rename = gate.holdRename();
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-failed-shutdown-rename-');
     provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -31009,8 +31029,11 @@ test('a rename that fails while the shutdown waits for it leaves the lists of it
     await within(provider.closed(), 'the shutdown wait did not end after the rename failed');
     assert.deepEqual(savedLedger(storage), lists, 'the failed rename left the shutdown without a final write');
     assert.deepEqual(temporariesIn(storage), []);
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, rename, gate.write, gate.rename);
   }
 });
 
@@ -31019,6 +31042,7 @@ test('a rename that ended after the bound of a close blocks no final ledger writ
   const gate = ledgerFileGate();
   let provider: any;
   const rename = gate.holdRename();
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-ended-rename-');
     provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -31034,8 +31058,11 @@ test('a rename that ended after the bound of a close blocks no final ledger writ
     const newest = owedLedgerLists(provider, 3);
     provider.dispose();
     assert.deepEqual(savedLedger(storage), newest, 'the shutdown skipped the ledger of a rename that had ended');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, rename, gate.write, gate.rename);
   }
 });
 
@@ -31045,6 +31072,7 @@ test('a rename that fails while the shutdown waits leaves its lists to the final
   let provider: any;
   const rename = gate.holdRename();
   const unlink = gate.holdUnlink();
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-stalled-cleanup-');
     provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -31059,14 +31087,18 @@ test('a rename that fails while the shutdown waits leaves its lists to the final
     await vi.advanceTimersByTimeAsync(SPEND_LEDGER_SHUTDOWN_MS);
     await within(provider.closed(), 'the shutdown wait did not end at its bound');
     assert.deepEqual(savedLedger(storage), lists, 'the failed rename left the shutdown without a final write');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, rename, unlink, gate.write, gate.rename, gate.unlink);
+    await releaseLedgerSaves(provider, caseFailed, rename, unlink, gate.write, gate.rename, gate.unlink);
   }
 });
 
 test('a shutdown after the bound of the opening save closes the partition once while the opening seed is not durable', async () => {
   useLedgerTimers();
   let provider: any;
+  let caseFailed = false;
   try {
     provider = ledgerSaveProvider(tempDir('ledger-expired-seed-'), ledgerFileGate(), ['closed']);
     const partition = new WorkspaceCachePartition(
@@ -31085,8 +31117,11 @@ test('a shutdown after the bound of the opening save closes the partition once w
     provider.dispose();
     assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
     assert.equal(partition.admits(), false, 'the partition stayed open after the disposal');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider);
+    await releaseLedgerSaves(provider, caseFailed);
   }
 });
 
@@ -31095,6 +31130,7 @@ test('a ledger save that fails after the window left its workspace writes its li
   const gate = ledgerFileGate();
   let provider: any;
   const rename = gate.holdRename();
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-left-failed-rename-');
     provider = ledgerSaveProvider(storage, gate);
@@ -31112,8 +31148,11 @@ test('a ledger save that fails after the window left its workspace writes its li
     assert.equal(gate.opened.length, 2, 'the lists of the failed save did not write once more');
     assert.deepEqual(temporariesIn(storage), []);
     assert.equal(provider.projectSpendSaveOwed, false, 'the failure left a save owed in the next workspace');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, rename, gate.write, gate.rename);
   }
 });
 
@@ -31124,6 +31163,7 @@ test.each(['waits', 'runs'] as const)(
     const gate = ledgerFileGate();
     let provider: any;
     let write: ReturnType<typeof heldFileCall> | undefined;
+    let caseFailed = false;
     try {
       const storage = tempDir('ledger-left-flush-');
       const written: string[] = [];
@@ -31155,8 +31195,11 @@ test.each(['waits', 'runs'] as const)(
       await within(provider.spendLedgerSaves.idle(), 'the stopped saves never ended');
       assert.deepEqual(savedLedger(storage), flushed, 'a stopped save renamed over the final write');
       assert.deepEqual(temporariesIn(storage), [], 'a stopped save left its temporary');
+    } catch (error) {
+      caseFailed = true;
+      throw error;
     } finally {
-      await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+      await releaseLedgerSaves(provider, caseFailed, write, gate.write, gate.rename);
     }
   },
 );
@@ -31168,6 +31211,7 @@ test.each(['no rename', 'a held rename'] as const)(
     const gate = ledgerFileGate();
     let provider: any;
     let rename: ReturnType<typeof heldFileCall> | undefined;
+    let caseFailed = false;
     try {
       const storage = tempDir('ledger-seed-shutdown-');
       provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -31215,8 +31259,11 @@ test.each(['no rename', 'a held rename'] as const)(
       assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
       assert.deepEqual(published, [true], 'the shutdown did not publish the migration of the pending seed');
       assert.deepEqual(savedLedger(storage), newest, 'the final ledger write lost the newest lists');
+    } catch (error) {
+      caseFailed = true;
+      throw error;
     } finally {
-      await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+      await releaseLedgerSaves(provider, caseFailed, rename, gate.write, gate.rename);
     }
   },
 );
@@ -31227,6 +31274,7 @@ test('a rename that fails after the ledger bound while the opening seed holds th
   let provider: any;
   const rename = gate.holdRename();
   const seed = heldFileCall();
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-seed-failed-rename-');
     provider = ledgerSaveProvider(storage, gate, ['closed']);
@@ -31270,9 +31318,12 @@ test('a rename that fails after the ledger bound while the opening seed holds th
     assert.deepEqual(savedLedger(storage), lists, 'the rename that failed after the ledger bound lost its lists');
     assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
     assert.deepEqual(temporariesIn(storage), []);
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
     seed.release();
-    await releaseLedgerSaves(provider, rename, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, rename, gate.write, gate.rename);
   }
 });
 
@@ -31491,6 +31542,7 @@ test('an owed ledger save before hydration leaves the saved ledger as it was thr
 test('a ledger save whose timer fired before hydration runs after a hydration that changes nothing', async () => {
   useLedgerTimers();
   let provider: any;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-owed-hydration-');
     saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
@@ -31519,8 +31571,11 @@ test('a ledger save whose timer fired before hydration runs after a hydration th
     await within(provider.spendLedgerSaves.idle(), 'the save after the hydration never ended');
     assert.equal(provider.projectSpendSaveOwed, false, 'the save after the hydration left the ledger owed');
     assert.deepEqual(savedLedger(storage), ledgerBytes([ledgerRecord('a.jsonl', 1)]));
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider);
+    await releaseLedgerSaves(provider, caseFailed);
   }
 });
 
@@ -35890,6 +35945,7 @@ test('a ledger save that a write holds writes the lists of its start while the i
   const gate = ledgerFileGate();
   let provider: any;
   let write: ReturnType<typeof heldFileCall> | undefined;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-paused-save-');
     const long = Buffer.alloc(PROJECT_SPEND_HELD_LINE_BYTES + 1).toString('base64');
@@ -36011,8 +36067,11 @@ test('a ledger save that a write holds writes the lists of its start while the i
     provider.flushProjectSpendSave();
     await within(provider.spendLedgerSaves.idle(), 'the next save never ended');
     assert.deepEqual(savedLedger(storage), newer, 'the next save did not write the newer lists');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, write, gate.write, gate.rename);
   }
 });
 
@@ -36021,6 +36080,7 @@ test('a save that the scheduler and a retry ask for while a save runs writes the
   const gate = ledgerFileGate();
   let provider: any;
   let write: ReturnType<typeof heldFileCall> | undefined;
+  let caseFailed = false;
   try {
     const storage = tempDir('ledger-asked-save-');
     provider = ledgerSaveProvider(storage, gate);
@@ -36035,8 +36095,11 @@ test('a save that the scheduler and a retry ask for while a save runs writes the
     await within(provider.spendLedgerSaves.idle(), 'the saves never ended');
     assert.deepEqual(savedLedger(storage), newer, 'no save wrote the lists that changed during the first save');
     assert.equal(provider.projectSpendSaveOwed, false, 'the ledger stayed owed');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
-    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, write, gate.write, gate.rename);
   }
 });
 
@@ -36084,6 +36147,7 @@ test('a ledger whose two records normalize to one path stays owed through a refu
     .mockImplementation((candidate: fs.PathLike) =>
       normalizeWorkspace(String(candidate)) === normalizeWorkspace(second) ? first : real(candidate),
     );
+  let caseFailed = false;
   try {
     useLedgerTimers();
     const storage = tempDir('ledger-duplicate-path-');
@@ -36116,13 +36180,16 @@ test('a ledger whose two records normalize to one path stays owed through a refu
     assert.equal(provider.projectSpendSaveOwed, true, 'the refused shutdown write left its lists unowed');
     assert.deepEqual(savedLedger(storage), before, 'the refused shutdown write changed the ledger');
     assert.deepEqual(temporariesIn(storage), [], 'the refused shutdown write left a temporary');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
   } finally {
     resolve.mockRestore();
-    await releaseLedgerSaves(provider, gate.write, gate.rename);
+    await releaseLedgerSaves(provider, caseFailed, gate.write, gate.rename);
   }
 });
 
-test('one ledger change saves once, and only after the maximum wait', () => {
+test('one ledger change saves once, and only after the maximum wait', async () => {
   vi.useFakeTimers();
   try {
     const saves: number[] = [];
@@ -36152,6 +36219,8 @@ test('one ledger change saves once, and only after the maximum wait', () => {
       [PROJECT_SPEND_SAVE_MAX_MS],
       'one change did not save once at the maximum wait',
     );
+    // The first save ends before the next interval, so a completion that arms another save shows in it.
+    await within(provider.spendLedgerSaves.idle(), 'the first save never ended');
     vi.advanceTimersByTime(PROJECT_SPEND_SAVE_MAX_MS);
     assert.equal(saves.length, 1, 'one change saved again without a later change');
   } finally {

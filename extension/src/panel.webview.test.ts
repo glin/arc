@@ -38875,7 +38875,7 @@ test('activation disposes the provider and stops its loop delay timer after comm
     assert.ok(disposeCommand.mock.invocationCallOrder[0] < disposeContentProvider.mock.invocationCallOrder[0]);
     assert.ok(disposeContentProvider.mock.invocationCallOrder[0] < disposed.mock.invocationCallOrder[0]);
     // The bound of the clean health wait ends with the clean publication.
-    const health = (listener.mock.contexts[0] as unknown as { health?: HostHealth }).health;
+    const health = (listener.mock.contexts[0] as { health?: HostHealth }).health;
     await within(health?.written() ?? Promise.resolve(), 'the clean health publication never ended');
     assert.equal(vi.getTimerCount(), 0, 'activation left the loop delay timer running');
     assert.deepEqual(context.subscriptions, []);
@@ -47246,29 +47246,57 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
     provider.health = health;
     const termination = () => JSON.parse(fs.readFileSync(health.file, 'utf8')).termination;
     const actualRename = fs.promises.rename;
-    let release!: () => void;
+    const actualWriteFile = fs.promises.writeFile;
+    // A held call runs when the case or its cleanup releases it, at most once.
+    let release = () => {};
+    let releaseStat = () => {};
+    const once = (run: () => void) => () => {
+      release = () => {};
+      run();
+    };
     let reached!: () => void;
     const called = new Promise<void>((resolve) => (reached = resolve));
     let held = false;
+    // When the bundle stat is held, the folder creation, the write and the rename of the health folder end before their
+    // calls return, so the bounded wait for the close spans no real file request.
+    const ownFile = (file: unknown) => typeof file === 'string' && file.startsWith(logs + path.sep);
     const rename = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
+      if (moment === 'the bundle stat never answers' && ownFile(to)) {
+        fs.renameSync(from, to);
+        return Promise.resolve();
+      }
       if (moment === 'the bundle stat never answers' || held || to !== health.file) return actualRename(from, to);
       held = true;
       reached();
       return new Promise<void>((resolve, reject) => {
-        release = () => void actualRename(from, to).then(resolve, reject);
+        release = once(() => void actualRename(from, to).then(resolve, reject));
       });
     });
+    const writeFile = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((file, data, options) => {
+      if (moment !== 'the bundle stat never answers' || !ownFile(file)) return actualWriteFile(file, data, options);
+      fs.writeFileSync(file as string, data as string, options as fs.WriteFileOptions);
+      return Promise.resolve();
+    }) as typeof fs.promises.writeFile);
     const actualStat = fs.promises.stat;
-    const stat = vi
-      .spyOn(fs.promises, 'stat')
-      .mockImplementation((file) => (file === bundle ? new Promise(() => {}) : actualStat(file)));
+    const stat = vi.spyOn(fs.promises, 'stat').mockImplementation((file) =>
+      file === bundle
+        ? new Promise((resolve, reject) => {
+            releaseStat = () => {
+              releaseStat = () => {};
+              void actualStat(file).then(resolve, reject);
+            };
+          })
+        : actualStat(file),
+    );
     // The publication of the sample fails at its first file call, the `mkdir` of the health folder. The clean publication
     // then starts its own `mkdir` after no real file call.
     const actualMkdir = fs.promises.mkdir;
     let mkdirs = 0;
     const mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(((folder, options) => {
       if (moment !== 'the bundle stat never answers' || folder !== logs) return actualMkdir(folder, options);
-      return ++mkdirs === 1 ? Promise.reject(new Error('busy')) : actualMkdir(folder, options);
+      if (++mkdirs === 1) return Promise.reject(new Error('busy'));
+      fs.mkdirSync(folder, options);
+      return Promise.resolve(undefined);
     }) as typeof fs.promises.mkdir);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -47290,16 +47318,16 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
       if (moment === 'the bundle stat never answers') {
         // This bounded wait spans no real file call, so it depends on no disk.
         await vi.waitFor(() => assert.equal(mkdirs, 2, 'the stalled bundle stat held the clean publication'));
-        await closing;
+        await within(closing, 'the stalled bundle stat held the clean publication after the folder creation');
         assert.equal(termination(), 'clean', 'the stalled bundle stat held the clean snapshot');
       } else if (moment === 'the rename answers late') {
-        await called;
+        await within(called, 'the clean publication never renamed to the snapshot');
         assert.equal(settled, false, 'the shutdown wait ended before the clean snapshot');
         release();
-        await closing;
+        await within(closing, 'the shutdown wait never ended after the clean rename');
         assert.equal(termination(), 'clean');
       } else {
-        await called;
+        await within(called, 'the clean publication never renamed to the snapshot');
         await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
         assert.equal(settled, false, 'the shutdown wait ended before its bound while the rename ran');
         await vi.advanceTimersByTimeAsync(1);
@@ -47308,7 +47336,10 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
       }
     } finally {
       vi.useRealTimers();
+      release();
+      releaseStat();
       rename.mockRestore();
+      writeFile.mockRestore();
       stat.mockRestore();
       mkdir.mockRestore();
       provider.dispose();
