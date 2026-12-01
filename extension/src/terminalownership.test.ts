@@ -5,6 +5,7 @@ import {
   collectWindowsAncestry,
   parseLinuxProcess,
   parseMacProcesses,
+  readProcessIdentities,
   terminalOwner,
   terminalOwnership,
   validAncestry,
@@ -137,6 +138,26 @@ test('Linux and macOS parse independent native process fixtures with malformed a
   assert.throws(() => parseMacProcesses('not a process'));
   assert.throws(() => parseMacProcesses(Array(4097).fill('1 0 Sat Oct 17 19:30:01 2026').join('\n')));
   assert.throws(() => parseLinuxProcess('81 (missing) S 0', 81));
+});
+
+test('the macOS identity read counts its ps start under its caller on every host', async () => {
+  const starts: [string, number][] = [];
+  const site = {
+    recorder: {
+      processStartBegan: () => 5,
+      processStartEnded: (caller: string, began: number) => starts.push([caller, began]),
+    },
+    caller: 'processIdentities',
+  };
+  const stdout = ' 73 14 Sat Oct 17 19:30:01 2026\n 14 1 Fri Oct 16 11:00:00 2026\n';
+  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => ({ stdout, stderr: '' }));
+  const identities = await readProcessIdentities([73, 14], undefined, site, 'darwin', run as never);
+  assert.deepEqual(
+    identities.map(({ pid }) => pid),
+    [73, 14],
+  );
+  assert.equal((run.mock.calls[0] as unknown[])[0], '/bin/ps');
+  assert.deepEqual(starts, [['processIdentities', 5]]);
 });
 
 test('cancelled collection refuses before starting a helper', async () => {

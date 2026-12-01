@@ -9,7 +9,7 @@ import {
   REPOSITORY_SCOPE_REFRESH_MS,
   REPOSITORY_SCOPE_CONFIRM_MS,
 } from './repositoryscope';
-import { RepositoryCommits } from './gitcommits';
+import { RepositoryCommits, nodeGitRunner } from './gitcommits';
 import { commitCard, diffTitle, landingCard, turnFileContributors } from './turncard';
 import { groupCommitRows } from './view/card-presentation';
 import { candidateGitRunner } from './turnfixtures';
@@ -814,6 +814,61 @@ test('a scope check with no running session reader starts Git on the host and st
   } finally {
     fixture.restore();
     vi.useRealTimers();
+  }
+});
+
+// The process start rows of one caller in the counters of a scope route fixture, after one start of 150 ms.
+function processStartRows(fixture: ReturnType<typeof scopeRouteFixture>) {
+  const { work, gauges, largestHostSteps } = fixture.provider.performanceCounters.snapshot();
+  const named = (record: Record<string, number>) =>
+    Object.fromEntries(Object.entries(record).filter(([name]) => name.startsWith('processStart')));
+  return { ...named(work), ...named(gauges), steps: largestHostSteps.map(({ name }: { name: string }) => name) };
+}
+
+function startedRows(caller: string) {
+  return {
+    [`processStart:${caller}`]: 1,
+    [`processStartMs:${caller}`]: 150,
+    [`processStartMaxMs:${caller}`]: 150,
+    steps: [`processStart:${caller}`],
+  };
+}
+
+test.each(['commitRepositories', 'repositoryCommits'] as const)(
+  'a host Git start of %s counts under its own caller in the counters of the provider',
+  async (caller) => {
+    const fixture = scopeRouteFixture();
+    const readings = [1_000, 1_150];
+    try {
+      fixture.provider.performanceCounters.now = () => readings.shift() ?? 1_150;
+      const read = fixture.provider[caller].runner.run(SCOPE_FOLDER, ['log', '-1']);
+      assert.deepEqual(fixture.hostStarts, [SCOPE_FOLDER]);
+      assert.equal(await read, null);
+      assert.deepEqual(processStartRows(fixture), startedRows(caller));
+    } finally {
+      fixture.restore();
+    }
+  },
+);
+
+test('the setup read of the activation counts its host Git start under its own caller', async () => {
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const statement = statementFrom(extensionSource, extensionSource.indexOf('const setupProjects = new SetupProjects('));
+  const compiled = esbuild.transformSync(statement, { loader: 'ts', format: 'cjs', target: 'esnext' }).code;
+  const fixture = scopeRouteFixture();
+  const readings = [1_000, 1_150];
+  try {
+    fixture.provider.performanceCounters.now = () => readings.shift() ?? 1_150;
+    const setupProjects = new Function('SetupProjects', 'nodeGitRunner', 'panel', `${compiled}\nreturn setupProjects;`)(
+      SetupProjects,
+      nodeGitRunner,
+      fixture.provider,
+    ) as SetupProjects;
+    assert.equal(await setupProjects.resolve(SCOPE_FOLDER), null);
+    assert.deepEqual(fixture.hostStarts, [SCOPE_FOLDER]);
+    assert.deepEqual(processStartRows(fixture), startedRows('setupProjects'));
+  } finally {
+    fixture.restore();
   }
 });
 
@@ -8071,7 +8126,9 @@ test('channel construction failure leaves panel activation and provider registra
     reportWindowTransport,
     windowTransportErrorCode,
     windowChannel: null,
+    recordWindowPipeStarts: () => {},
     arcCliSpawner: () => () => {},
+    cliSpawner: () => () => {},
     TerminalTools: function () {
       return { refresh: async () => {} };
     },

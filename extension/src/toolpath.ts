@@ -5,11 +5,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sessionSkillRelease } from './bundledtools';
 import type { SessionSkillRelease } from './sessionskills';
+import type { ProcessStartSite } from './performancediagnostics';
 
+// `starts` times the synchronous part of the `execFile` call that reads the short path.
 export async function terminalCommandDirectory(
   directory: string,
   signal: AbortSignal,
   platform = process.platform,
+  starts?: ProcessStartSite,
 ): Promise<string> {
   if (platform !== 'win32' || path.join(directory, 'arc.cmd').length < 260) return directory;
   const before = fs.statSync(directory, { bigint: true });
@@ -17,12 +20,17 @@ export async function terminalCommandDirectory(
   const packagedBridge = path.join(__dirname, 'windowpipe.exe');
   const bridge = fs.existsSync(packagedBridge) ? packagedBridge : path.join(__dirname, '../dist/windowpipe.exe');
   const spelling = await new Promise<string>((resolve, reject) => {
-    execFile(
-      bridge,
-      ['--short-path', directory],
-      { encoding: 'utf8', signal, timeout: 10_000, maxBuffer: 65_536, windowsHide: true },
-      (error, stdout) => (error ? reject(error) : resolve(stdout.trim())),
-    );
+    const began = starts ? starts.recorder.processStartBegan() : 0;
+    try {
+      execFile(
+        bridge,
+        ['--short-path', directory],
+        { encoding: 'utf8', signal, timeout: 10_000, maxBuffer: 65_536, windowsHide: true },
+        (error, stdout) => (error ? reject(error) : resolve(stdout.trim())),
+      );
+    } finally {
+      starts?.recorder.processStartEnded(starts.caller, began);
+    }
   });
   const after = fs.statSync(directory, { bigint: true });
   const delivered = fs.statSync(spelling, { bigint: true });
@@ -77,6 +85,7 @@ export class TerminalTools {
     private readonly prepare: (admission: ToolAdmission, signal: AbortSignal) => Promise<string>,
     private readonly editorExecutable: string,
     private readonly platform = process.platform,
+    private readonly starts?: ProcessStartSite,
   ) {
     collection.persistent = false;
     collection.clear();
@@ -106,7 +115,7 @@ export class TerminalTools {
       this.pending = this.prepare(admission, controller.signal);
       const directory = await this.pending;
       if (this.disposed || generation !== this.generation || identity !== JSON.stringify(this.admission())) return;
-      const commandDirectory = await terminalCommandDirectory(directory, controller.signal, this.platform);
+      const commandDirectory = await terminalCommandDirectory(directory, controller.signal, this.platform, this.starts);
       if (this.disposed || generation !== this.generation || identity !== JSON.stringify(this.admission())) return;
       const entry = terminalToolPath(commandDirectory, this.platform);
       if (!entry) throw new Error('Arc cannot add this installation folder to the terminal PATH.');

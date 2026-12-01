@@ -6,7 +6,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { arcHome } from '../../src/store.ts';
 import { warmCapRefusal } from './measure';
-import { CAUSE_COUNTER_PREFIXES, DISCOVERY_CAUSE_MEASURES, REQUIRED_DISCOVERY_MEASURES } from './soak';
+import {
+  CAUSE_COUNTER_PREFIXES,
+  DISCOVERY_CAUSE_MEASURES,
+  PROCESS_START_COUNTER_PREFIXES,
+  REQUIRED_DISCOVERY_MEASURES,
+} from './soak';
 
 // A candidate regresses when its value exceeds the baseline by this ratio and by the floor of its kind.
 export const MARGINS = { time: 1.5, count: 1.5, bytes: 1.5, memory: 1.25 } as const;
@@ -115,6 +120,8 @@ export const REPORT_ONLY_PREFIXES = [
   'openingsRead:',
   ...CAUSE_COUNTER_PREFIXES,
   'compressedMerge',
+  ...PROCESS_START_COUNTER_PREFIXES,
+  'processStartMaxMs:',
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -125,6 +132,8 @@ function kindOf(name: string): Kind {
   return COUNTS.has(name) ||
     name.startsWith('refreshCount:') ||
     name.startsWith('openingsRead:') ||
+    name.startsWith('repositoryScope:') ||
+    name.startsWith('processStart:') ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
     : BYTES.has(name)
