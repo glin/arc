@@ -256,7 +256,7 @@ import {
   snapshotSpendLedger,
   spendLedgerFile,
   SpendLedgerSaveQueue,
-  SpendLedgerPathsChanged,
+  SpendLedgerDuplicatePath,
   PROJECT_SPEND_HELD_LINE_BYTES,
   SPEND_LEDGER_SHUTDOWN_MS,
   type SpendFileIndex,
@@ -26333,7 +26333,7 @@ const LEDGER_SAVE_SCOPE = {
   spendLedgerFile,
   SPEND_LEDGER_SHUTDOWN_MS,
   forkClaudeCostProgress,
-  SpendLedgerPathsChanged,
+  SpendLedgerDuplicatePath,
   streamedWriteMeter,
   meteredSlice,
   saveSpendLedgerAsync: async () => {},
@@ -35420,6 +35420,57 @@ test('a failed ledger write stays owed, leaves no temporary and writes the curre
     assert.deepEqual(savedLedger(storage), current, 'the retry did not write the current lists');
     assert.equal(provider.projectSpendSaveOwed, false);
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a ledger whose two records normalize to one path stays owed through a refused save and a refused shutdown write', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  const real = fs.realpathSync.native;
+  let provider: any;
+  const sources = tempDir('ledger-duplicate-sources-');
+  const [first, second] = [path.join(sources, 'p.jsonl'), path.join(sources, 'q.jsonl')];
+  // The second raw path resolves to the first file, so both records normalize to one path.
+  const resolve = vi
+    .spyOn(fs.realpathSync, 'native')
+    .mockImplementation((candidate: fs.PathLike) =>
+      normalizeWorkspace(String(candidate)) === normalizeWorkspace(second) ? first : real(candidate),
+    );
+  try {
+    const storage = tempDir('ledger-duplicate-path-');
+    const counters = new PanelPerformanceCounters();
+    const warnings: string[] = [];
+    provider = ledgerSaveProvider(storage, gate);
+    provider.performanceCounters = counters;
+    provider.diagnostics = { ...provider.diagnostics, warn: (event: string) => warnings.push(event) };
+    const saves = () => warnings.filter((event) => event.startsWith('projectSpendSave'));
+    saveSpendLedger(storage, 'project', [ledgerRecord('a.jsonl', 1)]);
+    const before = savedLedger(storage);
+    provider.projectSpendFiles = [
+      { ...ledgerRecord('p.jsonl', 2), file: first },
+      { ...ledgerRecord('q.jsonl', 3), file: second },
+    ];
+    // The display list holds one of them, so only the resumable list repeats a path.
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles.slice(0, 1);
+    provider.scheduleProjectSpendSave();
+    provider.flushProjectSpendSave();
+    await within(provider.spendLedgerSaves.idle(), 'the refused save never ended');
+    assert.deepEqual(saves(), ['projectSpendSaveDuplicatePath'], 'the refused save did not fail under its own name');
+    assert.equal(counters.snapshot().work.spendLedgerSaveFailures, 1, 'the refused save did not count one failure');
+    assert.equal(provider.projectSpendSaveOwed, true, 'the refused save left its lists unowed');
+    assert.deepEqual(savedLedger(storage), before, 'the refused save changed the ledger');
+    assert.deepEqual(temporariesIn(storage), [], 'the refused save left a temporary');
+    // The synchronous write of the shutdown reads the same path view and refuses the same lists.
+    provider.dispose();
+    assert.deepEqual(saves(), ['projectSpendSaveDuplicatePath', 'projectSpendSaveDuplicatePath']);
+    assert.equal(counters.snapshot().work.spendLedgerSaveFailures, 2, 'the refused shutdown write did not count');
+    assert.equal(provider.projectSpendSaveOwed, true, 'the refused shutdown write left its lists unowed');
+    assert.deepEqual(savedLedger(storage), before, 'the refused shutdown write changed the ledger');
+    assert.deepEqual(temporariesIn(storage), [], 'the refused shutdown write left a temporary');
+  } finally {
+    resolve.mockRestore();
+    await releaseLedgerSaves(provider, gate.write, gate.rename);
     vi.useRealTimers();
   }
 });
