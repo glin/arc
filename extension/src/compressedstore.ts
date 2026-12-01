@@ -869,19 +869,32 @@ export class CompressedStoreFollower {
     const held = this.best.get(entry.file);
     if (held && compareRankedEntries(ranked, held.ranked, this.statOf(entry.file)) <= 0) return;
     const mark = compressedEntryMark(entry);
+    const position = { epoch: input.epoch, token: input.token, seq: input.seq, offset };
     let item: CompressedPollItem | null = null;
     if (held?.mark !== mark) {
       try {
-        item = compressedPollItem(entry, fullBytes, { epoch: input.epoch, token: input.token, seq: input.seq, offset });
-      } catch {
-        // A line whose display entry cannot be built or serialized, such as one nested too deep, counts as malformed.
-        return;
+        item = compressedPollItem(entry, fullBytes, position);
+      } catch (error) {
+        // A line nested too deep to serialize counts as malformed. Any other error leaves the read.
+        if (tooDeepToSerialize(error)) return;
+        throw error;
       }
     }
     this.best.set(entry.file, { ranked, mark });
     this.seeds.set(entry.file, compressedEntrySeed(entry));
     if (item) changed.set(entry.file, item);
+    else {
+      // A copy of the pending mark that ranks higher gives the pending item its place, so the fence ranks the copy
+      // that the follower ranks.
+      const pending = changed.get(entry.file);
+      if (pending) pending.position = position;
+    }
   }
+}
+
+// True for the error that JSON.stringify throws on a value nested deeper than the call stack.
+function tooDeepToSerialize(error: unknown): boolean {
+  return error instanceof RangeError && error.message.includes('call stack');
 }
 
 // The items from index `start` on, without a copy of the array.
