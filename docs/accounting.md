@@ -128,7 +128,7 @@ Background indexing preserves the complete Project cost display while scans resu
 
 `arc.projectCost.historyDays` skips sources by their own modification time, including children. Default zero reads all history. Saved skipped usage still contributes. Windows beginning before the cutoff remain lower bounds even when retained sources contain their usage. Windows inside it retain exactness subject to other coverage defects. A skipped missing source preserves other known lifetime usage with incomplete coverage. Settings changes reoffer sources. Confirmed missing files retain derived figures while they contribute to retained windows.
 
-Saves wait thirty seconds from the first unsaved change. Failed saves remain owed, log `projectSpendSaveFailed`, and retry from two seconds with doubling waits for five tries. Further changes or flushes restart eligibility. Workspace changes and disposal flush owed saves. Failed flushes do not retry after that lifetime ends. Crashes and reloads lose reads since the last successful save. Startup rereads saved offsets. If a source is deleted before its first successful save, Arc loses its figures.
+Saves wait five minutes from the first unsaved change. Failed saves remain owed, log `projectSpendSaveFailed`, and retry from two seconds with doubling waits for five tries. Further changes or flushes restart eligibility. Workspace changes and disposal flush owed saves. Failed flushes do not retry after that lifetime ends. Crashes and reloads lose reads since the last successful save. Startup rereads saved offsets. If a source is deleted before its first successful save, Arc loses its figures.
 
 ### Supplemental Claude usage
 

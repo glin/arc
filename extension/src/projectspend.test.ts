@@ -28,6 +28,8 @@ import { revisionOf as fileRevisionOf } from './transcript';
 import { isCompressedRollout } from './compressedrollouts';
 import {
   PROJECT_SPEND_INTEGRITY_MILLISECONDS,
+  PROJECT_SPEND_SAVE_MAX_MS,
+  PROJECT_SPEND_SAVE_MS,
   PROJECT_SPEND_HELD_LINE_BYTES,
   PROJECT_SPEND_PARSER_GENERATIONS,
   spendParserCurrent,
@@ -902,6 +904,11 @@ test('spend source integrity checks leave quiet polls alone', () => {
   assert.equal(projectSpendSourceOfferDue(true, 1, 1), true);
   assert.equal(projectSpendSourceOfferDue(false, PROJECT_SPEND_INTEGRITY_MILLISECONDS - 1, 0), false);
   assert.equal(projectSpendSourceOfferDue(false, PROJECT_SPEND_INTEGRITY_MILLISECONDS, 0), true);
+});
+
+test('the ledger saves five minutes after the first unsaved change', () => {
+  assert.equal(PROJECT_SPEND_SAVE_MAX_MS, 300_000);
+  assert.equal(PROJECT_SPEND_SAVE_MS, PROJECT_SPEND_SAVE_MAX_MS);
 });
 
 test('rail cost refreshes when a source becomes incomplete or completes', () => {
