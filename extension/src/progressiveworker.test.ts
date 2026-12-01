@@ -7809,11 +7809,67 @@ test('a worker request and its reply each run as a named host step', async () =>
       new AbortController().signal,
     );
     assert.equal(reply?.value.kind, 'stale');
-    assert.deepEqual(steps, ['workerPost:metadata posts 1', 'workerMessage:metadata posts 0']);
+    // The start of the worker thread is a step of its own.
+    assert.deepEqual(
+      steps.filter((step) => !step.startsWith('workerStart ')),
+      ['workerPost:metadata posts 1', 'workerMessage:metadata posts 0'],
+    );
     assert.deepEqual(pendingCountsInReplyStep, [1, 0]);
   } finally {
     worker.stop();
     posts.mockRestore();
+  }
+});
+
+test('a worker start is a host step, and a start with no source decodes the bundled source in a step before it', async () => {
+  const code = `require('node:worker_threads').parentPort.on('message',()=>{});`;
+  const bundled = globalThis as { PROGRESSIVE_WORKER_BROTLI?: string };
+  bundled.PROGRESSIVE_WORKER_BROTLI = zlib.brotliCompressSync(code).toString('base64');
+  const starts = vi.fn<() => void>();
+  try {
+    for (const [source, expected] of [
+      [code, ['workerStart']],
+      [undefined, ['workerSourceDecode', 'workerStart']],
+    ] as const) {
+      const names: string[] = [];
+      const worker = new ProgressiveWorker(
+        source,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        <T>(name: string, run: () => T): T => {
+          names.push(name);
+          return run();
+        },
+        { workerStarted: starts },
+      );
+      try {
+        const reply = worker.run(
+          {
+            kind: 'metadata',
+            session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 },
+          },
+          1,
+          new AbortController().signal,
+        );
+        assert.equal(worker.snapshot().state, 'running', 'the worker did not start');
+        assert.deepEqual(
+          names.filter((name) => !name.startsWith('workerPost:')),
+          expected,
+        );
+        worker.stop();
+        assert.equal(await reply, null);
+      } finally {
+        worker.stop();
+      }
+    }
+    assert.equal(starts.mock.calls.length, 2, 'each start that did not throw counts once');
+  } finally {
+    delete bundled.PROGRESSIVE_WORKER_BROTLI;
   }
 });
 
