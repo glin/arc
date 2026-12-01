@@ -3785,6 +3785,72 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
   }
 });
 
+test('the ledger save rows count the snapshot step, and the wall time of the save holds its host time', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  let provider: any;
+  try {
+    const storage = tempDir('ledger-snapshot-rows-');
+    // The snapshot step takes 9 ms on the injected clock, and each later slice of the save takes 2 ms.
+    let clock = 0;
+    let slices = 0;
+    provider = ledgerSaveProvider(storage, gate, [], {
+      snapshotSpendLedger: (...args: Parameters<typeof snapshotSpendLedger>) => {
+        clock += 9;
+        return snapshotSpendLedger(...args);
+      },
+      meteredSlice: (
+        meter: Parameters<typeof meteredSlice>[0],
+        run: () => unknown,
+        step: Parameters<typeof meteredSlice>[2],
+      ) => meteredSlice(meter, run, step, () => clock),
+      SpendLedgerSaveQueue: class extends SpendLedgerSaveQueue {
+        constructor(options: ConstructorParameters<typeof SpendLedgerSaveQueue>[0]) {
+          super({ ...options, now: () => clock });
+        }
+      },
+      saveSpendLedgerAsync: (
+        directory: string,
+        workspace: string,
+        snapshot: never,
+        options: { step: <T>(run: () => T) => T },
+      ) =>
+        saveSpendLedgerAsync(directory, workspace, snapshot, {
+          ...options,
+          files: gate.files,
+          now: () => clock,
+          step: (run) => {
+            try {
+              return options.step(run);
+            } finally {
+              clock += 2;
+              slices++;
+            }
+          },
+        }),
+    });
+    const counters = new PanelPerformanceCounters();
+    provider.performanceCounters = counters;
+    provider.projectSpendFiles = [ledgerRecord('a.jsonl', 1)];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.scheduleProjectSpendSave();
+    provider.flushProjectSpendSave();
+    await within(provider.spendLedgerSaves.idle(), 'the save never ended');
+    const captured = counters.snapshot();
+    assert.ok(slices > 0, 'the save ran no slice after its snapshot');
+    assert.equal(captured.work.spendLedgerSaveHostMs, 9 + 2 * slices, 'the host time left out the snapshot step');
+    assert.equal(captured.gauges.spendLedgerSaveSliceMaxMs, 9, 'the longest slice left out the snapshot step');
+    const save = captured.lastLedgerSave!;
+    assert.ok(
+      save.durationMs >= save.hostMs,
+      `the wall time ${save.durationMs} is shorter than the host time ${save.hostMs}`,
+    );
+  } finally {
+    await releaseLedgerSaves(provider, gate.write, gate.rename);
+    vi.useRealTimers();
+  }
+});
+
 test('refresh rows read the hold snapshot when the run holds', () => {
   const bounds = boundsOf(['--limit', 'refreshMaxMs:compressed-facts=50']);
   const launch = runnerResult({
@@ -30757,6 +30823,8 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
   useLedgerTimers();
   const gate = ledgerFileGate();
   let provider: any;
+  let write: ReturnType<typeof heldFileCall> | undefined;
+  let rename: ReturnType<typeof heldFileCall> | undefined;
   try {
     const storage = tempDir('ledger-workspace-change-');
     const counters = new PanelPerformanceCounters();
@@ -30789,7 +30857,7 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
 
     // A save of the first workspace holds a write, and the window moves to the second one.
     lists(1);
-    const write = gate.holdWrite();
+    write = gate.holdWrite();
     provider.commitProjectSpendCheckpoint('quiet');
     await within(write.reached, 'the save never reached its file write');
     lists(2);
@@ -30810,7 +30878,7 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
     // The window returns to the first workspace and leaves it again while its flush holds the rename.
     await change('project');
     lists(3);
-    const rename = gate.holdRename();
+    rename = gate.holdRename();
     await change('other');
     await within(rename.reached, 'the flush never reached its rename');
     await change('project');
@@ -30840,8 +30908,16 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
     assert.deepEqual(savedLedger(storage), kept);
     assert.deepEqual(temporariesIn(storage), []);
   } finally {
-    await releaseLedgerSaves(provider, gate.write, gate.rename);
-    vi.useRealTimers();
+    try {
+      // The case fails when its saves outlive their release.
+      for (const held of [write, rename, gate.write, gate.rename]) held?.release();
+      await within(
+        provider?.spendLedgerSaves?.idle() ?? Promise.resolve(),
+        'the ledger saves never ended after the case',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   }
 });
 
@@ -36427,6 +36503,53 @@ test('a finished child supplement requeues only the Claude cost-state owners who
     assert.equal(record('p1').costStateSupplement, undefined);
     assert.equal(record('g').costStateSupplement, undefined);
     assert.equal(record('u').costStateSupplement, unrelated);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Claude cost progress that a ledger save holds is copied once across two invalidations', () => {
+  vi.useFakeTimers();
+  try {
+    const folder = tempDir('startup-cost-fork-');
+    const file = path.join(folder, 'owner.jsonl');
+    let forks = 0;
+    const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
+      normalizeSpendFile,
+      costStateDependency: (record: SpendFileIndex) => record.file,
+      costStateIdentity: (files: string[]) => files.join('|'),
+      ClaudeCostStateDependencyIndex: class extends ClaudeCostStateDependencyIndex {
+        override dependencies(): SpendFileIndex[] {
+          return [provider.projectSpendFiles[0]];
+        }
+      },
+      // Each step of reconciliation finds a dependency that changed.
+      reconcileClaudeCostState: () => ({ invalidated: true }),
+      forkClaudeCostProgress: (progress: Parameters<typeof forkClaudeCostProgress>[0]) => {
+        forks++;
+        return forkClaudeCostProgress(progress);
+      },
+    });
+    const progress = { identity: 'older', dependencies: [], child: 0, offset: 0 };
+    provider.projectSpendFiles = [
+      {
+        ...ledgerRecord('owner.jsonl', 1),
+        file: normalizeSpendFile(file),
+        parserState: { costState: { snapshots: [{}] } },
+        costStateProgress: progress,
+      },
+    ];
+    provider.claudeSpendSources = [{ sessionId: 'owner', file, primary: true }];
+    provider.claudeChildrenDiscovered = true;
+    provider.projectSpendCostQueue = null;
+    provider.scheduleProjectSpendIndex = () => {};
+    // A running ledger save holds the progress of the record.
+    const snapshot = snapshotSpendLedger(provider.projectSpendFiles, provider.projectSpendFiles, true);
+    provider.spendLedgerSaves = { holds: (value: object) => snapshot.held.has(value) };
+    assert.equal(provider.indexNextClaudeCostState(), true);
+    assert.equal(provider.indexNextClaudeCostState(), true);
+    assert.equal(forks, 1, 'the held progress was copied more than once');
+    assert.notEqual(provider.projectSpendFiles[0].costStateProgress, progress, 'the record kept the held progress');
   } finally {
     vi.useRealTimers();
   }
