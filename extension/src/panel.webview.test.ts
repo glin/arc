@@ -47252,16 +47252,27 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
       .mockImplementation((file) => (file === bundle ? new Promise(() => {}) : actualStat(file)));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
+      // The sample starts the stat that never answers, and the shutdown starts while it is held.
       if (moment === 'the bundle stat never answers') {
         health.sample();
-        await health.written();
         assert.deepEqual(stat.mock.calls, [[bundle]]);
       }
-      provider.dispose();
       let settled = false;
-      const closing = provider.closed().then(() => (settled = true));
+      let closing: Promise<unknown>;
+      // A shutdown wait that asks before disposal must still wait for the clean snapshot.
+      if (moment === 'the rename answers late') {
+        closing = provider.closed().then(() => (settled = true));
+        provider.dispose();
+      } else {
+        provider.dispose();
+        closing = provider.closed().then(() => (settled = true));
+      }
       if (moment === 'the bundle stat never answers') {
-        await closing;
+        // Each check of the wait advances the fake clock by its interval, so the wait ends before the close bound.
+        await vi.waitFor(() => assert.equal(settled, true, 'the stalled bundle stat held the shutdown wait'), {
+          timeout: HOST_HEALTH_CLOSE_MS - 100,
+          interval: 10,
+        });
         assert.equal(termination(), 'clean', 'the stalled bundle stat held the clean snapshot');
       } else if (moment === 'the rename answers late') {
         await called;
