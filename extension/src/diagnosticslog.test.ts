@@ -363,7 +363,17 @@ test('the clean health snapshot counts a publication that failed after disposal'
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
-    await rename.called;
+    // A publication that skips the rename fails here, not at the test timeout.
+    await vi.waitFor(() =>
+      assert.ok(
+        rename.spy.mock.calls.some(([from]) => from === `${health.file}.next`),
+        'the publication never renamed its temporary file',
+      ),
+    );
+    assert.deepEqual(
+      rename.spy.mock.calls.filter(([from]) => from === `${health.file}.next`).map(([, to]) => to),
+      [health.file],
+    );
     // The clean text is built while the rename is held, before that rename fails.
     health.dispose();
     rename.fail();
@@ -625,7 +635,28 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
   const build = { sourceCommit: null, dirty: null, builtAt: 1 };
   let clock = 0;
   const health = new HostHealth({ directory, workspace: 'test', build, bundle, now: () => clock });
-  const actual = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).stat);
+  const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const actual = promisify(real.stat);
+  // Holds each `mkdir` of this case's own folder until the case runs it. The writer starts each publication with this
+  // call, so the bounded wait for it spans no real file call.
+  const actualMkdir = promisify(real.mkdir) as (...args: unknown[]) => Promise<unknown>;
+  const mkdirs: Array<() => Promise<unknown>> = [];
+  const mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(((...args: unknown[]) => {
+    if (args[0] !== directory) return actualMkdir(...args);
+    return new Promise((resolve, reject) =>
+      mkdirs.push(() => {
+        const done = actualMkdir(...args);
+        done.then(resolve, reject);
+        return done;
+      }),
+    );
+  }) as never);
+  const publish = async (elapsedMs: number) => {
+    await vi.waitFor(() => assert.equal(mkdirs.length, 1, 'the held bundle stat held the publication'));
+    await mkdirs.shift()!();
+    await health.written();
+    assert.equal(read().elapsedMs, elapsedMs);
+  };
   let release!: () => void;
   let held!: Promise<unknown>;
   const stat = vi.spyOn(fs.promises, 'stat');
@@ -643,10 +674,10 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     vi.advanceTimersByTime(5000);
     assert.equal(stat.mock.calls.length, 1);
     // The stat is held from here on. A writer that waits for it fails these bounded waits, not the test timeout.
-    await vi.waitFor(() => assert.equal(read().elapsedMs, 5000, 'the held bundle stat held the publication'));
+    await publish(5000);
     clock = 10000;
     vi.advanceTimersByTime(5000);
-    await vi.waitFor(() => assert.equal(read().elapsedMs, 10000, 'the held bundle stat held the publication'));
+    await publish(10000);
     assert.equal(read().build.diskChanged, false);
     assert.equal(stat.mock.calls.length, 1, 'a second bundle stat started while the first ran');
     fs.writeFileSync(bundle, 'replacement bundle');
@@ -655,7 +686,7 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     await held;
     clock = 15000;
     vi.advanceTimersByTime(5000);
-    await health.written();
+    await publish(15000);
     const changed = read();
     assert.equal(changed.elapsedMs, 15000);
     assert.equal(changed.build.diskChanged, true);
@@ -677,6 +708,7 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     assert.equal(readLines(failing.file.replace('.json', '.jsonl')).at(-1)?.event, 'attached');
   } finally {
     stat.mockRestore();
+    mkdir.mockRestore();
     failing?.dispose();
     health.dispose();
     vi.useRealTimers();
