@@ -513,7 +513,8 @@ export type ProgressiveRequest =
     }
   | { kind: 'starts'; session: SessionFile; agentRunScan?: AgentRunScan }
   // Runs the Git command of the repository scope in `folder` with the environment that the host held at the request.
-  | { kind: 'worktree-list'; folder: string; args: string[]; env: NodeJS.ProcessEnv }
+  // `deadlineAt` is the time of `Date.now` after which the host accepts no reply.
+  | { kind: 'worktree-list'; folder: string; args: string[]; env: NodeJS.ProcessEnv; deadlineAt: number }
   | { kind: 'window'; input: ProgressiveInput; checkpoint?: ProgressiveCheckpoint }
   | {
       kind: 'retained';
@@ -631,7 +632,8 @@ export type ProgressiveValue =
     }
   | { kind: 'starts'; starts: TurnStarts; agentRunScan?: AgentRunScan }
   // `stdout` is null when Git failed. `startMs` is the time that the worker spent in the synchronous start of the process.
-  | { kind: 'worktree-list'; stdout: string | null; startMs: number }
+  // `expired` means that the request reached the worker after its deadline, so the worker started no process.
+  | { kind: 'worktree-list'; stdout: string | null; startMs: number; expired?: true }
   | {
       kind: 'window';
       read: SessionRead;
@@ -1015,29 +1017,34 @@ export class ProgressiveWorker {
 
   // Runs one worktree list of the repository scope in the running worker, with the environment that the host holds now.
   // Returns null when no worker runs, so this request never starts a worker. A request with no reply after
-  // WORKTREE_LIST_DEADLINE_MS settles as `expired`, the worker keeps running, and a later reply changes nothing.
+  // WORKTREE_LIST_DEADLINE_MS settles as `expired`, the worker keeps running, and a later reply changes nothing. The
+  // deadline is a time of `Date.now`, which the worker reads too, so the worker starts no Git process after it.
   listWorktrees(folder: string, args: string[]): Promise<WorktreeListOutcome> | null {
     if (!this.worker) return null;
     const controller = new AbortController();
+    const env = { ...process.env };
+    const deadlineAt = Date.now() + WORKTREE_LIST_DEADLINE_MS;
     return new Promise((resolve) => {
       const deadline = setTimeout(() => {
         resolve({ kind: 'expired' });
         controller.abort();
       }, WORKTREE_LIST_DEADLINE_MS);
       deadline.unref?.();
-      this.run({ kind: 'worktree-list', folder, args, env: { ...process.env } }, 0, controller.signal).then(
-        (result) => {
-          clearTimeout(deadline);
-          resolve(
-            result?.value.kind === 'worktree-list'
-              ? { kind: 'answered', stdout: result.value.stdout, startMs: result.value.startMs }
-              : { kind: 'transport' },
-          );
-        },
-        () => {
-          clearTimeout(deadline);
-          resolve({ kind: 'transport' });
-        },
+      // A settlement at or past the deadline is an expiry, also when the host takes it before the timer callback runs.
+      const settle = (outcome: WorktreeListOutcome) => {
+        clearTimeout(deadline);
+        resolve(Date.now() >= deadlineAt ? { kind: 'expired' } : outcome);
+      };
+      this.run({ kind: 'worktree-list', folder, args, env, deadlineAt }, 0, controller.signal).then(
+        (result) =>
+          settle(
+            result?.value.kind !== 'worktree-list'
+              ? { kind: 'transport' }
+              : result.value.expired
+                ? { kind: 'expired' }
+                : { kind: 'answered', stdout: result.value.stdout, startMs: result.value.startMs },
+          ),
+        () => settle({ kind: 'transport' }),
       );
     });
   }
@@ -1308,9 +1315,10 @@ export class ProgressiveWorker {
         held.resolve(null);
         this.worker?.postMessage({ cancel: id });
         // A cancelled discovery request leaves the worker running, so its discovery state carries into the next request. An
-        // expired worktree list leaves it running too, so the session reader keeps what it holds.
+        // expired worktree list leaves it running too, so the session reader keeps what it holds. A pending worktree list
+        // keeps no worker running, and the stop settles it as a failed read.
         if (
-          !this.pending.size &&
+          !this.holdsWorker() &&
           !this.discoveryWaiter &&
           request.kind !== 'claude-children' &&
           request.kind !== 'worktree-list'
@@ -1442,8 +1450,14 @@ export class ProgressiveWorker {
     if (worker) this.endWorker(worker, saves);
   }
 
-  // True when no request waits for the worker.
+  // True when a request other than a worktree list of the repository scope waits for the worker.
+  private holdsWorker(): boolean {
+    for (const held of this.pending.values()) if (held.kind !== 'worktree-list') return true;
+    return false;
+  }
+
+  // True when no request other than a worktree list waits for the worker.
   get idle(): boolean {
-    return !this.pending.size && !this.discoveryWaiter && !this.discoveryActive;
+    return !this.holdsWorker() && !this.discoveryWaiter && !this.discoveryActive;
   }
 }

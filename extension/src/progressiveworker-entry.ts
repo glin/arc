@@ -1316,18 +1316,21 @@ function noteCompressedNames(
 }
 
 // Runs the Git command of the repository scope as the host runner does, with the environment of the request. The process
-// start runs on this thread, so `startMs` is the time that the start holds the worker.
+// start runs on this thread, so `startMs` is the time that the start holds the worker. A request past its deadline starts
+// no process and answers `expired`, because the host accepts no reply after the deadline.
 async function executeWorktreeList(
   request: Extract<ProgressiveRequest, { kind: 'worktree-list' }>,
 ): Promise<ProgressiveValue> {
+  if (Date.now() >= request.deadlineAt) return { kind: 'worktree-list', stdout: null, startMs: 0, expired: true };
   const started = performance.now();
   const answer = nodeGitRunner(undefined, request.env).run(request.folder, request.args);
   const startMs = performance.now() - started;
   return { kind: 'worktree-list', stdout: await answer, startMs };
 }
 
+// `handleMessage` answers a worktree list itself, so this function takes every other request.
 async function execute(
-  request: ProgressiveRequest,
+  request: Exclude<ProgressiveRequest, { kind: 'worktree-list' }>,
   signal: AbortSignal,
   acknowledge?: (value: ProgressiveValue) => void,
 ): Promise<ProgressiveValue> {
@@ -1346,7 +1349,6 @@ async function execute(
     };
   }
   if (request.kind === 'commit-repositories') return executeCommitRepositories(request, signal);
-  if (request.kind === 'worktree-list') return executeWorktreeList(request);
   if (request.kind === 'child-file-edits') return executeChildFileEdits(request, signal);
   if (request.kind === 'metadata-recovery') {
     if (isCompressedRollout(request.session.file)) return { kind: 'stale', unread: true };
