@@ -153,6 +153,8 @@ import {
 } from './dispatchreceipts';
 import { admittedDispatchReferences } from './turnrail';
 import {
+  boundedCompressedEntry,
+  compressedFactsForHost,
   CompressedStoreFollower,
   CompressedStoreHolder,
   postCompressedBatches,
@@ -1198,12 +1200,17 @@ async function executeCompressedAdopt(
   // No list of names follows a failed adoption, so its twin must reach the backfill here.
   if (!result.adopted && result.durable)
     compressedBackfills.get(request.stores.facts)?.noteAdoptionFailed(result.entry.file);
+  // The reply carries the entry as the writer stored it, which can lack an oversized title.
+  const stored = boundedCompressedEntry(result.entry);
+  const posted = compressedFactsForHost([stored], [Buffer.byteLength(JSON.stringify(stored))]);
   return {
     kind: 'compressed-adopt',
     adopted: result.adopted,
-    entry: result.entry,
+    entry: posted.entries[0],
     durable: result.durable,
     writeBytes: takeCompressedWriteBytes(),
+    fullBytes: posted.fullBytes,
+    postedBytes: posted.postedBytes,
   };
 }
 
@@ -1236,11 +1243,11 @@ async function executeCompressedLoad(
     noteCompressedNames(held, request.stores);
   }
   const last = await postCompressedBatches(facts, signal, (batch) =>
-    acknowledge?.({ kind: 'compressed-load', entries: batch, done: false }),
+    acknowledge?.({ kind: 'compressed-load', ...batch, done: false }),
   );
   return {
     kind: 'compressed-load',
-    entries: last,
+    ...last,
     done: true,
     consumed: follower.offsets(),
     nameOnly,
@@ -1281,8 +1288,12 @@ function startCompressedBackfill(
     reading: readerWaits,
     known: () => follower.known(),
     inFolders: (roots) => folderMatcher([...roots]),
-    post: (batch) => {
-      parentPort?.postMessage({ compressedFacts: batch });
+    post: ({ entries, lengths, backfillMs }) => {
+      const posted: import('./progressiveworker').CompressedFactsBatch = {
+        ...compressedFactsForHost(entries, lengths),
+        backfillMs,
+      };
+      parentPort?.postMessage({ compressedFacts: posted });
       const bytes = takeCompressedWriteBytes();
       if (bytes) parentPort?.postMessage({ compressedStoreWrite: bytes });
     },

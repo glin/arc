@@ -22,7 +22,7 @@ import {
   compressedPairKey,
   compressedTitleCurrent,
   withKeptUndercount,
-  type CompressedFactEntry,
+  type CompressedFactDisplay,
   type CompressedStorePaths,
 } from './compressedstore';
 import {
@@ -591,6 +591,7 @@ import {
   SessionSpendSource,
   SessionSpendSourceIndex,
   SpendFileIndex,
+  type SpendRecordView,
   type SpendPendingAnswers,
   type SpendSourcePending,
   SessionFiguresCache,
@@ -1532,7 +1533,7 @@ type LifetimeFigures = Readonly<{
 interface HeldDispatchedCost {
   costs: DispatchedSessionCost['costs'];
   short: boolean;
-  own?: { file: string; record: SpendFileIndex | undefined };
+  own?: { file: string; record: SpendRecordView | undefined };
 }
 
 // A session's stat facts as the metadata figure caches hold them. Read-only, so the facts are
@@ -1869,7 +1870,8 @@ export class PanelProvider implements vscode.Disposable {
   // The revision and worker thread of the last `compressed` list that discovery sent.
   private compressedRolloutsSent: { worker: number | null; revision: number } | null = null;
   // The entries of the stores, by twin path. Compressed facts never enter `titles`, which the checkpoint saves.
-  private compressedFacts = new Map<string, CompressedFactEntry>();
+  // The display form of each compressed rollout's entry. The worker's stores keep the full entries.
+  private compressedFacts = new Map<string, CompressedFactDisplay>();
   private compressedFactsRevision = 0;
   // Plain rollouts whose adoption of their twin has not settled, and the row each held.
   private adoptionsUnsettled = new Map<string, { twin: string; row: SessionFile | null; running: boolean }>();
@@ -1919,7 +1921,7 @@ export class PanelProvider implements vscode.Disposable {
     facts: number;
     pricedAt: number;
     pricingUntil: number;
-    picked: readonly SpendFileIndex[];
+    picked: readonly SpendRecordView[];
   } | null = null;
   private readonly compressedSpendPicks = new WeakMap<
     readonly SpendFileIndex[],
@@ -1929,7 +1931,7 @@ export class PanelProvider implements vscode.Disposable {
       metas: number;
       pricedAt: number;
       pricingUntil: number;
-      picked: readonly SpendFileIndex[];
+      picked: readonly SpendRecordView[];
     }
   >();
   // Recorded working directories, keyed by transcript path. Missing values retry after the file revision changes.
@@ -5924,8 +5926,15 @@ export class PanelProvider implements vscode.Disposable {
     void this.loadCompressedFacts(stores);
   }
 
-  // True when an entry changed the facts. A backfill batch moves the project spend at the next poll.
-  private applyCompressedEntries(entries: readonly CompressedFactEntry[], afterPoll = false): boolean {
+  // True when an entry changed the facts. A backfill batch moves the project spend at the next poll. Each post counts the
+  // bytes of its entries as the worker holds them and as it posted them.
+  private applyCompressedEntries(
+    entries: readonly CompressedFactDisplay[],
+    afterPoll = false,
+    posted?: { fullBytes: number; postedBytes: number },
+  ): boolean {
+    if (posted?.fullBytes) this.performanceCounters?.recordWork('compressedFactsFullBytes', posted.fullBytes);
+    if (posted?.postedBytes) this.performanceCounters?.recordWork('compressedFactsPostedBytes', posted.postedBytes);
     let changed = false;
     for (const entry of entries) {
       const held = this.compressedFacts.get(entry.file);
@@ -5935,17 +5944,20 @@ export class PanelProvider implements vscode.Disposable {
       (this.compressedRowsDirty ??= new Set()).add(entry.file);
       changed = true;
     }
-    if (changed) this.compressedFactsChanged(afterPoll);
+    if (changed) {
+      this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
+      this.compressedFactsChanged(afterPoll);
+    }
     return changed;
   }
 
   // One batch of the backfill. It names each file with skipped records once. Its changed rows join the lists through
   // `applyCompressedRows`.
-  private applyCompressedBatch(batch: import('./compressedbackfill').CompressedBackfillBatch): void {
+  private applyCompressedBatch(batch: import('./progressiveworker').CompressedFactsBatch): void {
     if (batch.backfillMs) this.performanceCounters?.recordWork('backfillMs', batch.backfillMs);
     for (const entry of batch.entries)
       if (entry.skippedRecords) this.nameCompressedSkips(entry.file, entry.skippedRecords);
-    if (this.applyCompressedEntries(batch.entries, true)) this.offerCompressedRows();
+    if (this.applyCompressedEntries(batch.entries, true, batch)) this.offerCompressedRows();
   }
 
   // The first batch applies at once. A batch that arrives within the next COMPRESSED_ROWS_APPLY_MS waits for the window to
@@ -6260,7 +6272,7 @@ export class PanelProvider implements vscode.Disposable {
     this.noteCompressedDecoderMissing();
     let applied = false;
     const take = (value: import('./progressiveworker').ProgressiveValue | undefined) => {
-      if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries)) applied = true;
+      if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries, false, value)) applied = true;
     };
     let cutOff = false;
     try {
@@ -6273,8 +6285,10 @@ export class PanelProvider implements vscode.Disposable {
       cutOff = !result;
       take(result?.value);
       this.noteCompressedLoad(result?.value);
+      if (!cutOff) this.performanceCounters?.recordHeap?.('compressedLoaded');
     } catch {
       // A failed load leaves the rows of this activation without stored facts.
+      this.performanceCounters?.recordHeap?.('compressedLoadFailed');
     }
     if (cutOff) {
       // A worker stop cut the load off. The panel loads again at the next poll while it is visible.
@@ -6318,7 +6332,8 @@ export class PanelProvider implements vscode.Disposable {
     if (this.anyVisible()) {
       let applied = false;
       const take = (value: import('./progressiveworker').ProgressiveValue | undefined) => {
-        if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries)) applied = true;
+        if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries, false, value))
+          applied = true;
       };
       try {
         const result = await this.progressiveWorker.run(
@@ -6420,8 +6435,11 @@ export class PanelProvider implements vscode.Disposable {
       )
       .catch(() => null);
     const value = result?.value;
-    if (value?.kind === 'compressed-adopt' && value.writeBytes)
-      this.performanceCounters?.recordWork('compressedStoreWriteBytes', value.writeBytes);
+    if (value?.kind === 'compressed-adopt') {
+      if (value.writeBytes) this.performanceCounters?.recordWork('compressedStoreWriteBytes', value.writeBytes);
+      if (value.fullBytes) this.performanceCounters?.recordWork('compressedFactsFullBytes', value.fullBytes);
+      if (value.postedBytes) this.performanceCounters?.recordWork('compressedFactsPostedBytes', value.postedBytes);
+    }
     // An adoption settles only with its entry on disk. Until then the plain path stays retained and a later walk retries.
     if (value?.kind !== 'compressed-adopt' || !value.durable) {
       held.running = false;
@@ -6474,12 +6492,14 @@ export class PanelProvider implements vscode.Disposable {
       const plain = twin.replace(/\.zst$/, '');
       if (!walked.has(plain) && complete && !listed.has(twin)) {
         this.compressedFacts.delete(twin);
+        this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
         this.compressedFactsChanged();
         continue;
       }
       const opening = entry.opening;
       if (opening?.cwd && !inFolders(opening.cwd)) {
         this.compressedFacts.delete(twin);
+        this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
         this.compressedFactsChanged();
         continue;
       }
@@ -6492,7 +6512,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The row of one compressed entry, or null when the entry gives none.
-  private compressedRowOf(twin: string, entry: CompressedFactEntry, walked: ReadonlySet<string>): SessionFile | null {
+  private compressedRowOf(twin: string, entry: CompressedFactDisplay, walked: ReadonlySet<string>): SessionFile | null {
     const plain = twin.replace(/\.zst$/, '');
     const opening = entry.opening;
     if (entry.adoptionFailed || entry.nameOnly || walked.has(plain) || !opening?.cwd || isHiddenThread(opening))
@@ -6600,7 +6620,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // For a thread with a compressed entry, the shown record is the largest complete total. The ledger itself holds no
   // compressed record.
-  private compressedSpendPick(files: readonly SpendFileIndex[], now = Date.now()): readonly SpendFileIndex[] {
+  private compressedSpendPick(files: readonly SpendFileIndex[], now = Date.now()): readonly SpendRecordView[] {
     if (!this.compressedFacts?.size) return files;
     const metasRevision = this.codexMetas.revision;
     const held = this.compressedSpendPicks.get(files);
@@ -14589,7 +14609,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Retain the last complete lifetime figures until a replacement read completes.
-  private lifetimeDisplayFiles(now = Date.now()): readonly SpendFileIndex[] {
+  private lifetimeDisplayFiles(now = Date.now()): readonly SpendRecordView[] {
     const held = this.lifetimeDisplayPick;
     if (
       held?.files === this.projectSpendFiles &&
@@ -15000,7 +15020,7 @@ export class PanelProvider implements vscode.Disposable {
   // Complete records also follow queued, unfinished-line, open-turn, and history-limit rules.
   private projectSpendHolds(
     file: string,
-    record: SpendFileIndex | undefined,
+    record: SpendRecordView | undefined,
     cutoff = this.projectSpendHistoryCutoff(),
   ): boolean {
     const at = this.spendRecordsByFile?.get(file);
@@ -15384,7 +15404,7 @@ export class PanelProvider implements vscode.Disposable {
     });
   }
 
-  private displayedProjectSpendFiles(): readonly SpendFileIndex[] {
+  private displayedProjectSpendFiles(): readonly SpendRecordView[] {
     return this.compressedSpendPick(
       projectSpendDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
     );

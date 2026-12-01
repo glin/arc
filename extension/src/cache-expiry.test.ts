@@ -14,6 +14,7 @@ import {
   requestCacheLifetime,
   saveSpendLedger,
   sessionCacheFactsBySession,
+  spendDisplayRecord,
   type CacheExpiryCarry,
   type CacheExpiryFacts,
   type ProjectUsageBucket,
@@ -2144,6 +2145,22 @@ test('native child coverage refuses a return with an invalid request clock', () 
   const turn = { ...readSession(main.file, 'root').turns[0], sessionId: 'root' };
   const cost = new ChildCacheExpiryAttribution().read([turn], { root: expiry }, BASE + 20 * MINUTE).get(turnKey(turn));
   assert.equal(turnCacheExpiryWarning(turn, expiry, cost), null);
+});
+
+test('a Codex child in the display form of a compressed fact keeps its opening session as the cache child', () => {
+  const lines = codexLeadingCompactionRecords().records.map((row) => JSON.stringify(row));
+  const main = indexed(lines, createCodexUsageLineReducer);
+  const child = indexed(lines, createCodexUsageLineReducer);
+  const opening = (child.parserState as CodexUsageReducerState).openingSessionId;
+  assert.ok(opening, 'the child fixture has no opening session');
+  const sources = [
+    { sessionId: 'root', file: main.file, primary: true },
+    { sessionId: 'root', file: child.file, primary: false },
+  ];
+  const childIds = (record: SpendFileIndex | ReturnType<typeof spendDisplayRecord>) =>
+    sessionCacheFactsBySession([main, record], sources).root.expiry.childSources?.map((source) => source.childId);
+  assert.deepEqual(childIds(child), [opening]);
+  assert.deepEqual(childIds(spendDisplayRecord(child)), [opening], 'the display form lost the cache child');
 });
 
 test('native child coverage gives each child its own expiry entry, and the entries sum to the turn total', () => {

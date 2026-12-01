@@ -13,10 +13,13 @@ import {
   compressedEntryBatches,
   compressedEntryVersions,
   compressedEntrySeed,
+  compressedFactDisplay,
   compressedPairKey,
   CompressedStoreFollower,
   readCompressedStore,
+  type CompressedAdoptionInput,
   type CompressedEntrySeed,
+  type CompressedFactDisplay,
   type CompressedFactEntry,
   type CompressedStoreHolder,
 } from './compressedstore.ts';
@@ -29,7 +32,7 @@ import {
   RolloutDerivation,
 } from './compressedbackfill.ts';
 import { readCompressedFirstRecord, streamCompressedRollout } from './compressedrollouts.ts';
-import { compressedSpendDisplayFiles, indexSpendFile, spendRecordTotal } from './projectspend.ts';
+import { compressedSpendDisplayFiles, indexSpendFile, spendRecordTotal, type SpendFileIndex } from './projectspend.ts';
 import * as path from 'node:path';
 import { buildSync } from 'esbuild';
 import { once } from 'node:events';
@@ -51,6 +54,8 @@ import {
   type DispatchRootCharges,
   type ProgressiveResult,
   type ProgressiveCursor,
+  type CompressedFactsBatch,
+  type ProgressiveValue,
 } from './progressiveworker';
 import {
   readSession,
@@ -19324,6 +19329,260 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
   }
 });
 
+// A recognizable reducer state for the facts of the transport tests. Each entry with `bytes` of state goes in a batch of
+// its own, because the batch limit is 4 MiB.
+const SNAPSHOT_MARK = 'snapshot-mark-é';
+function markedFact(name: string, bytes: number, state: object = {}): CompressedFactEntry {
+  const event = `${SNAPSHOT_MARK}${'x'.repeat(1000)}`;
+  return {
+    file: `${name}.jsonl.zst`,
+    pairKey: name,
+    ...compressedEntryVersions(),
+    threadId: `thread-${name}`,
+    complete: true,
+    spend: {
+      file: name,
+      workspace: 'w',
+      size: 1,
+      mtimeMs: 1,
+      offset: 0,
+      trailing: '',
+      buckets: [],
+      lifetimeBuckets: [],
+      indexedAt: 1,
+      parserKind: 'codex',
+      parserState: {
+        recentRequestEvents: Array.from({ length: Math.ceil(bytes / event.length) }, () => event),
+        pendingOwnership: { turn: true },
+        pendingRequests: { request: [] },
+        agentPath: '/root/wörker',
+        openingSessionId: `opening-${name}`,
+        ...state,
+      },
+    },
+  };
+}
+
+// The JSON size of a list of entries in UTF-8 bytes.
+const jsonBytes = (entries: readonly object[]) =>
+  entries.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
+
+// A full entry cannot cross to the host, and a display record cannot enter the ledger or an adoption input. The type check
+// of the suite runs these lines.
+test('the host messages take no full fact entry, and no full record takes a display record', () => {
+  const full = markedFact('typed', 10);
+  // @ts-expect-error A full entry holds the reducer state.
+  const loaded: Extract<ProgressiveValue, { kind: 'compressed-load' }>['entries'] = [full];
+  // @ts-expect-error A full entry holds the reducer state.
+  const adopted: Extract<ProgressiveValue, { kind: 'compressed-adopt' }>['entry'] = full;
+  // @ts-expect-error A full entry holds the reducer state.
+  const batch: CompressedFactsBatch['entries'] = [full];
+  const display = compressedFactDisplay(full).spend!;
+  // @ts-expect-error A display record cannot resume a scan.
+  const ledger: SpendFileIndex = display;
+  // @ts-expect-error A display record cannot supply an adoption.
+  const adoption: CompressedAdoptionInput['spend'] = display;
+  assert.ok(loaded && adopted && batch && ledger && adoption);
+});
+
+test('each load post and the follow carry the display form of a fact, and a malformed state keeps its batch', async () => {
+  const directory = tempDir('worker-fact-display-');
+  const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
+  fs.mkdirSync(stores.facts);
+  const big = 2.5 * 1024 * 1024;
+  // An old entry with a malformed state sits between two valid entries of one batch.
+  const malformed = markedFact('malformed', 1024, { pendingRequests: { t: null }, pendingOwnership: 5 });
+  const facts = [markedFact('a', big), markedFact('b', big), markedFact('e', big), malformed, markedFact('c', 1024)];
+  fs.writeFileSync(
+    path.join(stores.facts, 'segment-1-holder-0'),
+    facts.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
+  );
+  const worker = new ProgressiveWorker(source);
+  const posts: { entries: CompressedFactDisplay[]; fullBytes: number; postedBytes: number; done: boolean }[] = [];
+  const take = (value: ProgressiveResult['value'] | undefined) => {
+    assert.ok(value?.kind === 'compressed-load', `the load answered ${value?.kind}`);
+    posts.push(value);
+  };
+  const signal = new AbortController().signal;
+  try {
+    take((await worker.run({ kind: 'compressed-load', stores }, 1, signal, (progress) => take(progress.value)))?.value);
+    assert.deepEqual(
+      posts.map((post) => [post.done, post.entries.map((entry) => entry.file)]),
+      [
+        [false, ['a.jsonl.zst']],
+        [false, ['b.jsonl.zst']],
+        [true, ['e.jsonl.zst', 'malformed.jsonl.zst', 'c.jsonl.zst']],
+      ],
+      'the load did not post its full-size batches as progress and its last batch in the reply',
+    );
+    // A distinct fact appended after the reply reaches the host through the follow.
+    const followed = markedFact('d', 1024, { pendingOwnership: {}, pendingRequests: { request: [{ at: 1 }] } });
+    fs.writeFileSync(path.join(stores.facts, 'segment-1-holder-1'), `${JSON.stringify(followed)}\n`);
+    take((await worker.run({ kind: 'compressed-load', stores }, 2, signal))?.value);
+    assert.deepEqual(
+      posts[3].entries.map((entry) => entry.file),
+      ['d.jsonl.zst'],
+    );
+    const full = new Map([...facts, followed].map((entry) => [entry.file, entry]));
+    for (const post of posts) {
+      assert.equal(JSON.stringify(post.entries).includes(SNAPSHOT_MARK), false, 'a post carried the reducer state');
+      for (const entry of post.entries) {
+        const { parserState: _state, ...kept } = full.get(entry.file)!.spend!;
+        assert.equal('parserState' in entry.spend!, false, entry.file);
+        assert.deepEqual({ ...entry.spend!, display: undefined }, { ...kept, display: undefined }, entry.file);
+      }
+      const sent = post.entries.map((entry) => full.get(entry.file)!);
+      assert.deepEqual(
+        [post.fullBytes, post.postedBytes],
+        [jsonBytes(sent), jsonBytes(post.entries)],
+        'the byte counts of a post differ from its UTF-8 JSON size',
+      );
+    }
+    const display = (file: string) =>
+      posts.flatMap((post) => post.entries).find((entry) => entry.file === file)!.spend!;
+    assert.deepEqual(display('a.jsonl.zst').display, {
+      pendingOwnership: true,
+      pendingRequests: false,
+      agentPath: '/root/wörker',
+      openingSessionId: 'opening-a',
+    });
+    assert.deepEqual(display('d.jsonl.zst').display, {
+      pendingOwnership: false,
+      pendingRequests: true,
+      agentPath: '/root/wörker',
+      openingSessionId: 'opening-d',
+    });
+    assert.deepEqual(
+      [display('malformed.jsonl.zst').display.pendingOwnership, display('malformed.jsonl.zst').display.pendingRequests],
+      [false, false],
+    );
+    // The store still holds the full reducer state.
+    assert.deepEqual(
+      readCompressedStore(stores.facts).entries.get('a.jsonl.zst')?.spend?.parserState,
+      facts[0].spend!.parserState,
+    );
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!zstdCompress)(
+  'an adoption reply carries the display form of the entry as the writer stored it, and the store keeps the state',
+  async () => {
+    const root = tempDir('worker-adopt-display-');
+    const id = '01a032c9-1a92-7931-845c-723117d24dbe';
+    const plain = path.join(root, `rollout-2026-08-25T12-00-00-${id}.jsonl`);
+    const twin = `${plain}.zst`;
+    const first = `${JSON.stringify({ type: 'session_meta', timestamp: '2026-08-25T12:00:00Z', payload: { id, cwd: root } })}\n`;
+    fs.writeFileSync(twin, zstdCompress!(Buffer.from(first)));
+    const mtime = new Date(1_700_000_000_000);
+    fs.utimesSync(twin, mtime, mtime);
+    const stores = { facts: path.join(root, 'facts'), openings: path.join(root, 'openings') };
+    const spend = markedFact('plain', 64 * 1024).spend!;
+    // The title passes the size limit of a stored entry, so the writer keeps only its names.
+    const label = `long-${'é'.repeat(600 * 1024)}`;
+    const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(root)};` + source);
+    try {
+      const answered = await worker.run(
+        {
+          kind: 'compressed-adopt',
+          adoption: {
+            twin,
+            plain,
+            plainMtimeMs: mtime.getTime(),
+            title: { label: 'Keep', fullLabel: label } as never,
+            opening: { sessionId: id, cwd: root } as never,
+            spend,
+          },
+          stores,
+        },
+        1,
+        new AbortController().signal,
+      );
+      assert.ok(answered?.value.kind === 'compressed-adopt' && answered.value.durable, 'the adoption did not settle');
+      const reply = answered.value;
+      const stored = readCompressedStore(stores.facts).entries.get(twin)!;
+      assert.equal(JSON.stringify(reply.entry).includes(SNAPSHOT_MARK), false, 'the reply carried the reducer state');
+      assert.deepEqual(stored.spend?.parserState, spend.parserState, 'the store lost the reducer state');
+      assert.equal(stored.title, undefined, 'the writer kept an oversized title');
+      assert.deepEqual(
+        [reply.entry.title, reply.entry.carriedName],
+        [undefined, { label: 'Keep', fullLabel: label }],
+        'the reply differs from the stored entry',
+      );
+      assert.deepEqual(reply.entry.spend?.display, {
+        pendingOwnership: true,
+        pendingRequests: false,
+        agentPath: '/root/wörker',
+        openingSessionId: 'opening-plain',
+      });
+      assert.deepEqual(
+        [reply.fullBytes, reply.postedBytes],
+        [jsonBytes([stored]), jsonBytes([reply.entry])],
+        'the byte counts of the reply differ from its UTF-8 JSON size',
+      );
+    } finally {
+      await stopWorker(worker);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(!zstdCompress)('a backfill batch carries the display form, and the store keeps the state', async () => {
+  const pair = compressedRolloutPair();
+  const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
+  const published: CompressedFactsBatch[] = [];
+  const worker = new ProgressiveWorker(
+    source,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (batch) => published.push(batch),
+  );
+  try {
+    const signal = new AbortController().signal;
+    await worker.run(
+      {
+        kind: 'compressed-load',
+        stores,
+        backfill: { workspace: pair.directory, roots: [pair.directory], launch: 'one' },
+      },
+      1,
+      signal,
+    );
+    await worker.run(
+      {
+        kind: 'claude-children',
+        parents: [],
+        repositoryRoots: [pair.directory],
+        compressed: [pair.compressed],
+        compressedStores: stores,
+      } as never,
+      2,
+      signal,
+    );
+    await vi.waitFor(() => assert.equal(published.length, 1, 'the backfill did not publish the entry'));
+    const [batch] = published;
+    const stored = readCompressedStore(stores.facts).entries.get(pair.compressed)!;
+    const state = stored.spend?.parserState as { openingSessionId?: string } | undefined;
+    assert.equal(state?.openingSessionId, COMPRESSED_THREAD, 'the store lost the reducer state');
+    assert.equal(JSON.stringify(batch).includes('"parserState"'), false, 'the batch carried the reducer state');
+    assert.equal(batch.entries[0].spend?.display.openingSessionId, COMPRESSED_THREAD);
+    assert.deepEqual(
+      [batch.fullBytes, batch.postedBytes],
+      [jsonBytes([stored]), jsonBytes(batch.entries)],
+      'the byte counts of the batch differ from its UTF-8 JSON size',
+    );
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(pair.directory, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!zstdCompress)(
   'a stream cut inside a frame retries at 10 s, 60 s and 600 s and then saves unreadable',
   async () => {
@@ -20158,7 +20417,7 @@ test.skipIf(!zstdCompress)('the list of a request that ends partial reaches the 
   for (let index = 0; index < 1200; index++)
     fs.mkdirSync(path.join(fx.receipts.root, `${index.toString(16).padStart(8, '0')}-1111-2222-3333-444444444444`));
   const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
-  const published: CompressedFactEntry[] = [];
+  const published: CompressedFactDisplay[] = [];
   const worker = new ProgressiveWorker(
     `process.env.ARC_HOME=${JSON.stringify(fx.home)};performance.now=()=>0;${narrowReceiptBudget(source)}`,
     undefined,
@@ -20496,7 +20755,7 @@ test.skipIf(!zstdCompress)('a list that arrives during the first store read repl
     poll,
     `while (heldCompressedNames.get(request.stores.facts)?.[0] === 'older.jsonl.zst') await new Promise((resolve) => setImmediate(resolve));${poll}`,
   );
-  const published: CompressedFactEntry[] = [];
+  const published: CompressedFactDisplay[] = [];
   const worker = new ProgressiveWorker(
     deferred,
     undefined,
@@ -20657,7 +20916,7 @@ test('a cancelled discovery request records no compressed list', async () => {
 test.skipIf(!zstdCompress)('a load poll does not post the entries this worker published', async () => {
   const pair = compressedRolloutPair();
   const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
-  const published: CompressedFactEntry[] = [];
+  const published: CompressedFactDisplay[] = [];
   const worker = new ProgressiveWorker(
     source,
     undefined,

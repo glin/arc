@@ -12,6 +12,8 @@ import {
   keepHigherSpend,
   normalizeWorkspace,
   PROJECT_SPEND_PARSER_GENERATIONS,
+  spendDisplayRecord,
+  type SpendDisplayRecord,
   type SpendFileIndex,
 } from './projectspend';
 
@@ -71,6 +73,50 @@ export interface CompressedFactEntry {
   carriedName?: { label: string; fullLabel: string };
   opening?: CodexSessionMeta | null;
   spend?: SpendFileIndex;
+}
+
+// The form of an entry that the worker posts and the host keeps: every field of the entry, with a spend record that
+// holds the display values of its reducer state in place of that state. The stores keep the full entry.
+export type CompressedFactDisplay = Omit<CompressedFactEntry, 'spend'> & { spend?: SpendDisplayRecord };
+
+// The display form of an entry. It never throws, so one malformed entry cannot lose the other entries of its batch.
+export function compressedFactDisplay(entry: CompressedFactEntry): CompressedFactDisplay {
+  const { spend, ...rest } = entry;
+  return spend ? { ...rest, spend: spendDisplayRecord(spend) } : rest;
+}
+
+// Entries in display form and their sizes as JSON: `fullBytes` as the worker holds them and `postedBytes` as it posts
+// them.
+export interface CompressedFactsPost {
+  entries: CompressedFactDisplay[];
+  fullBytes: number;
+  postedBytes: number;
+}
+
+const STATE_KEY_BYTES = Buffer.byteLength('"parserState":,');
+const DISPLAY_KEY_BYTES = Buffer.byteLength('"display":,');
+
+// The display form of each entry and the byte counts. `lengths` holds the size of each full entry, which the batching
+// measured. The posted size of an entry is its full size, less the reducer state with its key, plus the display values
+// with theirs. Only the reducer state and the display values serialize again.
+export function compressedFactsForHost(
+  entries: readonly CompressedFactEntry[],
+  lengths: readonly number[],
+): CompressedFactsPost {
+  let fullBytes = 0;
+  let postedBytes = 0;
+  const posted = entries.map((entry, at) => {
+    const display = compressedFactDisplay(entry);
+    fullBytes += lengths[at];
+    postedBytes += lengths[at];
+    if (entry.spend && display.spend) {
+      const state = JSON.stringify(entry.spend.parserState) as string | undefined;
+      if (state !== undefined) postedBytes -= STATE_KEY_BYTES + Buffer.byteLength(state);
+      postedBytes += DISPLAY_KEY_BYTES + Buffer.byteLength(JSON.stringify(display.spend.display));
+    }
+    return display;
+  });
+  return { entries: posted, fullBytes, postedBytes };
 }
 
 export interface CompressedStorePaths {
@@ -204,11 +250,12 @@ export function boundedCompressedEntry(entry: CompressedFactEntry): CompressedFa
   return { ...rest, carriedName: { label: title.label, fullLabel: title.fullLabel } };
 }
 
-// A marked derivation never replaces a higher total. The entry keeps the higher spend record and takes the mark.
-export function withKeptUndercount(
-  previous: CompressedFactEntry | undefined,
-  next: CompressedFactEntry,
-): CompressedFactEntry {
+// A marked derivation never replaces a higher total. The entry keeps the higher spend record and takes the mark. The
+// worker applies it to full entries and the host to display entries.
+export function withKeptUndercount<Entry extends CompressedFactEntry | CompressedFactDisplay>(
+  previous: Entry | undefined,
+  next: Entry,
+): Entry {
   if (!previous?.spend || !next.undercount || !next.spend) return next;
   const spend = keepHigherSpend(previous.spend, next.spend);
   return spend === previous.spend ? { ...next, spend, undercount: true } : next;
@@ -228,7 +275,9 @@ export function compressedEntryVersions(): Pick<
 }
 
 // True when the entry's title entry has this build's title versions. The row shows a carried name otherwise.
-export function compressedTitleCurrent(entry: CompressedFactEntry): boolean {
+export function compressedTitleCurrent(
+  entry: Pick<CompressedFactEntry, 'factsVersion' | 'metadataGeneration'>,
+): boolean {
   return entry.factsVersion === COMPRESSED_FACTS_VERSION && entry.metadataGeneration === METADATA_GENERATIONS.codex;
 }
 
@@ -411,7 +460,7 @@ function rankFields(entry: CompressedFactEntry): RankFields {
 // a new worker, so that worker reads no store bytes it already answered.
 export type CompressedEntrySeed = Omit<CompressedFactEntry, 'title' | 'spend' | 'carriedName'>;
 
-export function compressedEntrySeed(entry: CompressedFactEntry): CompressedEntrySeed {
+export function compressedEntrySeed(entry: CompressedFactEntry | CompressedFactDisplay): CompressedEntrySeed {
   const { title: _title, spend: _spend, carriedName: _carried, ...seed } = entry;
   return seed;
 }
@@ -584,26 +633,40 @@ function* storeReadSteps(
   return { entries, names };
 }
 
+// One batch and the size of each of its entries as JSON.
+export interface CompressedEntryBatch {
+  entries: CompressedFactEntry[];
+  lengths: number[];
+}
+
 // Split entries into batches of at most `bytes`. A single larger record forms its own batch.
+export function sizedCompressedEntryBatches(
+  entries: readonly CompressedFactEntry[],
+  bytes = COMPRESSED_BATCH_BYTES,
+): CompressedEntryBatch[] {
+  const batches: CompressedEntryBatch[] = [];
+  let current: CompressedEntryBatch = { entries: [], lengths: [] };
+  let size = 0;
+  for (const entry of entries) {
+    const length = Buffer.byteLength(JSON.stringify(entry));
+    if (current.entries.length && size + length > bytes) {
+      batches.push(current);
+      current = { entries: [], lengths: [] };
+      size = 0;
+    }
+    current.entries.push(entry);
+    current.lengths.push(length);
+    size += length;
+  }
+  if (current.entries.length) batches.push(current);
+  return batches;
+}
+
 export function compressedEntryBatches(
   entries: readonly CompressedFactEntry[],
   bytes = COMPRESSED_BATCH_BYTES,
 ): CompressedFactEntry[][] {
-  const batches: CompressedFactEntry[][] = [];
-  let current: CompressedFactEntry[] = [];
-  let size = 0;
-  for (const entry of entries) {
-    const length = Buffer.byteLength(JSON.stringify(entry));
-    if (current.length && size + length > bytes) {
-      batches.push(current);
-      current = [];
-      size = 0;
-    }
-    current.push(entry);
-    size += length;
-  }
-  if (current.length) batches.push(current);
-  return batches;
+  return sizedCompressedEntryBatches(entries, bytes).map((batch) => batch.entries);
 }
 
 // The line that starts at `offset`, or null when it has no line break. A file that cannot be read throws.
@@ -652,7 +715,7 @@ function readLockText(lock: string): string | null | 'missing' {
 }
 
 // Every field of an entry that a reader can see change. A later file that repeats these values is not new for a host.
-function compressedEntryMark(entry: CompressedFactEntry): string {
+function compressedEntryMark(entry: CompressedEntrySeed): string {
   return [
     entry.size,
     entry.mtimeMs,
@@ -672,7 +735,7 @@ function compressedEntryMark(entry: CompressedFactEntry): string {
   ].join('|');
 }
 
-export function compressedEntrySame(left: CompressedFactEntry, right: CompressedFactEntry): boolean {
+export function compressedEntrySame(left: CompressedEntrySeed, right: CompressedEntrySeed): boolean {
   return compressedEntryMark(left) === compressedEntryMark(right);
 }
 
@@ -794,20 +857,24 @@ export class CompressedStoreFollower {
   }
 }
 
-// Post entries as batches of at most 4 MiB, at most one batch per second. The last batch stays for the reply.
+// Post entries as batches of at most 4 MiB of full entries, at most one batch per second. Each batch goes in display
+// form. The last batch stays for the reply.
 export async function postCompressedBatches(
   entries: readonly CompressedFactEntry[],
   signal: AbortSignal,
-  post: (batch: CompressedFactEntry[]) => void,
+  post: (batch: CompressedFactsPost) => void,
   wait: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
-): Promise<CompressedFactEntry[]> {
-  const batches = compressedEntryBatches(entries);
+): Promise<CompressedFactsPost> {
+  const batches = sizedCompressedEntryBatches(entries);
   for (let at = 0; at < batches.length - 1 && !signal.aborted; at++) {
-    post(batches[at]);
+    post(compressedFactsForHost(batches[at].entries, batches[at].lengths));
     await wait(COMPRESSED_BATCH_INTERVAL_MS);
   }
-  return signal.aborted ? [] : (batches.at(-1) ?? []);
+  const last = batches.at(-1);
+  return signal.aborted || !last
+    ? { entries: [], fullBytes: 0, postedBytes: 0 }
+    : compressedFactsForHost(last.entries, last.lengths);
 }
 
 export interface CompressedStoreOptions {
