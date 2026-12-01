@@ -2853,6 +2853,9 @@ export class PanelProvider implements vscode.Disposable {
   private compressedSnapshotOwed = false;
   // The longest single merge of this activation, for the `compressedMergeMaxMs` gauge.
   private compressedMergeLongestMs?: number;
+  // The longest host time of one load or follow message, and the largest worker heap of the load, for their gauges.
+  private compressedLoadApplyLongestMs?: number;
+  private compressedLoadWorkerHeapLargestMB?: number;
   // Each provider instance signs its own session cursors, so a reload invalidates every cursor it issued.
   private sessionCursorSecret?: Buffer;
   // Session pages over one accepted catalog and scope filter, sort, and serialize that catalog once.
@@ -6265,6 +6268,39 @@ export class PanelProvider implements vscode.Disposable {
       this.compressedLoadCursor = { worker: this.progressiveWorker.currentThreadId ?? null, consumed: value.consumed };
   }
 
+  // One load or follow message, progress or final. It applies its entries to the map and runs no merge and no list post.
+  // A message that carries an entry adds one to `compressedLoadPosts` and its posted bytes to
+  // `compressedLoadPostedBytes`. The host time from its receipt to the end of its apply raises `compressedLoadApplyMaxMs`.
+  // A message of the load raises `compressedLoadWorkerHeapMB`. True when an entry changed the facts.
+  private takeCompressedLoadMessage(
+    value: import('./progressiveworker').ProgressiveValue | undefined,
+    load: boolean,
+  ): boolean {
+    if (value?.kind !== 'compressed-load') return false;
+    const counters = this.performanceCounters;
+    const received = counters?.clockMs?.();
+    const changed = this.applyCompressedEntries(value.entries, false, value);
+    if (value.entries.length) {
+      counters?.recordWork('compressedLoadPosts');
+      counters?.recordWork('compressedLoadPostedBytes', value.postedBytes);
+    }
+    if (received !== undefined) {
+      this.compressedLoadApplyLongestMs = Math.max(
+        this.compressedLoadApplyLongestMs ?? 0,
+        counters.clockMs() - received,
+      );
+      counters.recordGauge?.('compressedLoadApplyMaxMs', this.compressedLoadApplyLongestMs);
+    }
+    if (load && typeof value.workerHeapMB === 'number') {
+      this.compressedLoadWorkerHeapLargestMB = Math.max(
+        this.compressedLoadWorkerHeapLargestMB ?? 0,
+        value.workerHeapMB,
+      );
+      counters?.recordGauge?.('compressedLoadWorkerHeapMB', this.compressedLoadWorkerHeapLargestMB);
+    }
+    return changed;
+  }
+
   private compressedFactsChanged(afterPoll = false): void {
     this.compressedFactsRevision++;
     if (afterPoll) {
@@ -6280,7 +6316,7 @@ export class PanelProvider implements vscode.Disposable {
     this.noteCompressedDecoderMissing();
     let applied = false;
     const take = (value: import('./progressiveworker').ProgressiveValue | undefined) => {
-      if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries, false, value)) applied = true;
+      if (this.takeCompressedLoadMessage(value, true)) applied = true;
     };
     let cutOff = false;
     try {
@@ -6340,8 +6376,7 @@ export class PanelProvider implements vscode.Disposable {
     if (this.anyVisible()) {
       let applied = false;
       const take = (value: import('./progressiveworker').ProgressiveValue | undefined) => {
-        if (value?.kind === 'compressed-load' && this.applyCompressedEntries(value.entries, false, value))
-          applied = true;
+        if (this.takeCompressedLoadMessage(value, false)) applied = true;
       };
       try {
         const result = await this.progressiveWorker.run(

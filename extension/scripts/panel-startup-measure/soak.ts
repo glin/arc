@@ -332,6 +332,11 @@ export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart
 // holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
 export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
 
+// The posts of the store load and follow that carry an entry, and their posted bytes. Each one appears only when the
+// snapshot holds it. The gauges `compressedLoadWorkerHeapMB` and `compressedLoadApplyMaxMs` pass through with every other
+// gauge.
+export const COMPRESSED_LOAD_MEASURES = ['compressedLoadPosts', 'compressedLoadPostedBytes'] as const;
+
 // The used heap of the host thread in MiB at each startup stage and heap point of the startup block, as
 // `startupHeapMiB:<stage>`.
 export const STARTUP_HEAP_PREFIX = 'startupHeapMiB:';
@@ -429,7 +434,8 @@ export function soakMeasures(snapshot: {
       [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;
-  for (const name of COMPRESSED_FACTS_BYTES) if (typeof work[name] === 'number') out[name] = work[name];
+  for (const name of [...COMPRESSED_FACTS_BYTES, ...COMPRESSED_LOAD_MEASURES])
+    if (typeof work[name] === 'number') out[name] = work[name];
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
     if (typeof value === 'number') out[name] = value;
   for (const [stage, value] of Object.entries(snapshot.counters?.startup?.heapMiB ?? {}))

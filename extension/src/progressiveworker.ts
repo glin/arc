@@ -550,6 +550,8 @@ export type ProgressiveValue =
       nameOnly?: string[];
       // On the final reply: the size of the list that waited for this first load, which the worker now records.
       heldNamesRecorded?: number;
+      // The largest used heap of the worker in MiB that this request read, at the end of its poll and at each post.
+      workerHeapMB?: number;
     } & import('./compressedstore').CompressedFactsPost)
   | { kind: 'codex-context'; estimate: import('./codexcontext').CodexContextResult | null }
   | { kind: 'codex-openings-save'; status: import('./codexopenings').CodexOpeningsSaveStatus }

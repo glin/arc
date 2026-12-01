@@ -16,11 +16,13 @@ import {
   compressedFactDisplay,
   compressedPairKey,
   CompressedStoreFollower,
+  postCompressedBatches,
   readCompressedStore,
   type CompressedAdoptionInput,
   type CompressedEntrySeed,
   type CompressedFactDisplay,
   type CompressedFactEntry,
+  type CompressedPollItem,
   type CompressedStoreHolder,
 } from './compressedstore.ts';
 import {
@@ -18995,7 +18997,7 @@ const compressedOpening = {
 function backfillHarness(overrides: Partial<ConstructorParameters<typeof CompressedBackfill>[0]> = {}) {
   let clock = 1_000_000;
   const scheduled: { at: number; run: () => void }[] = [];
-  const batches: { entries: CompressedFactEntry[]; backfillMs: number; at: number }[] = [];
+  const batches: { entries: CompressedFactDisplay[]; backfillMs: number; at: number }[] = [];
   const facts: CompressedFactEntry[] = [];
   const openings: CompressedFactEntry[] = [];
   const holder = (written: CompressedFactEntry[]) =>
@@ -19367,6 +19369,18 @@ function markedFact(name: string, bytes: number, state: object = {}): Compressed
 const jsonBytes = (entries: readonly object[]) =>
   entries.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
 
+// The UTF-8 length without its line break of the last line that the store files hold for `file`, read from the disk.
+function storedLineBytes(directory: string, file: string): number | undefined {
+  let bytes: number | undefined;
+  for (const name of fs
+    .readdirSync(directory)
+    .filter((held) => /^(segment|shard)-/.test(held))
+    .sort())
+    for (const line of fs.readFileSync(path.join(directory, name)).toString('utf8').split('\n'))
+      if (line && (JSON.parse(line) as CompressedFactEntry).file === file) bytes = Buffer.byteLength(line);
+  return bytes;
+}
+
 // A full entry cannot cross to the host, and a display record cannot enter the ledger or an adoption input. The type check
 // of the suite runs these lines.
 test('the host messages take no full fact entry, and no full record takes a display record', () => {
@@ -19389,16 +19403,36 @@ test('each load post and the follow carry the display form of a fact, and a malf
   const directory = tempDir('worker-fact-display-');
   const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
   fs.mkdirSync(stores.facts);
-  const big = 2.5 * 1024 * 1024;
+  const MiB = 1024 * 1024;
+  // Each bulk fact holds 1.5 MiB of reducer state and a 1.5 MiB name, so it is 3 MiB as stored and 1.5 MiB as posted.
+  const bulk = (name: string) => ({
+    ...markedFact(name, 1.5 * MiB),
+    title: { label: name, fullLabel: 'é'.repeat(0.75 * MiB) } as never,
+  });
   // An old entry with a malformed state sits between two valid entries of one batch.
   const malformed = markedFact('malformed', 1024, { pendingRequests: { t: null }, pendingOwnership: 5 });
-  const facts = [markedFact('a', big), markedFact('b', big), markedFact('e', big), malformed, markedFact('c', 1024)];
-  fs.writeFileSync(
-    path.join(stores.facts, 'segment-1-holder-0'),
-    facts.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
-  );
+  const nameOnly = { file: 'name.jsonl.zst', pairKey: 'name', ...compressedEntryVersions(), nameOnly: true };
+  const facts = [bulk('a'), bulk('b'), bulk('e'), bulk('f'), bulk('g'), malformed, markedFact('c', 1024)];
+  const segment = path.join(stores.facts, 'segment-1-holder-0');
+  fs.writeFileSync(segment, [...facts, nameOnly].map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+  // The UTF-8 length of each stored line without its line break, as the test counts it.
+  const storedLength = new Map<string, number>();
+  const countLines = (file: string) => {
+    for (const line of fs
+      .readFileSync(file)
+      .toString('utf8')
+      .split('\n')
+      .filter((text) => text.length))
+      storedLength.set((JSON.parse(line) as CompressedFactEntry).file, Buffer.byteLength(line));
+  };
+  countLines(segment);
+  const posted = (entry: CompressedFactEntry) => Buffer.byteLength(JSON.stringify(compressedFactDisplay(entry)));
+  // Two bulk facts fit in one post of posted JSON, and a third passes it. As stored, each bulk fact passes half of it.
+  assert.ok(posted(facts[0]) + posted(facts[1]) <= 4 * MiB, 'two bulk facts pass one post');
+  assert.ok(posted(facts[0]) + posted(facts[1]) + posted(facts[2]) > 4 * MiB, 'three bulk facts fit one post');
+  assert.ok(storedLength.get(facts[0].file)! * 2 > 4 * MiB, 'two stored bulk facts fit one post');
   const worker = new ProgressiveWorker(source);
-  const posts: { entries: CompressedFactDisplay[]; fullBytes: number; postedBytes: number; done: boolean }[] = [];
+  const posts: Extract<ProgressiveValue, { kind: 'compressed-load' }>[] = [];
   const take = (value: ProgressiveResult['value'] | undefined) => {
     assert.ok(value?.kind === 'compressed-load', `the load answered ${value?.kind}`);
     posts.push(value);
@@ -19409,15 +19443,28 @@ test('each load post and the follow carry the display form of a fact, and a malf
     assert.deepEqual(
       posts.map((post) => [post.done, post.entries.map((entry) => entry.file)]),
       [
-        [false, ['a.jsonl.zst']],
-        [false, ['b.jsonl.zst']],
-        [true, ['e.jsonl.zst', 'malformed.jsonl.zst', 'c.jsonl.zst']],
+        [false, ['a.jsonl.zst', 'b.jsonl.zst']],
+        [false, ['e.jsonl.zst', 'f.jsonl.zst']],
+        [true, ['g.jsonl.zst', 'malformed.jsonl.zst', 'c.jsonl.zst']],
       ],
-      'the load did not post its full-size batches as progress and its last batch in the reply',
+      'the load did not post its batches of posted size as progress and its last batch in the reply',
     );
+    assert.deepEqual(
+      posts.map((post) => ['consumed' in post, 'nameOnly' in post]),
+      [
+        [false, false],
+        [false, false],
+        [true, true],
+      ],
+      'a progress post carried the offsets or the names, or the reply lacked them',
+    );
+    assert.deepEqual(posts[2].nameOnly, ['name.jsonl.zst']);
+    assert.deepEqual(posts[2].consumed, [['segment-1-holder-0', fs.statSync(segment).size]]);
     // A distinct fact appended after the reply reaches the host through the follow.
     const followed = markedFact('d', 1024, { pendingOwnership: {}, pendingRequests: { request: [{ at: 1 }] } });
-    fs.writeFileSync(path.join(stores.facts, 'segment-1-holder-1'), `${JSON.stringify(followed)}\n`);
+    const appended = path.join(stores.facts, 'segment-1-holder-1');
+    fs.writeFileSync(appended, `${JSON.stringify(followed)}\n`);
+    countLines(appended);
     take((await worker.run({ kind: 'compressed-load', stores }, 2, signal))?.value);
     assert.deepEqual(
       posts[3].entries.map((entry) => entry.file),
@@ -19431,11 +19478,11 @@ test('each load post and the follow carry the display form of a fact, and a malf
         assert.equal('parserState' in entry.spend!, false, entry.file);
         assert.deepEqual({ ...entry.spend!, display: undefined }, { ...kept, display: undefined }, entry.file);
       }
-      const sent = post.entries.map((entry) => full.get(entry.file)!);
+      const stored = post.entries.reduce((sum, entry) => sum + storedLength.get(entry.file)!, 0);
       assert.deepEqual(
         [post.fullBytes, post.postedBytes],
-        [jsonBytes(sent), jsonBytes(post.entries)],
-        'the byte counts of a post differ from its UTF-8 JSON size',
+        [stored, jsonBytes(post.entries)],
+        'the byte counts of a post differ from its stored lines and its UTF-8 JSON size',
       );
     }
     const display = (file: string) =>
@@ -19525,8 +19572,8 @@ test.skipIf(!zstdCompress)(
       });
       assert.deepEqual(
         [reply.fullBytes, reply.postedBytes],
-        [jsonBytes([stored]), jsonBytes([reply.entry])],
-        'the byte counts of the reply differ from its UTF-8 JSON size',
+        [storedLineBytes(stores.facts, twin), jsonBytes([reply.entry])],
+        'the byte counts of the reply differ from its stored line and its UTF-8 JSON size',
       );
       // The writer serializes the entry to bound its title and to write its line. The reply reuses that line.
       assert.equal(fs.readFileSync(serialized, 'utf8').length, 2, 'the reply serialized the full entry again');
@@ -19582,8 +19629,8 @@ test.skipIf(!zstdCompress)('a backfill batch carries the display form, and the s
     assert.equal(batch.entries[0].spend?.display.openingSessionId, COMPRESSED_THREAD);
     assert.deepEqual(
       [batch.fullBytes, batch.postedBytes],
-      [jsonBytes([stored]), jsonBytes(batch.entries)],
-      'the byte counts of the batch differ from its UTF-8 JSON size',
+      [storedLineBytes(stores.facts, pair.compressed), jsonBytes(batch.entries)],
+      'the byte counts of the batch differ from its stored line and its UTF-8 JSON size',
     );
   } finally {
     await stopWorker(worker);
@@ -19753,7 +19800,7 @@ test.skipIf(!zstdCompress)('a failed decode keeps a shown total and the row name
     title: { label: 'Shown name', fullLabel: 'Shown name in full', size: stat.size, mtimeMs: stat.mtimeMs } as never,
   };
   store.line([adopted]);
-  const shownTotal = (entry: CompressedFactEntry) =>
+  const shownTotal = (entry: CompressedFactEntry | CompressedFactDisplay) =>
     compressedSpendDisplayFiles(
       [],
       [
@@ -19786,17 +19833,19 @@ test.skipIf(!zstdCompress)('a failed decode keeps a shown total and the row name
     }
     return harness.batches.at(-1)!.entries[0];
   };
+  // A batch carries the spend record in display form.
+  const posted = compressedFactDisplay(adopted).spend;
   try {
     const entry = await launchOnce('launch-1');
     assert.equal(entry.unreadable, true);
-    assert.deepEqual(shownTotal(entry), [spend], 'a failed decode lowered the shown total');
+    assert.deepEqual(shownTotal(entry), [posted], 'a failed decode lowered the shown total');
     assert.equal(entry.title?.label, 'Shown name', 'a failed decode blanked the row name');
     assert.equal(entry.complete, true, 'the entry lost its complete mark');
     assert.equal(entry.nameOnly, undefined, 'an entry with facts turned into a name-only record');
     const stored = readCompressedStore(store.holder.directory).entries.get(pair.compressed)!;
     assert.deepEqual(shownTotal(stored), [spend], 'the store lost the shown total');
     const restarted = await launchOnce('launch-2');
-    assert.deepEqual(shownTotal(restarted), [spend], 'a restart lowered the shown total');
+    assert.deepEqual(shownTotal(restarted), [posted], 'a restart lowered the shown total');
     assert.equal(restarted.title?.label, 'Shown name', 'a restart blanked the row name');
   } finally {
     fs.rmSync(pair.directory, { recursive: true, force: true });
@@ -20877,8 +20926,8 @@ async function recordNamesOnce(`,
       .flatMap((entry) => fs.readFileSync(path.join(stores.facts, entry.name), 'utf8').split('\n'))
       .filter((line) => line.includes(needle));
     assert.equal(lines.length, 1, `the store holds ${lines.length} lines for the name`);
-    const names = (await new CompressedStoreFollower(stores.facts).poll()).filter((entry) => entry.file === absent);
-    assert.ok(names[0].nameOnly, 'the store holds facts for an absent name');
+    const names = (await new CompressedStoreFollower(stores.facts).poll()).filter((item) => item.entry.file === absent);
+    assert.ok(names[0].entry.nameOnly, 'the store holds facts for an absent name');
   } finally {
     await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
@@ -20987,7 +21036,7 @@ test.skipIf(!zstdCompress)('a load reply carries an entry whose batch has not re
     } as never,
   });
   const { backfill, batches, advance } = harness;
-  const uncovered = (entries: CompressedFactEntry[]) => entries.filter((entry) => !backfill.published(entry));
+  const uncovered = (items: CompressedPollItem[]) => items.filter((item) => !backfill.published(item.entry));
   const follower = new CompressedStoreFollower(store.holder.directory);
   try {
     backfill.setNames([pair.compressed]);
@@ -21014,6 +21063,100 @@ test.skipIf(!zstdCompress)('a load reply carries an entry whose batch has not re
     backfill.dispose();
     fs.rmSync(pair.directory, { recursive: true, force: true });
   }
+});
+
+// A load polls the store, which holds revision A of `fenced.jsonl.zst` among facts of 3 MiB as posted. The backfill
+// posts its decode B of that path during the first wait between load posts. `order` places A in the store, `stat` is
+// the current stat of the rollout and `revision` holds the stat fields of A. B has the stat of `unitStat`.
+async function fenceScenario(order: 'progress' | 'reply', stat: { size: number; mtimeMs: number }, revision: object) {
+  const file = 'fenced.jsonl.zst';
+  const store = storeBackedFacts(tempDir('fence-store-'));
+  const statOf = () => ({ ...unitStat, ...stat, isFile: true });
+  const harness = backfillHarness({
+    facts: store.holder,
+    exists: () => false,
+    statOf,
+    stream: async () => unitDecoded('revision-b'),
+  });
+  const { backfill, batches } = harness;
+  seedBody(harness, file);
+  const large = (name: string) => ({
+    file: `${name}.jsonl.zst`,
+    pairKey: name,
+    ...compressedEntryVersions(),
+    threadId: 'é'.repeat(1.5 * 1024 * 1024),
+  });
+  const a = {
+    file,
+    pairKey: file,
+    ...compressedEntryVersions(),
+    hash: 'revision-a',
+    opening: compressedOpening,
+    ...revision,
+  };
+  // The posted groups are [first], [second, A], [third] or [first], [second, A] with the last group in the reply.
+  store.line(
+    order === 'progress' ? [large('first'), large('second'), a, large('third')] : [large('first'), large('second'), a],
+  );
+  const follower = new CompressedStoreFollower(store.holder.directory, statOf, async () => {});
+  const since = backfill.flushes;
+  const published = (items: CompressedPollItem[]) => items.filter(({ entry }) => !backfill.published(entry));
+  const polled = published(await follower.poll());
+  const posts: string[][] = [];
+  let waits = 0;
+  const reply = await postCompressedBatches(
+    polled,
+    new AbortController().signal,
+    (batch) => posts.push(batch.entries.map((entry) => entry.file)),
+    async () => {
+      if (waits++) return;
+      backfill.setNames([file]);
+      await vi.waitFor(() => {
+        harness.advance(0);
+        assert.equal(batches.length, 1, 'the backfill did not post its revision');
+      });
+    },
+    ({ entry }) => !backfill.replaced(entry, since),
+  );
+  assert.deepEqual(
+    batches[0].entries.map((entry) => [entry.file, entry.hash]),
+    [[file, 'revision-b']],
+  );
+  // The follow after the load reads the line of B and leaves out what the backfill posted.
+  const followed = published(await follower.poll()).map(({ entry }) => entry.file);
+  backfill.dispose();
+  return { file, posts: [...posts, reply.entries.map((entry) => entry.file)], followed };
+}
+
+test('a load post leaves out a polled revision that a newer backfill post replaced', async () => {
+  // A has an older stat, so B, which has the current stat, ranks first.
+  const { file, posts, followed } = await fenceScenario('progress', unitStat, { size: 5, mtimeMs: 1 });
+  assert.deepEqual(
+    posts,
+    [['first.jsonl.zst'], ['second.jsonl.zst'], ['third.jsonl.zst']],
+    'a load post replaced the newer backfill row',
+  );
+  assert.equal(followed.includes(file), false, 'the follow posted the path again');
+});
+
+test('a load post keeps a polled revision that ranks above the backfill post', async () => {
+  // Neither revision has the current stat, and A has the greater modification time.
+  const { file, posts } = await fenceScenario('progress', { size: 99, mtimeMs: 99 }, { size: 10, mtimeMs: 3 });
+  assert.deepEqual(
+    posts,
+    [['first.jsonl.zst'], ['second.jsonl.zst', file], ['third.jsonl.zst']],
+    'the load left out a revision that outranks the backfill post',
+  );
+});
+
+test('a load reply leaves out a polled revision that a newer backfill post replaced', async () => {
+  const { file, posts, followed } = await fenceScenario('reply', unitStat, { size: 5, mtimeMs: 1 });
+  assert.deepEqual(
+    posts,
+    [['first.jsonl.zst'], ['second.jsonl.zst']],
+    'the load reply replaced the newer backfill row',
+  );
+  assert.equal(followed.includes(file), false, 'the follow posted the path again');
 });
 
 test.skipIf(!zstdCompress)('the backfill holds no title or spend for an entry it published', async () => {

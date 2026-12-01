@@ -153,7 +153,7 @@ import {
 } from './dispatchreceipts';
 import { admittedDispatchReferences } from './turnrail';
 import {
-  compressedFactsForHost,
+  compressedPollItem,
   compressedStoreLine,
   CompressedStoreFollower,
   CompressedStoreHolder,
@@ -1201,13 +1201,13 @@ async function executeCompressedAdopt(
   if (!result.adopted && result.durable)
     compressedBackfills.get(request.stores.facts)?.noteAdoptionFailed(result.entry.file);
   // The reply carries the entry as the writer stored it, which can lack an oversized title. The writer measured its line.
-  // An entry with no line on disk settles nothing, so its reply builds the line here.
+  // An entry with no line on disk settles nothing, so its reply builds the line here. `bytes` counts the line break.
   const stored = result.stored ?? compressedStoreLine(result.entry);
-  const posted = compressedFactsForHost([stored.entry], [stored.bytes - 1]);
+  const posted = compressedPollItem(stored.entry, stored.bytes - 1);
   return {
     kind: 'compressed-adopt',
     adopted: result.adopted,
-    entry: posted.entries[0],
+    entry: posted.entry,
     durable: result.durable,
     writeBytes: takeCompressedWriteBytes(),
     fullBytes: posted.fullBytes,
@@ -1230,11 +1230,14 @@ async function executeCompressedLoad(
     compressedFollowers.set(request.stores.facts, follower);
     if (request.resume) follower.seed(request.resume);
   }
+  // A batch of the backfill after this count can carry a newer revision of a polled path.
+  const flushesBefore = compressedBackfills.get(request.stores.facts)?.flushes ?? 0;
   const polled = await follower.poll();
+  let workerHeapMB = heapMB();
   // An unreadable name stays in the reply, so a replaced worker keeps its mark. Other names reach the host only as paths.
   const backfill = compressedBackfills.get(request.stores.facts);
-  const facts = polled.filter((entry) => (!entry.nameOnly || entry.unreadable) && !backfill?.published(entry));
-  const nameOnly = polled.filter((entry) => entry.nameOnly && !entry.unreadable).map((entry) => entry.file);
+  const facts = polled.filter(({ entry }) => (!entry.nameOnly || entry.unreadable) && !backfill?.published(entry));
+  const nameOnly = polled.filter(({ entry }) => entry.nameOnly && !entry.unreadable).map(({ entry }) => entry.file);
   if (request.backfill) startCompressedBackfill(request.stores, request.backfill, follower);
   const held = compressedBackfills.has(request.stores.facts)
     ? heldCompressedNames.get(request.stores.facts)
@@ -1243,8 +1246,17 @@ async function executeCompressedLoad(
     heldCompressedNames.delete(request.stores.facts);
     noteCompressedNames(held, request.stores);
   }
-  const last = await postCompressedBatches(facts, signal, (batch) =>
-    acknowledge?.({ kind: 'compressed-load', ...batch, done: false }),
+  // A backfill that starts with this request counts its batches from zero.
+  const fenced = compressedBackfills.get(request.stores.facts);
+  const last = await postCompressedBatches(
+    facts,
+    signal,
+    (batch) => {
+      workerHeapMB = Math.max(workerHeapMB, heapMB());
+      acknowledge?.({ kind: 'compressed-load', ...batch, done: false, workerHeapMB });
+    },
+    undefined,
+    ({ entry }) => !fenced?.replaced(entry, flushesBefore),
   );
   return {
     kind: 'compressed-load',
@@ -1252,8 +1264,14 @@ async function executeCompressedLoad(
     done: true,
     consumed: follower.offsets(),
     nameOnly,
+    workerHeapMB: Math.max(workerHeapMB, heapMB()),
     ...(held ? { heldNamesRecorded: held.length } : {}),
   };
+}
+
+// The used heap of the worker in MiB, to one decimal place.
+function heapMB(): number {
+  return Math.round(workerMemory().heapUsed / 104_857.6) / 10;
 }
 
 // One backfill per store directory. A list of names that arrives before the backfill starts waits for it. The host sends
@@ -1289,11 +1307,7 @@ function startCompressedBackfill(
     reading: readerWaits,
     known: () => follower.known(),
     inFolders: (roots) => folderMatcher([...roots]),
-    post: ({ entries, lengths, backfillMs }) => {
-      const posted: import('./progressiveworker').CompressedFactsBatch = {
-        ...compressedFactsForHost(entries, lengths),
-        backfillMs,
-      };
+    post: (posted: import('./progressiveworker').CompressedFactsBatch) => {
       parentPort?.postMessage({ compressedFacts: posted });
       const bytes = takeCompressedWriteBytes();
       if (bytes) parentPort?.postMessage({ compressedStoreWrite: bytes });
