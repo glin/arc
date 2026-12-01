@@ -239,6 +239,9 @@ export const HOST_HEALTH_EVENT_RATE = 8;
 export const HOST_HEALTH_IN_FLIGHT = 32;
 // Duration below which `observe` drops a returned operation.
 export const HOST_HEALTH_SLOW_MS = 100;
+// Longest wait of `HostHealth.closed` for the publication of the clean snapshot.
+export const HOST_HEALTH_CLOSE_MS = 1_000;
+const HOST_HEALTH_SNAPSHOT_BYTES = 16 * 1024;
 const HEALTH_NAME = /^health-[a-f0-9-]{36}\.(json|json\.next|jsonl|previous\.jsonl)$/;
 const HEALTH_PHASES = [
   'select',
@@ -324,6 +327,22 @@ export class HostHealth {
   private readonly wall: () => number;
   private readonly started: number;
   private readonly bundleStamp: string | null;
+  // The stamp of the last completed bundle stat. A failed stat sets it to null.
+  private bundleNow: string | null;
+  private bundleStatRunning = false;
+  private bundleStatMaxMs = 0;
+  // The end of the last completed bundle stat, or null when no bundle is given.
+  private bundleStatEndedAt: number | null = null;
+  // The newest snapshot text that waits for the writer. A newer text replaces it.
+  private pending: string | null = null;
+  private publishing = false;
+  private flushed: Promise<void> = Promise.resolve();
+  private replaced = 0;
+  private publicationMaxMs = 0;
+  private cleanText: string | null = null;
+  private cleanEnded!: () => void;
+  // Settles when the writer ends the publication of the clean snapshot, with success or failure.
+  private readonly cleanPublished = new Promise<void>((resolve) => (this.cleanEnded = resolve));
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private journalFailed = false;
@@ -360,6 +379,8 @@ export class HostHealth {
     this.events = path.join(options.directory, `health-${this.provider}.jsonl`);
     this.previous = path.join(options.directory, `health-${this.provider}.previous.jsonl`);
     this.bundleStamp = this.diskStamp();
+    this.bundleNow = this.bundleStamp;
+    if (options.bundle) this.bundleStatEndedAt = this.now();
     try {
       fs.mkdirSync(options.directory, { recursive: true });
       const owned = fs
@@ -392,7 +413,21 @@ export class HostHealth {
       this.stopped = true;
     }
     this.event('activated');
-    this.sample();
+    // The first snapshot is written before the constructor returns, so the file exists for `arc.openDiagnosticsLog`.
+    const first = this.sampleText('unknown', true);
+    if (first !== null) {
+      try {
+        const text = this.stamp(first);
+        if (Buffer.byteLength(text) > HOST_HEALTH_SNAPSHOT_BYTES) this.stopped = true;
+        else {
+          this.publish(text);
+          this.stopped = false;
+        }
+      } catch {
+        this.ioFailures++;
+        this.stopped = true;
+      }
+    }
     this.timer = setInterval(() => {
       if (this.options.hostStep) this.options.hostStep('healthSample', () => this.sample());
       else this.sample();
@@ -440,25 +475,30 @@ export class HostHealth {
           outcome: outcome && ['returned', 'failed', 'pending', 'rejected'].includes(outcome) ? outcome : undefined,
         }) + '\n';
       const lineBytes = Buffer.byteLength(line);
-      if (this.bytes + lineBytes > HOST_HEALTH_EVENT_BYTES) {
-        try {
-          this.bytes = fs.statSync(this.events).size;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-          this.bytes = 0;
-        }
+      // The line reaches the disk before the call returns, so it precedes a hang that follows it.
+      const append = () => {
         if (this.bytes + lineBytes > HOST_HEALTH_EVENT_BYTES) {
-          if (fs.existsSync(this.previous)) fs.unlinkSync(this.previous);
           try {
-            fs.renameSync(this.events, this.previous);
+            this.bytes = fs.statSync(this.events).size;
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            this.bytes = 0;
           }
-          this.bytes = 0;
+          if (this.bytes + lineBytes > HOST_HEALTH_EVENT_BYTES) {
+            if (fs.existsSync(this.previous)) fs.unlinkSync(this.previous);
+            try {
+              fs.renameSync(this.events, this.previous);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
+            this.bytes = 0;
+          }
         }
-      }
-      fs.appendFileSync(this.events, line, 'utf8');
-      this.bytes += lineBytes;
+        fs.appendFileSync(this.events, line, 'utf8');
+        this.bytes += lineBytes;
+      };
+      if (this.options.hostStep) this.options.hostStep('healthEvent', append);
+      else append();
       this.journalFailed = false;
     } catch {
       this.ioFailures++;
@@ -521,8 +561,33 @@ export class HostHealth {
     return { file: this.file, failed: this.stopped || this.journalFailed, provider: this.provider };
   }
 
+  // Builds a snapshot and hands it to the writer, then starts a bundle stat. No call here waits on the disk.
   sample(termination: 'unknown' | 'clean' = 'unknown', heartbeat = true): void {
     if (this.clean) return;
+    const text = this.sampleText(termination, heartbeat);
+    if (text !== null) this.offer(text);
+    this.statBundle();
+  }
+
+  // Resolves when no publication runs and no snapshot waits for the writer.
+  written(): Promise<void> {
+    return this.flushed;
+  }
+
+  // Settles when the writer ends the publication of the clean snapshot, or `boundMs` after this call.
+  closed(boundMs = HOST_HEALTH_CLOSE_MS): Promise<void> {
+    return new Promise((resolve) => {
+      const bound = setTimeout(resolve, boundMs);
+      bound.unref?.();
+      void this.cleanPublished.then(() => {
+        clearTimeout(bound);
+        resolve();
+      });
+    });
+  }
+
+  // The snapshot text without its `publication` block, or null when building it failed.
+  private sampleText(termination: 'unknown' | 'clean', heartbeat: boolean): string | null {
     try {
       const now = this.now();
       const memory = process.memoryUsage();
@@ -566,7 +631,7 @@ export class HostHealth {
           dirty: typeof build.dirty === 'boolean' ? build.dirty : null,
           builtAt: build.builtAt > 0 && Number.isFinite(build.builtAt) ? build.builtAt : null,
           unavailable: build.unavailable === 'watch' || build.unavailable === 'missing' ? build.unavailable : undefined,
-          diskChanged: this.bundleStamp === null ? null : this.diskStamp() !== this.bundleStamp,
+          diskChanged: this.bundleStamp === null ? null : this.bundleNow !== this.bundleStamp,
         },
         panels: {
           attached: count(counts?.attached),
@@ -598,27 +663,100 @@ export class HostHealth {
           external: 'extension-host thread',
         },
       };
-      const text = JSON.stringify(record);
-      if (Buffer.byteLength(text) > 16 * 1024) {
-        this.stopped = true;
-        return;
-      }
-      this.publish(text);
-      this.stopped = false;
+      return JSON.stringify(record);
     } catch {
       this.ioFailures++;
       this.stopped = true;
+      return null;
     }
   }
 
+  // The writer publishes the clean snapshot. A synchronous write here could land before a running rename, and that rename
+  // would then put back an `unknown` snapshot.
   dispose(): void {
     if (this.clean) return;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.event('clean');
-    this.sample('clean');
+    const text = this.sampleText('clean', true);
     this.clean = true;
     this.active.clear();
+    if (text === null) this.cleanEnded();
+    else {
+      this.cleanText = text;
+      this.offer(text);
+    }
+  }
+
+  // Keeps only the newest waiting text. One publication runs at a time.
+  private offer(text: string): void {
+    if (this.pending !== null) this.replaced++;
+    this.pending = text;
+    if (!this.publishing) this.flushed = this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    this.publishing = true;
+    try {
+      while (this.pending !== null) {
+        const taken = this.pending;
+        this.pending = null;
+        try {
+          const text = this.stamp(taken);
+          if (Buffer.byteLength(text) > HOST_HEALTH_SNAPSHOT_BYTES) {
+            this.stopped = true;
+            continue;
+          }
+          const started = this.now();
+          await fs.promises.mkdir(this.options.directory, { recursive: true });
+          await fs.promises.writeFile(`${this.file}.next`, text, 'utf8');
+          await fs.promises.rename(`${this.file}.next`, this.file);
+          this.publicationMaxMs = Math.max(this.publicationMaxMs, this.now() - started);
+          this.stopped = false;
+        } catch {
+          this.ioFailures++;
+          this.stopped = true;
+        } finally {
+          if (taken === this.cleanText) this.cleanEnded();
+        }
+      }
+    } finally {
+      this.publishing = false;
+    }
+  }
+
+  // Adds the `publication` block when the writer takes the text, so the block counts the replacement that the text's own
+  // offer caused and every publication that ended before it.
+  private stamp(text: string): string {
+    const block = {
+      replaced: this.replaced,
+      maxMs: this.publicationMaxMs,
+      bundleStatMaxMs: this.bundleStatMaxMs,
+      bundleStatAgeMs: this.bundleStatEndedAt === null ? null : this.now() - this.bundleStatEndedAt,
+    };
+    return text.slice(0, -1) + ',"publication":' + JSON.stringify(block) + '}';
+  }
+
+  // Runs at most one bundle stat at a time, apart from the writer. A failed stat reports the bundle as changed and does
+  // not count as an I/O failure.
+  private statBundle(): void {
+    const bundle = this.options.bundle;
+    if (!bundle || this.bundleStatRunning) return;
+    this.bundleStatRunning = true;
+    const started = this.now();
+    void (async () => {
+      try {
+        const stat = await fs.promises.stat(bundle);
+        this.bundleNow = `${stat.size}:${stat.mtimeMs}`;
+      } catch {
+        this.bundleNow = null;
+      } finally {
+        const ended = this.now();
+        this.bundleStatMaxMs = Math.max(this.bundleStatMaxMs, ended - started);
+        this.bundleStatEndedAt = ended;
+        this.bundleStatRunning = false;
+      }
+    })();
   }
 
   private diskStamp(): string | null {

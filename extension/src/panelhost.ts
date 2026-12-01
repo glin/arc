@@ -4512,12 +4512,13 @@ export class PanelProvider implements vscode.Disposable {
     return (this.shutdownSaveState = state);
   }
 
-  // Settles when the shutdown save of the opening records ends, and at the latest CODEX_OPENINGS_SHUTDOWN_MS after the
-  // shutdown or after this call, whichever comes first.
+  // Settles when two waits end. The first is the shutdown save of the opening records, which ends at the latest
+  // CODEX_OPENINGS_SHUTDOWN_MS after the shutdown or after this call. The second is the publication of the clean health
+  // snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after this call.
   closed(): Promise<void> {
     const shutdown = this.shutdownSave();
     shutdown.arm();
-    return shutdown.promise;
+    return Promise.all([shutdown.promise, this.health?.closed()]).then(() => undefined);
   }
 
   // Runs each opening save in the worker. A save that ends while no panel is visible stops the worker when no other request

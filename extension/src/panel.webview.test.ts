@@ -3313,7 +3313,7 @@ import {
   type PerformanceEventSink,
   type ProcessStartSite,
 } from './performancediagnostics.ts';
-import { StartupThresholdWatch, createDiagnosticsLog, HostHealth } from './diagnosticslog.ts';
+import { StartupThresholdWatch, createDiagnosticsLog, HostHealth, HOST_HEALTH_CLOSE_MS } from './diagnosticslog.ts';
 import {
   recordWindowPipeStarts,
   reportWindowTransport,
@@ -11256,6 +11256,7 @@ test.each(['failure', 'complete'])(
       const pending = provider.prepareClaudeChildren(1, new AbortController().signal);
       await vi.waitFor(() => assert.ok(finalHeld && provider.discoveryCheckpoint), { timeout: 5000, interval: 1 });
       health.sample();
+      await health.written();
       const before = JSON.parse(fs.readFileSync(health.file, 'utf8')).work;
       assert.equal(before.discovery.readBytes, 0);
       assert.ok(before.discoveryObservation.charges.readBytes > 0);
@@ -11271,6 +11272,7 @@ test.each(['failure', 'complete'])(
       });
       assert.equal(await pending, terminal === 'complete');
       health.sample();
+      await health.written();
       const after = JSON.parse(fs.readFileSync(health.file, 'utf8')).work;
       assert.equal(after.discoveryObservation.hostRequest, 1);
       if (terminal === 'failure') {
@@ -38944,7 +38946,7 @@ test('host health distinguishes retained tabs from actual provider attachments a
   assert.equal(counts.call(provider).retainedTabs, null);
 });
 
-test('provider registration routes retained-tab counts and build identity into durable health', () => {
+test('provider registration routes retained-tab counts and build identity into durable health', async () => {
   const source = declarationSource(panelHostSource, 'registerPanel').replace('export function', 'function');
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const directory = tempDir('host-health-registration');
@@ -38993,12 +38995,14 @@ test('provider registration routes retained-tab counts and build identity into d
       { root: directory },
     );
     health.sample();
+    await health.written();
     let record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.panels.retainedTabs, 2);
     assert.equal(record.panels.attached, 0);
     assert.equal(record.build.sourceCommit, 'a'.repeat(40));
     attached = 1;
     health.sample();
+    await health.written();
     record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.panels.attached, 1);
     assert.equal(record.panels.ready, 1);
@@ -39109,6 +39113,7 @@ test('New health remains active during asynchronous recovery and records its act
       try {
         await provider.onMessage({ type: 'newSession', request: { kind: 'row', key: 'current' } }, f.owner);
         health.sample();
+        await health.written();
         const pending = JSON.parse(fs.readFileSync(health.file, 'utf8'));
         assert.equal(pending.active.filter((work: any) => work.phase === 'new').length, 1);
         assert.equal(
@@ -39119,6 +39124,7 @@ test('New health remains active during asynchronous recovery and records its act
         f.release(accepted ? f.result : null);
         await f.completed();
         health.sample();
+        await health.written();
         const settled = JSON.parse(fs.readFileSync(health.file, 'utf8'));
         assert.equal(settled.active.length, 0);
         assert.equal(settled.outcomes.at(-1).outcome, accepted ? 'returned' : 'rejected');
@@ -39164,6 +39170,7 @@ test('submitted recovery refuses failed storage, changed scope and disposed orig
     const pending = provider.acceptSubmission(text, 'sess', 1, 'sess', fixture.host, attempt);
     const originalPanel = provider.healthPanel(fixture.host).id;
     health.sample();
+    await health.written();
     assert.ok(
       JSON.parse(fs.readFileSync(health.file, 'utf8')).active.some(
         (work: { phase: string }) => work.phase === 'retention',
@@ -40371,6 +40378,7 @@ test('serializer recovery imports durably before stale-option disposal and remai
       });
       await provider.revivePanel(panel, { submittedPrompts: [attempt] });
       health.sample();
+      await health.written();
       const snapshot = JSON.parse(fs.readFileSync(health.file, 'utf8'));
       assert.equal(snapshot.outcomes.at(-1).phase, 'serializer');
       assert.equal(snapshot.outcomes.at(-1).outcome, failure ? 'failed' : 'returned');
@@ -47209,6 +47217,74 @@ test('the shutdown wait ends at its bound when the opening save never answers', 
     provider.dispose();
   }
 });
+
+test.each(['the rename answers late', 'the rename never answers', 'the bundle stat never answers'] as const)(
+  'the shutdown wait holds the clean health snapshot when %s',
+  async (moment) => {
+    const root = tempDir('health-close-');
+    const bundle = path.join(root, 'extension.js');
+    fs.writeFileSync(bundle, 'loaded');
+    const { provider } = openingSaveProvider(path.join(root, 'codex-openings.json'));
+    const health = new HostHealth({
+      directory: path.join(root, 'logs'),
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+      bundle,
+    });
+    provider.health = health;
+    const termination = () => JSON.parse(fs.readFileSync(health.file, 'utf8')).termination;
+    const actualRename = fs.promises.rename;
+    let release!: () => void;
+    let reached!: () => void;
+    const called = new Promise<void>((resolve) => (reached = resolve));
+    let held = false;
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
+      if (moment === 'the bundle stat never answers' || held || to !== health.file) return actualRename(from, to);
+      held = true;
+      reached();
+      return new Promise<void>((resolve, reject) => {
+        release = () => void actualRename(from, to).then(resolve, reject);
+      });
+    });
+    const actualStat = fs.promises.stat;
+    const stat = vi
+      .spyOn(fs.promises, 'stat')
+      .mockImplementation((file) => (file === bundle ? new Promise(() => {}) : actualStat(file)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      if (moment === 'the bundle stat never answers') {
+        health.sample();
+        await health.written();
+        assert.deepEqual(stat.mock.calls, [[bundle]]);
+      }
+      provider.dispose();
+      let settled = false;
+      const closing = provider.closed().then(() => (settled = true));
+      if (moment === 'the bundle stat never answers') {
+        await closing;
+        assert.equal(termination(), 'clean', 'the stalled bundle stat held the clean snapshot');
+      } else if (moment === 'the rename answers late') {
+        await called;
+        assert.equal(settled, false, 'the shutdown wait ended before the clean snapshot');
+        release();
+        await closing;
+        assert.equal(termination(), 'clean');
+      } else {
+        await called;
+        await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+        assert.equal(settled, false, 'the shutdown wait ended before its bound while the rename ran');
+        await vi.advanceTimersByTimeAsync(1);
+        assert.equal(settled, true, 'the shutdown wait outlived its bound');
+        assert.equal(termination(), 'unknown');
+      }
+    } finally {
+      vi.useRealTimers();
+      rename.mockRestore();
+      stat.mockRestore();
+      provider.dispose();
+    }
+  },
+);
 
 test(
   'a lock retry while no panel is visible leaves no worker running after its save',
