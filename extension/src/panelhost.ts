@@ -646,7 +646,7 @@ import {
   spendLedgerFile,
   SpendLedgerSaveQueue,
   SPEND_LEDGER_SHUTDOWN_MS,
-  SpendLedgerPathsChanged,
+  SpendLedgerDuplicatePath,
   type SpendLedgerSaveEntry,
   type SpendLedgerSaveOutcome,
   type SpendLedgerSnapshot,
@@ -15834,12 +15834,16 @@ export class PanelProvider implements vscode.Disposable {
     const current = !this.disposed && entry.epoch === this.projectSpendEpoch;
     if (outcome.status === 'failed') {
       const failure = outcome.error as NodeJS.ErrnoException;
-      this.diagnostics.warn('projectSpendSaveFailed', {
-        reason: entry.reason,
-        retries: current ? this.projectSpendSaveRetries : 0,
-        code: failure?.code ?? null,
-        message: failure instanceof Error ? failure.message : String(outcome.error),
-      });
+      // A save whose lists give two records one path is refused before it writes, and it fails under a name of its own.
+      this.diagnostics.warn(
+        outcome.error instanceof SpendLedgerDuplicatePath ? 'projectSpendSaveDuplicatePath' : 'projectSpendSaveFailed',
+        {
+          reason: entry.reason,
+          retries: current ? this.projectSpendSaveRetries : 0,
+          code: failure?.code ?? null,
+          message: failure instanceof Error ? failure.message : String(outcome.error),
+        },
+      );
       if (current) {
         this.projectSpendSaveOwed = true;
         // The failed lists stay owed from the time of their oldest change.
@@ -15852,9 +15856,6 @@ export class PanelProvider implements vscode.Disposable {
         const entries = (this.shutdownLedgerEntries ??= []);
         if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
       }
-    } else if (outcome.error instanceof SpendLedgerPathsChanged && current) {
-      // A save that read two path views wrote nothing, so its lists stay owed.
-      this.scheduleProjectSpendSave();
     } else if (outcome.status === 'saved' && current && !this.projectSpendSaveOwed) {
       this.projectSpendSaveOwedSince = null;
       this.cancelProjectSpendSaveRetry();
@@ -15905,12 +15906,15 @@ export class PanelProvider implements vscode.Disposable {
     } catch (error) {
       if (entry.epoch === this.projectSpendEpoch) this.projectSpendSaveOwed = true;
       const failure = error as NodeJS.ErrnoException;
-      this.diagnostics.warn('projectSpendSaveFailed', {
-        reason: entry.reason,
-        retries: this.projectSpendSaveRetries,
-        code: failure?.code ?? null,
-        message: failure instanceof Error ? failure.message : String(error),
-      });
+      this.diagnostics.warn(
+        error instanceof SpendLedgerDuplicatePath ? 'projectSpendSaveDuplicatePath' : 'projectSpendSaveFailed',
+        {
+          reason: entry.reason,
+          retries: this.projectSpendSaveRetries,
+          code: failure?.code ?? null,
+          message: failure instanceof Error ? failure.message : String(error),
+        },
+      );
     } finally {
       const durationMs = performance.now() - started;
       this.performanceCounters.recordLedgerSave({
