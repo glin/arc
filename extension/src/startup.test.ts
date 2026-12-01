@@ -34579,7 +34579,7 @@ test('a failed ledger save retries on a bounded backoff and writes the newest le
   }
 });
 
-test('continuous ledger changes start at most one save in 30 seconds, and a flush still writes at once', () => {
+test('one ledger change saves once, and only after the maximum wait', () => {
   vi.useFakeTimers();
   try {
     const saves: number[] = [];
@@ -34597,10 +34597,46 @@ test('continuous ledger changes start at most one save in 30 seconds, and a flus
     provider.performanceCounters.recordLedgerSave = () => {};
     provider.projectSpendSaveScheduler = provider.newProjectSpendSaveScheduler();
 
-    // An indexing pass changes the ledger every second for 90 seconds.
-    const interval = 30_000;
     const from = Date.now();
-    for (let second = 0; second < 90; second++) {
+    provider.scheduleProjectSpendSave();
+    vi.advanceTimersByTime(PROJECT_SPEND_SAVE_MAX_MS - 1);
+    assert.deepEqual(saves, [], `one change saved ${saves.length} times before the maximum wait`);
+    vi.advanceTimersByTime(1);
+    assert.deepEqual(
+      saves.map((at) => at - from),
+      [PROJECT_SPEND_SAVE_MAX_MS],
+      'one change did not save once at the maximum wait',
+    );
+    vi.advanceTimersByTime(PROJECT_SPEND_SAVE_MAX_MS);
+    assert.equal(saves.length, 1, 'one change saved again without a later change');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('continuous ledger changes start at most one save in each maximum wait, and a flush still writes at once', () => {
+  vi.useFakeTimers();
+  try {
+    const saves: number[] = [];
+    const provider = railPostHarness(LEDGER_SAVE_METHODS, {
+      ...LEDGER_SAVE_SCOPE,
+      saveSpendLedger: () => {
+        saves.push(Date.now());
+      },
+    });
+    provider.projectSpendWorkspace = 'project';
+    provider.projectSpendStorageDir = 'storage';
+    provider.projectSpendFiles = [];
+    provider.projectSpendVisibleFiles = [];
+    provider.projectSpendSaveOwed = false;
+    provider.performanceCounters.recordLedgerSave = () => {};
+    provider.projectSpendSaveScheduler = provider.newProjectSpendSaveScheduler();
+
+    // An indexing pass changes the ledger every second for three maximum waits.
+    const interval = PROJECT_SPEND_SAVE_MAX_MS;
+    const seconds = (3 * interval) / 1_000;
+    const from = Date.now();
+    for (let second = 0; second < seconds; second++) {
       provider.scheduleProjectSpendSave();
       vi.advanceTimersByTime(1_000);
     }
@@ -34608,12 +34644,12 @@ test('continuous ledger changes start at most one save in 30 seconds, and a flus
     assert.equal(
       saves.length,
       3,
-      `90 seconds of changes started ${saves.length} saves, the first at ${times.slice(0, 3).join(', ')} ms`,
+      `${seconds} seconds of changes started ${saves.length} saves, the first at ${times.slice(0, 3).join(', ')} ms`,
     );
     times.forEach((at, index) => {
       const gap = at - (index ? times[index - 1] : 0);
       assert.ok(gap >= interval, `a save started ${gap} ms after the one before it`);
-      assert.ok(gap <= interval, `a change waited ${gap} ms for a save, so a crash loses more than 30 seconds`);
+      assert.ok(gap <= interval, `a change waited ${gap} ms for a save, so a crash loses more than ${interval} ms`);
     });
 
     // Disposal and a workspace change write an owed save without the wait.

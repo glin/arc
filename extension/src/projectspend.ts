@@ -565,7 +565,7 @@ export const PROJECT_SPEND_INTEGRITY_MILLISECONDS = 30_000;
 // The ledger save waits for this much quiet after a change, and never longer than the maximum
 // after the first unsaved change. The quiet wait equals the maximum, so an ordinary save comes
 // `PROJECT_SPEND_SAVE_MAX_MS` after the first unsaved change and at most one save starts in that time.
-export const PROJECT_SPEND_SAVE_MAX_MS = 30_000;
+export const PROJECT_SPEND_SAVE_MAX_MS = 300_000;
 export const PROJECT_SPEND_SAVE_MS = PROJECT_SPEND_SAVE_MAX_MS;
 // An unfinished scan that holds more than this many bytes of one line continues before other
 // sources, and stops when that line ends.
