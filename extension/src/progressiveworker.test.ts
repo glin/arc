@@ -7824,12 +7824,16 @@ test('a worker request and its reply each run as a named host step', async () =>
 test('each worker message with a post time reports its wait before its message step starts', async () => {
   const events: string[] = [];
   const waits: [string, number, number, number | null][] = [];
-  // A message without a post time comes first, then a batch of entries and the reply.
+  // A message without a post time comes first, then a batch of entries and the reply. The worker thread stamps each post
+  // time and returns both stamps in its reply.
   const code =
-    `const p=require('node:worker_threads').parentPort;p.on('message',m=>{if(!m.request)return;` +
+    `const p=require('node:worker_threads').parentPort;const at=()=>performance.timeOrigin+performance.now();` +
+    `p.on('message',m=>{if(!m.request)return;` +
     `p.postMessage({repeatedCoverage:'unstamped'});` +
-    `p.postMessage({compressedFacts:{entries:[],fullBytes:9,postedBytes:7,backfillMs:0},postedAt:1000});` +
-    `p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}},postedAt:2000});});`;
+    `const facts=at();` +
+    `p.postMessage({compressedFacts:{entries:[],fullBytes:9,postedBytes:7,backfillMs:0},postedAt:facts});` +
+    `const reply=at();` +
+    `p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale',stamps:[facts,reply]}},postedAt:reply});});`;
   const worker = new ProgressiveWorker(
     code,
     undefined,
@@ -7852,11 +7856,16 @@ test('each worker message with a post time reports its wait before its message s
     },
   );
   try {
-    const reply = await worker.run(
-      { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
-      1,
-      new AbortController().signal,
+    const before = performance.timeOrigin + performance.now();
+    const reply = await within(
+      worker.run(
+        { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
+        1,
+        new AbortController().signal,
+      ),
+      'the worker never replied to the request',
     );
+    const after = performance.timeOrigin + performance.now();
     assert.equal(reply?.value.kind, 'stale');
     assert.deepEqual(events, [
       'workerMessage:repeatedCoverage',
@@ -7865,15 +7874,25 @@ test('each worker message with a post time reports its wait before its message s
       'wait:metadata',
       'workerMessage:metadata',
     ]);
+    const [facts, replied] = (reply?.value as { stamps?: number[] } | undefined)?.stamps ?? [];
     assert.deepEqual(
       waits.map(([kind, postedAt, , bytes]) => [kind, postedAt, bytes]),
       [
-        ['compressedFacts', 1000, 7],
-        ['metadata', 2000, null],
+        ['compressedFacts', facts, 7],
+        ['metadata', replied, null],
       ],
     );
-    // The host reads the arrival in the same form as the post time, after the test started.
-    for (const [, , arrivedAt] of waits) assert.ok(arrivedAt >= performance.timeOrigin, String(arrivedAt));
+    // Both threads read one time base, so each post time and each arrival lie between the two times that the test read.
+    for (const [kind, postedAt, arrivedAt] of waits) {
+      assert.ok(
+        before <= postedAt && postedAt <= after,
+        `${kind} was posted at ${postedAt}, outside ${before} to ${after}`,
+      );
+      assert.ok(
+        before <= arrivedAt && arrivedAt <= after,
+        `${kind} arrived at ${arrivedAt}, outside ${before} to ${after}`,
+      );
+    }
   } finally {
     worker.stop();
   }
@@ -7888,17 +7907,30 @@ test('every message of the worker to the host goes through the post that stamps 
   assert.equal(poster.match(site)?.length, 1, 'postToHost does not post through the port');
   const outside = entry.replace(poster, '').match(site) ?? [];
   assert.equal(outside.length, 0, `${outside.length} posts of the worker carry no post time`);
+  // An alias of the port could post around postToHost, so the port appears only in its import, its test and its listener.
+  const uses = (entry.replace(poster, '').match(/^.*\bparentPort\b.*$/gm) ?? []).map((line) => line.trim());
+  assert.deepEqual(
+    uses,
+    ["import { parentPort } from 'node:worker_threads';", 'if (parentPort)', 'parentPort?.on('],
+    'the worker uses its port outside postToHost, its import, its test and its listener',
+  );
 });
 
-test('a worker start is a host step, and a start with no source decodes the bundled source in a step before it', async () => {
-  const code = `require('node:worker_threads').parentPort.on('message',()=>{});`;
+test('a worker start is a host step before the first post, a start with no source decodes it first, and a start that throws counts none', async () => {
+  const code =
+    `const p=require('node:worker_threads').parentPort;` +
+    `p.on('message',m=>{if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}}});});`;
   const bundled = globalThis as { PROGRESSIVE_WORKER_BROTLI?: string };
   bundled.PROGRESSIVE_WORKER_BROTLI = zlib.brotliCompressSync(code).toString('base64');
   const starts = vi.fn<() => void>();
+  const request = {
+    kind: 'metadata',
+    session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 },
+  } as const;
   try {
     for (const [source, expected] of [
-      [code, ['workerStart']],
-      [undefined, ['workerSourceDecode', 'workerStart']],
+      [code, ['workerStart', 'workerPost:metadata', 'workerMessage:metadata']],
+      [undefined, ['workerSourceDecode', 'workerStart', 'workerPost:metadata', 'workerMessage:metadata']],
     ] as const) {
       const names: string[] = [];
       const worker = new ProgressiveWorker(
@@ -7917,30 +7949,110 @@ test('a worker start is a host step, and a start with no source decodes the bund
         { workerWait: () => {}, workerStarted: starts },
       );
       try {
-        const reply = worker.run(
-          {
-            kind: 'metadata',
-            session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 },
-          },
-          1,
-          new AbortController().signal,
+        const reply = await within(
+          worker.run(request, 1, new AbortController().signal),
+          'the started worker never replied to the request',
         );
-        assert.equal(worker.snapshot().state, 'running', 'the worker did not start');
-        assert.deepEqual(
-          names.filter((name) => !name.startsWith('workerPost:')),
-          expected,
-        );
-        worker.stop();
-        assert.equal(await reply, null);
+        assert.equal(reply?.value.kind, 'stale');
+        assert.deepEqual(names, expected);
       } finally {
         worker.stop();
       }
     }
     assert.equal(starts.mock.calls.length, 2, 'each start that did not throw counts once');
+    // A worker construction that throws is still a step, and it counts no start.
+    const names: string[] = [];
+    const refused = new ProgressiveWorker(
+      42 as unknown as string,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      <T>(name: string, run: () => T): T => {
+        names.push(name);
+        return run();
+      },
+      { workerWait: () => {}, workerStarted: starts },
+    );
+    try {
+      await assert.rejects(refused.run(request, 1, new AbortController().signal));
+      assert.deepEqual(names, ['workerStart']);
+      assert.equal(starts.mock.calls.length, 2, 'a worker construction that threw counted a start');
+    } finally {
+      refused.stop();
+    }
   } finally {
     delete bundled.PROGRESSIVE_WORKER_BROTLI;
   }
 });
+
+test('a message of a stopped worker records no wait', async () => {
+  const counters = new PanelPerformanceCounters();
+  const steps: string[] = [];
+  // The worker answers a store load, and after the stop it answers the release of its stores.
+  const code =
+    `const p=require('node:worker_threads').parentPort;const at=()=>performance.timeOrigin+performance.now();` +
+    `p.on('message',m=>{` +
+    `if(m.request)p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}},postedAt:at()});` +
+    `if(m.releaseStores)p.postMessage({storesReleased:true,postedAt:at()});});`;
+  const worker = new ProgressiveWorker(
+    code,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    <T>(name: string, run: () => T): T => {
+      steps.push(name);
+      return run();
+    },
+    {
+      workerWait: (kind, postedAt, arrivedAt, bytes) => counters.recordWorkerWait(kind, postedAt, arrivedAt, bytes),
+      workerStarted: () => counters.recordWork('workerStarts'),
+    },
+  );
+  try {
+    const stores = { root: 'unused' } as unknown as import('./compressedstore').CompressedStorePaths;
+    const reply = await within(
+      worker.run({ kind: 'compressed-load', stores }, 1, new AbortController().signal),
+      'the worker never answered the store load',
+    );
+    assert.equal(reply?.value.kind, 'stale');
+    worker.stop();
+    await vi.waitFor(
+      () =>
+        assert.ok(
+          steps.includes('workerMessage:unknown'),
+          'the stopped worker never answered the release of its stores',
+        ),
+      { timeout: 4_000, interval: 10 },
+    );
+    assert.deepEqual(
+      Object.keys(counters.snapshot().work).filter((name) => name.startsWith('workerMessageWait:')),
+      ['workerMessageWait:compressed-load'],
+      'a message of the stopped worker recorded a wait',
+    );
+  } finally {
+    worker.stop();
+    counters.dispose();
+  }
+});
+
+// Fails with `message` when `wait` has not settled within four seconds.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(4_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
 
 test.each([1, 2])('Claude unparseable terminal releases protection and finishes with %i sources', async (count) => {
   const directory = tempDir('relationship-terminal-release-');

@@ -3048,6 +3048,23 @@ test('worker message wait and size gauges and the settled and peak heap report w
     const row = compared.find((measure) => measure.name === name);
     assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
   }
+  // The work counters of the waits, the worker starts and the prompt admission times reach no row that gates.
+  const work = {
+    'workerMessageWait:metadata': 2,
+    'workerMessageWaitMs:metadata': 80,
+    workerMessageWaitSkew: 1,
+    workerStarts: 1,
+    'promptAdmission:statMs': 40,
+    'promptAdmission:readMs': 60,
+  };
+  const counted = soakMeasures({ counters: { work } });
+  assert.deepEqual(
+    compareResults([runnerResult()], [runnerResult(counted)])
+      .filter((row) => Object.hasOwn(work, row.name) && !row.reportOnly)
+      .map((row) => row.name),
+    [],
+    'a work counter of the waits, the worker starts or the prompt admission became a gated row',
+  );
 });
 
 test('a run with no merge reports no merge row', () => {
@@ -3602,6 +3619,36 @@ test('the settled readings read the rows of the session list and the newest work
     progressiveWorker: { snapshot: () => ({ memory }) },
   });
   assert.deepEqual(provider.startupSettledSource(), { sessions: 3, worker: memory });
+  // The constructor of the panel provider registers the reader with its counters. The registered reader runs on this provider.
+  const file = ts.createSourceFile(
+    'panelhost.ts',
+    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const owner = file.statements.find(
+    (statement): statement is ts.ClassDeclaration =>
+      ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
+  );
+  const built = owner?.members.find(ts.isConstructorDeclaration);
+  const registered: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'readSettledFrom' &&
+      node.expression.expression.getText(file) === 'this.performanceCounters' &&
+      node.arguments.length === 1
+    )
+      registered.push(node.arguments[0].getText(file));
+    ts.forEachChild(node, visit);
+  };
+  if (built) visit(built);
+  assert.equal(registered.length, 1, 'the panel provider registers no settled reader with its counters');
+  const reader = new Function(
+    `return ${ts.transpile(`(${registered[0]})`, { target: ts.ScriptTarget.ES2022 }).replace(/;\s*$/, '')};`,
+  ).call(provider) as () => unknown;
+  assert.deepEqual(reader(), { sessions: 3, worker: memory }, 'the registered reader reads other values');
 });
 
 test('the compressed fact bytes, the entry gauge and the startup heap appear in each sample as report-only rows', () => {
@@ -19589,31 +19636,90 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
 });
 
 test('a poll times its spend rebuild, its session list post and its backstop, and a refresh times its metadata figures', async () => {
-  const { start, poll, provider, counters, settle, at } = settledPollHarness();
+  const { start, poll, provider, counters, settle, at, count } = settledPollHarness();
   provider.windowStateHandler = () => {};
-  const steps = vi.spyOn(counters, 'hostStep');
+  // Each observed operation records the innermost host step that is open while it runs.
+  const open: string[] = [];
+  const timed = counters.hostStep.bind(counters);
+  const steps = vi.spyOn(counters, 'hostStep').mockImplementation(<T>(name: string, run: () => T): T => {
+    open.push(name);
+    try {
+      return timed(name, run);
+    } finally {
+      open.pop();
+    }
+  });
+  const ran: [string, string | undefined][] = [];
+  const observe = (target: Record<string, any>, method: string, label = method) => {
+    const original = target[method];
+    target[method] = function (this: unknown, ...args: unknown[]) {
+      ran.push([label, open.at(-1)]);
+      return original.apply(this, args);
+    };
+  };
+  for (const method of ['settleCompressedSpend', 'postRail', 'refreshFrom']) observe(provider, method);
+  for (const method of ['read', 'readOne'])
+    observe(provider.metadataCacheFigures, method, `metadataCacheFigures.${method}`);
   const names = () => steps.mock.calls.map(([name]) => name);
   try {
-    await start();
+    await within(start(), 'the start refresh never ended');
     assert.ok(names().includes('metadataFigures'), 'the catalog refresh recorded no metadataFigures step');
-    await poll();
+    const figures = ran.filter(([label]) => label.startsWith('metadataCacheFigures.'));
+    assert.ok(figures.length > 0, 'the catalog refresh read no metadata figures');
+    assert.deepEqual(
+      figures.filter(([, step]) => step !== 'metadataFigures'),
+      [],
+      'the metadata figures ran outside their step',
+    );
+    await within(poll(), 'the first poll never ended');
 
-    // An owed spend rebuild rebuilds the spend sources and posts the session list.
+    // An owed spend rebuild rebuilds the spend sources and posts the session list, each inside its step.
     provider.compressedSourcesOwed = true;
     steps.mockClear();
-    await poll();
+    ran.length = 0;
+    await within(poll(), 'the poll with an owed spend rebuild never ended');
     assert.equal(provider.compressedSourcesOwed, false, 'the poll did not rebuild the owed spend sources');
     const before = names().slice(0, 3);
     assert.deepEqual(before, ['pollCatalog:before', 'pollCatalog:spendSources', 'pollCatalog:rail']);
+    assert.deepEqual(ran.slice(0, 2), [
+      ['settleCompressedSpend', 'pollCatalog:spendSources'],
+      ['postRail', 'pollCatalog:rail'],
+    ]);
 
     // Directory stats that never answer leave the backstop walk to the first half of the poll.
     at(Date.now() + POLL_BACKSTOP_WALK_MS);
     provider.pollInFlight = Date.now() - POLL_BACKSTOP_WALK_MS;
     steps.mockClear();
-    await provider.pollCatalog();
+    ran.length = 0;
+    await within(provider.pollCatalog(), 'the poll with stalled stats never ended');
     provider.pollInFlight = null;
-    await settle();
+    await within(settle(), 'the backstop walk of stalled stats never ended');
     assert.ok(names().includes('pollCatalog:backstop'), 'the backstop walk of stalled stats recorded no step');
+    assert.deepEqual(
+      ran.find(([label]) => label === 'refreshFrom'),
+      ['refreshFrom', 'pollCatalog:backstop'],
+      'the backstop walk of stalled stats started outside its step',
+    );
+
+    // An owed walk that comes due while the stats still answer also starts in the backstop step.
+    const owed = count('poll:owedWalk');
+    provider.owedWalkDue = () => true;
+    provider.pollInFlight = Date.now();
+    steps.mockClear();
+    ran.length = 0;
+    try {
+      await within(provider.pollCatalog(), 'the poll with an owed walk never ended');
+    } finally {
+      provider.pollInFlight = null;
+      delete provider.owedWalkDue;
+    }
+    await within(settle(), 'the owed walk never ended');
+    assert.equal(count('poll:owedWalk'), owed + 1, 'the poll did not start the owed walk');
+    assert.deepEqual(
+      ran.find(([label]) => label === 'refreshFrom'),
+      ['refreshFrom', 'pollCatalog:backstop'],
+      'the owed walk started outside its step',
+    );
   } finally {
     steps.mockRestore();
     vi.useRealTimers();
@@ -19632,14 +19738,36 @@ test('the lifetime figure passes over every listed session are named host steps'
     dispatched: {},
   };
   const facts = {};
+  // Each read records the innermost host step that is open while it runs.
+  const open: string[] = [];
+  const ran: [string, string | undefined][] = [];
   Object.assign(provider, {
-    lifetimeFigures: { read: () => figures },
-    lifetimeRail: { read: () => facts },
+    lifetimeFigures: {
+      read: () => {
+        ran.push(['lifetimeFigures.read', open.at(-1)]);
+        return figures;
+      },
+    },
+    lifetimeRail: {
+      read: () => {
+        ran.push(['lifetimeRail.read', open.at(-1)]);
+        return facts;
+      },
+    },
     lifetimeDisplayFiles: () => [],
     rowSpendSources: () => [],
     sessionSpendSources: [],
   });
-  const steps = vi.spyOn(provider, 'hostStep');
+  const timed = provider.hostStep;
+  const steps = vi.spyOn(provider, 'hostStep').mockImplementation(function (this: unknown, ...args: unknown[]) {
+    const [name, run] = args as [string, () => unknown];
+    open.push(name);
+    try {
+      return timed.call(this, name, run);
+    } finally {
+      open.pop();
+    }
+  });
   try {
     assert.equal(provider.lifetimeFiguresBySession(), figures);
     assert.equal(provider.lifetimeRailFacts(), facts);
@@ -19647,6 +19775,10 @@ test('the lifetime figure passes over every listed session are named host steps'
       steps.mock.calls.map(([name]) => name),
       ['lifetimeFigures', 'lifetimeRailFacts'],
     );
+    assert.deepEqual(ran, [
+      ['lifetimeFigures.read', 'lifetimeFigures'],
+      ['lifetimeRail.read', 'lifetimeRailFacts'],
+    ]);
   } finally {
     steps.mockRestore();
   }
@@ -30343,39 +30475,62 @@ for (const { arm, stat, scan } of promptAdmissionGaps)
 
 test('a prompt pass times each slice between its waits as a step and adds the time of its stats and scan steps', async () => {
   let clock = 0;
-  // Each file stat takes 2 ms on the counters clock, and each scan step takes 3 ms.
-  const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
-    fs: {
-      ...fs,
-      statSync: () => {
-        clock += 2;
-        return { size: 1, mtimeMs: 1, dev: 1, ino: 1 };
-      },
-    },
-    humanPromptScanSteps: function* () {
-      clock += 3;
-      yield 1;
-      clock += 3;
-      return { bytes: 1, found: true, complete: true };
-    },
-    promptScanLists,
-  });
-  provider.humanScans = new Map();
-  const counters = new PanelPerformanceCounters(0, 'prompt-slices', undefined, () => clock);
-  provider.performanceCounters = counters;
-  const slices = vi.spyOn(counters, 'hostStepSince');
-  // 40 sessions cross the bound of 32 sources in one slice.
-  const sessions = Array.from({ length: 40 }, (_, index) => ({
-    file: `projects/${index}.jsonl`,
-    sessionId: `session-${index}`,
-    agent: 'claude',
-    size: 1,
-    mtimeMs: 1,
-    dev: 1,
-    ino: 1,
-  }));
+  // Each wait of the pass advances the counters clock by 1 000 ms before the pass resumes.
+  const immediate = globalThis.setImmediate;
+  globalThis.setImmediate = ((callback: (...args: unknown[]) => void, ...args: unknown[]) =>
+    immediate(() => {
+      clock += 1_000;
+      callback(...args);
+    })) as unknown as typeof setImmediate;
+  // One transcript reaches the read limit of a slice in its first scan step.
+  const large = 'projects/3.jsonl';
+  let reading = false;
+  const slices: { name: string; durationMs: number; boundary: 'read' | 'source' }[] = [];
+  let counters: PanelPerformanceCounters | undefined;
+  let spy: { mockRestore(): void } | undefined;
   try {
-    const admitted = await provider.prepareHumanPrompts(sessions, true, new AbortController().signal);
+    // Each file stat takes 2 ms on the counters clock, and each scan step takes 3 ms.
+    const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
+      fs: {
+        ...fs,
+        statSync: () => {
+          clock += 2;
+          return { size: 1, mtimeMs: 1, dev: 1, ino: 1 };
+        },
+      },
+      humanPromptScanSteps: function* (file: string) {
+        clock += 3;
+        reading = true;
+        yield file === large ? 256 * 1024 : 1;
+        reading = false;
+        clock += 3;
+        return { bytes: 1, found: true, complete: true };
+      },
+      promptScanLists,
+    });
+    provider.humanScans = new Map();
+    counters = new PanelPerformanceCounters(0, 'prompt-slices', undefined, () => clock);
+    provider.performanceCounters = counters;
+    // Each slice records its duration, and whether it ended inside a scan at the read limit or at a source bound.
+    const record = counters.hostStepSince.bind(counters);
+    spy = vi.spyOn(counters, 'hostStepSince').mockImplementation((name: string, startedAt: number) => {
+      slices.push({ name, durationMs: clock - startedAt, boundary: reading ? 'read' : 'source' });
+      record(name, startedAt);
+    });
+    // 40 sessions cross the bound of 32 sources in one slice.
+    const sessions = Array.from({ length: 40 }, (_, index) => ({
+      file: `projects/${index}.jsonl`,
+      sessionId: `session-${index}`,
+      agent: 'claude',
+      size: 1,
+      mtimeMs: 1,
+      dev: 1,
+      ino: 1,
+    }));
+    const admitted = await within<unknown[]>(
+      provider.prepareHumanPrompts(sessions, true, new AbortController().signal),
+      'the prompt pass never ended',
+    );
     assert.equal(admitted.length, 40, 'the pass did not admit every session');
     const { work } = counters.snapshot();
     // Each session has two stats and two scan steps.
@@ -30384,12 +30539,23 @@ test('a prompt pass times each slice between its waits as a step and adds the ti
       [40 * 2 * 2, 40 * 2 * 3],
       'the stat and scan step times are not exact sums',
     );
-    const names = slices.mock.calls.map(([name]) => name);
-    assert.ok(names.length >= 2, `the pass recorded ${names.length} slices across its waits`);
-    assert.deepEqual(new Set(names), new Set(['promptAdmission:slice']));
+    assert.ok(slices.length >= 2, `the pass recorded ${slices.length} slices across its waits`);
+    assert.deepEqual(new Set(slices.map(({ name }) => name)), new Set(['promptAdmission:slice']));
+    assert.deepEqual(
+      slices.filter(({ durationMs }) => durationMs >= 1_000),
+      [],
+      'a slice spans a wait of the pass',
+    );
+    assert.ok(
+      slices.some(({ boundary }) => boundary === 'read'),
+      'no slice ended at the read limit of a scan',
+    );
+    // The source bound ends one slice, and the return ends the last.
+    assert.ok(slices.filter(({ boundary }) => boundary === 'source').length >= 2, 'no slice ended at the source bound');
   } finally {
-    slices.mockRestore();
-    counters.dispose();
+    globalThis.setImmediate = immediate;
+    spy?.mockRestore();
+    counters?.dispose();
   }
 });
 
