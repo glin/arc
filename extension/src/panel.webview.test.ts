@@ -8308,6 +8308,81 @@ test('activation counts the window bridge, process identity and short path start
   }
 });
 
+test('the activation heap in the startup block is the reading of the activation call, through the panel registration', async () => {
+  const { registerPanel } = await import('./panelhost.ts');
+  const directory = tempDir('activation-heap-');
+  const mebibytes = 1024 * 1024;
+  // Each read moves the heap, and the heap grows again before the registration and before the provider exists.
+  let heap = 3 * mebibytes;
+  const read = () => {
+    const value = heap;
+    heap += mebibytes;
+    return value;
+  };
+  const workspace = vscode.workspace as Partial<typeof vscode.workspace>;
+  const window = vscode.window as Partial<typeof vscode.window>;
+  const commands = vscode.commands as Partial<typeof vscode.commands>;
+  const originals = {
+    registerTextDocumentContentProvider: workspace.registerTextDocumentContentProvider,
+    createOutputChannel: window.createOutputChannel,
+    registerWebviewPanelSerializer: window.registerWebviewPanelSerializer,
+    registerCommand: commands.registerCommand,
+  };
+  const disposable = () => ({ dispose() {} });
+  Object.assign(workspace, { registerTextDocumentContentProvider: disposable });
+  Object.assign(window, {
+    createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
+    registerWebviewPanelSerializer: disposable,
+  });
+  Object.assign(commands, { registerCommand: disposable });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const context = {
+    extensionUri: { fsPath: directory },
+    globalStorageUri: { fsPath: directory },
+    workspaceState: { get: () => ({}) },
+    subscriptions: [] as Partial<vscode.Disposable>[],
+  };
+  let panel: PanelProviderType | undefined;
+  try {
+    await activationPrefix({
+      context,
+      hostHeapUsed: read,
+      storeRoot: () => path.join(directory, 'store'),
+      cacheRoot: () => path.join(directory, 'cache'),
+      WorkspaceCachePartition,
+      normalizedWorkspaceIdentity,
+      openPanelUsageMetrics: () => {
+        heap += 100 * mebibytes;
+        return undefined;
+      },
+      registerPanel: (...args: Parameters<typeof registerPanel>) => {
+        heap += 100 * mebibytes;
+        panel = registerPanel(...args);
+        return panel;
+      },
+    });
+    assert.ok(panel, 'activation registered no panel');
+    const startup = (
+      panel as unknown as { performanceCounters: PanelPerformanceCounters }
+    ).performanceCounters.snapshot().startup;
+    assert.equal(startup?.heapMiB?.activation, 3, 'the startup block holds a heap reading of another time');
+  } finally {
+    // The fixture's own registrations carry no disposal. The provider is among the registrations of the panel.
+    for (const subscription of context.subscriptions) subscription.dispose?.();
+    listener.mockRestore();
+    Object.assign(workspace, { registerTextDocumentContentProvider: originals.registerTextDocumentContentProvider });
+    Object.assign(window, {
+      createOutputChannel: originals.createOutputChannel,
+      registerWebviewPanelSerializer: originals.registerWebviewPanelSerializer,
+    });
+    Object.assign(commands, { registerCommand: originals.registerCommand });
+    vi.useRealTimers();
+  }
+});
+
 test('folderless ownership survives tab closure, pending checkpoint, reclamation and reopening', async () => {
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
