@@ -214,12 +214,12 @@ export type StartupHeapPoint = 'compressedLoaded' | 'compressedLoadFailed';
 
 // Stage times in milliseconds after the start of the extension host process. `sweepMs` is the duration of the snapshot
 // sweep that ends at `sweepEnded`. `heapMiB` holds the used heap of the host thread in MiB, read once at the first
-// occurrence of each stage that the counters record live and of each heap point.
+// occurrence of each stage and of each heap point.
 export interface StartupCounts {
   id: number;
   milestones: Partial<Record<StartupStage | StartupHistoryStage, number>>;
   sweepMs?: number;
-  heapMiB?: Partial<Record<StartupStage | StartupHeapPoint, number>>;
+  heapMiB?: Partial<Record<StartupStage | StartupHistoryStage | StartupHeapPoint, number>>;
 }
 
 // One late tick of the loop delay timer. `atMs` uses the clock of the startup stages. `afterStage` names the stage with the
@@ -324,6 +324,11 @@ export function gcPauseKind(kind: number | undefined): GcPauseKind {
   }
 }
 
+// Used heap bytes of the host thread.
+export function hostHeapUsed(): number {
+  return getHeapStatistics().used_heap_size;
+}
+
 const systemSamplers: HostSamplers = {
   cpuUsage: () => process.cpuUsage(),
   threadCpuUsage: () => {
@@ -338,7 +343,7 @@ const systemSamplers: HostSamplers = {
     const { rss, heapUsed } = process.memoryUsage();
     return { rss, heapUsed };
   },
-  heapUsed: () => getHeapStatistics().used_heap_size,
+  heapUsed: hostHeapUsed,
   observeGc: (record) => {
     try {
       const observer = new PerformanceObserver((list) => {
@@ -1161,19 +1166,26 @@ export class PanelPerformanceCounters {
     if (this.startup.heapMiB?.[point] === undefined) this.noteHeap(point);
   }
 
-  private noteHeap(point: StartupStage | StartupHeapPoint): void {
-    const bytes = this.samplers.heapUsed?.();
+  private noteHeap(
+    point: StartupStage | StartupHistoryStage | StartupHeapPoint,
+    bytes = this.samplers.heapUsed?.(),
+  ): void {
     if (bytes === undefined || !Number.isFinite(bytes)) return;
     (this.startup!.heapMiB ??= {})[point] = Math.round(bytes / 104_857.6) / 10;
   }
 
   // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing. Every stage can
-  // name a late tick, and the milestones hold the stages of `STARTUP_HISTORY_STAGES`.
-  adoptStartupStage(stage: string, at: number): void {
+  // name a late tick, and the milestones hold the stages of `STARTUP_HISTORY_STAGES`. The history calls this at the first
+  // occurrence of a stage, so the heap reading of a new milestone happens here. A caller that read the heap at an earlier
+  // time passes `heapBytes`, and null records no reading.
+  adoptStartupStage(stage: string, at: number, heapBytes?: number | null): void {
     this.holdStage(stage, at);
     if (!(STARTUP_HISTORY_STAGES as readonly string[]).includes(stage)) return;
     this.startup ??= { id: 1, milestones: {} };
-    this.startup.milestones[stage as StartupHistoryStage] ??= finiteDuration(at);
+    const milestone = stage as StartupHistoryStage;
+    if (this.startup.milestones[milestone] !== undefined) return;
+    this.startup.milestones[milestone] = finiteDuration(at);
+    if (heapBytes !== null) this.noteHeap(milestone, heapBytes);
   }
 
   private holdStage(stage: string, at: number): void {

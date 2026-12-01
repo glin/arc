@@ -132,7 +132,7 @@ import {
   windowTransportErrorCode,
   type WindowTransportSink,
 } from './windowpipe';
-import type { ProcessStartRecorder, ProcessStartSite } from './performancediagnostics';
+import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
 import {
@@ -174,6 +174,7 @@ let panelProvider: PanelProvider | null = null;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const activationAt = performance.now();
+  const activationHeapBytes = hostHeapUsed();
   // Process starts on the host thread count in the counters of the panel. A start before the panel exists counts nowhere.
   const processStarts: ProcessStartRecorder = {
     processStartBegan: () => panelProvider?.processStartBegan() ?? 0,
@@ -304,6 +305,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         reportWindowTransport(sink, 'channelConstructionRejected', { errorCode: channelConstructionError });
     },
     usageMetrics,
+    activationHeapBytes,
   );
   panelProvider = panel;
   const questionEvidence = new QuestionEvidenceReader();

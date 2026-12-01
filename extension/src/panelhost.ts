@@ -4249,6 +4249,8 @@ export class PanelProvider implements vscode.Disposable {
     private readonly health?: HostHealth,
     private readonly legacyDerivedCacheFile?: string,
     private readonly previousDerivedCacheFile?: string,
+    // The used heap of the host thread at `activationAt`, in bytes. Without it the startup block has no activation heap.
+    activationHeapBytes?: number,
   ) {
     // The counters start their loop delay histogram before this body runs, and the body starts their loop delay timer as
     // its last step. A constructor that throws disposes them, because no owner registers a provider that failed to
@@ -4330,7 +4332,13 @@ export class PanelProvider implements vscode.Disposable {
           }),
           undefined,
           activationAt,
-          (stage, at) => this.performanceCounters.adoptStartupStage(stage, at),
+          // The counters read the heap at each first stage, except activation, which happened before this provider.
+          (stage, at) =>
+            this.performanceCounters.adoptStartupStage(
+              stage,
+              at,
+              stage === 'activation' ? (activationHeapBytes ?? null) : undefined,
+            ),
         );
       if (startupDirectory && this.extensionUri.fsPath)
         void readStartupArtifact(path.join(this.extensionUri.fsPath, 'dist')).then((identity) => {
@@ -6344,6 +6352,8 @@ export class PanelProvider implements vscode.Disposable {
         );
         take(result?.value);
         this.noteCompressedLoad(result?.value);
+        // A follow after a failed load can be the first final reply.
+        if (result) this.performanceCounters?.recordHeap?.('compressedLoaded');
       } catch {
         // A later poll reads the same bytes again.
       }
@@ -21996,6 +22006,7 @@ export function registerPanel(
   activationAt = performance.now(),
   observeDiagnostics?: (diagnostics: DiagnosticsLog) => void,
   usageMetrics?: PanelUsageMetrics,
+  activationHeapBytes?: number,
 ): PanelProvider {
   const registerCommand = commandRegistrar(usageMetrics);
   const output = vscode.window.createOutputChannel('Arc');
@@ -22043,6 +22054,7 @@ export function registerPanel(
     health,
     path.join(workspaceCache.root, 'derived-session-cache.json'),
     path.join(workspaceCache.root, 'derived-session-cache-v1.json'),
+    activationHeapBytes,
   );
   provider.usageMetrics = usageMetrics;
   const subscriptions: vscode.Disposable[] = [provider];

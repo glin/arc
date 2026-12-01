@@ -153,8 +153,8 @@ import {
 } from './dispatchreceipts';
 import { admittedDispatchReferences } from './turnrail';
 import {
-  boundedCompressedEntry,
   compressedFactsForHost,
+  compressedStoreLine,
   CompressedStoreFollower,
   CompressedStoreHolder,
   postCompressedBatches,
@@ -1200,9 +1200,10 @@ async function executeCompressedAdopt(
   // No list of names follows a failed adoption, so its twin must reach the backfill here.
   if (!result.adopted && result.durable)
     compressedBackfills.get(request.stores.facts)?.noteAdoptionFailed(result.entry.file);
-  // The reply carries the entry as the writer stored it, which can lack an oversized title.
-  const stored = boundedCompressedEntry(result.entry);
-  const posted = compressedFactsForHost([stored], [Buffer.byteLength(JSON.stringify(stored))]);
+  // The reply carries the entry as the writer stored it, which can lack an oversized title. The writer measured its line.
+  // An entry with no line on disk settles nothing, so its reply builds the line here.
+  const stored = result.stored ?? compressedStoreLine(result.entry);
+  const posted = compressedFactsForHost([stored.entry], [stored.bytes - 1]);
   return {
     kind: 'compressed-adopt',
     adopted: result.adopted,

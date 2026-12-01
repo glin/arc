@@ -95,10 +95,12 @@ export interface CompressedFactsPost {
 
 const STATE_KEY_BYTES = Buffer.byteLength('"parserState":,');
 const DISPLAY_KEY_BYTES = Buffer.byteLength('"display":,');
+const SPEND_KEY_BYTES = Buffer.byteLength('"spend":,');
 
 // The display form of each entry and the byte counts. `lengths` holds the size of each full entry, which the batching
 // measured. The posted size of an entry is its full size, less the reducer state with its key, plus the display values
-// with theirs. Only the reducer state and the display values serialize again.
+// with theirs. An old entry with an empty spend value posts without that value and its key. Only the reducer state and
+// the display values serialize again.
 export function compressedFactsForHost(
   entries: readonly CompressedFactEntry[],
   lengths: readonly number[],
@@ -113,6 +115,9 @@ export function compressedFactsForHost(
       const state = JSON.stringify(entry.spend.parserState) as string | undefined;
       if (state !== undefined) postedBytes -= STATE_KEY_BYTES + Buffer.byteLength(state);
       postedBytes += DISPLAY_KEY_BYTES + Buffer.byteLength(JSON.stringify(display.spend.display));
+    } else if (entry.spend !== undefined && !display.spend) {
+      const empty = JSON.stringify(entry.spend) as string | undefined;
+      if (empty !== undefined) postedBytes -= SPEND_KEY_BYTES + Buffer.byteLength(empty);
     }
     return display;
   });
@@ -248,6 +253,19 @@ export function boundedCompressedEntry(entry: CompressedFactEntry): CompressedFa
   if (!entry.title || Buffer.byteLength(JSON.stringify(entry)) < COMPRESSED_ENTRY_TITLE_BYTES) return entry;
   const { title, ...rest } = entry;
   return { ...rest, carriedName: { label: title.label, fullLabel: title.fullLabel } };
+}
+
+// An entry as its store line holds it, and the UTF-8 length of that line with its line break.
+export interface CompressedStoredLine {
+  entry: CompressedFactEntry;
+  bytes: number;
+}
+
+// The bounded entry, the line that the writer stores for it and the length of that line.
+export function compressedStoreLine(entry: CompressedFactEntry): CompressedStoredLine & { line: string } {
+  const bounded = boundedCompressedEntry(entry);
+  const line = `${JSON.stringify(bounded)}\n`;
+  return { entry: bounded, line, bytes: Buffer.byteLength(line) };
 }
 
 // A marked derivation never replaces a higher total. The entry keeps the higher spend record and takes the mark. The
@@ -929,6 +947,7 @@ export class CompressedStoreHolder {
   private readonly queue: CompressedFactEntry[] = [];
   private readonly flushed = new WeakSet<CompressedFactEntry>();
   private readonly revisionTests = new WeakMap<CompressedFactEntry, () => boolean>();
+  private readonly storedListeners = new WeakMap<CompressedFactEntry, (stored: CompressedStoredLine) => void>();
   private readonly withdrawn = new WeakSet<CompressedFactEntry>();
   private waiters: { entries: readonly CompressedFactEntry[]; settle: (durable: boolean) => void }[] = [];
   private token: string | null = null;
@@ -991,9 +1010,15 @@ export class CompressedStoreHolder {
 
   // Queue entries and work them off. The returned promise settles when this run of the queue ends, with one value per
   // entry: true when its line is on disk. A false value leaves the entry queued, and `durable` reports its end.
-  // `revisionHolds` runs at the write. A false answer withdraws the entry, and nothing writes its line.
-  append(entries: readonly CompressedFactEntry[], revisionHolds?: () => boolean): Promise<boolean[]> {
+  // `revisionHolds` runs at the write. A false answer withdraws the entry, and nothing writes its line. `stored` receives
+  // each entry as its line holds it, once that line is on disk.
+  append(
+    entries: readonly CompressedFactEntry[],
+    revisionHolds?: () => boolean,
+    stored?: (stored: CompressedStoredLine) => void,
+  ): Promise<boolean[]> {
     if (revisionHolds) for (const entry of entries) this.revisionTests.set(entry, revisionHolds);
+    if (stored) for (const entry of entries) this.storedListeners.set(entry, stored);
     this.queue.push(...entries);
     return this.work().then(() => entries.map((entry) => this.flushed.has(entry)));
   }
@@ -1258,28 +1283,29 @@ export class CompressedStoreHolder {
     let taken = 0;
     let oversized = false;
     const lines: string[] = [];
+    const stored: CompressedStoredLine[] = [];
     while (taken < this.queue.length && bytes < this.segmentBytes) {
-      let entry = this.queue[taken];
+      const entry = this.queue[taken];
       if (this.revisionTests.get(entry)?.() === false) {
         this.queue.splice(taken, 1);
         this.withdrawn.add(entry);
         this.settleWaiters();
         continue;
       }
-      entry = boundedCompressedEntry(entry);
-      const line = `${JSON.stringify(entry)}\n`;
-      const length = Buffer.byteLength(line);
+      const { line, ...written } = compressedStoreLine(entry);
       // A record above 4 MiB gets a segment file of its own.
-      if (length > this.segmentBytes) {
+      if (written.bytes > this.segmentBytes) {
         if (taken) break;
         oversized = true;
         lines.push(line);
-        bytes = length;
+        stored.push(written);
+        bytes = written.bytes;
         taken = 1;
         break;
       }
       lines.push(line);
-      bytes += length;
+      stored.push(written);
+      bytes += written.bytes;
       taken++;
     }
     if (!taken) return true;
@@ -1293,7 +1319,10 @@ export class CompressedStoreHolder {
     this.wrote(bytes);
     this.fault('segment:flushed');
     if (!this.flushReachedStore(segment)) return false;
-    for (const flushed of this.queue.splice(0, taken)) this.flushed.add(flushed);
+    for (const [at, flushed] of this.queue.splice(0, taken).entries()) {
+      this.flushed.add(flushed);
+      this.storedListeners.get(flushed)?.(stored[at]);
+    }
     this.settleWaiters();
     if (oversized || segment.bytes >= this.segmentBytes) this.closeSegment();
     return true;
@@ -1581,17 +1610,19 @@ export async function recordCompressedNames(
 }
 
 // Adopt a twin and record the entry. The result is durable only after the entry's line is on disk, or false when the
-// holder is disposed first, so the host keeps the plain path until the entry can no longer be lost. An entry can wait
+// holder is disposed first, so the host keeps the plain path until the entry can no longer be lost. `stored` holds the
+// entry and the line length that the writer stored. An entry can wait
 // for the lease, so its write first compares the twin with the validated stat. A different stat restarts the adoption.
 export async function recordCompressedAdoption(
   adoption: CompressedAdoptionInput,
   facts: CompressedStoreHolder,
   openings: CompressedStoreHolder,
-): Promise<CompressedAdoptionResult & { durable: boolean }> {
+): Promise<CompressedAdoptionResult & { durable: boolean; stored?: CompressedStoredLine }> {
   for (;;) {
     const result = await adoptCompressedTwin(adoption);
     const revisionHolds = result.adopted ? () => sameStat(readRolloutStat(adoption.twin), result.revision) : undefined;
-    const [written] = await facts.append([result.entry], revisionHolds);
+    let stored: CompressedStoredLine | undefined;
+    const [written] = await facts.append([result.entry], revisionHolds, (line) => (stored = line));
     const durable = written || (await facts.durable([result.entry]));
     if (!durable && facts.withdrew(result.entry)) continue;
     let openingDurable = true;
@@ -1601,6 +1632,6 @@ export async function recordCompressedAdoption(
       const [written] = await openings.append([opening]);
       openingDurable = written || (await openings.durable([opening]));
     }
-    return { ...result, durable: durable && openingDurable };
+    return { ...result, durable: durable && openingDurable, ...(stored ? { stored } : {}) };
   }
 }
