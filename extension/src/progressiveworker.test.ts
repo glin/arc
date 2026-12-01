@@ -19851,12 +19851,12 @@ test.skipIf(!zstdCompress)('a failed decode keeps a shown total and the row name
     }
     return harness.batches.at(-1)!.entries[0];
   };
-  // The lifetime total in dollars and the sum of the dated buckets of each shown record.
+  // The dollars of the lifetime buckets and of the dated buckets of each shown record, each summed on its own, since
+  // the shown total falls back to the dated buckets when the lifetime buckets are gone.
+  const sum = (buckets: readonly { reportedCost?: number | null }[] | undefined) =>
+    buckets?.reduce((total, bucket) => total + (bucket.reportedCost ?? 0), 0);
   const dollars = (entry: CompressedFactEntry | CompressedFactDisplay) =>
-    shownTotal(entry).map((record) => [
-      spendRecordTotal(record).dollars,
-      record.buckets.reduce((sum, bucket) => sum + (bucket.reportedCost ?? 0), 0),
-    ]);
+    shownTotal(entry).map((record) => [sum(record.lifetimeBuckets), sum(record.buckets)]);
   try {
     const entry = await launchOnce('launch-1');
     assert.equal(entry.unreadable, true);
@@ -21237,6 +21237,78 @@ test('a load keeps a polled revision that the store ranks first by its place whe
   } finally {
     backfill.dispose();
     holder.dispose();
+  }
+});
+
+test('a load keeps a polled revision whose later copy outranks a tied backfill post that the poll read after the copy', async () => {
+  // The store holds revision A at seq 0, B at seq 2 and a copy of A at seq 10, all with the same rank fields. The
+  // follower reads the files in the order 0, 10, 2, so it ranks the copy of A first and reads B last.
+  const file = 'fenced.jsonl.zst';
+  const statOf = () => ({ ...unitStat, isFile: true });
+  const store = storeBackedFacts(tempDir('fence-copy-store-'));
+  const harness = backfillHarness({
+    facts: store.holder,
+    exists: () => false,
+    statOf,
+    stream: async () => unitDecoded('revision-b'),
+  });
+  const { backfill, batches } = harness;
+  const outbox = (backfill as unknown as { outbox: Map<string, CompressedPollItem> }).outbox;
+  seedBody(harness, file);
+  const directory = store.holder.directory;
+  const listed = mutableFs.readdirSync;
+  vi.spyOn(mutableFs, 'readdirSync').mockImplementation(((target: fs.PathLike, ...rest: never[]) => {
+    const names = (listed as (...args: unknown[]) => unknown)(target, ...rest);
+    return target === directory && Array.isArray(names) ? [...(names as string[])].sort() : names;
+  }) as typeof mutableFs.readdirSync);
+  syncBuiltinESMExports();
+  try {
+    // Two empty writes take seq 0 and 1, so the backfill stores B at seq 2.
+    store.line([]);
+    store.line([]);
+    backfill.setNames([file]);
+    await vi.waitFor(() => assert.ok(outbox.has(file), 'the backfill did not hold B for its batch'));
+    assert.equal(outbox.get(file)?.position?.seq, 2, 'the backfill did not store B at seq 2');
+    const b = readCompressedStore(directory).entries.get(file)!;
+    const a = `${JSON.stringify({ ...b, hash: 'revision-a' })}\n`;
+    fs.writeFileSync(path.join(directory, 'segment-1-holder-0'), a);
+    fs.writeFileSync(path.join(directory, 'segment-1-holder-10'), a);
+    assert.deepEqual(
+      fs.readdirSync(directory).filter((name) => /-(0|2|10)$/.test(name)),
+      ['segment-1-holder-0', 'segment-1-holder-10', 'segment-1-holder-2'],
+      'the follower does not read seq 0, 10 and 2 in that order',
+    );
+    const since = backfill.flushes;
+    const follower = new CompressedStoreFollower(directory, statOf, async () => {});
+    const polled = (await follower.poll()).filter(({ entry }) => !backfill.published(entry));
+    assert.deepEqual(
+      polled.map(({ entry }) => entry.hash),
+      ['revision-a'],
+      'the store did not rank the copy of A first',
+    );
+    harness.advance(0);
+    assert.deepEqual(
+      batches.map((batch) => batch.entries.map((entry) => entry.hash)),
+      [['revision-b']],
+      'the backfill did not post B after the poll',
+    );
+    const posts: (string | undefined)[][] = [];
+    const reply = await postCompressedBatches(
+      polled,
+      new AbortController().signal,
+      (batch) => posts.push(batch.entries.map((entry) => entry.hash)),
+      async () => {},
+      (item) => !backfill.replaced(item, since),
+    );
+    assert.deepEqual(
+      [...posts, reply.entries.map((entry) => entry.hash)],
+      [['revision-a']],
+      'the load left out A, whose copy the store ranks above B',
+    );
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    backfill.dispose();
   }
 });
 
