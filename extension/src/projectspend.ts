@@ -2898,25 +2898,34 @@ export interface SpendLedgerSaveOutcome {
   meter: StreamedWriteMeter;
 }
 
+// The calls of a save around its rename. The save calls `submitted` right before the rename starts, and `renameSettled`
+// when the rename resolves or rejects, before the cleanup of a failed rename.
+export interface SpendLedgerRenameCalls {
+  submitted: () => void;
+  renameSettled: (failed: boolean) => void;
+}
+
 export interface SpendLedgerSaveQueueOptions {
   // Runs one save. It must reject with `WriteAborted` when its signal stops it before the rename, and with
   // `ReplacementRefused` when its check refuses it.
   save: (
     entry: SpendLedgerSaveEntry,
     signal: AbortSignal,
-    submitted: () => void,
+    rename: SpendLedgerRenameCalls,
     meter: StreamedWriteMeter,
   ) => Promise<void>;
   settled: (entry: SpendLedgerSaveEntry, outcome: SpendLedgerSaveOutcome) => void;
+  // Runs when the rename of a save fails, before the save removes its temporary.
+  renameFailed?: (entry: SpendLedgerSaveEntry) => void;
   // Starts the save that `mark` asked for, once the queue has nothing else to run.
   marked: (reason: SpendLedgerSaveReason) => void;
-  // Receives an error that `settled` or `marked` threw. The queue goes on with its next save.
+  // Receives an error that `settled`, `marked` or `renameFailed` threw. The queue goes on with its next save.
   failed?: (error: unknown) => void;
   now?: () => number;
 }
 
-// Runs ledger saves one at a time, in the order they were queued. A save that has started its rename is `submitted`,
-// and nothing stops it after that.
+// Runs ledger saves one at a time, in the order they were queued. A save whose rename has started and not settled is
+// `submitted`. Nothing stops a save once its rename has started.
 export class SpendLedgerSaveQueue {
   private running: {
     entry: SpendLedgerSaveEntry;
@@ -2938,7 +2947,7 @@ export class SpendLedgerSaveQueue {
     return this.running !== null || this.waiting.length > 0;
   }
 
-  // Whether the running save has started its rename.
+  // Whether the rename of the running save is outstanding: it has started and has not resolved or rejected.
   get submitted(): boolean {
     return this.running?.submitted === true;
   }
@@ -2957,6 +2966,11 @@ export class SpendLedgerSaveQueue {
   idle(): Promise<void> {
     if (!this.busy) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  // Whether a save of `target` waits.
+  queued(target: string): boolean {
+    return this.waiting.some((entry) => entry.target === target);
   }
 
   // Whether a save of the epoch runs or waits.
@@ -2983,8 +2997,8 @@ export class SpendLedgerSaveQueue {
     this.mark ??= reason;
   }
 
-  // Stops each save of the epoch that has not started its rename, and drops the save that `ask` asked for. Returns
-  // whether a save of the epoch stopped or left the queue.
+  // Stops each save of the epoch whose rename is not outstanding, and drops the save that `ask` asked for. Returns
+  // whether a save of the epoch stopped or left the queue. A running save whose rename failed counts as stopped.
   abortEpoch(epoch: number): boolean {
     this.mark = null;
     let removed = false;
@@ -3000,8 +3014,9 @@ export class SpendLedgerSaveQueue {
     return removed;
   }
 
-  // Stops the running save when it has not started its rename, empties the queue, and returns each save that it stopped
-  // or removed, in queue order. A save that has started its rename keeps running.
+  // Stops the running save when its rename is not outstanding, empties the queue, and returns each save that it stopped
+  // or removed, in queue order. A save whose rename is outstanding keeps running. A save whose rename failed returns too,
+  // so its lists stay owed.
   drain(): SpendLedgerSaveEntry[] {
     this.mark = null;
     const stopped: SpendLedgerSaveEntry[] = [];
@@ -3033,11 +3048,23 @@ export class SpendLedgerSaveQueue {
     const meter = entry.meter ?? streamedWriteMeter();
     const running = { entry, controller, submitted: false, ended: Promise.resolve() };
     this.running = running;
+    const rename: SpendLedgerRenameCalls = {
+      submitted: () => (running.submitted = true),
+      renameSettled: (failed) => {
+        running.submitted = false;
+        if (!failed) return;
+        try {
+          this.options.renameFailed?.(entry);
+        } catch (thrown) {
+          this.report(thrown);
+        }
+      },
+    };
     running.ended = (async () => {
       let status: SpendLedgerSaveOutcome['status'] = 'saved';
       let error: unknown;
       try {
-        await this.options.save(entry, controller.signal, () => (running.submitted = true), meter);
+        await this.options.save(entry, controller.signal, rename, meter);
       } catch (caught) {
         error = caught;
         status =
@@ -3049,7 +3076,8 @@ export class SpendLedgerSaveQueue {
       } catch (thrown) {
         this.report(thrown);
       }
-      this.next();
+      // A save that `settled` queued has already started.
+      if (!this.running) this.next();
     })();
   }
 

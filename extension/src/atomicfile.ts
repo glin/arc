@@ -353,6 +353,8 @@ export interface StreamedWriteOptions {
   check?: () => boolean;
   // Runs right after the last check passes, in the same synchronous run as the rename call.
   submitted?: () => void;
+  // Runs when the rename resolves or rejects, before the write removes the temporary of a failed rename.
+  renameSettled?: (failed: boolean) => void;
   mode?: number;
   cleanup?: boolean;
   meter?: StreamedWriteMeter;
@@ -453,7 +455,13 @@ export async function writeFileStreamAtomicallyAsync(
       options.submitted?.();
       renaming = files.rename(temporary, target);
     });
-    await renaming;
+    let failed = true;
+    try {
+      await renaming;
+      failed = false;
+    } finally {
+      options.renameSettled?.(failed);
+    }
     renamed = true;
   } catch (error) {
     if (submitted) throw error;
