@@ -7821,6 +7821,75 @@ test('a worker request and its reply each run as a named host step', async () =>
   }
 });
 
+test('each worker message with a post time reports its wait before its message step starts', async () => {
+  const events: string[] = [];
+  const waits: [string, number, number, number | null][] = [];
+  // A message without a post time comes first, then a batch of entries and the reply.
+  const code =
+    `const p=require('node:worker_threads').parentPort;p.on('message',m=>{if(!m.request)return;` +
+    `p.postMessage({repeatedCoverage:'unstamped'});` +
+    `p.postMessage({compressedFacts:{entries:[],fullBytes:9,postedBytes:7,backfillMs:0},postedAt:1000});` +
+    `p.postMessage({id:m.id,result:{generation:m.generation,revision:null,value:{kind:'stale'}},postedAt:2000});});`;
+  const worker = new ProgressiveWorker(
+    code,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    <T>(name: string, run: () => T): T => {
+      if (name.startsWith('workerMessage:')) events.push(name);
+      return run();
+    },
+    {
+      workerWait: (kind, postedAt, arrivedAt, bytes) => {
+        events.push(`wait:${kind}`);
+        waits.push([kind, postedAt, arrivedAt, bytes]);
+      },
+      workerStarted: () => {},
+    },
+  );
+  try {
+    const reply = await worker.run(
+      { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
+      1,
+      new AbortController().signal,
+    );
+    assert.equal(reply?.value.kind, 'stale');
+    assert.deepEqual(events, [
+      'workerMessage:repeatedCoverage',
+      'wait:compressedFacts',
+      'workerMessage:compressedFacts',
+      'wait:metadata',
+      'workerMessage:metadata',
+    ]);
+    assert.deepEqual(
+      waits.map(([kind, postedAt, , bytes]) => [kind, postedAt, bytes]),
+      [
+        ['compressedFacts', 1000, 7],
+        ['metadata', 2000, null],
+      ],
+    );
+    // The host reads the arrival in the same form as the post time, after the test started.
+    for (const [, , arrivedAt] of waits) assert.ok(arrivedAt >= performance.timeOrigin, String(arrivedAt));
+  } finally {
+    worker.stop();
+  }
+});
+
+test('every message of the worker to the host goes through the post that stamps its post time', () => {
+  const entry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
+  const poster = declarationSource(entry, 'postToHost');
+  assert.match(poster, /^function postToHost\(/, 'the worker declares no postToHost function');
+  sourceMatch(poster, /postedAt: performance\.timeOrigin \+ performance\.now\(\)/);
+  const site = /parentPort\s*\??\.\s*postMessage\b/g;
+  assert.equal(poster.match(site)?.length, 1, 'postToHost does not post through the port');
+  const outside = entry.replace(poster, '').match(site) ?? [];
+  assert.equal(outside.length, 0, `${outside.length} posts of the worker carry no post time`);
+});
+
 test('a worker start is a host step, and a start with no source decodes the bundled source in a step before it', async () => {
   const code = `require('node:worker_threads').parentPort.on('message',()=>{});`;
   const bundled = globalThis as { PROGRESSIVE_WORKER_BROTLI?: string };
@@ -7845,7 +7914,7 @@ test('a worker start is a host step, and a start with no source decodes the bund
           names.push(name);
           return run();
         },
-        { workerStarted: starts },
+        { workerWait: () => {}, workerStarted: starts },
       );
       try {
         const reply = worker.run(

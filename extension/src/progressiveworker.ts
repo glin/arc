@@ -529,8 +529,12 @@ export type ProgressiveRequest =
 // A backfill batch as the host receives it.
 export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
 
-// The diagnostics of the worker: `workerStarted` hears each start that did not throw.
+// The diagnostics of the worker. `workerWait` hears the kind, the post time and the arrival of each worker message that
+// carries a post time, on the clock of `performance.timeOrigin + performance.now()`, before its callback runs. `bytes` is
+// the `postedBytes` of a `compressedFacts` batch and null for every other kind. `workerStarted` hears each start that did
+// not throw.
 export interface WorkerTiming {
+  workerWait(kind: string, postedAt: number, arrivedAt: number, bytes: number | null): void;
   workerStarted(): void;
 }
 
@@ -882,7 +886,7 @@ export class ProgressiveWorker {
     private readonly onCompressedFacts?: (batch: CompressedFactsBatch) => void,
     // Times one synchronous host step under a name.
     private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
-    // Hears each worker start.
+    // Hears the wait of each worker message and each worker start.
     private readonly timing?: WorkerTiming,
   ) {}
 
@@ -1147,7 +1151,9 @@ export class ProgressiveWorker {
           compressedDecode?: number;
           compressedStoreWrite?: number;
           compressedFacts?: CompressedFactsBatch;
+          postedAt?: number;
         }) => {
+          const arrivedAt = performance.timeOrigin + performance.now();
           const kind = message.compressedFacts
             ? 'compressedFacts'
             : message.compressedStoreWrite !== undefined
@@ -1159,6 +1165,13 @@ export class ProgressiveWorker {
                   : message.repeatedCoverage !== undefined
                     ? 'repeatedCoverage'
                     : (this.pending.get(message.id)?.kind ?? 'unknown');
+          if (typeof message.postedAt === 'number')
+            this.timing?.workerWait(
+              kind,
+              message.postedAt,
+              arrivedAt,
+              message.compressedFacts ? message.compressedFacts.postedBytes : null,
+            );
           this.hostStep(`workerMessage:${kind}`, () => {
             if (message.compressedFacts) {
               if (this.worker === worker) this.onCompressedFacts?.(message.compressedFacts);

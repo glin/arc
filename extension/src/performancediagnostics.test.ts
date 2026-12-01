@@ -1291,6 +1291,76 @@ test('the garbage collection list keeps the five longest pauses of at least 100 
   assert.equal(host.gcStops, 1);
 });
 
+test('a late tick sums every garbage collection pause that started in its span, also one reported after the tick', () => {
+  const { counters, host, tick, largest, done } = lateTicks();
+  try {
+    // The first tick fires at 1 500 and is not kept. The span of the second tick runs from 1 500 to 4 500.
+    tick(500);
+    host.gc!({ startMs: 1_600, durationMs: 20, kind: 'minor' });
+    tick(2_000);
+    // The observer reports a pause after it ends, so these two arrive after the tick. One started inside the span, and one
+    // started 1 ms before it.
+    host.gc!({ startMs: 4_000, durationMs: 150, kind: 'major' });
+    host.gc!({ startMs: 1_499, durationMs: 40, kind: 'minor' });
+    const fields = largest().map((delay) => [delay.atMs, delay.gcMs, delay.gcCount]);
+    assert.deepEqual(fields, [[4_500, 170, 2]]);
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { largestLoopDelays: ReturnType<typeof largest> };
+    };
+    assert.deepEqual(
+      projected.counters.largestLoopDelays.map((delay) => [delay.atMs, delay.gcMs, delay.gcCount]),
+      fields,
+    );
+  } finally {
+    done();
+  }
+});
+
+test('a worker message wait counts by kind, keeps the longest wait and size, and names the late tick it arrived in', () => {
+  const { counters, clock, tick, largest, done } = lateTicks();
+  try {
+    counters.recordWorkerWait('compressedFacts', 1_000, 1_040, 512);
+    counters.recordWorkerWait('compressedFacts', 2_000, 2_010, 2_048);
+    // A post time after the arrival comes from clocks that disagree, so it records no wait.
+    counters.recordWorkerWait('metadata', 3_000, 2_995, null);
+    const { work, gauges } = counters.snapshot();
+    assert.deepEqual(Object.fromEntries(Object.entries(work).filter(([name]) => name.startsWith('workerMessage'))), {
+      'workerMessageWait:compressedFacts': 2,
+      'workerMessageWaitMs:compressedFacts': 50,
+      'workerMessageWait:metadata': 1,
+      'workerMessageWaitMs:metadata': 0,
+      workerMessageWaitSkew: 1,
+    });
+    assert.deepEqual(gauges, {
+      'workerMessageWaitMaxMs:compressedFacts': 40,
+      'workerMessageBytesMax:compressedFacts': 2_048,
+      'workerMessageWaitMaxMs:metadata': 0,
+    });
+    // Two messages arrive while the first tick is overdue.
+    clock.at += LOOP_DELAY_PERIOD_MS + 300;
+    counters.recordWorkerWait('window', 0, 900, null);
+    counters.recordWorkerWait('metadata', 0, 700, null);
+    tick(2_000);
+    // A long wait that arrives before the next tick is due names no tick.
+    counters.recordWorkerWait('metadata', 0, 5_000, null);
+    tick(1_500);
+    const waits = largest().map((delay) => [delay.workerWaitMaxMs, delay.workerWaitKind]);
+    assert.deepEqual(waits, [
+      [900, 'window'],
+      [null, null],
+    ]);
+    const projected = projectPerformanceDiagnostics(state(counters.snapshot()), 2_000) as {
+      counters: { largestLoopDelays: ReturnType<typeof largest> };
+    };
+    assert.deepEqual(
+      projected.counters.largestLoopDelays.map((delay) => [delay.workerWaitMaxMs, delay.workerWaitKind]),
+      waits,
+    );
+  } finally {
+    done();
+  }
+});
+
 test('disposed counters stop the loop delay sampler', () => {
   const counters = new PanelPerformanceCounters(1_000, 'window-a');
   const sampler = (counters as unknown as { loopDelay: { disable(): boolean } }).loopDelay;

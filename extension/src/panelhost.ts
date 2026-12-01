@@ -1767,7 +1767,11 @@ export class PanelProvider implements vscode.Disposable {
     (bytes) => this.performanceCounters?.recordWork('compressedStoreWriteBytes', bytes),
     (batch) => timedHostStep(this.performanceCounters, 'applyCompressedBatch', () => this.applyCompressedBatch(batch)),
     <T>(name: string, run: () => T): T => timedHostStep(this.performanceCounters, name, run),
-    { workerStarted: () => this.performanceCounters?.recordWork('workerStarts') },
+    {
+      workerWait: (kind, postedAt, arrivedAt, bytes) =>
+        this.performanceCounters?.recordWorkerWait?.(kind, postedAt, arrivedAt, bytes),
+      workerStarted: () => this.performanceCounters?.recordWork('workerStarts'),
+    },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
   private readonly commitRepositoryReplies = new Map<string, { key: string; reply: CommitRepositoryReply }>();
