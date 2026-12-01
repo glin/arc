@@ -21789,11 +21789,11 @@ test('a worktree list that reaches the worker after its deadline starts no Git p
       new AbortController().signal,
     );
   try {
-    const late = await list(Date.now() - 1);
+    const late = await list(0);
     assert.deepEqual(late?.value, { kind: 'worktree-list', stdout: null, startMs: 0, expired: true });
     assert.deepEqual(starts, [], 'the worker started Git after the deadline');
     // A request before its deadline reaches the runner, so the spy sees its start.
-    const due = await list(Date.now() + 60_000);
+    const due = await list(Infinity);
     assert.ok(due?.value.kind === 'worktree-list' && !due.value.expired, 'a request before its deadline expired');
     assert.deepEqual(starts, [folder], 'the spy saw no Git start');
   } finally {

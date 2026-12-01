@@ -541,6 +541,35 @@ test('due scope checks with a running session reader send one worktree list to i
   }
 });
 
+test('a due worktree list carries the environment that the host holds at the request and a deadline from the post', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const name = 'ARC_SCOPE_REQUEST_VALUE';
+  const prior = process.env[name];
+  try {
+    process.env[name] = 'at start';
+    await fixture.start();
+    fixture.provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    fixture.reply(0, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+    // The host environment changes after the worker started, and the due check then posts its request.
+    process.env[name] = 'at request';
+    const postedAt = Date.now();
+    fixture.provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    const [first, due] = fixture.worktreeLists().map(({ message }) => message.request);
+    assert.ok(due, 'the due check sent no worktree list');
+    assert.deepEqual(
+      [first.env?.[name], due.env?.[name], due.deadlineAt],
+      ['at start', 'at request', postedAt + WORKTREE_LIST_DEADLINE_MS],
+    );
+  } finally {
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
 test('a worker answer that names a new worktree lists the sessions of that worktree', async () => {
   const home = tempDir('scope-route-codex-');
   vi.stubEnv('CODEX_HOME', home);
