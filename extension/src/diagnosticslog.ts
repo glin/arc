@@ -348,6 +348,8 @@ export class HostHealth {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private journalFailed = false;
+  // True from the start of `dispose`.
+  private disposing = false;
   private clean = false;
   private bytes = 0;
   private sequence = 0;
@@ -683,7 +685,9 @@ export class HostHealth {
   // The writer publishes the clean snapshot. A synchronous write here could land before a running rename, and that rename
   // would then put back an `unknown` snapshot.
   dispose(): void {
-    if (this.clean) return;
+    // A `counts` or `work` callback that disposes the recorder while this call builds the clean text returns here.
+    if (this.clean || this.disposing) return;
+    this.disposing = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.event('clean');
