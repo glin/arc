@@ -13,6 +13,7 @@ import {
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
   REQUIRED_DISCOVERY_MEASURES,
+  SPEND_LEDGER_MEASURES,
   STARTUP_HEAP_PREFIX,
 } from './soak';
 
@@ -86,6 +87,7 @@ const COUNTS = new Set([
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
+  'spendLedgerSaveFailures',
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => !name.endsWith('Bytes')),
 ]);
 const BYTES = new Set([
@@ -95,6 +97,7 @@ const BYTES = new Set([
   'compressedStoreBytes',
   ...COMPRESSED_FACTS_BYTES,
   'compressedLoadPostedBytes',
+  'spendLedgerSaveBytes',
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => name.endsWith('Bytes')),
 ]);
 // Measures that the report shows and the comparison gates only through a bound. Every row whose name starts with a
@@ -123,6 +126,8 @@ export const REPORT_ONLY = new Set([
   ...COMPRESSED_LOAD_MEASURES,
   'compressedLoadWorkerHeapMB',
   'compressedLoadApplyMaxMs',
+  ...SPEND_LEDGER_MEASURES,
+  'spendLedgerSaveSliceMaxMs',
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
 export const REPORT_ONLY_PREFIXES = [
@@ -337,7 +342,7 @@ function discardScratch(scratch: string): void {
 }
 
 // Time rows that the report shows in milliseconds, because their values stay far below one second.
-const MILLISECOND_ROWS = new Set(['compressedLoadApplyMaxMs']);
+const MILLISECOND_ROWS = new Set(['compressedLoadApplyMaxMs', 'spendLedgerSaveSliceMaxMs']);
 
 function figure(value: number | null, kind: Kind, name: string): string {
   if (value === null) return 'not reported';

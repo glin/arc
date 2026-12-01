@@ -113,7 +113,12 @@ import {
 } from './view/model-picks';
 import type { ClaudeForwardCheckpoint } from './claudehistory';
 import * as vscode from 'vscode';
-import { costStateDependency, costStateIdentity, reconcileClaudeCostState } from './claudecoststate';
+import {
+  costStateDependency,
+  costStateIdentity,
+  forkClaudeCostProgress,
+  reconcileClaudeCostState,
+} from './claudecoststate';
 import { ClaudeCostStateDependencyIndex, invalidateClaudeCostSupplements } from './projectspend';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -636,6 +641,13 @@ import {
   PROJECT_SPEND_SAVE_MS,
   projectSpendSaveRetryDelay,
   type CacheExpiryFacts,
+  saveSpendLedgerAsync,
+  snapshotSpendLedger,
+  spendLedgerFile,
+  SpendLedgerSaveQueue,
+  SPEND_LEDGER_SHUTDOWN_MS,
+  type SpendLedgerSaveEntry,
+  type SpendLedgerSaveOutcome,
 } from './projectspend';
 import {
   IconTheme,
@@ -2927,6 +2939,14 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendSaveOwedSince: number | null = null;
   private projectSpendSaveRetry: ReturnType<typeof setTimeout> | null = null;
   private projectSpendSaveRetries = 0;
+  // Runs the ledger saves of every workspace of this window, one at a time. Created at the first save.
+  private spendLedgerSaves?: SpendLedgerSaveQueue;
+  // The final ledger writes of the shutdown, in the order they run.
+  private shutdownLedgerEntries?: SpendLedgerSaveEntry[];
+  // True when a ledger save whose rename has started holds the final ledger writes at the shutdown.
+  private shutdownLedgerWaits?: boolean;
+  // The ledger that the shutdown writes no more, because its bound passed while a rename of it was pending.
+  private shutdownLedgerDropped?: string | null;
   private projectSpendRailOwed = false;
   private projectSpendIndexing = false;
   private projectSpendCostQueue: string[] | null = null;
@@ -4464,11 +4484,31 @@ export class PanelProvider implements vscode.Disposable {
     // A migration that waits for its opening seed publishes after the shutdown save of the opening records, so the cache
     // partition closes after that save.
     const seedPending = this.derivedMigrationNeedsOpenings && this.codexOpenings?.seedPersisted === false;
+    // A ledger save whose rename has started holds the final ledger writes until that rename settles or the bound of the
+    // final ledger write passes, so the cache partition closes after that too.
+    const ledger = this.shutdownLedger();
+    const queue = this.spendLedgerSaves;
+    const ledgerHeld = !ledger.over && queue?.submitted === true;
     const cache = this.workspaceCache;
-    if (seedPending)
-      this.afterShutdownSave = () =>
-        cache ? cache.close(() => this.publishShutdownMigration()) : this.publishShutdownMigration();
-    if (cache && !seedPending) cache.close(finish);
+    let holds = (seedPending ? 1 : 0) + (ledgerHeld ? 1 : 0);
+    // The partition closes once, when the last of the two waits ends.
+    const release = () => {
+      if (--holds > 0) return;
+      const flush = () => {
+        this.writeShutdownLedger();
+        if (seedPending) this.publishShutdownMigration();
+      };
+      if (cache) cache.close(flush);
+      else flush();
+    };
+    if (seedPending) this.afterShutdownSave = release;
+    if (ledgerHeld) {
+      this.shutdownLedgerWaits = true;
+      this.afterShutdownLedger = release;
+      ledger.arm();
+      void queue?.runningEnded().then(() => ledger.end());
+    }
+    if (cache && !holds) cache.close(finish);
     else finish();
     if (shutdown) this.health?.settle(shutdown);
     this.health?.dispose();
@@ -4512,13 +4552,55 @@ export class PanelProvider implements vscode.Disposable {
     return (this.shutdownSaveState = state);
   }
 
-  // Settles when two waits end. The first is the shutdown save of the opening records, which ends at the latest
-  // CODEX_OPENINGS_SHUTDOWN_MS after the shutdown or after this call. The second is the publication of the clean health
-  // snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after this call.
+  // The final ledger write of the shutdown. `over` turns true when it ends or when its bound passes.
+  private shutdownLedgerState?: { promise: Promise<void>; over: boolean; arm(): void; end(bound?: boolean): void };
+  // Runs once when the final ledger write ends or its bound passes, before `closed` settles.
+  private afterShutdownLedger?: () => void;
+
+  private shutdownLedger(): NonNullable<typeof this.shutdownLedgerState> {
+    if (this.shutdownLedgerState) return this.shutdownLedgerState;
+    let resolve!: () => void;
+    let bound: ReturnType<typeof setTimeout> | null = null;
+    const state = {
+      promise: new Promise<void>((done) => (resolve = done)),
+      over: false,
+      arm: () => {
+        if (bound || state.over) return;
+        bound = setTimeout(() => state.end(true), SPEND_LEDGER_SHUTDOWN_MS);
+      },
+      end: (passed = false) => {
+        if (state.over) return;
+        state.over = true;
+        if (bound) clearTimeout(bound);
+        // A write after the bound can land before the pending rename and lose to its older bytes, so the shutdown writes
+        // nothing more to that ledger. The next start indexes the difference again from the transcripts.
+        const queue = this.spendLedgerSaves;
+        if (passed && queue?.submitted) {
+          this.shutdownLedgerDropped = queue.runningTarget;
+          this.diagnostics.warn('projectSpendShutdownSaveDropped', { boundMs: SPEND_LEDGER_SHUTDOWN_MS });
+        }
+        const after = this.afterShutdownLedger;
+        this.afterShutdownLedger = undefined;
+        try {
+          after?.();
+        } finally {
+          resolve();
+        }
+      },
+    };
+    return (this.shutdownLedgerState = state);
+  }
+
+  // Settles when three waits end. The first is the shutdown save of the opening records, which ends at the latest
+  // CODEX_OPENINGS_SHUTDOWN_MS after the shutdown or after this call. The second is the final ledger write, which ends at
+  // the latest SPEND_LEDGER_SHUTDOWN_MS after the shutdown or after this call. The third is the publication of the clean
+  // health snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after this call.
   closed(): Promise<void> {
     const shutdown = this.shutdownSave();
     shutdown.arm();
-    return Promise.all([shutdown.promise, this.health?.closed()]).then(() => undefined);
+    const ledger = this.shutdownLedger();
+    ledger.arm();
+    return Promise.all([shutdown.promise, ledger.promise, this.health?.closed()]).then(() => undefined);
   }
 
   // Runs each opening save in the worker. A save that ends while no panel is visible stops the worker when no other request
@@ -4601,8 +4683,18 @@ export class PanelProvider implements vscode.Disposable {
     this.cancelProjectSpendHydration();
     this.cancelProjectSpendOffers();
     this.cancelProjectSpendRebuild();
+    // The shutdown stops each queued ledger save that has not started its rename. A stopped save of this workspace stays
+    // owed, so the current lists cover it. A stopped save of another workspace writes from its snapshot, before them.
+    const stopped = this.spendLedgerSaves?.drain() ?? [];
+    if (stopped.some((entry) => entry.epoch === this.projectSpendEpoch)) this.projectSpendSaveOwed = true;
+    this.shutdownLedgerEntries = stopped.filter((entry) => entry.epoch !== this.projectSpendEpoch);
     this.flushProjectSpendSave();
     this.cancelProjectSpendSaveRetry();
+    // Without a pending rename the final ledger writes run here, inside the partition close.
+    if (!this.shutdownLedgerWaits) {
+      this.writeShutdownLedger();
+      this.shutdownLedger().end();
+    }
     // Save pending draft text when disposal cancels its timer.
     if (this.draftSave) {
       clearTimeout(this.draftSave);
@@ -5260,7 +5352,8 @@ export class PanelProvider implements vscode.Disposable {
           sourceCount: this.projectSpendFiles.length,
           completeDisplaySourceCount: this.projectSpendVisibleFiles.length,
           queuedSourceCount: this.projectSpendQueue.length,
-          savePending: this.projectSpendSaveScheduler.pending || this.projectSpendSaveOwed,
+          savePending:
+            this.projectSpendSaveScheduler.pending || this.projectSpendSaveOwed || this.spendLedgerSaves?.busy === true,
           oldestPendingCheckpointAgeMs:
             this.projectSpendSaveOwedSince === null ? null : Math.max(0, capturedAt - this.projectSpendSaveOwedSince),
         },
@@ -15331,6 +15424,9 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     // Flush the previous workspace before replacing its lists. Do not retry its failed save with the new workspace's state.
+    // The flush holds newer lists than a running save of that workspace that has not started its rename, so that save
+    // stops and its lists stay owed to the flush.
+    if (this.spendLedgerSaves?.abortEpoch(this.projectSpendEpoch)) this.projectSpendSaveOwed = true;
     this.flushProjectSpendSave();
     this.projectSpendSaveOwed = false;
     this.projectSpendSaveOwedSince = null;
@@ -15392,6 +15488,16 @@ export class PanelProvider implements vscode.Disposable {
     const revision = this.projectSpendRevision;
     const tick = setTimeout(() => {
       if (epoch !== this.projectSpendEpoch) return;
+      // A load waits for every queued ledger save, so it reads the flush of a workspace the window left and returned to,
+      // and the ledgers of two workspaces are never in the heap at once.
+      const saves = this.spendLedgerSaves;
+      if (saves?.busy) {
+        if (this.projectSpendHydrationTick === tick) this.projectSpendHydrationTick = null;
+        void saves.idle().then(() => {
+          if (epoch === this.projectSpendEpoch) this.scheduleProjectSpendHydration(this.refreshGeneration);
+        });
+        return;
+      }
       if (revision !== this.projectSpendRevision) {
         this.scheduleProjectSpendHydration(this.refreshGeneration);
         return;
@@ -15640,55 +15746,167 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
+  // The queue of ledger saves, created at the first save.
+  private projectSpendSaveQueue(): SpendLedgerSaveQueue {
+    return (this.spendLedgerSaves ??= new SpendLedgerSaveQueue({
+      save: (entry, signal, submitted, meter) => {
+        entry.health = this.health?.begin('ledgerSave');
+        return saveSpendLedgerAsync(entry.directory, entry.workspace, entry.snapshot, {
+          signal,
+          submitted,
+          meter,
+          check: entry.check,
+          step: (run) => timedHostStep(this.performanceCounters, 'spendLedgerSaveSlice', run),
+        });
+      },
+      settled: (entry, outcome) => this.projectSpendSaveSettled(entry, outcome),
+      marked: (reason) => this.commitProjectSpendCheckpoint(reason),
+    }));
+  }
+
+  // A save of the lists of `snapshot`, by default the current lists. The partition check runs before the save opens its
+  // temporary and right before its rename.
+  private projectSpendSaveEntry(
+    reason: LedgerSaveOperation['reason'],
+    directory: string,
+    workspace: string,
+    snapshot = snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles, true),
+  ): SpendLedgerSaveEntry {
+    return {
+      target: spendLedgerFile(directory, workspace),
+      directory,
+      workspace,
+      snapshot,
+      epoch: this.projectSpendEpoch,
+      reason,
+      check: () => (this.workspaceCache ? this.workspaceCache.admits(this.cacheShutdownFlushing, directory) : true),
+    };
+  }
+
+  // A failed save of the current workspace stays owed and retries. A failed flush of a workspace that the window left
+  // does not retry. A stopped or refused save is not a failure.
+  private projectSpendSaveSettled(entry: SpendLedgerSaveEntry, outcome: SpendLedgerSaveOutcome): void {
+    if (entry.health)
+      this.health?.settle(
+        entry.health,
+        outcome.status === 'saved' ? 'returned' : outcome.status === 'failed' ? 'failed' : 'rejected',
+      );
+    this.performanceCounters.recordLedgerSave({
+      reason: entry.reason,
+      durationMs: outcome.durationMs,
+      succeeded: outcome.status === 'saved',
+      bytes: outcome.meter.bytes,
+      hostMs: outcome.meter.hostMs,
+      sliceMaxMs: outcome.meter.sliceMaxMs,
+      aborted: outcome.status === 'aborted' || outcome.status === 'refused',
+    });
+    const current = !this.disposed && entry.epoch === this.projectSpendEpoch;
+    if (outcome.status === 'failed') {
+      const failure = outcome.error as NodeJS.ErrnoException;
+      this.diagnostics.warn('projectSpendSaveFailed', {
+        reason: entry.reason,
+        retries: current ? this.projectSpendSaveRetries : 0,
+        code: failure?.code ?? null,
+        message: failure instanceof Error ? failure.message : String(outcome.error),
+      });
+      if (current) {
+        this.projectSpendSaveOwed = true;
+        this.retryProjectSpendSave();
+      }
+    } else if (outcome.status === 'saved' && current && !this.projectSpendSaveOwed) {
+      this.projectSpendSaveOwedSince = null;
+      this.cancelProjectSpendSaveRetry();
+    }
+  }
+
+  // Writes the final ledger saves of the shutdown in order, in one synchronous run inside the partition close.
+  private writeShutdownLedger(): void {
+    const entries = this.shutdownLedgerEntries ?? [];
+    this.shutdownLedgerEntries = undefined;
+    const flushing = this.cacheShutdownFlushing;
+    this.cacheShutdownFlushing = true;
+    try {
+      for (const entry of entries) if (entry.target !== this.shutdownLedgerDropped) this.writeProjectSpendLedger(entry);
+    } finally {
+      this.cacheShutdownFlushing = flushing;
+    }
+  }
+
+  // Writes one ledger save synchronously. Only the shutdown writes this way.
+  private writeProjectSpendLedger(entry: SpendLedgerSaveEntry): void {
+    const started = performance.now();
+    let status: 'saved' | 'failed' | 'refused' = 'failed';
+    let bytes = 0;
+    try {
+      const write = () => {
+        const saving = this.health?.begin('ledgerSave');
+        let saved = false;
+        try {
+          const written = timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
+            saveSpendLedger(entry.directory, entry.workspace, entry.snapshot.present, entry.snapshot.shown),
+          );
+          if (typeof written === 'number') bytes = written;
+          saved = true;
+        } finally {
+          if (saving) this.health?.settle(saving, saved ? 'returned' : 'failed');
+        }
+      };
+      if (this.workspaceCache)
+        status = this.workspaceCache.write(write, this.cacheShutdownFlushing, entry.directory) ? 'saved' : 'refused';
+      else {
+        write();
+        status = 'saved';
+      }
+    } catch (error) {
+      if (entry.epoch === this.projectSpendEpoch) this.projectSpendSaveOwed = true;
+      const failure = error as NodeJS.ErrnoException;
+      this.diagnostics.warn('projectSpendSaveFailed', {
+        reason: entry.reason,
+        retries: this.projectSpendSaveRetries,
+        code: failure?.code ?? null,
+        message: failure instanceof Error ? failure.message : String(error),
+      });
+    } finally {
+      const durationMs = performance.now() - started;
+      this.performanceCounters.recordLedgerSave({
+        reason: entry.reason,
+        durationMs,
+        succeeded: status === 'saved',
+        bytes,
+        hostMs: durationMs,
+        sliceMaxMs: 0,
+        aborted: status === 'refused',
+      });
+    }
+  }
+
   private commitProjectSpendCheckpoint(reason: LedgerSaveOperation['reason']): void {
     if (this.disposed && !this.cacheShutdownFlushing) return;
-    if (this.projectSpendSaveOwed) {
-      this.projectSpendSaveOwed = false;
-      if (this.projectSpendStorageDir && this.projectSpendWorkspace) {
-        const started = performance.now();
-        let succeeded = false;
-        try {
-          const directory = this.projectSpendStorageDir;
-          const workspace = this.projectSpendWorkspace;
-          const write = () => {
-            const saving = this.health?.begin('ledgerSave');
-            let saved = false;
-            try {
-              timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
-                saveSpendLedger(directory, workspace, this.projectSpendFiles, this.projectSpendVisibleFiles),
-              );
-              saved = true;
-            } finally {
-              if (saving) this.health?.settle(saving, saved ? 'returned' : 'failed');
-            }
-          };
-          if (this.workspaceCache) {
-            if (!this.workspaceCache.write(write, this.cacheShutdownFlushing, directory)) return;
-          } else write();
-          succeeded = true;
-        } catch (error) {
-          // A failed save stays owed, and a bounded retry writes it again.
-          this.projectSpendSaveOwed = true;
-          const failure = error as NodeJS.ErrnoException;
-          this.diagnostics.warn('projectSpendSaveFailed', {
-            reason,
-            retries: this.projectSpendSaveRetries,
-            code: failure?.code ?? null,
-            message: failure instanceof Error ? failure.message : String(error),
-          });
-        } finally {
-          this.performanceCounters.recordLedgerSave({
-            reason,
-            durationMs: performance.now() - started,
-            succeeded,
-          });
-        }
-      }
-      if (this.projectSpendSaveOwed) {
-        this.retryProjectSpendSave();
-      } else {
+    // A save before hydration writes lists that lack the saved ledger, so the save stays owed until hydration.
+    if (this.projectSpendSaveOwed && this.projectSpendHydrated) {
+      const directory = this.projectSpendStorageDir;
+      const workspace = this.projectSpendWorkspace;
+      if (!directory || !workspace) {
+        this.projectSpendSaveOwed = false;
         this.projectSpendSaveOwedSince = null;
         this.cancelProjectSpendSaveRetry();
+      } else if (this.disposed) {
+        // The shutdown writes the current lists synchronously, after the saves that the queue stopped.
+        this.projectSpendSaveOwed = false;
+        (this.shutdownLedgerEntries ??= []).push(
+          this.projectSpendSaveEntry(
+            reason,
+            directory,
+            workspace,
+            snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles),
+          ),
+        );
+      } else if (reason !== 'flush' && this.spendLedgerSaves?.holdsEpoch(this.projectSpendEpoch)) {
+        // A save of this workspace runs, so one more save takes a fresh snapshot when the queue runs empty.
+        this.spendLedgerSaves.ask(reason);
+      } else {
+        this.projectSpendSaveOwed = false;
+        this.projectSpendSaveQueue().enqueue(this.projectSpendSaveEntry(reason, directory, workspace));
       }
     }
     // Defer the owed session-list update until indexing completes so it publishes settled lifetime figures.
@@ -16102,7 +16320,13 @@ export class PanelProvider implements vscode.Disposable {
                   .map((source) => normalizeSpendFile(source.file)),
               )).has(key),
             })
-        : (state: unknown) => createCodexUsageLineReducer(state as Parameters<typeof createCodexUsageLineReducer>[0]);
+        : // The Codex reducer changes arrays of the state it resumes, so a state that a ledger save holds resumes as a copy.
+          (state: unknown) =>
+            createCodexUsageLineReducer(
+              (this.spendLedgerSaves?.holds(state) ? structuredClone(state) : state) as Parameters<
+                typeof createCodexUsageLineReducer
+              >[0],
+            );
     let result: ReturnType<typeof indexSpendFile>;
     try {
       result = indexSpendFile(previous, next.file, workspace, makeReducer);
@@ -16228,7 +16452,10 @@ export class PanelProvider implements vscode.Disposable {
           childTranscript: true,
           retainAllRequests: true,
         }),
-      record.costStateProgress,
+      // Reconciliation changes the progress it resumes, so progress that a ledger save holds resumes as a copy.
+      record.costStateProgress && this.spendLedgerSaves?.holds(record.costStateProgress)
+        ? forkClaudeCostProgress(record.costStateProgress)
+        : record.costStateProgress,
     );
     if (result.invalidated) {
       this.projectSpendCostQueue = null;

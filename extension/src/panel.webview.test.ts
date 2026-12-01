@@ -8488,6 +8488,8 @@ test('terminal folderless shutdown closes admission before flushing pending writ
   };
   try {
     provider.projectSpendWorkspace = cache;
+    // A save waits for hydration, so the lists of this case count as hydrated.
+    provider.projectSpendHydrated = true;
     provider.scheduleProjectSpendSave();
     provider.derivedCacheCheckpointState.markChanged();
     provider.checkpointDerivedCache();

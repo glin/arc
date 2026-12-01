@@ -82,11 +82,20 @@ export interface RowPostEncoding {
   rowsSent: number;
 }
 
+// One ledger save. `durationMs` is its wall time. `hostMs` adds the time of its slices on the host thread, and
+// `sliceMaxMs` holds the longest slice. The synchronous write of the shutdown has no slices: its `hostMs` is its wall time
+// and its `sliceMaxMs` is 0. `bytes` counts the bytes that its completed file writes wrote, also when the save failed.
+// `aborted` is true when the save stopped before its rename without a failure, by a stop of the save queue or a refusal
+// of the partition check.
 export interface LedgerSaveOperation {
   id: number;
   reason: 'quiet' | 'maximum' | 'flush' | 'retry';
   durationMs: number;
   succeeded: boolean;
+  bytes: number;
+  hostMs: number;
+  sliceMaxMs: number;
+  aborted: boolean;
 }
 
 export interface SelectionTiming {
@@ -1331,9 +1340,18 @@ export class PanelPerformanceCounters {
     }
   }
 
+  // Counts each ledger save attempt. The work counters `spendLedgerSaveHostMs`, `spendLedgerSaveBytes` and
+  // `spendLedgerSaveFailures` add its rounded host time, its bytes and its failure, and each one appears at its first
+  // nonzero value. The gauge `spendLedgerSaveSliceMaxMs` holds the longest slice of any save.
   recordLedgerSave(operation: Omit<LedgerSaveOperation, 'id'>): void {
     this.ledgerSaveCount++;
     this.lastLedgerSave = { id: this.ledgerSaveCount, ...operation };
+    const hostMs = Math.round(operation.hostMs);
+    if (hostMs) this.recordWork('spendLedgerSaveHostMs', hostMs);
+    if (operation.bytes) this.recordWork('spendLedgerSaveBytes', operation.bytes);
+    if (!operation.succeeded && !operation.aborted) this.recordWork('spendLedgerSaveFailures');
+    if (operation.sliceMaxMs > (this.gauges.get('spendLedgerSaveSliceMaxMs') ?? 0))
+      this.gauges.set('spendLedgerSaveSliceMaxMs', operation.sliceMaxMs);
   }
 
   snapshot(): PerformanceCounterSnapshot {
