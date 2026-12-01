@@ -5,12 +5,46 @@ import * as path from 'node:path';
 import { test, vi } from 'vitest';
 import {
   STREAMED_WRITE_UNITS,
+  streamedWriteMeter,
   temporaryIsStale,
   writeFileAtomically,
   writeFileStreamAtomically,
+  writeFileStreamAtomicallyAsync,
+  type StreamedFileHandle,
 } from './atomicfile.ts';
 
 const dir = () => tempDir('atomic-file-');
+
+// Fails with `message` when `wait` has not settled within five seconds.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(5_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
+
+// Opens the real temporary and passes each write through `write`, which gets the real write.
+function openThrough(
+  write: (
+    real: (buffer: Buffer, offset: number, length: number) => Promise<{ bytesWritten: number }>,
+    buffer: Buffer,
+    offset: number,
+    length: number,
+  ) => Promise<{ bytesWritten: number }>,
+  opened: (file: string) => void = () => {},
+) {
+  return async (file: string, mode?: number): Promise<StreamedFileHandle> => {
+    opened(file);
+    const handle = await fs.promises.open(file, 'w', mode);
+    return {
+      write: (buffer, offset, length) => write((...args) => handle.write(...args), buffer, offset, length),
+      close: () => handle.close(),
+    };
+  };
+}
 
 test('a temporary is stale only when its writer is gone', () => {
   const running = (pid: number) => pid === 4242;
@@ -177,4 +211,94 @@ test('a streamed write whose replacement fails keeps the old target', () => {
     ),
   );
   assert.match(failure, /replacement failed/);
+});
+
+test('an asynchronous streamed write writes every byte when each file write takes at most five bytes', async () => {
+  const folder = dir();
+  const target = path.join(folder, 'store.json');
+  const text = `é😀"\\${'a'.repeat(200)}`;
+  let writes = 0;
+  await within(
+    writeFileStreamAtomicallyAsync(target, [text.slice(0, 7), text.slice(7)][Symbol.iterator](), {
+      files: {
+        open: openThrough((real, buffer, offset, length) => {
+          if (++writes > 100_000) throw new Error('the write loop ran past its cap');
+          return real(buffer, offset, Math.min(length, 5));
+        }),
+      },
+    }),
+    'the write of five bytes at a time never ended',
+  );
+  assert.equal(fs.readFileSync(target, 'utf8'), text, 'a short file write lost the rest of its batch');
+  assert.ok(writes >= Buffer.byteLength(text) / 5, `${writes} file writes wrote ${Buffer.byteLength(text)} bytes`);
+  assert.deepEqual(fs.readdirSync(folder), ['store.json']);
+});
+
+test('a synchronous write of a target keeps the temporary of a running asynchronous write of it', async () => {
+  const folder = dir();
+  const target = path.join(folder, 'store.json');
+  let temporary = '';
+  let release!: () => void;
+  let reached!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const writing = new Promise<void>((resolve) => (reached = resolve));
+  const running = writeFileStreamAtomicallyAsync(target, ['first'][Symbol.iterator](), {
+    files: {
+      open: openThrough(
+        async (real, buffer, offset, length) => {
+          reached();
+          await held;
+          return real(buffer, offset, length);
+        },
+        (file) => (temporary = file),
+      ),
+    },
+  });
+  try {
+    await within(writing, 'the asynchronous write never reached its file write');
+    writeFileAtomically(target, 'second');
+    assert.equal(fs.existsSync(temporary), true, 'the leftover scan removed the temporary of a running write');
+  } finally {
+    release();
+  }
+  await within(running, 'the asynchronous write never ended');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'first');
+  assert.deepEqual(fs.readdirSync(folder), ['store.json'], 'a temporary remained after both writes');
+});
+
+test('an asynchronous streamed write ends each slice once four milliseconds of pieces passed', async () => {
+  const target = path.join(dir(), 'store.json');
+  let clock = 0;
+  let pulled = 0;
+  // The clock moves one millisecond for each piece.
+  function* pieces(): Generator<string | null> {
+    for (let at = 0; at < 40; at++) {
+      clock += 1;
+      pulled++;
+      yield at % 2 ? null : `${at},`;
+    }
+  }
+  const slices: { ms: number; pieces: number }[] = [];
+  const meter = streamedWriteMeter();
+  await within(
+    writeFileStreamAtomicallyAsync(target, pieces(), {
+      now: () => clock,
+      meter,
+      step: (run) => {
+        const [started, before] = [clock, pulled];
+        try {
+          return run();
+        } finally {
+          slices.push({ ms: clock - started, pieces: pulled - before });
+        }
+      },
+    }),
+    'the sliced write never ended',
+  );
+  const long = slices.filter((slice) => slice.ms > 4 && slice.pieces > 1);
+  assert.deepEqual(long, [], 'a slice ran past four milliseconds over more than one piece');
+  assert.ok(slices.filter((slice) => slice.pieces).length >= 10, `${slices.length} slices pulled 40 pieces`);
+  assert.equal(meter.sliceMaxMs, 4);
+  assert.equal(meter.hostMs, 40);
+  assert.equal(fs.readFileSync(target, 'utf8'), Array.from({ length: 20 }, (_, at) => `${at * 2},`).join(''));
 });
