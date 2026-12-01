@@ -2890,7 +2890,8 @@ export interface SpendLedgerSaveEntry {
 }
 
 // How one save ended. A stopped save is `aborted`, and a save whose partition check refused it is `refused`. Neither is a
-// failure. `durationMs` is the wall time from the start of the save to its end.
+// failure. `durationMs` is the wall time from the start of the save to its end, plus the host time that its meter held at
+// its start, which is the snapshot step of a save of the current lists.
 export interface SpendLedgerSaveOutcome {
   status: 'saved' | 'failed' | 'aborted' | 'refused';
   error?: unknown;
@@ -3046,6 +3047,8 @@ export class SpendLedgerSaveQueue {
     const now = this.options.now ?? (() => performance.now());
     const started = now();
     const meter = entry.meter ?? streamedWriteMeter();
+    // The snapshot step of the save ran before its start.
+    const before = meter.hostMs;
     const running = { entry, controller, submitted: false, ended: Promise.resolve() };
     this.running = running;
     const rename: SpendLedgerRenameCalls = {
@@ -3072,7 +3075,7 @@ export class SpendLedgerSaveQueue {
       }
       this.running = null;
       try {
-        this.options.settled(entry, { status, error, durationMs: now() - started, meter });
+        this.options.settled(entry, { status, error, durationMs: before + now() - started, meter });
       } catch (thrown) {
         this.report(thrown);
       }
