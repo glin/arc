@@ -805,10 +805,16 @@ interface TickHost {
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
 // its due time. The histogram holds no sample, because the kept delays do not depend on it. `startup` runs after the clock
 // advances by `startAfterMs` and before the timer starts. With `gcFails`, the garbage collection observer fails to register.
+// `reading` runs inside the first processor reading, which the constructor of the counters takes.
 function lateTicks(
   startAfterMs = 0,
   startup: (host: TickHost) => void = () => {},
-  { useSystemSamplers = false, initialLoop = { idle: 0, active: 0 }, gcFails = false } = {},
+  {
+    useSystemSamplers = false,
+    initialLoop = { idle: 0, active: 0 },
+    gcFails = false,
+    reading = undefined as ((host: TickHost) => void) | undefined,
+  } = {},
 ) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
@@ -823,8 +829,14 @@ function lateTicks(
     threadCpu: { user: 0, system: 0 },
     loop: initialLoop,
   };
+  let firstReading = reading;
   const samplers: HostSamplers = {
-    cpuUsage: () => ({ ...host.cpu }),
+    cpuUsage: () => {
+      const run = firstReading;
+      firstReading = undefined;
+      run?.(host);
+      return { ...host.cpu };
+    },
     memory: () => ({ rss: host.rss, heapUsed: host.heapUsed }),
     observeGc: (record) => {
       if (host.gcFails) return null;
@@ -1399,6 +1411,31 @@ test('the first late tick counts a garbage collection pause before the timer sta
       largest().map((delay) => [delay.delayMs, delay.gcMs, delay.gcCount]),
       [[20_000, 2_000, 1]],
       'the pause before the timer started is missing from the first late tick',
+    );
+  } finally {
+    done();
+  }
+});
+
+test('the first late tick counts a pause that the observer reports during the first readings of the counters', () => {
+  // During the first processor reading, the observer reports a pause of 2 s from the origin of the first tick and a
+  // pause of 3 s that started before that origin.
+  const { counters, advance, largest, done } = lateTicks(21_000, undefined, {
+    reading: (host) => {
+      host.gc?.({ startMs: 0, durationMs: 2_000, kind: 'major' });
+      host.gc?.({ startMs: -5_000, durationMs: 3_000, kind: 'minor' });
+    },
+  });
+  try {
+    advance(0);
+    assert.deepEqual(
+      largest().map((delay) => [delay.delayMs, delay.gcMs, delay.gcCount]),
+      [[20_000, 2_000, 1]],
+      'the pause during the first readings is missing from the first late tick',
+    );
+    assert.deepEqual(
+      counters.snapshot().largestGcPauses.map(({ startMs }) => startMs),
+      [0, -5_000],
     );
   } finally {
     done();
