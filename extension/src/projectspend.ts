@@ -22,7 +22,15 @@ import {
   type ClaudeCostProgress,
   type ClaudeCostSupplement,
 } from './claudecoststate';
-import { writeFileStreamAtomically } from './atomicfile';
+import {
+  ReplacementRefused,
+  streamedWriteMeter,
+  WriteAborted,
+  writeFileStreamAtomically,
+  writeFileStreamAtomicallyAsync,
+  type StreamedWriteMeter,
+  type StreamedWriteOptions,
+} from './atomicfile';
 import {
   BACKGROUND_SCAN_BYTES,
   BACKGROUND_SCAN_MILLISECONDS,
@@ -2638,11 +2646,6 @@ export function pruneSpendFiles(files: readonly SpendFileIndex[], now = Date.now
   return pruneSpendFilesWithResult(files, now).files;
 }
 
-function ledgerFile(storageDirectory: string, workspace: string): string {
-  const partition = crypto.createHash('sha256').update(normalizeWorkspace(workspace)).digest('hex');
-  return path.join(storageDirectory, `${partition}.json`);
-}
-
 // Use the single folder as the project spend workspace path.
 // A multi-root window uses the first folder's filesystem root and a digest of all normalized, sorted folder paths.
 export function projectSpendWorkspace(folders: readonly string[], multiRootPrefix: string): string {
@@ -2684,7 +2687,7 @@ function consumeSpendPadding(record: SpendFileIndex): SpendFileIndex {
 
 export function loadSpendLedger(storageDirectory: string, workspace: string): SpendLedger {
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(ledgerFile(storageDirectory, workspace), 'utf8'));
+    const parsed: unknown = JSON.parse(fs.readFileSync(spendLedgerFile(storageDirectory, workspace), 'utf8'));
     const ledger = parseSpendLedger(parsed, normalizeWorkspace(workspace), spendParserCurrent, normalizeWorkspace);
     if (!ledger) {
       throw new Error('invalid ledger');
@@ -2707,68 +2710,304 @@ export function loadSpendLedger(storageDirectory: string, workspace: string): Sp
   }
 }
 
-export function saveSpendLedger(
-  storageDirectory: string,
-  workspace: string,
+// The file of the saved ledger of `workspace` in `storageDirectory`.
+export function spendLedgerFile(storageDirectory: string, workspace: string): string {
+  const partition = crypto.createHash('sha256').update(normalizeWorkspace(workspace)).digest('hex');
+  return path.join(storageDirectory, `${partition}.json`);
+}
+
+// The record lists of one ledger save, taken at its start. A save serializes these arrays, so a record that the index
+// replaces after this point stays alive until the save ends. `held` holds the objects of these records that the index
+// changes in place: the Claude cost progress of each record and the reducer state of each Codex record. The index copies
+// a held object before it changes it.
+export interface SpendLedgerSnapshot {
+  readonly present: readonly SpendFileIndex[];
+  readonly shown: readonly SpendFileIndex[];
+  readonly held: WeakSet<object>;
+}
+
+export function snapshotSpendLedger(
   files: readonly SpendFileIndex[],
   completeFiles: readonly SpendFileIndex[] = files.filter((record) => record.complete !== false),
-): void {
-  const checkpoint = (record: SpendFileIndex): SpendFileIndex => {
-    const state = withRetainedRequestEvents(record.parserState);
+  hold = false,
+): SpendLedgerSnapshot {
+  // Array.from exposes sparse entries so filtering drops holes and unusable records before serialization.
+  const present = Array.from(files).filter(usableSpendRecord);
+  const shown = Array.from(completeFiles).filter(usableSpendRecord);
+  const held = new WeakSet();
+  if (hold)
+    for (const records of [present, shown])
+      for (const record of records) {
+        if (record.costStateProgress) held.add(record.costStateProgress);
+        if (record.parserKind === 'codex' && record.parserState !== null && typeof record.parserState === 'object')
+          held.add(record.parserState);
+      }
+  return { present, shown, held };
+}
+
+// The text of a saved ledger, piece by piece in file order. A null piece holds no text and marks the end of one step of
+// the walk before the text, so a caller that writes in slices can stop there.
+export function* spendLedgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Generator<string | null, void> {
+  const { present, shown } = snapshot;
+  const sameRecord = new Map<SpendFileIndex, number>();
+  const samePath = new Map<string, number>();
+  // The normalized file of each present record, read once, so a path whose normalization changes during the save keeps
+  // the file of the walk.
+  const presentFiles: string[] = [];
+  for (let at = 0; at < present.length; at++) {
+    const record = present[at];
+    if (!sameRecord.has(record)) {
+      sameRecord.set(record, at);
+    }
     const normalizedFile = normalizeSpendFile(record.file);
+    presentFiles.push(normalizedFile);
+    if (!samePath.has(normalizedFile)) {
+      samePath.set(normalizedFile, at);
+    }
+    yield null;
+  }
+  const checkpoint = (record: SpendFileIndex, normalizedFile = normalizeSpendFile(record.file)): SpendFileIndex => {
+    const state = withRetainedRequestEvents(record.parserState);
     const bounded =
       state === record.parserState && normalizedFile === record.file
         ? record
         : { ...record, file: normalizedFile, parserState: state };
     return releaseSpendHeldLine(bounded);
   };
-  // Array.from exposes sparse entries so filtering drops holes and unusable records before serialization.
-  const present = Array.from(files).filter(usableSpendRecord);
-  const shown = Array.from(completeFiles).filter(usableSpendRecord);
-  const sameRecord = new Map<SpendFileIndex, number>();
-  const samePath = new Map<string, number>();
-  present.forEach((record, at) => {
-    if (!sameRecord.has(record)) {
-      sameRecord.set(record, at);
-    }
-    const normalizedFile = normalizeSpendFile(record.file);
-    if (!samePath.has(normalizedFile)) {
-      samePath.set(normalizedFile, at);
-    }
-  });
   // A checkpoint copies these fields unchanged, so records that differ in one of them serialize differently.
   const sameScalars = (left: SpendFileIndex, right: SpendFileIndex) =>
     (['size', 'mtimeMs', 'offset', 'complete', 'indexedAt'] as const).every(
       (key) => left[key] === right[key] || Object.is(left[key], right[key]),
     );
+  yield (
+    `{"workspace":${JSON.stringify(normalizeWorkspace(workspace))}` +
+      `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
+      `,"files":[`
+  );
+  for (let at = 0; at < present.length; at++)
+    yield (at ? ',' : '') + JSON.stringify(checkpoint(present[at], presentFiles[at]));
+  yield '],"displayFiles":[';
+  // Store display records as indexes when they match files by identity or by normalized path and serialized content.
+  // Write differing records in full.
+  for (let at = 0; at < shown.length; at++) {
+    const record = shown[at];
+    const separator = at ? ',' : '';
+    const shared = sameRecord.get(record);
+    if (shared !== undefined) {
+      yield separator + String(shared);
+      continue;
+    }
+    const found = samePath.get(normalizeSpendFile(record.file));
+    const text = JSON.stringify(checkpoint(record));
+    const same =
+      found !== undefined &&
+      sameScalars(present[found], record) &&
+      JSON.stringify(checkpoint(present[found], presentFiles[found])) === text;
+    yield separator + (same ? String(found) : text);
+  }
+  yield ']}';
+}
+
+// Saves the ledger in one synchronous call and returns the number of bytes written.
+export function saveSpendLedger(
+  storageDirectory: string,
+  workspace: string,
+  files: readonly SpendFileIndex[],
+  completeFiles: readonly SpendFileIndex[] = files.filter((record) => record.complete !== false),
+): number {
+  const snapshot = snapshotSpendLedger(files, completeFiles);
   // The save streams one record text at a time, because the whole ledger can exceed 100 MB.
-  writeFileStreamAtomically(ledgerFile(storageDirectory, workspace), (write) => {
-    write(
-      `{"workspace":${JSON.stringify(normalizeWorkspace(workspace))}` +
-        `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
-        `,"files":[`,
-    );
-    present.forEach((record, at) => write((at ? ',' : '') + JSON.stringify(checkpoint(record))));
-    write('],"displayFiles":[');
-    // Store display records as indexes when they match files by identity or by normalized path and serialized content.
-    // Write differing records in full.
-    shown.forEach((record, at) => {
-      const separator = at ? ',' : '';
-      const shared = sameRecord.get(record);
-      if (shared !== undefined) {
-        write(separator + String(shared));
-        return;
-      }
-      const found = samePath.get(normalizeSpendFile(record.file));
-      const text = JSON.stringify(checkpoint(record));
-      const same =
-        found !== undefined &&
-        sameScalars(present[found], record) &&
-        JSON.stringify(checkpoint(present[found])) === text;
-      write(separator + (same ? String(found) : text));
-    });
-    write(']}');
+  return writeFileStreamAtomically(spendLedgerFile(storageDirectory, workspace), (write) => {
+    for (const piece of spendLedgerPieces(workspace, snapshot)) if (piece !== null) write(piece);
   });
+}
+
+// Saves the ledger of a snapshot in slices that leave the thread between them, with the bytes of `saveSpendLedger`.
+// The options pass to `writeFileStreamAtomicallyAsync`.
+export function saveSpendLedgerAsync(
+  storageDirectory: string,
+  workspace: string,
+  snapshot: SpendLedgerSnapshot,
+  options: StreamedWriteOptions = {},
+): Promise<void> {
+  return writeFileStreamAtomicallyAsync(
+    spendLedgerFile(storageDirectory, workspace),
+    spendLedgerPieces(workspace, snapshot),
+    options,
+  );
+}
+
+// The longest wait of the shutdown for a ledger save whose rename has started. The final ledger write waits behind that
+// rename, and after this wait it writes nothing more to that ledger.
+export const SPEND_LEDGER_SHUTDOWN_MS = 2_000;
+
+export type SpendLedgerSaveReason = 'quiet' | 'maximum' | 'flush' | 'retry';
+
+// One save of the save queue. `check` is the partition check, which runs before the save opens its temporary and right
+// before its rename. `health` holds the host health request of a running save.
+export interface SpendLedgerSaveEntry {
+  readonly target: string;
+  readonly directory: string;
+  readonly workspace: string;
+  readonly snapshot: SpendLedgerSnapshot;
+  readonly epoch: number;
+  readonly reason: SpendLedgerSaveReason;
+  readonly check: () => boolean;
+  health?: number;
+}
+
+// How one save ended. A stopped save is `aborted`, and a save whose partition check refused it is `refused`. Neither is a
+// failure. `durationMs` is the wall time from the start of the save to its end.
+export interface SpendLedgerSaveOutcome {
+  status: 'saved' | 'failed' | 'aborted' | 'refused';
+  error?: unknown;
+  durationMs: number;
+  meter: StreamedWriteMeter;
+}
+
+export interface SpendLedgerSaveQueueOptions {
+  // Runs one save. It must reject with `WriteAborted` when its signal stops it before the rename, and with
+  // `ReplacementRefused` when its check refuses it.
+  save: (
+    entry: SpendLedgerSaveEntry,
+    signal: AbortSignal,
+    submitted: () => void,
+    meter: StreamedWriteMeter,
+  ) => Promise<void>;
+  settled: (entry: SpendLedgerSaveEntry, outcome: SpendLedgerSaveOutcome) => void;
+  // Starts the save that `mark` asked for, once the queue has nothing else to run.
+  marked: (reason: SpendLedgerSaveReason) => void;
+  now?: () => number;
+}
+
+// Runs ledger saves one at a time, in the order they were queued. A save that has started its rename is `submitted`,
+// and nothing stops it after that.
+export class SpendLedgerSaveQueue {
+  private running: {
+    entry: SpendLedgerSaveEntry;
+    controller: AbortController;
+    submitted: boolean;
+    ended: Promise<void>;
+  } | null = null;
+  private readonly waiting: SpendLedgerSaveEntry[] = [];
+  private mark: SpendLedgerSaveReason | null = null;
+  private idleWaiters: (() => void)[] = [];
+
+  constructor(private readonly options: SpendLedgerSaveQueueOptions) {}
+
+  // Whether a save runs or waits.
+  get busy(): boolean {
+    return this.running !== null || this.waiting.length > 0;
+  }
+
+  // Whether the running save has started its rename.
+  get submitted(): boolean {
+    return this.running?.submitted === true;
+  }
+
+  // The target of the running save.
+  get runningTarget(): string | null {
+    return this.running?.entry.target ?? null;
+  }
+
+  // Settles when the running save ends, at once when none runs.
+  runningEnded(): Promise<void> {
+    return this.running?.ended ?? Promise.resolve();
+  }
+
+  // Settles when no save runs or waits.
+  idle(): Promise<void> {
+    if (!this.busy) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  // Whether a save of the epoch runs or waits.
+  holdsEpoch(epoch: number): boolean {
+    return this.running?.entry.epoch === epoch || this.waiting.some((entry) => entry.epoch === epoch);
+  }
+
+  // Whether the snapshot of a running or waiting save holds the object.
+  holds(value: unknown): boolean {
+    if (value === null || typeof value !== 'object') return false;
+    return (
+      this.running?.entry.snapshot.held.has(value) === true ||
+      this.waiting.some((entry) => entry.snapshot.held.has(value))
+    );
+  }
+
+  enqueue(entry: SpendLedgerSaveEntry): void {
+    this.waiting.push(entry);
+    if (!this.running) this.next();
+  }
+
+  // Asks for one more save after the queue runs empty. The provider takes its snapshot then.
+  ask(reason: SpendLedgerSaveReason): void {
+    this.mark ??= reason;
+  }
+
+  // Stops each save of the epoch that has not started its rename, and drops the save that `ask` asked for. Returns
+  // whether a save of the epoch stopped or left the queue.
+  abortEpoch(epoch: number): boolean {
+    this.mark = null;
+    let removed = false;
+    for (let at = this.waiting.length - 1; at >= 0; at--)
+      if (this.waiting[at].epoch === epoch) {
+        this.waiting.splice(at, 1);
+        removed = true;
+      }
+    if (this.running && this.running.entry.epoch === epoch && !this.running.submitted) {
+      this.running.controller.abort();
+      removed = true;
+    }
+    return removed;
+  }
+
+  // Stops the running save when it has not started its rename, empties the queue, and returns each save that it stopped
+  // or removed, in queue order. A save that has started its rename keeps running.
+  drain(): SpendLedgerSaveEntry[] {
+    this.mark = null;
+    const stopped: SpendLedgerSaveEntry[] = [];
+    if (this.running && !this.running.submitted) {
+      this.running.controller.abort();
+      stopped.push(this.running.entry);
+    }
+    stopped.push(...this.waiting.splice(0));
+    return stopped;
+  }
+
+  private next(): void {
+    const entry = this.waiting.shift();
+    if (!entry) {
+      const reason = this.mark;
+      this.mark = null;
+      if (reason) this.options.marked(reason);
+      if (!this.busy) for (const resolve of this.idleWaiters.splice(0)) resolve();
+      return;
+    }
+    const controller = new AbortController();
+    const now = this.options.now ?? (() => performance.now());
+    const started = now();
+    const meter = streamedWriteMeter();
+    const running = { entry, controller, submitted: false, ended: Promise.resolve() };
+    this.running = running;
+    running.ended = (async () => {
+      let status: SpendLedgerSaveOutcome['status'] = 'saved';
+      let error: unknown;
+      try {
+        await this.options.save(entry, controller.signal, () => (running.submitted = true), meter);
+      } catch (caught) {
+        error = caught;
+        status =
+          caught instanceof WriteAborted ? 'aborted' : caught instanceof ReplacementRefused ? 'refused' : 'failed';
+      }
+      this.running = null;
+      try {
+        this.options.settled(entry, { status, error, durationMs: now() - started, meter });
+      } finally {
+        this.next();
+      }
+    })();
+  }
 }
 
 export function formatProjectCost(dollars: number | null): string {
