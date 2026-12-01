@@ -846,6 +846,48 @@ test.for(['an invalid ownership binding', 'an unfinished retained operation'])(
   },
 );
 
+test.for(['with the restored skill folder', 'without the restored skill folder'])(
+  'a restored home folder names how to let Arc manage the skill again %s',
+  { tags: ['subprocess'] },
+  (state) => {
+    const home = mkdtempSync(join(realpathSync(tmpdir()), 'arc-restored-home-'));
+    const aside = mkdtempSync(join(realpathSync(tmpdir()), 'arc-restored-aside-'));
+    const skills = join(home, '.claude/skills');
+    const control = join(home, '.claude/skills.arc-skill-control');
+    const skill = join(skills, 'arc-sessions');
+    try {
+      assert.equal(runSkillCommand(home, 'install', 'claude').results[0].status, 'installed');
+      fs.cpSync(join(home, '.claude'), join(aside, 'claude'), { recursive: true });
+      rmSync(join(home, '.claude'), { recursive: true, force: true });
+      fs.cpSync(join(aside, 'claude'), join(home, '.claude'), { recursive: true });
+      if (state === 'without the restored skill folder') rmSync(skill, { recursive: true, force: true });
+      const snapshot = () => [
+        fs.readdirSync(join(home, '.claude'), { recursive: true }).sort(),
+        skillFiles(join(home, '.claude')).map((relative) => [relative, readFileSync(join(home, '.claude', relative))]),
+      ];
+      const before = snapshot();
+      for (const action of ['install', 'update', 'remove']) {
+        const run = runSkillCommand(home, action, 'claude');
+        assert.equal(run.status, 1, `${action}: ${JSON.stringify(run)}`);
+        const reason = run.results[0].reason;
+        assert.ok(reason.includes(canonicalToolPath(control)), reason);
+        assert.ok(reason.includes(canonicalToolPath(skill)), reason);
+        assert.match(reason, /to a folder outside the skills folder/);
+        assert.match(reason, /install the skill again/);
+        assert.deepEqual(snapshot(), before);
+      }
+      const moved = join(aside, 'moved');
+      mkdirSync(moved);
+      fs.renameSync(control, join(moved, 'skills.arc-skill-control'));
+      if (fs.existsSync(skill)) fs.renameSync(skill, join(moved, 'arc-sessions'));
+      assert.equal(runSkillCommand(home, 'install', 'claude').results[0].status, 'installed');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(aside, { recursive: true, force: true });
+    }
+  },
+);
+
 test('cancelled replacements restore matching originals and retain conflicting destinations and locks', async () => {
   const original = readSkillPayload(cli);
   const files = new Map(original.files);

@@ -122,9 +122,13 @@ function contains(root: string, file: string): boolean {
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
 }
 
-function checkBinding(control: string, binding: unknown): void {
+function checkBinding(control: string, binding: { destination: string } & Record<string, unknown>): void {
   if (!same(json(path.join(control, 'ownership.json')), binding))
-    throw new Error(`Unrecognized skill ownership at ${control}. Preserve it for manual review.`);
+    throw new Error(
+      `Arc cannot confirm that it set up ${control}. A restore or copy of the home folder can cause this. ` +
+        `Move ${control}, and ${binding.destination} if it exists, to a folder outside the skills folder. ` +
+        'Then install the skill again.',
+    );
 }
 function checkOperations(control: string): void {
   for (const entry of fs.readdirSync(control)) {

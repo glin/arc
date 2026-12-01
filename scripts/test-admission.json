@@ -26,8 +26,8 @@
   },
   "cli/test/smoke.test.mjs": {
     "reason": "Installed skill directories must preserve foreign files and ownership across executable command and filesystem boundaries. Bundled commands must update personal copies from every supported artifact layout. A detached run started through the editor launcher must run arc from its worker.",
-    "cases": 40,
-    "matricesSha256": "a0218d12fb34292b04f554f78d91dd265a5ea08ad30ecd82507438661dcaf8bd"
+    "cases": 41,
+    "matricesSha256": "9b60c3d2c70f500b38e3a94a92c2cb5666b25228d79d3c19a919db45a39b54cc"
   },
   "cli/test/stream-fixtures.test.mjs": {
     "reason": "The audit executable must print stream mismatches and return a failing process status.",
