@@ -3705,13 +3705,15 @@ test('the load counts each post that carries an entry and its posted bytes, and 
 test('the ledger save rows count the slices, the bytes and the failures of the saves and report only', async () => {
   useLedgerTimers();
   const gate = ledgerFileGate();
+  let provider: any;
+  let write: ReturnType<typeof heldFileCall> | undefined;
   try {
     const storage = tempDir('ledger-save-rows-');
     // Each slice of a save takes the next of these milliseconds on the injected clock.
     const slices = [1, 7, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2];
     let clock = 0;
     let sliced = 0;
-    const provider = ledgerSaveProvider(storage, gate, [], {
+    provider = ledgerSaveProvider(storage, gate, [], {
       saveSpendLedgerAsync: (
         directory: string,
         workspace: string,
@@ -3752,7 +3754,7 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
     // A failed save counts its failure, and a save that a workspace change stops counts none.
     gate.failWrites = 1;
     await save();
-    const write = gate.holdWrite();
+    write = gate.holdWrite();
     provider.scheduleProjectSpendSave();
     provider.commitProjectSpendCheckpoint('quiet');
     await within(write.reached, 'the save never reached its file write');
@@ -3778,7 +3780,7 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
       assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
     }
   } finally {
-    gate.write?.release();
+    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
     vi.useRealTimers();
   }
 });
@@ -30194,10 +30196,14 @@ function ledgerFileGate() {
     rename: null as ReturnType<typeof heldFileCall> | null,
     failWrites: 0,
     failRenames: 0,
+    // The temporaries in the order the saves opened them, and the temporaries that a rename moved.
+    opened: [] as string[],
+    renamed: [] as string[],
     holdWrite: () => (gate.write = heldFileCall()),
     holdRename: () => (gate.rename = heldFileCall()),
     files: {
       open: async (file: string, mode?: number) => {
+        gate.opened.push(file);
         const handle = await fs.promises.open(file, 'w', mode);
         return {
           write: async (buffer: Buffer, offset: number, length: number) => {
@@ -30228,6 +30234,7 @@ function ledgerFileGate() {
           throw heldLedgerFile();
         }
         await fs.promises.rename(from, to);
+        gate.renamed.push(from);
       },
     },
   };
@@ -30348,11 +30355,12 @@ test('disposal saves drafts and the derived cache when the ledger save fails', (
   }
 });
 
-test("a ledger save that fails at a workspace change never writes into the new workspace's ledger", () => {
-  vi.useFakeTimers();
+test("a ledger save that fails at a workspace change never writes into the new workspace's ledger", async () => {
+  useLedgerTimers();
   try {
     let held = true;
     const written: string[] = [];
+    const failures: string[] = [];
     const provider = spendOfferHarness({
       saveSpendLedgerAsync: async (_storage: string, workspace: string) => {
         if (held) {
@@ -30362,16 +30370,21 @@ test("a ledger save that fails at a workspace change never writes into the new w
       },
     });
     useLedgerSave(provider);
+    provider.diagnostics = { ...provider.diagnostics, warn: (event: string) => failures.push(event) };
     provider.projectSpendFiles = [{ file: 'a.jsonl', complete: true, size: 1, mtimeMs: 1 }];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
     provider.scheduleProjectSpendSave();
     provider.useFolders(['other']);
     provider.ensureProjectSpendWorkspace();
     assert.equal(provider.projectSpendWorkspace, 'other');
+    await within(provider.spendLedgerSaves.idle(), 'the failed flush never ended');
+    assert.deepEqual(failures, ['projectSpendSaveFailed'], 'the flush did not fail');
+    assert.equal(provider.projectSpendSaveRetry ?? null, null, 'the failed flush waits for a retry');
 
     // The lock clears, and every retry, flush and disposal that follows gets its turn.
     held = false;
-    vi.advanceTimersByTime(60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
+    assert.equal(provider.spendLedgerSaves.busy, false, 'a retry of the failed flush ran');
     provider.flushProjectSpendSave();
     provider.dispose();
     assert.deepEqual(
@@ -30390,9 +30403,10 @@ test.each(['the rename settles', 'the rename never settles', 'a write before the
     useLedgerTimers();
     const gate = ledgerFileGate();
     const held = moment === 'a write before the rename is held' ? gate.holdWrite() : gate.holdRename();
+    let provider: any;
     try {
       const storage = tempDir('ledger-shutdown-');
-      const provider = ledgerSaveProvider(storage, gate, ['closed']);
+      provider = ledgerSaveProvider(storage, gate, ['closed']);
       const partition = new WorkspaceCachePartition(
         tempDir('ledger-partition-'),
         normalizedWorkspaceIdentity(['project']),
@@ -30444,8 +30458,7 @@ test.each(['the rename settles', 'the rename never settles', 'a write before the
       await within(provider.spendLedgerSaves.runningEnded(), 'the released rename never ended');
       assert.deepEqual(savedLedger(storage), older, 'the ledger does not hold the bytes of the submitted save');
     } finally {
-      gate.write?.release();
-      held.release();
+      await releaseLedgerSaves(provider, held, gate.write, gate.rename);
       vi.useRealTimers();
     }
   },
@@ -30625,10 +30638,11 @@ test.each(['no rename', 'a held rename'] as const)(
 test("a ledger save that runs at a workspace change stops, and the next workspace loads after the old one's flush", async () => {
   useLedgerTimers();
   const gate = ledgerFileGate();
+  let provider: any;
   try {
     const storage = tempDir('ledger-workspace-change-');
     const counters = new PanelPerformanceCounters();
-    const provider = ledgerSaveProvider(storage, gate);
+    provider = ledgerSaveProvider(storage, gate);
     provider.performanceCounters = counters;
     const loads: { workspace: string; sizes: number[] }[] = [];
     provider.hydrateProjectSpend = (workspace: string) => {
@@ -30666,6 +30680,8 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
     assert.equal(loads.length, 0, 'the second workspace loaded before the flush of the first one ended');
     write.release();
     await settle();
+    assert.equal(gate.opened.length, 2, 'the stopped save and the flush did not open one temporary each');
+    assert.deepEqual(gate.renamed, [gate.opened[1]], 'the stopped save renamed its temporary');
     assert.deepEqual(
       savedLedger(storage),
       flushed,
@@ -30706,8 +30722,7 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
     assert.deepEqual(savedLedger(storage), kept);
     assert.deepEqual(temporariesIn(storage), []);
   } finally {
-    gate.write?.release();
-    gate.rename?.release();
+    await releaseLedgerSaves(provider, gate.write, gate.rename);
     vi.useRealTimers();
   }
 });
@@ -35223,6 +35238,8 @@ test('a failed ledger save retries on a bounded backoff and writes the newest le
 test('a ledger save that a write holds writes the lists of its start while the index changes them', async () => {
   useLedgerTimers();
   const gate = ledgerFileGate();
+  let provider: any;
+  let write: ReturnType<typeof heldFileCall> | undefined;
   try {
     const storage = tempDir('ledger-paused-save-');
     const long = Buffer.alloc(PROJECT_SPEND_HELD_LINE_BYTES + 1).toString('base64');
@@ -35242,7 +35259,7 @@ test('a ledger save that a write holds writes the lists of its start while the i
       costStateSupplement: { identity: 'stale' } as never,
     });
     const missing = ledgerRecord('missing.jsonl', 5, { missingAt: 1 });
-    const provider = ledgerSaveProvider(
+    provider = ledgerSaveProvider(
       storage,
       gate,
       ['indexNextProjectSpendFile', 'indexNextClaudeCostState', 'finishProjectSpendIndex'],
@@ -35304,7 +35321,7 @@ test('a ledger save that a write holds writes the lists of its start while the i
     provider.projectSpendCostQueue = null;
     provider.projectSpendIndexing = false;
     const expected = ledgerBytes(provider.projectSpendFiles, provider.projectSpendVisibleFiles);
-    const write = gate.holdWrite();
+    write = gate.holdWrite();
     provider.scheduleProjectSpendSave();
     provider.flushProjectSpendSave();
     await within(write.reached, 'the save never reached its first file write');
@@ -35345,7 +35362,32 @@ test('a ledger save that a write holds writes the lists of its start while the i
     await within(provider.spendLedgerSaves.idle(), 'the next save never ended');
     assert.deepEqual(savedLedger(storage), newer, 'the next save did not write the newer lists');
   } finally {
-    gate.write?.release();
+    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
+    vi.useRealTimers();
+  }
+});
+
+test('a save that the scheduler and a retry ask for while a save runs writes the newer lists when that save ends', async () => {
+  useLedgerTimers();
+  const gate = ledgerFileGate();
+  let provider: any;
+  let write: ReturnType<typeof heldFileCall> | undefined;
+  try {
+    const storage = tempDir('ledger-asked-save-');
+    provider = ledgerSaveProvider(storage, gate);
+    write = gate.holdWrite();
+    owedLedgerLists(provider, 1);
+    provider.flushProjectSpendSave();
+    await within(write.reached, 'the save never reached its file write');
+    const newer = owedLedgerLists(provider, 2);
+    provider.commitProjectSpendCheckpoint('quiet');
+    provider.commitProjectSpendCheckpoint('retry');
+    write.release();
+    await within(provider.spendLedgerSaves.idle(), 'the saves never ended');
+    assert.deepEqual(savedLedger(storage), newer, 'no save wrote the lists that changed during the first save');
+    assert.equal(provider.projectSpendSaveOwed, false, 'the ledger stayed owed');
+  } finally {
+    await releaseLedgerSaves(provider, write, gate.write, gate.rename);
     vi.useRealTimers();
   }
 });

@@ -4,6 +4,7 @@ import { tempDir } from './temproot.ts';
 import * as path from 'node:path';
 import { test, vi } from 'vitest';
 import {
+  ReplacementRefused,
   STREAMED_WRITE_UNITS,
   streamedWriteMeter,
   WriteAborted,
@@ -279,23 +280,44 @@ test('an asynchronous streamed write ends each slice once four milliseconds of p
       yield at % 2 ? null : `${at},`;
     }
   }
-  const slices: { ms: number; pieces: number }[] = [];
+  const slices: { ms: number; pieces: number; wrote: boolean; ticks: number }[] = [];
   const meter = streamedWriteMeter();
+  // Each slice queues one independent macrotask, which counts a tick when it runs.
+  let ticks = 0;
+  let queued = false;
   await within(
     writeFileStreamAtomicallyAsync(target, pieces(), {
       now: () => clock,
       meter,
       step: (run) => {
-        const [started, before] = [clock, pulled];
+        if (!queued) {
+          queued = true;
+          setImmediate(() => {
+            queued = false;
+            ticks++;
+          });
+        }
+        const [started, before, tick] = [clock, pulled, ticks];
+        let wrote = false;
         try {
-          return run();
+          const result = run();
+          wrote = Buffer.isBuffer(result);
+          return result;
         } finally {
-          slices.push({ ms: clock - started, pieces: pulled - before });
+          slices.push({ ms: clock - started, pieces: pulled - before, wrote, ticks: tick });
         }
       },
     }),
     'the sliced write never ended',
   );
+  const quiet = slices.filter((slice) => slice.pieces > 0);
+  let pairs = 0;
+  for (let at = 1; at < quiet.length; at++)
+    if (!quiet[at - 1].wrote && !quiet[at].wrote) {
+      pairs++;
+      assert.ok(quiet[at].ticks > quiet[at - 1].ticks, 'no macrotask ran between two slices that wrote nothing');
+    }
+  assert.ok(pairs > 0, 'no two slices in a row wrote nothing');
   const long = slices.filter((slice) => slice.ms > 4 && slice.pieces > 1);
   assert.deepEqual(long, [], 'a slice ran past four milliseconds over more than one piece');
   assert.ok(slices.filter((slice) => slice.pieces).length >= 10, `${slices.length} slices pulled 40 pieces`);
@@ -303,6 +325,54 @@ test('an asynchronous streamed write ends each slice once four milliseconds of p
   assert.equal(meter.hostMs, 40);
   assert.equal(fs.readFileSync(target, 'utf8'), Array.from({ length: 20 }, (_, at) => `${at * 2},`).join(''));
 });
+
+test.each(['the last check refuses', 'the rename fails', 'the signal stops it at its close'] as const)(
+  'an asynchronous streamed write that ends because %s closes its handle once and removes and releases its temporary',
+  async (moment) => {
+    const folder = dir();
+    const target = path.join(folder, 'store.json');
+    const controller = new AbortController();
+    let temporary = '';
+    let closes = 0;
+    let checks = 0;
+    const writing = writeFileStreamAtomicallyAsync(target, ['text'][Symbol.iterator](), {
+      signal: controller.signal,
+      // The first check passes, and the check before the rename refuses in the first case.
+      check: () => ++checks === 1 || moment !== 'the last check refuses',
+      files: {
+        open: async (file: string, mode?: number) => {
+          temporary = file;
+          const handle = await fs.promises.open(file, 'w', mode);
+          return {
+            write: (buffer: Buffer, offset: number, length: number) => handle.write(buffer, offset, length),
+            close: async () => {
+              closes++;
+              await handle.close();
+              if (moment === 'the signal stops it at its close') controller.abort();
+            },
+          };
+        },
+        rename: async (from: string, to: string) => {
+          if (moment === 'the rename fails') throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' });
+          await fs.promises.rename(from, to);
+        },
+      },
+    });
+    const expected = {
+      'the last check refuses': ReplacementRefused,
+      'the rename fails': /EPERM/,
+      'the signal stops it at its close': WriteAborted,
+    }[moment];
+    await assert.rejects(within(writing, 'the write never ended'), expected);
+    assert.equal(closes, 1, 'the write did not close its handle once');
+    assert.equal(fs.existsSync(temporary), false, 'the write left its temporary');
+    assert.equal(fs.existsSync(target), false, 'the write replaced its target');
+    // A leftover scan removes a file at the path of the temporary only when no running write holds that path.
+    fs.writeFileSync(temporary, 'left');
+    writeFileAtomically(target, 'next');
+    assert.equal(fs.existsSync(temporary), false, 'the ended write still holds its temporary');
+  },
+);
 
 test.each(['the file write completes', 'the file write fails'] as const)(
   'an asynchronous streamed write that its signal stops while %s counts the completed bytes and ends as stopped',
