@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { canonicalToolPath } from './toolownership';
 import { sessionHookEnvironment, sessionSkillRelease } from './bundledtools';
+import type { ProcessStartSite } from './performancediagnostics';
 
 export interface SessionSkillRelease {
   readonly contentId: string;
@@ -21,6 +22,8 @@ export interface SessionSkillSelection {
   // A Claude child sends at most one record at launch and one while running. A Codex child sends each distinct
   // reason and failed check once until Arc admits its skill again.
   withheld?(record: SessionComponentsWithheld): void;
+  // Times each probe of the hook runtime of a Claude child.
+  hookRuntimeStarts?: ProcessStartSite;
 }
 
 export type SessionComponent = 'skill' | 'hooks';

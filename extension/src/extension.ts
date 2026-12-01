@@ -73,6 +73,7 @@ import {
   pickedEffort,
   pickedModel,
   arcCliSpawner,
+  cliSpawner,
   existingHostKey,
   freshHostKey,
   retireDraftProfile,
@@ -124,8 +125,14 @@ import { sameSkillList, withDirectorySkills } from './domain/claude-skills';
 import { normalizeWorkspace } from './projectspend';
 import { comparableFolder, ConfigWatches, defaultsKey, defaultsKeyParts } from './configwatch';
 import { WindowChannel } from './sessionrequests';
-import { terminalOwnership, localTerminalPlacement } from './terminalownership';
-import { reportWindowTransport, windowTransportErrorCode, type WindowTransportSink } from './windowpipe';
+import { terminalOwnership, localTerminalPlacement, readProcessIdentities } from './terminalownership';
+import {
+  recordWindowPipeStarts,
+  reportWindowTransport,
+  windowTransportErrorCode,
+  type WindowTransportSink,
+} from './windowpipe';
+import type { ProcessStartRecorder, ProcessStartSite } from './performancediagnostics';
 import { CompactHost, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
 import {
@@ -143,10 +150,12 @@ import {
   type GuardedStartContext,
 } from './sessionwrites';
 import { claudeConfigHome, codexHome } from './agentpaths';
-import { ClaudePluginOffer, ClaudePluginSetup, pluginTarget } from './claudeplugin';
+import { ClaudePluginOffer, ClaudePluginSetup, pluginRunner, pluginSpawn, pluginTarget } from './claudeplugin';
 import {
   BundledTools,
+  probeToolRuntime,
   readToolPackage,
+  resolveToolRuntime,
   scheduleReleaseCollection,
   toolRoot,
   prepareEditorCommands,
@@ -165,15 +174,25 @@ let panelProvider: PanelProvider | null = null;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const activationAt = performance.now();
+  // Process starts on the host thread count in the counters of the panel. A start before the panel exists counts nowhere.
+  const processStarts: ProcessStartRecorder = {
+    processStartBegan: () => panelProvider?.processStartBegan() ?? 0,
+    processStartEnded: (caller, began) => panelProvider?.processStartEnded(caller, began),
+  };
+  recordWindowPipeStarts(processStarts);
+  const identityStarts: ProcessStartSite = { recorder: processStarts, caller: 'processIdentities' };
   let channel: WindowChannel | null = null;
   let channelConstructionError: string | undefined;
   try {
     channel = new WindowChannel();
     channel.setTerminalOwnership(
-      terminalOwnership({
-        terminals: () => vscode.window.terminals,
-        allowed: () => vscode.workspace.isTrusted && !vscode.env.remoteName && localTerminalPlacement(),
-      }),
+      terminalOwnership(
+        {
+          terminals: () => vscode.window.terminals,
+          allowed: () => vscode.workspace.isTrusted && !vscode.env.remoteName && localTerminalPlacement(),
+        },
+        (pids, signal) => readProcessIdentities(pids, signal, identityStarts),
+      ),
     );
   } catch (error) {
     channelConstructionError = windowTransportErrorCode(error);
@@ -202,6 +221,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         context.extensionMode === vscode.ExtensionMode.Development,
       ),
     process.execPath,
+    process.platform,
+    { recorder: processStarts, caller: 'shortPath' },
   );
   context.subscriptions.push(privateTools);
   const releaseCollection = scheduleReleaseCollection(() => privateTools.selectedDirectory());
@@ -214,9 +235,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     admitted: () => vscode.workspace.isTrusted && !vscode.env.remoteName,
     current: () => (vscode.workspace.isTrusted && !vscode.env.remoteName ? privateTools.sessionSkills() : undefined),
     withheld: (record: SessionComponentsWithheld) => sessionDiagnostics?.(record),
+    hookRuntimeStarts: { recorder: processStarts, caller: 'hookRuntimeProbe' },
   };
   let invalidatePreparedDefaults: (() => void) | undefined;
-  const spawner = arcCliSpawner(() => privateTools.current(channel?.windowId ?? null));
+  // Idle children read usage, models, defaults and commands, and read or change MCP servers. The agent host starts its
+  // children itself.
+  const cliEnvironment = () => privateTools.current(channel?.windowId ?? null);
+  const spawner = arcCliSpawner(cliEnvironment, cliSpawner({ recorder: processStarts, caller: 'idleChild' }));
   if (channel)
     context.subscriptions.push({
       dispose: () => {
@@ -523,7 +548,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     recovery: recoveryFor(panel.recoveryOrigin),
     recoverySource: (agent, session) => panel.questionSource(agent, session),
     onRecoveryFailure: recoveryFailure,
-    spawner,
+    spawner: arcCliSpawner(cliEnvironment, cliSpawner({ recorder: panel, caller: 'agentChild' })),
     idleDurationMs: readSetting('agentIdleMinutes') * 60_000,
     onNativeObservation: (key, event) => {
       const child = host.get(key);
@@ -933,6 +958,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   } catch (error) {
     toolProblem = error instanceof Error ? error.message : String(error);
   }
+  const snapshotStarts: ProcessStartSite = { recorder: panel, caller: 'snapshotSetup' };
+  const snapshotRuntime = (runtime: string, environment?: NodeJS.ProcessEnv) =>
+    probeToolRuntime(runtime, environment, snapshotStarts);
   snapshotOffer = new ClaudePluginOffer(
     {
       target: () => {
@@ -968,7 +996,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         else void vscode.window.showInformationMessage(`Arc: ${message}`);
       },
     },
-    new ClaudePluginSetup(undefined, undefined, undefined, bundledTools),
+    new ClaudePluginSetup(pluginRunner(pluginSpawn(snapshotStarts)), undefined, undefined, bundledTools, (env, cwd) =>
+      resolveToolRuntime(env, cwd, process.platform, false, snapshotRuntime),
+    ),
   );
   snapshotSetup = snapshotOffer;
   const refreshSnapshots = () => {
@@ -1060,7 +1090,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (changed.length) publishPicks();
     }),
   );
-  const setupProjects = new SetupProjects(nodeGitRunner());
+  const setupProjects = new SetupProjects(
+    nodeGitRunner(undefined, undefined, { recorder: panel, caller: 'setupProjects' }),
+  );
   const setupStore = new ProjectSetupStore(context.globalState);
   panel.onDraftRemoteInput = (draft) => {
     reportFailures(async () => {

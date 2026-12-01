@@ -6,11 +6,18 @@ import * as path from 'node:path';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { WINDOW_PIPE_SOURCE } from './windowpipe-source.ts';
+import type { ProcessStartRecorder } from './performancediagnostics';
 
 let bridge: Promise<PipeBridge> | null = null;
 let currentBridge: PipeBridge | null = null;
 let executable: Promise<string> | null = null;
 let nextId = 0;
+let processStarts: ProcessStartRecorder | undefined;
+
+// Times the process starts of the window channel on the host thread: the bridge, and the compile of a missing bridge.
+export function recordWindowPipeStarts(recorder: ProcessStartRecorder | undefined): void {
+  processStarts = recorder;
+}
 
 export type WindowTransportReason =
   | 'compilerTimeout'
@@ -127,6 +134,7 @@ export async function compileWindowsPipe(
   diagnostics?: WindowTransportSink,
   run = promisify(execFile),
   launch = spawn,
+  starts: ProcessStartRecorder | undefined = processStarts,
 ): Promise<string> {
   let stage: TransportFields['stage'] = 'directory';
   const reasons = new Set<WindowTransportReason>();
@@ -144,23 +152,40 @@ export async function compileWindowsPipe(
     const compiler = path.join(system, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
     const options = { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 };
     stage = 'identity';
-    const identity = await run(path.join(system, 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], options);
+    let began = starts ? starts.processStartBegan() : 0;
+    let pending;
+    try {
+      pending = run(path.join(system, 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], options);
+    } finally {
+      starts?.processStartEnded('windowBridgeCompile', began);
+    }
+    const identity = await pending;
     const sid = identity.stdout.match(/S-1-\d+(?:-\d+)+/)?.[0];
     if (!sid) throw new Error('The Arc window channel is unavailable.');
     stage = 'permissions';
-    await run(
-      path.join(system, 'System32', 'icacls.exe'),
-      [directory, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'],
-      options,
-    );
+    began = starts ? starts.processStartBegan() : 0;
+    try {
+      pending = run(
+        path.join(system, 'System32', 'icacls.exe'),
+        [directory, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'],
+        options,
+      );
+    } finally {
+      starts?.processStartEnded('windowBridgeCompile', began);
+    }
+    await pending;
     stage = 'source';
     fs.writeFileSync(source, WINDOW_PIPE_SOURCE);
     stage = 'compiler';
     await new Promise<void>((resolve, reject) => {
-      const child = launch(compiler, ['/nologo', '/optimize+', '/target:exe', `/out:${output}`, source], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const compilerArgs = ['/nologo', '/optimize+', '/target:exe', `/out:${output}`, source];
+      const began = starts ? starts.processStartBegan() : 0;
+      let child;
+      try {
+        child = launch(compiler, compilerArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } finally {
+        starts?.processStartEnded('windowBridgeCompile', began);
+      }
       let bytes = 0;
       const deadline = setTimeout(() => {
         report('compilerTimeout', { childPid: child.pid, outputBytes: bytes });
@@ -480,6 +505,20 @@ export class PipeBridge {
   }
 }
 
+// Starts the bridge process. `starts` times the synchronous part of the `spawn` call.
+export function startBridgeProcess(
+  file: string,
+  launch = spawn,
+  starts: ProcessStartRecorder | undefined = processStarts,
+): ChildProcessWithoutNullStreams {
+  const began = starts ? starts.processStartBegan() : 0;
+  try {
+    return launch(file, [], { windowsHide: true, stdio: 'pipe' });
+  } finally {
+    starts?.processStartEnded('windowBridge', began);
+  }
+}
+
 export function windowsPipeExecutable(diagnostics?: WindowTransportSink): Promise<string> {
   const packaged = path.join(__dirname, 'windowpipe.exe');
   executable ??= fs.existsSync(packaged) ? Promise.resolve(packaged) : compileWindowsPipe(diagnostics);
@@ -490,7 +529,7 @@ async function getBridge(diagnostics?: WindowTransportSink): Promise<PipeBridge>
   const resolved = windowsPipeExecutable(diagnostics);
   bridge ??= resolved.then((file) => {
     try {
-      const owner = new PipeBridge(spawn(file, [], { windowsHide: true, stdio: 'pipe' }), diagnostics);
+      const owner = new PipeBridge(startBridgeProcess(file), diagnostics);
       currentBridge = owner;
       return owner;
     } catch (error) {

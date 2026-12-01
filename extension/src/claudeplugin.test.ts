@@ -2224,6 +2224,7 @@ test('activation runs a collection pass after private preparation', async () => 
     path,
     os: { hostname: () => 'fixture-host' },
     process: { execPath: process.execPath },
+    processStarts: { processStartBegan: () => 0, processStartEnded() {} },
   });
   assert.equal(fs.statSync(path.join(r.tools, 'used', r.ids[0])).mtimeMs, later.now());
   assert.ok(fs.existsSync(path.join(r.tools, 'used', '.migrated')));

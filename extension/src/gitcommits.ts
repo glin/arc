@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { withRecoveredCommits } from './childartifacts';
+import type { ProcessStartSite } from './performancediagnostics';
 import {
   CommitHead,
   CommitIntent,
@@ -61,15 +62,24 @@ const HEAD_LOG_FORMAT = '%gs%x00%H%x00%gD';
 const REFLOG_LIMIT = 40;
 
 // `env` replaces the environment of each `run` process. Without it, the process inherits the environment of its thread.
-export function nodeGitRunner(timeoutMs: number = GIT_TIMEOUT_MS, env?: NodeJS.ProcessEnv): GitRunner {
+// `starts` times the synchronous start of each process under the caller that it names.
+export function nodeGitRunner(
+  timeoutMs: number = GIT_TIMEOUT_MS,
+  env?: NodeJS.ProcessEnv,
+  starts?: ProcessStartSite,
+): GitRunner {
   return {
     identity(dir) {
       return new Promise((resolve) => {
-        execFile(
-          'git',
-          ['-C', dir, ...IDENTITY_ARGS],
-          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } },
-          (error, stdout, stderr) => {
+        const options = {
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          env: { ...process.env, LC_ALL: 'C' },
+        };
+        const began = starts ? starts.recorder.processStartBegan() : 0;
+        try {
+          execFile('git', ['-C', dir, ...IDENTITY_ARGS], options, (error, stdout, stderr) => {
             resolve({
               stdout: error ? null : stdout,
               outsideGit:
@@ -78,18 +88,21 @@ export function nodeGitRunner(timeoutMs: number = GIT_TIMEOUT_MS, env?: NodeJS.P
                   stderr,
                 ),
             });
-          },
-        );
+          });
+        } finally {
+          starts?.recorder.processStartEnded(starts.caller, began);
+        }
       });
     },
     run(dir: string, args: string[]): Promise<string | null> {
       return new Promise((resolve) => {
-        execFile(
-          'git',
-          ['-C', dir, ...args],
-          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(env ? { env } : {}) },
-          (err, stdout) => resolve(err ? null : stdout),
-        );
+        const options = { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(env ? { env } : {}) };
+        const began = starts ? starts.recorder.processStartBegan() : 0;
+        try {
+          execFile('git', ['-C', dir, ...args], options, (err, stdout) => resolve(err ? null : stdout));
+        } finally {
+          starts?.recorder.processStartEnded(starts.caller, began);
+        }
       });
     },
   };

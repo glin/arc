@@ -294,6 +294,8 @@ export const LOOP_DELAY_REASONS = 8;
 // A late tick keeps at most this many of the longest host steps that ended while it was overdue.
 export const LOOP_DELAY_STEPS = 4;
 export const HOST_STEP_FLOOR_MS = 500;
+// A process start enters `largestHostSteps` at a lower floor, because a start of 100 ms already holds the host thread.
+export const PROCESS_START_STEP_FLOOR_MS = 100;
 export const HOST_STEPS_KEPT = 10;
 export const GC_PAUSE_FLOOR_MS = 100;
 export const GC_PAUSES_KEPT = 5;
@@ -345,6 +347,19 @@ const systemSamplers: HostSamplers = {
     }
   },
 };
+
+// Times the synchronous start of a process on the host thread. A start site reads `processStartBegan` before the start
+// call and calls `processStartEnded` after it, also when the call throws. A recorder that keeps no counters returns 0.
+export interface ProcessStartRecorder {
+  processStartBegan(): number;
+  processStartEnded(caller: string, began: number): void;
+}
+
+// The recorder of one start site and the caller name that its starts count under.
+export interface ProcessStartSite {
+  recorder: ProcessStartRecorder;
+  caller: string;
+}
 
 // Runs `run` as the named host step of `counters`. Without a `hostStep` method, it only runs `run`.
 export function timedHostStep<T>(
@@ -814,6 +829,8 @@ export class PanelPerformanceCounters {
   private readonly selectionTimings: SelectionTiming[] = [];
   private readonly pendingSelections = new Map<object, SelectionTiming>();
   private readonly selectionPanels = new WeakMap<SelectionTiming, object>();
+  // The counter, total and longest time names of each process start caller.
+  private readonly processStartNames = new Map<string, { count: string; totalMs: string; maxMs: string }>();
 
   constructor(
     startedAt = Date.now(),
@@ -879,21 +896,49 @@ export class PanelPerformanceCounters {
     try {
       return run();
     } finally {
-      const ended = this.now();
-      const durationMs = ended - started;
-      if (this.loopTimer && ended > this.loopTickAt + LOOP_DELAY_PERIOD_MS) {
-        this.overdueStepCount++;
-        this.overdueStepTotalMs += durationMs;
-        this.noteOverdueStep(name, durationMs);
-      }
-      if (durationMs >= HOST_STEP_FLOOR_MS) {
-        this.largestSteps.push({ name, startMs: started, durationMs });
-        if (this.largestSteps.length > HOST_STEPS_KEPT) {
-          let smallest = 0;
-          for (let index = 1; index < this.largestSteps.length; index++)
-            if (this.largestSteps[index].durationMs < this.largestSteps[smallest].durationMs) smallest = index;
-          this.largestSteps.splice(smallest, 1);
-        }
+      this.noteHostStep(name, started, this.now(), HOST_STEP_FLOOR_MS);
+    }
+  }
+
+  processStartBegan(): number {
+    return this.now();
+  }
+
+  // One process start of `caller` ended. It counts under `processStart:<caller>`, adds its time to
+  // `processStartMs:<caller>` and raises the gauge `processStartMaxMs:<caller>`. It is also the host step
+  // `processStart:<caller>`.
+  processStartEnded(caller: string, began: number): void {
+    const ended = this.now();
+    const durationMs = ended - began;
+    let names = this.processStartNames.get(caller);
+    if (!names) {
+      names = {
+        count: `processStart:${caller}`,
+        totalMs: `processStartMs:${caller}`,
+        maxMs: `processStartMaxMs:${caller}`,
+      };
+      this.processStartNames.set(caller, names);
+    }
+    this.work.set(names.count, (this.work.get(names.count) ?? 0) + 1);
+    this.work.set(names.totalMs, (this.work.get(names.totalMs) ?? 0) + durationMs);
+    if (!((this.gauges.get(names.maxMs) ?? -1) >= durationMs)) this.gauges.set(names.maxMs, durationMs);
+    this.noteHostStep(names.count, began, ended, PROCESS_START_STEP_FLOOR_MS);
+  }
+
+  private noteHostStep(name: string, started: number, ended: number, floorMs: number): void {
+    const durationMs = ended - started;
+    if (this.loopTimer && ended > this.loopTickAt + LOOP_DELAY_PERIOD_MS) {
+      this.overdueStepCount++;
+      this.overdueStepTotalMs += durationMs;
+      this.noteOverdueStep(name, durationMs);
+    }
+    if (durationMs >= floorMs) {
+      this.largestSteps.push({ name, startMs: started, durationMs });
+      if (this.largestSteps.length > HOST_STEPS_KEPT) {
+        let smallest = 0;
+        for (let index = 1; index < this.largestSteps.length; index++)
+          if (this.largestSteps[index].durationMs < this.largestSteps[smallest].durationMs) smallest = index;
+        this.largestSteps.splice(smallest, 1);
       }
     }
   }

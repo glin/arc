@@ -2974,6 +2974,30 @@ test('a limit on the longest merge fails a run past it, and the merge rows repor
   assert.deepEqual([held.regressed, held.candidate], [true, 120], 'the limit did not read the hold snapshot');
 });
 
+test('process start and scope rows appear in each sample and report without a margin', () => {
+  let clock = 0;
+  const counters = new PanelPerformanceCounters(0, 'process-start-rows', undefined, () => clock);
+  counters.recordWork('repositoryScope:host');
+  counters.recordWork('repositoryScope:worker', 4);
+  const began = counters.processStartBegan();
+  clock += 120;
+  counters.processStartEnded('agentChild', began);
+  const measures = soakMeasures({ counters: counters.snapshot() as any });
+  counters.dispose();
+  const rows = {
+    'repositoryScope:host': ['count', 1],
+    'repositoryScope:worker': ['count', 4],
+    'processStart:agentChild': ['count', 1],
+    'processStartMs:agentChild': ['time', 120],
+    'processStartMaxMs:agentChild': ['time', 120],
+  };
+  const compared = compareResults([runnerResult()], [runnerResult(measures)]);
+  for (const [name, [kind, value]] of Object.entries(rows)) {
+    const row = compared.find((measure) => measure.name === name);
+    assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
+  }
+});
+
 test('a run with no merge reports no merge row', () => {
   const measures = soakMeasures({ counters: { work: { catalogWalk: 1 } } });
   assert.deepEqual(
@@ -18363,7 +18387,7 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
 test('quiet polls record the host Git start of the scope as a step and count scope reads by route and outcome', async () => {
   const { start, poll, provider, counters, count } = settledPollHarness(
     { RepositoryScope, repositoryScopeRunner, nodeGitRunner },
-    ['createRepositoryScope', 'scopeGitRunner'],
+    ['createRepositoryScope', 'scopeGitRunner', 'processStartBegan', 'processStartEnded'],
   );
   const [folder] = provider.folders();
   const output = `worktree ${folder}\0HEAD a\0\0`;
@@ -18414,12 +18438,63 @@ test('quiet polls record the host Git start of the scope as a step and count sco
       'repositoryScope:expired': 1,
     });
     assert.equal(gauges.repositoryScopeWorkerGitStartMs, 9, 'the gauge did not hold the longest worker start');
+    assert.deepEqual(
+      [...Object.keys(work), ...Object.keys(gauges)].filter((name) => name.startsWith('processStart')),
+      [],
+      'the host Git start of the scope also counted as a process start',
+    );
     assert.ok(count('poll:quiet') > 0, 'no poll was quiet');
   } finally {
     hostStarts.mockRestore();
     syncBuiltinESMExports();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  }
+});
+
+test('host process starts give a count, a total and a longest time per caller, and a start of 100 ms is a largest host step', async () => {
+  let clock = 1_000;
+  const counters = new PanelPerformanceCounters(0, 'process-starts', undefined, () => clock);
+  const durations = [150, 20, 40];
+  const hostStarts = vi.spyOn(childProcessBuiltin, 'execFile').mockImplementation(((
+    _file: string,
+    _args: string[],
+    _options: unknown,
+    callback: (error: Error | null, stdout: string) => void,
+  ) => {
+    clock += durations.shift() ?? 0;
+    queueMicrotask(() => callback(null, ''));
+    return {};
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    const commits = nodeGitRunner(undefined, undefined, { recorder: counters, caller: 'commitRepositories' });
+    const setups = nodeGitRunner(undefined, undefined, { recorder: counters, caller: 'setupProjects' });
+    await commits.run('/repo', ['log']);
+    await commits.run('/repo', ['log']);
+    await setups.identity!('/repo');
+    // A named step of the same length stays below the floor of the other steps.
+    counters.hostStep('webviewPost:render', () => {
+      clock += 150;
+    });
+    const { work, gauges, largestHostSteps } = counters.snapshot();
+    const named = (record: Record<string, number>) =>
+      Object.fromEntries(Object.entries(record).filter(([name]) => name.startsWith('processStart')));
+    assert.deepEqual(named(work), {
+      'processStart:commitRepositories': 2,
+      'processStartMs:commitRepositories': 170,
+      'processStart:setupProjects': 1,
+      'processStartMs:setupProjects': 40,
+    });
+    assert.deepEqual(named(gauges), {
+      'processStartMaxMs:commitRepositories': 150,
+      'processStartMaxMs:setupProjects': 40,
+    });
+    assert.deepEqual(largestHostSteps, [{ name: 'processStart:commitRepositories', startMs: 1_000, durationMs: 150 }]);
+  } finally {
+    hostStarts.mockRestore();
+    syncBuiltinESMExports();
+    counters.dispose();
   }
 });
 

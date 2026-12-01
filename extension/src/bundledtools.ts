@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { ARC_IDENTITY } from './identity';
 import type { SessionSkillRelease } from './sessionskills';
+import type { ProcessStartSite } from './performancediagnostics';
 import { writeFileAtomically } from './atomicfile';
 import {
   acquireToolLock,
@@ -986,21 +987,29 @@ export class BundledTools {
   }
 }
 
-export function probeToolRuntime(runtime: string, environment?: NodeJS.ProcessEnv): string {
+// `starts` times the whole `node --version` run under the caller that it names, because the run blocks its thread.
+export function probeToolRuntime(runtime: string, environment?: NodeJS.ProcessEnv, starts?: ProcessStartSite): string {
   if (!path.isAbsolute(runtime) || !fs.existsSync(runtime) || !fs.statSync(runtime).isFile())
     throw new Error('Arc setup needs an absolute Node.js executable.');
-  const output = execFileSync(runtime, ['--version'], {
-    encoding: 'utf8',
-    timeout: 15_000,
-    maxBuffer: 4096,
-    windowsHide: true,
-    env: environment ?? {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: undefined,
-      NODE_OPTIONS: undefined,
-      NODE_PATH: undefined,
-    },
-  });
+  const env = environment ?? {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: undefined,
+    NODE_OPTIONS: undefined,
+    NODE_PATH: undefined,
+  };
+  const began = starts ? starts.recorder.processStartBegan() : 0;
+  let output: string;
+  try {
+    output = execFileSync(runtime, ['--version'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      maxBuffer: 4096,
+      windowsHide: true,
+      env,
+    });
+  } finally {
+    starts?.recorder.processStartEnded(starts.caller, began);
+  }
   const match = /^v(\d+)\.\d+\.\d+\s*$/.exec(output);
   if (!match || Number(match[1]) < 18)
     throw new Error('Arc setup needs Node.js 18 or later. Install Node.js, restart the editor, then retry.');
@@ -1022,7 +1031,10 @@ export function sessionHookEnvironment(
 }
 
 // One prepared child retains qualification while filesystem selection still runs at every boundary.
-export function sessionHookRuntime(): (env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform) => string {
+// `starts` times each probe of the runtime.
+export function sessionHookRuntime(
+  starts?: ProcessStartSite,
+): (env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform) => string {
   let qualified: { key: string; runtime: string } | undefined;
   return (env, cwd, platform) =>
     resolveToolRuntime(env, cwd, platform, true, (runtime, environment) => {
@@ -1036,7 +1048,7 @@ export function sessionHookRuntime(): (env: NodeJS.ProcessEnv, cwd: string, plat
       ]);
       if (qualified?.key !== key) {
         qualified = undefined;
-        const selected = probeToolRuntime(runtime, environment);
+        const selected = probeToolRuntime(runtime, environment, starts);
         qualified = { key, runtime: selected };
       }
       return qualified.runtime;

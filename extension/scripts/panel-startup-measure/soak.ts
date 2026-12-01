@@ -323,6 +323,11 @@ export const CAUSE_COUNTER_PREFIXES = [
   'poll:quiet',
 ] as const;
 
+// The work counters of the repository scope reads and of the process starts on the host thread. `repositoryScope:` and
+// `processStart:` names are counts, and `processStartMs:` names are times. Each one appears only when the snapshot holds
+// it. The gauges `processStartMaxMs:` pass through with every other gauge.
+export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart:', 'processStartMs:'] as const;
+
 // The discovery counters that name how each receipt scan opened, why relationship reads ran, and how many requests carried
 // the reference entries. A snapshot from a build that does not count one of them holds no value, so the comparison shows
 // "not reported".
@@ -410,7 +415,10 @@ export function soakMeasures(snapshot: {
   if (OPENING_READ_COUNTERS.some((name) => typeof work[name] === 'number'))
     for (const name of OPENING_READ_COUNTERS) out[name] = work[name] ?? 0;
   for (const [name, value] of Object.entries(work))
-    if (typeof value === 'number' && CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix)))
+    if (
+      typeof value === 'number' &&
+      [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES].some((prefix) => name.startsWith(prefix))
+    )
       out[name] = value;
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
     if (typeof value === 'number') out[name] = value;

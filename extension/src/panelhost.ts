@@ -1814,8 +1814,9 @@ export class PanelProvider implements vscode.Disposable {
   private canOpenCommit: boolean | null = null;
   private cache = new Map<string, CacheEntry>();
   // Background commit reads refresh affected turns without delaying the initial render.
-  private repositoryCommits = new RepositoryCommits(nodeGitRunner(), () =>
-    this.refreshFrom('repository-commits', true, true),
+  private repositoryCommits = new RepositoryCommits(
+    nodeGitRunner(undefined, undefined, { recorder: this, caller: 'repositoryCommits' }),
+    () => this.refreshFrom('repository-commits', true, true),
   );
   // The end of a round of checks requests a `commit-repositories` refresh. An unmerged refresh of that reason skips the
   // validation of proofs that went out of date. Capture and rebind still run. A request merged with another reason runs
@@ -1823,7 +1824,7 @@ export class PanelProvider implements vscode.Disposable {
   // Each saved row only marks the derived cache changed. The spaced redraw requests the checkpoint, so a busy cache lock
   // costs one write attempt for each redraw. The shutdown write saves a marked cache.
   private commitRepositories = new CommitRepositories(
-    nodeGitRunner(),
+    nodeGitRunner(undefined, undefined, { recorder: this, caller: 'commitRepositories' }),
     () => {
       this.checkpointDerivedCache();
       this.refreshFrom('commit-repositories', true, true);
@@ -2780,6 +2781,16 @@ export class PanelProvider implements vscode.Disposable {
   // Times one synchronous call on the host thread under a name.
   hostStep<T>(name: string, run: () => T): T {
     return timedHostStep(this.performanceCounters, name, run);
+  }
+
+  // Times a process start on the host thread. Both calls read the counters when they run, so a field initializer can
+  // pass the provider as the recorder of a start site.
+  processStartBegan(): number {
+    return this.performanceCounters?.processStartBegan?.() ?? 0;
+  }
+
+  processStartEnded(caller: string, began: number): void {
+    this.performanceCounters?.processStartEnded?.(caller, began);
   }
 
   private poll: ReturnType<typeof setInterval> | null = null;
