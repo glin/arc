@@ -38874,8 +38874,14 @@ test('activation disposes the provider and stops its loop delay timer after comm
     assert.equal(disposeCommand.mock.calls.length, 1);
     assert.ok(disposeCommand.mock.invocationCallOrder[0] < disposeContentProvider.mock.invocationCallOrder[0]);
     assert.ok(disposeContentProvider.mock.invocationCallOrder[0] < disposed.mock.invocationCallOrder[0]);
-    // The bound of the clean health wait ends with the clean publication.
+    // The bound of the clean health wait is the only timer left, and it ends with the clean publication.
     const health = (listener.mock.contexts[0] as { health?: HostHealth }).health;
+    assert.notEqual(
+      (health as unknown as { cleanBound: unknown } | undefined)?.cleanBound ?? null,
+      null,
+      'the disposal armed no bound of the clean wait',
+    );
+    assert.equal(vi.getTimerCount(), 1, 'activation left a timer besides the bound of the clean wait');
     await within(health?.written() ?? Promise.resolve(), 'the clean health publication never ended');
     assert.equal(vi.getTimerCount(), 0, 'activation left the loop delay timer running');
     assert.deepEqual(context.subscriptions, []);

@@ -30497,7 +30497,7 @@ for (const { arm, stat, scan } of promptAdmissionGaps)
     });
     provider.humanScans = new Map();
     provider.enumeratedAdmissionComplete = true;
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     const sessions = ['a', 'b'].map((id) => ({
       file: `projects/${id}.jsonl`,
@@ -30608,45 +30608,124 @@ test('a prompt pass times each slice between its waits as a step and adds the ti
   }
 });
 
-test('a prompt pass resumes in the turn of its wait, before a microtask that the wait queued after it', async () => {
-  const controller = new AbortController();
-  // The wait resolves, and then the refresh is aborted in a microtask queued after the resolution.
-  const immediate = globalThis.setImmediate;
-  globalThis.setImmediate = ((callback: (...args: unknown[]) => void, ...args: unknown[]) =>
-    immediate(() => {
-      callback(...args);
-      queueMicrotask(() => controller.abort());
-    })) as unknown as typeof setImmediate;
-  try {
-    const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
-      fs: { ...fs, statSync: () => ({ size: 1, mtimeMs: 1, dev: 1, ino: 1 }) },
-      humanPromptScanSteps: function* () {
-        yield 1;
-        return { bytes: 1, found: true, complete: true };
-      },
-      promptScanLists,
-    });
-    provider.humanScans = new Map();
-    // Each session counts two sources, so the bound of 32 sources makes the pass wait before the last of 17 sessions.
-    const sessions = Array.from({ length: 17 }, (_, index) => ({
-      file: `projects/${index}.jsonl`,
-      sessionId: `session-${index}`,
-      agent: 'claude',
-      size: 1,
-      mtimeMs: 1,
-      dev: 1,
-      ino: 1,
-    }));
-    const admitted = await within<unknown[]>(
-      provider.prepareHumanPrompts(sessions, true, controller.signal),
-      'the prompt pass never ended',
-    );
-    assert.equal(controller.signal.aborted, true, 'the pass never waited');
-    assert.equal(admitted.length, 17, 'the abort queued after the wait ran before the pass resumed');
-  } finally {
-    globalThis.setImmediate = immediate;
-  }
-});
+// Each wait site of the prompt pass, with sessions that reach that site once and no other. `failedStat` names a file whose
+// first stat fails, so it counts one source. `large` names a file whose first scan step reaches the read limit of a slice.
+// `before` describes the pass when it waits: whether a scan step was reading, and the file of the last stat.
+const promptWaitSites = [
+  {
+    site: 'before the stat of a session',
+    count: 17,
+    failedStat: null,
+    large: null,
+    before: { reading: false, lastStat: 'projects/15.jsonl' },
+  },
+  {
+    site: 'inside a scan',
+    count: 2,
+    failedStat: null,
+    large: 'projects/0.jsonl',
+    before: { reading: true, lastStat: 'projects/0.jsonl' },
+  },
+  {
+    site: 'after a scan',
+    count: 17,
+    failedStat: 'projects/0.jsonl',
+    large: null,
+    before: { reading: false, lastStat: 'projects/16.jsonl' },
+  },
+] as const;
+
+test.each(promptWaitSites)(
+  'a prompt pass resumes at its wait $site in the turn of the wait and starts its next slice there',
+  async ({ count, failedStat, large, before }) => {
+    let clock = 0;
+    let reading = false;
+    let lastStat = '';
+    const waits: { reading: boolean; lastStat: string }[] = [];
+    const slices: number[] = [];
+    const controller = new AbortController();
+    let spy: { mockRestore(): void } | undefined;
+    // The wait advances the counters clock by 1 000 ms and resolves. Then a microtask queued after the resolution aborts
+    // the refresh.
+    const immediate = globalThis.setImmediate;
+    globalThis.setImmediate = ((callback: (...args: unknown[]) => void, ...args: unknown[]) => {
+      waits.push({ reading, lastStat });
+      return immediate(() => {
+        clock += 1_000;
+        callback(...args);
+        queueMicrotask(() => controller.abort());
+      });
+    }) as unknown as typeof setImmediate;
+    try {
+      // Each file stat takes 2 ms on the counters clock, and each scan step takes 3 ms.
+      const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
+        fs: {
+          ...fs,
+          statSync: (file: string) => {
+            clock += 2;
+            if (file === failedStat && lastStat !== file) {
+              lastStat = file;
+              throw Object.assign(new Error('refused stat'), { code: 'EACCES' });
+            }
+            lastStat = file;
+            return { size: 1, mtimeMs: 1, dev: 1, ino: 1 };
+          },
+        },
+        humanPromptScanSteps: function* (file: string) {
+          clock += 3;
+          reading = true;
+          yield file === large ? 256 * 1024 : 1;
+          reading = false;
+          clock += 3;
+          return { bytes: 1, found: true, complete: true };
+        },
+        promptScanLists,
+      });
+      provider.humanScans = new Map();
+      const counters = caseCounters(new PanelPerformanceCounters(0, 'prompt-resume', undefined, () => clock));
+      provider.performanceCounters = counters;
+      const record = counters.hostStepSince.bind(counters);
+      spy = vi.spyOn(counters, 'hostStepSince').mockImplementation((name: string, startedAt: number) => {
+        slices.push(clock - startedAt);
+        record(name, startedAt);
+      });
+      const sessions = Array.from({ length: count }, (_, index) => ({
+        file: `projects/${index}.jsonl`,
+        sessionId: `session-${index}`,
+        agent: 'claude',
+        size: 1,
+        mtimeMs: 1,
+        dev: 1,
+        ino: 1,
+      }));
+      const admitted = await within<unknown[]>(
+        provider.prepareHumanPrompts(sessions, true, controller.signal),
+        'the prompt pass never ended',
+      );
+      assert.deepEqual(waits, [before], 'the pass did not wait once at its site');
+      assert.equal(controller.signal.aborted, true, 'the wait never resolved');
+      assert.equal(
+        admitted.length,
+        failedStat ? count - 1 : count,
+        'the abort queued after the wait ran before the pass resumed',
+      );
+      // Two stats and two scan steps of each session, and one stat of the file whose stat fails.
+      assert.equal(
+        slices.reduce((total, durationMs) => total + durationMs, 0),
+        (failedStat ? count - 1 : count) * (2 * 2 + 2 * 3) + (failedStat ? 2 : 0),
+        'the slices do not hold all the synchronous work of the pass',
+      );
+      assert.deepEqual(
+        slices.filter((durationMs) => durationMs >= 1_000),
+        [],
+        'a slice spans the wait of the pass',
+      );
+    } finally {
+      globalThis.setImmediate = immediate;
+      spy?.mockRestore();
+    }
+  },
+);
 
 // Replaces the harness's inert ledger save with the production save methods and scheduler.
 function useLedgerSave(provider: any): void {
