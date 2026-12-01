@@ -343,6 +343,8 @@ export class HostHealth {
   private cleanEnded!: () => void;
   // Settles when the writer ends the publication of the clean snapshot, with success or failure.
   private readonly cleanPublished = new Promise<void>((resolve) => (this.cleanEnded = resolve));
+  // The bound that `dispose` arms when it offers the clean snapshot.
+  private cleanBound: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private journalFailed = false;
@@ -576,10 +578,14 @@ export class HostHealth {
     return this.flushed;
   }
 
-  // Settles when the writer ends the publication of the clean snapshot, or `boundMs` after this call.
+  // Settles when the writer ends the publication of the clean snapshot, or HOST_HEALTH_CLOSE_MS after `dispose` offers it.
+  // The bound of `boundMs` from this call ends the wait only when `dispose` has not run before it fires. Synchronous work
+  // can delay that bound past a later `dispose`, and the bound of `dispose` then ends the wait.
   closed(boundMs = HOST_HEALTH_CLOSE_MS): Promise<void> {
     return new Promise((resolve) => {
-      const bound = setTimeout(resolve, boundMs);
+      const bound = setTimeout(() => {
+        if (!this.clean) resolve();
+      }, boundMs);
       bound.unref?.();
       void this.cleanPublished.then(() => {
         clearTimeout(bound);
@@ -686,8 +692,17 @@ export class HostHealth {
     if (text === null) this.cleanEnded();
     else {
       this.cleanText = text;
+      // The clean wait ends at this bound when the writer has not ended the publication by then.
+      this.cleanBound = setTimeout(() => this.endClean(), HOST_HEALTH_CLOSE_MS);
+      this.cleanBound.unref?.();
       this.offer(text);
     }
+  }
+
+  private endClean(): void {
+    if (this.cleanBound) clearTimeout(this.cleanBound);
+    this.cleanBound = null;
+    this.cleanEnded();
   }
 
   // Keeps only the newest waiting text. One publication runs at a time.
@@ -719,7 +734,7 @@ export class HostHealth {
           this.ioFailures++;
           this.stopped = true;
         } finally {
-          if (taken === this.cleanText) this.cleanEnded();
+          if (taken === this.cleanText) this.endClean();
         }
       }
     } finally {
