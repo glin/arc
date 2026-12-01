@@ -357,6 +357,8 @@ export const LOOP_DELAY_KEPT = 5;
 export const LOOP_DELAY_REASONS = 8;
 // A late tick keeps at most this many of the longest host steps that ended while it was overdue.
 export const LOOP_DELAY_STEPS = 4;
+// A late tick sums at most this many step names, and the steps of further names under `other`.
+export const LOOP_DELAY_STEP_NAMES = 32;
 export const HOST_STEP_FLOOR_MS = 500;
 // A process start enters `largestHostSteps` at a lower floor, because a start of 100 ms already holds the host thread.
 export const PROCESS_START_STEP_FLOOR_MS = 100;
@@ -1071,6 +1073,8 @@ export class PanelPerformanceCounters {
   // its wait to `workerMessageWaitMs:<kind>` and raises the gauge `workerMessageWaitMaxMs:<kind>`. `bytes` raises the
   // gauge `workerMessageBytesMax:<kind>`. A negative wait records as 0 and counts under `workerMessageWaitSkew`.
   recordWorkerWait(kind: string, postedAt: number, arrivedAt: number, bytes: number | null): void {
+    // One clock read before the counter updates decides whether the message arrived while a tick was overdue.
+    const now = this.now();
     let waitMs = arrivedAt - postedAt;
     if (!(waitMs >= 0)) {
       waitMs = 0;
@@ -1094,7 +1098,7 @@ export class PanelPerformanceCounters {
     }
     if (
       this.loopTimer &&
-      this.now() > this.loopTickAt + LOOP_DELAY_PERIOD_MS &&
+      now > this.loopTickAt + LOOP_DELAY_PERIOD_MS &&
       !(this.overdueWorkerWait && this.overdueWorkerWait.waitMs >= waitMs)
     )
       this.overdueWorkerWait = { waitMs, kind };
@@ -1106,11 +1110,14 @@ export class PanelPerformanceCounters {
       this.overdueStepCount++;
       this.overdueStepTotalMs += durationMs;
       this.noteOverdueStep(name, durationMs);
-      const named = this.overdueStepNames.get(name);
+      // A new name past the bound counts under `other`, because a webview message type is part of its step name.
+      const key =
+        this.overdueStepNames.size >= LOOP_DELAY_STEP_NAMES && !this.overdueStepNames.has(name) ? 'other' : name;
+      const named = this.overdueStepNames.get(key);
       if (named) {
         named.count++;
         named.totalMs += durationMs;
-      } else this.overdueStepNames.set(name, { count: 1, totalMs: durationMs });
+      } else this.overdueStepNames.set(key, { count: 1, totalMs: durationMs });
     }
     if (durationMs >= floorMs) {
       this.largestSteps.push({ name, startMs: started, durationMs });
