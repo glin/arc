@@ -610,6 +610,73 @@ test('the bound from the offer of the clean snapshot ends the clean wait when th
   }
 });
 
+test('a renewal of the clean bound gives the clean wait a full bound from the renewal', async () => {
+  const close: SlowClose = { settled: false };
+  let caseFailed = false;
+  try {
+    const { health, rename, closing } = await slowClose('host-health-renewed-close', close);
+    await within(rename.called, 'the clean publication never renamed to the snapshot');
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    health.renewCleanBound();
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    assert.equal(close.settled, false, 'the clean wait ended before its bound from the renewal');
+    rename.release();
+    await within(closing, 'the clean wait never ended after the rename');
+    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
+  } finally {
+    await endCase(caseFailed, () => endSlowClose(close));
+  }
+});
+
+test('a renewal of the clean bound arms no timer before the offer, after the clean publication or without a clean text', async () => {
+  vi.useFakeTimers();
+  let caseFailed = false;
+  let health: HostHealth | undefined;
+  let unbuilt: HostHealth | undefined;
+  let unreadable = false;
+  try {
+    const recorder = (health = new HostHealth({
+      directory: tempDir('host-health-renewal-states'),
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    }));
+    // The interval of the samples runs.
+    assert.equal(vi.getTimerCount(), 1);
+    recorder.renewCleanBound();
+    assert.equal(vi.getTimerCount(), 1, 'a renewal before the offer armed a timer');
+    recorder.dispose();
+    await within(recorder.written(), 'the clean publication never ended');
+    assert.equal(vi.getTimerCount(), 0, 'the end of the clean publication left a timer');
+    recorder.renewCleanBound();
+    assert.equal(vi.getTimerCount(), 0, 'a renewal after the clean publication armed a timer');
+    // A count that JSON cannot hold leaves the recorder without a clean text.
+    const empty = (unbuilt = new HostHealth({
+      directory: tempDir('host-health-renewal-unbuilt'),
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+      counts: () => ({
+        attached: 1,
+        ready: 1,
+        retainedTabs: 1,
+        panels: unreadable ? [{ id: 1, ready: 1n as never, sent: 0, ack: 0 }] : [],
+      }),
+    }));
+    unreadable = true;
+    empty.dispose();
+    assert.equal(vi.getTimerCount(), 0, 'a disposal without a clean text armed a timer');
+    empty.renewCleanBound();
+    assert.equal(vi.getTimerCount(), 0, 'a renewal without a clean text armed a timer');
+  } catch (error) {
+    caseFailed = true;
+    throw error;
+  } finally {
+    await endCase(caseFailed, () => closeHealth(health, unbuilt));
+  }
+});
+
 test('the clean health wait ends at its own bound when the recorder is never disposed', async () => {
   vi.useFakeTimers();
   let caseFailed = false;

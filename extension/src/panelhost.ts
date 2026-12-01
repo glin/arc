@@ -4519,9 +4519,12 @@ export class PanelProvider implements vscode.Disposable {
     // The partition closes once, when the last of the two waits ends.
     const release = () => {
       if (--holds > 0) return;
+      // These writes can block the host thread for seconds after the offer of the clean health snapshot, so the bound of
+      // the clean wait starts again after them while that publication runs.
       const flush = () => {
         this.writeShutdownLedger();
         if (seedPending) this.publishShutdownMigration();
+        this.health?.renewCleanBound();
       };
       if (cache) cache.close(flush);
       else flush();
@@ -4616,7 +4619,8 @@ export class PanelProvider implements vscode.Disposable {
   // Settles when three waits end. The first is the shutdown save of the opening records, which ends at the latest
   // CODEX_OPENINGS_SHUTDOWN_MS after the shutdown or after this call. The second is the final ledger write, which ends at
   // the latest SPEND_LEDGER_SHUTDOWN_MS after the shutdown or after this call. The third is the publication of the clean
-  // health snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after the shutdown offers it. When a bound of
+  // health snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after the shutdown offers it. Final ledger writes that
+  // run after that offer start this bound again when they end, while the publication runs. When a bound of
   // HOST_HEALTH_CLOSE_MS from this call fires before the shutdown, the wait ends then.
   closed(): Promise<void> {
     const shutdown = this.shutdownSave();
