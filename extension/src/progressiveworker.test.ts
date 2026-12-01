@@ -711,13 +711,20 @@ const fileCallProbe = (id: string) =>
 
 // What a settled reply of a fresh worker shows a reader of the session list: the links, the child rows, the dispatched figures
 // and whether the reply settles and proves the store. `indexed` names the launches whose keys the worker writes before it
-// stops. With `indexing`, the worker stops only after the indexing of the reply reached its end. `code` runs before the
-// worker source, and `heard` receives what it posts.
+// stops. With `indexing`, the worker stops only after the indexing of the reply reached its end. With `firstSettled`, the view
+// shows the first complete reply with settled membership. `code` runs before the worker source, and `heard` receives what it
+// posts.
 async function settledReceiptView(
   home: string,
   catalog: import('./transcript').SessionFile[],
   roots: string[],
-  options: { indexed?: string[]; indexing?: true; code?: string; heard?: (message: string) => void } = {},
+  options: {
+    indexed?: string[];
+    indexing?: true;
+    firstSettled?: true;
+    code?: string;
+    heard?: (message: string) => void;
+  } = {},
 ) {
   const worker = new ProgressiveWorker(
     `process.env.ARC_HOME=${JSON.stringify(home)};${quietReceiptClock()}${options.code ?? ''}` + source,
@@ -725,7 +732,7 @@ async function settledReceiptView(
     options.heard,
   );
   try {
-    const { result, counts } = await settledReceiptReply(worker, catalog, roots, 1);
+    const { result, counts } = await settledReceiptReply(worker, catalog, roots, 1, options.firstSettled);
     if (options.indexed) await indexedReceiptKeys(home, options.indexed);
     // A continuation of the settled reply can already count the indexing.
     if (options.indexing) await indexingEnd(worker, catalog, roots, 1, 1 - counts.receiptKeyIndexings);
@@ -747,12 +754,14 @@ async function settledReceiptView(
   }
 }
 // The complete reply of a discovery pass for `roots`, with the receipt counts of every reply of the pass, since a pass can
-// take more than one reply.
+// take more than one reply. With `firstSettled`, a complete reply with settled membership ends the pass even when it asks for
+// more spend work, because each further request of the pass is a full discovery request.
 async function settledReceiptReply(
   worker: ProgressiveWorker,
   catalog: import('./transcript').SessionFile[],
   roots: string[],
   generation: number,
+  firstSettled = false,
 ) {
   const request = { kind: 'claude-children' as const, parents: catalog, catalog, repositoryRoots: roots };
   const counts = {
@@ -767,7 +776,12 @@ async function settledReceiptReply(
     result = await worker.run(request, generation, new AbortController().signal);
     const charges = (result?.value as { charges?: Partial<typeof counts> } | undefined)?.charges;
     for (const key of Object.keys(counts) as Array<keyof typeof counts>) counts[key] += charges?.[key] ?? 0;
-    if (result?.value.kind === 'claude-children' && result.value.continuation) continue;
+    if (
+      result?.value.kind === 'claude-children' &&
+      result.value.continuation &&
+      !(firstSettled && result.value.membershipSettled)
+    )
+      continue;
     if (result?.value.kind !== 'claude-children-progress') break;
   }
   if (result?.value.kind !== 'claude-children') throw new Error('Discovery did not complete');
@@ -887,6 +901,7 @@ test('a launch that the key index lacks is read in full and gets its entry', asy
   const two = twoRepositoryReceipts('receipt-keys-unknown-');
   const { result, counts } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
     indexed: [two.launchA, two.launchB],
+    firstSettled: true,
   });
   assert.deepEqual(
     receiptParents(result.references),
@@ -903,6 +918,37 @@ test('a launch that the key index lacks is read in full and gets its entry', asy
   };
   assert.deepEqual(paths(two.launchA), [keyForm(two.a), keyForm(two.a), writtenKeyPath(two.a, process.platform)]);
   assert.deepEqual(paths(two.launchB), [keyForm(two.b), keyForm(two.b), writtenKeyPath(two.b, process.platform)]);
+});
+
+// Worker code whose monotonic clock moves 16 ms at each reading inside a Codex spend read. The first read then spends the
+// budget of its request, and the read of the next dispatched session waits for a later request.
+const slowSpendRead =
+  `{const realNow=performance.now.bind(performance);let skew=0;performance.now=()=>{` +
+  `if(String(new Error().stack).includes('readCodexDispatchedSpendQuantum'))skew+=16;return realNow()+skew};}`;
+
+test('a reply that asks for more spend work keeps the link of an unknown launch, and a full request after its indexing skips it', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-unknown-slow-');
+  const worker = new ProgressiveWorker(
+    `process.env.ARC_HOME=${JSON.stringify(two.fx.home)};${quietReceiptClock()}${slowSpendRead}` + source,
+  );
+  try {
+    const first = await settledReceiptReply(worker, two.catalog, [two.a], 1, true);
+    assert.equal(first.result.value.continuation, true, 'the first spend read stayed inside its budget');
+    assert.deepEqual(
+      receiptParents(first.result.value.references),
+      [
+        [two.inA.sessionId, two.fx.parent.sessionId],
+        [two.inB.sessionId, two.fx.parent.sessionId],
+      ].sort(),
+    );
+    await indexedReceiptKeys(two.fx.home, [two.launchA, two.launchB]);
+    // The index places the launch of b outside the scope, so the next full request of the same worker skips it.
+    const second = await settledReceiptReply(worker, two.catalog, [two.a], 2, true);
+    assert.deepEqual(receiptParents(second.result.value.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
+    assert.equal(second.counts.receiptLaunchesSkippedByScope, 1);
+  } finally {
+    worker.stop();
+  }
 });
 
 test('once the key index holds two repositories, a scan of one makes no file call on the launch of the other', async () => {
