@@ -2949,8 +2949,6 @@ export class PanelProvider implements vscode.Disposable {
   private shutdownLedgerEntries?: SpendLedgerSaveEntry[];
   // True when a ledger save whose rename has started holds the final ledger writes at the shutdown.
   private shutdownLedgerWaits?: boolean;
-  // The ledger that the shutdown writes no more, because its bound passed while a rename of it was pending.
-  private shutdownLedgerDropped?: string | null;
   private projectSpendRailOwed = false;
   private projectSpendIndexing = false;
   private projectSpendCostQueue: string[] | null = null;
@@ -4486,13 +4484,16 @@ export class PanelProvider implements vscode.Disposable {
       }
     };
     // A migration that waits for its opening seed publishes after the shutdown save of the opening records, so the cache
-    // partition closes after that save.
-    const seedPending = this.derivedMigrationNeedsOpenings && this.codexOpenings?.seedPersisted === false;
-    // A ledger save whose rename has started holds the final ledger writes until that rename settles or the bound of the
-    // final ledger write passes, so the cache partition closes after that too. A bound that `closed` armed can pass
-    // before a rename starts. A rename that is pending here then gets a bound of its own from the shutdown.
+    // partition closes after that save. A wait whose bound already passed holds nothing.
+    const seedPending =
+      this.derivedMigrationNeedsOpenings &&
+      this.codexOpenings?.seedPersisted === false &&
+      this.shutdownSaveState?.over !== true;
+    // An outstanding ledger rename holds the final ledger writes until that rename settles or the bound of the final
+    // ledger write passes, so the cache partition closes after that too. A bound that `closed` armed can pass before this
+    // rename starts. The rename then gets a bound of its own from the shutdown.
     const queue = this.spendLedgerSaves;
-    const ledgerHeld = queue?.submitted === true && queue.runningTarget !== this.shutdownLedgerDropped;
+    const ledgerHeld = queue?.submitted === true;
     if (ledgerHeld && this.shutdownLedgerState?.over) this.shutdownLedgerState = undefined;
     const ledger = this.shutdownLedger();
     const cache = this.workspaceCache;
@@ -4563,7 +4564,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The final ledger write of the shutdown. `over` turns true when it ends or when its bound passes.
-  private shutdownLedgerState?: { promise: Promise<void>; over: boolean; arm(): void; end(bound?: boolean): void };
+  private shutdownLedgerState?: { promise: Promise<void>; over: boolean; arm(): void; end(): void };
   // Runs once when the final ledger write ends or its bound passes, before `closed` settles.
   private afterShutdownLedger?: () => void;
 
@@ -4576,19 +4577,12 @@ export class PanelProvider implements vscode.Disposable {
       over: false,
       arm: () => {
         if (bound || state.over) return;
-        bound = setTimeout(() => state.end(true), SPEND_LEDGER_SHUTDOWN_MS);
+        bound = setTimeout(state.end, SPEND_LEDGER_SHUTDOWN_MS);
       },
-      end: (passed = false) => {
+      end: () => {
         if (state.over) return;
         state.over = true;
         if (bound) clearTimeout(bound);
-        // A write after the bound can land before the pending rename and lose to its older bytes, so the shutdown writes
-        // nothing more to that ledger. The next start indexes the difference again from the transcripts.
-        const queue = this.spendLedgerSaves;
-        if (passed && queue?.submitted) {
-          this.shutdownLedgerDropped = queue.runningTarget;
-          this.diagnostics.warn('projectSpendShutdownSaveDropped', { boundMs: SPEND_LEDGER_SHUTDOWN_MS });
-        }
         const after = this.afterShutdownLedger;
         this.afterShutdownLedger = undefined;
         try {
@@ -15766,17 +15760,24 @@ export class PanelProvider implements vscode.Disposable {
   // The queue of ledger saves, created at the first save.
   private projectSpendSaveQueue(): SpendLedgerSaveQueue {
     return (this.spendLedgerSaves ??= new SpendLedgerSaveQueue({
-      save: (entry, signal, submitted, meter) => {
+      save: (entry, signal, rename, meter) => {
         entry.health = this.health?.begin('ledgerSave');
         return saveSpendLedgerAsync(entry.directory, entry.workspace, entry.snapshot, {
           signal,
-          submitted,
+          ...rename,
           meter,
           check: entry.check,
           step: (run) => timedHostStep(this.performanceCounters, 'spendLedgerSaveSlice', run),
         });
       },
       settled: (entry, outcome) => this.projectSpendSaveSettled(entry, outcome),
+      // A rename that fails while the shutdown waits for it leaves its lists to the final writes, unless a newer final
+      // write of its ledger follows. The cleanup of its temporary does not delay this.
+      renameFailed: (entry) => {
+        if (!this.disposed || !this.shutdownLedgerWaits || this.shutdownLedgerState?.over !== false) return;
+        const entries = (this.shutdownLedgerEntries ??= []);
+        if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
+      },
       marked: (reason) => this.commitProjectSpendCheckpoint(reason),
       failed: (error) =>
         this.diagnostics.warn('projectSpendSaveCallbackFailed', {
@@ -15850,11 +15851,10 @@ export class PanelProvider implements vscode.Disposable {
         const since = entry.owedSince ?? Date.now();
         this.projectSpendSaveOwedSince = Math.min(since, this.projectSpendSaveOwedSince ?? since);
         this.retryProjectSpendSave();
-      } else if (this.disposed && this.shutdownLedgerWaits && this.shutdownLedgerState?.over === false) {
-        // A rename that fails while the shutdown waits for it leaves its lists to the final writes, unless a newer final
-        // write of its ledger follows.
-        const entries = (this.shutdownLedgerEntries ??= []);
-        if (!entries.some((other) => other.target === entry.target)) entries.unshift(entry);
+      } else if (!this.disposed && entry.reason !== 'flush' && !this.spendLedgerSaves?.queued(entry.target)) {
+        // A save of a workspace that the window left can fail after the change, when no newer lists of it wait. Its
+        // lists then write once as a flush of that workspace, and a failed flush does not retry.
+        this.projectSpendSaveQueue().enqueue({ ...entry, reason: 'flush', meter: undefined, health: undefined });
       }
     } else if (outcome.status === 'saved' && current && !this.projectSpendSaveOwed) {
       this.projectSpendSaveOwedSince = null;
@@ -15863,17 +15863,23 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Writes the final ledger saves of the shutdown in order, in one synchronous run inside the partition close. The entries
-  // come in the order of their lists, so only the last entry of each ledger writes.
+  // come in the order of their lists, so only the last entry of each ledger writes. A ledger whose rename is outstanding
+  // at this moment gets no write, because the write can land before that rename and lose to its older bytes. The next
+  // start then indexes the difference again from the transcripts.
   private writeShutdownLedger(): void {
     const entries = this.shutdownLedgerEntries ?? [];
     this.shutdownLedgerEntries = undefined;
     const newest = new Map(entries.map((entry) => [entry.target, entry]));
+    const queue = this.spendLedgerSaves;
     const flushing = this.cacheShutdownFlushing;
     this.cacheShutdownFlushing = true;
     try {
-      for (const entry of entries)
-        if (newest.get(entry.target) === entry && entry.target !== this.shutdownLedgerDropped)
-          this.writeProjectSpendLedger(entry);
+      for (const entry of entries) {
+        if (newest.get(entry.target) !== entry) continue;
+        if (queue?.submitted && queue.runningTarget === entry.target)
+          this.diagnostics.warn('projectSpendShutdownSaveDropped', { boundMs: SPEND_LEDGER_SHUTDOWN_MS });
+        else this.writeProjectSpendLedger(entry);
+      }
     } finally {
       this.cacheShutdownFlushing = flushing;
     }
