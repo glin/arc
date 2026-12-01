@@ -465,6 +465,69 @@ test('a health sample whose counts dispose the recorder leaves the clean snapsho
   }
 });
 
+test('a disposal from the counts of the clean snapshot offers one clean snapshot and keeps the bound from the offer', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-dispose-in-clean');
+  let clock = 0;
+  let disposals = 0;
+  let caseFailed = false;
+  let health: HostHealth | undefined;
+  let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
+  let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
+  try {
+    const recorder: HostHealth = (health = new HostHealth({
+      directory,
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+      now: () => clock,
+      // The counts of the clean snapshot dispose the recorder a second time, and the rest of the clean snapshot then takes
+      // half the bound.
+      counts: () => {
+        if (disposals === 1) {
+          disposals++;
+          recorder.dispose();
+          clock += HOST_HEALTH_CLOSE_MS / 2;
+          vi.advanceTimersByTime(HOST_HEALTH_CLOSE_MS / 2);
+        }
+        return { attached: 1, ready: 1, retainedTabs: 1, panels: [] };
+      },
+    }));
+    const held = (rename = await holdRename(recorder.file));
+    files = await immediateFileCalls(directory, ['mkdir', 'writeFile']);
+    const writes = vi.mocked(fs.promises.writeFile);
+    writes.mockClear();
+    const timers = vi.getTimerCount();
+    disposals = 1;
+    recorder.dispose();
+    assert.equal(disposals, 2, 'the counts of the clean snapshot never disposed the recorder');
+    // The interval of the samples stops, and the bound from the offer is the only new timer.
+    assert.equal(vi.getTimerCount(), timers, 'the second disposal armed a second bound');
+    let settled = false;
+    const closing = recorder.closed().then(() => (settled = true));
+    await within(held.called, 'the clean publication never renamed to the snapshot');
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    assert.equal(settled, false, 'the clean wait ended before its bound from the offer');
+    held.release();
+    await within(closing, 'the clean wait never ended after the rename');
+    assert.equal(JSON.parse(fs.readFileSync(recorder.file, 'utf8')).termination, 'clean');
+    assert.equal(
+      writes.mock.calls.filter(([file]) => file === `${recorder.file}.next`).length,
+      1,
+      'the second disposal offered a second clean snapshot',
+    );
+  } catch (error) {
+    caseFailed = true;
+    throw error;
+  } finally {
+    await endCase(caseFailed, () => {
+      rename?.release();
+      rename?.spy.mockRestore();
+      files?.restore();
+      return closeHealth(health);
+    });
+  }
+});
+
 test('the clean health snapshot counts a publication that failed after disposal', async () => {
   vi.useFakeTimers();
   const directory = tempDir('host-health-clean-failure');
