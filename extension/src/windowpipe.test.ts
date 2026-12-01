@@ -10,6 +10,7 @@ import {
   PipeBridge,
   compileWindowsPipe,
   reportWindowTransport,
+  startBridgeProcess,
   windowTransportErrorCode,
   type WindowTransportRecord,
   type WindowTransportSink,
@@ -264,6 +265,48 @@ test('compiler termination and setup rejection retain reason, operation and exit
     }) as never),
   );
   assert.deepEqual(records, [{ reason: 'setupRejected', stage: 'identity', errorCode: 'EACCES' }]);
+});
+
+// A recorder that keeps the caller and the start reading of each process start, with a clock that moves 1 ms each reading.
+function startRecorder() {
+  let clock = 0;
+  const starts: [string, number][] = [];
+  return {
+    starts,
+    recorder: {
+      processStartBegan: () => ++clock,
+      processStartEnded: (caller: string, began: number) => starts.push([caller, began]),
+    },
+  };
+}
+
+test('the bridge start and each start of a bridge compile count under their own callers', async () => {
+  const { starts, recorder } = startRecorder();
+  const { child } = bridgeFixture();
+  const launch = vi.fn<() => ChildProcessWithoutNullStreams>(() => child as unknown as ChildProcessWithoutNullStreams);
+  assert.equal(startBridgeProcess('bridge.exe', launch as never, recorder), child);
+  assert.deepEqual(launch.mock.calls[0], ['bridge.exe', [], { windowsHide: true, stdio: 'pipe' }] as never);
+  assert.deepEqual(starts, [['windowBridge', 1]]);
+  starts.length = 0;
+  const compiler = bridgeFixture().child;
+  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => ({
+    stdout: 'S-1-5-21-123',
+    stderr: '',
+  }));
+  const compiling = vi.fn<() => ChildProcessWithoutNullStreams>(
+    () => compiler as unknown as ChildProcessWithoutNullStreams,
+  );
+  const pending = compileWindowsPipe(undefined, run as never, compiling as never, recorder);
+  const rejected = assert.rejects(pending);
+  await vi.waitFor(() => assert.equal(compiling.mock.calls.length, 1));
+  compiler.emit('close', 23, null);
+  await rejected;
+  // The identity read, the permission change and the compiler each start one process.
+  assert.deepEqual(starts, [
+    ['windowBridgeCompile', 2],
+    ['windowBridgeCompile', 3],
+    ['windowBridgeCompile', 4],
+  ]);
 });
 
 test.skipIf(process.platform !== 'win32')(

@@ -58,6 +58,7 @@ import {
   pickedModel,
   renameAgentSession,
   spawnCli,
+  cliSpawner,
   unstartable,
   withDeadline,
   OPENING_DEADLINE_MS,
@@ -78,6 +79,36 @@ test('measurement windows refuse agent processes before launch', { tags: ['subpr
     else process.env.ARC_MEASURE_BLOCK_AGENTS = previous;
   }
 });
+
+test('an agent child start counts the spawn call under the caller of its spawner', () => {
+  vi.stubEnv('ARC_MEASURE_BLOCK_AGENTS', undefined);
+  let clock = 1_000;
+  const counters = new PanelPerformanceCounters(0, 'agent-starts', undefined, () => clock);
+  const child = { pid: 7 };
+  const spawned = vi.spyOn(childProcessBuiltin, 'spawn').mockImplementation((() => {
+    clock += 120;
+    return child;
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    const cli = { directory: 'Arc bin', editorExecutable: process.execPath, windowId: null };
+    const spawner = arcCliSpawner(() => cli, cliSpawner({ recorder: counters, caller: 'agentChild' }));
+    assert.equal(spawner(process.execPath, [], tempDir('arc-agent-start-'), {}, 'claude'), child);
+    assert.equal(spawned.mock.calls.length, 1);
+    const { work, gauges, largestHostSteps } = counters.snapshot();
+    assert.deepEqual(
+      [work['processStart:agentChild'], work['processStartMs:agentChild'], gauges['processStartMaxMs:agentChild']],
+      [1, 120, 120],
+    );
+    assert.deepEqual(largestHostSteps, [{ name: 'processStart:agentChild', startMs: 1_000, durationMs: 120 }]);
+  } finally {
+    spawned.mockRestore();
+    syncBuiltinESMExports();
+    counters.dispose();
+    vi.unstubAllEnvs();
+  }
+});
+
 import { ClaudeWire, CONTROL_DEADLINE_MS, spawnArgs, type PermissionMode } from './claudewire.ts';
 import {
   admitClaudeSessionComponents,
@@ -90,6 +121,7 @@ import {
 } from './sessionskills';
 import { createDiagnosticsLog } from './diagnosticslog';
 import { sessionHookEnvironment, sessionHookRuntime } from './bundledtools';
+import { PanelPerformanceCounters } from './performancediagnostics';
 import {
   CompactHost,
   promptAsReader,
@@ -7378,11 +7410,17 @@ test('each agent session receives its own launch token, and the host finds a liv
 
 test('the extension binds its packaged CLI and current window to every child entry point', () => {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  // Each spawner also names the caller that its process starts count under.
+  sourceMatch(source, /const cliEnvironment = \(\) => privateTools\.current\(channel\?\.windowId \?\? null\);/);
   sourceMatch(
     source,
-    /const spawner = arcCliSpawner\(\(\) => privateTools\.current\(channel\?\.windowId \?\? null\)\)/,
+    /const spawner = arcCliSpawner\(cliEnvironment, cliSpawner\(\{ recorder: processStarts, caller: 'idleChild' \}\)\)/,
   );
-  sourceMatch(source, /const host = new AgentHost\(\{[\s\S]*?spawner,/);
+  sourceMatch(
+    source,
+    /const host = new AgentHost\(\{[\s\S]*?spawner: arcCliSpawner\(cliEnvironment, cliSpawner\(\{ recorder: panel, caller: 'agentChild' \}\)\),/,
+  );
+  sourceMatch(source, /hookRuntimeStarts: \{ recorder: processStarts, caller: 'hookRuntimeProbe' \}/);
   for (const helper of ['askIdle', 'askIdleMcp', 'askIdleMcpChange', 'askIdleDefaults'])
     sourceMatch(source, new RegExp(helper + '\\(plan, spawner(?:[,\\)])'));
 });
@@ -14564,11 +14602,17 @@ test.each([
             return { event, provider, stage, withheld, error, check, cwd };
           })
       : [];
+  // Each probe of the hook runtime counts as a process start of the probe caller.
+  const probes: string[] = [];
+  const hookRuntimeStarts = {
+    recorder: { processStartBegan: () => 0, processStartEnded: (caller: string) => probes.push(caller) },
+    caller: 'hookRuntimeProbe',
+  };
   const launch = (withheld: (record: SessionComponentsWithheld) => void) => ({
     ...CLAUDE,
     leadingArgs: ['--model', 'sonnet'],
     env: {},
-    sessionSkills: { current: () => release, withheld },
+    sessionSkills: { current: () => release, withheld, hookRuntimeStarts },
   });
   const plan = build(launch(sessionComponentsDiagnostics(log, (write) => write())), options);
   const prepared = plan.prepare!();
@@ -14675,6 +14719,7 @@ test.each([
     });
   } else await driver.prompt('ordinary work');
   assert.equal(version.mock.calls.length, initialChecks + (kind === 'runtime-change' ? 1 : 0));
+  assert.deepEqual(probes, Array(version.mock.calls.length).fill('hookRuntimeProbe'));
   assert.equal(sent.filter((message) => message.type === 'user').length, kind === 'running-refusal' ? 0 : 1);
   assert.equal(
     sent.filter((message) => message.request?.subtype === 'get_settings').length,

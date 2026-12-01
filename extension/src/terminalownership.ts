@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { queryWindowsProcesses } from './windowpipe.ts';
+import type { ProcessStartSite } from './performancediagnostics';
 
 export const TERMINAL_OWNERSHIP_CAPABILITY = 'terminalOwnershipV1';
 export const TERMINAL_LIMITS = { deadlineMs: 2000, shellDeadlineMs: 1000, ancestry: 32, terminals: 256 } as const;
@@ -298,7 +299,14 @@ export async function terminalOwner(ancestry: ProcessAncestry, source: TerminalS
   }
 }
 
-export async function readProcessIdentities(pids: number[], signal?: AbortSignal): Promise<ProcessIdentity[]> {
+// `starts` times the synchronous part of the `ps` start on macOS. Tests pass `platform` and `runProcess`.
+export async function readProcessIdentities(
+  pids: number[],
+  signal?: AbortSignal,
+  starts?: ProcessStartSite,
+  platform: NodeJS.Platform = process.platform,
+  runProcess = run,
+): Promise<ProcessIdentity[]> {
   if (signal?.aborted || pids.some((id) => !pid(id))) throw new Error('Process details unavailable.');
   const cancellation = new AbortController();
   const cancel = () => cancellation.abort();
@@ -308,21 +316,29 @@ export async function readProcessIdentities(pids: number[], signal?: AbortSignal
   signal = cancellation.signal;
   try {
     let result: unknown;
-    if (process.platform === 'win32') result = await queryWindowsProcesses('identities', pids, signal);
-    else if (process.platform === 'linux')
+    if (platform === 'win32') result = await queryWindowsProcesses('identities', pids, signal);
+    else if (platform === 'linux')
       result = await Promise.all(
         pids.map(async (id) => {
           const row = parseLinuxProcess(await fs.readFile(`/proc/${id}/stat`, { encoding: 'utf8', signal }), id);
           return { pid: row.pid, birth: row.birth };
         }),
       );
-    else if (process.platform === 'darwin') {
-      const output = await run('/bin/ps', ['-p', pids.join(','), '-o', 'pid=,ppid=,lstart='], {
+    else if (platform === 'darwin') {
+      const options = {
         env: { ...process.env, LC_ALL: 'C' },
         timeout: TERMINAL_LIMITS.deadlineMs,
         maxBuffer: 65536,
         signal,
-      });
+      };
+      const began = starts ? starts.recorder.processStartBegan() : 0;
+      let pending;
+      try {
+        pending = runProcess('/bin/ps', ['-p', pids.join(','), '-o', 'pid=,ppid=,lstart='], options);
+      } finally {
+        starts?.recorder.processStartEnded(starts.caller, began);
+      }
+      const output = await pending;
       const rows = parseMacProcesses(output.stdout);
       result = pids.map((id) => {
         const row = rows.get(id);

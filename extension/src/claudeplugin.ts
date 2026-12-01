@@ -5,6 +5,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { childEnv, unstartable } from './agenthost';
 import type { Launch } from './composerview';
 import { ARC_IDENTITY } from './identity';
+import type { ProcessStartSite } from './performancediagnostics';
 import { BundledTools, resolveToolRuntime } from './bundledtools';
 import { acquireToolLock, admitToolPath, canonicalToolPath, retainedToolOwnership } from './toolownership';
 import { compareVersion, parseVersion } from './domain/version';
@@ -71,16 +72,25 @@ export class PluginProcessError extends Error {
   }
 }
 
-const setupSpawn: PluginSpawn = (command) => {
-  const refusal = unstartable(command.command, process.platform);
-  if (refusal) throw new Error(refusal);
-  return spawn(command.command, command.args, {
-    cwd: command.cwd,
-    env: command.env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-};
+// Starts setup commands. `starts` times the synchronous part of each `spawn` call under the caller that it names.
+export function pluginSpawn(starts?: ProcessStartSite): PluginSpawn {
+  return (command) => {
+    const refusal = unstartable(command.command, process.platform);
+    if (refusal) throw new Error(refusal);
+    const began = starts ? starts.recorder.processStartBegan() : 0;
+    try {
+      return spawn(command.command, command.args, {
+        cwd: command.cwd,
+        env: command.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } finally {
+      starts?.recorder.processStartEnded(starts.caller, began);
+    }
+  };
+}
+const setupSpawn = pluginSpawn();
 
 // The session spawner rereads the host environment and exposes only default-signal termination.
 // Setup uses its environment and launcher rules with a bounded, frozen command lifetime.

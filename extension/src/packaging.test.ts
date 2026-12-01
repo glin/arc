@@ -953,6 +953,7 @@ test.for(launcherShells)(
       path,
       os: { hostname: () => 'fixture-host' },
       process: { execPath: editor },
+      processStarts: { processStartBegan: () => 0, processStartEnded() {} },
     };
     await vm.runInNewContext('(async () => {' + compiled + '})()', scope);
     try {

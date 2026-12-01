@@ -7,6 +7,7 @@ import {
   type ServiceTier,
 } from './launchpolicy';
 import { MEASUREMENT_ENVIRONMENT } from './identity';
+import type { ProcessStartSite } from './performancediagnostics';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
 import { CONTEXT_FRAME_BYTES, CONTEXT_PREFIX_BYTES, type ContextFrameGate } from './contextframe';
 // Owns this window's agent children, stdout framing, session ownership, and shutdown.
@@ -240,20 +241,31 @@ export function childEnv(
   return env;
 }
 
-export const spawnCli: Spawner = (command, args, cwd, env, agent, cli, inherited) => {
-  if (process.env[MEASUREMENT_ENVIRONMENT.blockAgents] === '1')
-    throw new Error('Agent connections are disabled in this measurement window.');
-  const refusal = unstartable(command, process.platform);
-  if (refusal) {
-    throw new Error(refusal);
-  }
-  return nodeSpawn(command, args, {
-    cwd,
-    env: childEnv(inherited ?? process.env, env, agent, cwd, cli),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-};
+// Starts agent children. `starts` times the synchronous part of each `spawn` call under the caller that it names.
+export function cliSpawner(starts?: ProcessStartSite): Spawner {
+  return (command, args, cwd, env, agent, cli, inherited) => {
+    if (process.env[MEASUREMENT_ENVIRONMENT.blockAgents] === '1')
+      throw new Error('Agent connections are disabled in this measurement window.');
+    const refusal = unstartable(command, process.platform);
+    if (refusal) {
+      throw new Error(refusal);
+    }
+    const childEnvironment = childEnv(inherited ?? process.env, env, agent, cwd, cli);
+    const began = starts ? starts.recorder.processStartBegan() : 0;
+    try {
+      return nodeSpawn(command, args, {
+        cwd,
+        env: childEnvironment,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } finally {
+      starts?.recorder.processStartEnded(starts.caller, began);
+    }
+  };
+}
+
+export const spawnCli: Spawner = cliSpawner();
 
 export function arcCliSpawner(environment: () => ArcCliEnvironment, spawner: Spawner = spawnCli): Spawner {
   return (command, args, cwd, env, agent, _cli, inherited, sessionToken) =>
@@ -472,7 +484,7 @@ export function claudePlan(
             Object.assign(env, configHome);
             const args = [...launch.leadingArgs, ...spawnArgs(options, env)];
             const selected = launch.sessionSkills!.current();
-            const runtime = sessionHookRuntime();
+            const runtime = sessionHookRuntime(launch.sessionSkills!.hookRuntimeStarts);
             // The running child records only its first refusal, whether this plan or the wire finds it.
             let runningRecorded = false;
             const withheld = (record: SessionComponentsWithheld) => {
