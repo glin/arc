@@ -193,7 +193,7 @@ test.each(['claude', 'codex'] as const)(
 import { enumerateRolloutFiles, enumerateRolloutFilesAsync } from './codex';
 import { revisionOf, readQualifiedSessionCwd, readPreviousLines } from './transcript';
 // extension/src/codex.test.ts
-import { afterAll, afterEach, beforeAll, describe, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, test, vi, onTestFinished } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import fsBuiltin from 'node:fs';
@@ -15940,7 +15940,7 @@ test('a saved Codex opening lists the replacement session at the next listing an
   const clock = new Date('2030-01-01T00:00:00Z');
   fs.utimesSync(file, clock, clock);
   const cache = new CodexMetaCache();
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   const list = () =>
     codexSessionFiles(root, ['c:/repo', 'c:/next'], (file, stat) =>
       cache.get(file, () => counters.recordWork('openingsRead:codex'), stat()),
@@ -20363,3 +20363,9 @@ test('GPT-6.2 readers retain both request bands and cache categories across chec
     assert.ok(Math.abs(estimateCost(child.models[0].usage, model, 'openai')! - expected) < 1e-12);
   }
 });
+
+// Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
+function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
+  onTestFinished(() => counters.dispose());
+  return counters;
+}

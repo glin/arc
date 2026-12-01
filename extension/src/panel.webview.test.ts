@@ -11244,7 +11244,7 @@ test.each(['failure', 'complete'])(
       },
     );
     const { provider } = dispatchedRefreshFixture([session], worker, []);
-    provider.performanceCounters = new PanelPerformanceCounters();
+    provider.performanceCounters = caseCounters(new PanelPerformanceCounters());
     let clock = 100;
     const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
     const health = new HostHealth({
@@ -36914,7 +36914,9 @@ function startupFixture() {
     },
   });
   const wiring = provider as unknown as { performanceSink(): PerformanceEventSink };
-  Object.assign(provider, { performanceCounters: new PanelPerformanceCounters(0, wiring.performanceSink()) });
+  Object.assign(provider, {
+    performanceCounters: caseCounters(new PanelPerformanceCounters(0, wiring.performanceSink())),
+  });
   const call = provider as unknown as {
     notePanelStart(): void;
     browserPainted(host: unknown, generation: number, stage: string): void;
@@ -37063,7 +37065,9 @@ test('every budget breach reaches the log and the first of a kind reaches the re
     },
   });
   const wiring = provider as unknown as { performanceSink(): PerformanceEventSink };
-  Object.assign(provider, { performanceCounters: new PanelPerformanceCounters(0, wiring.performanceSink()) });
+  Object.assign(provider, {
+    performanceCounters: caseCounters(new PanelPerformanceCounters(0, wiring.performanceSink())),
+  });
   const call = provider as unknown as {
     sendToHost(host: unknown, message: unknown): Thenable<boolean>;
   };
@@ -37110,7 +37114,9 @@ test('a message over budget warns the reader while the log is off', () => {
     },
   });
   const wiring = provider as unknown as { performanceSink(): PerformanceEventSink };
-  Object.assign(provider, { performanceCounters: new PanelPerformanceCounters(0, wiring.performanceSink()) });
+  Object.assign(provider, {
+    performanceCounters: caseCounters(new PanelPerformanceCounters(0, wiring.performanceSink())),
+  });
   const call = provider as unknown as { sendToHost(host: unknown, message: unknown): Thenable<boolean> };
 
   const message = { type: 'render', cards: 'x'.repeat(300_000) };
@@ -38503,7 +38509,7 @@ test('saved performance diagnostics omit the local health path', async () => {
       projectSpendSaveScheduler: { pending: false },
       projectSpendSaveOwed: false,
       projectSpendSaveOwedSince: null,
-      performanceCounters: new PanelPerformanceCounters(),
+      performanceCounters: caseCounters(new PanelPerformanceCounters()),
     });
     const snapshot = provider.performanceDiagnostics(capturedAt);
     let saved = '';
@@ -42440,7 +42446,7 @@ test('one spend update checks each child file once and publishes dispatched cost
   host.cards = [{ ...host.renderTurnCard(turn, false, 'Child versions', NOW), kind: 'turn', key: turnKey(turn) }];
   await Promise.resolve();
   const update = () => {
-    host.performanceCounters = new PanelPerformanceCounters(1_000, 'window-a');
+    host.performanceCounters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
     host.queueProjectSpendIndex(new Map(), null, []);
     return host.performanceCounters.snapshot().work;
   };
@@ -42495,7 +42501,7 @@ test('one spend update checks each child file once and publishes dispatched cost
     scheduleNextProjectSpendFile: () => {},
   });
   const check = async (file: string) => {
-    host.performanceCounters = new PanelPerformanceCounters(1_000, 'window-a');
+    host.performanceCounters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
     await host.checkProjectSpendSources([file], () => true);
     return host.performanceCounters.snapshot().work;
   };
@@ -42889,7 +42895,7 @@ test('row posts and watcher decisions reach the performance counters with their 
   const host = { webview: {} };
   const sent: unknown[] = [];
   Object.assign(provider, {
-    performanceCounters: new PanelPerformanceCounters(1_000, 'window-a'),
+    performanceCounters: caseCounters(new PanelPerformanceCounters(1_000, 'window-a')),
     readyHosts: new Set([host]),
     repositoryScopeRoots: ['root'],
     catalog: { folders: 'root', sessions: [] },
@@ -43018,7 +43024,7 @@ test('a catalog refresh names why it does not reuse the held catalog', async () 
   const provider = Object.create(PanelProvider.prototype) as Record<string, any>;
   let revision = 'r1';
   Object.assign(provider, {
-    performanceCounters: new PanelPerformanceCounters(1_000, 'window-a'),
+    performanceCounters: caseCounters(new PanelPerformanceCounters(1_000, 'window-a')),
     repositoryScope: { snapshot: () => ({ ready: true, roots: ['root'], revision }) },
     folders: () => ['root'],
     publishWindowState() {},
@@ -49143,3 +49149,9 @@ test('archiving a draft while its previous child exits invalidates waiting Remot
   provider.hidden.clear();
   assert.equal(current(), true);
 });
+
+// Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
+function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
+  onTestFinished(() => counters.dispose());
+  return counters;
+}

@@ -4294,9 +4294,9 @@ export class PanelProvider implements vscode.Disposable {
     // The used heap of the host thread at `activationAt`, in bytes. Without it the startup block has no activation heap.
     activationHeapBytes?: number,
   ) {
-    // The counters start their loop delay histogram before this body runs, and the body starts their loop delay timer as
-    // its last step. A constructor that throws disposes them, because no owner registers a provider that failed to
-    // construct.
+    // The counters start their loop delay histogram and their garbage collection observer before this body runs, and the
+    // body starts their loop delay timer as its last step. A constructor that throws disposes them, because no owner
+    // registers a provider that failed to construct.
     try {
       // The constructor's atomic writes follow, so each leftover scan of an atomic write on the host thread is a step.
       this.untimeTemporaryLists = timeTemporaryLists((name, run) => this.hostStep(name, run));
