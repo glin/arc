@@ -23,7 +23,19 @@ import {
   HOST_HEALTH_KEPT_RUNS,
   HOST_HEALTH_IN_FLIGHT,
   HOST_HEALTH_SLOW_MS,
+  HOST_HEALTH_CLOSE_MS,
 } from './diagnosticslog.ts';
+
+// Fails with `message` when `wait` has not settled within four seconds of real time.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(4_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
 
 test('health evidence precedes an abrupt stop and a replacement preserves unknown termination', async () => {
   const directory = tempDir('host-health-restart');
@@ -192,7 +204,42 @@ async function holdRename(file: string) {
       fail = () => reject(new Error('busy'));
     });
   });
-  return { spy, called, release: () => release(), fail: () => fail() };
+  // Each call after the first, and a call before the writer reached the rename, does nothing.
+  const once = (run: () => (() => void) | undefined) => () => {
+    const settle = run();
+    if (!settle) return;
+    release = fail = () => {};
+    settle();
+  };
+  return { spy, called, release: once(() => release), fail: once(() => fail) };
+}
+
+// Completes each `fs.promises` call of `stages` on `directory` or a path in it with the synchronous form before the call
+// returns, so a bounded wait that follows spans no real file request. Calls on other paths run as usual.
+async function immediateFileCalls(directory: string, stages: ('mkdir' | 'writeFile' | 'rename')[]) {
+  const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const own = (file: unknown) =>
+    typeof file === 'string' && (file === directory || file.startsWith(directory + path.sep));
+  const spies = stages.map((stage) => {
+    const original = promisify(real[stage]) as (...args: unknown[]) => Promise<unknown>;
+    const synchronous = { mkdir: real.mkdirSync, writeFile: real.writeFileSync, rename: real.renameSync }[stage] as (
+      ...args: unknown[]
+    ) => unknown;
+    return vi.spyOn(fs.promises, stage).mockImplementation(((...args: unknown[]) => {
+      if (!own(stage === 'rename' ? args[1] : args[0])) return original(...args);
+      try {
+        synchronous(...args);
+        return Promise.resolve();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }) as never);
+  });
+  return {
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
 }
 
 test('a health tick calls no synchronous file function', async () => {
@@ -386,6 +433,92 @@ test('the clean health snapshot counts a publication that failed after disposal'
     health.dispose();
     await health.written();
     vi.useRealTimers();
+  }
+});
+
+// The editor asks for the clean wait and then disposes the recorder after synchronous work that outlasts the bound of the
+// wait. The disposal runs from a timer armed before the wait, so it runs in the same advance as the bound that is due then,
+// and before it, with no turn of the loop in between.
+async function slowClose(name: string) {
+  vi.useFakeTimers();
+  const directory = tempDir(name);
+  let clock = 0;
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => clock,
+  });
+  const rename = await holdRename(health.file);
+  const files = await immediateFileCalls(directory, ['mkdir', 'writeFile']);
+  let settled = false;
+  setTimeout(() => {
+    clock += HOST_HEALTH_CLOSE_MS;
+    health.dispose();
+  }, HOST_HEALTH_CLOSE_MS);
+  const closing = health.closed().then(() => (settled = true));
+  vi.advanceTimersByTime(HOST_HEALTH_CLOSE_MS);
+  return { health, rename, files, closing, settled: () => settled };
+}
+
+test('the clean health wait counts its bound from the offer of the clean snapshot', async () => {
+  let close: Awaited<ReturnType<typeof slowClose>> | undefined;
+  try {
+    close = await slowClose('host-health-slow-close');
+    await within(close.rename.called, 'the clean publication never renamed to the snapshot');
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    assert.equal(close.settled(), false, 'the clean wait ended before its bound from the offer while the rename ran');
+    close.rename.release();
+    await within(close.closing, 'the clean wait never ended after the rename');
+    assert.equal(JSON.parse(fs.readFileSync(close.health.file, 'utf8')).termination, 'clean');
+  } finally {
+    close?.rename.release();
+    close?.rename.spy.mockRestore();
+    close?.files.restore();
+    close?.health.dispose();
+    vi.useRealTimers();
+    await within(close?.health.written() ?? Promise.resolve(), 'the clean publication never ended');
+  }
+});
+
+test('the bound from the offer of the clean snapshot ends the clean wait when the rename never ends', async () => {
+  let close: Awaited<ReturnType<typeof slowClose>> | undefined;
+  try {
+    close = await slowClose('host-health-slow-close-stall');
+    await within(close.rename.called, 'the clean publication never renamed to the snapshot');
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    assert.equal(close.settled(), false, 'the clean wait ended before its bound from the offer');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(close.settled(), true, 'the clean wait outlived its bound from the offer');
+    assert.equal(JSON.parse(fs.readFileSync(close.health.file, 'utf8')).termination, 'unknown');
+  } finally {
+    close?.rename.release();
+    close?.rename.spy.mockRestore();
+    close?.files.restore();
+    close?.health.dispose();
+    vi.useRealTimers();
+    await within(close?.health.written() ?? Promise.resolve(), 'the clean publication never ended');
+  }
+});
+
+test('the clean health wait ends at its own bound when the recorder is never disposed', async () => {
+  vi.useFakeTimers();
+  const health = new HostHealth({
+    directory: tempDir('host-health-close-without-dispose'),
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+  });
+  try {
+    let settled = false;
+    void health.closed().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
+    assert.equal(settled, false, 'the clean wait ended before its bound');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(settled, true, 'the clean wait outlived its bound without a disposal');
+  } finally {
+    health.dispose();
+    vi.useRealTimers();
+    await within(health.written(), 'the clean publication never ended');
   }
 });
 
