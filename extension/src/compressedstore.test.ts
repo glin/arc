@@ -1306,7 +1306,8 @@ test('a malformed old line keeps its row and the rows after it', async () => {
   const deep = `${JSON.stringify(entry('nested.jsonl.zst', { nameOnly: true })).slice(0, -1)},"title":${nested}}`;
   const lines = facts.map((fact) => JSON.stringify(fact));
   lines.splice(1, 0, deep);
-  fs.writeFileSync(path.join(directory, 'segment-1-holder-0'), lines.map((line) => `${line}\n`).join(''));
+  const text = lines.map((line) => `${line}\n`).join('');
+  fs.writeFileSync(path.join(directory, 'segment-1-holder-0'), text);
   const follower = new CompressedStoreFollower(
     directory,
     () => null,
@@ -1316,6 +1317,11 @@ test('a malformed old line keeps its row and the rows after it', async () => {
     (await follower.poll()).map((item) => item.entry.file),
     facts.map((fact) => fact.file),
     'a malformed line lost its row or a later row',
+  );
+  assert.deepEqual(
+    follower.offsets(),
+    [['segment-1-holder-0', Buffer.byteLength(text)]],
+    'the poll did not move past the last line',
   );
   assert.deepEqual(await follower.poll(), [], 'an unchanged store gave an item');
 });
