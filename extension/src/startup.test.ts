@@ -3383,13 +3383,14 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
         return super.set(file, entry);
       }
     })();
-    // The first worker holds its second load post until the backfill batch reached the host. The wait has a cap of 30 s.
+    // The first worker holds its second load post until the backfill batch reached the host. Past a deadline of 15 s the
+    // worker fails the load, so the gate never opens on its own.
     const gate = path.join(tempDir('load-gate-'), 'open');
     const needle = 'await wait(COMPRESSED_BATCH_INTERVAL_MS);';
     assert.equal(titleWorkerSource.split(needle).length - 1, 1, 'The wait between load posts did not match');
     const gated = titleWorkerSource.replace(
       needle,
-      `${needle} for (let tries = 0; tries < 3000 && !require('node:fs').existsSync(${JSON.stringify(gate)}); tries++) await new Promise((resolve) => setTimeout(resolve, 10));`,
+      `${needle} for (const until = Date.now() + 15_000; !require('node:fs').existsSync(${JSON.stringify(gate)}); ) { if (Date.now() > until) throw new Error('The backfill batch did not reach the host within 15 s.'); await new Promise((resolve) => setTimeout(resolve, 10)); }`,
     );
     let worker = new ProgressiveWorker(
       gated,
@@ -3439,6 +3440,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     try {
       await provider.loadCompressedFacts(stores);
       await names;
+      assert.ok(fs.existsSync(gate), 'the backfill batch did not reach the host within 15 s, so the load did not wait');
       assert.equal(progressed, 2, 'the first load did not end after its second post');
       assert.equal(provider.compressedLoadStarted, false, 'the cut-off load stayed started');
       worker = titleWorker();
@@ -3572,11 +3574,36 @@ test('the load counts each post that carries an entry and its posted bytes, and 
     await follow();
     assert.equal(work().compressedLoadPosts, 4, 'a follow with one append did not count one post');
     posted.push(utf8Json([provider.compressedFacts.get('d.jsonl.zst')]));
-    // A backfill batch and an adoption reply add to the posted bytes of every path, and not to those of the load.
-    provider.applyCompressedEntries([provider.compressedFacts.get('a.jsonl.zst')], true, {
+    // A backfill batch and an adoption reply, each through its handler, add to the posted bytes of every path and leave
+    // the counts of the load as they are.
+    const loadCounts = () => [work().compressedLoadPosts, work().compressedLoadPostedBytes];
+    const counted = loadCounts();
+    const everyPath = work().compressedFactsPostedBytes;
+    provider.offerCompressedRows = () => {};
+    provider.refreshFrom = () => {};
+    provider.applyCompressedBatch({
+      entries: [{ ...provider.compressedFacts.get('a.jsonl.zst'), hash: 'backfill' }],
+      backfillMs: 0,
       fullBytes: 4096,
       postedBytes: 1024,
     });
+    Object.assign(provider, { compressedLoadPending: false, compressedRenderSeen: true, projectSpendHydrated: true });
+    provider.adoptionsUnsettled.set('adopted.jsonl', { twin: 'adopted.jsonl.zst', row: null, running: true });
+    const adoption = {
+      kind: 'compressed-adopt',
+      adopted: true,
+      entry: { ...provider.compressedFacts.get('b.jsonl.zst'), file: 'adopted.jsonl.zst', pairKey: 'adopted' },
+      durable: true,
+      writeBytes: 0,
+      fullBytes: 2048,
+      postedBytes: 512,
+    };
+    provider.progressiveWorker = { run: async () => ({ value: adoption }) };
+    await provider.adoptCompressedTwin('adopted.jsonl', 'adopted.jsonl.zst');
+    provider.progressiveWorker = worker;
+    assert.ok(provider.compressedFacts.has('adopted.jsonl.zst'), 'the adoption reply did not reach the map');
+    assert.equal(work().compressedFactsPostedBytes, everyPath + 1024 + 512, 'a handler did not count its posted bytes');
+    assert.deepEqual(loadCounts(), counted, 'a backfill batch or an adoption reply changed the counts of the load');
     assert.equal(
       work().compressedLoadPostedBytes,
       posted.reduce((sum, bytes) => sum + bytes),
@@ -3596,6 +3623,11 @@ test('the load counts each post that carries an entry and its posted bytes, and 
       const row = compared.find((measure) => measure.name === name);
       assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
     }
+    assert.match(
+      markdownTable(compared, 'baseline', 'candidate'),
+      /\| compressedLoadApplyMaxMs \| not reported \| \d+ ms \|/,
+      'the report did not show the longest apply in milliseconds',
+    );
   } finally {
     worker.stop();
     clearTimeout(provider.compressedFollowTimer);
@@ -15604,6 +15636,12 @@ test('a load post does map work only, and backfill batches keep their own merge 
   provider.applyCompressedEntries = function (entries: unknown[], afterPoll = false, ...rest: unknown[]) {
     if (!afterPoll) now += spent.shift() ?? 0;
     return apply.call(this, entries, afterPoll, ...rest);
+  };
+  // The counts of a load message after its apply take 50 ms each, which the gauge leaves out.
+  const recordWork = provider.performanceCounters.recordWork;
+  provider.performanceCounters.recordWork = function (name: string, ...rest: unknown[]) {
+    if (name === 'compressedLoadPosts' || name === 'compressedLoadPostedBytes') now += 50;
+    return recordWork.call(this, name, ...rest);
   };
   let factsRefreshes = 0;
   provider.refreshCompressedFacts = () => factsRefreshes++;

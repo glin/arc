@@ -10,7 +10,6 @@ import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { tempDir } from './temproot.ts';
 import {
-  compressedEntryBatches,
   compressedEntryVersions,
   compressedEntrySeed,
   compressedFactDisplay,
@@ -23,7 +22,8 @@ import {
   type CompressedFactDisplay,
   type CompressedFactEntry,
   type CompressedPollItem,
-  type CompressedStoreHolder,
+  CompressedStoreHolder,
+  type CompressedStoredLine,
 } from './compressedstore.ts';
 import {
   BACKFILL_SLICE_BYTES,
@@ -19753,20 +19753,36 @@ test.skipIf(!zstdCompress)('a cut opening retries, and a replacement under the s
 });
 
 // A facts store whose appends reach real segment lines, so a later launch reads what an earlier one wrote.
+// A facts store whose writer puts each call in a segment file of its own. It reports each line with the place that a
+// reader of the store finds it at.
 function storeBackedFacts(directory: string) {
   fs.mkdirSync(directory, { recursive: true });
   let segment = 0;
-  const line = (entries: CompressedFactEntry[]) =>
+  const line = (entries: CompressedFactEntry[]): CompressedStoredLine[] => {
+    const seq = segment++;
+    let offset = 0;
+    const stored = entries.map((entry) => {
+      const bytes = Buffer.byteLength(`${JSON.stringify(entry)}\n`);
+      const written = { entry, bytes, position: { epoch: 1, token: 'holder', seq, offset } };
+      offset += bytes;
+      return written;
+    });
     fs.writeFileSync(
-      path.join(directory, `segment-1-holder-${segment++}`),
+      path.join(directory, `segment-1-holder-${seq}`),
       entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
     );
+    return stored;
+  };
   return {
     line,
     holder: {
       directory,
-      append: async (entries: CompressedFactEntry[]) => {
-        line(entries);
+      append: async (
+        entries: CompressedFactEntry[],
+        _revisionHolds?: () => boolean,
+        report?: (stored: CompressedStoredLine) => void,
+      ) => {
+        for (const stored of line(entries)) report?.(stored);
         return entries.map(() => true);
       },
       durable: async () => true,
@@ -19780,10 +19796,12 @@ test.skipIf(!zstdCompress)('a failed decode keeps a shown total and the row name
   fs.writeFileSync(pair.compressed, whole.subarray(0, whole.length - 8));
   const stat = readRolloutStat(pair.compressed)!;
   const store = storeBackedFacts(path.join(pair.directory, 'facts'));
+  // A charge of $10, in a dated bucket and in the lifetime bucket.
+  const charge = { requests: 1, reportedCost: 10, reportedCostBasis: 'list', usage: {} };
   const spend = {
     file: pair.compressed.replace(/\.zst$/, ''),
-    buckets: [],
-    lifetimeBuckets: [],
+    buckets: [{ ...charge, localDate: '2026-11-30' }],
+    lifetimeBuckets: [charge],
     complete: true,
   } as never;
   const adopted: CompressedFactEntry = {
@@ -19833,19 +19851,23 @@ test.skipIf(!zstdCompress)('a failed decode keeps a shown total and the row name
     }
     return harness.batches.at(-1)!.entries[0];
   };
-  // A batch carries the spend record in display form.
-  const posted = compressedFactDisplay(adopted).spend;
+  // The lifetime total in dollars and the sum of the dated buckets of each shown record.
+  const dollars = (entry: CompressedFactEntry | CompressedFactDisplay) =>
+    shownTotal(entry).map((record) => [
+      spendRecordTotal(record).dollars,
+      record.buckets.reduce((sum, bucket) => sum + (bucket.reportedCost ?? 0), 0),
+    ]);
   try {
     const entry = await launchOnce('launch-1');
     assert.equal(entry.unreadable, true);
-    assert.deepEqual(shownTotal(entry), [posted], 'a failed decode lowered the shown total');
+    assert.deepEqual(dollars(entry), [[10, 10]], 'a failed decode lowered the shown total');
     assert.equal(entry.title?.label, 'Shown name', 'a failed decode blanked the row name');
     assert.equal(entry.complete, true, 'the entry lost its complete mark');
     assert.equal(entry.nameOnly, undefined, 'an entry with facts turned into a name-only record');
     const stored = readCompressedStore(store.holder.directory).entries.get(pair.compressed)!;
-    assert.deepEqual(shownTotal(stored), [spend], 'the store lost the shown total');
+    assert.deepEqual(dollars(stored), [[10, 10]], 'the store lost the shown total');
     const restarted = await launchOnce('launch-2');
-    assert.deepEqual(shownTotal(restarted), [posted], 'a restart lowered the shown total');
+    assert.deepEqual(dollars(restarted), [[10, 10]], 'a restart lowered the shown total');
     assert.equal(restarted.title?.label, 'Shown name', 'a restart blanked the row name');
   } finally {
     fs.rmSync(pair.directory, { recursive: true, force: true });
@@ -21116,7 +21138,7 @@ async function fenceScenario(order: 'progress' | 'reply', stat: { size: number; 
         assert.equal(batches.length, 1, 'the backfill did not post its revision');
       });
     },
-    ({ entry }) => !backfill.replaced(entry, since),
+    (item) => !backfill.replaced(item, since),
   );
   assert.deepEqual(
     batches[0].entries.map((entry) => [entry.file, entry.hash]),
@@ -21157,6 +21179,65 @@ test('a load reply leaves out a polled revision that a newer backfill post repla
     'the load reply replaced the newer backfill row',
   );
   assert.equal(followed.includes(file), false, 'the follow posted the path again');
+});
+
+test('a load keeps a polled revision that the store ranks first by its place when the backfill posts a tie after the poll', async () => {
+  // The backfill writes revision B and holds it for its batch. Another writer of the window, such as an adoption, then
+  // stores revision A of the same path with the same rank fields. The store ranks A first, because its line is later.
+  const file = 'fenced.jsonl.zst';
+  const statOf = () => ({ ...unitStat, isFile: true });
+  const holder = new CompressedStoreHolder(tempDir('fence-tie-store-'), {
+    yieldStep: async () => {},
+    statOf: () => null,
+  });
+  const harness = backfillHarness({
+    facts: holder,
+    exists: () => false,
+    statOf,
+    stream: async () => unitDecoded('revision-b'),
+  });
+  const { backfill, batches } = harness;
+  const outbox = (backfill as unknown as { outbox: Map<string, CompressedPollItem> }).outbox;
+  seedBody(harness, file);
+  try {
+    backfill.setNames([file]);
+    await vi.waitFor(() => assert.ok(outbox.has(file), 'the backfill did not hold B for its batch'));
+    const b = readCompressedStore(holder.directory).entries.get(file)!;
+    assert.equal(b.hash, 'revision-b');
+    const [readB] = await new CompressedStoreFollower(holder.directory, statOf, async () => {}).poll();
+    assert.deepEqual(outbox.get(file)?.position, readB.position, 'the writer reported another place for B');
+    assert.deepEqual(await holder.append([{ ...b, hash: 'revision-a' }]), [true]);
+    const since = backfill.flushes;
+    const follower = new CompressedStoreFollower(holder.directory, statOf, async () => {});
+    const polled = (await follower.poll()).filter(({ entry }) => !backfill.published(entry));
+    assert.deepEqual(
+      polled.map(({ entry }) => entry.hash),
+      ['revision-a'],
+      'the store did not rank A first',
+    );
+    harness.advance(0);
+    assert.deepEqual(
+      batches.map((batch) => batch.entries.map((entry) => entry.hash)),
+      [['revision-b']],
+      'the backfill did not post B after the poll',
+    );
+    const posts: (string | undefined)[][] = [];
+    const reply = await postCompressedBatches(
+      polled,
+      new AbortController().signal,
+      (batch) => posts.push(batch.entries.map((entry) => entry.hash)),
+      async () => {},
+      (item) => !backfill.replaced(item, since),
+    );
+    assert.deepEqual(
+      [...posts, reply.entries.map((entry) => entry.hash)],
+      [['revision-a']],
+      'the load left out the revision that the store ranks first',
+    );
+  } finally {
+    backfill.dispose();
+    holder.dispose();
+  }
 });
 
 test.skipIf(!zstdCompress)('the backfill holds no title or spend for an entry it published', async () => {
@@ -21348,39 +21429,54 @@ test('the worker posts at most one batch per second, of 4 MiB or one larger reco
 });
 
 test('a record above the batch size goes alone, and a list replaces the set', async () => {
-  const oversized = 'z'.repeat(5 * 1024 * 1024);
+  // The writer stores the big record with a reducer state of 5 MiB. Both records fit one batch only as posted, and the
+  // backfill sizes its batches by the stored lines.
+  const MiB = 1024 * 1024;
+  const state = { recentRequestEvents: ['z'.repeat(5 * MiB)] };
+  const holder = {
+    directory: tempDir('backfill-store-'),
+    append: async (
+      entries: CompressedFactEntry[],
+      _revisionHolds?: () => boolean,
+      report?: (stored: CompressedStoredLine) => void,
+    ) => {
+      for (const entry of entries) {
+        const stored: CompressedFactEntry =
+          entry.file === 'big.jsonl.zst'
+            ? { ...entry, spend: { file: 'big.jsonl', buckets: [], lifetimeBuckets: [], parserState: state } as never }
+            : entry;
+        report?.({ entry: stored, bytes: Buffer.byteLength(`${JSON.stringify(stored)}\n`) });
+      }
+      return entries.map(() => true);
+    },
+    durable: async () => true,
+  } as unknown as CompressedStoreHolder;
   const harness = backfillHarness({
+    facts: holder,
     exists: () => false,
     statOf: () => ({ ...unitStat, isFile: true }),
     stream: async () => unitDecoded(),
   });
+  const outbox = (harness.backfill as unknown as { outbox: Map<string, CompressedPollItem> }).outbox;
   try {
     seedBody(harness, 'big.jsonl.zst');
     seedBody(harness, 'small.jsonl.zst');
-    const batches = compressedEntryBatches([
-      {
-        file: 'big',
-        pairKey: 'big',
-        factsVersion: 1,
-        codexMetaVersion: 1,
-        metadataGeneration: 1,
-        spendGeneration: 1,
-        hash: oversized,
-      },
-      {
-        file: 'small',
-        pairKey: 'small',
-        factsVersion: 1,
-        codexMetaVersion: 1,
-        metadataGeneration: 1,
-        spendGeneration: 1,
-      },
-    ]);
+    harness.backfill.setNames(['big.jsonl.zst', 'small.jsonl.zst']);
+    await vi.waitFor(() => assert.equal(outbox.size, 2, 'the backfill did not hold both records'));
+    const items = [...outbox.values()];
+    assert.ok(items.reduce((sum, item) => sum + item.fullBytes, 0) > 4 * MiB, 'the stored lines fit one batch');
+    assert.ok(items.reduce((sum, item) => sum + item.postedBytes, 0) < 4 * MiB, 'the posted forms need two batches');
+    harness.advance(0);
+    harness.advance(1_000);
     assert.deepEqual(
-      batches.map((batch) => batch.length),
+      harness.batches.map((batch) => batch.entries.length),
       [1, 1],
-      'a record above 4 MiB did not form its own batch',
+      'a record above 4 MiB as stored did not form its own batch',
     );
+    assert.deepEqual(harness.batches.flatMap((batch) => batch.entries.map((entry) => entry.file)).sort(), [
+      'big.jsonl.zst',
+      'small.jsonl.zst',
+    ]);
   } finally {
     harness.backfill.dispose();
   }
