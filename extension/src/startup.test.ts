@@ -4780,7 +4780,7 @@ function guardedHarness<T extends object>(provider: T): T {
 
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
-  const out = [...names, 'hostStep'];
+  const out = [...names, 'hostStep', 'hostStepSince'];
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
   if (out.includes('disposeOwned'))
@@ -19541,6 +19541,70 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
   }
 });
 
+test('a poll times its spend rebuild, its session list post and its backstop, and a refresh times its metadata figures', async () => {
+  const { start, poll, provider, counters, settle, at } = settledPollHarness();
+  provider.windowStateHandler = () => {};
+  const steps = vi.spyOn(counters, 'hostStep');
+  const names = () => steps.mock.calls.map(([name]) => name);
+  try {
+    await start();
+    assert.ok(names().includes('metadataFigures'), 'the catalog refresh recorded no metadataFigures step');
+    await poll();
+
+    // An owed spend rebuild rebuilds the spend sources and posts the session list.
+    provider.compressedSourcesOwed = true;
+    steps.mockClear();
+    await poll();
+    assert.equal(provider.compressedSourcesOwed, false, 'the poll did not rebuild the owed spend sources');
+    const before = names().slice(0, 3);
+    assert.deepEqual(before, ['pollCatalog:before', 'pollCatalog:spendSources', 'pollCatalog:rail']);
+
+    // Directory stats that never answer leave the backstop walk to the first half of the poll.
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    provider.pollInFlight = Date.now() - POLL_BACKSTOP_WALK_MS;
+    steps.mockClear();
+    await provider.pollCatalog();
+    provider.pollInFlight = null;
+    await settle();
+    assert.ok(names().includes('pollCatalog:backstop'), 'the backstop walk of stalled stats recorded no step');
+  } finally {
+    steps.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('the lifetime figure passes over every listed session are named host steps', () => {
+  const provider = completeDiscoveryHarness(undefined, false, ['lifetimeFiguresBySession', 'lifetimeRailFacts']);
+  const figures = {
+    stats: {},
+    costs: {},
+    contextDetails: {},
+    cacheExpiryCounts: {},
+    cacheExpiryFacts: {},
+    dispatched: {},
+  };
+  const facts = {};
+  Object.assign(provider, {
+    lifetimeFigures: { read: () => figures },
+    lifetimeRail: { read: () => facts },
+    lifetimeDisplayFiles: () => [],
+    rowSpendSources: () => [],
+    sessionSpendSources: [],
+  });
+  const steps = vi.spyOn(provider, 'hostStep');
+  try {
+    assert.equal(provider.lifetimeFiguresBySession(), figures);
+    assert.equal(provider.lifetimeRailFacts(), facts);
+    assert.deepEqual(
+      steps.mock.calls.map(([name]) => name),
+      ['lifetimeFigures', 'lifetimeRailFacts'],
+    );
+  } finally {
+    steps.mockRestore();
+  }
+});
+
 test('quiet polls record the host Git start of the scope as a step and count scope reads by route and outcome', async () => {
   const { start, poll, provider, counters, count } = settledPollHarness(
     { RepositoryScope, repositoryScopeRunner, nodeGitRunner },
@@ -30229,6 +30293,58 @@ for (const { arm, stat, scan } of promptAdmissionGaps)
     assert.deepEqual(gaps, { [`admissionGap:${arm}`]: 2 }, `the prompt pass did not name the arm ${arm}`);
     assert.equal(provider.enumeratedAdmissionComplete, false, `the arm ${arm} left admission complete`);
   });
+
+test('a prompt pass times each slice between its waits as a step and adds the time of its stats and scan steps', async () => {
+  let clock = 0;
+  // Each file stat takes 2 ms on the counters clock, and each scan step takes 3 ms.
+  const provider = completeDiscoveryHarness(undefined, false, ['prepareHumanPrompts'], {
+    fs: {
+      ...fs,
+      statSync: () => {
+        clock += 2;
+        return { size: 1, mtimeMs: 1, dev: 1, ino: 1 };
+      },
+    },
+    humanPromptScanSteps: function* () {
+      clock += 3;
+      yield 1;
+      clock += 3;
+      return { bytes: 1, found: true, complete: true };
+    },
+    promptScanLists,
+  });
+  provider.humanScans = new Map();
+  const counters = new PanelPerformanceCounters(0, 'prompt-slices', undefined, () => clock);
+  provider.performanceCounters = counters;
+  const slices = vi.spyOn(counters, 'hostStepSince');
+  // 40 sessions cross the bound of 32 sources in one slice.
+  const sessions = Array.from({ length: 40 }, (_, index) => ({
+    file: `projects/${index}.jsonl`,
+    sessionId: `session-${index}`,
+    agent: 'claude',
+    size: 1,
+    mtimeMs: 1,
+    dev: 1,
+    ino: 1,
+  }));
+  try {
+    const admitted = await provider.prepareHumanPrompts(sessions, true, new AbortController().signal);
+    assert.equal(admitted.length, 40, 'the pass did not admit every session');
+    const { work } = counters.snapshot();
+    // Each session has two stats and two scan steps.
+    assert.deepEqual(
+      [work['promptAdmission:statMs'], work['promptAdmission:readMs']],
+      [40 * 2 * 2, 40 * 2 * 3],
+      'the stat and scan step times are not exact sums',
+    );
+    const names = slices.mock.calls.map(([name]) => name);
+    assert.ok(names.length >= 2, `the pass recorded ${names.length} slices across its waits`);
+    assert.deepEqual(new Set(names), new Set(['promptAdmission:slice']));
+  } finally {
+    slices.mockRestore();
+    counters.dispose();
+  }
+});
 
 // Replaces the harness's inert ledger save with the production save methods and scheduler.
 function useLedgerSave(provider: any): void {
