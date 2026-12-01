@@ -2973,8 +2973,9 @@ export class PanelProvider implements vscode.Disposable {
     string,
     { owner: SessionSpendSource; length: number; files: ReadonlySet<string> }
   >();
-  // Performance counters share measurements with diagnostics. Disabled logging skips record construction.
-  private readonly performanceCounters = new PanelPerformanceCounters(Date.now(), this.performanceSink());
+  // Performance counters share measurements with diagnostics. Disabled logging skips record construction. The constructor
+  // body builds them as its first statement, so a field initializer that throws leaves no garbage collection observer.
+  private readonly performanceCounters: PanelPerformanceCounters;
   private readonly startupThresholds = new StartupThresholdWatch();
   // Panel loading's start time on the `performance.now()` clock. Startup thresholds measure elapsed time from this value.
   private panelStartedAt: number | null = null;
@@ -4294,10 +4295,12 @@ export class PanelProvider implements vscode.Disposable {
     // The used heap of the host thread at `activationAt`, in bytes. Without it the startup block has no activation heap.
     activationHeapBytes?: number,
   ) {
-    // The counters start their loop delay histogram and their garbage collection observer before this body runs, and the
-    // body starts their loop delay timer as its last step. A constructor that throws disposes them, because no owner
-    // registers a provider that failed to construct.
+    // The counters start their loop delay histogram and their garbage collection observer as the first step of this body,
+    // and the body starts their loop delay timer as its last step. A constructor that throws disposes them, because no
+    // owner registers a provider that failed to construct.
+    let counters: PanelPerformanceCounters | undefined;
     try {
+      this.performanceCounters = counters = new PanelPerformanceCounters(Date.now(), this.performanceSink());
       // The constructor's atomic writes follow, so each leftover scan of an atomic write on the host thread is a step.
       this.untimeTemporaryLists = timeTemporaryLists((name, run) => this.hostStep(name, run));
       this.editorIconPaths = {
@@ -4448,7 +4451,7 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.untimeTemporaryLists?.();
-      this.performanceCounters.dispose();
+      counters?.dispose();
       throw error;
     }
   }
