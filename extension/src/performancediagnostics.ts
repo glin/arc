@@ -218,17 +218,45 @@ export const STARTUP_HISTORY_STAGES = [
 export type StartupHistoryStage = (typeof STARTUP_HISTORY_STAGES)[number];
 
 // The points after the stages at which the host thread reads its heap: the end of the first compressed facts load that
-// completed, and the first load that failed.
-export type StartupHeapPoint = 'compressedLoaded' | 'compressedLoadFailed';
+// completed, and the first load that failed. `settled` is the reading `STARTUP_SETTLED_MS` after the first
+// `completeRender`, and `peak` is the highest reading of the loop delay timer.
+export type StartupHeapPoint = 'compressedLoaded' | 'compressedLoadFailed' | 'settled' | 'peak';
+
+// The readings `STARTUP_SETTLED_MS` after the first `completeRender`, on the clock of the startup stages. Sizes are MiB,
+// and an absent reading is null.
+export interface StartupSettled {
+  atMs: number;
+  sessionsAtCompleteRender: number | null;
+  sessions: number | null;
+  hostHeapLimitMiB: number | null;
+  workerHeapMiB: number | null;
+  workerHeapLimitMiB: number | null;
+  workerHeapAgeMs: number | null;
+}
+
+// What the owner of the counters reads for the settled readings: the sessions of the session list, and the newest heap
+// reading of the worker with its age.
+export interface StartupSettledSource {
+  sessions: number;
+  worker: {
+    observed: { heapUsed: number; heapLimit: number } | null;
+    ageSinceReceiptMs: number | null;
+  } | null;
+}
+
+// The settled readings follow the first `completeRender` by this time.
+export const STARTUP_SETTLED_MS = 60_000;
 
 // Stage times in milliseconds after the start of the extension host process. `sweepMs` is the duration of the snapshot
 // sweep that ends at `sweepEnded`. `heapMiB` holds the used heap of the host thread in MiB, read once at the first
-// occurrence of each stage and of each heap point.
+// occurrence of each stage and of each heap point. `heapPeakAtMs` is the time of the `peak` reading.
 export interface StartupCounts {
   id: number;
   milestones: Partial<Record<StartupStage | StartupHistoryStage, number>>;
   sweepMs?: number;
   heapMiB?: Partial<Record<StartupStage | StartupHistoryStage | StartupHeapPoint, number>>;
+  heapPeakAtMs?: number;
+  settled?: StartupSettled;
 }
 
 // One late tick of the loop delay timer. `atMs` uses the clock of the startup stages. `afterStage` names the stage with the
@@ -314,6 +342,8 @@ export interface HostSamplers {
   eventLoopUtilization(): { idle: number; active: number } | null;
   // Used heap bytes of the host thread, as `used_heap_size` of the V8 heap statistics gives them.
   heapUsed?(): number;
+  // The heap limit of the host thread in bytes, as `heap_size_limit` of the V8 heap statistics gives it.
+  heapLimit?(): number;
 }
 
 // The parts of an event loop delay histogram that the counters use.
@@ -369,6 +399,7 @@ const systemSamplers: HostSamplers = {
     return { rss, heapUsed };
   },
   heapUsed: hostHeapUsed,
+  heapLimit: () => getHeapStatistics().heap_size_limit,
   observeGc: (record) => {
     try {
       const observer = new PerformanceObserver((list) => {
@@ -622,7 +653,14 @@ function startupSnapshot(startup: StartupCounts): StartupCounts {
     milestones: { ...startup.milestones },
     ...(startup.sweepMs === undefined ? {} : { sweepMs: startup.sweepMs }),
     ...(startup.heapMiB === undefined ? {} : { heapMiB: { ...startup.heapMiB } }),
+    ...(startup.heapPeakAtMs === undefined ? {} : { heapPeakAtMs: startup.heapPeakAtMs }),
+    ...(startup.settled === undefined ? {} : { settled: { ...startup.settled } }),
   };
+}
+
+// Bytes in MiB with one decimal, or null for an absent reading.
+function mebibytes(bytes: number | null | undefined): number | null {
+  return typeof bytes === 'number' && Number.isFinite(bytes) ? Math.round(bytes / 104_857.6) / 10 : null;
 }
 
 export class PanelPerformanceCounters {
@@ -854,6 +892,13 @@ export class PanelPerformanceCounters {
   private gcSinceTickCount = 0;
   // The longest wait of a worker message that arrived after the next tick was due, since the last tick.
   private overdueWorkerWait: { waitMs: number; kind: string } | null = null;
+  // The highest used heap of the host thread that a tick read, in bytes.
+  private heapPeakBytes = -1;
+  // The timer of the settled readings, the reader of the owner, and the sessions at the first `completeRender`.
+  private settledTimer: ReturnType<typeof setTimeout> | null = null;
+  private settledSource: (() => StartupSettledSource) | null = null;
+  private sessionsAtCompleteRender: number | null = null;
+  private disposed = false;
   // The counter, total and longest wait names of each worker message kind.
   private readonly workerWaitNames = new Map<string, { count: string; totalMs: string; maxMs: string }>();
   // The process CPU reading at the last tick, or when the counters start.
@@ -923,11 +968,46 @@ export class PanelPerformanceCounters {
   // Stop the loop delay samplers and garbage collection observer. Snapshots keep the measurements already recorded.
   dispose(): void {
     for (const panel of this.pendingSelections.keys()) this.abandonSelection(panel, 'host-disposed');
+    this.disposed = true;
     this.loopDelay.disable();
     if (this.loopTimer) clearTimeout(this.loopTimer);
     this.loopTimer = null;
+    if (this.settledTimer) clearTimeout(this.settledTimer);
+    this.settledTimer = null;
     this.stopGc?.();
     this.stopGc = null;
+  }
+
+  // The owner passes the reader of the session count and the worker heap. The counters call it at the first
+  // `completeRender` and when the settled readings fire.
+  readSettledFrom(source: () => StartupSettledSource): void {
+    this.settledSource = source;
+  }
+
+  // The first `completeRender` arms one timer. When it fires, it reads the host heap as `heapMiB.settled` and writes
+  // `startup.settled`.
+  private armSettled(): void {
+    if (this.disposed || this.settledTimer) return;
+    this.sessionsAtCompleteRender = this.settledSource?.().sessions ?? null;
+    this.settledTimer = setTimeout(() => this.recordSettled(), STARTUP_SETTLED_MS);
+    this.settledTimer.unref?.();
+  }
+
+  private recordSettled(): void {
+    this.settledTimer = null;
+    const atMs = this.now();
+    this.noteHeap('settled');
+    const source = this.settledSource?.() ?? null;
+    const worker = source?.worker ?? null;
+    this.startup!.settled = {
+      atMs,
+      sessionsAtCompleteRender: this.sessionsAtCompleteRender,
+      sessions: source ? source.sessions : null,
+      hostHeapLimitMiB: mebibytes(this.samplers.heapLimit?.()),
+      workerHeapMiB: mebibytes(worker?.observed?.heapUsed),
+      workerHeapLimitMiB: mebibytes(worker?.observed?.heapLimit),
+      workerHeapAgeMs: worker?.observed ? worker.ageSinceReceiptMs : null,
+    };
   }
 
   // A panel host refresh started. The returned call ends it, and a later call does nothing.
@@ -1083,6 +1163,7 @@ export class PanelPerformanceCounters {
 
   private loopTick(): void {
     const at = this.now();
+    this.notePeakHeap(at);
     const cpu = this.samplers.cpuUsage();
     const cpuMs = (cpu.user - this.cpuAtTick.user + cpu.system - this.cpuAtTick.system) / 1000;
     this.cpuAtTick = cpu;
@@ -1272,12 +1353,14 @@ export class PanelPerformanceCounters {
     this.startup.milestones[milestone] = finiteDuration(at);
     this.noteHeap(milestone);
     this.holdStage(milestone, at);
+    if (milestone === 'completeRender') this.armSettled();
     // Emit startup milestones even when detailed events are disabled, so the sink can retain startup history.
     this.sink.emit('startup', { milestone, elapsedMs: Math.round(finiteDuration(at)) });
   }
 
   // Read the heap at the first occurrence of a point after the stages.
-  recordHeap(point: StartupHeapPoint): void {
+  // The timer writes `settled`, and the loop delay timer writes `peak`.
+  recordHeap(point: Exclude<StartupHeapPoint, 'settled' | 'peak'>): void {
     this.startup ??= { id: 1, milestones: {} };
     if (this.startup.heapMiB?.[point] === undefined) this.noteHeap(point);
   }
@@ -1286,8 +1369,19 @@ export class PanelPerformanceCounters {
     point: StartupStage | StartupHistoryStage | StartupHeapPoint,
     bytes = this.samplers.heapUsed?.(),
   ): void {
-    if (bytes === undefined || !Number.isFinite(bytes)) return;
-    (this.startup!.heapMiB ??= {})[point] = Math.round(bytes / 104_857.6) / 10;
+    const mib = mebibytes(bytes);
+    if (mib === null) return;
+    (this.startup!.heapMiB ??= {})[point] = mib;
+  }
+
+  // Each tick reads the used heap and keeps the highest reading with its time.
+  private notePeakHeap(at: number): void {
+    const bytes = this.samplers.heapUsed?.();
+    if (bytes === undefined || !Number.isFinite(bytes) || bytes <= this.heapPeakBytes) return;
+    this.heapPeakBytes = bytes;
+    this.startup ??= { id: 1, milestones: {} };
+    this.noteHeap('peak', bytes);
+    this.startup.heapPeakAtMs = at;
   }
 
   // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing. Every stage can

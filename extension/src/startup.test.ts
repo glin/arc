@@ -3587,6 +3587,23 @@ test('the load end reads the heap apart for a failed load and for the follow tha
   }
 });
 
+test('the settled readings read the rows of the session list and the newest worker heap with its age', () => {
+  const provider = completeDiscoveryHarness(undefined, false, ['startupSettledSource']);
+  const memory = {
+    scope: 'session-reader worker thread',
+    threadId: 3,
+    requestId: 9,
+    observed: { heapUsed: 64, heapTotal: 128, heapLimit: 256, external: 8 },
+    ageSinceReceiptMs: 750,
+  };
+  Object.assign(provider, {
+    sessionRows: ['a', 'b', 'c'].map((id) => ({ id, agentKey: 'claude' })),
+    catalog: { sessions: [{ sessionId: 'a' }] },
+    progressiveWorker: { snapshot: () => ({ memory }) },
+  });
+  assert.deepEqual(provider.startupSettledSource(), { sessions: 3, worker: memory });
+});
+
 test('the compressed fact bytes, the entry gauge and the startup heap appear in each sample as report-only rows', () => {
   const measures = soakMeasures({
     counters: {

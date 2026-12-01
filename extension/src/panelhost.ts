@@ -778,6 +778,7 @@ import {
   type LedgerSaveOperation,
   type PerformanceEventSink,
   type StartupMilestone,
+  type StartupSettledSource,
 } from './performancediagnostics';
 import {
   DIAGNOSTICS_LOG_DIRECTORY,
@@ -2804,6 +2805,12 @@ export class PanelProvider implements vscode.Disposable {
     return timedHostStep(this.performanceCounters, name, run);
   }
 
+  // The settled readings of the counters: the cards of the session list, and the newest heap reading of the worker with
+  // its age.
+  startupSettledSource(): StartupSettledSource {
+    return { sessions: this.sessionRows.length, worker: this.progressiveWorker.snapshot().memory };
+  }
+
   // Ends a host step that started at `startedAt` on the clock of the counters, for a step that spans a wait.
   hostStepSince(name: string, startedAt: number): void {
     this.performanceCounters?.hostStepSince?.(name, startedAt);
@@ -4437,6 +4444,7 @@ export class PanelProvider implements vscode.Disposable {
       this.wireEditorListeners();
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
+      this.performanceCounters.readSettledFrom(() => this.startupSettledSource());
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.untimeTemporaryLists?.();
