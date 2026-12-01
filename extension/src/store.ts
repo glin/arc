@@ -219,6 +219,14 @@ export class WorkspaceCachePartition {
   }
 
   write(write: () => void, flush = false, destination = this.root): boolean {
+    if (!this.admits(flush, destination)) return false;
+    write();
+    return true;
+  }
+
+  // The checks of `write` without the write. A folderless partition creates its folder and owner file at the first check.
+  // A closed partition refuses, except during the flush of its close.
+  admits(flush = false, destination = this.root): boolean {
     if (this.closed && !(flush && this.flushing)) return false;
     rejectLinkedDestination(this.root);
     rejectLinkedDestination(destination);
@@ -232,9 +240,7 @@ export class WorkspaceCachePartition {
       this.owner = owner;
       this.materialized = true;
     }
-    if (this.owner && !this.ownsCurrentGeneration()) return false;
-    write();
-    return true;
+    return !this.owner || this.ownsCurrentGeneration();
   }
 
   private ownsCurrentGeneration(): boolean {
