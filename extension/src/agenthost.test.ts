@@ -120,7 +120,8 @@ import {
   type SessionComponentsWithheld,
 } from './sessionskills';
 import { createDiagnosticsLog } from './diagnosticslog';
-import { sessionHookEnvironment, sessionHookRuntime } from './bundledtools';
+import { probeToolRuntime, sessionHookEnvironment, sessionHookRuntime } from './bundledtools';
+import { pluginSpawn } from './claudeplugin';
 import { PanelPerformanceCounters } from './performancediagnostics';
 import {
   CompactHost,
@@ -7423,6 +7424,70 @@ test('the extension binds its packaged CLI and current window to every child ent
   sourceMatch(source, /hookRuntimeStarts: \{ recorder: processStarts, caller: 'hookRuntimeProbe' \}/);
   for (const helper of ['askIdle', 'askIdleMcp', 'askIdleMcpChange', 'askIdleDefaults'])
     sourceMatch(source, new RegExp(helper + '\\(plan, spawner(?:[,\\)])'));
+});
+
+test('the snapshot setup of the activation counts its setup command and its Node.js probe under its own caller', () => {
+  const activate = declarationSource(fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'), 'activate');
+  const statements = ['const snapshotStarts', 'const snapshotRuntime', 'snapshotOffer = new ClaudePluginOffer(']
+    .map((needle) => statementFrom(activate, activate.indexOf(needle)))
+    .join(';\n');
+  const compiled = esbuild.transformSync(statements, { loader: 'ts', format: 'cjs', target: 'esnext' }).code;
+  let clock = 1_000;
+  const counters = new PanelPerformanceCounters(0, 'snapshot-setup-starts', undefined, () => clock);
+  let setup!: {
+    run: (command: { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }) => unknown;
+    resolveNode: (env: NodeJS.ProcessEnv, cwd: string) => string;
+  };
+  const spawned = vi.spyOn(childProcessBuiltin, 'spawn').mockImplementation((() => {
+    clock += 120;
+    return { pid: 7 };
+  }) as never);
+  const probed = vi.spyOn(childProcessBuiltin, 'execFileSync').mockImplementation(() => {
+    clock += 130;
+    return 'v22.1.0\n';
+  });
+  syncBuiltinESMExports();
+  try {
+    runInNewContext(`(function() { let snapshotOffer; ${compiled} })()`, {
+      ClaudePluginOffer: function () {},
+      ClaudePluginSetup: function (
+        run: typeof setup.run,
+        _directory: unknown,
+        _read: unknown,
+        _tools: unknown,
+        resolveNode: typeof setup.resolveNode,
+      ) {
+        setup = { run, resolveNode };
+      },
+      pluginRunner: (start: unknown) => start,
+      pluginSpawn,
+      probeToolRuntime,
+      resolveToolRuntime: (
+        env: NodeJS.ProcessEnv,
+        _cwd: string,
+        _platform: string,
+        _hooks: boolean,
+        probe: typeof probeToolRuntime,
+      ) => probe(process.execPath, env),
+      bundledTools: undefined,
+      panel: counters,
+      process,
+    });
+    setup.run({ command: process.execPath, args: ['plugin', 'list'], cwd: process.cwd(), env: {} });
+    assert.equal(setup.resolveNode({}, process.cwd()), fs.realpathSync.native(process.execPath));
+    assert.deepEqual([spawned.mock.calls.length, probed.mock.calls.length], [1, 1]);
+    const { work } = counters.snapshot();
+    assert.deepEqual(
+      [work['processStart:snapshotSetup'], work['processStartMs:snapshotSetup']],
+      [2, 250],
+      'a setup start did not count under its caller',
+    );
+  } finally {
+    spawned.mockRestore();
+    probed.mockRestore();
+    syncBuiltinESMExports();
+    counters.dispose();
+  }
 });
 
 test('activate wires the guarded send policy into reader callbacks, draft starts, the channel, and the panel ports', () => {

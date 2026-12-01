@@ -456,6 +456,16 @@ function scopeRouteFixture() {
     return thread;
   } as never);
   const hostStarts: string[] = [];
+  // `holdStarts` runs `during` inside each later host Git start and holds its callback until `deliverStarts`.
+  let held: (() => void)[] | null = null;
+  let during = () => {};
+  const holdStarts = (inside: () => void) => {
+    held = [];
+    during = inside;
+  };
+  const deliverStarts = () => {
+    for (const deliver of held?.splice(0) ?? []) deliver();
+  };
   const started = vi.spyOn(childProcess, 'execFile').mockImplementation(((
     _file: string,
     args: string[],
@@ -463,7 +473,10 @@ function scopeRouteFixture() {
     callback: (error: Error) => void,
   ) => {
     hostStarts.push(args[1]);
-    queueMicrotask(() => callback(new Error('not a git repository')));
+    during();
+    const deliver = () => callback(new Error('not a git repository'));
+    if (held) held.push(deliver);
+    else queueMicrotask(deliver);
     return new EventEmitter();
   }) as never);
   syncBuiltinESMExports();
@@ -497,7 +510,19 @@ function scopeRouteFixture() {
     syncBuiltinESMExports();
     provider.dispose();
   };
-  return { provider, threads, hostStarts, worktreeLists, reply, start, work, restore, changes: () => changes };
+  return {
+    provider,
+    threads,
+    hostStarts,
+    holdStarts,
+    deliverStarts,
+    worktreeLists,
+    reply,
+    start,
+    work,
+    restore,
+    changes: () => changes,
+  };
 }
 
 const SCOPE_FOLDER = path.resolve('/scope/Project');
@@ -834,15 +859,30 @@ function startedRows(caller: string) {
   };
 }
 
+// The clock of the counters moves 150 ms inside each host Git start, and moves again when the test delivers the callback.
+// The rows are complete before the callback runs, and they hold only the time inside the start call.
+function timedStarts(fixture: ReturnType<typeof scopeRouteFixture>) {
+  let clock = 1_000;
+  fixture.provider.performanceCounters.now = () => clock;
+  fixture.holdStarts(() => {
+    clock += 150;
+  });
+  return () => {
+    clock += 1_000;
+    fixture.deliverStarts();
+  };
+}
+
 test.each(['commitRepositories', 'repositoryCommits'] as const)(
   'a host Git start of %s counts under its own caller in the counters of the provider',
   async (caller) => {
     const fixture = scopeRouteFixture();
-    const readings = [1_000, 1_150];
     try {
-      fixture.provider.performanceCounters.now = () => readings.shift() ?? 1_150;
+      const deliver = timedStarts(fixture);
       const read = fixture.provider[caller].runner.run(SCOPE_FOLDER, ['log', '-1']);
       assert.deepEqual(fixture.hostStarts, [SCOPE_FOLDER]);
+      assert.deepEqual(processStartRows(fixture), startedRows(caller));
+      deliver();
       assert.equal(await read, null);
       assert.deepEqual(processStartRows(fixture), startedRows(caller));
     } finally {
@@ -856,16 +896,18 @@ test('the setup read of the activation counts its host Git start under its own c
   const statement = statementFrom(extensionSource, extensionSource.indexOf('const setupProjects = new SetupProjects('));
   const compiled = esbuild.transformSync(statement, { loader: 'ts', format: 'cjs', target: 'esnext' }).code;
   const fixture = scopeRouteFixture();
-  const readings = [1_000, 1_150];
   try {
-    fixture.provider.performanceCounters.now = () => readings.shift() ?? 1_150;
+    const deliver = timedStarts(fixture);
     const setupProjects = new Function('SetupProjects', 'nodeGitRunner', 'panel', `${compiled}\nreturn setupProjects;`)(
       SetupProjects,
       nodeGitRunner,
       fixture.provider,
     ) as SetupProjects;
-    assert.equal(await setupProjects.resolve(SCOPE_FOLDER), null);
+    const resolved = setupProjects.resolve(SCOPE_FOLDER);
     assert.deepEqual(fixture.hostStarts, [SCOPE_FOLDER]);
+    assert.deepEqual(processStartRows(fixture), startedRows('setupProjects'));
+    deliver();
+    assert.equal(await resolved, null);
     assert.deepEqual(processStartRows(fixture), startedRows('setupProjects'));
   } finally {
     fixture.restore();
@@ -3269,9 +3311,17 @@ import {
   savePerformanceDiagnosticsSnapshot,
   serializedMessageBytes,
   type PerformanceEventSink,
+  type ProcessStartSite,
 } from './performancediagnostics.ts';
 import { StartupThresholdWatch, createDiagnosticsLog, HostHealth } from './diagnosticslog.ts';
-import { reportWindowTransport, windowTransportErrorCode, type WindowTransportRecord } from './windowpipe.ts';
+import {
+  recordWindowPipeStarts,
+  reportWindowTransport,
+  startBridgeProcess,
+  windowTransportErrorCode,
+  type WindowTransportRecord,
+} from './windowpipe.ts';
+import { readProcessIdentities } from './terminalownership.ts';
 import { answerSessionRename, sessionRenameTitle } from './sessionrename.ts';
 import { watchInitialCodexName } from './codex.ts';
 import * as renameTranscripts from './transcript.ts';
@@ -8094,7 +8144,9 @@ test('window state publication follows scope changes, workspace changes, browser
   sourceMatch(lifecycle, /windowChannel\?\.dispose\(\)/, 'deactivation returns before its channel closes');
 });
 
-test('channel construction failure leaves panel activation and provider registration available', async () => {
+// Runs `activate` up to the check of the measurement window. `scopeEntries` replace the names that the fixture supplies,
+// and `panelMembers` join the registered panel.
+async function activationPrefix(scopeEntries: Record<string, unknown>, panelMembers: Record<string, unknown> = {}) {
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const activation = declarationSource(extensionSource, 'activate');
   const start = activation.indexOf('const activationAt');
@@ -8126,6 +8178,7 @@ test('channel construction failure leaves panel activation and provider registra
     reportWindowTransport,
     windowTransportErrorCode,
     windowChannel: null,
+    panelProvider: null,
     recordWindowPipeStarts: () => {},
     arcCliSpawner: () => () => {},
     cliSpawner: () => () => {},
@@ -8173,10 +8226,17 @@ test('channel construction failure leaves panel activation and provider registra
         setWindowStateHandler: (handler: typeof publish) => {
           publish = handler;
         },
+        ...panelMembers,
       };
     },
+    ...scopeEntries,
   };
   await new Function(...Object.keys(scope), 'return (async () => {' + compiled + '})()')(...Object.values(scope));
+  return { providers, panels, publish, diagnostics };
+}
+
+test('channel construction failure leaves panel activation and provider registration available', async () => {
+  const { providers, panels, publish, diagnostics } = await activationPrefix({});
   assert.deepEqual(providers, ['arc-snapshot']);
   assert.equal(panels, 1);
   assert.doesNotThrow(() => publish({ folders: [], scopeReady: true, panelReady: false, panelVisible: false }));
@@ -8188,6 +8248,63 @@ test('channel construction failure leaves panel activation and provider registra
     ['windowTransport', 'channelConstructionRejected', 'unknown'],
   );
   assert.equal(JSON.stringify(evidence).includes('path is too long'), false);
+});
+
+test('activation counts the window bridge, process identity and short path starts in the counters of its panel', async () => {
+  let clock = 1_000;
+  const counters = new PanelPerformanceCounters(0, 'activation-starts', undefined, () => clock);
+  let identities!: (pids: number[], signal?: AbortSignal) => Promise<unknown>;
+  let shortPath: ProcessStartSite | undefined;
+  const ps = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => {
+    clock += 120;
+    return { stdout: ' 73 14 Sat Oct 17 19:30:01 2026\n', stderr: '' };
+  });
+  try {
+    await activationPrefix(
+      {
+        WindowChannel: function () {
+          return { setTerminalOwnership() {}, setDiagnostics() {}, setRequestHandler() {} };
+        },
+        terminalOwnership: (_terminals: unknown, read: typeof identities) => {
+          identities = read;
+          return {};
+        },
+        localTerminalPlacement: () => true,
+        readProcessIdentities: (pids: number[], signal: AbortSignal | undefined, starts?: ProcessStartSite) =>
+          readProcessIdentities(pids, signal, starts, 'darwin', ps as never),
+        recordWindowPipeStarts,
+        TerminalTools: function (...args: unknown[]) {
+          shortPath = args[5] as ProcessStartSite | undefined;
+          return { refresh: async () => {} };
+        },
+      },
+      {
+        processStartBegan: () => counters.processStartBegan(),
+        processStartEnded: (caller: string, began: number) => counters.processStartEnded(caller, began),
+      },
+    );
+    startBridgeProcess('bridge.exe', (() => {
+      clock += 110;
+      return {};
+    }) as never);
+    await identities([73]);
+    assert.equal(ps.mock.calls.length, 1);
+    const began = shortPath!.recorder.processStartBegan();
+    clock += 130;
+    shortPath!.recorder.processStartEnded(shortPath!.caller, began);
+    const { work } = counters.snapshot();
+    assert.deepEqual(Object.fromEntries(Object.entries(work).filter(([name]) => name.startsWith('processStart'))), {
+      'processStart:windowBridge': 1,
+      'processStartMs:windowBridge': 110,
+      'processStart:processIdentities': 1,
+      'processStartMs:processIdentities': 120,
+      'processStart:shortPath': 1,
+      'processStartMs:shortPath': 130,
+    });
+  } finally {
+    recordWindowPipeStarts(undefined);
+    counters.dispose();
+  }
 });
 
 test('folderless ownership survives tab closure, pending checkpoint, reclamation and reopening', async () => {

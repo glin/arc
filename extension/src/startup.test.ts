@@ -18455,7 +18455,8 @@ test('quiet polls record the host Git start of the scope as a step and count sco
 test('host process starts give a count, a total and a longest time per caller, and a start of 100 ms is a largest host step', async () => {
   let clock = 1_000;
   const counters = new PanelPerformanceCounters(0, 'process-starts', undefined, () => clock);
-  const durations = [150, 20, 40];
+  // The first start sits on the floor of a process start step, and the third sits 1 ms under it.
+  const durations = [100, 20, 99];
   const hostStarts = vi.spyOn(childProcessBuiltin, 'execFile').mockImplementation(((
     _file: string,
     _args: string[],
@@ -18473,7 +18474,7 @@ test('host process starts give a count, a total and a longest time per caller, a
     await commits.run('/repo', ['log']);
     await commits.run('/repo', ['log']);
     await setups.identity!('/repo');
-    // A named step of the same length stays below the floor of the other steps.
+    // A named step of 150 ms stays below the floor of the other steps.
     counters.hostStep('webviewPost:render', () => {
       clock += 150;
     });
@@ -18482,15 +18483,15 @@ test('host process starts give a count, a total and a longest time per caller, a
       Object.fromEntries(Object.entries(record).filter(([name]) => name.startsWith('processStart')));
     assert.deepEqual(named(work), {
       'processStart:commitRepositories': 2,
-      'processStartMs:commitRepositories': 170,
+      'processStartMs:commitRepositories': 120,
       'processStart:setupProjects': 1,
-      'processStartMs:setupProjects': 40,
+      'processStartMs:setupProjects': 99,
     });
     assert.deepEqual(named(gauges), {
-      'processStartMaxMs:commitRepositories': 150,
-      'processStartMaxMs:setupProjects': 40,
+      'processStartMaxMs:commitRepositories': 100,
+      'processStartMaxMs:setupProjects': 99,
     });
-    assert.deepEqual(largestHostSteps, [{ name: 'processStart:commitRepositories', startMs: 1_000, durationMs: 150 }]);
+    assert.deepEqual(largestHostSteps, [{ name: 'processStart:commitRepositories', startMs: 1_000, durationMs: 100 }]);
   } finally {
     hostStarts.mockRestore();
     syncBuiltinESMExports();
