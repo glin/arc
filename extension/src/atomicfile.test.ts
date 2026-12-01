@@ -413,3 +413,37 @@ test('a synchronous streamed write whose replacement fails keeps the bytes it wr
   );
   assert.equal(meter.bytes, 5, 'the meter lost the bytes of a write whose replacement failed');
 });
+
+test('a synchronous streamed write that fails after a short file write keeps the bytes of that write in its meter', () => {
+  const meter = streamedWriteMeter();
+  const real = fs.writeSync;
+  let writes = 0;
+  // The first file write takes three bytes of its batch, and the next one finds the disk full.
+  const spy = vi.spyOn(fs, 'writeSync').mockImplementation(((
+    descriptor: number,
+    buffer: Buffer,
+    offset: number,
+    length: number,
+  ) => {
+    if (++writes > 1) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    return real(descriptor, buffer, offset, Math.min(length, 3));
+  }) as typeof fs.writeSync);
+  try {
+    assert.throws(
+      () =>
+        writeFileStreamAtomically(
+          path.join(dir(), 'store.json'),
+          (write) => write('abcde'),
+          undefined,
+          undefined,
+          true,
+          meter,
+        ),
+      /ENOSPC/,
+    );
+    assert.equal(writes, 2, 'the write did not try the rest of its batch');
+    assert.equal(meter.bytes, 3, 'the meter lost the bytes of a short file write');
+  } finally {
+    spy.mockRestore();
+  }
+});

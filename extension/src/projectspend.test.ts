@@ -68,6 +68,7 @@ import {
   snapshotSpendLedger,
   spendLedgerPieces,
   SpendLedgerDuplicatePath,
+  SpendLedgerSaveQueue,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
   sessionRailFactsBySession,
@@ -2013,6 +2014,41 @@ test('a sliced ledger save completes while each pause drops the normalization of
     vi.restoreAllMocks();
   }
 });
+
+test.each(['settled', 'marked'] as const)(
+  'a ledger save queue whose %s call throws reports the error and still ends its idle wait',
+  async (call) => {
+    const failures: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const queue = new SpendLedgerSaveQueue({
+      save: () => held,
+      settled: () => {
+        if (call === 'settled') throw new Error('settled threw');
+      },
+      marked: () => {
+        if (call === 'marked') throw new Error('marked threw');
+      },
+      failed: (error) => failures.push(error instanceof Error ? error.message : String(error)),
+    });
+    queue.enqueue({
+      target: 'ledger.json',
+      directory: 'storage',
+      workspace: 'one',
+      snapshot: snapshotSpendLedger([]),
+      epoch: 0,
+      reason: 'quiet',
+      check: () => true,
+    });
+    // One more save is asked for while the first one runs, so the queue calls `marked` when it runs empty.
+    queue.ask('quiet');
+    const idle = queue.idle();
+    release();
+    await within(idle, `the idle wait never ended after the ${call} call threw`);
+    assert.deepEqual(failures, [`${call} threw`], `the queue did not report the error of its ${call} call`);
+    assert.equal(queue.busy, false);
+  },
+);
 
 test('cache rewrites preserve historical lifetime usage and missing sources in the existing array format', () => {
   const folder = dir();

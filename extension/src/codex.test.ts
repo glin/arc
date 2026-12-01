@@ -18619,7 +18619,13 @@ test('a resumed Codex reducer leaves the state that it resumes unchanged', () =>
   const held = first.snapshot();
   const before = structuredClone(held);
   const resumed = createCodexUsageLineReducer(held);
-  for (const row of [...billed(4, 'two'), ...billed(5, 'three')]) resumed.pushLine(JSON.stringify(row));
+  // A compaction with its own billing record adds its response to the compaction responses.
+  const compaction = {
+    type: 'compacted',
+    timestamp: at(6),
+    payload: { latest_token_usage_record: { response_id: 'compact', usage: exact } },
+  };
+  for (const row of [...billed(4, 'two'), ...billed(5, 'three'), compaction]) resumed.pushLine(JSON.stringify(row));
   const after = resumed.snapshot();
   assert.ok(
     after.recentResponseUsage.length > before.recentResponseUsage.length,
@@ -18629,6 +18635,8 @@ test('a resumed Codex reducer leaves the state that it resumes unchanged', () =>
     after.recentRequestEvents.length > before.recentRequestEvents.length,
     'the resumed reducer added no request',
   );
+  assert.deepEqual(after.compactionResponseIds, ['compact'], 'the resumed reducer added no compaction response');
+  assert.deepEqual(held.compactionResponseIds, [], 'the resumed reducer changed the compaction responses it resumed');
   assert.deepEqual(held, before, 'the resumed reducer changed the state that it resumed');
 });
 

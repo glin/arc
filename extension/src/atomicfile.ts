@@ -259,11 +259,12 @@ export function writeFileStreamAtomically(
   try {
     const descriptor = fs.openSync(temporary, 'w', mode);
     try {
-      const batches = new StreamedBatches((text) => {
-        const written = writeAll(descriptor, text);
-        bytes += written;
-        if (meter) meter.bytes += written;
-      });
+      const batches = new StreamedBatches((text) =>
+        writeAll(descriptor, text, (written) => {
+          bytes += written;
+          if (meter) meter.bytes += written;
+        }),
+      );
       produce((text) => batches.add(text));
       batches.flush();
     } finally {
@@ -518,12 +519,15 @@ function syncDirectory(directory: string): void {
   }
 }
 
-function writeAll(descriptor: number, text: string): number {
+// Writes the whole text. `wrote` receives the bytes of each file write as it completes, so a write that fails after a
+// short write still counts the bytes before it.
+function writeAll(descriptor: number, text: string, wrote?: (bytes: number) => void): void {
   const bytes = Buffer.from(text, 'utf8');
   for (let at = 0; at < bytes.length;) {
-    at += fs.writeSync(descriptor, bytes, at, bytes.length - at);
+    const written = fs.writeSync(descriptor, bytes, at, bytes.length - at);
+    at += written;
+    wrote?.(written);
   }
-  return bytes.length;
 }
 
 // Runs a cleanup call and ignores its failure.
