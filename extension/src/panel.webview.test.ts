@@ -8168,6 +8168,7 @@ async function activationPrefix(scopeEntries: Record<string, unknown>, panelMemb
   const scope = {
     context: { subscriptions: [] as unknown[] },
     performance,
+    hostHeapUsed: () => 0,
     sessionComponentsDiagnostics: () => () => {},
     QuestionEvidenceReader: function () {
       return {};
@@ -38451,7 +38452,7 @@ test('saved performance diagnostics omit the local health path', async () => {
   }
 });
 
-test('a capture holds the early startup stages with the values of the startup history', async () => {
+test('a capture holds the early startup stages with the values of the startup history and the heap of each first stage', async () => {
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
     .mockImplementation(() => {});
@@ -38469,13 +38470,24 @@ test('a capture holds the early startup stages with the values of the startup hi
     undefined,
     5,
     directory,
+    undefined,
+    undefined,
+    undefined,
+    3 * 1024 * 1024,
   );
   const provider = owner as unknown as Record<string, any>;
+  // The heap grows between the stages. Activation read its heap before the provider existed.
+  const mebibytes = 1024 * 1024;
+  let heap = 200 * mebibytes;
+  provider.performanceCounters.samplers = { ...provider.performanceCounters.samplers, heapUsed: () => heap };
   try {
     // The sweep and the restore of a tab arrive after another panel completed its startup.
     provider.startupHistory.stage('panelOpened', 250);
+    heap = 210 * mebibytes;
     provider.startupHistory.stage('completeRender', 260);
+    heap = 300 * mebibytes;
     owner.noteSweep(40, 120);
+    heap = 310 * mebibytes;
     // The record that the end of the sweep writes carries its duration.
     await provider.startupHistory.written();
     const records = fs
@@ -38484,11 +38496,16 @@ test('a capture holds the early startup stages with the values of the startup hi
       .map((line) => JSON.parse(line));
     const swept = records.find((record) => record.outcome === 'sweep-ended');
     assert.deepEqual([swept?.stages.sweepEnded, swept?.counters.startup.sweepMs], [120, 40]);
+    heap = 400 * mebibytes;
     provider.startupHistory.stage('panelRevived', 200);
+    heap = 500 * mebibytes;
+    provider.performanceCounters.recordHeap('compressedLoaded');
     const held: Record<string, number> = provider.startupHistory.stages;
     const captured = (
       provider.performanceDiagnostics(Date.now()) as {
-        counters: { startup: { milestones: Record<string, number>; sweepMs: number } };
+        counters: {
+          startup: { milestones: Record<string, number>; sweepMs: number; heapMiB: Record<string, number> };
+        };
       }
     ).counters.startup;
     const stages = ['activation', 'panelRevived', 'panelOpened', 'providerConstructed', 'sweepEnded'];
@@ -38498,6 +38515,13 @@ test('a capture holds the early startup stages with the values of the startup hi
       Object.fromEntries(stages.map((stage) => [stage, held[stage]])),
     );
     assert.deepEqual([held.activation, held.sweepEnded, captured.sweepMs], [5, 120, 40]);
+    const { providerConstructed, ...read } = captured.heapMiB;
+    assert.equal(typeof providerConstructed, 'number', 'the provider construction read no heap');
+    assert.deepEqual(
+      read,
+      { activation: 3, panelOpened: 200, sweepEnded: 300, panelRevived: 400, compressedLoaded: 500 },
+      'a startup stage carries no heap reading of its own time',
+    );
   } finally {
     owner.dispose();
     listener.mockRestore();
