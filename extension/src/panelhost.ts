@@ -6280,15 +6280,13 @@ export class PanelProvider implements vscode.Disposable {
     const counters = this.performanceCounters;
     const received = counters?.clockMs?.();
     const changed = this.applyCompressedEntries(value.entries, false, value);
+    const applied = counters?.clockMs?.();
     if (value.entries.length) {
       counters?.recordWork('compressedLoadPosts');
       counters?.recordWork('compressedLoadPostedBytes', value.postedBytes);
     }
-    if (received !== undefined) {
-      this.compressedLoadApplyLongestMs = Math.max(
-        this.compressedLoadApplyLongestMs ?? 0,
-        counters.clockMs() - received,
-      );
+    if (received !== undefined && applied !== undefined) {
+      this.compressedLoadApplyLongestMs = Math.max(this.compressedLoadApplyLongestMs ?? 0, applied - received);
       counters.recordGauge?.('compressedLoadApplyMaxMs', this.compressedLoadApplyLongestMs);
     }
     if (load && typeof value.workerHeapMB === 'number') {

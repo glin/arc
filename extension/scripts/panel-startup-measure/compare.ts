@@ -336,8 +336,12 @@ function discardScratch(scratch: string): void {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
-function figure(value: number | null, kind: Kind): string {
+// Time rows that the report shows in milliseconds, because their values stay far below one second.
+const MILLISECOND_ROWS = new Set(['compressedLoadApplyMaxMs']);
+
+function figure(value: number | null, kind: Kind, name: string): string {
   if (value === null) return 'not reported';
+  if (kind === 'time' && MILLISECOND_ROWS.has(name)) return `${Math.round(value)} ms`;
   if (kind === 'time') return `${(value / 1000).toFixed(1)} s`;
   if (kind === 'bytes' || kind === 'memory') return `${(value / 1024 / 1024).toFixed(1)} MiB`;
   return String(value);
@@ -355,7 +359,7 @@ function boundText(bound: Bound): string {
 export function markdownTable(measures: Measure[], baseline: string, candidate: string): string {
   const rows = measures.map(
     (m) =>
-      `| ${m.name} | ${figure(m.baseline, m.kind)} | ${figure(m.candidate, m.kind)} | ${
+      `| ${m.name} | ${figure(m.baseline, m.kind, m.name)} | ${figure(m.candidate, m.kind, m.name)} | ${
         m.ratio === null ? 'n/a' : Number.isFinite(m.ratio) ? m.ratio.toFixed(2) : 'new'
       } | ${m.bound ? boundText(m.bound) : m.reportOnly ? 'report only' : m.margin} | ${
         m.regressed ? 'regressed' : m.reportOnly ? 'reported' : 'within'

@@ -93,18 +93,34 @@ export interface CompressedFactsPost {
   postedBytes: number;
 }
 
+// The place of a line in a store: the epoch, holder token and sequence number of its file, and its byte offset there.
+// The merge ranks two lines with equal rank fields by this place.
+export interface CompressedStorePosition {
+  epoch: number;
+  token: string;
+  seq: number;
+  offset: number;
+}
+
 // One entry in display form, as the worker holds it until it posts it. `fullBytes` is the length of its store line
-// without the line break, and `postedBytes` the length of the display entry as JSON.
+// without the line break, and `postedBytes` the length of the display entry as JSON. `position` is the place of its
+// store line, when the reader or the writer knows it.
 export interface CompressedPollItem {
   entry: CompressedFactDisplay;
   fullBytes: number;
   postedBytes: number;
+  position?: CompressedStorePosition;
 }
 
 // The item of one entry. The caller passes the length of the stored line, so only the display entry serializes.
-export function compressedPollItem(entry: CompressedFactEntry, fullBytes: number): CompressedPollItem {
+export function compressedPollItem(
+  entry: CompressedFactEntry,
+  fullBytes: number,
+  position?: CompressedStorePosition,
+): CompressedPollItem {
   const display = compressedFactDisplay(entry);
-  return { entry: display, fullBytes, postedBytes: Buffer.byteLength(JSON.stringify(display)) };
+  const postedBytes = Buffer.byteLength(JSON.stringify(display));
+  return position ? { entry: display, fullBytes, postedBytes, position } : { entry: display, fullBytes, postedBytes };
 }
 
 // The entries of the items and the sums of their sizes.
@@ -266,10 +282,12 @@ export function boundedCompressedEntry(entry: CompressedFactEntry): CompressedFa
   return { ...rest, carriedName: { label: title.label, fullLabel: title.fullLabel } };
 }
 
-// An entry as its store line holds it, and the UTF-8 length of that line with its line break.
+// An entry as its store line holds it, and the UTF-8 length of that line with its line break. A line that the writer
+// stored also carries its place in the store.
 export interface CompressedStoredLine {
   entry: CompressedFactEntry;
   bytes: number;
+  position?: CompressedStorePosition;
 }
 
 // The bounded entry, the line that the writer stores for it and the length of that line.
@@ -501,21 +519,21 @@ export interface CompressedLoadResume {
   nameOnly?: string[];
 }
 
-interface RankedEntry {
+// The rank fields of a line and its place in the store. `seq` orders a holder's files in the order it wrote them.
+export interface CompressedRankedLine extends CompressedStorePosition {
   entry: RankFields;
-  epoch: number;
-  token: string;
-  // The file and byte offset of the line. `seq` orders a holder's files in the order it wrote them.
+}
+
+interface RankedEntry extends CompressedRankedLine {
+  // The file that holds the line.
   input: string;
-  offset: number;
-  seq: number;
 }
 
 // Greater when `left` ranks first. Current fact version first, then an equal stat, then greater mtimeMs and size, then
 // an entry with a decoded length, an entry with facts, the higher epoch, the greater holder token and the later line.
 export function compareRankedEntries(
-  left: RankedEntry,
-  right: RankedEntry,
+  left: CompressedRankedLine,
+  right: CompressedRankedLine,
   stat: { size: number; mtimeMs: number } | null,
 ): number {
   const fields = compareRankFields(left.entry, right.entry, stat);
@@ -523,15 +541,6 @@ export function compareRankedEntries(
   if (left.epoch !== right.epoch) return left.epoch - right.epoch;
   if (left.token !== right.token) return left.token > right.token ? 1 : -1;
   return left.seq - right.seq || left.offset - right.offset;
-}
-
-// True when `later`, a line written after `earlier` was read, ranks first or ties it, because a later line wins a tie.
-export function compressedLaterEntryRanks(
-  later: RankFields,
-  earlier: RankFields,
-  stat: { size: number; mtimeMs: number } | null,
-): boolean {
-  return compareRankFields(rankFields(later), rankFields(earlier), stat) >= 0;
 }
 
 // The part of the merge ranking that reads the fields of the entries and not their place in the store.
@@ -672,21 +681,6 @@ function* storeReadSteps(
   const entries = new Map<string, CompressedFactEntry>();
   for (const [file, { entry }] of best) entries.set(file, entry);
   return { entries, names };
-}
-
-// Split entries into batches of at most `bytes` of JSON. A single larger record forms its own batch.
-export function compressedEntryBatches(
-  entries: readonly CompressedFactEntry[],
-  bytes = COMPRESSED_BATCH_BYTES,
-): CompressedFactEntry[][] {
-  const lengths = entries.map((entry) => Buffer.byteLength(JSON.stringify(entry)));
-  const batches: CompressedFactEntry[][] = [];
-  for (let at = 0; at < entries.length;) {
-    const length = compressedBatchLength(lengths.slice(at), (bytesOf) => bytesOf, bytes);
-    batches.push(entries.slice(at, at + length));
-    at += length;
-  }
-  return batches;
 }
 
 // The line that starts at `offset`, or null when it has no line break. A file that cannot be read throws.
@@ -875,11 +869,24 @@ export class CompressedStoreFollower {
     const held = this.best.get(entry.file);
     if (held && compareRankedEntries(ranked, held.ranked, this.statOf(entry.file)) <= 0) return;
     const mark = compressedEntryMark(entry);
-    const item = held?.mark === mark ? null : compressedPollItem(entry, fullBytes);
+    let item: CompressedPollItem | null = null;
+    if (held?.mark !== mark) {
+      try {
+        item = compressedPollItem(entry, fullBytes, { epoch: input.epoch, token: input.token, seq: input.seq, offset });
+      } catch {
+        // A line whose display entry cannot be built or serialized, such as one nested too deep, counts as malformed.
+        return;
+      }
+    }
     this.best.set(entry.file, { ranked, mark });
     this.seeds.set(entry.file, compressedEntrySeed(entry));
     if (item) changed.set(entry.file, item);
   }
+}
+
+// The items from index `start` on, without a copy of the array.
+function* itemsFrom<Item>(items: readonly Item[], start: number): Generator<Item> {
+  for (let at = start; at < items.length; at++) yield items[at];
 }
 
 // Post items as batches of at most 4 MiB of posted JSON, or one larger item alone, at most one batch per second. The
@@ -895,7 +902,7 @@ export async function postCompressedBatches(
 ): Promise<CompressedFactsPost> {
   const batches: CompressedPollItem[][] = [];
   for (let at = 0; at < items.length;) {
-    const length = compressedBatchLength(items.slice(at), (item) => item.postedBytes);
+    const length = compressedBatchLength(itemsFrom(items, at), (item) => item.postedBytes);
     batches.push(items.slice(at, at + length));
     at += length;
   }
@@ -1326,6 +1333,13 @@ export class CompressedStoreHolder {
     this.fault('segment:checked');
     if (oversized) this.closeSegment();
     const segment = this.open ?? this.openSegment();
+    // Each line reports its place in the segment, so the backfill can rank it against a line that a poll read.
+    const named = storeName(segment.name)!;
+    let offset = segment.bytes;
+    for (const written of stored) {
+      written.position = { epoch: named.epoch, token: named.token, seq: named.seq, offset };
+      offset += written.bytes;
+    }
     fs.writeSync(segment.fd, lines.join(''));
     fs.fsyncSync(segment.fd);
     segment.bytes += bytes;
