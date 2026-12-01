@@ -13,6 +13,7 @@ import {
   compressedEntryCurrent,
   compressedEntrySeed,
   compressedEntryVersions,
+  compressedFactsForHost,
   CompressedStoreFollower,
   CompressedStoreHolder,
   COMPRESSED_FACTS_VERSION,
@@ -26,6 +27,7 @@ import {
   type CompressedFactEntry,
   type CompressedStoreOptions,
 } from './compressedstore.ts';
+import { CompressedBackfill } from './compressedbackfill.ts';
 import { hashCompressedRollout } from './compressedrollouts.ts';
 import { normalizeSpendFile, spendRecordTotal, type SpendFileIndex } from './projectspend.ts';
 import { tempDir } from './temproot.ts';
@@ -1267,6 +1269,29 @@ test('a marked derivation never replaces a higher spend record and takes the mar
   );
 });
 
+test('the posted bytes of an old entry with an empty spend value equal the JSON that the host receives', () => {
+  const entries = [
+    { ...entry('null.jsonl.zst'), spend: null } as unknown as CompressedFactEntry,
+    entry('absent.jsonl.zst'),
+    entry('kept.jsonl.zst', {
+      spend: {
+        file: 'kept',
+        buckets: [],
+        parserKind: 'codex',
+        parserState: { pendingOwnership: { turn: true } },
+      } as unknown as SpendFileIndex,
+    }),
+  ];
+  const json = (held: readonly object[]) => held.map((one) => Buffer.byteLength(JSON.stringify(one)));
+  const posted = compressedFactsForHost(entries, json(entries));
+  const sum = (lengths: number[]) => lengths.reduce((total, length) => total + length, 0);
+  assert.deepEqual(
+    [posted.fullBytes, posted.postedBytes],
+    [sum(json(entries)), sum(json(posted.entries))],
+    'the byte counts differ from the UTF-8 JSON of the entries',
+  );
+});
+
 test('a marked $8 derivation after a stored $10 fact leaves $10 and its reducer state in the store after a reopen', async () => {
   const { make, directory } = storeFixture('undercount-reopen-');
   const spend = (dollars: number) =>
@@ -1277,13 +1302,33 @@ test('a marked $8 derivation after a stored $10 fact leaves $10 and its reducer 
       parserState: { recentRequestEvents: [`total-${dollars}`] },
     }) as unknown as SpendFileIndex;
   const holder = make();
-  await holder.append([entry('x.jsonl.zst', { spend: spend(10), hash: 'first' })]);
-  // The backfill reads the stored fact of a marked derivation and keeps the higher total.
-  const stored = readCompressedStore(directory).entries.get('x.jsonl.zst');
-  await holder.append([
-    withKeptUndercount(stored, entry('x.jsonl.zst', { spend: spend(8), hash: 'second', undercount: true })),
-  ]);
-  holder.dispose();
+  const openings = storeFixture('undercount-reopen-openings-').make();
+  const first = entry('x.jsonl.zst', { spend: spend(10), hash: 'first' });
+  await holder.append([first]);
+  // The follower of the worker holds the stored fact as a seed, with no spend, so the backfill reads the store.
+  const backfill = new CompressedBackfill({
+    facts: holder,
+    openings,
+    workspace: 'w',
+    roots: [],
+    launch: 'l',
+    busy: () => false,
+    post: () => {},
+    known: () => new Map([[first.file, compressedEntrySeed(first)]]),
+    inFolders: () => () => true,
+  });
+  try {
+    const publish = (backfill as unknown as { publish(next: CompressedFactEntry): Promise<boolean> }).publish;
+    const written = await publish.call(
+      backfill,
+      entry('x.jsonl.zst', { spend: spend(8), hash: 'second', undercount: true }),
+    );
+    assert.equal(written, true, 'the derivation did not reach the disk');
+  } finally {
+    backfill.dispose();
+    holder.dispose();
+    openings.dispose();
+  }
   const reopened = readCompressedStore(directory).entries.get('x.jsonl.zst')!;
   assert.deepEqual([reopened.hash, reopened.undercount], ['second', true]);
   assert.equal(spendRecordTotal(reopened.spend!).dollars, 10, 'the store lost the higher total');

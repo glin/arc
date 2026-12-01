@@ -123,6 +123,12 @@ import {
   withKeptUndercount,
   compressedEntrySame,
   adoptCompressedTwin,
+  compressedFactDisplay,
+  compressedFactsForHost,
+  compressedStoreLine,
+  CompressedStoreHolder,
+  recordCompressedAdoption,
+  STORE_LOCK,
   type CompressedAdoptionInput,
 } from './compressedstore.ts';
 import ts from 'typescript';
@@ -3116,6 +3122,177 @@ test('the host keeps the display form of each loaded fact, its gauge follows the
   }
 });
 
+// Worker code that posts each open or whole read of a file whose path holds `name`.
+const storeReadProbe = (name: string) =>
+  `const storeProbeFs=require('node:fs'),storeProbePort=require('node:worker_threads').parentPort;` +
+  `for(const call of ['openSync','readFileSync']){const original=storeProbeFs[call];storeProbeFs[call]=function(file,...rest){` +
+  `if(String(file).includes(${JSON.stringify(name)}))storeProbePort.postMessage({repeatedCoverage:call+' '+String(file)});` +
+  `return original.call(this,file,...rest)};}`;
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a replacement worker that takes the host cursor reads only the appended store bytes, and repairs an opening with no decode',
+  async () => {
+    const { provider, root } = adoptionHarness();
+    provider.anyVisible = () => true;
+    const stores = provider.compressedStorePaths();
+    fs.mkdirSync(stores.facts, { recursive: true });
+    const write = (name: string, entries: object[]) =>
+      fs.writeFileSync(path.join(stores.facts, name), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+    // A twin whose stored fact is current and whose opening the machine store lacks.
+    const twin = path.join(root, `rollout-2026-01-01T00-00-00-${twinThread}.jsonl.zst`);
+    fs.writeFileSync(twin, rolloutCompression.zstdCompressSync!(Buffer.from('{"type":"session_meta"}\n')));
+    const stat = readRolloutStat(twin)!;
+    const current = storedFact('current', 3, {
+      file: twin,
+      pairKey: compressedPairKey(twin),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      threadId: twinThread,
+      decodedLength: 24,
+      opening: {
+        sessionId: twinThread,
+        cwd: provider.folders()[0],
+        threadSource: null,
+        parentThreadId: null,
+        hasSubagentSource: false,
+        launchSource: null,
+        subagentKind: null,
+      },
+    });
+    const a = storedFact('a', 4);
+    write('segment-1-holder-0', [current, a]);
+    let worker = titleWorker();
+    provider.progressiveWorker = worker;
+    const work = () => provider.performanceCounters.snapshot().work;
+    try {
+      await provider.loadCompressedFacts(stores);
+      assert.deepEqual([...provider.compressedFacts.keys()], [twin, a.file]);
+      assert.ok(provider.compressedLoadCursor?.consumed.length, 'the load left no cursor');
+      const before = work().compressedFactsFullBytes;
+      // The host keeps its cursor. The replacement worker reports each open of the first segment and each decoder.
+      worker.stop();
+      const opened: string[] = [];
+      let decodes = 0;
+      worker = new ProgressiveWorker(
+        storeReadProbe('segment-1-holder-0') + titleWorkerSource,
+        undefined,
+        (call) => opened.push(call),
+        undefined,
+        undefined,
+        () => decodes++,
+      );
+      provider.progressiveWorker = worker;
+      const appended = storedFact('b', 5);
+      write('segment-1-holder-1', [appended]);
+      // The first complete render has passed, so the request starts the backfill of the replacement worker in the folders.
+      provider.compressedRenderSeen = true;
+      provider.repositoryScopeRoots = provider.folders();
+      clearTimeout(provider.compressedFollowTimer);
+      provider.compressedFollowTimer = null;
+      await provider.followCompressedFacts();
+      assert.deepEqual(
+        [...provider.compressedFacts.keys()],
+        [twin, a.file, appended.file],
+        'the follow of the replacement worker missed the appended fact',
+      );
+      assert.equal(
+        work().compressedFactsFullBytes - before,
+        utf8Json([appended]),
+        'the replacement worker posted a fact that the host held',
+      );
+      // A discovery names the twin, and the backfill writes its lost opening from the stored fact.
+      await worker.run(
+        {
+          kind: 'claude-children',
+          parents: [],
+          repositoryRoots: [root],
+          compressed: [twin],
+          compressedStores: stores,
+        } as never,
+        provider.refreshGeneration,
+        new AbortController().signal,
+      );
+      await vi.waitFor(() =>
+        assert.equal(
+          readCompressedStore(stores.openings).entries.get(twin)?.opening?.sessionId,
+          twinThread,
+          'the backfill did not write the lost opening',
+        ),
+      );
+      // A decode of the body would start right after the plan that wrote the opening. One more follow lets it show.
+      await provider.followCompressedFacts();
+      assert.equal(decodes, 0, 'the opening repair decoded the rollout');
+      assert.deepEqual(opened, [], 'the replacement worker read the store bytes that the host held');
+    } finally {
+      worker.stop();
+      clearTimeout(provider.compressedFollowTimer);
+      provider.compressedFollowTimer = null;
+    }
+  },
+);
+
+test('a load stopped after a progress batch publishes each row once after the next load, with the gauge and the map right', async () => {
+  const { provider } = adoptionHarness();
+  const stores = provider.compressedStorePaths();
+  fs.mkdirSync(stores.facts, { recursive: true });
+  // Two facts above half the batch limit and one small fact give one progress batch and one final reply.
+  const big = (name: string) => {
+    const fact = storedFact(name, 3);
+    fact.spend.parserState.recentRequestEvents = Array.from(
+      { length: 2_600 },
+      () => `${FACT_STATE_MARK}${'x'.repeat(1_000)}`,
+    );
+    return fact;
+  };
+  const facts = [big('a'), big('b'), storedFact('c', 4)];
+  fs.writeFileSync(
+    path.join(stores.facts, 'segment-1-holder-0'),
+    facts.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
+  );
+  // Each set of the host map publishes the row of its file.
+  const sets = new Map<string, number>();
+  provider.compressedFacts = new (class extends Map<string, unknown> {
+    override set(file: string, entry: unknown) {
+      sets.set(file, (sets.get(file) ?? 0) + 1);
+      return super.set(file, entry);
+    }
+  })();
+  let worker = titleWorker();
+  let progressed = 0;
+  // The first worker stops once its first progress batch reached the host.
+  provider.progressiveWorker = {
+    get currentThreadId() {
+      return worker.currentThreadId;
+    },
+    run: (request: ProgressiveRequest, generation: number, signal: AbortSignal, progress?: (value: any) => void) =>
+      worker.run(request, generation, signal, (value) => {
+        progress?.(value);
+        if (++progressed === 1) worker.stop();
+      }),
+  };
+  try {
+    await provider.loadCompressedFacts(stores);
+    assert.deepEqual([...provider.compressedFacts.keys()], ['a.jsonl.zst'], 'the stop kept no progress batch');
+    assert.equal(provider.compressedLoadStarted, false, 'the cut-off load stayed started');
+    worker = titleWorker();
+    await provider.loadCompressedFacts(stores);
+    assert.deepEqual(
+      [...provider.compressedFacts.keys()].sort(),
+      facts.map((fact) => fact.file),
+    );
+    assert.deepEqual(
+      Object.fromEntries(sets),
+      Object.fromEntries(facts.map((fact) => [fact.file, 1])),
+      'the replay published a row twice',
+    );
+    assert.equal(provider.performanceCounters.snapshot().gauges.compressedFactsEntries, facts.length);
+  } finally {
+    worker.stop();
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+});
+
 test('a host that holds a compressed $10 keeps it through a later marked $8 post with no plain record', () => {
   const { provider } = adoptionHarness();
   const display = (dollars: number, more: Record<string, unknown>) => {
@@ -3133,9 +3310,10 @@ test('a host that holds a compressed $10 keeps it through a later marked $8 post
   assert.deepEqual(shown(), [10], 'the marked post lowered the shown total');
 });
 
-test('the load end reads the heap apart for a failed load and a completed load', async () => {
+test('the load end reads the heap apart for a failed load and for the follow that completes after it', async () => {
   const { provider } = adoptionHarness();
   const stores = provider.compressedStorePaths();
+  provider.anyVisible = () => true;
   let fail = true;
   provider.progressiveWorker = {
     run: async () => {
@@ -3150,9 +3328,13 @@ test('the load end reads the heap apart for a failed load and a completed load',
   try {
     await provider.loadCompressedFacts(stores);
     assert.deepEqual(heap(), ['number', 'undefined'], 'a failed load read the heap as a completed load');
+    assert.equal(provider.compressedLoadPending, false, 'a failed load left the load pending');
+    // The live host takes the next reply through its follow.
     fail = false;
-    await provider.loadCompressedFacts(stores);
-    assert.deepEqual(heap(), ['number', 'number'], 'a completed load read no heap');
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+    await provider.followCompressedFacts();
+    assert.deepEqual(heap(), ['number', 'number'], 'the follow that completed read no heap');
   } finally {
     clearTimeout(provider.compressedFollowTimer);
     provider.compressedFollowTimer = null;
@@ -14226,7 +14408,8 @@ function adoptionHarness(extraScope: Record<string, unknown> = {}) {
           value: {
             kind: 'compressed-adopt',
             adopted: ok,
-            entry,
+            // The worker replies with the display form of the entry as the writer stores it.
+            entry: compressedFactDisplay(compressedStoreLine(entry).entry),
             durable: provider.adoptionDurable !== false,
             writeBytes: 0,
           },
@@ -14407,6 +14590,221 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     );
     assert.equal(provider.compressedFacts.get(twin)?.adopted, true);
     clearTimeout(provider.compressedFollowTimer);
+  },
+);
+
+// A host whose adoptions go through the real store writer, and the reply that the worker builds from the stored line. A
+// live lock of another window holds the facts store until `unlock`.
+function storedAdoptions(provider: any) {
+  const stores = provider.compressedStorePaths();
+  fs.mkdirSync(stores.facts, { recursive: true });
+  fs.mkdirSync(stores.openings, { recursive: true });
+  const lock = path.join(stores.facts, STORE_LOCK);
+  fs.writeFileSync(lock, 'live-holder');
+  let now = Date.UTC(2026, 0, 1);
+  const timers: { at: number; run: () => void }[] = [];
+  const options = {
+    now: () => now,
+    schedule: (milliseconds: number, run: () => void) => {
+      const timer = { at: now + milliseconds, run };
+      timers.push(timer);
+      return () => {
+        const at = timers.indexOf(timer);
+        if (at >= 0) timers.splice(at, 1);
+      };
+    },
+    retryDelay: () => 5_000,
+    yieldStep: async () => {},
+  };
+  const facts = new CompressedStoreHolder(stores.facts, options);
+  const openings = new CompressedStoreHolder(stores.openings, options);
+  const run = provider.progressiveWorker.run;
+  let adoptions = 0;
+  provider.progressiveWorker = {
+    ...provider.progressiveWorker,
+    run: async (request: { kind: string; adoption?: CompressedAdoptionInput }, ...rest: unknown[]) => {
+      if (request.kind !== 'compressed-adopt') return run.call(provider.progressiveWorker, request, ...rest);
+      adoptions++;
+      const result = await recordCompressedAdoption(request.adoption!, facts, openings);
+      const stored = result.stored ?? compressedStoreLine(result.entry);
+      const posted = compressedFactsForHost([stored.entry], [stored.bytes - 1]);
+      return {
+        generation: 0,
+        revision: null,
+        value: {
+          kind: 'compressed-adopt',
+          adopted: result.adopted,
+          entry: posted.entries[0],
+          durable: result.durable,
+          writeBytes: 0,
+          fullBytes: posted.fullBytes,
+          postedBytes: posted.postedBytes,
+        },
+      };
+    },
+  };
+  return {
+    facts,
+    adoptions: () => adoptions,
+    unlock: () => {
+      fs.rmSync(lock);
+      now += 5_000;
+      for (const timer of timers.filter((held) => held.at <= now)) {
+        timers.splice(timers.indexOf(timer), 1);
+        timer.run();
+      }
+    },
+    dispose: () => {
+      facts.dispose();
+      openings.dispose();
+    },
+  };
+}
+
+// Release each walk until the refresh of the host ends.
+async function walkedRows(harness: { provider: any; walks: { release: () => void }[] }) {
+  await vi.waitFor(
+    () => {
+      for (const walk of harness.walks) walk.release();
+      assert.ok(!harness.provider.refreshController && !harness.provider.pendingRefresh, 'the refresh did not end');
+    },
+    { timeout: 8_000, interval: 5 },
+  );
+}
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a twin replaced while its adoption waits keeps the plain row listed until the worker confirms the durable twin',
+  async () => {
+    // Every path the walk misses is absent, so only the retention of the unsettled pair keeps the plain row.
+    const harness = await adoptedPair({ sessionPresence: () => 'absent', staleMetas });
+    const { provider, plain, twin, writeTwin, wake, files, settle } = harness;
+    writeTwin();
+    const { mtime } = fs.statSync(twin);
+    fs.unlinkSync(plain);
+    const store = storedAdoptions(provider);
+    try {
+      wake([[plain, 'rename']]);
+      await vi.waitFor(() => assert.equal(store.facts.pending, 1, 'the adoption did not wait for the lease'));
+      // A broad walk while the adoption waits lists the rows again.
+      await walkedRows(harness);
+      await harness.releaseAll(provider.refresh(true));
+      assert.deepEqual(files(), [plain], 'the plain row left the list while its adoption waited');
+      // Another compression replaces the twin with the same time while its entry waits for the lease.
+      const decompress = (zlib as unknown as { zstdDecompressSync: (bytes: Buffer) => Buffer }).zstdDecompressSync;
+      const body = decompress(fs.readFileSync(twin));
+      fs.writeFileSync(
+        twin,
+        rolloutCompression.zstdCompressSync!(
+          Buffer.concat([
+            body,
+            Buffer.from(`${JSON.stringify({ type: 'later' })}
+`),
+          ]),
+        ),
+      );
+      fs.utimesSync(twin, mtime, mtime);
+      await harness.releaseAll(provider.refresh(true));
+      assert.deepEqual(files(), [plain], 'the plain row left the list when its twin was replaced');
+      assert.equal(provider.compressedFacts.has(twin), false, 'the host took the entry before it was durable');
+      store.unlock();
+      await settle();
+      assert.equal(store.adoptions(), 1, 'the host adopted the pair again');
+      assert.deepEqual(files(), [twin], 'the durable twin did not replace the plain row');
+      const entry = provider.compressedFacts.get(twin);
+      assert.deepEqual([entry?.adopted, entry?.size], [true, fs.statSync(twin).size], 'the host kept another revision');
+      assert.equal('parserState' in (entry?.spend ?? {}), false, 'the host kept the reducer state');
+    } finally {
+      store.dispose();
+      clearTimeout(provider.compressedFollowTimer);
+    }
+  },
+);
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a plain row stays listed through an interrupted write, and a fresh host from the unsettled checkpoint retries the pair and lists the twin',
+  async () => {
+    // Every path the walk misses is absent, so only the retention of the unsettled pair keeps the plain row.
+    const first = await adoptedPair({ sessionPresence: () => 'absent', staleMetas });
+    const { provider, plain, twin, writeTwin, wake, files } = first;
+    writeTwin();
+    // The ledger record of the plain rollout carries its time, which a host with no row of the pair compares.
+    const plainMtimeMs = fs.statSync(plain).mtimeMs;
+    provider.projectSpendVisibleFiles = provider.projectSpendVisibleFiles.map((record: SpendFileIndex) => ({
+      ...record,
+      mtimeMs: plainMtimeMs,
+    }));
+    fs.unlinkSync(plain);
+    const store = storedAdoptions(provider);
+    // The worker stops while the entry waits for the lease, so no line reaches the disk.
+    wake([[plain, 'rename']]);
+    await vi.waitFor(() => assert.equal(store.facts.pending, 1, 'the adoption did not wait for the lease'));
+    store.dispose();
+    await vi.waitFor(() =>
+      assert.equal(provider.adoptionsUnsettled.get(plain)?.running, false, 'the interrupted adoption settled'),
+    );
+    await walkedRows(first);
+    await first.releaseAll(provider.refresh(true));
+    assert.deepEqual(files(), [plain], 'the plain row left the list after an interrupted write');
+    assert.equal(provider.compressedFacts.has(twin), false, 'an entry that never reached the disk was applied');
+    // The checkpoint holds the unsettled pair, and a fresh host restores it as its constructor does.
+    const checkpoint = path.join(first.root, 'checkpoint', 'derived-session-cache-v2.json');
+    fs.mkdirSync(path.dirname(checkpoint));
+    saveDerivedCache(
+      checkpoint,
+      provider.titles,
+      [],
+      [],
+      undefined,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      [],
+      [...provider.adoptionsUnsettled].map(([file, held]: [string, { twin: string }]): [string, string] => [
+        file,
+        held.twin,
+      ]),
+    );
+    clearTimeout(provider.compressedFollowTimer);
+    const loaded = loadDerivedCache(checkpoint);
+    const second = adoptionHarness();
+    const fresh = second.provider;
+    second.moveRoot(first.currentRoot());
+    fresh.folders = provider.folders;
+    fresh.repositoryScope = provider.repositoryScope;
+    fresh.titles = loaded.titles;
+    fresh.adoptionsUnsettled = new Map(
+      [...(loaded.unsettledAdoptions ?? [])].map(([file, held]) => [file, { twin: held, row: null, running: false }]),
+    );
+    fresh.projectSpendVisibleFiles = provider.projectSpendVisibleFiles;
+    // The machine-wide openings file of a real restart holds the opening of the plain rollout.
+    fresh.codexMetas = provider.codexMetas;
+    const restored = storedAdoptions(fresh);
+    try {
+      await second.releaseAll(fresh.refresh(true));
+      await fresh.loadCompressedFacts(fresh.compressedStorePaths());
+      fresh.browserPainted(fresh.hosts[0], fresh.refreshGeneration, 'completeRender');
+      await vi.waitFor(() => assert.equal(restored.facts.pending, 1, 'the fresh host did not retry the pair'));
+      restored.unlock();
+      await vi.waitFor(() => assert.equal(fresh.adoptionsUnsettled.size, 0, 'the retry did not settle'));
+      assert.equal(restored.adoptions(), 1, 'the fresh host adopted the pair more than once');
+      await vi.waitFor(
+        () => {
+          for (const walk of second.walks) walk.release();
+          assert.deepEqual(
+            [second.files(), [...fresh.compressedFacts.keys()], fresh.refreshController ? 'refreshing' : 'idle'],
+            [[twin], [twin], 'idle'],
+            'the fresh host did not list the twin',
+          );
+        },
+        { timeout: 8_000, interval: 5 },
+      );
+      assert.equal(fresh.compressedFacts.get(twin)?.adopted, true);
+      assert.equal(readCompressedStore(fresh.compressedStorePaths().facts).entries.get(twin)?.adopted, true);
+    } finally {
+      restored.dispose();
+      clearTimeout(fresh.compressedFollowTimer);
+    }
   },
 );
 

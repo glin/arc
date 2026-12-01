@@ -183,23 +183,33 @@ test('the startup block holds the host heap at the first occurrence of each stag
   let clock = 0;
   const counters = new PanelPerformanceCounters(0, 'heap-readings', undefined, () => clock, undefined, samplers);
   try {
+    // Activation happened before the counters existed, so its reading arrives with it.
+    counters.adoptStartupStage('activation', 1, 50 * 1024 * 1024);
+    heap = 80 * 1024 * 1024;
+    counters.adoptStartupStage('panelOpened', 5);
+    heap = 100 * 1024 * 1024;
     clock = 10;
     counters.recordStartup('shellReady', 10);
     heap = 300 * 1024 * 1024;
-    // A repeated stage and a stage the history copies read no heap.
+    // A repeated stage, a repeated history stage, a history stage outside the milestones and a stage with no reading of
+    // its own read no heap.
     counters.recordStartup('shellReady', 20);
-    counters.adoptStartupStage('activation', 1);
+    counters.adoptStartupStage('panelOpened', 6);
+    counters.adoptStartupStage('relationshipsStarted', 7);
+    counters.adoptStartupStage('providerConstructed', 8, null);
     counters.recordStartup('completeRender', 30);
     heap = 512 * 1024 * 1024 + 300 * 1024;
     counters.recordHeap('compressedLoadFailed');
     heap = 640 * 1024 * 1024;
     counters.recordHeap('compressedLoaded');
     counters.recordHeap('compressedLoaded');
-    assert.equal(reads.length, 4, 'a repeated stage or point read the heap again');
+    assert.equal(reads.length, 5, 'a repeated stage or point read the heap again');
     const projected = JSON.parse(JSON.stringify(projectPerformanceDiagnostics(state(counters.snapshot()), 2_000))) as {
       counters: { startup: { heapMiB: Record<string, number> } };
     };
     assert.deepEqual(projected.counters.startup.heapMiB, {
+      activation: 50,
+      panelOpened: 80,
       shellReady: 100,
       completeRender: 300,
       compressedLoadFailed: 512.3,

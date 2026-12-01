@@ -19482,7 +19482,13 @@ test.skipIf(!zstdCompress)(
     const spend = markedFact('plain', 64 * 1024).spend!;
     // The title passes the size limit of a stored entry, so the writer keeps only its names.
     const label = `long-${'é'.repeat(600 * 1024)}`;
-    const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(root)};` + source);
+    // Each serialization of the full entry in the worker appends one mark to this file.
+    const serialized = path.join(root, 'serialized');
+    const counter =
+      `const countFs=require('node:fs'),countJson=JSON.stringify;JSON.stringify=function(value,...rest){` +
+      `if(value&&value.file===${JSON.stringify(twin)}&&value.spend&&value.spend.parserState!==undefined)` +
+      `countFs.appendFileSync(${JSON.stringify(serialized)},'x');return countJson.call(this,value,...rest)};`;
+    const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(root)};${counter}` + source);
     try {
       const answered = await worker.run(
         {
@@ -19522,6 +19528,8 @@ test.skipIf(!zstdCompress)(
         [jsonBytes([stored]), jsonBytes([reply.entry])],
         'the byte counts of the reply differ from its UTF-8 JSON size',
       );
+      // The writer serializes the entry to bound its title and to write its line. The reply reuses that line.
+      assert.equal(fs.readFileSync(serialized, 'utf8').length, 2, 'the reply serialized the full entry again');
     } finally {
       await stopWorker(worker);
       fs.rmSync(root, { recursive: true, force: true });
