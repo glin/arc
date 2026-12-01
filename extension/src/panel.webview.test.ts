@@ -3303,7 +3303,7 @@ import type { PanelProvider as PanelProviderType } from './panelhost.ts';
 import type { WindowState } from './sessionrequests.ts';
 import { CommitRepositoryReservations } from './progressiveworker';
 import * as vscode from 'vscode';
-import { performance } from 'node:perf_hooks';
+import { performance, PerformanceObserver } from 'node:perf_hooks';
 import { replaceRows, replaceStats } from './webview/row-deltas.ts';
 import {
   PanelPerformanceCounters,
@@ -38892,6 +38892,75 @@ test('activation disposes the provider and stops its loop delay timer after comm
     Object.assign(workspace, { registerTextDocumentContentProvider: originalWorkspace });
     Object.assign(window, { createOutputChannel: originalOutput });
     Object.assign(commands, { registerCommand: originalCommand });
+    vi.useRealTimers();
+  }
+});
+
+test('activation leaves no garbage collection observer when a field initializer of the provider throws', async () => {
+  const { registerPanel } = await import('./panelhost.ts');
+  const directory = tempDir('failed-panel-initializer-');
+  const context = {
+    extensionUri: { fsPath: directory },
+    globalStorageUri: { fsPath: directory },
+    workspaceState: { get: () => ({}) },
+    subscriptions: [] as vscode.Disposable[],
+  } as unknown as vscode.ExtensionContext;
+  const cache = new WorkspaceCachePartition(directory, normalizedWorkspaceIdentity([]));
+  const failure = new Error('random identifier unavailable');
+  const window = vscode.window as Partial<typeof vscode.window>;
+  const originalOutput = window.createOutputChannel;
+  const nodeCrypto = createRequire(__filename)('node:crypto') as typeof crypto;
+  const draw = nodeCrypto.randomUUID;
+  const observe = PerformanceObserver.prototype.observe;
+  const disconnect = PerformanceObserver.prototype.disconnect;
+  // Each garbage collection observer that registered and has not disconnected.
+  const observing = new Set<PerformanceObserver>();
+  // The file of the code that called the identifier draw, after the frames of this case and of the spy.
+  const caller = () =>
+    (new Error().stack ?? '')
+      .split('\n')
+      .slice(1)
+      .find((frame) => !frame.includes('panel.webview.test') && !frame.includes('node_modules'));
+  let drawn = 0;
+  let uuid: { mockRestore(): void } | undefined;
+  let observed: { mockRestore(): void } | undefined;
+  let disconnected: { mockRestore(): void } | undefined;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    Object.assign(window, { createOutputChannel: () => ({ appendLine() {}, dispose() {} }) });
+    observed = vi
+      .spyOn(PerformanceObserver.prototype, 'observe')
+      .mockImplementation(function (this: PerformanceObserver, options) {
+        observe.call(this, options);
+        const types = options as { entryTypes?: readonly string[]; type?: string } | undefined;
+        if (types?.entryTypes?.includes('gc') || types?.type === 'gc') observing.add(this);
+      });
+    disconnected = vi
+      .spyOn(PerformanceObserver.prototype, 'disconnect')
+      .mockImplementation(function (this: PerformanceObserver) {
+        observing.delete(this);
+        disconnect.call(this);
+      });
+    // The second identifier that the provider draws in its own code fails. In the field order of the provider, that draw
+    // comes after the field of the performance counters.
+    uuid = vi.spyOn(nodeCrypto, 'randomUUID').mockImplementation((options) => {
+      if (caller()?.includes('panelhost.ts') && ++drawn === 2) throw failure;
+      return draw.call(nodeCrypto, options);
+    });
+    syncBuiltinESMExports();
+    assert.throws(
+      () => registerPanel(context, directory, cache),
+      (error) => error === failure,
+    );
+    assert.equal(drawn, 2, 'the provider drew fewer identifiers than the case expects');
+    assert.equal(observing.size, 0, 'the provider that failed to construct left its garbage collection observer');
+  } finally {
+    uuid?.mockRestore();
+    syncBuiltinESMExports();
+    for (const observer of observing) disconnect.call(observer);
+    observed?.mockRestore();
+    disconnected?.mockRestore();
+    Object.assign(window, { createOutputChannel: originalOutput });
     vi.useRealTimers();
   }
 });
