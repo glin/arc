@@ -1157,6 +1157,12 @@ function revive(checkpoint: ProgressiveCheckpoint | undefined): ProgressiveCheck
   return checkpoint;
 }
 
+// Posts one message to the host. `postedAt` holds the post time on the clock of `performance.timeOrigin +
+// performance.now()`, and the host compares it with the arrival to time the wait of the message.
+function postToHost(message: object): void {
+  parentPort?.postMessage({ ...message, postedAt: performance.timeOrigin + performance.now() });
+}
+
 // The host counts every decoder before the worker creates it.
 let compressedDecodeIds = 0;
 const compressedDecodeAcks = new Map<number, () => void>();
@@ -1166,7 +1172,7 @@ if (parentPort)
       new Promise((resolve) => {
         const id = ++compressedDecodeIds;
         compressedDecodeAcks.set(id, resolve);
-        parentPort?.postMessage({ compressedDecode: id });
+        postToHost({ compressedDecode: id });
       }),
   );
 
@@ -1308,9 +1314,9 @@ function startCompressedBackfill(
     known: () => follower.known(),
     inFolders: (roots) => folderMatcher([...roots]),
     post: (posted: import('./progressiveworker').CompressedFactsBatch) => {
-      parentPort?.postMessage({ compressedFacts: posted });
+      postToHost({ compressedFacts: posted });
       const bytes = takeCompressedWriteBytes();
-      if (bytes) parentPort?.postMessage({ compressedStoreWrite: bytes });
+      if (bytes) postToHost({ compressedStoreWrite: bytes });
     },
   });
   compressedBackfills.set(stores.facts, backfill);
@@ -1335,7 +1341,7 @@ function noteCompressedNames(
       known: compressedFollowers.get(stores.facts)?.known(),
     }).then(() => {
       const bytes = takeCompressedWriteBytes();
-      if (bytes) parentPort?.postMessage({ compressedStoreWrite: bytes });
+      if (bytes) postToHost({ compressedStoreWrite: bytes });
     });
   });
   return 'recorded';
@@ -3206,7 +3212,7 @@ function collectDispatchFacts(
                 (files) => {
                   codexDependencies = files;
                 },
-                (file, entry) => parentPort?.postMessage({ dispatchSpend: [file, entry] }),
+                (file, entry) => postToHost({ dispatchSpend: [file, entry] }),
                 (event) => {
                   charges[event]++;
                   if (event === 'dispatchSpendRootWaits') root.rootWaits++;
@@ -3623,25 +3629,25 @@ async function handleMessage(message: {
     if (request.kind === 'codex-openings-save') {
       // The save runs to its end, so a cancel leaves the file and its lock as the save protocol leaves them.
       const value = await execute(request, controller.signal);
-      parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
+      postToHost({ id: message.id, result: { generation: message.generation, revision: null, value } });
       return;
     }
     if (request.kind === 'worktree-list') {
       const value = await executeWorktreeList(request);
       if (!controller.signal.aborted)
-        parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
+        postToHost({ id: message.id, result: { generation: message.generation, revision: null, value } });
       return;
     }
     if (request.kind === 'child-file-edits') {
       const value = await executeChildFileEdits(request, controller.signal);
       if (!controller.signal.aborted)
-        parentPort?.postMessage({ id: message.id, result: { generation: message.generation, revision: null, value } });
+        postToHost({ id: message.id, result: { generation: message.generation, revision: null, value } });
       return;
     }
     if (request.kind === 'commit-repositories') {
       const value = await executeCommitRepositories(request, controller.signal);
       if (!controller.signal.aborted)
-        parentPort?.postMessage({
+        postToHost({
           id: message.id,
           result: { generation: message.generation, revision: request.parent.revision, value },
         });
@@ -3656,7 +3662,7 @@ async function handleMessage(message: {
       const value = await execute(request, controller.signal, (value) => {
         noteBackground('discoveryProgress');
         if (!controller.signal.aborted)
-          parentPort?.postMessage({
+          postToHost({
             id: message.id,
             progress: true,
             result: { generation: message.generation, revision: null, value, workerMemory: workerMemory() },
@@ -3676,7 +3682,7 @@ async function handleMessage(message: {
         value.compressedNames = noteCompressedNames(request.compressed, request.compressedStores);
       if (!controller.signal.aborted) {
         if (request.kind === 'claude-children') discovery.noteReply(value);
-        parentPort?.postMessage({
+        postToHost({
           id: message.id,
           result: { generation: message.generation, revision: null, value, workerMemory: workerMemory() },
         });
@@ -3690,7 +3696,7 @@ async function handleMessage(message: {
       if (request.kind === 'metadata-recovery' && metadataRecovery?.sessionId === requested.sessionId) {
         metadataRecovery = null;
       }
-      parentPort?.postMessage({
+      postToHost({
         id: message.id,
         result: {
           generation: message.generation,
@@ -3716,7 +3722,7 @@ async function handleMessage(message: {
       if (request.kind === 'metadata-recovery' && metadataRecovery?.sessionId === requested.sessionId) {
         metadataRecovery = null;
       }
-      parentPort?.postMessage({
+      postToHost({
         id: message.id,
         result: {
           generation: message.generation,
@@ -3730,7 +3736,7 @@ async function handleMessage(message: {
     const read = windowReads.get(message.id);
     if (read) read.enteredAt = performance.now();
     // Every window read signals its start, including one past the lifecycle bound.
-    if (kind === 'window') parentPort?.postMessage({ id: message.id, windowEntered: true });
+    if (kind === 'window') postToHost({ id: message.id, windowEntered: true });
     // A window or page of a compressed rollout reads one body, so it waits while requests read another path.
     const bodyRead = (kind === 'window' || kind === 'page') && isCompressedRollout(file);
     if (bodyRead && !(await enterBodyPath(file, controller.signal))) return;
@@ -3773,7 +3779,7 @@ async function handleMessage(message: {
     };
     if (!controller.signal.aborted) {
       if (request.kind === 'metadata-recovery' && result.value.kind === 'stale') metadataRecovery = null;
-      parentPort?.postMessage({
+      postToHost({
         id: message.id,
         result,
         hidden: {
@@ -3791,7 +3797,7 @@ async function handleMessage(message: {
       metadataRecovery = null;
     }
     if (!controller.signal.aborted)
-      parentPort?.postMessage({
+      postToHost({
         id: message.id,
         error: workerErrorIdentity(error),
         windowRead: windowReadReport(message.id),
@@ -3818,7 +3824,7 @@ type WorkerMessage = {
 };
 const discovery = new DiscoveryQueue<WorkerMessage>({
   execute: handleMessage,
-  drop: (message) => parentPort?.postMessage({ id: message.id }),
+  drop: (message) => postToHost({ id: message.id }),
   backfills: () => compressedBackfills.values(),
 });
 // Bounded reads skip the records that the repeated-record map does not reach yet, and request background
@@ -3830,7 +3836,7 @@ onClaudeRepeatedCoverage((file) => {
   if (held?.settled && held.activity) held.activityStale ||= !held.activity.covered;
   else dispatchFacts.delete(file);
   noteBackground('repeatedCoverage');
-  parentPort?.postMessage({ repeatedCoverage: file });
+  postToHost({ repeatedCoverage: file });
 });
 parentPort?.on(
   'message',
@@ -3867,7 +3873,7 @@ parentPort?.on(
       for (const backfill of compressedBackfills.values()) backfill.dispose();
       compressedBackfills.clear();
       heldCompressedNames.clear();
-      parentPort?.postMessage({ storesReleased: true });
+      postToHost({ storesReleased: true });
       return;
     }
     if (message.releaseBody) {

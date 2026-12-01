@@ -245,6 +245,9 @@ export interface StartupCounts {
 // `stepCount` and `stepTotalMs` give the count and summed duration of every host step that ended while the tick was
 // overdue. A nested step counts on its own and inside its outer step.
 // `stepNames` gives the names with the largest summed duration of those steps, with their counts.
+// `gcMs` and `gcCount` sum the garbage collection pauses that started from the previous tick to this tick.
+// `workerWaitMaxMs` and `workerWaitKind` give the longest wait of a worker message that arrived while the tick was overdue,
+// or null.
 export interface LoopDelayRecord {
   atMs: number;
   delayMs: number;
@@ -261,6 +264,10 @@ export interface LoopDelayRecord {
   stepCount: number;
   stepTotalMs: number;
   stepNames: LoopDelayStepName[];
+  gcMs: number;
+  gcCount: number;
+  workerWaitMaxMs: number | null;
+  workerWaitKind: string | null;
 }
 
 // A host step that ended while a tick was overdue.
@@ -842,6 +849,13 @@ export class PanelPerformanceCounters {
   private readonly overdueStepNames = new Map<string, { count: number; totalMs: number }>();
   // The longest garbage collection pauses, in the order the observer reported them.
   private readonly largestGc: GcPauseRecord[] = [];
+  // The summed duration and the count of the garbage collection pauses that started since the last tick.
+  private gcSinceTickMs = 0;
+  private gcSinceTickCount = 0;
+  // The longest wait of a worker message that arrived after the next tick was due, since the last tick.
+  private overdueWorkerWait: { waitMs: number; kind: string } | null = null;
+  // The counter, total and longest wait names of each worker message kind.
+  private readonly workerWaitNames = new Map<string, { count: string; totalMs: string; maxMs: string }>();
   // The process CPU reading at the last tick, or when the counters start.
   private cpuAtTick: { user: number; system: number };
   // The host thread CPU reading and the event loop reading at the last tick, or when the counters start.
@@ -972,6 +986,40 @@ export class PanelPerformanceCounters {
     this.noteHostStep(names.count, began, ended, PROCESS_START_STEP_FLOOR_MS);
   }
 
+  // One worker message of `kind` waited from its post at `postedAt` to its arrival at `arrivedAt`, both on the clock of
+  // `performance.timeOrigin + performance.now()`, before its callback ran. It counts under `workerMessageWait:<kind>`, adds
+  // its wait to `workerMessageWaitMs:<kind>` and raises the gauge `workerMessageWaitMaxMs:<kind>`. `bytes` raises the
+  // gauge `workerMessageBytesMax:<kind>`. A negative wait records as 0 and counts under `workerMessageWaitSkew`.
+  recordWorkerWait(kind: string, postedAt: number, arrivedAt: number, bytes: number | null): void {
+    let waitMs = arrivedAt - postedAt;
+    if (!(waitMs >= 0)) {
+      waitMs = 0;
+      this.recordWork('workerMessageWaitSkew');
+    }
+    let names = this.workerWaitNames.get(kind);
+    if (!names) {
+      names = {
+        count: `workerMessageWait:${kind}`,
+        totalMs: `workerMessageWaitMs:${kind}`,
+        maxMs: `workerMessageWaitMaxMs:${kind}`,
+      };
+      this.workerWaitNames.set(kind, names);
+    }
+    this.work.set(names.count, (this.work.get(names.count) ?? 0) + 1);
+    this.work.set(names.totalMs, (this.work.get(names.totalMs) ?? 0) + waitMs);
+    if (!((this.gauges.get(names.maxMs) ?? -1) >= waitMs)) this.gauges.set(names.maxMs, waitMs);
+    if (bytes !== null && Number.isFinite(bytes)) {
+      const name = `workerMessageBytesMax:${kind}`;
+      if (!((this.gauges.get(name) ?? -1) >= bytes)) this.gauges.set(name, bytes);
+    }
+    if (
+      this.loopTimer &&
+      this.now() > this.loopTickAt + LOOP_DELAY_PERIOD_MS &&
+      !(this.overdueWorkerWait && this.overdueWorkerWait.waitMs >= waitMs)
+    )
+      this.overdueWorkerWait = { waitMs, kind };
+  }
+
   private noteHostStep(name: string, started: number, ended: number, floorMs: number): void {
     const durationMs = ended - started;
     if (this.loopTimer && ended > this.loopTickAt + LOOP_DELAY_PERIOD_MS) {
@@ -1009,7 +1057,21 @@ export class PanelPerformanceCounters {
     this.overdueSteps.push({ name, durationMs });
   }
 
+  // Every pause adds to the late tick whose span holds its start. The observer reports a pause after it ends, so a pause
+  // that started before the last tick adds to the kept entry of that tick, if one holds its start.
   private noteGcPause(pause: GcPauseRecord): void {
+    if (pause.startMs >= this.loopTickAt) {
+      this.gcSinceTickMs += pause.durationMs;
+      this.gcSinceTickCount++;
+    } else {
+      for (const delay of this.largestDelays) {
+        if (pause.startMs >= delay.atMs - delay.delayMs - LOOP_DELAY_PERIOD_MS && pause.startMs < delay.atMs) {
+          delay.gcMs += pause.durationMs;
+          delay.gcCount++;
+          break;
+        }
+      }
+    }
     if (pause.durationMs < GC_PAUSE_FLOOR_MS) return;
     this.largestGc.push({ ...pause });
     if (this.largestGc.length <= GC_PAUSES_KEPT) return;
@@ -1044,9 +1106,15 @@ export class PanelPerformanceCounters {
     const stepCount = this.overdueStepCount;
     const stepTotalMs = this.overdueStepTotalMs;
     const named = [...this.overdueStepNames];
+    const gcMs = this.gcSinceTickMs;
+    const gcCount = this.gcSinceTickCount;
+    const workerWait = this.overdueWorkerWait;
     this.overdueStepCount = 0;
     this.overdueStepTotalMs = 0;
     this.overdueStepNames.clear();
+    this.gcSinceTickMs = 0;
+    this.gcSinceTickCount = 0;
+    this.overdueWorkerWait = null;
     this.loopTickAt = at;
     this.endedRefreshes.clear();
     const delayMs = at - due;
@@ -1077,6 +1145,10 @@ export class PanelPerformanceCounters {
       stepCount,
       stepTotalMs,
       stepNames,
+      gcMs,
+      gcCount,
+      workerWaitMaxMs: workerWait?.waitMs ?? null,
+      workerWaitKind: workerWait?.kind ?? null,
     });
     if (this.largestDelays.length <= LOOP_DELAY_KEPT) return;
     // The list stays in time order, so removing its smallest delay keeps the order.
@@ -1449,6 +1521,10 @@ export class PanelPerformanceCounters {
         stepCount: delay.stepCount,
         stepTotalMs: delay.stepTotalMs,
         stepNames: delay.stepNames.map((step) => ({ ...step })),
+        gcMs: delay.gcMs,
+        gcCount: delay.gcCount,
+        workerWaitMaxMs: delay.workerWaitMaxMs,
+        workerWaitKind: delay.workerWaitKind,
       })),
       largestHostSteps: this.largestSteps.map((step) => ({ ...step })),
       largestGcPauses: this.largestGc.map((pause) => ({ ...pause })),

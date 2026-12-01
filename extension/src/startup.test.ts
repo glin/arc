@@ -3020,6 +3020,36 @@ test('process start and scope rows appear in each sample and report without a ma
   }
 });
 
+test('worker message wait and size gauges and the settled and peak heap report without a margin', () => {
+  const counters = new PanelPerformanceCounters(0, 'worker-wait-rows', undefined, () => 0);
+  counters.recordWorkerWait('compressedFacts', 1_000, 1_250, 4_096);
+  counters.recordWorkerWait('metadata', 2_000, 2_040, null);
+  const measures = soakMeasures({
+    counters: {
+      ...counters.snapshot(),
+      startup: { id: 1, milestones: {}, heapMiB: { settled: 900.5, peak: 1_200 } },
+    } as any,
+  });
+  counters.dispose();
+  assert.deepEqual(
+    Object.keys(measures).filter((name) => name.startsWith('workerMessageWait:')),
+    [],
+    'a wait counter became a row',
+  );
+  const rows = {
+    'workerMessageWaitMaxMs:compressedFacts': ['time', 250],
+    'workerMessageWaitMaxMs:metadata': ['time', 40],
+    'workerMessageBytesMax:compressedFacts': ['bytes', 4_096],
+    'startupHeapMiB:settled': ['count', 900.5],
+    'startupHeapMiB:peak': ['count', 1_200],
+  };
+  const compared = compareResults([runnerResult()], [runnerResult(measures)]);
+  for (const [name, [kind, value]] of Object.entries(rows)) {
+    const row = compared.find((measure) => measure.name === name);
+    assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
+  }
+});
+
 test('a run with no merge reports no merge row', () => {
   const measures = soakMeasures({ counters: { work: { catalogWalk: 1 } } });
   assert.deepEqual(
