@@ -994,9 +994,19 @@ export function normalizeSpendFile(file: string): string {
   return canonicalPath(file);
 }
 
+// The normalizations that each running ledger save watches: for each file whose normalization an invalidation dropped
+// during the save, every value that was dropped.
+const normalizationWatches = new Set<Map<string, Set<string>>>();
+
 export function invalidateSpendFileNormalization(file: string): void {
+  const dropped = canonicalPaths.get(file);
   if (canonicalPaths.delete(file)) {
     spendFileNormalizationGeneration++;
+    for (const watch of normalizationWatches) {
+      const values = watch.get(file) ?? new Set<string>();
+      values.add(dropped!);
+      watch.set(file, values);
+    }
   }
 }
 
@@ -2718,8 +2728,7 @@ export function spendLedgerFile(storageDirectory: string, workspace: string): st
 
 // The record lists of one ledger save, taken at its start. A save serializes these arrays, so a record that the index
 // replaces after this point stays alive until the save ends. `held` holds the objects of these records that the index
-// changes in place: the Claude cost progress of each record and the reducer state of each Codex record. The index copies
-// a held object before it changes it.
+// changes in place: the Claude cost progress of each record. The index copies a held object before it changes it.
 export interface SpendLedgerSnapshot {
   readonly present: readonly SpendFileIndex[];
   readonly shown: readonly SpendFileIndex[];
@@ -2737,17 +2746,35 @@ export function snapshotSpendLedger(
   const held = new WeakSet();
   if (hold)
     for (const records of [present, shown])
-      for (const record of records) {
-        if (record.costStateProgress) held.add(record.costStateProgress);
-        if (record.parserKind === 'codex' && record.parserState !== null && typeof record.parserState === 'object')
-          held.add(record.parserState);
-      }
+      for (const record of records) if (record.costStateProgress) held.add(record.costStateProgress);
   return { present, shown, held };
 }
 
+// The error of a ledger save whose file paths changed their normalization while it ran. The save then read two path
+// views, so it stops before its rename, as a stopped write does.
+export class SpendLedgerPathsChanged extends WriteAborted {}
+
 // The text of a saved ledger, piece by piece in file order. A null piece holds no text and marks the end of one step of
 // the walk before the text, so a caller that writes in slices can stop there.
+// A save reads one path view. When an invalidation drops the normalization of a file during the save, and the file now
+// normalizes to another value than a dropped one, the last step throws `SpendLedgerPathsChanged`. A missing source that
+// each refresh invalidates keeps its value, so its saves complete.
 export function* spendLedgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Generator<string | null, void> {
+  const dropped = new Map<string, Set<string>>();
+  normalizationWatches.add(dropped);
+  try {
+    yield* ledgerPieces(workspace, snapshot);
+    for (const [file, values] of dropped) {
+      const current = normalizeSpendFile(file);
+      for (const value of values) if (value !== current) throw new SpendLedgerPathsChanged();
+    }
+    yield ']}';
+  } finally {
+    normalizationWatches.delete(dropped);
+  }
+}
+
+function* ledgerPieces(workspace: string, snapshot: SpendLedgerSnapshot): Generator<string | null, void> {
   const { present, shown } = snapshot;
   const sameRecord = new Map<SpendFileIndex, number>();
   const samePath = new Map<string, number>();
@@ -2805,21 +2832,29 @@ export function* spendLedgerPieces(workspace: string, snapshot: SpendLedgerSnaps
       JSON.stringify(checkpoint(present[found], presentFiles[found])) === text;
     yield separator + (same ? String(found) : text);
   }
-  yield ']}';
 }
 
-// Saves the ledger in one synchronous call and returns the number of bytes written.
+// Saves the ledger in one synchronous call and returns the number of bytes written. A `meter` keeps the bytes of the
+// completed file writes when the save fails later.
 export function saveSpendLedger(
   storageDirectory: string,
   workspace: string,
   files: readonly SpendFileIndex[],
   completeFiles: readonly SpendFileIndex[] = files.filter((record) => record.complete !== false),
+  meter?: StreamedWriteMeter,
 ): number {
   const snapshot = snapshotSpendLedger(files, completeFiles);
   // The save streams one record text at a time, because the whole ledger can exceed 100 MB.
-  return writeFileStreamAtomically(spendLedgerFile(storageDirectory, workspace), (write) => {
-    for (const piece of spendLedgerPieces(workspace, snapshot)) if (piece !== null) write(piece);
-  });
+  return writeFileStreamAtomically(
+    spendLedgerFile(storageDirectory, workspace),
+    (write) => {
+      for (const piece of spendLedgerPieces(workspace, snapshot)) if (piece !== null) write(piece);
+    },
+    undefined,
+    undefined,
+    undefined,
+    meter,
+  );
 }
 
 // Saves the ledger of a snapshot in slices that leave the thread between them, with the bytes of `saveSpendLedger`.
@@ -2844,8 +2879,9 @@ export const SPEND_LEDGER_SHUTDOWN_MS = 2_000;
 export type SpendLedgerSaveReason = 'quiet' | 'maximum' | 'flush' | 'retry';
 
 // One save of the save queue. `check` is the partition check, which runs before the save opens its temporary and right
-// before its rename. `health` holds the host health request of a running save. `owedSince` is the time of the oldest
-// change that its lists hold and no save wrote.
+// before its rename. `health` holds the host health request of a running save. `meter` holds the measures of the save
+// from the step that took its snapshot. `owedSince` is the time of the oldest change that its lists hold and no save
+// wrote.
 export interface SpendLedgerSaveEntry {
   readonly target: string;
   readonly directory: string;
@@ -2854,6 +2890,7 @@ export interface SpendLedgerSaveEntry {
   readonly epoch: number;
   readonly reason: SpendLedgerSaveReason;
   readonly check: () => boolean;
+  readonly meter?: StreamedWriteMeter;
   readonly owedSince?: number | null;
   health?: number;
 }
@@ -2896,8 +2933,11 @@ export class SpendLedgerSaveQueue {
   private readonly waiting: SpendLedgerSaveEntry[] = [];
   private mark: SpendLedgerSaveReason | null = null;
   private idleWaiters: (() => void)[] = [];
+  private readonly options: SpendLedgerSaveQueueOptions;
 
-  constructor(private readonly options: SpendLedgerSaveQueueOptions) {}
+  constructor(options: SpendLedgerSaveQueueOptions) {
+    this.options = options;
+  }
 
   // Whether a save runs or waits.
   get busy(): boolean {
@@ -2996,7 +3036,7 @@ export class SpendLedgerSaveQueue {
     const controller = new AbortController();
     const now = this.options.now ?? (() => performance.now());
     const started = now();
-    const meter = streamedWriteMeter();
+    const meter = entry.meter ?? streamedWriteMeter();
     const running = { entry, controller, submitted: false, ended: Promise.resolve() };
     this.running = running;
     running.ended = (async () => {

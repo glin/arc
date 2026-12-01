@@ -111,6 +111,7 @@ import { compressedSpendDisplayFiles, projectSpendWorkspace, spendRecordTotal } 
 import { MULTI_ROOT_SPEND_WORKSPACE_PREFIX } from './identity.ts';
 import { isAgentRun, isHiddenThread, staleMetas } from './codex.ts';
 import { arcHome, normalizedWorkspaceIdentity, WorkspaceCachePartition } from './store.ts';
+import { meteredSlice, streamedWriteMeter } from './atomicfile.ts';
 import {
   COMPRESSED_FACTS_STORE,
   COMPRESSED_FACTS_VERSION,
@@ -136,6 +137,7 @@ import { agentSpendIsOpen, heaviestModel, OPEN_SPEND_BAND_MS, spendFileVersion, 
 import {
   CodexMetaCache,
   createCodexUsageLineReducer,
+  emptyCodexUsageReducerState,
   CodexStatCache,
   codexSessionFiles,
   readRolloutStat,
@@ -254,6 +256,7 @@ import {
   snapshotSpendLedger,
   spendLedgerFile,
   SpendLedgerSaveQueue,
+  SpendLedgerPathsChanged,
   PROJECT_SPEND_HELD_LINE_BYTES,
   SPEND_LEDGER_SHUTDOWN_MS,
   type SpendFileIndex,
@@ -26328,6 +26331,9 @@ const LEDGER_SAVE_SCOPE = {
   spendLedgerFile,
   SPEND_LEDGER_SHUTDOWN_MS,
   forkClaudeCostProgress,
+  SpendLedgerPathsChanged,
+  streamedWriteMeter,
+  meteredSlice,
   saveSpendLedgerAsync: async () => {},
 };
 
@@ -35225,7 +35231,7 @@ test('a ledger save that a write holds writes the lists of its start while the i
     const codex = ledgerRecord('codex.jsonl', 2, {
       parserKind: 'codex',
       complete: false,
-      parserState: { recentResponseUsage: [{ responseId: 'one' }] },
+      parserState: { ...emptyCodexUsageReducerState(), recentResponseUsage: [{ responseId: 'one', turnId: 'turn' }] },
     });
     const holding = ledgerRecord('holding.jsonl', 3, { complete: false, pendingBytes: long });
     const progress = { identity: 'parent', recorded: [{}], offset: 1 } as unknown as ClaudeCostProgress;
@@ -35248,15 +35254,8 @@ test('a ledger save that a write holds writes the lists of its start while the i
         invalidateSpendFileNormalization: () => {},
         pruneSpendFilesWithResult,
         createClaudeUsageLineReducer: () => null,
-        // The reducer adds to an array of the state it resumes, as the Codex reducer does.
-        createCodexUsageLineReducer: (state: { recentResponseUsage: { responseId: string }[] }) => ({
-          parserKind: 'codex' as const,
-          pushLine: () => {
-            state.recentResponseUsage.push({ responseId: 'two' });
-            return [];
-          },
-          snapshot: () => structuredClone(state),
-        }),
+        createCodexUsageLineReducer,
+        // The resumed Codex reducer reads a billing record, which adds a response to the associations of its state.
         indexSpendFile: (
           previous: SpendFileIndex,
           _file: string,
@@ -35264,7 +35263,13 @@ test('a ledger save that a write holds writes the lists of its start while the i
           makeReducer: (state: unknown) => any,
         ) => {
           const reducer = makeReducer(previous.parserState);
-          reducer.pushLine('line');
+          reducer.pushLine(
+            JSON.stringify({
+              type: 'token_usage_record',
+              timestamp: '2026-11-30T10:00:00.000Z',
+              payload: { turn_id: 'turn', response_id: 'two', usage: { input_tokens: 1, output_tokens: 1 } },
+            }),
+          );
           return {
             record: { ...previous, size: 20, pendingBytes: long, parserState: reducer.snapshot() },
             stateChanged: true,
@@ -35324,6 +35329,13 @@ test('a ledger save that a write holds writes the lists of its start while the i
     );
     assert.equal(records[3].costStateSupplement, undefined, 'the supplement stayed');
     assert.equal(records[3].costStateProgress?.offset, 99, 'reconciliation did not run');
+    assert.deepEqual(
+      (records[1].parserState as { recentResponseUsage: { responseId: string }[] }).recentResponseUsage.map(
+        (association) => association.responseId,
+      ),
+      ['one', 'two'],
+      'the Codex reducer did not add the response',
+    );
 
     write.release();
     await within(provider.spendLedgerSaves.idle(), 'the held save never ended');
