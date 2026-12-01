@@ -221,6 +221,84 @@ test('the startup block holds the host heap at the first occurrence of each stag
   }
 });
 
+test('the startup block holds the peak heap of the ticks and one settled reading a minute after the first complete render', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const mib = 1024 * 1024;
+  let heap = 100 * mib;
+  let clock = 0;
+  const samplers: HostSamplers = {
+    cpuUsage: () => ({ user: 0, system: 0 }),
+    memory: () => ({ rss: 0, heapUsed: 0 }),
+    observeGc: () => null,
+    threadCpuUsage: () => null,
+    eventLoopUtilization: () => null,
+    heapUsed: () => heap,
+    heapLimit: () => 4_096 * mib,
+  };
+  const advance = (ms: number) => {
+    clock += ms;
+    vi.advanceTimersByTime(ms);
+  };
+  let sessions = 12;
+  let reads = 0;
+  const source = () => {
+    reads++;
+    return { sessions, worker: { observed: { heapUsed: 50 * mib, heapLimit: 2_048 * mib }, ageSinceReceiptMs: 1_500 } };
+  };
+  const counters = new PanelPerformanceCounters(0, 'settled-heap', undefined, () => clock, histogram(), samplers);
+  const disposed = new PanelPerformanceCounters(0, 'settled-disposed', undefined, () => clock, histogram(), samplers);
+  try {
+    counters.readSettledFrom(source);
+    counters.startLoopDelayTimer();
+    // The peak follows the highest reading of the ticks.
+    advance(1_000);
+    heap = 300 * mib;
+    advance(1_000);
+    heap = 200 * mib;
+    advance(1_000);
+    counters.recordStartup('completeRender', clock);
+    sessions = 40;
+    heap = 250 * mib;
+    for (let second = 0; second < 59; second++) advance(1_000);
+    advance(999);
+    assert.equal(counters.snapshot().startup?.settled, undefined, 'the settled reading came before its minute');
+    advance(1);
+    for (let second = 0; second < 120; second++) advance(1_000);
+    assert.equal(reads, 2, 'the reader ran other than at the complete render and at one settled reading');
+    const startup = counters.snapshot().startup!;
+    assert.deepEqual(
+      [startup.heapMiB?.peak, startup.heapPeakAtMs, startup.heapMiB?.completeRender, startup.heapMiB?.settled],
+      [300, 2_000, 200, 250],
+    );
+    const settled = {
+      atMs: 63_000,
+      sessionsAtCompleteRender: 12,
+      sessions: 40,
+      hostHeapLimitMiB: 4_096,
+      workerHeapMiB: 50,
+      workerHeapLimitMiB: 2_048,
+      workerHeapAgeMs: 1_500,
+    };
+    assert.deepEqual(startup.settled, settled);
+    const projected = JSON.parse(JSON.stringify(projectPerformanceDiagnostics(state(counters.snapshot()), 2_000))) as {
+      counters: { startup: { heapPeakAtMs: number; settled: unknown; heapMiB: Record<string, number> } };
+    };
+    assert.deepEqual(projected.counters.startup.settled, settled);
+    assert.deepEqual([projected.counters.startup.heapPeakAtMs, projected.counters.startup.heapMiB.peak], [2_000, 300]);
+    // Counters that dispose within the minute take no settled reading.
+    reads = 0;
+    disposed.readSettledFrom(source);
+    disposed.recordStartup('completeRender', clock);
+    disposed.dispose();
+    advance(60_000);
+    assert.deepEqual([reads, disposed.snapshot().startup?.settled], [1, undefined]);
+  } finally {
+    counters.dispose();
+    disposed.dispose();
+    vi.useRealTimers();
+  }
+});
+
 function state(counters: ReturnType<PanelPerformanceCounters['snapshot']>): PerformanceDiagnosticState {
   return {
     panel: {
