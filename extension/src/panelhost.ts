@@ -6270,7 +6270,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // One load or follow message, progress or final. It applies its entries to the map and runs no merge and no list post.
   // A message that carries an entry adds one to `compressedLoadPosts` and its posted bytes to
-  // `compressedLoadPostedBytes`. The host time from its receipt to the end of its apply raises `compressedLoadApplyMaxMs`.
+  // `compressedLoadPostedBytes`. The time of its apply raises `compressedLoadApplyMaxMs`.
   // A message of the load raises `compressedLoadWorkerHeapMB`. True when an entry changed the facts.
   private takeCompressedLoadMessage(
     value: import('./progressiveworker').ProgressiveValue | undefined,
