@@ -565,6 +565,8 @@ export class HostHealth {
   sample(termination: 'unknown' | 'clean' = 'unknown', heartbeat = true): void {
     if (this.clean) return;
     const text = this.sampleText(termination, heartbeat);
+    // A `counts` or `work` callback can dispose the recorder, and the clean snapshot then stays the last one offered.
+    if (this.clean) return;
     if (text !== null) this.offer(text);
     this.statBundle();
   }
@@ -725,8 +727,8 @@ export class HostHealth {
     }
   }
 
-  // Adds the `publication` block when the writer takes the text, so the block counts the replacement that the text's own
-  // offer caused and every publication that ended before it.
+  // Adds the `publication` block and sets `ioFailures` when the writer takes the text, so the snapshot counts the
+  // replacement that the text's own offer caused and every publication that ended before it.
   private stamp(text: string): string {
     const block = {
       replaced: this.replaced,
@@ -734,7 +736,9 @@ export class HostHealth {
       bundleStatMaxMs: this.bundleStatMaxMs,
       bundleStatAgeMs: this.bundleStatEndedAt === null ? null : this.now() - this.bundleStatEndedAt,
     };
-    return text.slice(0, -1) + ',"publication":' + JSON.stringify(block) + '}';
+    // The first match is the top-level count: every field before it holds a number, an identifier, a hash or a fixed word.
+    const counted = text.replace(/"ioFailures":\d+/, `"ioFailures":${this.ioFailures}`);
+    return counted.slice(0, -1) + ',"publication":' + JSON.stringify(block) + '}';
   }
 
   // Runs at most one bundle stat at a time, apart from the writer. A failed stat reports the bundle as changed and does

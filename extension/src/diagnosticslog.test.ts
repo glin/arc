@@ -157,10 +157,12 @@ test('health recovers after transient writes and observation exceptions on later
   }
 });
 
-// Holds the next `fs.promises.rename` to `file` until `release` runs it. `called` resolves when the writer calls it.
+// Holds the next `fs.promises.rename` to `file` until `release` runs it or `fail` rejects it. `called` resolves when the
+// writer calls it.
 async function holdRename(file: string) {
   const actual = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).rename);
   let release!: () => void;
+  let fail!: () => void;
   let reached!: () => void;
   const called = new Promise<void>((resolve) => (reached = resolve));
   let held = false;
@@ -170,9 +172,10 @@ async function holdRename(file: string) {
     reached();
     return new Promise<void>((resolve, reject) => {
       release = () => void actual(from, to).then(resolve, reject);
+      fail = () => reject(new Error('busy'));
     });
   });
-  return { spy, called, release: () => release() };
+  return { spy, called, release: () => release(), fail: () => fail() };
 }
 
 test('a health tick calls no synchronous file function', async () => {
@@ -275,6 +278,65 @@ test('a stalled health publication leaves the last complete snapshot and the nex
   } finally {
     rename?.spy.mockRestore();
     health.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('a health sample whose counts dispose the recorder leaves the clean snapshot', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-dispose-in-sample');
+  let disposeNow = false;
+  const health: HostHealth = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    counts: () => {
+      if (disposeNow) {
+        disposeNow = false;
+        health.dispose();
+      }
+      return { attached: 1, ready: 1, retainedTabs: 1, panels: [] };
+    },
+  });
+  try {
+    disposeNow = true;
+    vi.advanceTimersByTime(5000);
+    assert.equal(disposeNow, false);
+    await health.written();
+    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean');
+  } finally {
+    health.dispose();
+    await health.written();
+    vi.useRealTimers();
+  }
+});
+
+test('the clean health snapshot counts a publication that failed after disposal', async () => {
+  vi.useFakeTimers();
+  const directory = tempDir('host-health-clean-failure');
+  let clock = 0;
+  const health = new HostHealth({
+    directory,
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => clock,
+  });
+  const rename = await holdRename(health.file);
+  try {
+    clock = 5000;
+    vi.advanceTimersByTime(5000);
+    await rename.called;
+    // The clean text is built while the rename is held, before that rename fails.
+    health.dispose();
+    rename.fail();
+    await health.written();
+    const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
+    assert.equal(record.termination, 'clean');
+    assert.equal(record.ioFailures, 1);
+  } finally {
+    rename.spy.mockRestore();
+    health.dispose();
+    await health.written();
     vi.useRealTimers();
   }
 });
