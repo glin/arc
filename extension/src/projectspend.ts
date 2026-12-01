@@ -2866,8 +2866,9 @@ export function saveSpendLedgerAsync(
   );
 }
 
-// The longest wait of the shutdown for a ledger save whose rename has started. The final ledger write waits behind that
-// rename, and after this wait it writes nothing more to that ledger.
+// The longest wait of the shutdown for a ledger save whose rename has started. The final ledger writes wait behind that
+// rename until it settles or this wait ends. They skip a ledger whose rename is still outstanding when they run. A rename
+// that fails before they run hands its lists to them, also after this wait while the opening seed holds them.
 export const SPEND_LEDGER_SHUTDOWN_MS = 2_000;
 
 export type SpendLedgerSaveReason = 'quiet' | 'maximum' | 'flush' | 'retry';
