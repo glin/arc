@@ -3383,14 +3383,38 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
         return super.set(file, entry);
       }
     })();
-    // The first worker holds its second load post until the backfill batch reached the host. Past a deadline of 15 s the
-    // worker fails the load, so the gate never opens on its own.
-    const gate = path.join(tempDir('load-gate-'), 'open');
+    // The first worker holds its second load post until the host writes the gate file after the backfill batch. The
+    // worker watches the gate folder and fails the load once 15 s pass on its monotonic clock, so the gate never opens
+    // on its own. Each check reads the deadline before the gate.
+    const gateFolder = tempDir('load-gate-');
+    const gate = path.join(gateFolder, 'open');
     const needle = 'await wait(COMPRESSED_BATCH_INTERVAL_MS);';
     assert.equal(titleWorkerSource.split(needle).length - 1, 1, 'The wait between load posts did not match');
     const gated = titleWorkerSource.replace(
       needle,
-      `${needle} for (const until = Date.now() + 15_000; !require('node:fs').existsSync(${JSON.stringify(gate)}); ) { if (Date.now() > until) throw new Error('The backfill batch did not reach the host within 15 s.'); await new Promise((resolve) => setTimeout(resolve, 10)); }`,
+      `${needle} await new Promise((open, fail) => {
+        const fs = require('node:fs');
+        const started = performance.now();
+        let done = false;
+        const watcher = fs.watch(${JSON.stringify(gateFolder)});
+        const finish = (error) => {
+          if (done) return;
+          done = true;
+          watcher.close();
+          clearTimeout(deadline);
+          if (error) fail(error);
+          else open();
+        };
+        const late = () => new Error('The backfill batch did not reach the host within 15 s.');
+        const check = () => {
+          if (performance.now() - started > 15_000) finish(late());
+          else if (fs.existsSync(${JSON.stringify(gate)})) finish();
+        };
+        const deadline = setTimeout(() => finish(late()), 15_000);
+        watcher.on('change', check);
+        watcher.on('error', finish);
+        check();
+      });`,
     );
     let worker = new ProgressiveWorker(
       gated,
