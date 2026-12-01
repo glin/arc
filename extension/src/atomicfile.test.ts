@@ -6,6 +6,7 @@ import { test, vi } from 'vitest';
 import {
   STREAMED_WRITE_UNITS,
   streamedWriteMeter,
+  WriteAborted,
   temporaryIsStale,
   writeFileAtomically,
   writeFileStreamAtomically,
@@ -301,4 +302,44 @@ test('an asynchronous streamed write ends each slice once four milliseconds of p
   assert.equal(meter.sliceMaxMs, 4);
   assert.equal(meter.hostMs, 40);
   assert.equal(fs.readFileSync(target, 'utf8'), Array.from({ length: 20 }, (_, at) => `${at * 2},`).join(''));
+});
+
+test.each(['the file write completes', 'the file write fails'] as const)(
+  'an asynchronous streamed write that its signal stops while %s counts the completed bytes and ends as stopped',
+  async (moment) => {
+    const folder = dir();
+    const meter = streamedWriteMeter();
+    const controller = new AbortController();
+    const writing = writeFileStreamAtomicallyAsync(path.join(folder, 'store.json'), ['abcde'][Symbol.iterator](), {
+      signal: controller.signal,
+      meter,
+      files: {
+        open: openThrough(async (real, buffer, offset, length) => {
+          controller.abort();
+          if (moment === 'the file write fails') throw Object.assign(new Error('EIO: write'), { code: 'EIO' });
+          return real(buffer, offset, length);
+        }),
+      },
+    });
+    await assert.rejects(within(writing, 'the write never ended'), WriteAborted);
+    assert.equal(meter.bytes, moment === 'the file write completes' ? 5 : 0, 'the meter lost the completed bytes');
+    assert.deepEqual(fs.readdirSync(folder), [], 'the stopped write left a file');
+  },
+);
+
+test('a synchronous streamed write whose replacement fails keeps the bytes it wrote in its meter', () => {
+  const meter = streamedWriteMeter();
+  assert.throws(() =>
+    writeFileStreamAtomically(
+      path.join(dir(), 'store.json'),
+      (write) => write('abcde'),
+      () => {
+        throw new Error('replacement failed');
+      },
+      undefined,
+      true,
+      meter,
+    ),
+  );
+  assert.equal(meter.bytes, 5, 'the meter lost the bytes of a write whose replacement failed');
 });

@@ -3324,10 +3324,12 @@ function currentCodexTurnCounts(state: CodexUsageReducerState): boolean {
   );
 }
 
+// A resumed reducer changes only its own copy, so the state that it resumes never changes.
 export function createCodexUsageLineReducer(restored?: CodexUsageReducerState): CodexUsageLineReducer {
+  const copy = (restored ? JSON.parse(JSON.stringify(restored)) : {}) as Partial<CodexUsageReducerState>;
   const state: CodexUsageReducerState = restored
     ? {
-        ...(JSON.parse(JSON.stringify(restored)) as CodexUsageReducerState),
+        ...(copy as CodexUsageReducerState),
         // Missing pending maps restore as empty collections.
         pendingRequests: JSON.parse(JSON.stringify(restored.pendingRequests ?? {})) as Record<string, UsageEvent[]>,
         pendingRequestKeys: [...(restored.pendingRequestKeys ?? [])],
@@ -3373,9 +3375,9 @@ export function createCodexUsageLineReducer(restored?: CodexUsageReducerState): 
           number[]
         >,
         pendingCompactionBilling: restored.pendingCompactionBilling ?? null,
-        recentResponseUsage: restored.recentResponseUsage ?? [],
-        recentRequestEvents: restored.recentRequestEvents ?? [],
-        compactionResponseIds: restored.compactionResponseIds ?? [],
+        recentResponseUsage: copy.recentResponseUsage ?? [],
+        recentRequestEvents: copy.recentRequestEvents ?? [],
+        compactionResponseIds: copy.compactionResponseIds ?? [],
         firstTurnAt: restored.firstTurnAt ?? null,
         lastTurnAt: restored.lastTurnAt ?? null,
         currentTurnStartedAt: restored.currentTurnStartedAt ?? null,

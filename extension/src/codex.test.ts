@@ -18588,6 +18588,50 @@ test('Codex provisional associations preserve distinct equal-counter IDs and exp
       }
 });
 
+test('a resumed Codex reducer leaves the state that it resumes unchanged', () => {
+  const exact = usage({ input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 });
+  const first = createCodexUsageLineReducer();
+  // Each billing record carries a growing total, so each one is a new request.
+  const billed = (second: number, responseId: string) => [
+    {
+      type: 'token_usage_record',
+      timestamp: at(second),
+      payload: { turn_id: TURN, response_id: responseId, usage: exact },
+    },
+    event('token_count', second, {
+      info: {
+        last_token_usage: exact,
+        total_token_usage: usage({
+          input_tokens: 100 * second,
+          cached_input_tokens: 40 * second,
+          output_tokens: 10 * second,
+        }),
+      },
+    }),
+  ];
+  for (const row of [
+    meta(),
+    event('task_started', 1, { turn_id: TURN }),
+    turnContext(2, TURN, 'gpt-5.6-sol', 'high'),
+    ...billed(3, 'one'),
+  ])
+    first.pushLine(JSON.stringify(row));
+  const held = first.snapshot();
+  const before = structuredClone(held);
+  const resumed = createCodexUsageLineReducer(held);
+  for (const row of [...billed(4, 'two'), ...billed(5, 'three')]) resumed.pushLine(JSON.stringify(row));
+  const after = resumed.snapshot();
+  assert.ok(
+    after.recentResponseUsage.length > before.recentResponseUsage.length,
+    'the resumed reducer added no response',
+  );
+  assert.ok(
+    after.recentRequestEvents.length > before.recentRequestEvents.length,
+    'the resumed reducer added no request',
+  );
+  assert.deepEqual(held, before, 'the resumed reducer changed the state that it resumed');
+});
+
 test('Codex provisional association eviction preserves partial coverage and bounded histories', () => {
   const exact = usage({ input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 });
   const reducer = createCodexUsageLineReducer();
