@@ -2106,25 +2106,45 @@ const pricedRecord = (name: string, tier: string, input: number): SpendFileIndex
 
 test('the display form of a compressed spend record shows the same pick, Project cost and session costs as the full form', () => {
   const deadline = Date.parse('2027-03-01T08:00:00Z');
-  const now = stamp('2026-09-01T12:00:00');
-  const record = (name: string, dollars: number, requests = dollars, more: Partial<SpendFileIndex> = {}) =>
-    spendRecord(name, {
-      lifetimeBuckets: [
-        pricedBucket({ localDate: '2026-09-01', requests, reportedCost: dollars, reportedCostBasis: 'list' }),
-      ],
-      ...more,
-    });
-  const candidate = (name: string, spend: SpendFileIndex, threadId = 'thread'): CompressedSpendCandidate => ({
+  // Each candidate records its usage on `date`, both dated and lifetime.
+  const record = (
+    name: string,
+    dollars: number,
+    requests = dollars,
+    more: Partial<SpendFileIndex> = {},
+    date = '2026-09-01',
+  ) => {
+    const bucket = pricedBucket({ localDate: date, requests, reportedCost: dollars, reportedCostBasis: 'list' });
+    return spendRecord(name, { buckets: [bucket], lifetimeBuckets: [bucket], ...more });
+  };
+  const datedPricedRecord = (name: string, tier: string, input: number): SpendFileIndex => {
+    const priced = pricedRecord(name, tier, input);
+    return { ...priced, buckets: priced.lifetimeBuckets ?? [] };
+  };
+  const candidate = (
+    name: string,
+    spend: SpendFileIndex,
+    threadId = 'thread',
+    state: object = {},
+  ): CompressedSpendCandidate => ({
     pairKey: normalizeSpendFile(name),
     threadId,
-    spend: withState(spend),
+    spend: withState(spend, state),
     complete: true,
   });
+  // A delegated child of every session, a compressed rollout of its own thread.
+  const childFile = 'rollout-child.jsonl';
+  const childDollars = 2;
+  const child = (date?: string) =>
+    candidate(childFile, record(childFile, childDollars, childDollars, {}, date), 'child-thread', {
+      agentPath: '/root/reviewer',
+    });
   const scenarios: {
     name: string;
     files: SpendFileIndex[];
     candidates: CompressedSpendCandidate[];
     sessionIdOf?: (file: string) => string | null;
+    date?: string;
     quotedAt?: number;
     shown: { dollars: number; requests: number }[];
   }[] = [
@@ -2158,11 +2178,12 @@ test('the display form of a compressed spend record shows the same pick, Project
       shown: [{ dollars: 10, requests: 10 }],
     },
     {
+      // The candidate with fewer requests comes first, so a pick that ignores request counts keeps it.
       name: 'an equal-dollar pair with unequal request counts',
       files: [],
       candidates: [
-        candidate('rollout-e-1.jsonl', record('rollout-e-1.jsonl', 5, 7)),
         candidate('rollout-e-2.jsonl', record('rollout-e-2.jsonl', 5, 5)),
+        candidate('rollout-e-1.jsonl', record('rollout-e-1.jsonl', 5, 7)),
       ],
       shown: [{ dollars: 5, requests: 7 }],
     },
@@ -2170,9 +2191,10 @@ test('the display form of a compressed spend record shows the same pick, Project
       name: 'a priority pair before the pricing deadline',
       files: [],
       candidates: [
-        candidate('rollout-f-1.jsonl', pricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
-        candidate('rollout-f-2.jsonl', pricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
+        candidate('rollout-f-1.jsonl', datedPricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
+        candidate('rollout-f-2.jsonl', datedPricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
       ],
+      date: '2027-02-28',
       quotedAt: deadline - 1_000,
       shown: [{ dollars: 1, requests: 1 }],
     },
@@ -2180,14 +2202,19 @@ test('the display form of a compressed spend record shows the same pick, Project
       name: 'the same pair after the pricing deadline',
       files: [],
       candidates: [
-        candidate('rollout-f-1.jsonl', pricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
-        candidate('rollout-f-2.jsonl', pricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
+        candidate('rollout-f-1.jsonl', datedPricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
+        candidate('rollout-f-2.jsonl', datedPricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
       ],
+      date: '2027-02-28',
       quotedAt: deadline + 1_000,
       shown: [{ dollars: 1.2, requests: 1 }],
     },
   ];
+  const rounded = (dollars: number | null | undefined) =>
+    dollars === null || dollars === undefined ? null : Math.round(dollars * 1e6) / 1e6;
   for (const scenario of scenarios) {
+    const date = scenario.date ?? '2026-09-01';
+    const now = stamp(`${date}T12:00:00`);
     const quotedAt = scenario.quotedAt ?? now;
     const screen = (candidates: CompressedSpendCandidate[]) => {
       const picked = compressedSpendDisplayFiles(
@@ -2196,21 +2223,52 @@ test('the display form of a compressed spend record shows the same pick, Project
         scenario.sessionIdOf ?? noSessionId,
         quotedAt,
       );
-      const sources = picked.map((spend) => ({ sessionId: 'thread', file: spend.file, primary: true }));
+      const sources = picked.map((spend) => ({
+        sessionId: 'thread',
+        file: spend.file,
+        primary: spend.file !== normalizeSpendFile(childFile),
+      }));
       const coverage = new Map<string, SessionSpendCoverage>();
+      const session = sessionSpendPartsBySession(picked, sources, undefined, undefined, coverage);
+      const parts = session.thread ?? [];
+      const project = prepareProjectSpendView(picked, publicProjectSpendPrice, { now, quotedAt });
+      const cost = (held: SessionSpendPart[]) =>
+        rounded(
+          sessionCostProjection(held.map(sessionCostUsageOf), coverage.get('thread'), { quotedAt }).total.dollars,
+        );
       return {
-        shown: picked.map((spend) => {
-          const total = spendRecordTotal(spend, quotedAt);
-          return { dollars: Math.round(total.dollars * 1e6) / 1e6, requests: total.requests };
-        }),
-        project: prepareProjectSpendView(picked, publicProjectSpendPrice, { now, quotedAt }),
-        session: sessionSpendPartsBySession(picked, sources, undefined, undefined, coverage),
+        shown: picked
+          .filter((spend) => spend.file !== normalizeSpendFile(childFile))
+          .map((spend) => {
+            const total = spendRecordTotal(spend, quotedAt);
+            return { dollars: rounded(total.dollars), requests: total.requests };
+          }),
+        costs: {
+          project: rounded(project.windows.find((window) => window.id === 'today')?.dollars),
+          session: cost(parts),
+          delegated: cost(parts.filter((part) => part.role === 'delegated')),
+          label: parts.find((part) => part.role === 'delegated')?.agentName,
+        },
+        project,
+        session,
         coverage: [...coverage],
       };
     };
-    const full = screen(scenario.candidates);
-    const display = screen(scenario.candidates.map(displayCandidate));
+    const candidates = [...scenario.candidates, child(scenario.date)];
+    const full = screen(candidates);
+    const display = screen(candidates.map(displayCandidate));
+    const main = scenario.shown[0].dollars;
     assert.deepEqual(full.shown, scenario.shown, `${scenario.name}: the full form`);
+    assert.deepEqual(
+      full.costs,
+      {
+        project: rounded(main + childDollars),
+        session: rounded(main + childDollars),
+        delegated: childDollars,
+        label: 'reviewer',
+      },
+      `${scenario.name}: the full form shows other costs`,
+    );
     assert.deepEqual(display, full, `${scenario.name}: the display form changed the screen`);
   }
 });
