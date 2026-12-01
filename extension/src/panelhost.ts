@@ -4616,7 +4616,8 @@ export class PanelProvider implements vscode.Disposable {
   // Settles when three waits end. The first is the shutdown save of the opening records, which ends at the latest
   // CODEX_OPENINGS_SHUTDOWN_MS after the shutdown or after this call. The second is the final ledger write, which ends at
   // the latest SPEND_LEDGER_SHUTDOWN_MS after the shutdown or after this call. The third is the publication of the clean
-  // health snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after this call.
+  // health snapshot, which ends at the latest HOST_HEALTH_CLOSE_MS after the shutdown offers it. When a bound of
+  // HOST_HEALTH_CLOSE_MS from this call fires before the shutdown, the wait ends then.
   closed(): Promise<void> {
     const shutdown = this.shutdownSave();
     shutdown.arm();

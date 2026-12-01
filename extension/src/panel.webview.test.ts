@@ -38868,6 +38868,9 @@ test('activation disposes the provider and stops its loop delay timer after comm
     assert.equal(disposeCommand.mock.calls.length, 1);
     assert.ok(disposeCommand.mock.invocationCallOrder[0] < disposeContentProvider.mock.invocationCallOrder[0]);
     assert.ok(disposeContentProvider.mock.invocationCallOrder[0] < disposed.mock.invocationCallOrder[0]);
+    // The bound of the clean health wait ends with the clean publication.
+    const health = (listener.mock.contexts[0] as unknown as { health?: HostHealth }).health;
+    await within(health?.written() ?? Promise.resolve(), 'the clean health publication never ended');
     assert.equal(vi.getTimerCount(), 0, 'activation left the loop delay timer running');
     assert.deepEqual(context.subscriptions, []);
   } finally {
@@ -47306,6 +47309,17 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
     }
   },
 );
+
+// Fails with `message` when `wait` has not settled within four seconds of real time.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(4_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
 
 test(
   'a lock retry while no panel is visible leaves no worker running after its save',
