@@ -1,5 +1,5 @@
 import { meterRead, readPhase, meterReadWork, withReadMetrics, type ReadMetrics } from './readmeter';
-import { test, vi } from 'vitest';
+import { test, vi, onTestFinished } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -249,7 +249,7 @@ test('the startup block holds the peak heap of the ticks and one settled reading
   let fakeSetTimeout: typeof setTimeout | undefined;
   const built: PanelPerformanceCounters[] = [];
   const build = (name: string) => {
-    const made = new PanelPerformanceCounters(0, name, undefined, () => clock, histogram(), samplers);
+    const made = caseCounters(new PanelPerformanceCounters(0, name, undefined, () => clock, histogram(), samplers));
     built.push(made);
     return made;
   };
@@ -375,7 +375,7 @@ function state(counters: ReturnType<PanelPerformanceCounters['snapshot']>): Perf
 }
 
 test('performance counters correlate posts and replies for every open panel', () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   const firstPanel = {};
   const secondPanel = {};
   const idlePanel = {};
@@ -627,7 +627,8 @@ test('performance counters correlate posts and replies for every open panel', ()
     largestLoopDelays: [],
     largestHostSteps: [],
     largestGcPauses: [],
-    gcObserved: false,
+    // The counters register the garbage collection observer when they start.
+    gcObserved: true,
     ledgerSaveCount: 1,
     lastWatcherOperation: {
       id: 2,
@@ -656,7 +657,7 @@ test('performance counters correlate posts and replies for every open panel', ()
 // The saved file is the owner's measurement. Every retained counter must reach it, or the capture cannot answer the question it was taken for.
 
 test('the ledger save rows add the rounded host time, the bytes and the failures, and keep the longest slice', () => {
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   const save = (more: Partial<Omit<LedgerSaveOperation, 'id'>>) =>
     counters.recordLedgerSave({
       reason: 'quiet',
@@ -682,7 +683,7 @@ test('the ledger save rows add the rounded host time, the bytes and the failures
   assert.equal(snapshot.lastLedgerSave?.aborted, true);
 });
 test('the saved snapshot carries refresh stages, discovery, decisions, row posts and work', () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   counters.recordRefreshStage('unchanged');
   counters.recordWatcherOperation(
     {
@@ -776,7 +777,7 @@ function histogram(readings = { count: 0, max: 0, p99: 0 }) {
 
 test('the loop delay measures read milliseconds from the histogram of the extension host loop', () => {
   const loop = histogram();
-  const counters = new PanelPerformanceCounters(1_000, 'window-a', undefined, undefined, loop);
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a', undefined, undefined, loop));
   // The histogram measures from its first sample, so it gives no delay before that sample.
   assert.equal(counters.snapshot().loopDelay, null);
   Object.assign(loop.readings, { count: 3, max: 60_500_000, p99: 40_250_000 });
@@ -803,11 +804,11 @@ interface TickHost {
 
 // Counters whose loop delay timer runs on fake timers and reads a controlled clock. `tick` fires the timer `delayMs` past
 // its due time. The histogram holds no sample, because the kept delays do not depend on it. `startup` runs after the clock
-// advances by `startAfterMs` and before the timer starts.
+// advances by `startAfterMs` and before the timer starts. With `gcFails`, the garbage collection observer fails to register.
 function lateTicks(
   startAfterMs = 0,
   startup: (host: TickHost) => void = () => {},
-  { useSystemSamplers = false, initialLoop = { idle: 0, active: 0 } } = {},
+  { useSystemSamplers = false, initialLoop = { idle: 0, active: 0 }, gcFails = false } = {},
 ) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const clock = { at: 0 };
@@ -818,7 +819,7 @@ function lateTicks(
     heapUsed: 0,
     gc: undefined,
     gcStops: 0,
-    gcFails: false,
+    gcFails,
     threadCpu: { user: 0, system: 0 },
     loop: initialLoop,
   };
@@ -1387,11 +1388,26 @@ test('the first late tick counts the processor time of the startup work before t
   }
 });
 
+test('the first late tick counts a garbage collection pause before the timer starts', () => {
+  // The startup work holds a pause of 2 s between the start of the counters and the start of the timer.
+  const { advance, largest, done } = lateTicks(21_000, (host) => {
+    host.gc?.({ startMs: 5_000, durationMs: 2_000, kind: 'major' });
+  });
+  try {
+    advance(0);
+    assert.deepEqual(
+      largest().map((delay) => [delay.delayMs, delay.gcMs, delay.gcCount]),
+      [[20_000, 2_000, 1]],
+      'the pause before the timer started is missing from the first late tick',
+    );
+  } finally {
+    done();
+  }
+});
+
 test('the capture says whether the garbage collection observer registered', () => {
   for (const gcFails of [false, true]) {
-    const { counters, done } = lateTicks(0, (host) => {
-      host.gcFails = gcFails;
-    });
+    const { counters, done } = lateTicks(0, undefined, { gcFails });
     try {
       const snapshot = counters.snapshot();
       assert.equal(snapshot.gcObserved, !gcFails);
@@ -1519,7 +1535,7 @@ test('disposed counters stop the loop delay sampler', () => {
 });
 
 test('released panels leave no diagnostic entry after repeated disposal', () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   const disposedPanel = {};
   counters.registerPanel(disposedPanel);
   counters.recordMessage('render', 20, disposedPanel);
@@ -1533,7 +1549,7 @@ test('released panels leave no diagnostic entry after repeated disposal', () => 
 });
 
 test('the diagnostics projector emits the schema and only its redacted allowlist', () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   counters.recordCapture();
   const input = state(counters.snapshot()) as ReturnType<typeof state> & {
     prompt: string;
@@ -1573,7 +1589,7 @@ test('the diagnostics projector emits the schema and only its redacted allowlist
 });
 
 test('an unavailable field is explicit without dropping the rest of the snapshot', () => {
-  const counters = new PanelPerformanceCounters(1_000);
+  const counters = caseCounters(new PanelPerformanceCounters(1_000));
   const input = state(counters.snapshot());
   input.rail.listedSessionCount = { unavailable: 'No catalog has been built.' };
 
@@ -1586,7 +1602,7 @@ test('an unavailable field is explicit without dropping the rest of the snapshot
 });
 
 test('capturing changes only the capture counter', () => {
-  const counters = new PanelPerformanceCounters(1_000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   counters.recordRefresh('poll', 3);
   counters.recordMessage('rail', 20);
   const before = counters.snapshot();
@@ -1622,12 +1638,14 @@ test('render and rail messages have explicit production byte budgets', () => {
 
 test('every counted operation reaches the sink once, with what it cost', () => {
   const events: [string, Record<string, unknown>][] = [];
-  const counters = new PanelPerformanceCounters(1_000, {
-    enabled: () => true,
-    emit: (event, record) => {
-      events.push([event, record]);
-    },
-  });
+  const counters = caseCounters(
+    new PanelPerformanceCounters(1_000, {
+      enabled: () => true,
+      emit: (event, record) => {
+        events.push([event, record]);
+      },
+    }),
+  );
   counters.recordStartup('firstCard', 89_000.4);
   counters.recordStartup('firstCard', 95_000);
   counters.recordRefresh('watcher', 12.6);
@@ -1656,7 +1674,7 @@ test('every counted operation reaches the sink once, with what it cost', () => {
   assert.equal(events[3][1].id, 1);
   assert.equal(events[3][1].durationMs, 7);
   assert.equal(
-    new PanelPerformanceCounters(1_000).snapshot().startedAt,
+    caseCounters(new PanelPerformanceCounters(1_000)).snapshot().startedAt,
     '1970-01-01T00:00:01.000Z',
     'a host that hands over no sink cannot count at all',
   );
@@ -1667,15 +1685,17 @@ test('every counted operation reaches the sink once, with what it cost', () => {
 test('a counted operation builds no record while nothing reads the sink', () => {
   const events: string[] = [];
   let asked = 0;
-  const counters = new PanelPerformanceCounters(1_000, {
-    enabled: () => {
-      asked++;
-      return false;
-    },
-    emit: (event) => {
-      events.push(event);
-    },
-  });
+  const counters = caseCounters(
+    new PanelPerformanceCounters(1_000, {
+      enabled: () => {
+        asked++;
+        return false;
+      },
+      emit: (event) => {
+        events.push(event);
+      },
+    }),
+  );
   counters.recordMessage('render', 300_000);
   counters.recordRefresh('watcher', 12);
   counters.recordWatcherOperation({
@@ -2251,7 +2271,7 @@ test('a window channel capture keeps an existing file, and two captures in one m
 });
 
 test('discovery counters sum relationship read charges across worker replies', () => {
-  const counters = new PanelPerformanceCounters(1000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1000, 'window-a'));
   const charges = {
     claudeRelationshipNoEntryBytes: 1,
     claudeRelationshipNoEntrySources: 2,
@@ -2489,7 +2509,7 @@ test('discovery counters sum relationship read charges across worker replies', (
 });
 
 test('dispatched roots sum by session ID and fold every root past the twenty with the most bytes into other', () => {
-  const counters = new PanelPerformanceCounters(1000, 'window-a');
+  const counters = caseCounters(new PanelPerformanceCounters(1000, 'window-a'));
   const root = (bytes: number, agent: 'claude' | 'codex' = 'codex', size = 100) => ({
     agent,
     passes: 1,
@@ -2593,3 +2613,9 @@ test('read measurements isolate concurrent exports and report content-free phase
   assert.equal(reports[1].numbers, undefined);
   assert.ok(!JSON.stringify(reports).includes('/private/'));
 });
+
+// Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
+function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
+  onTestFinished(() => counters.dispose());
+  return counters;
+}

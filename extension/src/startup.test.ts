@@ -61,7 +61,7 @@ import {
 } from './sessionreads';
 import { listingQueryError } from './domain/session-query';
 import * as crypto from 'node:crypto';
-import { afterAll, afterEach, beforeAll, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
 import { createPanelVisibility } from './panelvisibility';
 import { liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
@@ -1982,7 +1982,7 @@ test('the named counters hold every counter that the measure table lists', () =>
 });
 
 test('soak measures read the counters a saved diagnostics snapshot carries', () => {
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   counters.recordRefresh('poll', 40);
   counters.recordRefresh('poll', 90);
   counters.recordGauge('compressedRows', 7);
@@ -2843,7 +2843,7 @@ test('a comparison whose baseline holds no refresh stage row or held press gauge
 });
 
 test('the opening read counts of a saved snapshot reach the report and never fail', () => {
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   counters.recordWork('openingsRead:parents', 3);
   counters.recordWork('openingsRead:children', 40);
   const measures = soakMeasures({ counters: counters.snapshot() as any });
@@ -2951,7 +2951,7 @@ test('the counters that name why walks and passes ran reach the measures as repo
 
 test('a launch whose readers read nothing reports 0 for every source, and an older build reports none', async () => {
   const { provider } = bumpedCatalogHarness();
-  provider.performanceCounters = new PanelPerformanceCounters();
+  provider.performanceCounters = caseCounters(new PanelPerformanceCounters());
   await provider.refresh(true);
   const counting = soakMeasures({
     counters: provider.performanceCounters.snapshot(),
@@ -2970,7 +2970,7 @@ test('a launch whose readers read nothing reports 0 for every source, and an old
 const COMPRESSED_MERGE_MEASURES = ['compressedMerge', 'compressedMergeMs', 'compressedMergeMaxMs'];
 
 test('a limit on the longest merge fails a run past it, and the merge rows report only until a bound names them', () => {
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   counters.recordWork('compressedMerge');
   counters.recordWork('compressedMergeMs', 80.4);
   counters.recordGauge('compressedMergeMaxMs', 80.4);
@@ -3848,7 +3848,7 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
           },
         }),
     });
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     const save = async () => {
       provider.scheduleProjectSpendSave();
@@ -3943,7 +3943,7 @@ test('the ledger save rows count the snapshot step, and the wall time of the sav
           },
         }),
     });
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     provider.projectSpendFiles = [ledgerRecord('a.jsonl', 1)];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
@@ -13367,7 +13367,7 @@ function savedOpeningsHarness() {
     return file;
   };
   const walk = async () => {
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     await releaseAll(provider.refresh(true));
     const work = counters.snapshot().work;
@@ -13576,7 +13576,7 @@ test('a walk counts the unavailable Claude openings once with their sources', as
   });
   writeParent('listed');
   for (const id of ['refused-a', 'refused-b']) refused.add(writeParent(id));
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   await releaseAll(provider.refresh(true));
   const gaps = Object.fromEntries(
@@ -14438,7 +14438,7 @@ test('the refresh after a warm cold pass adds the rollouts it found and reads no
     ino: stat.ino,
   });
   provider.humanScans = new Map();
-  let counters = new PanelPerformanceCounters();
+  let counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   provider.railPaintArrived = true;
   const seeded = seed('seeded');
@@ -14448,7 +14448,7 @@ test('the refresh after a warm cold pass adds the rollouts it found and reads no
   assert.equal(claudeListings.count, 1);
   assert.ok(counters.snapshot().work['humanPromptStat:unscanned'], 'the first listing checked no prompt');
 
-  provider.performanceCounters = counters = new PanelPerformanceCounters();
+  provider.performanceCounters = counters = caseCounters(new PanelPerformanceCounters());
   // A rollout that the discovery reply never answered starts a later discovery refresh, which this test does not count.
   provider.scheduleDiscoveryContinuation = () => {};
   release();
@@ -14619,7 +14619,7 @@ test('a dispatched rollout that finishes during a warm cold pass reads its spend
   const scope = JSON.stringify(provider.repositoryScopeRoots);
   assert.equal(provider.dispatchFacts.get('dispatched')?.toolUses, 1);
 
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   fs.appendFileSync(dispatched, `${JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete' } })}\n`);
   await provider.refreshAs('watch', true, true, [dispatched], false, false);
@@ -14753,7 +14753,7 @@ function coldPassRaceHarness() {
     pendingWatch: new PendingWatcherWake(),
     cachedLinks: { references: [], children: [] },
   });
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   const stages: string[] = [];
   const decisions: string[] = [];
@@ -14999,7 +14999,7 @@ function adoptionHarness(extraScope: Record<string, unknown> = {}, extraMethods:
     ['runPendingWatch', 'unknownPathShapeOf', 'loadCompressedFacts', 'browserPainted', ...extraMethods],
   );
   const { provider } = harness;
-  provider.performanceCounters = new PanelPerformanceCounters();
+  provider.performanceCounters = caseCounters(new PanelPerformanceCounters());
   provider.pendingWatch = new PendingWatcherWake();
   provider.derivedCacheFile = path.join(harness.root, 'cache', 'derived-session-cache-v2.json');
   provider.projectSpendFiles = [];
@@ -15798,7 +15798,7 @@ test('a superseded discovery request sends the compressed list again with the ne
   provider.compressedRollouts = new Set(['a.jsonl.zst']);
   provider.compressedRolloutsRevision = 1;
   provider.compressedRolloutsSent = null;
-  provider.performanceCounters = new PanelPerformanceCounters(1000);
+  provider.performanceCounters = caseCounters(new PanelPerformanceCounters(1000));
   const checkpoint = {
     compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
     parserVersion: CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
@@ -18208,7 +18208,7 @@ test('a rollout cut off inside its first line leaves the listing complete', asyn
   );
   const { provider, root, plain, releaseAll } = harness;
   epochWorker(harness);
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   cutOffRollout(root, provider.folders()[0], 150 * 1024);
   await releaseAll(provider.refresh(true));
@@ -18304,7 +18304,7 @@ for (const { arm, gap } of codexAdmissionGaps)
   test(`a walk counts the Codex admission gap ${arm} once with its sources`, async () => {
     const { provider, root, writeRollout, releaseAll } = heldWalkHarness();
     writeRollout('healthy');
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     const spies: { mockRestore(): void }[] = [];
     let sources = 0;
@@ -18542,7 +18542,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       },
       ['runPendingWatch', 'unknownPathShapeOf'],
     );
-    provider.performanceCounters = new PanelPerformanceCounters();
+    provider.performanceCounters = caseCounters(new PanelPerformanceCounters());
     provider.pendingWatch = new PendingWatcherWake();
     const requested = (start: () => void) => {
       const refresh = provider.refresh;
@@ -18723,7 +18723,7 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
   'a %s refresh updates cards without walking a usable held catalog',
   async (reason) => {
     const { provider, file, repositoryKey, releaseAll, runs, update, files } = cardRefreshHarness(reason);
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider.performanceCounters = counters;
     await releaseAll(provider.refresh(true));
     const before = counters.snapshot().work.catalogWalk;
@@ -18934,7 +18934,7 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
     try {
       const { provider, file: held, writeRollout, releaseAll, runs, update, files } = cardRefreshHarness(reason);
       await releaseAll(provider.refresh(true));
-      const counters = new PanelPerformanceCounters();
+      const counters = caseCounters(new PanelPerformanceCounters());
       provider.performanceCounters = counters;
       const prepare = provider.prepareHumanPrompts;
       let release!: () => void;
@@ -18971,7 +18971,7 @@ test.each(['commit-repositories', 'repository-commits', 'models'])(
 
 test('a models refresh that builds the first catalog from a cold pass sends the discovery request', async () => {
   const { provider, root, file, files, releaseAll, runs, update, walks } = cardRefreshHarness('models');
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   provider.codexColdReads = (signal: AbortSignal) => coldOpeningPass(provider.codexMetas, root, signal);
   await update();
@@ -18997,7 +18997,7 @@ test('each catalog walk names its requester, and the re-list after a replaced fi
     },
     ['runPendingWatch', 'unknownPathShapeOf'],
   );
-  let counters = new PanelPerformanceCounters();
+  let counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   provider.pendingWatch = new PendingWatcherWake();
   const file = writeRollout('held');
@@ -19043,7 +19043,7 @@ test('each catalog walk names its requester, and the re-list after a replaced fi
     'walk:requested:transcript': 1,
   });
   // Requests that wait behind a running walk each count under their own name, and reuse the catalog that the walk lists.
-  provider.performanceCounters = counters = new PanelPerformanceCounters();
+  provider.performanceCounters = counters = caseCounters(new PanelPerformanceCounters());
   replaced = [];
   const refresh = provider.refresh;
   const started: Promise<void>[] = [];
@@ -19078,7 +19078,7 @@ test('each catalog walk names its requester, and the re-list after a replaced fi
     },
   );
   // Requests that share one reason keep it when they merge, so the merged run counts under that reason.
-  provider.performanceCounters = counters = new PanelPerformanceCounters();
+  provider.performanceCounters = counters = caseCounters(new PanelPerformanceCounters());
   const again: Promise<void>[] = [];
   provider.refresh = (...args: unknown[]) => {
     const run = refresh.apply(provider, args);
@@ -19177,7 +19177,7 @@ function pollWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
     ],
   );
   const { provider } = harness;
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   let discoveries = 0;
   const discover = provider.prepareClaudeChildren;
   // A directory that the test never moved keeps a time before the test clock starts.
@@ -21687,7 +21687,7 @@ function settledWalkHarness(scope: Record<string, unknown> = {}) {
     ['compressedRolloutsToSend', 'compressedStorePaths'],
   );
   const { provider } = harness;
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   const run = provider.progressiveWorker.run;
   provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number, signal: AbortSignal) => {
@@ -26579,34 +26579,39 @@ test('the listener precedes shell assignment and each restored host receives its
 
 test('startup milestones keep their first measurement under one operation id', () => {
   const counters = new PanelPerformanceCounters(1000);
-  counters.recordStartup('shellReady', 10);
-  counters.recordStartup('catalogReady', 20);
-  counters.recordStartup('railReady', 30);
-  counters.recordStartup('firstCard', 50);
-  counters.recordStartup('completeRender', 60);
-  counters.recordStartup('firstCard', 80);
-  const { heapMiB, ...startup } = counters.snapshot().startup!;
-  assert.deepEqual(startup, {
-    id: 1,
-    milestones: {
-      shellReady: 10,
-      catalogReady: 20,
-      railReady: 30,
-      firstCard: 50,
-      completeRender: 60,
-    },
-  });
-  assert.deepEqual(
-    Object.keys(heapMiB ?? {}),
-    Object.keys(startup.milestones),
-    'a stage read no heap or read it twice',
-  );
+  try {
+    counters.recordStartup('shellReady', 10);
+    counters.recordStartup('catalogReady', 20);
+    counters.recordStartup('railReady', 30);
+    counters.recordStartup('firstCard', 50);
+    counters.recordStartup('completeRender', 60);
+    counters.recordStartup('firstCard', 80);
+    const { heapMiB, ...startup } = counters.snapshot().startup!;
+    assert.deepEqual(startup, {
+      id: 1,
+      milestones: {
+        shellReady: 10,
+        catalogReady: 20,
+        railReady: 30,
+        firstCard: 50,
+        completeRender: 60,
+      },
+    });
+    assert.deepEqual(
+      Object.keys(heapMiB ?? {}),
+      Object.keys(startup.milestones),
+      'a stage read no heap or read it twice',
+    );
+  } finally {
+    // The disposal stops the settled reading that `completeRender` armed, so it reads no heap during a later case.
+    counters.dispose();
+  }
 });
 
 test('host startup timing ignores an old generation and an unready host acknowledgement', () => {
   const provider = harness();
   const panel = host();
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   provider.refreshGeneration = 2;
   provider.browserPainted(panel, 2, 'firstCard');
@@ -26621,7 +26626,7 @@ test('host startup timing ignores an old generation and an unready host acknowle
 test('a completeRender acknowledgment after a refresh moved the generation counts as dropped', () => {
   const provider = harness();
   const panel = host();
-  const counters = new PanelPerformanceCounters();
+  const counters = caseCounters(new PanelPerformanceCounters());
   provider.performanceCounters = counters;
   provider.maybeStartCompressedLoad = () => {};
   provider.resumeCompressedAdoptions = () => {};
@@ -28040,10 +28045,12 @@ function selectionHarness(revalidate?: Parameters<typeof completeDiscoveryHarnes
   provider.panelStartedAt = null;
   const logged: Array<{ event: string; record: Record<string, unknown> }> = [];
   provider.diagnostics.log = (event: string, record: Record<string, unknown>) => logged.push({ event, record });
-  provider.performanceCounters = new PanelPerformanceCounters(1000, {
-    enabled: () => true,
-    emit: (event: string, record: Record<string, unknown>) => provider.routePerformanceEvent(event, record),
-  });
+  provider.performanceCounters = caseCounters(
+    new PanelPerformanceCounters(1000, {
+      enabled: () => true,
+      emit: (event: string, record: Record<string, unknown>) => provider.routePerformanceEvent(event, record),
+    }),
+  );
   const refresh = provider.refresh.bind(provider);
   const runs: Promise<void>[] = [];
   provider.refresh = (...args: unknown[]) => {
@@ -31231,7 +31238,7 @@ test("a ledger save that runs at a workspace change stops, and the next workspac
   let rename: ReturnType<typeof heldFileCall> | undefined;
   try {
     const storage = tempDir('ledger-workspace-change-');
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     provider = ledgerSaveProvider(storage, gate);
     provider.performanceCounters = counters;
     const loads: { workspace: string; sizes: number[] }[] = [];
@@ -33305,7 +33312,7 @@ test('the diagnostics log records each loading line change and stays quiet throu
 
 test('the startup record counts a complete discovery reply that asks for another pass as a continuation', async () => {
   const { provider } = bumpedCatalogHarness();
-  const counters = new PanelPerformanceCounters(1000);
+  const counters = caseCounters(new PanelPerformanceCounters(1000));
   provider.performanceCounters = counters;
   provider.claudeParents = [];
   const run = provider.progressiveWorker.run;
@@ -33365,7 +33372,7 @@ test('a catalog trigger and a trigger during its refresh each wait at most one d
   const holds: Array<() => void> = [];
   try {
     const { provider, discovery } = exhaustedLoadingHarness();
-    const counters = new PanelPerformanceCounters(1000);
+    const counters = caseCounters(new PanelPerformanceCounters(1000));
     provider.performanceCounters = counters;
     const run = provider.progressiveWorker.run;
     // The receipt slices that each discovery request runs, in request order.
@@ -33430,7 +33437,7 @@ test('incomplete discovery replies continue without a catalog refresh, and the c
   vi.useFakeTimers();
   try {
     const { provider, discovery } = exhaustedLoadingHarness();
-    const counters = new PanelPerformanceCounters(1000);
+    const counters = caseCounters(new PanelPerformanceCounters(1000));
     provider.performanceCounters = counters;
     const run = provider.progressiveWorker.run;
     let replies = 0;
@@ -33486,7 +33493,7 @@ function partialSpendHarness(
   { spendReplies = 3, moving = false, methods = [] as string[], scope = {} } = {},
 ) {
   const { provider, discovery } = exhaustedLoadingHarness(methods, scope);
-  const counters = new PanelPerformanceCounters(1000);
+  const counters = caseCounters(new PanelPerformanceCounters(1000));
   provider.performanceCounters = counters;
   const run = provider.progressiveWorker.run;
   const requests: string[] = [];
@@ -35992,7 +35999,7 @@ test('a failed ledger write stays owed, leaves no temporary and writes the curre
   const gate = ledgerFileGate();
   try {
     const storage = tempDir('ledger-failed-write-');
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     const provider = ledgerSaveProvider(storage, gate);
     provider.performanceCounters = counters;
     provider.projectSpendFiles = [ledgerRecord('a.jsonl', 1)];
@@ -36034,7 +36041,7 @@ test('a ledger whose two records normalize to one path stays owed through a refu
   try {
     useLedgerTimers();
     const storage = tempDir('ledger-duplicate-path-');
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     const warnings: string[] = [];
     provider = ledgerSaveProvider(storage, gate);
     provider.performanceCounters = counters;
@@ -40908,3 +40915,9 @@ test('GPT-6.2 nested source selections bind quotes across hidden clock crossings
     vi.useRealTimers();
   }
 });
+
+// Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
+function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
+  onTestFinished(() => counters.dispose());
+  return counters;
+}

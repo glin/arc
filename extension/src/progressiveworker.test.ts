@@ -1,6 +1,6 @@
 // @module-tag subprocess
 import { revisionOf } from './transcript';
-import { beforeAll, test, vi } from 'vitest';
+import { beforeAll, test, vi, onTestFinished } from 'vitest';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import mutableFs from 'node:fs';
@@ -1634,7 +1634,7 @@ test('receipt scan replies follow the step allowance, restart after a parent cha
       if (message === 'receipt-step') cancel?.abort();
     });
     const { host, replies } = await receiptDiscoveryHost(worker, [root], fx.catalog);
-    const counters = new PanelPerformanceCounters(0, 'receipt-allowance');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-allowance'));
     host.performanceCounters = counters;
     const counts = { answered: 0, entries: 0, steps: 0, unsettled: 0, cancelled: 0, firstOpens: undefined as unknown };
     try {
@@ -1818,7 +1818,7 @@ test('a new worker counts transcript rescans by cause', async () => {
   const settle = async () => {
     const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(fx.home)};` + source);
     const { host, replies } = await receiptDiscoveryHost(worker, [root], fx.catalog);
-    const counters = new PanelPerformanceCounters(0, 'transcript-rescans');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'transcript-rescans'));
     host.performanceCounters = counters;
     host.claudeChildReferenceEntries = new Map(saved);
     try {
@@ -2093,7 +2093,7 @@ test('the launch and turn counts of a cancelled request reach the next reply', a
     },
   );
   const { host, replies } = await receiptDiscoveryHost(worker, [root], catalog);
-  const counters = new PanelPerformanceCounters(0, 'receipt-cancelled-counts');
+  const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-cancelled-counts'));
   host.performanceCounters = counters;
   try {
     let complete = false;
@@ -2195,7 +2195,7 @@ test('a workspace folder change keeps the held receipt counts of the old folders
       `workspace A held ${heldRead}, ${heldRejected}, ${heldTurns}`,
     );
     Object.assign(host, { claudeParents: catalogB, catalog: { sessions: catalogB }, authoritativeCatalog: catalogB });
-    const counters = new PanelPerformanceCounters(0, 'receipt-workspace-change');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-workspace-change'));
     host.performanceCounters = counters;
     replies.last = null;
     await host.prepareClaudeChildren(host.refreshGeneration, new AbortController().signal);
@@ -2999,7 +2999,7 @@ test.each(['added', 'changed', 'removed', 'removed with every root entry'] as co
           if (name.startsWith(`${present!.launchId}.`)) fs.rmSync(path.join(fx.receipts.root, name));
       // The aged directories prove a revision. The completed scan follows the moved root and reads the changed launch.
       age();
-      const counters = new PanelPerformanceCounters(0, 'receipt-revision');
+      const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-revision'));
       host.performanceCounters = counters;
       assert.equal(await walk(), false, 'the walk kept discovery over a changed store');
       const reply = await pass();
@@ -3029,7 +3029,7 @@ test.each(['added', 'changed', 'removed', 'removed with every root entry'] as co
 
 // The discovery counters of the passes that `run` starts, read from a fresh counter set.
 async function receiptCounted<T>(host: Record<string, any>, run: () => Promise<T>) {
-  const counters = new PanelPerformanceCounters(0, 'receipt-follow');
+  const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-follow'));
   host.performanceCounters = counters;
   const value = await run();
   return { value, discovery: counters.snapshot().discovery };
@@ -3432,7 +3432,7 @@ test('a follow listing that fails after links keeps the published links and read
     assert.equal(fs.existsSync(marker), false, 'the follow listing did not fail');
     assert.notEqual(busy?.kind, 'claude-children', 'a failed follow listing published a complete reply');
     assert.equal(linkedParent({ references: host.claudeChildReferences }, fx.child.sessionId), fx.parent.sessionId);
-    const counters = new PanelPerformanceCounters(0, 'receipt-busy-listing');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-busy-listing'));
     host.performanceCounters = counters;
     const repaired = await pass();
     assert.equal(linkedParent(repaired, fx.child.sessionId), fx.parent.sessionId);
@@ -3633,7 +3633,7 @@ test('a clock that moves back ends the walk gate and the reuse of a completed re
     fx.launch();
     await settle();
     assert.equal(await walk(), true);
-    const counters = new PanelPerformanceCounters(0, 'receipt-clock-back');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-clock-back'));
     host.performanceCounters = counters;
     advance(-60_000);
     assert.equal(await walk(), false, 'the walk kept discovery over a clock that moved back');
@@ -3801,7 +3801,7 @@ test('a member change that moves no catalog identity reads no held launch again'
     fx.launch(fx.child, fx.grandchild);
     fx.launch(fx.parent, fx.grandchild, true, false);
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-scan-reuse');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-scan-reuse'));
     host.performanceCounters = counters;
     const reads: number[] = [];
     for (let index = 0; index < 3; index++) {
@@ -3839,7 +3839,7 @@ test('a launch whose child opening completes after a completed scan gets its lin
     fs.truncateSync(fx.child.file, 0);
     Object.assign(fx.child, revisionOf(fs.statSync(fx.child.file, { bigint: true })));
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-late-opening');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-late-opening'));
     host.performanceCounters = counters;
     fs.writeFileSync(fx.child.file, opening);
     Object.assign(fx.child, revisionOf(fs.statSync(fx.child.file, { bigint: true })));
@@ -3871,7 +3871,7 @@ test('a launch rejected at its requester is read again only when its requester e
     fx.launch(fx.parent, fx.child);
     fx.launch(requester, fx.grandchild);
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-requester');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-requester'));
     host.performanceCounters = counters;
     const counts = () => {
       const discovery = counters.snapshot().discovery;
@@ -3922,7 +3922,7 @@ async function unlinkedLaunchHarness(
   options.launched?.(absent);
   host.claudeParents = [...fx.catalog, ...rows(absent, fx)];
   await harness.settle();
-  const counters = new PanelPerformanceCounters(0, 'receipt-reuse-stop');
+  const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-reuse-stop'));
   host.performanceCounters = counters;
   const grown = async () => {
     growTranscript(fx.parent);
@@ -4179,7 +4179,7 @@ test('a reused receipt scan that a cancel, slice replies and a root change inter
     fx.launch(fx.child, fx.grandchild);
     fx.launch(fx.parent, fx.grandchild, true, false);
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-reuse-interrupted');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-reuse-interrupted'));
     host.performanceCounters = counters;
     const settled = charged.length;
     growTranscript(fx.child);
@@ -4244,7 +4244,7 @@ test('a root change between a completed scan and its reuse drops the link of a s
     fx.launch(fx.parent, fx.child);
     fx.launch(fx.child, fx.grandchild);
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-root-change');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-root-change'));
     host.performanceCounters = counters;
     host.repositoryScopeRoots = [root, path.join(root, 'other')];
     host.claudeParents = [fx.parent, fx.child];
@@ -4352,7 +4352,7 @@ test('a receipt store replaced after a completed scan starts the scan from its f
   try {
     fx.launch(fx.parent, fx.child);
     await settle();
-    const counters = new PanelPerformanceCounters(0, 'receipt-store-replaced');
+    const counters = caseCounters(new PanelPerformanceCounters(0, 'receipt-store-replaced'));
     host.performanceCounters = counters;
     fs.renameSync(fx.receipts.root, `${fx.receipts.root}-replaced`);
     fx.launch(fx.child, fx.grandchild);
@@ -6822,7 +6822,7 @@ test('discovery requests and replies count their sizes, round trips and the host
   }) as typeof JSON.stringify);
   try {
     for (const measured of [true, false]) {
-      const counters = new PanelPerformanceCounters(0, 'discovery-transport');
+      const counters = caseCounters(new PanelPerformanceCounters(0, 'discovery-transport'));
       const worker = new ProgressiveWorker(
         stub,
         () => measured,
@@ -19024,7 +19024,7 @@ test.skipIf(!zstdCompress)(
     const mtime = new Date(1_700_000_000_000);
     fs.utimesSync(twin, mtime, mtime);
     const stores = { facts: path.join(root, 'facts'), openings: path.join(root, 'openings') };
-    const counters = new PanelPerformanceCounters();
+    const counters = caseCounters(new PanelPerformanceCounters());
     const worker = new ProgressiveWorker(
       `process.env.ARC_HOME=${JSON.stringify(root)};` + source,
       undefined,
@@ -22354,7 +22354,7 @@ test('the save cap gauge holds the drops of the last save', async () => {
   const { PanelProvider } = await import('./panelhost.js');
   const { MAX_CLAUDE_CHILD_REFERENCE_FILES } = await import('./derivedcache.ts');
   const root = tempDir('relationship-cap-gauge-');
-  const counters = new PanelPerformanceCounters(0, 'relationship-cap-gauge');
+  const counters = caseCounters(new PanelPerformanceCounters(0, 'relationship-cap-gauge'));
   const entries = new Map<string, import('./derivedcache').ClaudeChildReferenceCacheEntry>();
   for (let index = 0; index <= MAX_CLAUDE_CHILD_REFERENCE_FILES; index++)
     entries.set(normalizeFsPath(path.join(root, `${String(index).padStart(5, '0')}.jsonl`)), {
@@ -22659,3 +22659,9 @@ test('a worktree list that reaches the worker after its deadline starts no Git p
     await stopWorker(worker);
   }
 });
+
+// Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
+function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
+  onTestFinished(() => counters.dispose());
+  return counters;
+}

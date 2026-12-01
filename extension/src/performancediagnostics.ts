@@ -950,14 +950,15 @@ export class PanelPerformanceCounters {
     this.cpuAtTick = samplers.cpuUsage();
     this.threadCpuAtTick = samplers.threadCpuUsage();
     this.loopAtTick = samplers.eventLoopUtilization();
+    // The observer starts with the span of the first tick, so a pause before the loop delay timer starts counts in it.
+    this.stopGc = samplers.observeGc((pause) => this.noteGcPause(pause));
+    this.gcObserved = this.stopGc !== null;
   }
 
   // Arm the first tick for the time left until its deadline. Later ticks run at full intervals.
   // The owner calls this once it holds the counters. A call while the timer runs does nothing.
   startLoopDelayTimer(): void {
     if (this.loopTimer) return;
-    this.stopGc ??= this.samplers.observeGc((pause) => this.noteGcPause(pause));
-    if (this.stopGc) this.gcObserved = true;
     const remaining = Math.max(0, this.loopTickAt + LOOP_DELAY_PERIOD_MS - this.now());
     this.loopTimer = setTimeout(() => {
       this.loopTick();
