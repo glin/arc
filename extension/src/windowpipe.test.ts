@@ -267,46 +267,77 @@ test('compiler termination and setup rejection retain reason, operation and exit
   assert.deepEqual(records, [{ reason: 'setupRejected', stage: 'identity', errorCode: 'EACCES' }]);
 });
 
-// A recorder that keeps the caller and the start reading of each process start, with a clock that moves 1 ms each reading.
+// A recorder that keeps the caller and the time of each process start. Only `advance` moves its clock.
 function startRecorder() {
   let clock = 0;
   const starts: [string, number][] = [];
   return {
     starts,
+    advance: (ms: number) => {
+      clock += ms;
+    },
     recorder: {
-      processStartBegan: () => ++clock,
-      processStartEnded: (caller: string, began: number) => starts.push([caller, began]),
+      processStartBegan: () => clock,
+      processStartEnded: (caller: string, began: number) => starts.push([caller, clock - began]),
     },
   };
 }
 
 test('the bridge start and each start of a bridge compile count under their own callers', async () => {
-  const { starts, recorder } = startRecorder();
+  const { starts, advance, recorder } = startRecorder();
   const { child } = bridgeFixture();
-  const launch = vi.fn<() => ChildProcessWithoutNullStreams>(() => child as unknown as ChildProcessWithoutNullStreams);
+  const launch = vi.fn<() => ChildProcessWithoutNullStreams>(() => {
+    advance(3);
+    return child as unknown as ChildProcessWithoutNullStreams;
+  });
   assert.equal(startBridgeProcess('bridge.exe', launch as never, recorder), child);
   assert.deepEqual(launch.mock.calls[0], ['bridge.exe', [], { windowsHide: true, stdio: 'pipe' }] as never);
-  assert.deepEqual(starts, [['windowBridge', 1]]);
+  assert.deepEqual(starts, [['windowBridge', 3]]);
   starts.length = 0;
+  // Each process read stays pending until the test settles it. Each read and the compiler launch wake the test.
+  const reads: ((output: { stdout: string; stderr: string }) => void)[] = [];
+  let wake = () => {};
+  const called = () =>
+    new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(() => {
+    advance(5);
+    wake();
+    return new Promise((resolve) => reads.push(resolve));
+  });
   const compiler = bridgeFixture().child;
-  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => ({
-    stdout: 'S-1-5-21-123',
-    stderr: '',
-  }));
-  const compiling = vi.fn<() => ChildProcessWithoutNullStreams>(
-    () => compiler as unknown as ChildProcessWithoutNullStreams,
-  );
+  const compiling = vi.fn<() => ChildProcessWithoutNullStreams>(() => {
+    advance(7);
+    wake();
+    return compiler as unknown as ChildProcessWithoutNullStreams;
+  });
   const pending = compileWindowsPipe(undefined, run as never, compiling as never, recorder);
   const rejected = assert.rejects(pending);
-  await vi.waitFor(() => assert.equal(compiling.mock.calls.length, 1));
+  // The identity read counts while it is pending, and its time stops at the end of the start call.
+  assert.deepEqual(starts, [['windowBridgeCompile', 5]]);
+  advance(1_000);
+  let next = called();
+  reads[0]({ stdout: 'S-1-5-21-123', stderr: '' });
+  await next;
+  // The permission change counts while it is pending.
+  assert.deepEqual(starts, [
+    ['windowBridgeCompile', 5],
+    ['windowBridgeCompile', 5],
+  ]);
+  advance(1_000);
+  next = called();
+  reads[1]({ stdout: '', stderr: '' });
+  await next;
+  // The compiler counts when its launch returns, before it closes.
+  assert.deepEqual(starts, [
+    ['windowBridgeCompile', 5],
+    ['windowBridgeCompile', 5],
+    ['windowBridgeCompile', 7],
+  ]);
   compiler.emit('close', 23, null);
   await rejected;
-  // The identity read, the permission change and the compiler each start one process.
-  assert.deepEqual(starts, [
-    ['windowBridgeCompile', 2],
-    ['windowBridgeCompile', 3],
-    ['windowBridgeCompile', 4],
-  ]);
+  assert.equal(starts.length, 3);
 });
 
 test.skipIf(process.platform !== 'win32')(

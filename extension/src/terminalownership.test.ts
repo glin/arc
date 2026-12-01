@@ -141,22 +141,34 @@ test('Linux and macOS parse independent native process fixtures with malformed a
 });
 
 test('the macOS identity read counts its ps start under its caller on every host', async () => {
+  // The clock moves 5 ms inside the start call and 1000 ms while the read is pending.
+  let clock = 0;
   const starts: [string, number][] = [];
   const site = {
     recorder: {
-      processStartBegan: () => 5,
-      processStartEnded: (caller: string, began: number) => starts.push([caller, began]),
+      processStartBegan: () => clock,
+      processStartEnded: (caller: string, began: number) => starts.push([caller, clock - began]),
     },
     caller: 'processIdentities',
   };
   const stdout = ' 73 14 Sat Oct 17 19:30:01 2026\n 14 1 Fri Oct 16 11:00:00 2026\n';
-  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => ({ stdout, stderr: '' }));
-  const identities = await readProcessIdentities([73, 14], undefined, site, 'darwin', run as never);
+  let settle: (output: { stdout: string; stderr: string }) => void = () => {};
+  const run = vi.fn<() => Promise<{ stdout: string; stderr: string }>>(() => {
+    clock += 5;
+    return new Promise((resolve) => {
+      settle = resolve;
+    });
+  });
+  const reading = readProcessIdentities([73, 14], undefined, site, 'darwin', run as never);
+  assert.equal((run.mock.calls[0] as unknown[])[0], '/bin/ps');
+  assert.deepEqual(starts, [['processIdentities', 5]], 'the start did not count while ps ran');
+  clock += 1_000;
+  settle({ stdout, stderr: '' });
+  const identities = await reading;
   assert.deepEqual(
     identities.map(({ pid }) => pid),
     [73, 14],
   );
-  assert.equal((run.mock.calls[0] as unknown[])[0], '/bin/ps');
   assert.deepEqual(starts, [['processIdentities', 5]]);
 });
 
