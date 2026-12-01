@@ -522,10 +522,12 @@ test('due scope checks with a running session reader send one worktree list to i
     // Three periods pass, with a poll every 5 seconds.
     for (let poll = 0; poll < 9; poll++) {
       await vi.advanceTimersByTimeAsync(5_000);
+      const timers = vi.getTimerCount();
       check();
       const sent = fixture.worktreeLists().length;
       fixture.reply(sent - 1, [SCOPE_FOLDER]);
       await vi.advanceTimersByTimeAsync(0);
+      assert.equal(vi.getTimerCount(), timers, 'the deadline timer stayed armed after the reply');
     }
     assert.equal(fixture.worktreeLists().length, 4, 'the scope did not ask the worker once for each period');
     assert.deepEqual(fixture.hostStarts, [], 'the host started Git while the worker ran');
@@ -658,6 +660,7 @@ test.each(['worker error', 'post failure', 'stop', 'exit', 'disposal'])(
       await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
       const [thread] = fixture.threads;
       thread.refuse = end === 'post failure';
+      const timers = vi.getTimerCount();
       provider.repositoryScope.snapshot([SCOPE_FOLDER]);
       // A worker error and a post failure reject the request. A stop, an exit and the disposal end it with no reply.
       if (end === 'worker error') thread.emit('error', new Error('The worker failed.'));
@@ -665,9 +668,11 @@ test.each(['worker error', 'post failure', 'stop', 'exit', 'disposal'])(
       if (end === 'exit') thread.emit('exit', 1);
       if (end === 'disposal') provider.dispose();
       await vi.advanceTimersByTimeAsync(0);
+      if (end !== 'disposal') assert.equal(vi.getTimerCount(), timers, `the deadline timer stayed armed after ${end}`);
       assert.deepEqual(provider.repositoryScope.snapshot([SCOPE_FOLDER]).roots, [SCOPE_FOLDER, SCOPE_WORKTREE]);
       assert.equal(fixture.work('repositoryScope:transportFailure'), 1, `${end} did not count a transport failure`);
       provider.dispose();
+      assert.equal(vi.getTimerCount(), 0, `a timer stayed armed after ${end} and the disposal`);
       await vi.advanceTimersByTimeAsync(WORKTREE_LIST_DEADLINE_MS);
       assert.deepEqual(fixture.hostStarts, [], `the host started Git after ${end}`);
       assert.equal(fixture.work('repositoryScope:expired'), 0);
@@ -677,6 +682,95 @@ test.each(['worker error', 'post failure', 'stop', 'exit', 'disposal'])(
     }
   },
 );
+
+test('a worktree list reply that arrives past its deadline, before the deadline timer runs, changes no scope and counts as an expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  try {
+    await fixture.start();
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    fixture.reply(0, [SCOPE_FOLDER]);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_REFRESH_MS);
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    assert.equal(fixture.worktreeLists().length, 2, 'the due check sent no worktree list');
+    const changes = fixture.changes();
+    // The clock passes the deadline, and the timer has not run yet.
+    vi.setSystemTime(Date.now() + WORKTREE_LIST_DEADLINE_MS);
+    fixture.reply(1, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(
+      provider.repositoryScope.snapshot([SCOPE_FOLDER]).roots,
+      [SCOPE_FOLDER],
+      'the late reply moved the scope',
+    );
+    assert.equal(fixture.changes(), changes, 'the late reply changed the scope');
+    assert.deepEqual(
+      [fixture.work('repositoryScope:expired'), fixture.work('repositoryScope:workerGitFailure')],
+      [1, 0],
+    );
+    assert.deepEqual(fixture.hostStarts, [], 'the host started Git');
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
+test('a cancelled session read stops the session reader while a worktree list is pending, and the list settles as a transport failure', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  try {
+    await fixture.start();
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    assert.equal(fixture.worktreeLists().length, 1, 'the scope check sent no worktree list');
+    const session = { file: 'missing.jsonl', sessionId: 'missing', agent: 'claude', size: 0, mtimeMs: 0 };
+    const read = new AbortController();
+    const reading = provider.progressiveWorker.run({ kind: 'starts', session }, 0, read.signal);
+    read.abort();
+    assert.equal(await reading, null);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(provider.progressiveWorker.currentThreadId, null, 'the pending worktree list kept the worker running');
+    assert.deepEqual(
+      [fixture.work('repositoryScope:transportFailure'), fixture.work('repositoryScope:expired')],
+      [1, 0],
+    );
+    assert.deepEqual(fixture.hostStarts, [], 'the host started Git');
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
+
+test('a hidden window stops its session reader when an opening save ends while a worktree list is pending', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  try {
+    await fixture.start();
+    provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+    const saving = provider.saveCodexOpenings({});
+    const [thread] = fixture.threads;
+    const save = thread.posted.find((message) => message.request?.kind === 'codex-openings-save');
+    assert.ok(save, 'the save reached no worker');
+    thread.emit('message', {
+      id: save.id,
+      result: { generation: save.generation, revision: null, value: { kind: 'codex-openings-save', status: 'saved' } },
+    });
+    assert.equal(await saving, 'saved');
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(
+      provider.progressiveWorker.currentThreadId,
+      null,
+      'the pending worktree list kept the hidden worker running',
+    );
+    assert.equal(fixture.work('repositoryScope:transportFailure'), 1);
+    assert.deepEqual(fixture.hostStarts, [], 'the host started Git');
+  } finally {
+    fixture.restore();
+    vi.useRealTimers();
+  }
+});
 
 test('a scope check with no running session reader starts Git on the host and starts no worker', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

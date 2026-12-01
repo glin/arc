@@ -21740,9 +21740,11 @@ test(
       const host = nodeGitRunner();
       const answers: Record<string, string[] | null> = {};
       for (const [name, folder] of Object.entries({ plain, repository, nested })) {
-        const outcome = await worker.listWorktrees(folder, args);
-        assert.equal(outcome?.kind, 'answered', `the worker read of ${name} did not answer`);
-        const stdout = outcome?.kind === 'answered' ? outcome.stdout : null;
+        // The request reaches the worker entry with no deadline, so a slow process start on a loaded machine fails no read.
+        const request = { kind: 'worktree-list' as const, folder, args, env: { ...process.env }, deadlineAt: Infinity };
+        const result = await worker.run(request, 0, new AbortController().signal);
+        assert.equal(result?.value.kind, 'worktree-list', `the worker read of ${name} did not answer`);
+        const stdout = result?.value.kind === 'worktree-list' ? result.value.stdout : null;
         const expected = await host.run(folder, args);
         assert.equal(stdout === null, expected === null, `the routes disagree on a Git failure in ${name}`);
         assert.deepEqual(
@@ -21763,3 +21765,38 @@ test(
     }
   },
 );
+
+test('a worktree list that reaches the worker after its deadline starts no Git process and answers as expired', async () => {
+  // The spy records each Git start of the worker and fails it, so no process starts.
+  const prelude =
+    "const spyPort=require('node:worker_threads').parentPort,spyProcess=require('node:child_process');" +
+    "spyProcess.execFile=function(file,args,options,callback){spyPort.postMessage({repeatedCoverage:'git-start '+args[1]});queueMicrotask(()=>callback(new Error('not started')));return {};};";
+  const starts: string[] = [];
+  const worker = new ProgressiveWorker(prelude + source, undefined, (note) => {
+    if (note.startsWith('git-start ')) starts.push(note.slice('git-start '.length));
+  });
+  const folder = tempDir('worker-worktree-deadline-');
+  const list = (deadlineAt: number) =>
+    worker.run(
+      {
+        kind: 'worktree-list',
+        folder,
+        args: ['worktree', 'list', '--porcelain', '-z'],
+        env: { ...process.env },
+        deadlineAt,
+      },
+      0,
+      new AbortController().signal,
+    );
+  try {
+    const late = await list(Date.now() - 1);
+    assert.deepEqual(late?.value, { kind: 'worktree-list', stdout: null, startMs: 0, expired: true });
+    assert.deepEqual(starts, [], 'the worker started Git after the deadline');
+    // A request before its deadline reaches the runner, so the spy sees its start.
+    const due = await list(Date.now() + 60_000);
+    assert.ok(due?.value.kind === 'worktree-list' && !due.value.expired, 'a request before its deadline expired');
+    assert.deepEqual(starts, [folder], 'the spy saw no Git start');
+  } finally {
+    await stopWorker(worker);
+  }
+});
