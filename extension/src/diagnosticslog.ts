@@ -578,9 +578,10 @@ export class HostHealth {
     return this.flushed;
   }
 
-  // Settles when the writer ends the publication of the clean snapshot, or HOST_HEALTH_CLOSE_MS after `dispose` offers it.
-  // The bound of `boundMs` from this call ends the wait only when `dispose` has not run before it fires. Synchronous work
-  // can delay that bound past a later `dispose`, and the bound of `dispose` then ends the wait.
+  // Settles when the writer ends the publication of the clean snapshot, or HOST_HEALTH_CLOSE_MS after `dispose` offers it
+  // or `renewCleanBound` starts that bound again. The bound of `boundMs` from this call ends the wait only when `dispose`
+  // has not run before it fires. Synchronous work can delay that bound past a later `dispose`, and the bound of `dispose`
+  // then ends the wait.
   closed(boundMs = HOST_HEALTH_CLOSE_MS): Promise<void> {
     return new Promise((resolve) => {
       const bound = setTimeout(() => {
@@ -692,11 +693,23 @@ export class HostHealth {
     if (text === null) this.cleanEnded();
     else {
       this.cleanText = text;
-      // The clean wait ends at this bound when the writer has not ended the publication by then.
-      this.cleanBound = setTimeout(() => this.endClean(), HOST_HEALTH_CLOSE_MS);
-      this.cleanBound.unref?.();
+      this.armCleanBound();
       this.offer(text);
     }
+  }
+
+  // Starts the bound of the clean wait again when the writer has not ended the publication of the clean snapshot. Before
+  // the offer, after the end of that publication and without a clean text, it does nothing. Synchronous work after the
+  // offer can keep the file callbacks of the writer behind a bound that is already due.
+  renewCleanBound(): void {
+    if (this.cleanBound) this.armCleanBound();
+  }
+
+  // The clean wait ends at this bound when the writer has not ended the publication by then.
+  private armCleanBound(): void {
+    if (this.cleanBound) clearTimeout(this.cleanBound);
+    this.cleanBound = setTimeout(() => this.endClean(), HOST_HEALTH_CLOSE_MS);
+    this.cleanBound.unref?.();
   }
 
   private endClean(): void {
