@@ -7803,10 +7803,13 @@ test('a worker request and its reply each run as a named host step', async () =>
     },
   );
   try {
-    const reply = await worker.run(
-      { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
-      1,
-      new AbortController().signal,
+    const reply = await within(
+      worker.run(
+        { kind: 'metadata', session: { agent: 'claude', sessionId: 'selected', file: 'unused', size: 1, mtimeMs: 1 } },
+        1,
+        new AbortController().signal,
+      ),
+      'the worker never replied to the metadata request',
     );
     assert.equal(reply?.value.kind, 'stale');
     // The start of the worker thread is a step of its own.

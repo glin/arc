@@ -297,7 +297,7 @@ test('one health publication runs at a time and the writer stamps the text it ta
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
-    await rename.called;
+    await within(rename.called, 'the publication never renamed to the snapshot');
     clock = 10000;
     vi.advanceTimersByTime(5000);
     clock = 15000;
@@ -305,12 +305,13 @@ test('one health publication runs at a time and the writer stamps the text it ta
     assert.equal(ownMkdirs(), 1, 'a second publication started while the first ran');
     assert.equal(ownWrites(), 1);
     rename.release();
-    await health.written();
+    await within(health.written(), 'the publication never ended after the rename');
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.elapsedMs, 15000);
     assert.equal(record.publication.replaced, 1);
     assert.equal(ownWrites(), 2);
   } finally {
+    rename.release();
     rename.spy.mockRestore();
     mkdirs.mockRestore();
     writes.mockRestore();
@@ -331,6 +332,7 @@ test('a stalled health publication leaves the last complete snapshot and the nex
   });
   const read = () => JSON.parse(fs.readFileSync(health.file, 'utf8'));
   let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
+  let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
@@ -338,6 +340,8 @@ test('a stalled health publication leaves the last complete snapshot and the nex
     assert.equal(read().elapsedMs, 5000);
     const held = (rename = await holdRename(health.file));
     held.spy.mockClear();
+    // The folder creation and the write end before the poll for the rename starts.
+    files = await immediateFileCalls(directory, ['mkdir', 'writeFile']);
     clock = 10000;
     vi.advanceTimersByTime(5000);
     // A publication that skips the rename fails here, not at the test timeout.
@@ -361,7 +365,9 @@ test('a stalled health publication leaves the last complete snapshot and the nex
     assert.equal(read().elapsedMs, 17000);
     assert.equal(read().publication.maxMs, 7000);
   } finally {
+    rename?.release();
     rename?.spy.mockRestore();
+    files?.restore();
     health.dispose();
     vi.useRealTimers();
   }
@@ -407,6 +413,8 @@ test('the clean health snapshot counts a publication that failed after disposal'
     now: () => clock,
   });
   const rename = await holdRename(health.file);
+  // The folder creation and the write end before the poll for the rename starts.
+  const files = await immediateFileCalls(directory, ['mkdir', 'writeFile']);
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
@@ -429,7 +437,9 @@ test('the clean health snapshot counts a publication that failed after disposal'
     assert.equal(record.termination, 'clean');
     assert.equal(record.ioFailures, 1);
   } finally {
+    rename.fail();
     rename.spy.mockRestore();
+    files.restore();
     health.dispose();
     await health.written();
     vi.useRealTimers();
@@ -522,7 +532,7 @@ test('the clean health wait ends at its own bound when the recorder is never dis
   }
 });
 
-test('the first health snapshot and each event line reach the disk before the call returns', () => {
+test('the first health snapshot and each event line reach the disk before the call returns', async () => {
   const directory = tempDir('host-health-synchronous');
   const steps: string[] = [];
   const append = vi.spyOn(fs, 'appendFileSync');
@@ -553,6 +563,8 @@ test('the first health snapshot and each event line reach the disk before the ca
   } finally {
     append.mockRestore();
     health.dispose();
+    // The clean publication ends before the suite removes the case's folder, so it cannot create that folder again.
+    await within(health.written(), 'the clean publication never ended');
   }
 });
 
@@ -784,10 +796,13 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
       }),
     );
   }) as never);
+  // The write and the rename end before their calls return, so the bounded wait for the publication spans no real file
+  // request. A writer that waits for the held stat after the folder creation fails that wait.
+  const files = await immediateFileCalls(directory, ['writeFile', 'rename']);
   const publish = async (elapsedMs: number) => {
     await vi.waitFor(() => assert.equal(mkdirs.length, 1, 'the held bundle stat held the publication'));
-    await mkdirs.shift()!();
-    await health.written();
+    await within(mkdirs.shift()!(), 'the folder creation never ended');
+    await within(health.written(), 'the held bundle stat held the publication after the folder creation');
     assert.equal(read().elapsedMs, elapsedMs);
   };
   let release!: () => void;
@@ -816,7 +831,7 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     fs.writeFileSync(bundle, 'replacement bundle');
     clock = 12000;
     release();
-    await held;
+    await within(held, 'the released bundle stat never ended');
     clock = 15000;
     vi.advanceTimersByTime(5000);
     await publish(15000);
@@ -832,7 +847,7 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     await (stat.mock.results.at(-1)!.value as Promise<unknown>).catch(() => {});
     failing.event('attached');
     failing.sample();
-    await failing.written();
+    await within(failing.written(), 'the publication never ended after the failed stat');
     const record = read(failing.file);
     assert.equal(record.build.diskChanged, true);
     assert.equal(record.ioFailures, 0);
@@ -840,8 +855,11 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     assert.equal(failing.status().failed, false);
     assert.equal(readLines(failing.file.replace('.json', '.jsonl')).at(-1)?.event, 'attached');
   } finally {
+    release?.();
+    for (const run of mkdirs.splice(0)) void run();
     stat.mockRestore();
     mkdir.mockRestore();
+    files.restore();
     failing?.dispose();
     health.dispose();
     vi.useRealTimers();
