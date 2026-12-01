@@ -12,6 +12,7 @@ import {
   DISPATCH_ROOT_RECORDS,
   gcPauseKind,
   LOOP_DELAY_PERIOD_MS,
+  LOOP_DELAY_STEP_NAMES,
   PanelPerformanceCounters,
   PerformanceDiagnosticState,
   type PerformanceDiagnosticsFailure,
@@ -23,6 +24,7 @@ import {
   projectPerformanceDiagnostics,
   savePerformanceDiagnosticsSnapshot,
   serializedMessageBytes,
+  STARTUP_SETTLED_MS,
 } from './performancediagnostics.ts';
 import { tempDir } from './temproot.ts';
 
@@ -245,8 +247,23 @@ test('the startup block holds the peak heap of the ticks and one settled reading
     reads++;
     return { sessions, worker: { observed: { heapUsed: 50 * mib, heapLimit: 2_048 * mib }, ageSinceReceiptMs: 1_500 } };
   };
+  // Each timer of the settled delay is recorded when it is armed and when it is unref'd.
+  const fakeSetTimeout = globalThis.setTimeout;
+  const settledTimers: string[] = [];
+  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    const handle = fakeSetTimeout(callback, ms);
+    if (ms !== STARTUP_SETTLED_MS) return handle;
+    settledTimers.push('armed');
+    const unref = handle.unref.bind(handle);
+    handle.unref = () => {
+      settledTimers.push('unref');
+      return unref();
+    };
+    return handle;
+  }) as unknown as typeof setTimeout;
   const counters = new PanelPerformanceCounters(0, 'settled-heap', undefined, () => clock, histogram(), samplers);
   const disposed = new PanelPerformanceCounters(0, 'settled-disposed', undefined, () => clock, histogram(), samplers);
+  const renderedLate = new PanelPerformanceCounters(0, 'settled-late', undefined, () => clock, histogram(), samplers);
   try {
     counters.readSettledFrom(source);
     counters.startLoopDelayTimer();
@@ -257,6 +274,7 @@ test('the startup block holds the peak heap of the ticks and one settled reading
     heap = 200 * mib;
     advance(1_000);
     counters.recordStartup('completeRender', clock);
+    assert.deepEqual(settledTimers, ['armed', 'unref'], 'the counters did not unref the settled timer');
     sessions = 40;
     heap = 250 * mib;
     for (let second = 0; second < 59; second++) advance(1_000);
@@ -292,9 +310,20 @@ test('the startup block holds the peak heap of the ticks and one settled reading
     disposed.dispose();
     advance(60_000);
     assert.deepEqual([reads, disposed.snapshot().startup?.settled], [1, undefined]);
+    // A complete render after disposal arms no timer and takes no reading.
+    reads = 0;
+    settledTimers.length = 0;
+    renderedLate.readSettledFrom(source);
+    renderedLate.dispose();
+    renderedLate.recordStartup('completeRender', clock);
+    assert.deepEqual(settledTimers, [], 'a complete render after disposal armed the settled timer');
+    advance(60_000);
+    assert.deepEqual([reads, renderedLate.snapshot().startup?.settled], [0, undefined]);
   } finally {
+    globalThis.setTimeout = fakeSetTimeout;
     counters.dispose();
     disposed.dispose();
+    renderedLate.dispose();
     vi.useRealTimers();
   }
 });
@@ -1151,6 +1180,35 @@ test('a step that spans a wait records its full span, and a late tick sums its s
       counters: { largestLoopDelays: { stepNames: unknown }[] };
     };
     assert.deepEqual(projected.counters.largestLoopDelays[0].stepNames, stepNames);
+    // The next late tick ends no step, so it carries no step name of the tick before.
+    clock.at += 1_500;
+    advance(LOOP_DELAY_PERIOD_MS);
+    const next = largest()[1];
+    assert.deepEqual([next?.stepCount, next?.stepNames], [0, []], 'a late tick kept the step names of the tick before');
+  } finally {
+    done();
+  }
+});
+
+test('a late tick sums the steps of names past its bound under other, and counts every step', () => {
+  const { counters, clock, advance, largest, done } = lateTicks();
+  try {
+    clock.at += LOOP_DELAY_PERIOD_MS + 500;
+    // The first names fill the map with steps of 1 ms. The steps of the later names take 100 ms each.
+    const names = 40;
+    for (let index = 0; index < names; index++)
+      counters.hostStep(`webviewMessage:type-${index}`, () => {
+        clock.at += index < LOOP_DELAY_STEP_NAMES ? 1 : 100;
+      });
+    const held = (counters as unknown as { overdueStepNames: Map<string, unknown> }).overdueStepNames.size;
+    assert.ok(held <= LOOP_DELAY_STEP_NAMES + 1, `one tick held ${held} step names`);
+    advance(LOOP_DELAY_PERIOD_MS);
+    const [delay] = largest();
+    const later = names - LOOP_DELAY_STEP_NAMES;
+    assert.deepEqual(
+      [delay.stepCount, delay.stepTotalMs, delay.stepNames[0]],
+      [names, LOOP_DELAY_STEP_NAMES + later * 100, { name: 'other', count: later, totalMs: later * 100 }],
+    );
   } finally {
     done();
   }
@@ -1388,6 +1446,13 @@ test('a late tick sums every garbage collection pause that started in its span, 
     assert.deepEqual(
       projected.counters.largestLoopDelays.map((delay) => [delay.atMs, delay.gcMs, delay.gcCount]),
       fields,
+    );
+    // The next late tick has no pause in its span, so it carries no pause of the tick before.
+    tick(1_500);
+    assert.deepEqual(
+      largest().map((delay) => [delay.atMs, delay.gcMs, delay.gcCount]),
+      [...fields, [7_000, 0, 0]],
+      'a late tick kept the garbage collection sums of the tick before',
     );
   } finally {
     done();
