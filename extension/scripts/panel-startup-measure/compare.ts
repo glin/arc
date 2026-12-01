@@ -9,6 +9,7 @@ import { warmCapRefusal } from './measure';
 import {
   CAUSE_COUNTER_PREFIXES,
   COMPRESSED_FACTS_BYTES,
+  COMPRESSED_LOAD_MEASURES,
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
   REQUIRED_DISCOVERY_MEASURES,
@@ -80,6 +81,8 @@ const COUNTS = new Set([
   'compressedPending',
   'compressedTempEntries',
   'compressedFactsEntries',
+  'compressedLoadPosts',
+  'compressedLoadWorkerHeapMB',
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
@@ -91,6 +94,7 @@ const BYTES = new Set([
   'compressedStoreWriteBytes',
   'compressedStoreBytes',
   ...COMPRESSED_FACTS_BYTES,
+  'compressedLoadPostedBytes',
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => name.endsWith('Bytes')),
 ]);
 // Measures that the report shows and the comparison gates only through a bound. Every row whose name starts with a
@@ -116,6 +120,9 @@ export const REPORT_ONLY = new Set([
   'heldPressesNotShown',
   ...COMPRESSED_FACTS_BYTES,
   'compressedFactsEntries',
+  ...COMPRESSED_LOAD_MEASURES,
+  'compressedLoadWorkerHeapMB',
+  'compressedLoadApplyMaxMs',
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
 export const REPORT_ONLY_PREFIXES = [

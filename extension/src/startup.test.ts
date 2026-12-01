@@ -124,7 +124,7 @@ import {
   compressedEntrySame,
   adoptCompressedTwin,
   compressedFactDisplay,
-  compressedFactsForHost,
+  compressedPollItem,
   compressedStoreLine,
   CompressedStoreHolder,
   recordCompressedAdoption,
@@ -3270,15 +3270,8 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
         ...compressedRolloutFields(root, thread, new Date(1_700_000_000_000)),
         opening: folderOpening(thread, cwd),
       });
-    // Two facts above half the batch limit and one small fact give one progress batch and one final reply.
-    const big = (name: string, thread: string) => {
-      const entry = fact(name, thread, 3);
-      entry.spend.parserState.recentRequestEvents = Array.from(
-        { length: 2_600 },
-        () => `${FACT_STATE_MARK}${'x'.repeat(1_000)}`,
-      );
-      return entry;
-    };
+    // Two facts above half the batch limit as posted and one small fact give one progress batch and one final reply.
+    const big = (name: string, thread: string) => ({ ...fact(name, thread, 3), hash: 'x'.repeat(2_600_000) });
     const facts = [
       big('a', '01a032c9-1a92-7931-845c-723117d24dc1'),
       big('b', '01a032c9-1a92-7931-845c-723117d24dc2'),
@@ -3329,6 +3322,144 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
         'the replay set an entry twice',
       );
       assert.equal(provider.performanceCounters.snapshot().gauges.compressedFactsEntries, facts.length);
+    } finally {
+      worker.stop();
+      clearTimeout(provider.compressedFollowTimer);
+      provider.compressedFollowTimer = null;
+    }
+  },
+);
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a backfill revision posted between load posts keeps its row through a worker stop and the next load',
+  async () => {
+    const harness = adoptionHarness({}, ['applyCompressedBatch']);
+    const { provider, root, files } = harness;
+    provider.offerCompressedRows = () => {};
+    provider.anyVisible = () => true;
+    provider.compressedRenderSeen = true;
+    provider.repositoryScopeRoots = provider.folders();
+    const stores = provider.compressedStorePaths();
+    fs.mkdirSync(stores.facts, { recursive: true });
+    const cwd = provider.folders()[0];
+    const fact = (name: string, thread: string, more: Record<string, unknown> = {}) =>
+      storedFact(name, 3, {
+        ...compressedRolloutFields(root, thread, new Date(1_700_000_000_000)),
+        opening: folderOpening(thread, cwd),
+        ...more,
+      });
+    // A fact above half the batch limit as posted goes alone or with small facts.
+    const big = (name: string, thread: string) => fact(name, thread, { hash: 'x'.repeat(2_600_000) });
+    // The twin opens in the folders. The store holds revision A with an older size, and the backfill decodes revision B.
+    const twin = path.join(root, `rollout-2026-01-01T00-00-00-${twinThread}.jsonl.zst`);
+    const opening = { timestamp: '2026-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: twinThread, cwd } };
+    fs.writeFileSync(twin, rolloutCompression.zstdCompressSync!(Buffer.from(`${JSON.stringify(opening)}\n`)));
+    const twinStat = readRolloutStat(twin)!;
+    const revisionA = storedFact('twin', 3, {
+      file: twin,
+      pairKey: compressedPairKey(twin),
+      size: twinStat.size + 1,
+      mtimeMs: twinStat.mtimeMs,
+      threadId: twinThread,
+      opening: folderOpening(twinThread, cwd),
+    });
+    // The load posts [a], then [b, A], and leaves [c, d] for its reply.
+    const facts = [
+      big('a', '01a032c9-1a92-7931-845c-723117d24dd1'),
+      big('b', '01a032c9-1a92-7931-845c-723117d24dd2'),
+      revisionA,
+      big('c', '01a032c9-1a92-7931-845c-723117d24dd3'),
+      fact('d', '01a032c9-1a92-7931-845c-723117d24dd4'),
+    ];
+    const rollouts = facts.map((entry) => entry.file).sort();
+    fs.writeFileSync(
+      path.join(stores.facts, 'segment-1-holder-0'),
+      facts.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
+    );
+    const sets = new Map<string, number>();
+    provider.compressedFacts = new (class extends Map<string, unknown> {
+      override set(file: string, entry: unknown) {
+        sets.set(file, (sets.get(file) ?? 0) + 1);
+        return super.set(file, entry);
+      }
+    })();
+    // The first worker holds its second load post until the backfill batch reached the host. The wait has a cap of 30 s.
+    const gate = path.join(tempDir('load-gate-'), 'open');
+    const needle = 'await wait(COMPRESSED_BATCH_INTERVAL_MS);';
+    assert.equal(titleWorkerSource.split(needle).length - 1, 1, 'The wait between load posts did not match');
+    const gated = titleWorkerSource.replace(
+      needle,
+      `${needle} for (let tries = 0; tries < 3000 && !require('node:fs').existsSync(${JSON.stringify(gate)}); tries++) await new Promise((resolve) => setTimeout(resolve, 10));`,
+    );
+    let worker = new ProgressiveWorker(
+      gated,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (batch) => {
+        provider.applyCompressedBatch(batch);
+        fs.writeFileSync(gate, '');
+      },
+    );
+    let progressed = 0;
+    let names: Promise<unknown> = Promise.resolve();
+    const held = provider.progressiveWorker;
+    provider.progressiveWorker = {
+      get currentThreadId() {
+        return worker.currentThreadId;
+      },
+      run: (request: ProgressiveRequest, generation: number, signal: AbortSignal, progress?: (value: any) => void) =>
+        request.kind === 'compressed-load'
+          ? worker.run(request, generation, signal, (value) => {
+              progress?.(value);
+              progressed++;
+              // The list of names starts the decode of the twin after the first load post.
+              if (progressed === 1)
+                names = worker
+                  .run(
+                    {
+                      kind: 'claude-children',
+                      parents: [],
+                      repositoryRoots: [root],
+                      compressed: [twin],
+                      compressedStores: stores,
+                    } as never,
+                    provider.refreshGeneration,
+                    new AbortController().signal,
+                  )
+                  .catch(() => null);
+              // The worker stops once the second load post reached the host, before the final reply.
+              if (progressed === 2) worker.stop();
+            })
+          : held.run(request, generation, signal, progress),
+    };
+    try {
+      await provider.loadCompressedFacts(stores);
+      await names;
+      assert.equal(progressed, 2, 'the first load did not end after its second post');
+      assert.equal(provider.compressedLoadStarted, false, 'the cut-off load stayed started');
+      worker = titleWorker();
+      await provider.loadCompressedFacts(stores);
+      await walkedRows(harness);
+      const shown = provider.compressedFacts.get(twin);
+      assert.deepEqual(
+        [shown?.size, shown?.decodedLength !== undefined],
+        [twinStat.size, true],
+        'the row shows the older revision after the next load',
+      );
+      assert.deepEqual(files(), rollouts, 'the session list does not hold each row once');
+      assert.deepEqual(
+        Object.fromEntries(sets),
+        Object.fromEntries(rollouts.map((file) => [file, 1])),
+        'an older revision replaced the backfill row',
+      );
+      assert.equal(
+        provider.performanceCounters.snapshot().gauges.compressedFactsEntries,
+        provider.compressedFacts.size,
+      );
     } finally {
       worker.stop();
       clearTimeout(provider.compressedFollowTimer);
@@ -3411,6 +3542,93 @@ test('the compressed fact bytes, the entry gauge and the startup heap appear in 
     [],
     'a snapshot without the counters reported their rows',
   );
+});
+
+test('the load counts each post that carries an entry and its posted bytes, and the measure reports the four rows', async () => {
+  const { provider } = adoptionHarness();
+  provider.anyVisible = () => true;
+  const stores = provider.compressedStorePaths();
+  fs.mkdirSync(stores.facts, { recursive: true });
+  const write = (name: string, entries: object[]) =>
+    fs.writeFileSync(path.join(stores.facts, name), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+  // Each fact is above half the batch limit as posted, so the load posts each one alone.
+  const big = (name: string) => storedFact(name, 1, { hash: 'é'.repeat(1_100_000) });
+  write('segment-1-holder-0', [big('a'), big('b'), big('c')]);
+  const worker = titleWorker();
+  provider.progressiveWorker = worker;
+  const work = () => provider.performanceCounters.snapshot().work;
+  const follow = async () => {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+    await provider.followCompressedFacts();
+  };
+  try {
+    await provider.loadCompressedFacts(stores);
+    const posted = [utf8Json([...provider.compressedFacts.values()])];
+    assert.equal(work().compressedLoadPosts, 3, 'the first load did not count three posts');
+    await follow();
+    assert.equal(work().compressedLoadPosts, 3, 'an unchanged follow with an empty reply counted a post');
+    write('segment-1-holder-1', [storedFact('d', 2)]);
+    await follow();
+    assert.equal(work().compressedLoadPosts, 4, 'a follow with one append did not count one post');
+    posted.push(utf8Json([provider.compressedFacts.get('d.jsonl.zst')]));
+    // A backfill batch and an adoption reply add to the posted bytes of every path, and not to those of the load.
+    provider.applyCompressedEntries([provider.compressedFacts.get('a.jsonl.zst')], true, {
+      fullBytes: 4096,
+      postedBytes: 1024,
+    });
+    assert.equal(
+      work().compressedLoadPostedBytes,
+      posted.reduce((sum, bytes) => sum + bytes),
+      'the posted bytes of the load differ from the UTF-8 JSON size of its posts',
+    );
+    // The four rows survive the serialization of a capture and report only.
+    const captured = JSON.parse(JSON.stringify(provider.performanceCounters.snapshot()));
+    const rows = {
+      compressedLoadPosts: ['count', captured.work.compressedLoadPosts],
+      compressedLoadPostedBytes: ['bytes', captured.work.compressedLoadPostedBytes],
+      compressedLoadWorkerHeapMB: ['count', captured.gauges.compressedLoadWorkerHeapMB],
+      compressedLoadApplyMaxMs: ['time', captured.gauges.compressedLoadApplyMaxMs],
+    };
+    const compared = compareResults([runnerResult()], [runnerResult(soakMeasures({ counters: captured }))]);
+    for (const [name, [kind, value]] of Object.entries(rows)) {
+      assert.equal(typeof value, 'number', `the capture lost ${name}`);
+      const row = compared.find((measure) => measure.name === name);
+      assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
+    }
+  } finally {
+    worker.stop();
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+  // The gauge holds the largest worker heap that a message of the load carries.
+  const { provider: other } = adoptionHarness();
+  other.progressiveWorker = {
+    run: async (_request: unknown, _generation: number, _signal: AbortSignal, progress: (value: unknown) => void) => {
+      const message = (workerHeapMB: number, done: boolean) => ({
+        kind: 'compressed-load',
+        entries: [],
+        done,
+        fullBytes: 0,
+        postedBytes: 0,
+        workerHeapMB,
+      });
+      progress({ value: message(100, false) });
+      progress({ value: message(300, false) });
+      return { value: message(200, true) };
+    },
+  };
+  try {
+    await other.loadCompressedFacts(other.compressedStorePaths());
+    assert.equal(
+      other.performanceCounters.snapshot().gauges.compressedLoadWorkerHeapMB,
+      300,
+      'the gauge does not hold the largest heap of the load',
+    );
+  } finally {
+    clearTimeout(other.compressedFollowTimer);
+    other.compressedFollowTimer = null;
+  }
 });
 
 test('refresh rows read the hold snapshot when the run holds', () => {
@@ -4784,6 +5002,7 @@ function completeDiscoveryHarness(
   if (names.includes('browserPainted'))
     names.push('maybeStartCompressedLoad', 'loadCompressedFacts', 'applyCompressedEntries', 'compressedStorePaths');
   names.push(
+    'takeCompressedLoadMessage',
     'refreshCompressedFacts',
     'noteCompressedRowsGauge',
     'compressedLoadRequest',
@@ -14687,14 +14906,14 @@ function storedAdoptions(provider: any) {
       adoptions++;
       const result = await recordCompressedAdoption(request.adoption!, facts, openings);
       const stored = result.stored ?? compressedStoreLine(result.entry);
-      const posted = compressedFactsForHost([stored.entry], [stored.bytes - 1]);
+      const posted = compressedPollItem(stored.entry, stored.bytes - 1);
       return {
         generation: 0,
         revision: null,
         value: {
           kind: 'compressed-adopt',
           adopted: result.adopted,
-          entry: posted.entries[0],
+          entry: posted.entry,
           durable: result.durable,
           writeBytes: 0,
           fullBytes: posted.fullBytes,
@@ -15370,6 +15589,81 @@ test('the load of the stores waits for the first paint and the pass, holds Proje
   assert.equal(provider.compressedFacts.get('a.jsonl.zst'), entry, 'the load dropped a batch');
   assert.equal(provider.projectSpendBusy(), false, 'Project cost stayed busy after the load');
   clearTimeout(provider.compressedFollowTimer);
+});
+
+test('a load post does map work only, and backfill batches keep their own merge window', async () => {
+  const { provider, work, refreshes, gauges, posted, entryOf } = await batchApplyHarness(
+    { COMPRESSED_FACTS_STORE, COMPRESSED_OPENINGS_STORE, arcHome },
+    ['loadCompressedFacts', 'projectSpendBusy', 'invalidateProjectSpendSnapshot'],
+  );
+  // The counters read an injected clock. Each load message spends its time in the apply of its entries.
+  let now = 0;
+  const spent = [3, 7, 2];
+  provider.performanceCounters.clockMs = () => now;
+  const apply = provider.applyCompressedEntries;
+  provider.applyCompressedEntries = function (entries: unknown[], afterPoll = false, ...rest: unknown[]) {
+    if (!afterPoll) now += spent.shift() ?? 0;
+    return apply.call(this, entries, afterPoll, ...rest);
+  };
+  let factsRefreshes = 0;
+  provider.refreshCompressedFacts = () => factsRefreshes++;
+  provider.postProjectSpend = () => {};
+  provider.derivedCacheFile = path.join(tempDir('load-map-only-'), 'derived.json');
+  const load = (name: string) => entryOf(name).entry;
+  // Work of the list after each load message: merges, refreshes, list posts and compressed-facts refreshes.
+  const listWork = () => [work.compressedMerge ?? 0, Object.keys(refreshes).length, posted.length, factsRefreshes];
+  const afterLoadPosts: number[][] = [];
+  const backfill = (name: string) =>
+    provider.applyCompressedBatch({ entries: [entryOf(name).entry], backfillMs: 0, fullBytes: 0, postedBytes: 0 });
+  provider.progressiveWorker = {
+    run: async (_request: unknown, _generation: number, _signal: AbortSignal, progress: (value: unknown) => void) => {
+      const message = (name: string, done: boolean) => ({
+        kind: 'compressed-load',
+        entries: [load(name)],
+        done,
+        fullBytes: 0,
+        postedBytes: 0,
+      });
+      progress({ value: message('load-1', false) });
+      afterLoadPosts.push(listWork());
+      backfill('backfill-1');
+      progress({ value: message('load-2', false) });
+      afterLoadPosts.push(listWork());
+      return { value: message('load-3', true) };
+    },
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await provider.loadCompressedFacts(provider.compressedStorePaths());
+    assert.deepEqual(
+      afterLoadPosts,
+      [
+        [0, 0, 0, 0],
+        [1, 0, 1, 0],
+      ],
+      'a load post merged, refreshed or posted the list',
+    );
+    assert.equal(factsRefreshes, 1, 'the rows of the load did not list through one refresh after the reply');
+    assert.equal(work.compressedMerge, 1, 'the final reply merged');
+    assert.deepEqual(
+      ['load-1', 'load-2', 'load-3'].map((name) => provider.compressedFacts.has(entryOf(name).twin)),
+      [true, true, true],
+      'a load post missed the map',
+    );
+    assert.equal(gauges.compressedLoadApplyMaxMs, 7, 'the gauge does not hold the longest load message');
+    // A second backfill batch at 1 s waits for the window of the first one, which ends at 2 s.
+    await vi.advanceTimersByTimeAsync(1_000);
+    backfill('backfill-2');
+    assert.equal(work.compressedMerge, 1, 'the second backfill batch did not wait');
+    await vi.advanceTimersByTimeAsync(999);
+    assert.equal(work.compressedMerge, 1, 'the second backfill batch applied before 2 s');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(work.compressedMerge, 2, 'the second backfill batch did not apply at 2 s');
+  } finally {
+    vi.useRealTimers();
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
 });
 
 test('saved compressed rows reach the panel after the first list paint while discovery runs', async () => {
