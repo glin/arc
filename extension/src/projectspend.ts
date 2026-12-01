@@ -196,6 +196,8 @@ export interface SpendFileIndex {
   parserKind?: 'claude' | 'codex';
   indexedAt: number;
   parserState?: unknown;
+  // A ledger record holds its reducer state, never a display state.
+  display?: never;
   // The Claude repeated-record detector and the byte ranges of repeated records it found. Readers skip those ranges.
   claudeRepeated?: ClaudeRepeatedState;
   // False means the scan stopped before the target size.
@@ -204,6 +206,73 @@ export interface SpendFileIndex {
   scanOffset?: number;
   pendingBytes?: string;
   missingAt?: number;
+}
+
+// The values of a Codex reducer state that a display reader reads. `pendingOwnership` says whether a turn's usage waits
+// for its owner, and `pendingRequests` says whether a request's usage waits for its response. Each one alone holds the
+// usage open. `agentPath` names a delegated child, and `openingSessionId` names a native child in cache details.
+export interface SpendDisplayState {
+  pendingOwnership: boolean;
+  pendingRequests: boolean;
+  agentPath?: string;
+  openingSessionId?: string;
+}
+
+// A spend record without its reducer state, for display only. It cannot resume a scan, so the ledger never takes it.
+export type SpendDisplayRecord = Omit<SpendFileIndex, 'parserState' | 'display'> & {
+  parserState?: never;
+  display: SpendDisplayState;
+};
+
+// A record that a display reader takes: a ledger record or a display record.
+export type SpendRecordView = SpendFileIndex | SpendDisplayRecord;
+
+function reducerState(record: SpendRecordView): Record<string, unknown> | null {
+  const state: unknown = record.parserState;
+  return state !== null && typeof state === 'object' ? (state as Record<string, unknown>) : null;
+}
+
+function pendingOwnershipOf(record: SpendRecordView): boolean {
+  if (record.display) return record.display.pendingOwnership;
+  const owners = reducerState(record)?.pendingOwnership;
+  return owners !== null && typeof owners === 'object' && Object.keys(owners).length > 0;
+}
+
+function pendingRequestsOf(record: SpendRecordView): boolean {
+  if (record.display) return record.display.pendingRequests;
+  const requests = reducerState(record)?.pendingRequests;
+  return (
+    requests !== null &&
+    typeof requests === 'object' &&
+    Object.values(requests).some((events) => Array.isArray(events) && events.length > 0)
+  );
+}
+
+function agentPathOf(record: SpendRecordView): string | undefined {
+  const agentPath = record.display ? record.display.agentPath : reducerState(record)?.agentPath;
+  return typeof agentPath === 'string' ? agentPath : undefined;
+}
+
+function openingSessionIdOf(record: SpendRecordView): string | undefined {
+  const sessionId = record.display ? record.display.openingSessionId : reducerState(record)?.openingSessionId;
+  return typeof sessionId === 'string' ? sessionId : undefined;
+}
+
+// The display form of a record. It keeps every field but the reducer state, and the values of that state that a display
+// reader reads. A missing or malformed state gives no pending usage and no names.
+export function spendDisplayRecord(record: SpendFileIndex): SpendDisplayRecord {
+  const { parserState: _state, display: _display, ...rest } = record;
+  const agentPath = agentPathOf(record);
+  const openingSessionId = openingSessionIdOf(record);
+  return {
+    ...rest,
+    display: {
+      pendingOwnership: pendingOwnershipOf(record),
+      pendingRequests: pendingRequestsOf(record),
+      ...(agentPath === undefined ? {} : { agentPath }),
+      ...(openingSessionId === undefined ? {} : { openingSessionId }),
+    },
+  };
 }
 
 export interface SpendLedger {
@@ -228,7 +297,7 @@ export interface SpendLedger {
 // Matching records, sources, normalization generation, and projection input reuse the cached value without resolving paths.
 // Invalidating a cached path advances the generation and forces source resolution.
 export class SessionFiguresCache<T, R, P = T> {
-  private files: readonly SpendFileIndex[] | null = null;
+  private files: readonly SpendRecordView[] | null = null;
   private sources: readonly SessionSpendSource[] | null = null;
   private generation = -1;
   // Each dispatched source a held session consulted `pending` for, its record, and the answer.
@@ -241,11 +310,11 @@ export class SessionFiguresCache<T, R, P = T> {
   private pricingUntil = publicPricingValidUntil(this.pricedAt);
 
   read(
-    files: readonly SpendFileIndex[],
+    files: readonly SpendRecordView[],
     sources: readonly SessionSpendSource[],
     calculate: (
       sessionId: string,
-      files: readonly SpendFileIndex[],
+      files: readonly SpendRecordView[],
       sources: readonly SessionSpendSource[],
       pending: SpendSourcePending,
       quotedAt: number,
@@ -278,7 +347,7 @@ export class SessionFiguresCache<T, R, P = T> {
     }
     const records = new Map(files.map((record) => [spendRecordKey(record), record]));
     const next = new Map<string, HeldSessionFigures<T, P>>();
-    const watched = new Map<string, { record: SpendFileIndex | undefined; answer: boolean }>();
+    const watched = new Map<string, { record: SpendRecordView | undefined; answer: boolean }>();
     let moved = heldFiles === null;
     for (const [sessionId, group] of this.groups) {
       const keys = group.sources.map((source, at) =>
@@ -310,7 +379,7 @@ export class SessionFiguresCache<T, R, P = T> {
         continue;
       }
       moved = true;
-      const own = [...new Set(found.filter((record): record is SpendFileIndex => record !== undefined))];
+      const own = [...new Set(found.filter((record): record is SpendRecordView => record !== undefined))];
       const held: ReadonlyMap<string, boolean> | null = waiting;
       const value = calculate(
         sessionId,
@@ -373,19 +442,12 @@ function sameWaiting(held: ReadonlyMap<string, boolean> | null, next: ReadonlyMa
   );
 }
 
-function spendRecordUsagePending(record: SpendFileIndex | undefined): boolean {
-  const state = record?.parserState as
-    | { pendingOwnership?: Record<string, true>; pendingRequests?: Record<string, UsageEvent[]> }
-    | undefined;
-  return (
-    record?.parserKind === 'codex' &&
-    (Object.keys(state?.pendingOwnership ?? {}).length > 0 ||
-      Object.values(state?.pendingRequests ?? {}).some((events) => events.length > 0))
-  );
+function spendRecordUsagePending(record: SpendRecordView | undefined): boolean {
+  return record?.parserKind === 'codex' && (pendingOwnershipOf(record) || pendingRequestsOf(record));
 }
 
 // A whole source has no unfinished line or unresolved usage.
-function spendRecordWhole(record: SpendFileIndex | undefined): record is SpendFileIndex {
+function spendRecordWhole(record: SpendRecordView | undefined): record is SpendRecordView {
   return (
     !!record &&
     record.complete !== false &&
@@ -397,7 +459,7 @@ function spendRecordWhole(record: SpendFileIndex | undefined): record is SpendFi
 }
 
 // A present file scanned to its end with an unfinished final line.
-function spendRecordWriting(record: SpendFileIndex | undefined): record is SpendFileIndex {
+function spendRecordWriting(record: SpendRecordView | undefined): record is SpendRecordView {
   return (
     !!record &&
     record.missingAt === undefined &&
@@ -409,7 +471,7 @@ function spendRecordWriting(record: SpendFileIndex | undefined): record is Spend
 
 // A present, fully scanned file whose newest turn remains open.
 // A final reply, interruption, error, or recorded process end closes the turn.
-function spendRecordRunning(record: SpendFileIndex | undefined): record is SpendFileIndex {
+function spendRecordRunning(record: SpendRecordView | undefined): record is SpendRecordView {
   const outcome = record?.outcome;
   return (
     spendRecordWhole(record) &&
@@ -424,20 +486,20 @@ function spendRecordRunning(record: SpendFileIndex | undefined): record is Spend
 
 // A dispatched source whose hold on its parent depends on the ledger: the ledger has not read
 // it whole, its last line is unfinished, or the session that writes it is still inside a turn.
-function spendRecordAwaitsLedger(record: SpendFileIndex | undefined): boolean {
+function spendRecordAwaitsLedger(record: SpendRecordView | undefined): boolean {
   return !spendRecordWhole(record) || spendRecordRunning(record);
 }
 
-export type SpendSourcePending = (file: string, record: SpendFileIndex | undefined) => boolean;
+export type SpendSourcePending = (file: string, record: SpendRecordView | undefined) => boolean;
 
 // The `pending` answer a figures read took for each dispatched source it watched, with the record
 // it asked about.
-export type SpendPendingAnswers = ReadonlyMap<string, { record: SpendFileIndex | undefined; answer: boolean }>;
+export type SpendPendingAnswers = ReadonlyMap<string, { record: SpendRecordView | undefined; answer: boolean }>;
 
 // A queued dispatched source remains held.
 // An unfinished line or open turn holds a present source while its last write meets the history cutoff.
 // Other sources release their hold, including absent files and sources outside the history limit.
-export function spendSourceHeld(record: SpendFileIndex | undefined, queued: boolean, cutoff: number | null): boolean {
+export function spendSourceHeld(record: SpendRecordView | undefined, queued: boolean, cutoff: number | null): boolean {
   return (
     queued ||
     ((spendRecordWriting(record) || spendRecordRunning(record)) && (cutoff === null || record.mtimeMs >= cutoff))
@@ -452,7 +514,7 @@ interface SessionSourceGroup {
 
 interface HeldSessionFigures<T, P> {
   sources: readonly SessionSpendSource[];
-  records: readonly (SpendFileIndex | undefined)[];
+  records: readonly (SpendRecordView | undefined)[];
   // The `pending` answer for each unread dispatched source the figures read, or null for none.
   waiting: ReadonlyMap<string, boolean> | null;
   value: T | undefined;
@@ -462,8 +524,8 @@ interface HeldSessionFigures<T, P> {
 
 // A record's file in the form sources are matched against. The file of a record never changes,
 // so the form is held for as long as the record is.
-const spendRecordKeys = new WeakMap<SpendFileIndex, string>();
-function spendRecordKey(record: SpendFileIndex): string {
+const spendRecordKeys = new WeakMap<SpendRecordView, string>();
+function spendRecordKey(record: SpendRecordView): string {
   let key = spendRecordKeys.get(record);
   if (key === undefined) {
     key = normalizeWorkspace(record.file);
@@ -1832,7 +1894,7 @@ export interface PricedCacheExpiryReturn {
   cost: CacheExpiryCost;
 }
 const childExpiryPrices = new WeakMap<
-  SpendFileIndex,
+  SpendRecordView,
   Map<ProjectSpendPricer, { facts: CacheExpiryFacts; validUntil: number; returns: PricedCacheExpiryReturn[] }>
 >();
 
@@ -2775,7 +2837,7 @@ function priceBucket(
   return pricer(bucket, undefined, quotedAt);
 }
 
-function* directClaudeSourceSteps(files: readonly SpendFileIndex[]): Generator<
+function* directClaudeSourceSteps(files: readonly SpendRecordView[]): Generator<
   void,
   {
     usableSessions: Set<string>;
@@ -2896,7 +2958,7 @@ export function truncateProjectSpendView(view: ProjectSpendView, now: number, cu
 }
 
 export function prepareProjectSpendView(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   pricer: ProjectSpendPricer,
   options: { now?: number; quotedAt?: number; name?: string; indexing?: boolean; historyCutoff?: number | null } = {},
 ): ProjectSpendView {
@@ -2907,7 +2969,7 @@ export function prepareProjectSpendView(
 }
 
 export function* prepareProjectSpendViewSteps(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   pricer: ProjectSpendPricer,
   options: { now?: number; quotedAt?: number; name?: string; indexing?: boolean; historyCutoff?: number | null } = {},
 ): Generator<void, ProjectSpendView> {
@@ -2925,7 +2987,7 @@ export function* prepareProjectSpendViewSteps(
   const evidencedAgents = new Set<'claude' | 'codex'>();
   const rateSources = new Map<string, { effectiveDate: string | null; provenance: ProjectSpendProvenance }>();
   let earliestRecord: string | null = null;
-  const records = new Map<string, SpendFileIndex>();
+  const records = new Map<string, SpendRecordView>();
   for (const file of files) {
     yield;
     records.set(file.file, file);
@@ -3078,9 +3140,8 @@ export interface SessionSpendPart {
 }
 
 // The agent path a Codex child's opening record names, from its saved reader state.
-function spendAgentName(record: SpendFileIndex | undefined): string | null {
-  const state = record?.parserKind === 'codex' ? record.parserState : null;
-  const path = state && typeof state === 'object' ? (state as { agentPath?: unknown }).agentPath : null;
+function spendAgentName(record: SpendRecordView | undefined): string | null {
+  const path = record?.parserKind === 'codex' ? agentPathOf(record) : null;
   return typeof path === 'string' && path ? path.replace(/^\/root\//, '') || null : null;
 }
 
@@ -3394,7 +3455,7 @@ export function* claudeSessionSpendSourceSteps(
 
 // Use the persisted parser kind when available.
 // Otherwise, infer Codex from any Codex lifetime bucket, falling back to windowed buckets for older records.
-export function spendRecordAgent(record: SpendFileIndex): 'claude' | 'codex' {
+export function spendRecordAgent(record: SpendRecordView): 'claude' | 'codex' {
   if (record.parserKind) {
     return record.parserKind;
   }
@@ -3635,7 +3696,7 @@ function spendSourceKey<T>(file: string, records: ReadonlyMap<string, T>): strin
 // The output flags distinguish main usage from delegated usage.
 // Dispatched readiness never blocks the session's own sources.
 export function sessionSpendPartsBySession(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
   awaiting?: Set<string>,
   pending: SpendSourcePending = () => true,
@@ -3643,7 +3704,7 @@ export function sessionSpendPartsBySession(
 ): Record<string, SessionSpendPart[]> {
   const records = new Map(files.map((record) => [normalizeWorkspace(record.file), record]));
   const costRecords = new Map(files.map((record) => [record.file, record]));
-  const whole = ({ record }: { record: SpendFileIndex | undefined }) => spendRecordWhole(record);
+  const whole = ({ record }: { record: SpendRecordView | undefined }) => spendRecordWhole(record);
   const out: Record<string, SessionSpendPart[]> = {};
   for (const [sessionId, groups] of groupedSpendSources(sources, records, (source) => source.sessionId)) {
     const found: GroupedSpendFile[] = [];
@@ -3707,13 +3768,13 @@ export function sessionSpendPartsBySession(
 export interface DispatchedSpendContribution {
   parts: Record<string, SessionSpendPart[]>;
   short: boolean;
-  own?: { file: string; record: SpendFileIndex | undefined; parts: SessionSpendPart[] };
+  own?: { file: string; record: SpendRecordView | undefined; parts: SessionSpendPart[] };
 }
 
 // Group contributions by receiving session and dispatchedVia.
 // Use readyDispatchedFiles for the same admission decision as sessionSpendPartsBySession.
 export function dispatchedSpendPartsBySession(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
   pending: SpendSourcePending = () => true,
 ): Record<string, Record<string, DispatchedSpendContribution>> {
@@ -3758,7 +3819,7 @@ export function dispatchedSpendPartsBySession(
 
 interface GroupedSpendFile {
   file: string;
-  record: SpendFileIndex | undefined;
+  record: SpendRecordView | undefined;
   primary: boolean;
 }
 
@@ -3766,7 +3827,7 @@ interface GroupedSpendFile {
 // Resolve each file's record key and combine its primary flags.
 function groupedSpendSources(
   sources: readonly SessionSpendSource[],
-  records: ReadonlyMap<string, SpendFileIndex>,
+  records: ReadonlyMap<string, SpendRecordView>,
   keyOf: (source: SessionSpendSource) => string,
 ): Map<string, Map<string, GroupedSpendFile[]>> {
   const byKey = new Map<string, Map<string, Map<string, boolean>>>();
@@ -3829,7 +3890,7 @@ function spendPartsOf(found: readonly GroupedSpendFile[]): SessionSpendPart[] {
 }
 
 export function sessionSpendBySession(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
 ): Record<string, ProjectUsageBucket[]> {
   return Object.fromEntries(
@@ -3850,7 +3911,7 @@ export interface SessionTurnStats {
 }
 
 export function sessionTurnStatsBySession(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
 ): Record<string, SessionTurnStats> {
   const records = new Map(files.map((record) => [normalizeWorkspace(record.file), record]));
@@ -3901,14 +3962,14 @@ export interface SessionCacheFacts {
 export interface NativeChildCacheFacts {
   source: string;
   childId?: string;
-  revision: SpendFileIndex;
+  revision: SpendRecordView;
   facts: CacheExpiryFacts;
   endedAt: number | null;
   outcome: TurnOutcome | null;
 }
 
 export function sessionCacheFactsBySession(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
 ): Record<string, SessionCacheFacts> {
   const records = new Map(files.map((record) => [normalizeWorkspace(record.file), record]));
@@ -3966,7 +4027,7 @@ export function sessionCacheFactsBySession(
         source: key,
         childId:
           child.parserKind === 'codex'
-            ? (child.parserState as { openingSessionId?: string } | undefined)?.openingSessionId
+            ? openingSessionIdOf(child)
             : path
                 .basename(key)
                 .replace(/^agent-/, '')
@@ -4003,7 +4064,7 @@ export interface SessionRailFacts {
 }
 
 export function sessionRailFactsBySession(
-  files: Record<string, SpendFileIndex>,
+  files: Record<string, SpendRecordView>,
   sources: readonly SessionSpendSource[],
 ): Record<string, SessionRailFacts> {
   const records = new Map(Object.values(files).map((record) => [normalizeWorkspace(record.file), record]));
@@ -4165,13 +4226,16 @@ export class SpendCoverage {
 export interface CompressedSpendCandidate {
   pairKey: string;
   threadId: string | null;
-  spend: SpendFileIndex | null;
+  spend: SpendRecordView | null;
   complete: boolean;
 }
 
 // The total a record covers: priced dollars first, then its request count. Records of one thread cover prefixes of one
 // byte stream, so the larger total covers the most bytes.
-export function spendRecordTotal(record: SpendFileIndex, quotedAt = Date.now()): { dollars: number; requests: number } {
+export function spendRecordTotal(
+  record: SpendRecordView,
+  quotedAt = Date.now(),
+): { dollars: number; requests: number } {
   const buckets = record.lifetimeBuckets ?? record.buckets;
   let dollars = 0;
   let requests = 0;
@@ -4182,17 +4246,17 @@ export function spendRecordTotal(record: SpendFileIndex, quotedAt = Date.now()):
   return { dollars, requests };
 }
 
-function spendTotalCompare(left: SpendFileIndex, right: SpendFileIndex, quotedAt = Date.now()): number {
+function spendTotalCompare(left: SpendRecordView, right: SpendRecordView, quotedAt = Date.now()): number {
   const a = spendRecordTotal(left, quotedAt);
   const b = spendRecordTotal(right, quotedAt);
   return a.dollars - b.dollars || a.requests - b.requests;
 }
 
 // A marked derivation never replaces a higher total. The entry keeps the higher spend record and takes the mark.
-export function keepHigherSpend(
-  previous: SpendFileIndex | undefined,
-  next: SpendFileIndex | undefined,
-): SpendFileIndex | undefined {
+export function keepHigherSpend<Record extends SpendRecordView>(
+  previous: Record | undefined,
+  next: Record | undefined,
+): Record | undefined {
   if (!previous || !next) return next ?? previous;
   return spendTotalCompare(previous, next) > 0 ? previous : next;
 }
@@ -4201,15 +4265,15 @@ export function keepHigherSpend(
 // joins an entry by a canonical path equal to the entry's pair key, or else by the session id of its opening. Other
 // records pass through. The pick reads the ledger and never enters it.
 export function compressedSpendDisplayFiles(
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   candidates: readonly CompressedSpendCandidate[],
   sessionIdOf: (file: string) => string | null,
   quotedAt = Date.now(),
-): readonly SpendFileIndex[] {
+): readonly SpendRecordView[] {
   if (!candidates.length) return files;
   // One thread is one group, whichever paths its compressed entries and plain records have.
   const groupKey = (candidate: CompressedSpendCandidate) => candidate.threadId ?? `pair:${candidate.pairKey}`;
-  const groups = new Map<string, { entries: CompressedSpendCandidate[]; plain: SpendFileIndex[] }>();
+  const groups = new Map<string, { entries: CompressedSpendCandidate[]; plain: SpendRecordView[] }>();
   const byPair = new Map<string, string>();
   for (const candidate of candidates) {
     const key = groupKey(candidate);
@@ -4218,7 +4282,7 @@ export function compressedSpendDisplayFiles(
     else groups.set(key, { entries: [candidate], plain: [] });
     byPair.set(candidate.pairKey, key);
   }
-  const out: SpendFileIndex[] = [];
+  const out: SpendRecordView[] = [];
   for (const record of files) {
     const sessionId = sessionIdOf(record.file);
     const key = byPair.get(canonicalPath(record.file)) ?? (sessionId && groups.has(sessionId) ? sessionId : undefined);

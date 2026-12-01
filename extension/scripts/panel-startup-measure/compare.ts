@@ -8,9 +8,11 @@ import { arcHome } from '../../src/store.ts';
 import { warmCapRefusal } from './measure';
 import {
   CAUSE_COUNTER_PREFIXES,
+  COMPRESSED_FACTS_BYTES,
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
   REQUIRED_DISCOVERY_MEASURES,
+  STARTUP_HEAP_PREFIX,
 } from './soak';
 
 // A candidate regresses when its value exceeds the baseline by this ratio and by the floor of its kind.
@@ -77,6 +79,7 @@ const COUNTS = new Set([
   'compressedDecodes',
   'compressedPending',
   'compressedTempEntries',
+  'compressedFactsEntries',
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
@@ -87,6 +90,7 @@ const BYTES = new Set([
   'readBytes',
   'compressedStoreWriteBytes',
   'compressedStoreBytes',
+  ...COMPRESSED_FACTS_BYTES,
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => name.endsWith('Bytes')),
 ]);
 // Measures that the report shows and the comparison gates only through a bound. Every row whose name starts with a
@@ -110,6 +114,8 @@ export const REPORT_ONLY = new Set([
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
+  ...COMPRESSED_FACTS_BYTES,
+  'compressedFactsEntries',
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
 export const REPORT_ONLY_PREFIXES = [
@@ -122,6 +128,7 @@ export const REPORT_ONLY_PREFIXES = [
   'compressedMerge',
   ...PROCESS_START_COUNTER_PREFIXES,
   'processStartMaxMs:',
+  STARTUP_HEAP_PREFIX,
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -134,6 +141,7 @@ function kindOf(name: string): Kind {
     name.startsWith('openingsRead:') ||
     name.startsWith('repositoryScope:') ||
     name.startsWith('processStart:') ||
+    name.startsWith(STARTUP_HEAP_PREFIX) ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
     : BYTES.has(name)

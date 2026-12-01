@@ -27,7 +27,7 @@ import {
   type CompressedStoreOptions,
 } from './compressedstore.ts';
 import { hashCompressedRollout } from './compressedrollouts.ts';
-import { normalizeSpendFile, type SpendFileIndex } from './projectspend.ts';
+import { normalizeSpendFile, spendRecordTotal, type SpendFileIndex } from './projectspend.ts';
 import { tempDir } from './temproot.ts';
 
 const encode = (zlib as { zstdCompressSync?: (input: Buffer) => Buffer }).zstdCompressSync;
@@ -1216,7 +1216,7 @@ test('successive load batches wait one second between posts', async () => {
     const big = (name: string) => entry(name, { threadId: 'x'.repeat(3 * 1024 * 1024) });
     const posted: string[][] = [];
     const answer = postCompressedBatches([big('a'), big('b'), big('c')], new AbortController().signal, (batch) =>
-      posted.push(batch.map((item) => item.file)),
+      posted.push(batch.entries.map((item) => item.file)),
     );
     await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(posted, [['a']]);
@@ -1226,7 +1226,7 @@ test('successive load batches wait one second between posts', async () => {
     assert.deepEqual(posted, [['a'], ['b']]);
     await vi.advanceTimersByTimeAsync(1_000);
     assert.deepEqual(
-      (await answer).map((item) => item.file),
+      (await answer).entries.map((item) => item.file),
       ['c'],
       'the last batch was not left for the reply',
     );
@@ -1265,6 +1265,29 @@ test('a marked derivation never replaces a higher spend record and takes the mar
     unmarked.spend,
     'an unmarked derivation kept the old total',
   );
+});
+
+test('a marked $8 derivation after a stored $10 fact leaves $10 and its reducer state in the store after a reopen', async () => {
+  const { make, directory } = storeFixture('undercount-reopen-');
+  const spend = (dollars: number) =>
+    ({
+      file: 'x',
+      buckets: [{ requests: dollars, reportedCost: dollars, reportedCostBasis: 'list' }],
+      parserKind: 'codex',
+      parserState: { recentRequestEvents: [`total-${dollars}`] },
+    }) as unknown as SpendFileIndex;
+  const holder = make();
+  await holder.append([entry('x.jsonl.zst', { spend: spend(10), hash: 'first' })]);
+  // The backfill reads the stored fact of a marked derivation and keeps the higher total.
+  const stored = readCompressedStore(directory).entries.get('x.jsonl.zst');
+  await holder.append([
+    withKeptUndercount(stored, entry('x.jsonl.zst', { spend: spend(8), hash: 'second', undercount: true })),
+  ]);
+  holder.dispose();
+  const reopened = readCompressedStore(directory).entries.get('x.jsonl.zst')!;
+  assert.deepEqual([reopened.hash, reopened.undercount], ['second', true]);
+  assert.equal(spendRecordTotal(reopened.spend!).dollars, 10, 'the store lost the higher total');
+  assert.deepEqual(reopened.spend!.parserState, spend(10).parserState, 'the store lost the reducer state');
 });
 
 const THREAD = '01a032c9-1a92-7931-845c-723117d24dbe';

@@ -526,18 +526,23 @@ export type ProgressiveRequest =
       endsAtNewest?: boolean;
     }
   | { kind: 'page'; input: ProgressiveInput; cursor: ProgressiveCursor | null };
+// A backfill batch as the host receives it.
+export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
+
 export type ProgressiveValue =
   | {
       kind: 'compressed-adopt';
       adopted: boolean;
-      entry: import('./compressedstore').CompressedFactEntry;
+      // The entry as the writer stored it, in display form. `fullBytes` and `postedBytes` measure it as JSON.
+      entry: import('./compressedstore').CompressedFactDisplay;
       // True when the entry's line is on disk.
       durable: boolean;
       writeBytes: number;
+      fullBytes: number;
+      postedBytes: number;
     }
-  | {
+  | ({
       kind: 'compressed-load';
-      entries: import('./compressedstore').CompressedFactEntry[];
       done: boolean;
       // On the final reply: the bytes this reply covers in each store file.
       consumed?: [string, number][];
@@ -545,7 +550,7 @@ export type ProgressiveValue =
       nameOnly?: string[];
       // On the final reply: the size of the list that waited for this first load, which the worker now records.
       heldNamesRecorded?: number;
-    }
+    } & import('./compressedstore').CompressedFactsPost)
   | { kind: 'codex-context'; estimate: import('./codexcontext').CodexContextResult | null }
   | { kind: 'codex-openings-save'; status: import('./codexopenings').CodexOpeningsSaveStatus }
   | {
@@ -867,7 +872,7 @@ export class ProgressiveWorker {
     // Adds the bytes of store writes that no reply reports.
     private readonly onCompressedStoreWrite?: (bytes: number) => void,
     // Hears each batch of entries that the backfill published.
-    private readonly onCompressedFacts?: (batch: import('./compressedbackfill').CompressedBackfillBatch) => void,
+    private readonly onCompressedFacts?: (batch: CompressedFactsBatch) => void,
     // Times one synchronous host step under a name.
     private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
   ) {}
@@ -1128,7 +1133,7 @@ export class ProgressiveWorker {
           dispatchSpend?: [string, import('./codex').CodexDispatchSpendEntry];
           compressedDecode?: number;
           compressedStoreWrite?: number;
-          compressedFacts?: import('./compressedbackfill').CompressedBackfillBatch;
+          compressedFacts?: CompressedFactsBatch;
         }) => {
           const kind = message.compressedFacts
             ? 'compressedFacts'

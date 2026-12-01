@@ -8,6 +8,7 @@ import {
   constants as perfConstants,
   type IntervalHistogram,
 } from 'node:perf_hooks';
+import { getHeapStatistics } from 'node:v8';
 
 import { ARC_IDENTITY } from './identity';
 
@@ -207,12 +208,18 @@ export const STARTUP_HISTORY_STAGES = [
 ] as const;
 export type StartupHistoryStage = (typeof STARTUP_HISTORY_STAGES)[number];
 
+// The points after the stages at which the host thread reads its heap: the end of the first compressed facts load that
+// completed, and the first load that failed.
+export type StartupHeapPoint = 'compressedLoaded' | 'compressedLoadFailed';
+
 // Stage times in milliseconds after the start of the extension host process. `sweepMs` is the duration of the snapshot
-// sweep that ends at `sweepEnded`.
+// sweep that ends at `sweepEnded`. `heapMiB` holds the used heap of the host thread in MiB, read once at the first
+// occurrence of each stage that the counters record live and of each heap point.
 export interface StartupCounts {
   id: number;
   milestones: Partial<Record<StartupStage | StartupHistoryStage, number>>;
   sweepMs?: number;
+  heapMiB?: Partial<Record<StartupStage | StartupHeapPoint, number>>;
 }
 
 // One late tick of the loop delay timer. `atMs` uses the clock of the startup stages. `afterStage` names the stage with the
@@ -280,6 +287,8 @@ export interface HostSamplers {
   threadCpuUsage(): { user: number; system: number } | null;
   // Idle and active time of the host event loop in milliseconds since the loop started, or null without a reading.
   eventLoopUtilization(): { idle: number; active: number } | null;
+  // Used heap bytes of the host thread, as `used_heap_size` of the V8 heap statistics gives them.
+  heapUsed?(): number;
 }
 
 // The parts of an event loop delay histogram that the counters use.
@@ -329,6 +338,7 @@ const systemSamplers: HostSamplers = {
     const { rss, heapUsed } = process.memoryUsage();
     return { rss, heapUsed };
   },
+  heapUsed: () => getHeapStatistics().used_heap_size,
   observeGc: (record) => {
     try {
       const observer = new PerformanceObserver((list) => {
@@ -581,6 +591,7 @@ function startupSnapshot(startup: StartupCounts): StartupCounts {
     id: startup.id,
     milestones: { ...startup.milestones },
     ...(startup.sweepMs === undefined ? {} : { sweepMs: startup.sweepMs }),
+    ...(startup.heapMiB === undefined ? {} : { heapMiB: { ...startup.heapMiB } }),
   };
 }
 
@@ -1138,9 +1149,22 @@ export class PanelPerformanceCounters {
       return;
     }
     this.startup.milestones[milestone] = finiteDuration(at);
+    this.noteHeap(milestone);
     this.holdStage(milestone, at);
     // Emit startup milestones even when detailed events are disabled, so the sink can retain startup history.
     this.sink.emit('startup', { milestone, elapsedMs: Math.round(finiteDuration(at)) });
+  }
+
+  // Read the heap at the first occurrence of a point after the stages.
+  recordHeap(point: StartupHeapPoint): void {
+    this.startup ??= { id: 1, milestones: {} };
+    if (this.startup.heapMiB?.[point] === undefined) this.noteHeap(point);
+  }
+
+  private noteHeap(point: StartupStage | StartupHeapPoint): void {
+    const bytes = this.samplers.heapUsed?.();
+    if (bytes === undefined || !Number.isFinite(bytes)) return;
+    (this.startup!.heapMiB ??= {})[point] = Math.round(bytes / 104_857.6) / 10;
   }
 
   // Copy a stage that the startup history holds. The history routes its own stages, so this emits nothing. Every stage can

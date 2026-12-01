@@ -10,6 +10,7 @@ import { ExportLimitError } from './exportlimits';
 import type {
   ProjectUsageBucket,
   SpendFileIndex,
+  SpendRecordView,
   SpendIndexBudget,
   UsageCounts,
   UsageEvent,
@@ -254,7 +255,7 @@ export function captureClaudeCostLine(state: ClaudeCostCapture, line: string, en
 export function costStateIdentity(dependencies: readonly CostStateDependency[]): string {
   return JSON.stringify(dependencies);
 }
-export function costStateDependency(file: SpendFileIndex, index = 0): CostStateDependency {
+export function costStateDependency(file: SpendRecordView, index = 0): CostStateDependency {
   return {
     file: file.file,
     ...(file.sourceIdentity === undefined ? {} : { sourceIdentity: file.sourceIdentity }),
@@ -272,7 +273,7 @@ export function costStateDependency(file: SpendFileIndex, index = 0): CostStateD
 }
 export function matchingCostSupplement(
   supplement: ClaudeCostSupplement | undefined,
-  records: ReadonlyMap<string, SpendFileIndex>,
+  records: ReadonlyMap<string, SpendRecordView>,
 ): supplement is ClaudeCostSupplement {
   const steps = matchingCostSupplementSteps(supplement, records);
   let result = steps.next();
@@ -282,7 +283,7 @@ export function matchingCostSupplement(
 
 export function* matchingCostSupplementSteps(
   supplement: ClaudeCostSupplement | undefined,
-  records: ReadonlyMap<string, SpendFileIndex>,
+  records: ReadonlyMap<string, SpendRecordView>,
 ): Generator<void, boolean> {
   if (!supplement) return false;
   for (let index = 0; index < supplement.dependencies.length; index++) {

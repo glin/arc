@@ -166,6 +166,50 @@ test.each([
   }
 });
 
+test('the startup block holds the host heap at the first occurrence of each stage and of each load end, through a capture', () => {
+  let heap = 100 * 1024 * 1024;
+  const reads: string[] = [];
+  const samplers: HostSamplers = {
+    cpuUsage: () => ({ user: 0, system: 0 }),
+    memory: () => ({ rss: 0, heapUsed: 0 }),
+    observeGc: () => null,
+    threadCpuUsage: () => null,
+    eventLoopUtilization: () => null,
+    heapUsed: () => {
+      reads.push('heap');
+      return heap;
+    },
+  };
+  let clock = 0;
+  const counters = new PanelPerformanceCounters(0, 'heap-readings', undefined, () => clock, undefined, samplers);
+  try {
+    clock = 10;
+    counters.recordStartup('shellReady', 10);
+    heap = 300 * 1024 * 1024;
+    // A repeated stage and a stage the history copies read no heap.
+    counters.recordStartup('shellReady', 20);
+    counters.adoptStartupStage('activation', 1);
+    counters.recordStartup('completeRender', 30);
+    heap = 512 * 1024 * 1024 + 300 * 1024;
+    counters.recordHeap('compressedLoadFailed');
+    heap = 640 * 1024 * 1024;
+    counters.recordHeap('compressedLoaded');
+    counters.recordHeap('compressedLoaded');
+    assert.equal(reads.length, 4, 'a repeated stage or point read the heap again');
+    const projected = JSON.parse(JSON.stringify(projectPerformanceDiagnostics(state(counters.snapshot()), 2_000))) as {
+      counters: { startup: { heapMiB: Record<string, number> } };
+    };
+    assert.deepEqual(projected.counters.startup.heapMiB, {
+      shellReady: 100,
+      completeRender: 300,
+      compressedLoadFailed: 512.3,
+      compressedLoaded: 640,
+    });
+  } finally {
+    counters.dispose();
+  }
+});
+
 function state(counters: ReturnType<PanelPerformanceCounters['snapshot']>): PerformanceDiagnosticState {
   return {
     panel: {

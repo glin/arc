@@ -21,7 +21,7 @@ import {
   COMPRESSED_BATCH_BYTES,
   COMPRESSED_ENTRY_TITLE_BYTES,
   boundedCompressedEntry,
-  compressedEntryBatches,
+  sizedCompressedEntryBatches,
   compressedEntryCurrent,
   compressedEntrySame,
   compressedEntrySeed,
@@ -327,8 +327,10 @@ export function compressedFactsFromDerivation(
   };
 }
 
+// `lengths` holds the size of each entry as JSON.
 export interface CompressedBackfillBatch {
   entries: CompressedFactEntry[];
+  lengths: number[];
   backfillMs: number;
 }
 
@@ -921,12 +923,15 @@ export class CompressedBackfill {
   private flush(): void {
     if (!this.outbox.size || this.disposed) return;
     if (this.cancelFlush || this.now() < this.lastFlush + BATCH_INTERVAL_MS) return this.armFlush();
-    const [batch] = compressedEntryBatches([...this.outbox.values()], COMPRESSED_BATCH_BYTES);
+    const [{ entries: batch, lengths }] = sizedCompressedEntryBatches(
+      [...this.outbox.values()],
+      COMPRESSED_BATCH_BYTES,
+    );
     for (const entry of batch) this.outbox.delete(entry.file);
     this.lastFlush = this.now();
     const backfillMs = Math.round(this.unpostedMs);
     this.unpostedMs -= backfillMs;
-    this.options.post({ entries: batch, backfillMs });
+    this.options.post({ entries: batch, lengths, backfillMs });
     this.armFlush();
   }
 }

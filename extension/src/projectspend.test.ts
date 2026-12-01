@@ -49,6 +49,7 @@ import {
   compressedSpendDisplayFiles,
   normalizeSpendFile,
   spendRecordTotal,
+  spendDisplayRecord,
   type CompressedSpendCandidate,
   normalizeWorkspace,
   prepareProjectSpendView,
@@ -83,6 +84,7 @@ import {
   type SpendChildFile,
   type SpendSessionFile,
   type SpendFileIndex,
+  type SpendRecordView,
   type UsageEvent,
   type UsageCounts,
   type UsageReducerFactory,
@@ -557,9 +559,9 @@ test('missing source validation invalidates its normalized path', () => {
 // Calculate one session's lifetime figures from its spend sources.
 function sessionFactsOf(
   sessionId: string,
-  files: readonly SpendFileIndex[],
+  files: readonly SpendRecordView[],
   sources: readonly SessionSpendSource[],
-  pending?: (file: string, record: SpendFileIndex | undefined) => boolean,
+  pending?: (file: string, record: SpendRecordView | undefined) => boolean,
 ) {
   const awaiting = new Set<string>();
   const parts = sessionSpendPartsBySession(files, sources, awaiting, pending)[sessionId];
@@ -592,7 +594,7 @@ function sessionFiguresReader() {
   const read = (
     files: readonly SpendFileIndex[],
     sources: readonly SessionSpendSource[],
-    pending?: (file: string, record: SpendFileIndex | undefined) => boolean,
+    pending?: (file: string, record: SpendRecordView | undefined) => boolean,
     input?: unknown,
   ) =>
     cache.read(
@@ -763,7 +765,7 @@ test('a dispatched source read in part lets its parent go once the ledger stops 
     const { read } = sessionFiguresReader();
     const files = [lifetimeRecord('parent.jsonl', 1), record];
     let queued = true;
-    const pending = (file: string, found: SpendFileIndex | undefined) =>
+    const pending = (file: string, found: SpendRecordView | undefined) =>
       spendSourceHeld(found, queued && file.endsWith('child.jsonl'), cutoff);
     type Figures = Record<string, { awaiting: boolean; parts: readonly unknown[] | null }>;
     const reading = (read(files, sources, pending) as Figures).parent;
@@ -2064,6 +2066,205 @@ test('other threads pass through the pick unchanged and no candidate leaves the 
   assert.ok(pick.includes(unrelated));
 });
 
+// A compressed candidate whose spend record holds a reducer state, as the worker stores it, and the same candidate in
+// the display form that the host keeps.
+const withState = (record: SpendFileIndex, state: object = {}): SpendFileIndex => ({
+  ...record,
+  parserKind: 'codex',
+  parserState: {
+    recentRequestEvents: [{ requestKey: 'kept-only-in-the-store' }],
+    pendingOwnership: {},
+    pendingRequests: {},
+    ...state,
+  },
+});
+const displayCandidate = (candidate: CompressedSpendCandidate): CompressedSpendCandidate => ({
+  ...candidate,
+  spend: candidate.spend && spendDisplayRecord(candidate.spend as SpendFileIndex),
+});
+
+// One priced request of `input` tokens of GPT-6.2 Sol in `tier`. The ultrafast rate doubles at the 2027-03-01 deadline.
+const pricedBucket = (more: Partial<ProjectUsageBucket>): ProjectUsageBucket => ({
+  localDate: '2027-02-28',
+  agent: 'Codex',
+  provider: 'openai',
+  model: 'gpt-6.2-sol',
+  contextWindow: null,
+  contextBand: 'short',
+  billingClass: 'metered',
+  inferenceClass: null,
+  serviceTier: null,
+  reportedCost: null,
+  usage: { ...emptyUsage(), requests: 1 },
+  requests: 1,
+  ...more,
+});
+const pricedRecord = (name: string, tier: string, input: number): SpendFileIndex =>
+  spendRecord(name, {
+    lifetimeBuckets: [pricedBucket({ serviceTier: tier, usage: { ...emptyUsage(), input, requests: 1 } })],
+  });
+
+test('the display form of a compressed spend record shows the same pick, Project cost and session costs as the full form', () => {
+  const deadline = Date.parse('2027-03-01T08:00:00Z');
+  const now = stamp('2026-09-01T12:00:00');
+  const record = (name: string, dollars: number, requests = dollars, more: Partial<SpendFileIndex> = {}) =>
+    spendRecord(name, {
+      lifetimeBuckets: [
+        pricedBucket({ localDate: '2026-09-01', requests, reportedCost: dollars, reportedCostBasis: 'list' }),
+      ],
+      ...more,
+    });
+  const candidate = (name: string, spend: SpendFileIndex, threadId = 'thread'): CompressedSpendCandidate => ({
+    pairKey: normalizeSpendFile(name),
+    threadId,
+    spend: withState(spend),
+    complete: true,
+  });
+  const scenarios: {
+    name: string;
+    files: SpendFileIndex[];
+    candidates: CompressedSpendCandidate[];
+    sessionIdOf?: (file: string) => string | null;
+    quotedAt?: number;
+    shown: { dollars: number; requests: number }[];
+  }[] = [
+    {
+      name: 'an adopted twin',
+      files: [record('rollout-a.jsonl', 7)],
+      candidates: [candidate('rollout-a.jsonl', record('rollout-a.jsonl', 7))],
+      shown: [{ dollars: 7, requests: 7 }],
+    },
+    {
+      name: 'a resumed plain file',
+      files: [record('rollout-b.jsonl', 2, 2, { complete: false })],
+      candidates: [candidate('rollout-b.jsonl', record('rollout-b.jsonl', 7))],
+      shown: [{ dollars: 7, requests: 7 }],
+    },
+    {
+      name: 'a plain alias',
+      files: [record('rollout-c-alias.jsonl', 3)],
+      candidates: [candidate('rollout-c.jsonl', record('rollout-c.jsonl', 9), 'thread-c')],
+      sessionIdOf: (file) => (file === normalizeSpendFile('rollout-c-alias.jsonl') ? 'thread-c' : null),
+      shown: [{ dollars: 9, requests: 9 }],
+    },
+    {
+      name: 'a same-thread pair under different paths',
+      files: [record('rollout-d-plain.jsonl', 8)],
+      candidates: [
+        candidate('rollout-d-1.jsonl', record('rollout-d-1.jsonl', 7)),
+        candidate('rollout-d-2.jsonl', record('rollout-d-2.jsonl', 10)),
+      ],
+      sessionIdOf: (file) => (file === normalizeSpendFile('rollout-d-plain.jsonl') ? 'thread' : null),
+      shown: [{ dollars: 10, requests: 10 }],
+    },
+    {
+      name: 'an equal-dollar pair with unequal request counts',
+      files: [],
+      candidates: [
+        candidate('rollout-e-1.jsonl', record('rollout-e-1.jsonl', 5, 7)),
+        candidate('rollout-e-2.jsonl', record('rollout-e-2.jsonl', 5, 5)),
+      ],
+      shown: [{ dollars: 5, requests: 7 }],
+    },
+    {
+      name: 'a priority pair before the pricing deadline',
+      files: [],
+      candidates: [
+        candidate('rollout-f-1.jsonl', pricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
+        candidate('rollout-f-2.jsonl', pricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
+      ],
+      quotedAt: deadline - 1_000,
+      shown: [{ dollars: 1, requests: 1 }],
+    },
+    {
+      name: 'the same pair after the pricing deadline',
+      files: [],
+      candidates: [
+        candidate('rollout-f-1.jsonl', pricedRecord('rollout-f-1.jsonl', 'ultrafast', 100_000)),
+        candidate('rollout-f-2.jsonl', pricedRecord('rollout-f-2.jsonl', 'priority', 250_000)),
+      ],
+      quotedAt: deadline + 1_000,
+      shown: [{ dollars: 1.2, requests: 1 }],
+    },
+  ];
+  for (const scenario of scenarios) {
+    const quotedAt = scenario.quotedAt ?? now;
+    const screen = (candidates: CompressedSpendCandidate[]) => {
+      const picked = compressedSpendDisplayFiles(
+        scenario.files,
+        candidates,
+        scenario.sessionIdOf ?? noSessionId,
+        quotedAt,
+      );
+      const sources = picked.map((spend) => ({ sessionId: 'thread', file: spend.file, primary: true }));
+      const coverage = new Map<string, SessionSpendCoverage>();
+      return {
+        shown: picked.map((spend) => {
+          const total = spendRecordTotal(spend, quotedAt);
+          return { dollars: Math.round(total.dollars * 1e6) / 1e6, requests: total.requests };
+        }),
+        project: prepareProjectSpendView(picked, publicProjectSpendPrice, { now, quotedAt }),
+        session: sessionSpendPartsBySession(picked, sources, undefined, undefined, coverage),
+        coverage: [...coverage],
+      };
+    };
+    const full = screen(scenario.candidates);
+    const display = screen(scenario.candidates.map(displayCandidate));
+    assert.deepEqual(full.shown, scenario.shown, `${scenario.name}: the full form`);
+    assert.deepEqual(display, full, `${scenario.name}: the display form changed the screen`);
+  }
+});
+
+test('a compressed child in display form holds its usage open on each pending condition alone, then settles, and keeps its label', () => {
+  const at = stamp('2026-08-31T10:00:00Z');
+  const buckets = (input: number) =>
+    aggregateUsageEvents([
+      event(at, { model: 'gpt-6.2-sol', provider: 'openai', usage: { ...usage(), requests: 1, input } }),
+    ]);
+  const parent = spendRecord('parent', { mtimeMs: at, lifetimeBuckets: buckets(100_000) });
+  const child = (state: object) =>
+    spendDisplayRecord(
+      withState(spendRecord('child', { mtimeMs: at, lifetimeBuckets: buckets(40_000) }), {
+        agentPath: '/root/reviewer',
+        openingSessionId: 'child-thread',
+        ...state,
+      }),
+    );
+  const sources = [
+    { sessionId: 'parent', file: 'parent', primary: true },
+    { sessionId: 'parent', file: 'child', primary: false },
+  ];
+  const read = (record: SpendRecordView) => {
+    const coverage = new Map<string, SessionSpendCoverage>();
+    const parts = sessionSpendPartsBySession([parent, record], sources, undefined, undefined, coverage).parent;
+    const project = prepareProjectSpendView([parent, record], publicProjectSpendPrice, { now: at, quotedAt: at });
+    return {
+      partial: sessionCostProjection(parts.map(sessionCostUsageOf), coverage.get('parent')).total.partial,
+      projectPartial: project.windows.some((window) => window.partial),
+      label: parts.find((part) => part.role === 'delegated')?.agentName,
+    };
+  };
+  for (const [name, state, open] of [
+    ['an ownership-only state', { pendingOwnership: { turn: true } }, true],
+    ['a requests-only state', { pendingRequests: { request: [{ at: 1 }] } }, true],
+    ['an empty request array', { pendingRequests: { request: [] } }, false],
+  ] as const) {
+    const pending = read(child(state));
+    assert.deepEqual(
+      [pending.partial, pending.projectPartial],
+      [open, open],
+      `${name}: the session or Project cost took the wrong state`,
+    );
+    assert.equal(pending.label, 'reviewer', `${name}: the delegated label`);
+    const settled = read(child({ pendingOwnership: {}, pendingRequests: {} }));
+    assert.deepEqual(
+      [settled.partial, settled.projectPartial],
+      [false, false],
+      `${name}: the settled child stayed open`,
+    );
+  }
+});
+
 const ledgerName = (folder: string): string => fs.readdirSync(folder).filter((entry) => entry.endsWith('.json'))[0];
 
 const ledgerText = (folder: string): string => fs.readFileSync(path.join(folder, ledgerName(folder)), 'utf8');
@@ -3247,7 +3448,7 @@ describe('a dispatched session in lifetime cost', () => {
   const costs = (
     sources: readonly SessionSpendSource[],
     files: readonly SpendFileIndex[] = records,
-    pending?: (file: string, record: SpendFileIndex | undefined) => boolean,
+    pending?: (file: string, record: SpendRecordView | undefined) => boolean,
   ) => {
     const awaiting = new Set<string>();
     return Object.fromEntries(
@@ -3508,7 +3709,7 @@ describe('a dispatched session in lifetime cost', () => {
       );
     }
     const writing = child({ trailing: '{"type":' });
-    const heldUntil = (cutoff: number | null) => (_file: string, record: SpendFileIndex | undefined) =>
+    const heldUntil = (cutoff: number | null) => (_file: string, record: SpendRecordView | undefined) =>
       spendSourceHeld(record, false, cutoff);
     assert.equal(
       costs(sources, writing, heldUntil(null)).parent.total.partial,
