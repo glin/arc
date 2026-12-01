@@ -47,6 +47,9 @@ test('health evidence precedes an abrupt stop and a replacement preserves unknow
   } finally {
     first.dispose();
     second.dispose();
+    // The clean writes end here, so a later case counts only its own file operations.
+    await first.written();
+    await second.written();
     vi.useRealTimers();
   }
 });
@@ -87,7 +90,13 @@ test('health caps samples, work, event rate, segment bytes and retained activati
     for (const segment of segments)
       assert.ok(fs.statSync(path.join(directory, segment)).size <= HOST_HEALTH_EVENT_BYTES);
     health.dispose();
-    for (let i = 0; i < HOST_HEALTH_KEPT_RUNS + 2; i++) new HostHealth(options).dispose();
+    await health.written();
+    // Each clean write ends before the next activation prunes, so no write recreates a pruned snapshot.
+    for (let i = 0; i < HOST_HEALTH_KEPT_RUNS + 2; i++) {
+      const run = new HostHealth(options);
+      run.dispose();
+      await run.written();
+    }
     assert.equal(fs.readdirSync(directory).filter((name) => name.endsWith('.json')).length, HOST_HEALTH_KEPT_RUNS);
     assert.ok(fs.readdirSync(directory).length <= HOST_HEALTH_KEPT_RUNS * 3);
   } finally {
@@ -97,63 +106,71 @@ test('health caps samples, work, event rate, segment bytes and retained activati
 });
 
 test('health recovers after transient writes and observation exceptions on later pulses', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-retry');
-  let clock = 0;
-  let observationFails = false;
-  let pulseFails = false;
-  const health = new HostHealth({
-    directory,
-    workspace: 'test',
-    build: { sourceCommit: null, dirty: null, builtAt: 1 },
-    now: () => clock,
-    counts: () => {
-      if (observationFails) throw new Error('secret observation');
-      return { attached: 1, ready: 1, retainedTabs: 1, panels: [] };
-    },
-    pulse: () => {
-      if (pulseFails) throw new Error('secret pulse');
-    },
-  });
-  // The module mock spies on `fs.promises` in place, so the actual rename comes from the callback form.
-  const original = promisify((await vi.importActual<typeof import('node:fs')>('node:fs')).rename);
-  let busy = true;
-  const rename = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
-    if (!busy || to !== health.file) return original(from, to);
-    busy = false;
-    return Promise.reject(new Error('busy'));
-  });
-  try {
-    clock = 5000;
-    vi.advanceTimersByTime(5000);
-    await health.written();
-    assert.equal(health.status().failed, true);
-    observationFails = true;
-    pulseFails = true;
-    clock = 10000;
-    assert.doesNotThrow(() => vi.advanceTimersByTime(5000));
-    await health.written();
-    assert.equal(health.status().failed, false);
-    let record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
-    assert.equal(record.elapsedMs, 10000);
-    assert.equal(record.panels.attached, null);
-    assert.equal(record.ioFailures, 1);
-    observationFails = false;
-    pulseFails = false;
-    clock = 15000;
-    vi.advanceTimersByTime(5000);
-    await health.written();
-    record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
-    assert.equal(record.panels.attached, 1);
-    assert.equal(record.observationFailures, 2);
-    assert.equal(fs.readFileSync(health.file, 'utf8').includes('secret'), false);
-    health.dispose();
-    await health.written();
-    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean');
-  } finally {
-    rename.mockRestore();
-    health.dispose();
-    vi.useRealTimers();
+  // The module mock spies on `fs.promises` in place, so each actual call comes from the callback form.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  for (const stage of ['mkdir', 'writeFile', 'rename'] as const) {
+    vi.useFakeTimers();
+    const directory = tempDir(`host-health-retry-${stage}`);
+    let clock = 0;
+    let observationFails = false;
+    let pulseFails = false;
+    const health = new HostHealth({
+      directory,
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+      now: () => clock,
+      counts: () => {
+        if (observationFails) throw new Error('secret observation');
+        return { attached: 1, ready: 1, retainedTabs: 1, panels: [] };
+      },
+      pulse: () => {
+        if (pulseFails) throw new Error('secret pulse');
+      },
+    });
+    // The first call of the stage on this activation's own path fails once.
+    const target = { mkdir: directory, writeFile: `${health.file}.next`, rename: health.file }[stage];
+    const original = promisify(actual[stage]) as (...args: unknown[]) => Promise<unknown>;
+    let busy = true;
+    const failing = vi.spyOn(fs.promises, stage).mockImplementation(((...args: unknown[]) => {
+      const file = stage === 'rename' ? args[1] : args[0];
+      if (!busy || file !== target) return original(...args);
+      busy = false;
+      return Promise.reject(new Error('busy'));
+    }) as never);
+    try {
+      clock = 5000;
+      vi.advanceTimersByTime(5000);
+      await health.written();
+      assert.equal(busy, false, stage);
+      assert.equal(health.status().failed, true, stage);
+      observationFails = true;
+      pulseFails = true;
+      clock = 10000;
+      assert.doesNotThrow(() => vi.advanceTimersByTime(5000));
+      await health.written();
+      assert.equal(health.status().failed, false, stage);
+      let record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
+      assert.equal(record.elapsedMs, 10000, stage);
+      assert.equal(record.panels.attached, null, stage);
+      assert.equal(record.ioFailures, 1, stage);
+      observationFails = false;
+      pulseFails = false;
+      clock = 15000;
+      vi.advanceTimersByTime(5000);
+      await health.written();
+      record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
+      assert.equal(record.panels.attached, 1, stage);
+      assert.equal(record.observationFailures, 2, stage);
+      assert.equal(fs.readFileSync(health.file, 'utf8').includes('secret'), false, stage);
+      health.dispose();
+      await health.written();
+      assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean', stage);
+    } finally {
+      failing.mockRestore();
+      health.dispose();
+      await health.written();
+      vi.useRealTimers();
+    }
   }
 });
 
@@ -202,9 +219,12 @@ test('a health tick calls no synchronous file function', async () => {
     for (const [name, spy] of spies) assert.equal(spy.mock.calls.length, 0, name);
     await health.written();
     assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).elapsedMs, 5000);
+    // The writer's steps after its first wait run outside the tick and must not call them either.
+    for (const [name, spy] of spies) assert.equal(spy.mock.calls.length, 0, `${name} after the publication`);
   } finally {
     for (const [, spy] of spies) spy.mockRestore();
     health.dispose();
+    await health.written();
     vi.useRealTimers();
   }
 });
@@ -220,7 +240,12 @@ test('one health publication runs at a time and the writer stamps the text it ta
     now: () => clock,
   });
   const rename = await holdRename(health.file);
+  // Only the operations on this activation's own folder and file count.
+  const mkdirs = vi.spyOn(fs.promises, 'mkdir');
   const writes = vi.spyOn(fs.promises, 'writeFile');
+  const ownMkdirs = () => mkdirs.mock.calls.filter(([folder]) => folder === directory).length;
+  const ownWrites = () => writes.mock.calls.filter(([file]) => file === `${health.file}.next`).length;
+  mkdirs.mockClear();
   writes.mockClear();
   try {
     clock = 5000;
@@ -230,15 +255,17 @@ test('one health publication runs at a time and the writer stamps the text it ta
     vi.advanceTimersByTime(5000);
     clock = 15000;
     vi.advanceTimersByTime(5000);
-    assert.equal(writes.mock.calls.length, 1);
+    assert.equal(ownMkdirs(), 1, 'a second publication started while the first ran');
+    assert.equal(ownWrites(), 1);
     rename.release();
     await health.written();
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.elapsedMs, 15000);
     assert.equal(record.publication.replaced, 1);
-    assert.equal(writes.mock.calls.length, 2);
+    assert.equal(ownWrites(), 2);
   } finally {
     rename.spy.mockRestore();
+    mkdirs.mockRestore();
     writes.mockRestore();
     health.dispose();
     vi.useRealTimers();
@@ -262,10 +289,21 @@ test('a stalled health publication leaves the last complete snapshot and the nex
     vi.advanceTimersByTime(5000);
     await health.written();
     assert.equal(read().elapsedMs, 5000);
-    rename = await holdRename(health.file);
+    const held = (rename = await holdRename(health.file));
+    held.spy.mockClear();
     clock = 10000;
     vi.advanceTimersByTime(5000);
-    await rename.called;
+    // A publication that skips the rename fails here, not at the test timeout.
+    await vi.waitFor(() =>
+      assert.ok(
+        held.spy.mock.calls.some(([from]) => from === `${health.file}.next`),
+        'the publication never renamed its temporary file',
+      ),
+    );
+    assert.deepEqual(
+      held.spy.mock.calls.filter(([from]) => from === `${health.file}.next`).map(([, to]) => to),
+      [health.file],
+    );
     clock = 17000;
     assert.equal(read().elapsedMs, 5000);
     rename.release();
@@ -344,13 +382,19 @@ test('the clean health snapshot counts a publication that failed after disposal'
 test('the first health snapshot and each event line reach the disk before the call returns', () => {
   const directory = tempDir('host-health-synchronous');
   const steps: string[] = [];
+  const append = vi.spyOn(fs, 'appendFileSync');
+  // Each step records how many appends ran inside it.
   const health = new HostHealth({
     directory,
     workspace: 'test',
     build: { sourceCommit: null, dirty: null, builtAt: 1 },
     hostStep: (name, run) => {
-      steps.push(name);
-      return run();
+      const before = append.mock.calls.length;
+      try {
+        return run();
+      } finally {
+        steps.push(`${name}:${append.mock.calls.length - before}`);
+      }
     },
   });
   try {
@@ -362,8 +406,9 @@ test('the first health snapshot and each event line reach the disk before the ca
         (line) => line.event === 'begin' && line.request === request,
       ),
     );
-    assert.deepEqual(steps, ['healthEvent']);
+    assert.deepEqual(steps, ['healthEvent:1']);
   } finally {
+    append.mockRestore();
     health.dispose();
   }
 });
@@ -596,12 +641,14 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
   try {
     clock = 5000;
     vi.advanceTimersByTime(5000);
-    await health.written();
     assert.equal(stat.mock.calls.length, 1);
+    // The stat is held from here on. A writer that waits for it fails these bounded waits, not the test timeout.
+    await vi.waitFor(() => assert.equal(read().elapsedMs, 5000, 'the held bundle stat held the publication'));
     clock = 10000;
     vi.advanceTimersByTime(5000);
-    await vi.waitFor(() => assert.equal(read().elapsedMs, 10000));
+    await vi.waitFor(() => assert.equal(read().elapsedMs, 10000, 'the held bundle stat held the publication'));
     assert.equal(read().build.diskChanged, false);
+    assert.equal(stat.mock.calls.length, 1, 'a second bundle stat started while the first ran');
     fs.writeFileSync(bundle, 'replacement bundle');
     clock = 12000;
     release();
