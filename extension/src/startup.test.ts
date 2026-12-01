@@ -31324,6 +31324,28 @@ test.each(['no rename', 'a held rename'] as const)(
         ordinary.push(partition.admits());
         writeLedger(entry);
       };
+      // The order of the final writes and of the renewal of the bound of the clean health wait.
+      const finalSteps: string[] = [];
+      provider.health = {
+        begin: () => 0,
+        settle() {},
+        event() {},
+        observe() {},
+        sample() {},
+        dispose() {},
+        closed: () => Promise.resolve(),
+        renewCleanBound: () => finalSteps.push('renewCleanBound'),
+      };
+      const writeShutdownLedger = provider.writeShutdownLedger.bind(provider);
+      provider.writeShutdownLedger = () => {
+        writeShutdownLedger();
+        finalSteps.push('writeShutdownLedger');
+      };
+      const publishShutdownMigration = provider.publishShutdownMigration.bind(provider);
+      provider.publishShutdownMigration = () => {
+        publishShutdownMigration();
+        finalSteps.push('publishShutdownMigration');
+      };
       let newest = owedLedgerLists(provider, 2);
       if (moment === 'a held rename') {
         rename = gate.holdRename();
@@ -31338,6 +31360,12 @@ test.each(['no rename', 'a held rename'] as const)(
       assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
       assert.deepEqual(published, [true], 'the shutdown did not publish the migration of the pending seed');
       assert.deepEqual(savedLedger(storage), newest, 'the final ledger write lost the newest lists');
+      assert.deepEqual(
+        finalSteps.slice(-3),
+        ['writeShutdownLedger', 'publishShutdownMigration', 'renewCleanBound'],
+        'the deferred final writes did not start the bound of the clean wait again after them',
+      );
+      assert.equal(finalSteps.filter((step) => step === 'renewCleanBound').length, 1);
     } catch (error) {
       caseFailed = true;
       throw error;
