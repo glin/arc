@@ -1147,8 +1147,10 @@ export class PanelPerformanceCounters {
   }
 
   // Every pause adds to the late tick whose span holds its start. The observer reports a pause after it ends, so a pause
-  // that started before the last tick adds to the kept entry of that tick, if one holds its start.
+  // that started before the last tick adds to the kept entry of that tick, if one holds its start. A pause reported after
+  // disposal changes nothing.
   private noteGcPause(pause: GcPauseRecord): void {
+    if (this.disposed) return;
     if (pause.startMs >= this.loopTickAt) {
       this.gcSinceTickMs += pause.durationMs;
       this.gcSinceTickCount++;
