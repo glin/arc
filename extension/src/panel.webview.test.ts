@@ -47225,8 +47225,9 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
     const bundle = path.join(root, 'extension.js');
     fs.writeFileSync(bundle, 'loaded');
     const { provider } = openingSaveProvider(path.join(root, 'codex-openings.json'));
+    const logs = path.join(root, 'logs');
     const health = new HostHealth({
-      directory: path.join(root, 'logs'),
+      directory: logs,
       workspace: 'test',
       build: { sourceCommit: null, dirty: null, builtAt: 1 },
       bundle,
@@ -47250,6 +47251,14 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
     const stat = vi
       .spyOn(fs.promises, 'stat')
       .mockImplementation((file) => (file === bundle ? new Promise(() => {}) : actualStat(file)));
+    // The publication of the sample fails at its first file call, the `mkdir` of the health folder. The clean publication
+    // then starts its own `mkdir` after no real file call.
+    const actualMkdir = fs.promises.mkdir;
+    let mkdirs = 0;
+    const mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(((folder, options) => {
+      if (moment !== 'the bundle stat never answers' || folder !== logs) return actualMkdir(folder, options);
+      return ++mkdirs === 1 ? Promise.reject(new Error('busy')) : actualMkdir(folder, options);
+    }) as typeof fs.promises.mkdir);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       // The sample starts the stat that never answers, and the shutdown starts while it is held.
@@ -47268,11 +47277,9 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
         closing = provider.closed().then(() => (settled = true));
       }
       if (moment === 'the bundle stat never answers') {
-        // Each check of the wait advances the fake clock by its interval, so the wait ends before the close bound.
-        await vi.waitFor(() => assert.equal(settled, true, 'the stalled bundle stat held the shutdown wait'), {
-          timeout: HOST_HEALTH_CLOSE_MS - 100,
-          interval: 10,
-        });
+        // This bounded wait spans no real file call, so it depends on no disk.
+        await vi.waitFor(() => assert.equal(mkdirs, 2, 'the stalled bundle stat held the clean publication'));
+        await closing;
         assert.equal(termination(), 'clean', 'the stalled bundle stat held the clean snapshot');
       } else if (moment === 'the rename answers late') {
         await called;
@@ -47292,6 +47299,7 @@ test.each(['the rename answers late', 'the rename never answers', 'the bundle st
       vi.useRealTimers();
       rename.mockRestore();
       stat.mockRestore();
+      mkdir.mockRestore();
       provider.dispose();
     }
   },
