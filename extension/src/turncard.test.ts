@@ -6745,6 +6745,13 @@ const PRICINGS_PER_BANDED_TOOL_PROJECTION = 1 + 3 + 2;
 // read. The main part's call for its total and its three category calls remain.
 const PRICINGS_PER_BANDED_TOOL_PROJECTION_ON_READ = 1 + 3;
 
+// The numbers the built cost form of that session formats with `toLocaleString`, and a form built
+// on read does not. Its three Usage rows each format a token count. The Main agent title formats
+// the request total. The Main agent facts format the request count, the cached and the input
+// token counts, and the average input per request. Its two Tools rows, File read and No tool
+// result, each format a request count.
+const NUMBER_TEXTS_PER_BANDED_TOOL_FORM = 3 + 1 + 4 + 2;
+
 // A fixed estimate for the count checks, so the counts hold at any list rate. Each usage costs one
 // dollar plus 5 dollars per million cache-write tokens.
 const fixedEstimate = (usage: Turn['usage']): number =>
@@ -6890,6 +6897,22 @@ test('a session cost projection prices each part once', () => {
       ['Usage', 'Tools'],
     );
     assert.equal(spy.mock.calls.length, PRICINGS_PER_BANDED_TOOL_PROJECTION);
+    // A form built on read formats no row until its read. The difference of the two counts leaves
+    // out the text the chip shares with the form.
+    const texts = vi.spyOn(Number.prototype, 'toLocaleString');
+    try {
+      sessionCostProjection([bandedTool], false, { quotedAt, costForm: 'built' });
+      const built = texts.mock.calls.length;
+      texts.mockClear();
+      sessionCostProjection([bandedTool], false, { quotedAt, costForm: 'onRead' });
+      assert.equal(
+        built - texts.mock.calls.length,
+        NUMBER_TEXTS_PER_BANDED_TOOL_FORM,
+        'a form built on read formatted the text of its rows before the read',
+      );
+    } finally {
+      texts.mockRestore();
+    }
   } finally {
     spy.mockRestore();
   }
@@ -7053,6 +7076,15 @@ test('a session cost form built on read equals the built form', () => {
     }
     assert.ok(!holds || holds(built) === true, `${name}: the fixture holds what its name says`);
   }
+  // A list frozen before its first read keeps the form that the read builds.
+  const frozenParts = [main({ tools: kinds(2) }), child('a')];
+  const frozenBuilt = sessionCostProjection(frozenParts, false, { quotedAt, costForm: 'built' });
+  const frozen = sessionCostProjection(frozenParts, false, { quotedAt, costForm: 'onRead' });
+  Object.freeze(frozen.stats[0].detailList);
+  assert.equal(JSON.stringify(frozen), JSON.stringify(frozenBuilt), 'a frozen list: the projection');
+  const firstRead = frozen.stats[0].detailList?.cost;
+  assert.ok(firstRead, 'a frozen list has no cost form');
+  assert.ok(frozen.stats[0].detailList?.cost === firstRead, 'two reads of a frozen list returned two forms');
   // Without a quote time the projection builds the form at once.
   const unquoted = sessionCostProjection([main({ tools: kinds(2) })], false, { costForm: 'onRead' }).stats[0];
   assert.ok('value' in Object.getOwnPropertyDescriptor(unquoted.detailList, 'cost')!);

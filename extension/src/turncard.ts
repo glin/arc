@@ -6596,9 +6596,14 @@ function costUsageSelection(costs: readonly PricedSessionCost[]): {
 }
 
 // One row per priced usage category, largest first. Cached input reads stay at $0 when the
-// usage read input, as the flat lines do.
-function costUsageRows(costs: readonly PricedSessionCost[], whole: number, of: string): CostDetailRow[] {
-  const { shown, dollars, usage, cached: hit } = costUsageSelection(costs);
+// usage read input, as the flat lines do. A caller that holds the selection of these costs passes it.
+function costUsageRows(
+  costs: readonly PricedSessionCost[],
+  whole: number,
+  of: string,
+  selection: ReturnType<typeof costUsageSelection> = costUsageSelection(costs),
+): CostDetailRow[] {
+  const { shown, dollars, usage, cached: hit } = selection;
   return byDollars(
     shown.map(({ key, label }) => {
       const spent = dollars.get(key) ?? 0;
@@ -7069,14 +7074,16 @@ export interface SessionOverheads {
   labels?: ModelLabels;
   // When the projection builds the cost form. `built`, the default, builds it with the chip.
   // `onRead` builds it at the first read of `detailList.cost`, and applies only with `quotedAt`.
+  // A caller of `onRead` must not change the arguments after the call, because that read projects them again.
   costForm?: 'built' | 'onRead';
 }
 
 type SessionCostCaptured = { main: SessionCostTotal; delegated: SessionCostTotal; combined: SessionCostTotal };
 
 // Defines `cost` on a session's detail list as an accessor. Its first read projects the session
-// again with the form built, and puts that form in its place as a plain property. The accessor
-// holds the projection's arguments and the list, and no priced part.
+// again with the form built. A read or a write holds the form, and puts it in place as a plain
+// property when the list lets `cost` change. On a frozen or sealed list, each read returns the
+// held form. The accessor holds the projection's arguments and the list, and no priced part.
 function defineCostOnRead(
   detailList: StatDetailList,
   parts: readonly SessionCostUsage[],
@@ -7084,18 +7091,24 @@ function defineCostOnRead(
   overheads: SessionOverheads,
   captured: SessionCostCaptured | undefined,
 ): void {
+  let held: { cost: CostDetailView | undefined } | undefined;
   const keep = (cost: CostDetailView | undefined): CostDetailView | undefined => {
-    Object.defineProperty(detailList, 'cost', { value: cost, enumerable: true, configurable: true, writable: true });
+    held = { cost };
+    if (Object.getOwnPropertyDescriptor(detailList, 'cost')?.configurable) {
+      Object.defineProperty(detailList, 'cost', { value: cost, enumerable: true, configurable: true, writable: true });
+    }
     return cost;
   };
   Object.defineProperty(detailList, 'cost', {
     enumerable: true,
     configurable: true,
     get: () =>
-      keep(
-        sessionCostProjection(parts, coverage, { ...overheads, costForm: 'built' }, captured).stats[0]?.detailList
-          ?.cost,
-      ),
+      held
+        ? held.cost
+        : keep(
+            sessionCostProjection(parts, coverage, { ...overheads, costForm: 'built' }, captured).stats[0]?.detailList
+              ?.cost,
+          ),
     set: keep,
   });
 }
@@ -7333,17 +7346,18 @@ export function sessionCostProjection(
   const delegatedOf = delegatedTotal.partial ? 'priced delegated work' : 'delegated work';
   // A later projection can read another clock value, so only a quoted projection defers its form.
   const onRead = overheads.costForm === 'onRead' && overheads.quotedAt !== undefined;
-  const mainUsage = onRead ? [] : costUsageRows(main, mainTotal.dollars ?? 0, mainOf);
-  if (onRead) {
-    // The same gate, footer and notes as the built form, read from the row selections.
-    if (costUsageSelection(main).shown.length || delegated.some((cost) => (cost.dollars ?? 0) > 0)) {
-      detailList.footer = [...(detailList.footer ?? []), ...unavailableUsageLines(unavailable)];
-      if (toolRowsShown(main) || ((delegated.length > 0 || short) && toolRowsShown(delegated))) {
-        detailList.notes = [TOOL_RESULT_NOTE, ...(detailList.notes ?? [])];
-      }
-      defineCostOnRead(detailList, givenParts, coverage, overheads, captured);
+  // The gate reads the row selections, so a form built on read builds no row.
+  const usageShown = costUsageSelection(main);
+  const formed = usageShown.shown.length > 0 || delegated.some((cost) => (cost.dollars ?? 0) > 0);
+  if (formed && onRead) {
+    // The same footer and notes as the built form, read from the row selections.
+    detailList.footer = [...(detailList.footer ?? []), ...unavailableUsageLines(unavailable)];
+    if (toolRowsShown(main) || ((delegated.length > 0 || short) && toolRowsShown(delegated))) {
+      detailList.notes = [TOOL_RESULT_NOTE, ...(detailList.notes ?? [])];
     }
-  } else if (mainUsage.length || delegated.some((cost) => (cost.dollars ?? 0) > 0)) {
+    defineCostOnRead(detailList, givenParts, coverage, overheads, captured);
+  } else if (formed) {
+    const mainUsage = costUsageRows(main, mainTotal.dollars ?? 0, mainOf, usageShown);
     const delegatedValue = sessionCostValue([delegatedTotal]);
     const mainDollars = captured?.main.dollars ?? dollarsOf(main);
     const delegatedDollars = captured?.delegated.dollars ?? dollarsOf(delegated);
