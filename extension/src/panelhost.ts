@@ -4544,9 +4544,9 @@ export class PanelProvider implements vscode.Disposable {
       }
     };
     // A migration that waits for its opening seed holds the cache partition until the shutdown save of the opening
-    // records ends or its bound passes. The migration publishes only when that save made the seed durable. When the
-    // bound passes before the seed is durable, the hold ends and the migration writes nothing. A wait whose bound
-    // already passed holds nothing.
+    // records ends or its bound passes. The partition closes when the last of its holds ends. An outstanding ledger
+    // rename can hold it past the bound of the opening save. The migration publishes then, only when the seed is durable
+    // at that time. A wait whose bound already passed holds nothing.
     const seedPending =
       this.derivedMigrationNeedsOpenings &&
       this.codexOpenings?.seedPersisted === false &&
@@ -15615,7 +15615,8 @@ export class PanelProvider implements vscode.Disposable {
       const ledger = timedHostStep(this.performanceCounters, 'spendLedgerLoad', () =>
         loadSpendLedger(storageDir, workspace, (bytes) => (readBytes = bytes)),
       );
-      // A ledger whose read and size reading succeeded gives its size and its records, also when its parse failed.
+      // A ledger whose read and size reading succeeded gives its size and the records of its loaded `files` list. A ledger
+      // that fails its parse or its validation loads no record, so it gives its size and no record.
       if (readBytes !== null) {
         this.performanceCounters?.recordWork?.('storeReadBytes:spendLedger', readBytes);
         this.performanceCounters?.recordWork?.('storeReadRecords:spendLedger', ledger.files.length);
