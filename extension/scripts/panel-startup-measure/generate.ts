@@ -8,11 +8,13 @@ import {
   claudeRecords,
   randomFrom,
   rolloutRecords,
+  rolloutRequestTurn,
   rolloutTurn,
   sessionId,
   writeDispatchReceipt,
   type BudgetSource,
 } from '../../src/budgetworkspace.ts';
+import { CODEX_USAGE_ASSOCIATION_LIMIT } from '../../src/codex.ts';
 import { zstdFrames } from '../../src/compressedrollouts.ts';
 import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
 import { comparableKeyPath, folderKeys, relatesToScope, repositoryScopeKeys } from '../../src/repositorykey.ts';
@@ -72,6 +74,13 @@ export interface FixtureShape {
   // Decoded bytes of a compressed rollout.
   compressedBytes: Quantiles;
   ageDays: Quantiles;
+  // Model requests in the one turn of each compressed workspace rollout, which then holds no filler. Absent or 0 keeps
+  // the filler turns.
+  compressedRequests?: number;
+  // Model requests in the last turn of each Claude parent and child, before its closing reply. Absent reads as 0.
+  claudeRequests?: number;
+  // Decoded bytes of a compressed rollout of another folder. Absent takes `compressedBytes`.
+  compressedOtherBytes?: Quantiles;
 }
 
 const COUNTS = [
@@ -96,7 +105,18 @@ const COUNTS = [
   'dayFolders',
 ] as const;
 const QUANTILES = ['claudeBytes', 'childBytes', 'codexBytes', 'compressedBytes', 'ageDays'] as const;
-const SHAPE_KEYS: readonly string[] = [...COUNTS, 'childrenPerParent', ...QUANTILES];
+// Shape values that a shape file can leave out and that the checked shape then leaves out too, so the manifest of a shape
+// without them keeps its bytes.
+const ABSENT_COUNTS = ['compressedRequests', 'claudeRequests'] as const;
+const ABSENT_QUANTILES = ['compressedOtherBytes'] as const;
+const QUANTILE_KEYS: readonly string[] = [...QUANTILES, ...ABSENT_QUANTILES];
+const SHAPE_KEYS: readonly string[] = [
+  ...COUNTS,
+  'childrenPerParent',
+  ...QUANTILES,
+  ...ABSENT_COUNTS,
+  ...ABSENT_QUANTILES,
+];
 
 // Shape values that a shape file can leave out, with the value that a missing one takes.
 const OPTIONAL_COUNTS = { foreignLaunches: 0, foreignRepositories: 0 } as const;
@@ -106,7 +126,7 @@ export function checkShape(given: Record<string, unknown>): FixtureShape {
   for (const [key, value] of Object.entries(given)) if (value !== undefined) raw[key] = value;
   const unknown = Object.keys(raw).filter((key) => !SHAPE_KEYS.includes(key));
   if (unknown.length) throw new Error(`The shape names unknown values: ${unknown.join(', ')}.`);
-  for (const key of COUNTS) {
+  for (const key of [...COUNTS, ...ABSENT_COUNTS.filter((name) => raw[name] !== undefined)]) {
     const value = raw[key];
     if (!Number.isSafeInteger(value) || (value as number) < 0)
       throw new Error(`The shape value ${key} takes a whole number of at least 0.`);
@@ -114,7 +134,7 @@ export function checkShape(given: Record<string, unknown>): FixtureShape {
   const ratio = raw.childrenPerParent;
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0)
     throw new Error('The shape value childrenPerParent takes a number of at least 0.');
-  for (const key of QUANTILES) {
+  for (const key of [...QUANTILES, ...ABSENT_QUANTILES.filter((name) => raw[name] !== undefined)]) {
     const value = raw[key] as Partial<Quantiles> | undefined;
     const points = [value?.p50, value?.p90, value?.max];
     if (
@@ -140,6 +160,10 @@ export function checkShape(given: Record<string, unknown>): FixtureShape {
     throw new Error('Launches of other repositories need at least one repository.');
   if (shape.foreignRepositories > shape.foreignLaunches)
     throw new Error('Each repository of the other launches needs at least one launch.');
+  if ((shape.compressedRequests ?? 0) > CODEX_USAGE_ASSOCIATION_LIMIT)
+    throw new Error(
+      `The shape value compressedRequests takes at most ${CODEX_USAGE_ASSOCIATION_LIMIT}, the request events that one Codex entry keeps.`,
+    );
   return shape;
 }
 
@@ -155,7 +179,7 @@ export function readShape(args: string[]): FixtureShape {
   for (const key of SHAPE_KEYS) {
     const text = value(`--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`);
     if (text === undefined) continue;
-    if ((QUANTILES as readonly string[]).includes(key)) {
+    if (QUANTILE_KEYS.includes(key)) {
       const [p50, p90, max] = text.split(',').map(Number);
       shape[key] = { p50, p90, max };
     } else shape[key] = Number(text);
@@ -415,7 +439,13 @@ export function planFixture(
   for (let index = 0; index < shape.codexOther; index++)
     rollout('codex-other', sessionId(3, index), folders[index % folders.length], null, false);
   for (let index = 0; index < shape.compressedOther; index++)
-    rollout('compressed-other', sessionId(5, index), folders[index % folders.length], shape.compressedBytes, true);
+    rollout(
+      'compressed-other',
+      sessionId(5, index),
+      folders[index % folders.length],
+      shape.compressedOtherBytes ?? shape.compressedBytes,
+      true,
+    );
 
   // Each repository holds a main checkout and three linked worktrees. Launch i takes repository i modulo the count, and
   // its folder cycles through the main checkout and the worktrees. Its target rollout lies outside the Codex root.
@@ -486,12 +516,25 @@ function turnId(id: string, turn: number): string {
   return `${id.slice(0, 24)}${turn.toString(16).padStart(12, '0')}`;
 }
 
-function* recordsOf(entry: PlannedFile, text: string, random: () => number): Generator {
+// The model requests of a generated transcript: in the one turn of a compressed workspace rollout, and in the last turn
+// of a Claude transcript.
+interface PlannedRequests {
+  compressed: number;
+  claude: number;
+}
+
+function* recordsOf(entry: PlannedFile, text: string, random: () => number, requests: PlannedRequests): Generator {
   const start = entry.at - entry.turns * TURN_SECONDS;
   // Dispatched rollouts keep the exec source that `codex exec` writes. Others name the interactive client.
   const meta = entry.dispatched ? {} : { source: 'cli' };
   if (entry.kind === 'codex-other' || entry.kind === 'foreign-target') {
     yield rolloutRecords(entry.sessionId, entry.cwd, start * 1000, true, [], meta).next().value;
+    return;
+  }
+  // A compressed workspace rollout with requests holds its opening and one turn of requests, with no filler.
+  if (entry.kind === 'compressed-workspace' && requests.compressed > 0) {
+    yield rolloutRecords(entry.sessionId, entry.cwd, start * 1000, true, [], meta).next().value;
+    yield* rolloutRequestTurn(entry.sessionId, start * 1000, requests.compressed);
     return;
   }
   for (let turn = 0; turn < entry.turns; turn++) {
@@ -509,6 +552,7 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number): Gen
         last ? entry.prompt : `${entry.prompt} Step ${turn + 1}.`,
         filler,
         entry.sessionId,
+        last ? requests.claude : 0,
       );
     else if (turn) yield* rolloutTurn(turnId(entry.sessionId, turn), at, complete, filler);
     else yield* rolloutRecords(entry.sessionId, entry.cwd, at, complete, filler, meta);
@@ -547,9 +591,14 @@ function* linesOf(records: Iterable<unknown>): Generator<Buffer> {
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 
-async function writePlanned(entry: PlannedFile, text: string, random: () => number): Promise<void> {
+async function writePlanned(
+  entry: PlannedFile,
+  text: string,
+  random: () => number,
+  requests: PlannedRequests,
+): Promise<void> {
   fs.mkdirSync(path.dirname(entry.file), { recursive: true });
-  const lines = linesOf(recordsOf(entry, text, random));
+  const lines = linesOf(recordsOf(entry, text, random, requests));
   if (entry.kind.startsWith('compressed-') && entry.kind !== 'compressed-undecodable') {
     const codec = zstdCodec();
     if (!codec) throw new Error('This Node.js has no zstd, so the generator cannot write compressed rollouts.');
@@ -751,8 +800,9 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   const plan = planFixture(root, shape, seed, clock);
   for (const directory of [plan.workspace, plan.codex, plan.store]) fs.mkdirSync(directory, { recursive: true });
   const text = fillerText(seed);
+  const requests = { compressed: shape.compressedRequests ?? 0, claude: shape.claudeRequests ?? 0 };
   for (const [index, entry] of plan.files.entries())
-    await writePlanned(entry, text, randomFrom((seed + (index + 1) * 0x9e3779b1) >>> 0));
+    await writePlanned(entry, text, randomFrom((seed + (index + 1) * 0x9e3779b1) >>> 0), requests);
 
   // Seeded launch identifiers and a constant file identity keep the receipt bytes off the disk. The runner binds the
   // receipts to its own copies with rebindDispatch.

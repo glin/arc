@@ -101,7 +101,8 @@ function appendRecords(file: string, records: unknown[], at: number): void {
 
 // One Claude turn. Each filler text becomes an assistant step before the closing reply, so a transcript can reach a size
 // without a longer prompt. A later turn of a session passes its own `id` for the record and the session's id as
-// `session`.
+// `session`. Each of the `requests` model requests follows the filler as an assistant record with its own message id,
+// request id and token usage, so the spend reader counts each one and the closing reply.
 export function* claudeRecords(
   id: string,
   cwd: string,
@@ -111,6 +112,7 @@ export function* claudeRecords(
   prompt: string,
   filler: Iterable<string> = [],
   session = id,
+  requests = 0,
 ): Generator {
   const launches = childIds.flatMap((child, index) => [
     {
@@ -149,6 +151,24 @@ export function* claudeRecords(
         role: 'assistant',
         model: 'claude-sonnet-4-6',
         content: [{ type: 'text', text }],
+      },
+    };
+  for (let request = 0; request < requests; request++)
+    yield {
+      type: 'assistant',
+      timestamp: stamp(at + 35),
+      requestId: `req-${id}-${request}`,
+      message: {
+        id: `${id}-request-${request}`,
+        role: 'assistant',
+        model: 'claude-sonnet-4-6',
+        content: [{ type: 'text', text: 'Working.' }],
+        usage: {
+          input_tokens: 1000 + request,
+          output_tokens: 200,
+          cache_read_input_tokens: 500,
+          cache_creation_input_tokens: 100,
+        },
       },
     };
   yield {
