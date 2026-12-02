@@ -649,8 +649,7 @@ const HOST_BYTES_CASE_MS = Number((2n * (HOST_BYTES_SAMPLE_NS + WORKER_EXIT_NS))
 // Real time between two moves of the fake clock in the exit wait, and the distance of each move. A stop arms the 250 ms
 // release timer for a worker that opened a store and holds no pending save of the opening records, and one move fires
 // that timer. With such a save pending, the stop arms the 30 s bound of a stale lock. The moves of one wait do not reach
-// that bound. The wait warns when that save still runs at the bound of the wait. A save that ends within the wait gives
-// no warning.
+// that bound. The wait warns only when that save still runs after the due move at the bound of the wait.
 const WORKER_RELEASE_NS = 250_000_000n;
 const WORKER_RELEASE_ADVANCE_MS = 1000;
 
@@ -794,28 +793,6 @@ async function hostBytesAfterLoad(count: number): Promise<HostSample> {
   }
 }
 
-// The time limit of the case covers two samples, each with its deadline, its exit wait and its seeding.
-test(
-  'the host keeps a bounded number of bytes for each added compressed session',
-  { timeout: HOST_BYTES_CASE_MS },
-  async ({ skip }) => {
-    if (!zstd.zstdCompressSync)
-      skip(`Node.js ${process.version} has no zstdCompressSync to write compressed rollouts.`);
-    const sessions = 100;
-    const low = await hostBytesAfterLoad(sessions);
-    const high = await hostBytesAfterLoad(2 * sessions);
-    const budget = JSON.parse(fs.readFileSync(BUDGET_FILE, 'utf8'));
-    const rows: Record<string, HostBytesRow> = budget.hostBytes;
-    const growth = hostBytesGrowth(low, high, sessions, rows);
-    if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
-      updateHostBytesRows(rows, growth);
-      fs.writeFileSync(BUDGET_FILE, `${JSON.stringify(budget, null, 2)}\n`);
-    }
-    const failures = outsideHostBytes(growth, rows);
-    assert.equal(failures.length, 0, failures.join('\n'));
-  },
-);
-
 test('the exit wait of a sample moves the fake clock past the release timer, and warns at its bound', async () => {
   const { EventEmitter } = await import('node:events');
   const thread = (threadId: number) => Object.assign(new EventEmitter(), { threadId });
@@ -847,7 +824,7 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     await exit();
     assert.deepEqual(
       distances,
-      moves.map(() => WORKER_RELEASE_ADVANCE_MS),
+      moves.map(() => 1_000),
       'a move did not move the fake clock by its distance',
     );
     return {
@@ -1055,3 +1032,25 @@ test('a settle with a deadline checks the deadline again right before it returns
     }
   }
 });
+
+// The time limit of the case covers two samples, each with its deadline, its exit wait and its seeding.
+test(
+  'the host keeps a bounded number of bytes for each added compressed session',
+  { timeout: HOST_BYTES_CASE_MS },
+  async ({ skip }) => {
+    if (!zstd.zstdCompressSync)
+      skip(`Node.js ${process.version} has no zstdCompressSync to write compressed rollouts.`);
+    const sessions = 100;
+    const low = await hostBytesAfterLoad(sessions);
+    const high = await hostBytesAfterLoad(2 * sessions);
+    const budget = JSON.parse(fs.readFileSync(BUDGET_FILE, 'utf8'));
+    const rows: Record<string, HostBytesRow> = budget.hostBytes;
+    const growth = hostBytesGrowth(low, high, sessions, rows);
+    if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
+      updateHostBytesRows(rows, growth);
+      fs.writeFileSync(BUDGET_FILE, `${JSON.stringify(budget, null, 2)}\n`);
+    }
+    const failures = outsideHostBytes(growth, rows);
+    assert.equal(failures.length, 0, failures.join('\n'));
+  },
+);
