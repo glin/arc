@@ -109,6 +109,7 @@ import { compressedRolloutsReadable, isCompressedRollout, streamCompressedRollou
 import { CompressedBackfill, RolloutDerivation, compressedFactsFromDerivation } from './compressedbackfill.ts';
 import { compressedSpendDisplayFiles, projectSpendWorkspace, spendRecordTotal } from './projectspend.ts';
 import { MULTI_ROOT_SPEND_WORKSPACE_PREFIX } from './identity.ts';
+import { readSessionRequests } from './sessioncost.ts';
 import { isAgentRun, isHiddenThread, staleMetas } from './codex.ts';
 import { arcHome, normalizedWorkspaceIdentity, WorkspaceCachePartition } from './store.ts';
 import { meteredSlice, streamedWriteMeter } from './atomicfile.ts';
@@ -519,6 +520,7 @@ import {
   fixtureIdentity,
   generateFixture,
   planFixture,
+  readShape,
   rootNormalizer,
   stampOrder,
   type FixtureShape,
@@ -4587,6 +4589,129 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     assert.equal((await generated(early)).identity, first.identity);
   },
 );
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a shape that leaves out the request counts and the sizes of other folders writes the fixture it always wrote',
+  async () => {
+    const fixture = await generated(path.join(tempDir('generated-absent'), 'fixture-a'));
+    const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'));
+    // The selected transcript holds the root in its records, so its size depends on the root.
+    const { selected, ...expected } = manifest.generated.expected;
+    assert.equal(fixture.identity, 'f0f83a6442a79a53a44394e370dfbcbdd170aacb4cd8c79b2d0e82f130689d0a');
+    assert.deepEqual(Object.keys(manifest.generated.shape), [
+      'foreignLaunches',
+      'foreignRepositories',
+      'claudeParents',
+      'childrenPerParent',
+      'codexWorkspace',
+      'codexToday',
+      'codexRunning',
+      'codexOther',
+      'otherFolders',
+      'compressedWorkspace',
+      'compressedOther',
+      'compressedUndecodable',
+      'compressedTruncated',
+      'receiptsCodex',
+      'receiptsClaude',
+      'collisions',
+      'largeTranscripts',
+      'largeBytes',
+      'selectedBytes',
+      'dayFolders',
+      'claudeBytes',
+      'childBytes',
+      'codexBytes',
+      'compressedBytes',
+      'ageDays',
+    ]);
+    assert.deepEqual(expected, {
+      claudeParents: 6,
+      claudeChildren: 9,
+      largeTranscripts: 1,
+      codexWorkspace: 4,
+      codexToday: 2,
+      codexRunning: 1,
+      collisions: 1,
+      codexOther: 5,
+      otherFolders: 2,
+      compressedWorkspace: 3,
+      compressedOther: 3,
+      compressedUndecodable: 1,
+      compressedTruncated: 1,
+      receiptsCodex: 2,
+      receiptsClaude: 1,
+      foreignLaunches: 8,
+      foreignRepositories: 2,
+      dayFolders: 4,
+    });
+    assert.equal(selected.session, '00000001-0000-4000-8000-000000000000');
+    // The new values at their defaults give the same files. A root of the same length gives the same manifest counts.
+    const defaults = await generateFixture({
+      output: path.join(tempDir('generated-absent'), 'fixture-b'),
+      shape: {
+        ...GENERATED_SHAPE,
+        compressedRequests: 0,
+        claudeRequests: 0,
+        compressedOtherBytes: GENERATED_SHAPE.compressedBytes,
+      },
+      seed: 7,
+      clock: GENERATED_CLOCK,
+    });
+    assert.equal(defaults.identity, fixture.identity);
+    const defaultsManifest = JSON.parse(fs.readFileSync(defaults.manifest, 'utf8'));
+    assert.deepEqual(defaultsManifest.generated.expected, manifest.generated.expected);
+  },
+);
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'a generated fixture with request counts writes requests that the spend readers count',
+  async () => {
+    const shape: FixtureShape = { ...GENERATED_SHAPE, compressedRequests: 60, claudeRequests: 24 };
+    const fixture = await generateFixture({
+      output: path.join(tempDir('generated-requests'), 'fixture'),
+      shape,
+      seed: 7,
+      clock: GENERATED_CLOCK,
+    });
+    const plan = planFixture(fixture.root, shape, 7, Date.parse(GENERATED_CLOCK));
+    // The backfill derives the entry of a compressed workspace rollout as the facts store seeding derives it.
+    const rollout = plan.files.find((entry) => entry.kind === 'compressed-workspace')!;
+    const derivation = new RolloutDerivation(
+      rollout.file,
+      projectSpendWorkspace([plan.workspace], MULTI_ROOT_SPEND_WORKSPACE_PREFIX),
+    );
+    const read = await streamCompressedRollout(rollout.file, (chunk) => derivation.push(chunk));
+    assert.ok(read.kind === 'decoded' && read.complete, `${rollout.file} did not decode to its end`);
+    const entry = compressedFactsFromDerivation(rollout.file, read, derivation);
+    const state = entry.spend?.parserState as { recentRequestEvents?: unknown[] } | undefined;
+    assert.equal(state?.recentRequestEvents?.length, 60);
+    // Each Claude transcript of one turn holds the requests and the closing reply.
+    for (const kind of ['claude-parent', 'claude-child'] as const) {
+      const transcript = plan.files.find((entry) => entry.kind === kind && entry.turns === 1)!;
+      assert.equal(readSessionRequests(transcript.file).length, 25, transcript.file);
+    }
+    assert.throws(
+      () => checkShape({ ...GENERATED_SHAPE, compressedRequests: 65 }),
+      /compressedRequests takes at most 64/,
+    );
+  },
+);
+
+test('the owner shape file passes the shape check, and each new shape value takes its flag', () => {
+  const file = path.join(__dirname, '../scripts/panel-startup-measure/shape-owner.json');
+  const shape = readShape(['--shape', file]);
+  for (const key of ['compressedRequests', 'claudeRequests', 'compressedOtherBytes'] as const)
+    assert.notEqual(shape[key], undefined, key);
+  const flagged = readShape([
+    ...['--shape', file, '--compressed-requests', '2', '--claude-requests', '3'],
+    ...['--compressed-other-bytes', '10,20,30'],
+  ]);
+  assert.deepEqual(
+    [flagged.compressedRequests, flagged.claudeRequests, flagged.compressedOtherBytes],
+    [2, 3, { p50: 10, p90: 20, max: 30 }],
+  );
+});
 
 test.skipIf(!rolloutCompression.zstdCompressSync)(
   'a generated fixture passes the checks that the runner applies before it launches',
