@@ -1546,6 +1546,7 @@ test('counters whose processor reading and observer stop both throw still throw 
   const failure = new Error('processor reading failed');
   const loop = histogram();
   let enabled = false;
+  let stops = 0;
   loop.enable = () => (enabled = true);
   loop.disable = () => {
     const was = enabled;
@@ -1558,6 +1559,7 @@ test('counters whose processor reading and observer stop both throw still throw 
     },
     memory: () => ({ rss: 0, heapUsed: 0 }),
     observeGc: () => () => {
+      stops++;
       throw new Error('observer stop failed');
     },
     threadCpuUsage: () => null,
@@ -1576,6 +1578,7 @@ test('counters whose processor reading and observer stop both throw still throw 
     (error) => error === failure,
   );
   assert.equal(enabled, false, 'the counters that failed to construct left their loop delay histogram enabled');
+  assert.equal(stops, 1, 'the counters that failed to construct did not call their observer stop once');
 });
 
 test('the capture says whether the garbage collection observer registered', () => {
