@@ -2413,6 +2413,7 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     return {
       status,
       scale: report.scale,
+      sides: (['baseline', 'candidate'] as const).map((side) => [report[side].complete, report[side].note]),
       text: fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8'),
       states: fs
         .readFileSync(path.join(output, name, 'status.md'), 'utf8')
@@ -2450,6 +2451,11 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     '- candidate next, run 2 of 2: complete.',
     `- baseline base, run 2 of 2: incomplete. ${shortfall}`,
   ]);
+  // The side summary of `compare.json` reads the same run states as the two text reports.
+  assert.deepEqual(ledger.sides, [
+    [false, shortfall],
+    [true, null],
+  ]);
   // The saved result of the run below the floor says that it is incomplete. A replay without `--prove-scale` keeps it so.
   const replayed = path.join(output, 'ledger replay');
   const replay = await runComparison(
@@ -2464,6 +2470,30 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     'Result: incomplete. No row of this table is evidence.',
     `Incomplete run: baseline baseline, run 1 of 1. ${shortfall}`,
   ]);
+  // A replay with the scale options computes the shortfall again, and each report names it once.
+  const proved = path.join(output, 'ledger proved replay');
+  const provedReplay = await runComparison(
+    [
+      ...['--results', path.join(output, 'ledger', 'baseline-result-2.json')],
+      ...[path.join(output, 'ledger', 'candidate-result-2.json'), '--output', proved],
+      ...['--fixture', manifest, '--prove-scale'],
+    ],
+    { installed: () => null },
+  );
+  assert.equal(provedReplay, 2);
+  assert.deepEqual(
+    [
+      fs.readFileSync(path.join(proved, 'compare.md'), 'utf8').split('\n\n')[1],
+      fs
+        .readFileSync(path.join(proved, 'status.md'), 'utf8')
+        .split('\n')
+        .find((line) => line.startsWith('- baseline')),
+    ],
+    [
+      `Incomplete run: baseline baseline, run 1 of 1. ${shortfall}`,
+      `- baseline baseline, run 1 of 1: incomplete. ${shortfall}`,
+    ],
+  );
   // A run without a required measure names that measure in its line of the report and of the status.
   const unpassed = await compare('required', { side: 'baseline', run: 1, end: { ...read, passMs: Number.NaN } });
   const unpassedNote = 'It reports no passMs.';
