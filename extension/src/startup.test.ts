@@ -3692,6 +3692,78 @@ test('the load and follow replies, the ledger hydrate and the derived cache writ
   );
 });
 
+test('the host map reader gives the entry count of each named map and list', () => {
+  const provider = completeDiscoveryHarness(undefined, false, ['hostMapSizes']);
+  const keys = (entries: number) => Array.from({ length: entries }, (_, index) => `k${index}`);
+  const list = (entries: number) => keys(entries).map((sessionId) => ({ sessionId }));
+  const expected = {
+    titles: 1,
+    carriedNames: 2,
+    claudeChildReferenceEntries: 3,
+    dispatchFacts: 4,
+    cwds: 5,
+    humanScans: 6,
+    savedPromptScans: 7,
+    cache: 8,
+    history: 9,
+    sessionOutcomes: 10,
+    windows: 11,
+    corpus: 12,
+    compressedRowsHeld: 13,
+    compressedNameOnly: 14,
+    spendSourcesByFile: 15,
+    spendRecordsByFile: 16,
+    projectSpendFiles: 17,
+    projectSpendVisibleFiles: 18,
+    sessionRows: 19,
+    catalog: 20,
+    authoritativeCatalog: 21,
+  };
+  const lists = new Set(['projectSpendFiles', 'projectSpendVisibleFiles', 'sessionRows', 'authoritativeCatalog']);
+  for (const [name, entries] of Object.entries(expected))
+    provider[name] =
+      name === 'catalog'
+        ? { folders: '', sessions: list(entries) }
+        : name === 'compressedNameOnly'
+          ? new Set(keys(entries))
+          : lists.has(name)
+            ? list(entries)
+            : new Map(keys(entries).map((key) => [key, null]));
+  assert.deepEqual(provider.hostMapSizes(), expected);
+  provider.catalog = null;
+  provider.authoritativeCatalog = null;
+  assert.deepEqual(
+    [provider.hostMapSizes().catalog, provider.hostMapSizes().authoritativeCatalog],
+    [0, 0],
+    'an absent catalog gave entries',
+  );
+  // The constructor of the panel provider registers the reader with its counters.
+  const file = ts.createSourceFile(
+    'panelhost.ts',
+    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const owner = file.statements.find(
+    (statement): statement is ts.ClassDeclaration =>
+      ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
+  );
+  const built = owner?.members.find(ts.isConstructorDeclaration);
+  const registered: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'readHostMapsFrom' &&
+      node.expression.expression.getText(file) === 'this.performanceCounters'
+    )
+      registered.push(node.arguments.map((argument) => argument.getText(file)).join(', '));
+    ts.forEachChild(node, visit);
+  };
+  if (built) visit(built);
+  assert.deepEqual(registered, ['() => this.hostMapSizes()'], 'the panel provider registers no host map reader');
+});
+
 test('the settled readings read the rows of the session list and the newest worker heap with its age', () => {
   const provider = completeDiscoveryHarness(undefined, false, ['startupSettledSource']);
   const memory = {
@@ -3767,7 +3839,7 @@ test('the compressed fact bytes, the entry gauge and the startup heap appear in 
   );
 });
 
-test('the store read and write counters appear in each sample as report-only rows', () => {
+test('the store read and write counters and the host map gauges appear in each sample as report-only rows', () => {
   const measures = soakMeasures({
     counters: {
       work: {
@@ -3777,6 +3849,7 @@ test('the store read and write counters appear in each sample as report-only row
         'storeReadRecords:spendLedger': 7,
         derivedCacheWriteBytes: 2048,
       },
+      gauges: { 'hostMapEntries:titles': 30 },
     },
   });
   const rows = {
@@ -3785,6 +3858,7 @@ test('the store read and write counters appear in each sample as report-only row
     'storeReadRecords:compressedFacts': ['count', 12],
     'storeReadRecords:spendLedger': ['count', 7],
     derivedCacheWriteBytes: ['bytes', 2048],
+    'hostMapEntries:titles': ['count', 30],
   };
   const compared = compareResults([runnerResult()], [runnerResult(measures)]);
   for (const [name, [kind, value]] of Object.entries(rows)) {
