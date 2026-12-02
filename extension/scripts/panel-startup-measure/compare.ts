@@ -687,21 +687,22 @@ export function midnightNote(dates: RunDate[]): string | null {
   return null;
 }
 
-// Write the error of a comparison to `status.md`. A failed write leaves the error as it is.
+// Write the error of a comparison to `status.md`. The line says only that the comparison failed, because a report can
+// remain after a failed removal. A failed write leaves the error as it is.
 function failedStatus(output: string, error: unknown): void {
   const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
   try {
     fs.mkdirSync(output, { recursive: true });
-    fs.writeFileSync(path.join(output, 'status.md'), `The comparison failed and wrote no report: ${message}\n`);
+    fs.writeFileSync(path.join(output, 'status.md'), `The comparison failed: ${message}\n`);
   } catch {
     // The caller reports the error itself.
   }
 }
 
-// Run one comparison from its command line arguments, and answer the exit status. The output directory holds no
-// `compare.md` or `compare.json` of an earlier comparison. After an error, it tries to remove the two reports, also
-// those that this comparison wrote, and then tries to write the error to `status.md`. A failed removal or a failed write
-// leaves the error as it is.
+// Run one comparison from its command line arguments, and answer the exit status. It first removes `compare.md` and
+// `compare.json` from the output directory, and a failed removal fails the comparison. After an error, it tries to
+// remove the two reports again, also those that this comparison wrote, and then tries to write the error to
+// `status.md`. A failed attempt leaves the error as it is, and an older report can then remain.
 export async function runComparison(args: string[], dependencies: ComparisonDependencies = {}): Promise<number> {
   const index = args.indexOf('--output');
   const output = path.resolve(
