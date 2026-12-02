@@ -528,6 +528,47 @@ test('a disposal from the counts of the clean snapshot offers one clean snapshot
   }
 });
 
+test('a disposal after a disposal whose clock threw in the clean event publishes the clean snapshot', async () => {
+  const failure = new Error('clock failed');
+  let clockFails = false;
+  let caseFailed = false;
+  let health: HostHealth | undefined;
+  try {
+    const recorder = (health = new HostHealth({
+      directory: tempDir('host-health-dispose-clock-failure'),
+      workspace: 'test',
+      build: { sourceCommit: null, dirty: null, builtAt: 1 },
+      // The first clock reading after `clockFails` turns true throws.
+      now: () => {
+        if (clockFails) {
+          clockFails = false;
+          throw failure;
+        }
+        return 0;
+      },
+    }));
+    clockFails = true;
+    // The first disposal throws the error of the clock.
+    assert.throws(
+      () => recorder.dispose(),
+      (error) => error === failure,
+    );
+    assert.equal(clockFails, false, 'the clean event never read the clock');
+    recorder.dispose();
+    await within(recorder.written(), 'the clean publication never ended');
+    assert.equal(
+      JSON.parse(fs.readFileSync(recorder.file, 'utf8')).termination,
+      'clean',
+      'the disposal after the failed disposal published no clean snapshot',
+    );
+  } catch (error) {
+    caseFailed = true;
+    throw error;
+  } finally {
+    await endCase(caseFailed, () => closeHealth(health));
+  }
+});
+
 test('the clean health snapshot counts a publication that failed after disposal', async () => {
   vi.useFakeTimers();
   const directory = tempDir('host-health-clean-failure');
