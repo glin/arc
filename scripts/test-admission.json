@@ -197,7 +197,7 @@
   "extension/src/startup.budget.test.ts": {
     "reason": "Session list reads, walks and posts must match their recorded counts through a real host and discovery worker. The script covers cold and warm starts, watcher events and polls. Controlled listed-session writes must reach settled discovery. A native write must take at most two host requests across receipt byte sizes and listed-session counts. First launch must publish before discovery completes. New native and dispatched sessions must join the list. A cold start whose transcripts fit in one request must publish its first sessions before the receipt scan ends. The completion must post the card of the finished rollout with its turn start, then post it again without it.",
     "cases": 12,
-    "matricesSha256": "1435cdc71ef0577e3467ee762ae6f21d55562139fa7a2fbcbb7ecc7759e3b5b3"
+    "matricesSha256": "f40e05b797ae65f2e7cab355cc90725456e1062f57cba1387c278b69ea7a6d04"
   },
   "extension/src/startup.host-work.budget.test.ts": {
     "reason": "Host block executions must detect new session traversals without product counters. The case covers settled polls, selections, one turn, discovery replies and session list posts. The selection must stay at or below its absolute block execution ceiling at each size.",
