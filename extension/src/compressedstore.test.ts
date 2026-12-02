@@ -1453,7 +1453,7 @@ test('a malformed old line keeps its row and the rows after it', async () => {
   );
   const tally = { bytes: 0, records: 0 };
   assert.deepEqual(
-    (await follower.poll(tally)).map((item) => item.entry.file),
+    (await within(follower.poll(tally), 'the first poll never ended')).map((item) => item.entry.file),
     facts.map((fact) => fact.file),
     'a malformed line lost its row or a later row',
   );
@@ -1472,11 +1472,30 @@ test('a malformed old line keeps its row and the rows after it', async () => {
   const duplicate = `${lines.at(-1)}\n`;
   fs.appendFileSync(path.join(directory, 'segment-1-holder-0'), duplicate);
   const followed = { bytes: 0, records: 0 };
-  assert.deepEqual(await follower.poll(followed), [], 'a copy of a known line gave an item');
+  assert.deepEqual(
+    await within(follower.poll(followed), 'the poll of the copy never ended'),
+    [],
+    'a copy of a known line gave an item',
+  );
   assert.deepEqual(
     followed,
     { bytes: Buffer.byteLength(duplicate), records: 1 },
     'a valid duplicate line did not count as one record',
+  );
+  // A valid line that ranks below the held line, by an older mtimeMs and a smaller size, gives no item and counts as a
+  // record.
+  const losing = `${JSON.stringify(entry('last.jsonl.zst', { mtimeMs: 500, size: 50 }))}\n`;
+  fs.appendFileSync(path.join(directory, 'segment-1-holder-0'), losing);
+  const lost = { bytes: 0, records: 0 };
+  assert.deepEqual(
+    await within(follower.poll(lost), 'the poll of the losing line never ended'),
+    [],
+    'a line that ranks below the held line gave an item',
+  );
+  assert.deepEqual(
+    lost,
+    { bytes: Buffer.byteLength(losing), records: 1 },
+    'a valid line that lost its rank did not count as one record',
   );
 });
 

@@ -19682,6 +19682,47 @@ test('a load reply carries the bytes and the entries that its poll read, and a f
   }
 });
 
+test('two overlapping load requests carry together the bytes and the entries of the store once', async () => {
+  const directory = tempDir('worker-fact-overlap-');
+  const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
+  fs.mkdirSync(stores.facts);
+  // The poll yields after each segment file, so the second request polls between the files of the first.
+  const files = 8;
+  const lines = 3;
+  let bytes = 0;
+  for (let file = 0; file < files; file++) {
+    const text = Array.from(
+      { length: lines },
+      (_, line) => `${JSON.stringify(markedFact(`f${file}-${line}`, 64))}\n`,
+    ).join('');
+    fs.writeFileSync(path.join(stores.facts, `segment-1-holder-${file}`), text);
+    bytes += Buffer.byteLength(text);
+  }
+  const worker = new ProgressiveWorker(source);
+  const signal = new AbortController().signal;
+  const reads = (value: ProgressiveResult['value'] | undefined) => {
+    assert.ok(value?.kind === 'compressed-load', `the load answered ${value?.kind}`);
+    return [value.readBytes, value.readRecords];
+  };
+  try {
+    const first = worker.run({ kind: 'compressed-load', stores }, 1, signal);
+    const second = worker.run({ kind: 'compressed-load', stores }, 2, signal);
+    const replies = await Promise.all([
+      within(first, 'the first load never replied'),
+      within(second, 'the second load never replied'),
+    ]);
+    const [[firstBytes, firstRecords], [secondBytes, secondRecords]] = replies.map((reply) => reads(reply?.value));
+    assert.deepEqual(
+      [firstBytes + secondBytes, firstRecords + secondRecords],
+      [bytes, files * lines],
+      'the two replies carried another sum of bytes or entries than the store holds',
+    );
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('each load post and the follow carry the display form of a fact, and a malformed state keeps its batch', async () => {
   const directory = tempDir('worker-fact-display-');
   const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
