@@ -4761,6 +4761,11 @@ test('a runner measure never replaces a measure of a hold reading', () => {
     () => holdReading(snapshot, () => ({ compressedRows: 0 })),
     /The runner measure compressedRows has the name of a snapshot measure/,
   );
+  const gauge = { counters: { gauges: { lastLedgerSaveSucceeded: 7 } } };
+  assert.throws(
+    () => holdReading(gauge, () => ({})),
+    /The hold measure lastLedgerSaveSucceeded has the name of a snapshot measure/,
+  );
 });
 
 test('a hold reading reads 1 for lastLedgerSaveSucceeded only while the newest ledger save succeeded', () => {
@@ -4769,7 +4774,7 @@ test('a hold reading reads 1 for lastLedgerSaveSucceeded only while the newest l
   // Each reading reads a snapshot as the runner reads it, from the JSON of a saved capture.
   const read = () => holdReading(JSON.parse(JSON.stringify({ counters: counters.snapshot() })), () => ({}))!;
   assert.equal(read().lastLedgerSaveSucceeded, 0, 'a reading before the first save read a saved ledger');
-  // A save that wrote its temporary file and failed at the rename leaves no ledger, though it counts bytes.
+  // A first save that wrote its temporary file and failed at the rename leaves no ledger, though it counts bytes.
   counters.recordLedgerSave({ ...save, succeeded: false, bytes: 4096 });
   assert.equal(read().spendLedgerSaveBytes, 4096);
   assert.equal(read().lastLedgerSaveSucceeded, 0, 'a failed save with bytes read as a saved ledger');
@@ -4781,6 +4786,11 @@ test('a hold reading reads 1 for lastLedgerSaveSucceeded only while the newest l
     holdReading({ counters: { work: { spendLedgerSaveBytes: 4096 } } }, () => ({}))!.lastLedgerSaveSucceeded,
     0,
     'a snapshot without the save record read a saved ledger',
+  );
+  assert.equal(
+    holdReading({ counters: { lastLedgerSave: { succeeded: 'true' } } }, () => ({}))!.lastLedgerSaveSucceeded,
+    0,
+    'a save record whose success is the string true read a saved ledger',
   );
 });
 
