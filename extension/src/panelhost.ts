@@ -20381,15 +20381,17 @@ export class PanelProvider implements vscode.Disposable {
         if (held.atBeginning) {
           break;
         }
-        const tail = this.cache.get(session.file)?.read ?? { turns: [], compactions: [] };
         const outcome = await this.readOlderHistoryPage(session, held.cursor, controller.signal);
         if (this.historyRequest?.generation !== generation) {
           return;
         }
         const current = this.history.get(sessionId) ?? held;
+        // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
+        const drawn = this.cache.get(session.file);
+        const tail = drawn?.read ?? { turns: [], compactions: [] };
         // A first page binds the pages to the revision of the drawn window, which the next accepted window extends.
         const applied = afterHistoryPage(
-          this.history.get(sessionId) ? current : historyAtWindow(current, this.cache.get(session.file)?.revision),
+          this.history.get(sessionId) ? current : historyAtWindow(current, drawn?.revision),
           outcome,
           tail,
           Date.now(),
