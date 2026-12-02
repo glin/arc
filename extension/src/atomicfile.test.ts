@@ -85,9 +85,56 @@ test('a whole read gives the text of the file and its size in bytes', () => {
   const file = path.join(dir(), 'store.json');
   const text = '{"name":"café ☕ 𝄞"}';
   fs.writeFileSync(file, text, 'utf8');
-  assert.deepEqual(readTextWithSize(file), { text, bytes: Buffer.byteLength(text) });
+  const sizes: number[] = [];
+  assert.equal(
+    readTextWithSize(file, (bytes) => sizes.push(bytes)),
+    text,
+  );
+  assert.deepEqual(sizes, [Buffer.byteLength(text)]);
   assert.notEqual(Buffer.byteLength(text), text.length, 'the text holds no character of more than one byte');
-  assert.throws(() => readTextWithSize(path.join(dir(), 'absent.json')), { code: 'ENOENT' });
+  assert.throws(() => readTextWithSize(path.join(dir(), 'absent.json'), (bytes) => sizes.push(bytes)), {
+    code: 'ENOENT',
+  });
+  assert.deepEqual(sizes, [Buffer.byteLength(text)], 'a missing file passed a size');
+});
+
+test('a whole read gives the text when its size reading throws or its observer throws', () => {
+  const file = path.join(dir(), 'store.json');
+  const text = '{"name":"café"}';
+  fs.writeFileSync(file, text, 'utf8');
+  // The text of the read, or the error that it threw.
+  const read = (observe: (bytes: number) => void) => {
+    try {
+      return readTextWithSize(file, observe);
+    } catch (error) {
+      return error;
+    }
+  };
+  const sizes: number[] = [];
+  const stat = vi.spyOn(fs, 'fstatSync').mockImplementation(() => {
+    throw Object.assign(new Error('size reading failed'), { code: 'EIO' });
+  });
+  try {
+    assert.equal(
+      read((bytes) => sizes.push(bytes)),
+      text,
+      'a failed size reading lost the text',
+    );
+    assert.equal(stat.mock.calls.length, 1, 'the read made no size reading');
+  } finally {
+    stat.mockRestore();
+  }
+  assert.deepEqual(sizes, [], 'a failed size reading called the observer');
+  let observed = 0;
+  assert.equal(
+    read(() => {
+      observed++;
+      throw new Error('observer failed');
+    }),
+    text,
+    'an observer that throws lost the text',
+  );
+  assert.equal(observed, 1);
 });
 
 test('a write clears the temporaries an earlier write in this process left behind', () => {

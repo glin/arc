@@ -102,13 +102,11 @@ export function storedCodexMetas(parsed: unknown): Map<string, CodexSessionMeta>
 }
 
 // Reads the shared opening rows, or null for a missing, unreadable, or malformed file.
-// A null result lets startup use workspace rows. `read` takes the size of the file after a read that succeeded.
+// A null result lets startup use workspace rows. `readTextWithSize` passes the size of the file to `read`.
 export function loadCodexOpenings(file: string, read?: (bytes: number) => void): Map<string, CodexSessionMeta> | null {
   let text: string;
   try {
-    const loaded = readTextWithSize(file);
-    text = loaded.text;
-    read?.(loaded.bytes);
+    text = readTextWithSize(file, read);
   } catch {
     return null;
   }
@@ -121,7 +119,7 @@ export function loadCodexOpenings(file: string, read?: (bytes: number) => void):
 
 // Starts with shared opening rows when the file loads, including an empty map.
 // Otherwise, workspace rows seed the first save into the shared file. `readBytes` is the size of the shared file after
-// a read that succeeded, and null when no read succeeded.
+// a read that succeeded, and null when no read or no size reading succeeded.
 export function codexOpeningsAtStartup(
   sharedFile: string,
   workspaceRows: ReadonlyMap<string, CodexSessionMeta> | undefined,

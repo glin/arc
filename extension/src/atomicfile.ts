@@ -150,13 +150,27 @@ export function retryingReplace({
   };
 }
 
-// Reads a whole text file through one descriptor. `bytes` is the size of the opened file. It throws as
-// `fs.readFileSync` throws, so a missing file gives `ENOENT`.
-export function readTextWithSize(file: string): { text: string; bytes: number } {
+// Reads a whole text file through one descriptor. After a read that succeeded, `observe` takes the size that the open
+// file had before the read, once. A size reading that fails calls no `observe`, and an `observe` that throws leaves the
+// text as it is. It throws as `fs.readFileSync` throws, so a missing file gives `ENOENT`.
+export function readTextWithSize(file: string, observe?: (bytes: number) => void): string {
   const descriptor = fs.openSync(file, 'r');
   try {
-    const bytes = fs.fstatSync(descriptor).size;
-    return { text: fs.readFileSync(descriptor, 'utf8'), bytes };
+    let bytes: number | null = null;
+    try {
+      bytes = fs.fstatSync(descriptor).size;
+    } catch {
+      // The read goes on without a size.
+    }
+    const text = fs.readFileSync(descriptor, 'utf8');
+    if (bytes !== null && observe) {
+      try {
+        observe(bytes);
+      } catch {
+        // The size is a measurement and changes nothing that the read gives.
+      }
+    }
+    return text;
   } finally {
     fs.closeSync(descriptor);
   }
