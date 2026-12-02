@@ -4763,6 +4763,27 @@ test('a runner measure never replaces a measure of a hold reading', () => {
   );
 });
 
+test('a hold reading reads 1 for lastLedgerSaveSucceeded only while the newest ledger save succeeded', () => {
+  const counters = caseCounters(new PanelPerformanceCounters());
+  const save = { reason: 'maximum', durationMs: 30, hostMs: 12, sliceMaxMs: 4, aborted: false } as const;
+  // Each reading reads a snapshot as the runner reads it, from the JSON of a saved capture.
+  const read = () => holdReading(JSON.parse(JSON.stringify({ counters: counters.snapshot() })), () => ({}))!;
+  assert.equal(read().lastLedgerSaveSucceeded, 0, 'a reading before the first save read a saved ledger');
+  // A save that wrote its temporary file and failed at the rename leaves no ledger, though it counts bytes.
+  counters.recordLedgerSave({ ...save, succeeded: false, bytes: 4096 });
+  assert.equal(read().spendLedgerSaveBytes, 4096);
+  assert.equal(read().lastLedgerSaveSucceeded, 0, 'a failed save with bytes read as a saved ledger');
+  counters.recordLedgerSave({ ...save, succeeded: true, bytes: 4096 });
+  assert.equal(read().lastLedgerSaveSucceeded, 1, 'a saved ledger did not read 1');
+  counters.recordLedgerSave({ ...save, succeeded: false, bytes: 512 });
+  assert.equal(read().lastLedgerSaveSucceeded, 0, 'a newest save that failed read as a saved ledger');
+  assert.equal(
+    holdReading({ counters: { work: { spendLedgerSaveBytes: 4096 } } }, () => ({}))!.lastLedgerSaveSucceeded,
+    0,
+    'a snapshot without the save record read a saved ledger',
+  );
+});
+
 test('the runner waits for the stopped editor processes to exit', async () => {
   let clock = 0;
   const wait = async (ms: number) => {
