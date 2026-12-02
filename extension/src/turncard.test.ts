@@ -6735,14 +6735,20 @@ test('building one cost record prices a usage no more times than the bound allow
 const PRICINGS_PER_CODEX_PROJECTION = 1 + 3 + 1 + 2;
 
 // A Codex session with one main part and one tool kind, with no context band on the part. The
-// part's usage and the tool kind's usage each hold a short and a long band. The main part takes
-// one quote for its total and one for each of its three priced categories. The tool kind takes
-// one quote for each of its two bands, and prices no category.
+// part's usage and the tool kind's usage each hold a short and a long band. The count counts calls
+// to `estimateCost`, and one call prices both bands of a usage. So the main part takes one call
+// for its total and one for each of its three priced categories. The tool kind is priced band by
+// band, so it takes one call for each of its two bands, and prices no category.
 const PRICINGS_PER_BANDED_TOOL_PROJECTION = 1 + 3 + 2;
 
 // The same session with its cost form built on read. The tool kind's two calls wait for that
 // read. The main part's call for its total and its three category calls remain.
 const PRICINGS_PER_BANDED_TOOL_PROJECTION_ON_READ = 1 + 3;
+
+// A fixed estimate for the count checks, so the counts hold at any list rate. Each usage costs one
+// dollar plus 5 dollars per million cache-write tokens.
+const fixedEstimate = (usage: Turn['usage']): number =>
+  1 + (5 * (usage.cacheWrite1h + usage.cacheWrite5m + (usage.cacheWrite30m ?? 0))) / 1_000_000;
 
 // With a quote time, the warnings and the per-scope layout read the prices of the projection's own pass.
 test('a session cost projection prices each part once', () => {
@@ -6771,8 +6777,8 @@ test('a session cost projection prices each part once', () => {
     tools: toolKinds(2),
     usage: tokenUsage({ requests: 20, input: 200_000, cacheRead: 4_000_000, output: 40_000 }),
   };
-  // Six requests that write 20M of their 20.12M input tokens to the 5-minute cache. At Sonnet 5's
-  // $2.50 per million 5-minute writes, that is $50, ten times the warning's $5 floor.
+  // Six requests that write 20M of their 20.12M input tokens to the 5-minute cache. At the fixed
+  // estimate that is $101, over the warning's $5 floor.
   const writeHeavy = scope(
     'heavy',
     tokenUsage({ requests: 6, input: 20_000, cacheWrite5m: 20_000_000, cacheRead: 100_000, output: 10_000 }),
@@ -6837,13 +6843,11 @@ test('a session cost projection prices each part once', () => {
     ),
   };
   const quotedAt = Date.UTC(2026, 10, 15);
-  // Each subagent entry shows the price of its own scope's one part, quoted apart from the projection.
+  // Each subagent entry shows the price of its own scope's one part, estimated apart from the projection.
   const ownValues = parts
     .filter((part) => part.role === 'delegated')
-    .map((part) =>
-      formatCost(pricing.estimateCost(part.usage, part.model, part.provider, part.contextWindow, null, { quotedAt })),
-    );
-  const spy = vi.spyOn(pricing, 'estimateCost');
+    .map((part) => formatCost(fixedEstimate(part.usage)));
+  const spy = vi.spyOn(pricing, 'estimateCost').mockImplementation(fixedEstimate);
   const pricingsOf = () => parts.map((part) => spy.mock.calls.filter(([usage]) => usage === part.usage).length);
   try {
     const chip = sessionCostProjection(parts, false, { quotedAt }).stats[0];
