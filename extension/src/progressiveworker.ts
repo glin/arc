@@ -732,6 +732,24 @@ export function acceptsProgressiveResult(
   );
 }
 
+// An older page stays true when the file grew after the worker's last stat at the same device and inode. The next page
+// read proves that growth again through its cursor's bytes.
+export function acceptsGrownPage(
+  result: ProgressiveResult,
+  generation: number,
+  revision: Pick<SessionFile, 'mtimeMs' | 'size'> & Partial<Pick<FileRevision, 'dev' | 'ino'>>,
+): boolean {
+  return (
+    result.generation === generation &&
+    result.revision !== null &&
+    result.value.kind === 'page' &&
+    result.value.page.kind === 'page' &&
+    result.revision.dev === revision.dev &&
+    result.revision.ino === revision.ino &&
+    revision.size > result.revision.size
+  );
+}
+
 // `previousBodyHash` is the body hash of the previous checkpoint, and a compressed rollout keeps its pages only while
 // the hash stays the same.
 export function preservesLoadedHistory(
