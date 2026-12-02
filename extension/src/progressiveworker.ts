@@ -732,8 +732,8 @@ export function acceptsProgressiveResult(
   );
 }
 
-// An older page stays true when the file grew after the worker's last stat at the same device and inode. The next page
-// read proves that growth again through its cursor's bytes.
+// The host keeps an older page when the file is larger than the worker's last stat at the same device and inode.
+// This check compares stats and reads no bytes.
 export function acceptsGrownPage(
   result: ProgressiveResult,
   generation: number,

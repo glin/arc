@@ -3716,8 +3716,8 @@ async function handleMessage(message: {
     }
     // Read catalog metadata against the revision present when the worker starts.
     // An active session can append after listing.
-    // History windows require the exact requested revision. A page of a plain file also reads a file that grew past
-    // the requested revision at the same device and inode, and its reader proves the growth again.
+    // History windows require the exact requested revision. A page of a plain file also reads a file that is larger
+    // than the requested revision at the same device and inode. This gate compares stats and reads no bytes.
     const metadataRequest =
       request.kind === 'metadata' ? { ...request, session: { ...request.session, ...before } } : null;
     const pageOfGrownFile =
@@ -3775,7 +3775,8 @@ async function handleMessage(message: {
     const stableWindow = value.kind !== 'window' || sameRevision(value.checkpoint.revision, windowRevision);
     const kept = stable ? undefined : scanKeptThroughGrowth(value, before, after);
     const metadataPrefix = value.kind === 'metadata' && after && after.size > before.size && onlyGrew(before, after);
-    // An older page lies below the bytes that the file gained during the read, and its reader proved the growth.
+    // A plain page stays when the final stat keeps the device and inode and is no smaller than the revision that its
+    // reader held. This gate compares stats and reads no bytes.
     const pageThroughGrowth =
       value.kind === 'page' &&
       value.page.kind === 'page' &&
