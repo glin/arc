@@ -64,11 +64,12 @@ jobs:
       # At the `ci` scale, each run of a build counts its idle minutes and three parts, each rounded up to whole minutes.
       # The warm-up stays open 6 minutes, `WARM_UP_OPEN_MS` in `measure.ts`. A warm-up that writes no key index of the
       # launches of other repositories waits 5 minutes more, up to `KEY_INDEX_WAIT_MS`. The build, the launches and the
-      # editor stops take 5 minutes. The job has 240 minutes. The estimated runs take at most 200 of them, and setup
-      # and publication keep the other 40. The estimate is not a limit that the job enforces.
+      # editor stops take 5 minutes. The job has 240 minutes. The estimated runs take at most 200 of them. The estimate
+      # counts the other 40 for setup and publication, and the job does not keep that time free.
       # At the `owner` scale, each run counts its idle minutes and 30. The 30 minutes are the warm-up limit of 20 that
       # the Compare step names, and 10 for the build, launches and editor stops. The job has 360 minutes. The estimated
-      # runs take at most 300 of them, and generation, setup and publication keep the other 60.
+      # runs take at most 300 of them. The estimate counts the other 60 for generation, setup and publication, and the
+      # job does not keep that time free.
       # Each of the two builds runs `repeat` times.
       # A value of more than three digits is refused before any arithmetic, so no value overflows the shell.
       - name: Check the run length
