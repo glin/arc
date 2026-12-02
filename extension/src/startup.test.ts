@@ -4651,7 +4651,7 @@ test('refresh rows read the hold snapshot when the run holds', () => {
     ),
     [300, 6, 3],
   );
-  // The time of a catalog build part and the count that sizes it describe the same builds.
+  // The time of a catalog build part and the count that sizes it come from the same launch.
   assert.deepEqual(
     ['refreshMs:catalog-enumeration:build:order', 'catalogBuild:orderedRows'].map((name) => measures.get(name)?.value),
     [9, 90],
@@ -13962,6 +13962,18 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
     [claude.file, provider.claudeChildren[0].file, codex.file, adoptedPlain].sort(),
     'the held catalog is not the Claude parent, its child, the rollout and the adopted row',
   );
+  // The held adopted row is the only candidate for a start: the walk lists its twin, does not walk it, and stores no
+  // entry for the twin. Its adoption still runs, so the relist starts nothing.
+  assert.equal(
+    provider.adoptionsUnsettled.get(adoptedPlain)?.running,
+    true,
+    'the adoption of the adopted row does not run',
+  );
+  assert.equal(
+    provider.compressedFacts.has(`${adoptedPlain}.zst`),
+    false,
+    'the twin of the adopted row has a stored entry',
+  );
   provider.finishedColdPass = {
     released: true,
     root: 'sessions',
@@ -13981,8 +13993,14 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
     [['catalogBuild:orderedRows', 4 + 4]],
     'the relist did not count the rows of both sorts',
   );
+  assert.deepEqual(
+    counts().filter(([name]) => name === 'catalogBuild:compressedAdoptions'),
+    [['catalogBuild:compressedAdoptions', 0]],
+    'the relist counted a start for an adoption that runs',
+  );
 
-  // A walk without parts counts nothing and hands the compressed rows no tally.
+  // A walk without parts counts nothing and hands the compressed rows no tally. A default tally applies inside
+  // `compressedRowsOf`, so the case also reads the tally that reaches the row of each entry.
   recorded.length = 0;
   const tallies: unknown[] = [];
   const compressedRowsOf = provider.compressedRowsOf.bind(provider);
@@ -13990,8 +14008,23 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
     tallies.push(args[2]);
     return compressedRowsOf(...args);
   };
+  const rowTallies: [string, unknown][] = [];
+  const compressedRowOf = provider.compressedRowOf.bind(provider);
+  provider.compressedRowOf = (...args: unknown[]) => {
+    rowTallies.push([args[0] as string, args[3]]);
+    return compressedRowOf(...args);
+  };
   provider.allSessions(false, true);
   assert.deepEqual(tallies, [undefined], 'a walk without parts handed the compressed rows a tally');
+  assert.ok(
+    rowTallies.some(([twin]) => [...twins, heldTwin].includes(twin)),
+    'the walk without parts read the row of no compressed entry of the fixture',
+  );
+  assert.deepEqual(
+    rowTallies.filter(([, tally]) => tally !== undefined),
+    [],
+    'a walk without parts handed the row of a compressed entry a tally',
+  );
   assert.deepEqual(counts(), [], 'a walk without parts recorded a count of the build');
 });
 
