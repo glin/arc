@@ -6740,6 +6740,10 @@ const PRICINGS_PER_CODEX_PROJECTION = 1 + 3 + 1 + 2;
 // one quote for each of its two bands, and prices no category.
 const PRICINGS_PER_BANDED_TOOL_PROJECTION = 1 + 3 + 2;
 
+// The same session with its cost form built on read. The tool kind's two calls wait for that
+// read. The main part's call for its total and its three category calls remain.
+const PRICINGS_PER_BANDED_TOOL_PROJECTION_ON_READ = 1 + 3;
+
 // With a quote time, the warnings and the per-scope layout read the prices of the projection's own pass.
 test('a session cost projection prices each part once', () => {
   const toolKinds = (scale: number) => ({
@@ -6872,9 +6876,182 @@ test('a session cost projection prices each part once', () => {
     spy.mockClear();
     sessionCostProjection([bandedTool], false, { quotedAt });
     assert.equal(spy.mock.calls.length, PRICINGS_PER_BANDED_TOOL_PROJECTION);
+    // A form built on read prices no tool kind until its read. The read projects the session once more.
+    spy.mockClear();
+    const onRead = sessionCostProjection([bandedTool], false, { quotedAt, costForm: 'onRead' }).stats[0];
+    assert.equal(spy.mock.calls.length, PRICINGS_PER_BANDED_TOOL_PROJECTION_ON_READ);
+    spy.mockClear();
+    assert.deepEqual(
+      onRead.detailList?.cost?.tabs.map((tab) => tab.name),
+      ['Usage', 'Tools'],
+    );
+    assert.equal(spy.mock.calls.length, PRICINGS_PER_BANDED_TOOL_PROJECTION);
   } finally {
     spy.mockRestore();
   }
+});
+
+// A cost form built on read leaves every result of the projection equal, key order included.
+test('a session cost form built on read equals the built form', () => {
+  const quotedAt = Date.UTC(2026, 10, 15);
+  const kinds = (scale: number): SessionCostUsage['tools'] => ({
+    requests: 3 * scale,
+    kinds: {
+      'file read': {
+        requests: 2 * scale,
+        usage: tokenUsage({ requests: 2 * scale, input: 20_000 * scale, cacheRead: 400_000 * scale, output: 2_000 }),
+      },
+      search: {
+        requests: scale,
+        usage: tokenUsage({ requests: scale, input: 10_000, cacheRead: 100_000, output: 1_000 }),
+      },
+    },
+  });
+  const main = (over: Partial<SessionCostUsage> = {}): SessionCostUsage => ({
+    ...sonnetPart,
+    usage: tokenUsage({ requests: 8, input: 100_000, cacheRead: 2_000_000, output: 20_000 }),
+    ...over,
+  });
+  const child = (scopeId: string | undefined, over: Partial<SessionCostUsage> = {}): SessionCostUsage => ({
+    ...sonnetPart,
+    role: 'delegated',
+    ...(scopeId === undefined ? {} : { scopeId }),
+    usage: tokenUsage({ requests: 5, input: 30_000, cacheRead: 600_000, output: 6_000 }),
+    ...over,
+  });
+  // A main part with no category rows. Its recorded total takes no category breakdown.
+  const recorded = (dollars: number, over: Partial<SessionCostUsage> = {}): SessionCostUsage => ({
+    ...sonnetPart,
+    recordedCost: dollars,
+    costBasis: 'list',
+    usage: tokenUsage({ requests: 2, input: 1_000, output: 100 }),
+    ...over,
+  });
+  // Ten requests that read wait returns, most of the main agent's cost, as the wait warning needs.
+  const waitUsage = tokenUsage({ requests: 10, input: 1_000_000, cacheRead: 10_000_000, output: 200_000 });
+  const codex: SessionCostUsage = {
+    agent: 'codex',
+    role: 'main',
+    model: 'gpt-6.1-sol',
+    provider: 'openai',
+    contextWindow: 272_000,
+    contextBand: 'short',
+    inferenceClass: null,
+    serviceTier: null,
+    tools: { requests: 16, kinds: { ...kinds(2)!.kinds, wait: { requests: 10, usage: waitUsage } } },
+    waits: { requests: 10, timedOut: 2, usage: waitUsage },
+    usage: tokenUsage({ requests: 12, input: 1_200_000, cacheRead: 12_000_000, output: 240_000 }),
+  };
+  type Projection = ReturnType<typeof sessionCostProjection>;
+  const toolsTab = (projection: Projection) =>
+    projection.stats[0].detailList?.cost?.tabs.some((tab) => tab.name === 'Tools') ?? false;
+  const cases: {
+    name: string;
+    parts: SessionCostUsage[];
+    coverage?: Parameters<typeof sessionCostProjection>[1];
+    captured?: Parameters<typeof sessionCostProjection>[3];
+    // The fact the fixture holds, read from the built projection.
+    holds?: (built: Projection) => boolean | undefined;
+  }[] = [
+    {
+      name: 'tools and delegated scopes',
+      parts: [
+        main({ tools: kinds(2) }),
+        child('a', { tools: kinds(1) }),
+        child('b', { tools: kinds(1) }),
+        child(undefined),
+      ],
+      holds: (built) => toolsTab(built),
+    },
+    {
+      name: 'a cache-write warning',
+      // 200M 5-minute cache writes stay over the $5 floor at any rate above 2.5 cents per million.
+      parts: [
+        main(),
+        child('heavy', {
+          usage: tokenUsage({
+            requests: 6,
+            input: 20_000,
+            cacheWrite5m: 200_000_000,
+            cacheRead: 100_000,
+            output: 10_000,
+          }),
+        }),
+      ],
+      holds: (built) => built.stats[0].warnings?.some((warning) => warning.scope === 'delegated'),
+    },
+    {
+      name: 'a wait warning',
+      parts: [codex],
+      holds: (built) => built.stats[0].warnings?.some((warning) => warning.scope === 'wait'),
+    },
+    {
+      name: 'unavailable usage',
+      parts: [main(), main({ model: 'mystery-model-1' })],
+      holds: (built) => built.stats[0].detailList?.footer?.some((line) => line.includes('mystery-model-1')),
+    },
+    {
+      name: 'incomplete coverage',
+      parts: [main(), child('a', { tools: kinds(1) }), child('b')],
+      coverage: { main: false, delegated: true, delegatedScopeIds: new Set(['b']) },
+      holds: (built) => toolsTab(built),
+    },
+    { name: 'no tools', parts: [main()], holds: (built) => !toolsTab(built) },
+    {
+      name: 'tools without a kind under half a cent',
+      parts: [
+        recorded(0.004, { tools: { requests: 2, kinds: {} } }),
+        child(undefined, { recordedCost: 1, costBasis: 'list' }),
+      ],
+      holds: (built) => !toolsTab(built),
+    },
+    {
+      name: 'tools without a kind at half a cent',
+      parts: [
+        recorded(0.005, { tools: { requests: 2, kinds: {} } }),
+        child(undefined, { recordedCost: 1, costBasis: 'list' }),
+      ],
+      holds: (built) => toolsTab(built),
+    },
+    {
+      name: 'a cached input reads row at $0',
+      parts: [main({ usage: tokenUsage({ requests: 3, input: 40_000, output: 4_000 }) })],
+      holds: (built) =>
+        built.stats[0].detailList?.cost?.tabs[0].parts[0].rows.some((row) => row.label === 'Cached input reads'),
+    },
+    {
+      name: 'captured totals',
+      parts: [main({ tools: kinds(2) }), child('a')],
+      captured: {
+        main: { dollars: 3, partial: false },
+        delegated: { dollars: 1, partial: false },
+        combined: { dollars: 4, partial: false },
+      },
+    },
+    {
+      name: 'a session with no cost form',
+      parts: [recorded(2)],
+      holds: (built) => !('cost' in built.stats[0].detailList!),
+    },
+  ];
+  for (const { name, parts, coverage, captured, holds } of cases) {
+    const built = sessionCostProjection(parts, coverage, { quotedAt, costForm: 'built' }, captured);
+    const onRead = sessionCostProjection(parts, coverage, { quotedAt, costForm: 'onRead' }, captured);
+    const chip = onRead.stats[0];
+    assert.equal(chip.detail, built.stats[0].detail, `${name}: the detail text`);
+    assert.equal(chip.name, built.stats[0].name, `${name}: the name`);
+    const form = () => Object.getOwnPropertyDescriptor(chip.detailList, 'cost');
+    const formed = 'cost' in built.stats[0].detailList!;
+    assert.equal(typeof form()?.get, formed ? 'function' : 'undefined', `${name}: the form waits for its read`);
+    assert.equal(JSON.stringify(onRead), JSON.stringify(built), `${name}: the projection`);
+    if (formed) {
+      assert.ok(form()?.enumerable && 'value' in form()!, `${name}: the read keeps the form`);
+    }
+    assert.ok(!holds || holds(built) === true, `${name}: the fixture holds what its name says`);
+  }
+  // Without a quote time the projection builds the form at once.
+  const unquoted = sessionCostProjection([main({ tools: kinds(2) })], false, { costForm: 'onRead' }).stats[0];
+  assert.ok('value' in Object.getOwnPropertyDescriptor(unquoted.detailList, 'cost')!);
 });
 
 // Recorded Claude CLI totals retain request scale in child cost detail.
