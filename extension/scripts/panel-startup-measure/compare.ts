@@ -538,10 +538,12 @@ interface ExpectedCounts {
   foreignLaunches?: unknown;
 }
 
-// The floors of `--prove-scale`, from the expected counts of a generated fixture. The facts store holds one record for
-// each decoded compressed rollout, and the ledger holds one for each Claude parent, Claude child and plain workspace
-// Codex rollout. The panel lists a row for each compressed workspace rollout. A fixture with compressed rollouts also
-// needs a compressed load time of at least 1 millisecond, because a build that never counts that time reports 0.
+// The floors of `--prove-scale`, from the expected counts of a generated fixture. The facts measure counts the records
+// that the measured launch reads, in sum over its loads. One rollout can then count more than once. The floor of that
+// measure counts the compressed workspace and other-folder rollouts. The ledger holds one record for each Claude
+// parent, Claude child and plain workspace Codex rollout. The panel lists a row for each compressed workspace rollout.
+// A fixture with compressed rollouts also needs a compressed load time of at least 1 millisecond. A build that never
+// counts that time reports 0.
 export function scaleFloors(manifest: { generated?: { expected?: ExpectedCounts } }): Record<string, number> {
   const expected = manifest.generated?.expected ?? {};
   const sum = (...names: (keyof ExpectedCounts)[]) =>
@@ -590,8 +592,9 @@ export function scaleShortfalls(floors: Record<string, number>, runs: Record<Sid
   );
 }
 
-// The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete, when it
-// reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report. The note names each.
+// The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete. It is also
+// incomplete when it reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report.
+// The note names each reason. A runner note of only white space counts as no note.
 function runState(
   run: Pick<RunState, 'side' | 'commit' | 'run'>,
   result: RunResult,
@@ -600,7 +603,7 @@ function runState(
   margins: Margins,
 ): RunState {
   const reasons: string[] = [];
-  if (result.complete !== true) reasons.push(result.note ?? 'The run left no note.');
+  if (result.complete !== true) reasons.push(result.note?.trim() ? result.note : 'The run left no note.');
   for (const { measure, value, floor } of floors ? belowFloors(floors, result) : [])
     reasons.push(
       value === null
@@ -681,8 +684,8 @@ function failedStatus(output: string, error: unknown): void {
 }
 
 // Run one comparison from its command line arguments, and answer the exit status. The output directory holds no
-// `compare.md` or `compare.json` of an earlier comparison, so a comparison that fails leaves no report. Its error goes
-// to `status.md`.
+// `compare.md` or `compare.json` of an earlier comparison. An error also removes the two reports that this comparison
+// wrote, so a comparison that fails leaves no report. Its error goes to `status.md`.
 export async function runComparison(args: string[], dependencies: ComparisonDependencies = {}): Promise<number> {
   const index = args.indexOf('--output');
   const output = path.resolve(
@@ -692,6 +695,12 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     for (const name of ['compare.md', 'compare.json']) fs.rmSync(path.join(output, name), { force: true });
     return await compareBuilds(args, output, dependencies);
   } catch (error) {
+    for (const name of ['compare.md', 'compare.json'])
+      try {
+        fs.rmSync(path.join(output, name), { force: true });
+      } catch {
+        // The error of the comparison stays the one that the caller reports.
+      }
     failedStatus(output, error);
     throw error;
   }
@@ -794,14 +803,18 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
         ],
         path.join(output, `${side}${suffix}.log`),
       );
-      // The saved result is the one that the comparison reads. A run that the runner left incomplete saves the result
-      // with its incomplete state and note, also when the runner's own file says that the run is complete.
+      // The floors, the bounds and the margins are known before the first run, so the state of a run is known here.
+      const state = runState({ side, commit: refs[side], run: index + 1 }, repetition.result, floors, bounds, margins);
+      // The saved result is the one that the comparison reads. A run that the comparison counts as incomplete saves
+      // its result with `complete: false` and the note of its state. The runner's own file can say that the run is
+      // complete. Only a complete run saves a copy of that file.
       const saved = path.join(output, `${side}-result${suffix}.json`);
-      if (repetition.result.complete !== true) fs.writeFileSync(saved, JSON.stringify(repetition.result, null, 2));
+      if (!state.complete)
+        fs.writeFileSync(saved, JSON.stringify({ ...repetition.result, complete: false, note: state.note }, null, 2));
       else if (repetition.file) fs.copyFileSync(repetition.file, saved);
       // A warm-up can move the measured launch past midnight, so the date comes from the measured launch.
       utcDates.push(runDate(side, index + 1, repetition.result));
-      finished.push(runState({ side, commit: refs[side], run: index + 1 }, repetition.result, floors, bounds, margins));
+      finished.push(state);
       return repetition;
     };
     const repetitions = await runRepetitions({
