@@ -333,9 +333,9 @@ const GROWING_READ_ATTEMPTS = 4;
 
 // A backward page read of a file that grows while it reads. The reader holds one revision and the bytes it read
 // next to the read position. `grown` moves the held revision to `current` when the file keeps its device and inode,
-// grows, and those bytes read the same at `current`. A null anchor holds no proof, so the file must not move.
-// An empty anchor holds no bytes, so growth needs no compare. `held` gives the last revision that the reader
-// moved to.
+// grows, and those bytes read the same at `current`. It compares no other byte of the file.
+// A null anchor holds no bytes, so the file must keep the held revision. An empty anchor belongs to a read that
+// has read no bytes yet, so growth needs no compare. `held` gives the last revision that the reader moved to.
 function growingRangeReader(
   file: string,
   revision: FileRevision,
