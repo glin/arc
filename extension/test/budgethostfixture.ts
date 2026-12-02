@@ -109,6 +109,7 @@ let modules: {
   normalizeFsPath: (file: string) => string;
   POLL_BACKSTOP_WALK_MS: number;
   BUDGET_CLOCK: number;
+  rootNormalizer: (root: string) => (text: string) => string;
 };
 let workspace: BudgetWorkspace;
 let workerSource: (home: string, clock?: string) => string;
@@ -130,7 +131,7 @@ export async function initializeBudgetHost(coverage = false) {
   vi.stubEnv('ARC_HOME', path.join(root, 'arc'));
   vi.stubEnv('ARC_PROJECTS_ROOT', path.join(root, 'projects'));
   vi.stubEnv('ARC_CODEX_ROOT', path.join(root, 'sessions'));
-  const [{ budgetWorkspace, BUDGET_CLOCK }, host, worker, commits, repository, transcript, scheduler] =
+  const [{ budgetWorkspace, BUDGET_CLOCK }, host, worker, commits, repository, transcript, scheduler, generate] =
     await Promise.all([
       import('../src/budgetworkspace.ts'),
       import('../src/panelhost.ts'),
@@ -139,6 +140,7 @@ export async function initializeBudgetHost(coverage = false) {
       import('../src/gitcommits.ts'),
       import('../src/transcript.ts'),
       import('../src/scheduler.ts'),
+      import('../scripts/panel-startup-measure/generate.ts'),
     ]);
   modules = {
     PanelProvider: host.PanelProvider,
@@ -148,6 +150,7 @@ export async function initializeBudgetHost(coverage = false) {
     normalizeFsPath: transcript.normalizeFsPath,
     POLL_BACKSTOP_WALK_MS: scheduler.POLL_BACKSTOP_WALK_MS,
     BUDGET_CLOCK,
+    rootNormalizer: generate.rootNormalizer,
   };
   workspace = budgetWorkspace(root);
   const bundle = buildSync({
@@ -376,6 +379,91 @@ function replaceWorkspace(next: BudgetWorkspace): BudgetWorkspace {
   return previous;
 }
 
+// The JSON bytes of each own field of the provider, with each spelling of `root` as one token. Map and Set contents
+// count as arrays and a BigInt as a string. Every finite number writes as 0, so a clock value, a duration or a heap
+// reading moves no byte, while a collection that grows adds bytes. A repeated object of one field writes as "[seen]".
+// A field that throws joins `failures` with its error.
+function hostFieldBytes(provider: object, root: string): { bytes: Record<string, number>; failures: string[] } {
+  const normalize = modules.rootNormalizer(root);
+  const bytes: Record<string, number> = {};
+  const failures: string[] = [];
+  for (const name of Object.keys(provider)) {
+    const seen = new WeakSet();
+    try {
+      const text = JSON.stringify((provider as Record<string, unknown>)[name], (_key, value: unknown) => {
+        if (value === provider) return undefined;
+        if (typeof value === 'bigint') return value.toString();
+        if (typeof value === 'number') return Number.isFinite(value) ? 0 : value;
+        if (value && typeof value === 'object') {
+          if (seen.has(value)) return '[seen]';
+          seen.add(value);
+          if (value instanceof Map || value instanceof Set) return [...value];
+        }
+        return value;
+      });
+      bytes[name] = text === undefined ? 0 : Buffer.byteLength(normalize(text));
+    } catch (error) {
+      failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { bytes, failures };
+}
+
+interface HostBytesRow {
+  reason: string;
+  budget?: number;
+  margin?: number;
+  excluded?: true;
+}
+
+// A field above this many bytes for each added session needs a row.
+const HOST_BYTES_FLOOR = 64;
+const HOST_BYTES_TOTAL = 'all fields';
+
+// The bytes for each added session of each field and of the sum of the fields that no row excludes.
+function hostBytesGrowth(
+  low: Record<string, number>,
+  high: Record<string, number>,
+  added: number,
+  rows: Record<string, HostBytesRow>,
+): Record<string, number> {
+  const growth: Record<string, number> = {};
+  let total = 0;
+  for (const name of new Set([...Object.keys(low), ...Object.keys(high)])) {
+    growth[name] = ((high[name] ?? 0) - (low[name] ?? 0)) / added;
+    if (!rows[name]?.excluded) total += growth[name];
+  }
+  growth[HOST_BYTES_TOTAL] = total;
+  return growth;
+}
+
+// Names each field above its row, each field above the floor with no row, and each row that no field measures.
+function outsideHostBytes(growth: Record<string, number>, rows: Record<string, HostBytesRow>): string[] {
+  const failures: string[] = [];
+  for (const [name, row] of Object.entries(rows))
+    if (growth[name] === undefined)
+      failures.push(
+        `Host bytes row "${name}": no provider field measures it. The row says: ${row.reason} If the field was renamed or removed, rename or delete the row in scripts/test-budget.json.`,
+      );
+  for (const [name, bytes] of Object.entries(growth)) {
+    const row = rows[name];
+    const measured = Number(bytes.toFixed(2));
+    if (!row) {
+      if (bytes > HOST_BYTES_FLOOR)
+        failures.push(
+          `Field ${name}: ${measured} bytes for each added session, above the floor of ${HOST_BYTES_FLOOR} with no row in scripts/test-budget.json. The field keeps a copy for each session. If the copy is intended, add a row with a reason. If it is not intended, find the cause.`,
+        );
+      continue;
+    }
+    if (row.excluded) continue;
+    if (bytes > row.budget! + row.margin!)
+      failures.push(
+        `Field ${name}: ${measured} bytes for each added session, row "${name}" records ${row.budget} with margin ${row.margin}. The row says: ${row.reason} If the growth is intended, raise the row with a reason. If it is not intended, find the cause.`,
+      );
+  }
+  return failures;
+}
+
 interface HostCoverage {
   listed: number;
   events: Record<string, Map<string, number>>;
@@ -546,5 +634,9 @@ export {
   outsideBudget,
   activate,
   CHECKPOINT_WAIT_MS,
+  hostFieldBytes,
+  hostBytesGrowth,
+  outsideHostBytes,
+  HOST_BYTES_FLOOR,
 };
-export type { Counts, BudgetRow };
+export type { Counts, BudgetRow, HostBytesRow };
