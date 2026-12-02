@@ -737,14 +737,12 @@ export interface LoadedSpendSources {
   refused?: 'malformed' | 'incompatible';
 }
 
-// The saved set in `file`. A missing or unreadable file holds no set. `read` takes the size of the file after a read
-// that succeeded.
+// The saved set in `file`. A missing or unreadable file holds no set. `readTextWithSize` passes the size of the file
+// to `read`.
 export function loadSavedSpendSources(file: string, read?: (bytes: number) => void): LoadedSpendSources {
   let content: string;
   try {
-    const loaded = readTextWithSize(file);
-    content = loaded.text;
-    read?.(loaded.bytes);
+    content = readTextWithSize(file, read);
   } catch {
     return {};
   }
@@ -1869,7 +1867,7 @@ export interface DerivedCacheSources {
   legacy?: string;
   // Qualifies each entry's agent. Defaults to `sourceAgentOf`.
   agentOf?: (file: string) => AgentKind | null;
-  // Takes the size of the file that loaded, once, after its read and before its parse.
+  // `readTextWithSize` passes it the size of the file that loaded, before the parse.
   read?: (bytes: number) => void;
 }
 
@@ -1886,7 +1884,6 @@ export function loadDerivedCache(
   let source: 'current' | 'previous' | 'legacy' | undefined;
   try {
     let text = '';
-    let bytes = 0;
     for (const [name, candidate] of [
       ['current', file],
       ['previous', options.previous],
@@ -1894,7 +1891,7 @@ export function loadDerivedCache(
     ] as const) {
       if (candidate === undefined) continue;
       try {
-        ({ text, bytes } = readTextWithSize(candidate));
+        text = readTextWithSize(candidate, options.read);
         source = name;
         break;
       } catch (error) {
@@ -1902,7 +1899,6 @@ export function loadDerivedCache(
       }
     }
     if (source === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-    options.read?.(bytes);
     const parsed: unknown = JSON.parse(text);
     const loaded = empty();
     loaded.reuse = { reason: 'reused', source, checkpoint: 'missing' };

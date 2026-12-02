@@ -3223,6 +3223,22 @@ test('a ledger load passes the size of the ledger file once, and a missing ledge
   assert.deepEqual(sizes(folder), [Buffer.byteLength('{"files": "é')], 'a malformed ledger did not pass its size once');
 });
 
+test('a ledger load whose size callback throws still loads the whole ledger', () => {
+  const folder = dir();
+  saveSpendLedger(folder, 'one', [
+    spendRecord('first.jsonl', { size: 40, offset: 40 }),
+    spendRecord('second.jsonl', { size: 50, offset: 50 }),
+  ]);
+  let called = 0;
+  const loaded = loadSpendLedger(folder, 'one', () => {
+    called++;
+    throw new Error('callback failed');
+  });
+  assert.equal(called, 1);
+  assert.equal(loaded.files.length, 2, 'a callback that throws emptied the ledger');
+  assert.deepEqual(loaded, loadSpendLedger(folder, 'one'), 'a callback that throws changed the loaded ledger');
+});
+
 test('a ledger written before the display ledger was shared still loads whole', () => {
   const folder = dir();
   const whole = spendRecord('rescanned.jsonl', { size: 40, offset: 40 });

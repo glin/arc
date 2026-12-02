@@ -15613,7 +15613,7 @@ export class PanelProvider implements vscode.Disposable {
       const ledger = timedHostStep(this.performanceCounters, 'spendLedgerLoad', () =>
         loadSpendLedger(storageDir, workspace, (bytes) => (readBytes = bytes)),
       );
-      // A ledger that the read reached gives its size and its records, also when its parse failed.
+      // A ledger whose read and size reading succeeded gives its size and its records, also when its parse failed.
       if (readBytes !== null) {
         this.performanceCounters?.recordWork?.('storeReadBytes:spendLedger', readBytes);
         this.performanceCounters?.recordWork?.('storeReadRecords:spendLedger', ledger.files.length);
