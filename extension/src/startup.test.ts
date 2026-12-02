@@ -2504,6 +2504,22 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
       `- baseline baseline, run 1 of 1: incomplete. ${shortfall}`,
     ],
   );
+  // A saved note that holds the reason of a longer measure name still gets the shorter reason that the replay computes.
+  const detailed = path.join(output, 'ledger detail.json');
+  const savedRun = JSON.parse(fs.readFileSync(path.join(output, 'ledger', 'baseline-result-2.json'), 'utf8'));
+  fs.writeFileSync(detailed, JSON.stringify({ ...savedRun, note: `${shortfall} It reports no load.detail.` }));
+  const detailedReplay = path.join(output, 'ledger detail replay');
+  const detailedStatus = await runComparison(
+    [
+      ...['--results', detailed, path.join(output, 'ledger', 'candidate-result-2.json')],
+      ...['--output', detailedReplay, '--fixture', manifest, '--prove-scale', '--margin', 'load=2'],
+    ],
+    { installed: () => null },
+  );
+  assert.deepEqual(
+    [detailedStatus, fs.readFileSync(path.join(detailedReplay, 'compare.md'), 'utf8').split('\n\n')[1]],
+    [2, `Incomplete run: baseline baseline, run 1 of 1. ${shortfall} It reports no load.detail. It reports no load.`],
+  );
   // A run without a required measure names that measure in its line of the report and of the status.
   const unpassed = await compare('required', { side: 'baseline', run: 1, end: { ...read, passMs: Number.NaN } });
   const unpassedNote = 'It reports no passMs.';
