@@ -387,8 +387,8 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
     return !provider.codexPriming && !provider.pollInFlight;
   };
   // Waits for the host to go idle, then moves the clock a fixed distance, so every timer fires at one point of the script.
-  // With a `deadline`, it throws and names what still runs once real time passes it. It then also waits until the work
-  // that the last move started ends, with no further move.
+  // With a `deadline`, it throws and names what still runs once real time passes it, also right before it returns. It
+  // then also waits until the work that the last move started ends, with no further move.
   const settle = async (deadline?: bigint) => {
     const stepMs = 200;
     for (let advanced = 0; ;) {
@@ -399,7 +399,10 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
         continue;
       }
       if (!idle()) continue;
-      if (advanced === 10) return;
+      if (advanced === 10) {
+        checkDeadline(deadline);
+        return;
+      }
       vi.advanceTimersByTime(stepMs);
       // Discovery can take many passes, and each pass waits on one zero-length timer. Only quiet time counts.
       if (!provider.dispatchDiscoveryPending && !provider.dispatchSpendPending) advanced++;
@@ -545,6 +548,22 @@ function hostBytesGrowth(
   growth[HOST_BYTES_TOTAL] = total;
   growth[HOST_OBJECTS] = (high.objects - low.objects) / added;
   return growth;
+}
+
+// Records the budget and the margin of each row that a field measures from its growth, except an excluded row. The
+// object row takes its growth to two decimals and the margin of half an object. A byte row takes its growth rounded up
+// and a margin of 10 percent of its budget, at least the floor.
+function updateHostBytesRows(rows: Record<string, HostBytesRow>, growth: Record<string, number>): void {
+  for (const [name, row] of Object.entries(rows)) {
+    if (hostBytesExcluded(row) || !Object.hasOwn(growth, name)) continue;
+    if (name === HOST_OBJECTS) {
+      row.budget = Math.max(0, Number(growth[name].toFixed(2)));
+      row.margin = HOST_OBJECTS_MARGIN;
+      continue;
+    }
+    row.budget = Math.max(0, Math.ceil(growth[name]));
+    row.margin = Math.max(HOST_BYTES_FLOOR, Math.ceil(row.budget / 10));
+  }
 }
 
 const countable = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -758,6 +777,7 @@ export {
   CHECKPOINT_WAIT_MS,
   hostFieldBytes,
   hostBytesGrowth,
+  updateHostBytesRows,
   outsideHostBytes,
   HOST_BYTES_FLOOR,
   HOST_OBJECTS,
