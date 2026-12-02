@@ -2670,7 +2670,7 @@ test('a replayed comparison opens its report with its result', async () => {
   );
   assert.equal(
     fs.readFileSync(path.join(reused, 'status.md'), 'utf8'),
-    `The comparison failed and wrote no report: ${failures[0].message}\n`,
+    `The comparison failed: ${failures[0].message}\n`,
   );
   // A comparison that fails after it wrote its report removes that report, and leaves every other file.
   const late = tempDir('compare-late-failure');
