@@ -19926,10 +19926,12 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         const currentRevision = this.revisionOf(current);
+        // A reply that the file outgrew after the worker's last stat keeps the pages and asks again at the latest revision.
         const grewDuringRetainedRead = Boolean(
           updated &&
           updated.generation === generation &&
-          updated.value.kind === 'stale' &&
+          (updated.value.kind === 'stale' ||
+            (updated.value.kind === 'retained' && !acceptsProgressiveResult(updated, generation, currentRevision))) &&
           currentRevision.size > retainedRevision.size &&
           onlyGrew(retainedRevision, currentRevision),
         );

@@ -25136,6 +25136,76 @@ test('growth during selected retained-history enrichment preserves pages and adv
   });
 });
 
+// The first retained reply carries the revision of the worker's stat, and the file changes before the host's stat.
+test.each([
+  {
+    name: 'only grew',
+    change: (session: any) => ({ ...session, size: session.size + 1, mtimeMs: session.mtimeMs + 1 }),
+    keeps: true,
+  },
+  {
+    name: 'grew under another inode',
+    change: (session: any) => ({ ...session, size: session.size + 1, mtimeMs: session.mtimeMs + 1, ino: 3 }),
+    keeps: false,
+  },
+  {
+    name: 'shrank',
+    change: (session: any) => ({ ...session, size: session.size - 1, mtimeMs: session.mtimeMs + 1 }),
+    keeps: false,
+  },
+])(
+  'a retained reply whose file $name after the worker stat keeps the pages only for growth',
+  async ({ change, keeps }) => {
+    const requests: string[] = [];
+    let retainedAttempts = 0;
+    let provider: any;
+    provider = selectedWindowHarness(async (request, generation) => {
+      requests.push(request.kind);
+      const revision = provider.revisionOf(provider.session);
+      if (request.kind === 'retained') {
+        if (++retainedAttempts === 1) provider.session = change(provider.session);
+        return { generation, revision, value: { kind: 'retained', pages: request.pages } };
+      }
+      const result = windowResult(generation, revision);
+      assert.ok(result.value.kind === 'window');
+      result.value.appendFrom = provider.cache.get('selected.jsonl').revision;
+      return result;
+    });
+    const retainedTurn = { sessionId: 'selected', turnId: 'older', startedAt: 1 };
+    const pages = [{ turns: [retainedTurn], compactions: [], bytes: 40 }];
+    provider.structural = 'new-subagent-list';
+    const revision = provider.revisionOf(provider.session);
+    provider.cache.set('selected.jsonl', {
+      key: 'previous',
+      agentKey: '',
+      structuralKey: '',
+      revision,
+      read: { turns: [], compactions: [], readBytes: 10, turnLimitReached: false },
+      checkpoint: {} as ProgressiveCheckpoint,
+      bytes: 10,
+      checkpointBytes: 1,
+    });
+    provider.history.set('selected', loadedHistory(revision, pages));
+    provider.historyStructuralKeys.set('selected', 'old-subagent-list');
+
+    await provider.completeSelectedWindow('selected', 1);
+    await vi.waitFor(() => assert.equal(provider.selectionWork, null), { timeout: 5000 });
+
+    if (keeps) {
+      assert.deepEqual(requests, ['retained', 'window', 'retained'], 'the pages were not asked for again');
+      assert.deepEqual(
+        provider.history.get('selected')?.pages,
+        pages,
+        'growth after the worker stat dropped the pages',
+      );
+      assert.equal(provider.dropped, 0);
+    } else {
+      assert.equal(provider.history.has('selected'), false, 'a changed file kept the pages');
+      assert.equal(provider.dropped, 1);
+    }
+  },
+);
+
 // The window is not an append of the drawn window when it carries no append revision.
 test.each([
   { name: 'does not extend the drawn window and ends', appends: false, ends: true },
