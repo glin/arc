@@ -540,7 +540,8 @@ interface ExpectedCounts {
 
 // The floors of `--prove-scale`, from the expected counts of a generated fixture. The facts store holds one record for
 // each decoded compressed rollout, and the ledger holds one for each Claude parent, Claude child and plain workspace
-// Codex rollout. The panel lists a row for each compressed workspace rollout.
+// Codex rollout. The panel lists a row for each compressed workspace rollout. A fixture with compressed rollouts also
+// needs a compressed load time of at least 1 millisecond, because a build that never counts that time reports 0.
 export function scaleFloors(manifest: { generated?: { expected?: ExpectedCounts } }): Record<string, number> {
   const expected = manifest.generated?.expected ?? {};
   const sum = (...names: (keyof ExpectedCounts)[]) =>
@@ -551,12 +552,14 @@ export function scaleFloors(manifest: { generated?: { expected?: ExpectedCounts 
       return total + value;
     }, 0);
   const floor = (count: number) => Math.ceil((count * SCALE_SHARE_PERCENT) / 100);
+  const compressed = sum('compressedWorkspace', 'compressedOther');
   return {
-    'storeReadRecords:compressedFacts': floor(sum('compressedWorkspace', 'compressedOther')),
+    'storeReadRecords:compressedFacts': floor(compressed),
     'storeReadRecords:spendLedger': floor(
       sum('claudeParents', 'claudeChildren', 'codexWorkspace', 'codexToday', 'codexRunning', 'collisions'),
     ),
     compressedRows: floor(sum('compressedWorkspace')),
+    ...(compressed > 0 ? { compressedLoadMs: 1 } : {}),
   };
 }
 
@@ -568,19 +571,46 @@ export interface ScaleShortfall {
   floor: number;
 }
 
+// Each floor of `scaleFloors` that one run misses, with the value that the run reads, or null without the measure.
+function belowFloors(floors: Record<string, number>, result: RunResult): Omit<ScaleShortfall, 'side' | 'run'>[] {
+  const measures = measuresOf(result);
+  return Object.entries(floors).flatMap(([measure, floor]) => {
+    const value = measures.get(measure)?.value ?? null;
+    const read = value !== null && Number.isFinite(value) ? value : null;
+    return read === null || read < floor ? [{ measure, value: read, floor }] : [];
+  });
+}
+
 // Each run of each side below a floor of `scaleFloors`, or without its measure.
 export function scaleShortfalls(floors: Record<string, number>, runs: Record<Side, RunResult[]>): ScaleShortfall[] {
-  const out: ScaleShortfall[] = [];
-  for (const side of ['baseline', 'candidate'] as const)
-    runs[side].forEach((result, index) => {
-      const measures = measuresOf(result);
-      for (const [measure, floor] of Object.entries(floors)) {
-        const value = measures.get(measure)?.value ?? null;
-        const read = value !== null && Number.isFinite(value) ? value : null;
-        if (read === null || read < floor) out.push({ side, run: index + 1, measure, value: read, floor });
-      }
-    });
-  return out;
+  return (['baseline', 'candidate'] as const).flatMap((side) =>
+    runs[side].flatMap((result, index) =>
+      belowFloors(floors, result).map((shortfall) => ({ side, run: index + 1, ...shortfall })),
+    ),
+  );
+}
+
+// The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete, when it
+// reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report. The note names each.
+function runState(
+  run: Pick<RunState, 'side' | 'commit' | 'run'>,
+  result: RunResult,
+  floors: Record<string, number> | null,
+  bounds: Bounds,
+  margins: Margins,
+): RunState {
+  const reasons: string[] = [];
+  if (result.complete !== true) reasons.push(result.note ?? 'The run left no note.');
+  for (const { measure, value, floor } of floors ? belowFloors(floors, result) : [])
+    reasons.push(
+      value === null
+        ? `It reports no ${measure}, whose scale floor is ${floor}.`
+        : `${measure} reads ${value}, below its scale floor of ${floor}.`,
+    );
+  // Only the candidate takes the bounds.
+  const missing = missingMeasures(result, run.side === 'candidate' ? bounds : {}, margins);
+  if (missing.length) reasons.push(`It reports no ${missing.join(', ')}.`);
+  return { ...run, complete: !reasons.length, note: reasons.length ? reasons.join(' ') : null };
 }
 
 // The line of `compare.md` that gives each floor of `--prove-scale` and the smallest value of each side.
@@ -639,13 +669,39 @@ export function midnightNote(dates: RunDate[]): string | null {
   return null;
 }
 
-// Run one comparison from its command line arguments, and answer the exit status.
+// Write the error of a comparison to `status.md`. A failed write leaves the error as it is.
+function failedStatus(output: string, error: unknown): void {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
+  try {
+    fs.mkdirSync(output, { recursive: true });
+    fs.writeFileSync(path.join(output, 'status.md'), `The comparison failed and wrote no report: ${message}\n`);
+  } catch {
+    // The caller reports the error itself.
+  }
+}
+
+// Run one comparison from its command line arguments, and answer the exit status. The output directory holds no
+// `compare.md` or `compare.json` of an earlier comparison, so a comparison that fails leaves no report. Its error goes
+// to `status.md`.
 export async function runComparison(args: string[], dependencies: ComparisonDependencies = {}): Promise<number> {
+  const index = args.indexOf('--output');
+  const output = path.resolve(
+    (index >= 0 ? args[index + 1] : undefined) ?? path.join(os.tmpdir(), `arc-compare-${Date.now()}`),
+  );
+  try {
+    for (const name of ['compare.md', 'compare.json']) fs.rmSync(path.join(output, name), { force: true });
+    return await compareBuilds(args, output, dependencies);
+  } catch (error) {
+    failedStatus(output, error);
+    throw error;
+  }
+}
+
+async function compareBuilds(args: string[], output: string, dependencies: ComparisonDependencies): Promise<number> {
   const value = (flag: string) => {
     const index = args.indexOf(flag);
     return index >= 0 ? args[index + 1] : undefined;
   };
-  const output = path.resolve(value('--output') ?? path.join(os.tmpdir(), `arc-compare-${Date.now()}`));
   const installed = (dependencies.installed ?? installedCommit)();
   const bounds = boundsOf(args);
   const margins = marginsOf(args);
@@ -684,7 +740,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       ['baseline', baselineLabel, baselineResults[0]],
       ['candidate', candidateLabel, candidateResults[0]],
     ] as const)
-      finished.push({ side, commit: label, run: 1, complete: result.complete === true, note: result.note ?? null });
+      finished.push(runState({ side, commit: label, run: 1 }, result, floors, bounds, margins));
   } else {
     const manifest = value('--fixture');
     const candidate = value('--candidate');
@@ -738,16 +794,14 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
         ],
         path.join(output, `${side}${suffix}.log`),
       );
-      if (repetition.file) fs.copyFileSync(repetition.file, path.join(output, `${side}-result${suffix}.json`));
+      // The saved result is the one that the comparison reads. A run that the runner left incomplete saves the result
+      // with its incomplete state and note, also when the runner's own file says that the run is complete.
+      const saved = path.join(output, `${side}-result${suffix}.json`);
+      if (repetition.result.complete !== true) fs.writeFileSync(saved, JSON.stringify(repetition.result, null, 2));
+      else if (repetition.file) fs.copyFileSync(repetition.file, saved);
       // A warm-up can move the measured launch past midnight, so the date comes from the measured launch.
       utcDates.push(runDate(side, index + 1, repetition.result));
-      finished.push({
-        side,
-        commit: refs[side],
-        run: index + 1,
-        complete: repetition.result.complete === true,
-        note: repetition.result.note ?? null,
-      });
+      finished.push(runState({ side, commit: refs[side], run: index + 1 }, repetition.result, floors, bounds, margins));
       return repetition;
     };
     const repetitions = await runRepetitions({
@@ -777,8 +831,9 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     !shortfalls.length;
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
   const runCount = results ? 1 : repeat;
-  // The result line opens the report, and a line for each incomplete run follows it. The run order and the mark of a
-  // repetition whose sides read different clock days follow the table. The gate reads neither.
+  // The result line opens the report, and a line for each incomplete run follows it. Its note names what the runner
+  // reported, each floor of `--prove-scale` that the run misses and each measure that it lacks. The run order and the
+  // mark of a repetition whose sides read different clock days follow the table. The gate reads neither.
   const midnight = midnightNote(utcDates);
   const result = !complete
     ? [
@@ -822,7 +877,7 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       measures,
       missing,
       regressions,
-      scale: floors ? { floors, shortfalls } : null,
+      ...(floors ? { scale: { floors, shortfalls } } : {}),
       complete,
     },
     table,
