@@ -103,6 +103,8 @@ import {
   worktreeCreationCommand,
   receiptDispatchFixture,
   clockWriter,
+  largeClaudeTurns,
+  afterChunkReadPrelude,
 } from './turnfixtures';
 
 // Moves the receipt store directories past the recent-write margin of a clock that reads `now`. Each call uses a time that no
@@ -14453,6 +14455,135 @@ test('a window that grows during its read returns stale at the current revision'
   } finally {
     await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+type PageRevision = ReturnType<typeof revisionOf>;
+
+// A transcript of 60 large turns, the page input at its revision, and a record to append.
+function grownPageFixture(prefix: string) {
+  const directory = tempDir(prefix);
+  const file = path.join(directory, 'session.jsonl');
+  fs.writeFileSync(
+    file,
+    largeClaudeTurns()
+      .map((record) => JSON.stringify(record) + '\n')
+      .join(''),
+  );
+  const requested = revisionOf(fs.statSync(file, { bigint: true }));
+  const input: ProgressiveInput = {
+    session: { file, sessionId: 'session', agent: 'claude', ...requested },
+    folders: [],
+    children: [],
+    maxTurns: 40,
+    tailBytes: 1024,
+  };
+  const record = (text: string) =>
+    JSON.stringify({
+      type: 'user',
+      promptId: text,
+      timestamp: timestamp(500),
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    }) + '\n';
+  return { directory, file, requested, input, record };
+}
+
+const pagePrompts = (result: ProgressiveResult | null) =>
+  result?.value.kind === 'page' && result.value.page.kind === 'page'
+    ? result.value.page.turns.map((turn) => turn.prompt)
+    : result?.value.kind === 'page'
+      ? `page ${result.value.page.kind}`
+      : `value ${result?.value.kind}`;
+
+test('a page read keeps its page when the transcript grows during the read and after the read that made its cursor', async () => {
+  const fixture = grownPageFixture('panel-progressive-page-growth-');
+  const worker = new ProgressiveWorker(
+    afterChunkReadPrelude(
+      fixture.file,
+      `fs.appendFileSync(file, ${JSON.stringify(fixture.record('appended during the read'))});`,
+    ) + source,
+  );
+  try {
+    const first = await within(
+      worker.run({ kind: 'page', input: fixture.input, cursor: null }, 1, new AbortController().signal),
+      'the first page did not answer',
+    );
+    assert.ok(fs.statSync(fixture.file).size > fixture.requested.size, 'the prelude did not append');
+    assert.deepEqual(
+      pagePrompts(first),
+      Array.from({ length: 20 }, (_, index) => `turn ${40 + index}`),
+    );
+    assert.ok(first?.value.kind === 'page' && first.value.page.kind === 'page');
+    assert.ok(first.value.page.ownedRange.end <= fixture.requested.size);
+    assert.ok(first.value.page.cursor);
+    fs.appendFileSync(fixture.file, fixture.record('appended after the read'));
+    const second = await within(
+      worker.run(
+        { kind: 'page', input: fixture.input, cursor: first.value.page.cursor },
+        2,
+        new AbortController().signal,
+      ),
+      'the second page did not answer',
+    );
+    assert.deepEqual(
+      pagePrompts(second),
+      Array.from({ length: 20 }, (_, index) => `turn ${20 + index}`),
+    );
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+// Each action runs once in the worker, after the first chunk read of the page and before the next open of the file.
+test.each([
+  {
+    name: 'shrinks by its last record',
+    action: `const text = fs.readFileSync(file, 'utf8');
+      fs.truncateSync(file, Buffer.byteLength(text.slice(0, text.lastIndexOf('\\n', text.length - 2) + 1)));`,
+    changed: (before: PageRevision, after: PageRevision) => after.size < before.size,
+  },
+  {
+    name: 'is replaced by a longer copy',
+    action: `const copy = file + '.copy';
+      fs.writeFileSync(copy, fs.readFileSync(file, 'utf8') + RECORD);
+      fs.renameSync(copy, file);`,
+    changed: (before: PageRevision, after: PageRevision) => after.ino !== before.ino || after.dev !== before.dev,
+  },
+  {
+    name: 'is rewritten in place and grows',
+    action: `const bytes = Buffer.from(fs.readFileSync(file, 'utf8').replace(/x{64,}/g, (run) => 'y'.repeat(run.length)));
+      const descriptor = fs.openSync(file, 'r+');
+      try { fs.writeSync(descriptor, bytes, 0, bytes.length, 0); } finally { fs.closeSync(descriptor); }
+      fs.appendFileSync(file, RECORD);`,
+    changed: (before: PageRevision, after: PageRevision, text: string) =>
+      after.ino === before.ino && after.size > before.size && !text.includes('x'.repeat(64)),
+  },
+])('a page read answers stale when the transcript $name during the read', async ({ action, changed }) => {
+  const fixture = grownPageFixture('panel-progressive-page-change-');
+  const worker = new ProgressiveWorker(
+    afterChunkReadPrelude(
+      fixture.file,
+      `const RECORD = ${JSON.stringify(fixture.record('appended during the read'))}; ${action}`,
+    ) + source,
+  );
+  try {
+    const result = await within(
+      worker.run({ kind: 'page', input: fixture.input, cursor: null }, 1, new AbortController().signal),
+      'the page did not answer',
+    );
+    assert.ok(
+      changed(
+        fixture.requested,
+        revisionOf(fs.statSync(fixture.file, { bigint: true })),
+        fs.readFileSync(fixture.file, 'utf8'),
+      ),
+      'the action did not change the file',
+    );
+    assert.ok(['value stale', 'page stale'].includes(String(pagePrompts(result))), String(pagePrompts(result)));
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
   }
 });
 
