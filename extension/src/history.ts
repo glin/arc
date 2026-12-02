@@ -263,6 +263,8 @@ export interface SemanticHistoryOptions {
   revision?: (file: string) => FileRevision | null;
   signal?: AbortSignal;
   pause?: () => Promise<void>;
+  // Hears the revision that the reader of a plain page holds when the read returns its page.
+  heldRevision?: (revision: FileRevision) => void;
 }
 
 const CONTENT_ANCHOR_BYTES = 4096;
@@ -332,13 +334,14 @@ const GROWING_READ_ATTEMPTS = 4;
 // A backward page read of a file that grows while it reads. The reader holds one revision and the bytes it read
 // next to the read position. `grown` moves the held revision to `current` when the file keeps its device and inode,
 // grows, and those bytes read the same at `current`. A null anchor holds no proof, so the file must not move.
-// An empty anchor holds no bytes, so growth needs no compare.
+// An empty anchor holds no bytes, so growth needs no compare. `held` gives the last revision that the reader
+// moved to.
 function growingRangeReader(
   file: string,
   revision: FileRevision,
   anchor: ContentAnchor | null,
   revisionOfFile: (file: string) => FileRevision | null,
-): { read: BackwardRangeReader; grown: (current: FileRevision) => boolean } {
+): { read: BackwardRangeReader; grown: (current: FileRevision) => boolean; held: () => FileRevision } {
   let held = revision;
   let heldAnchor = anchor;
   const grown = (current: FileRevision): boolean => {
@@ -362,7 +365,7 @@ function growingRangeReader(
       if (!current || !grown(current)) return null;
     }
   };
-  return { read, grown };
+  return { read, grown, held: () => held };
 }
 
 function anchorFor(
@@ -1047,6 +1050,7 @@ function* scanSemanticHistoryPage<State>(
     if (selectedRanges.size !== turns.length) {
       throw new Error('A semantic page contained a duplicate source range');
     }
+    if (growth) options.heldRevision?.(growth.held());
     return {
       kind: 'page',
       page: {

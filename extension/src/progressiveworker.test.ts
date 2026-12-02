@@ -14613,6 +14613,32 @@ test.each([
   }
 });
 
+test('a page read answers stale when the transcript grows during the read and is cut below that growth after it', async () => {
+  const fixture = grownPageFixture('panel-progressive-page-cut-');
+  const appended = fixture.record('appended during the read');
+  const cut = fixture.requested.size + Math.floor(Buffer.byteLength(appended) / 2);
+  const marker = source.match(/const after = revisionOf\d*\(file\);/)?.[0];
+  assert.ok(marker);
+  // The prelude appends after the first chunk read, and the cut runs after the last range read, before the final stat.
+  const worker = new ProgressiveWorker(
+    afterChunkReadPrelude(fixture.file, `fs.appendFileSync(file, ${JSON.stringify(appended)});`) +
+      source.replace(marker, `require('node:fs').truncateSync(file, ${cut}); ${marker}`),
+  );
+  try {
+    const result = await within(
+      worker.run({ kind: 'page', input: fixture.input, cursor: null }, 1, new AbortController().signal),
+      'the page did not answer',
+    );
+    const after = revisionOf(fs.statSync(fixture.file, { bigint: true }));
+    assert.equal(after.size, cut, 'the cut did not run');
+    assert.ok(after.size > fixture.requested.size);
+    assert.equal(pagePrompts(result), 'value stale');
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test('loaded history requires an exact revision or append proof from that revision', () => {
   const previous = { size: 10, mtimeMs: 10, dev: 1, ino: 2 };
   const result: ProgressiveResult = {

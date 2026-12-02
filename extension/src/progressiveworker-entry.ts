@@ -973,6 +973,8 @@ let bodyDrained: Array<() => void> = [];
 // answers stale with `interrupted`.
 let bodyReleases = 0;
 const requestBodies = new WeakMap<AbortSignal, { body: CompressedBody; releases: number }>();
+// The revision that the reader of each plain page request held when it returned its page, by the signal of the request.
+const pageHeldRevisions = new WeakMap<AbortSignal, FileRevision>();
 // Every host release in arrival order, the last release of each file, and the release count that each request read
 // when it arrived, by its signal. A request whose file the host released after it arrived drops the body it decoded.
 let releaseSequence = 0;
@@ -2718,20 +2720,21 @@ async function execute(
           opening: () => compressed.opening,
         }
       : {};
+    const heldRevision = (revision: FileRevision) => pageHeldRevisions.set(signal, revision);
     const result =
       session.agent === 'claude'
         ? await readClaudeHistoryPageAsync(
             session.file,
             session.sessionId,
             request.cursor as ClaudeHistoryCursor | null,
-            { signal, targetTurns: 20 },
+            { signal, targetTurns: 20, heldRevision },
             options,
           )
         : await readCodexHistoryPageAsync(
             session.file,
             session.sessionId,
             request.cursor as CodexHistoryCursor | null,
-            { signal, targetTurns: 20, ...bodyOptions },
+            { signal, targetTurns: 20, heldRevision, ...bodyOptions },
             options,
           );
     if (result.kind === 'page') bindCommitSources(result.page.turns, session.file, sourceStamp);
@@ -3779,7 +3782,8 @@ async function handleMessage(message: {
       !isCompressedRollout(file) &&
       after !== null &&
       after.size > before.size &&
-      onlyGrew(before, after);
+      onlyGrew(before, after) &&
+      onlyGrew(pageHeldRevisions.get(controller.signal) ?? null, after);
     const result: ProgressiveResult = {
       generation: message.generation,
       revision: metadataPrefix ? before : after,
