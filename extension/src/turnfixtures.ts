@@ -1526,6 +1526,57 @@ export function runningSdkTranscript(
   ];
 }
 
+// A finished Claude transcript of `turns` turns with the prompts `turn 0` onward. Each answer holds more than 64 KiB of
+// text, so 21 turns span more than 1 MiB and one older page reads at least two 1 MiB chunks.
+export function largeClaudeTurns(turns = 60): object[] {
+  const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+  return Array.from({ length: turns }, (_, index) => [
+    {
+      type: 'user',
+      promptId: `p${index}`,
+      timestamp: at(2 * index),
+      message: { role: 'user', content: [{ type: 'text', text: `turn ${index}` }] },
+    },
+    {
+      type: 'assistant',
+      timestamp: at(2 * index + 1),
+      message: {
+        role: 'assistant',
+        id: `m${index}`,
+        model: 'claude-opus-5',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: `answer ${index} ${'x'.repeat(64 * 1024)}` }],
+      },
+    },
+  ]).flat();
+}
+
+// Worker source text to put before the worker source. It runs `action` once, at the first open of `file` after a read
+// of 1 MiB returns, and before that open. `action` is JavaScript with `fs` and `file` in scope.
+export function afterChunkReadPrelude(file: string, action: string): string {
+  return `{
+    const fs = require('node:fs');
+    const file = ${JSON.stringify(file)};
+    const readSync = fs.readSync;
+    const openSync = fs.openSync;
+    let armed = false;
+    let done = false;
+    fs.readSync = function (...args) {
+      const count = readSync.apply(this, args);
+      if (args[3] === 1024 * 1024) armed = true;
+      return count;
+    };
+    fs.openSync = function (target, ...rest) {
+      if (armed && !done && String(target) === file) {
+        done = true;
+        ${action}
+      }
+      return openSync.call(this, target, ...rest);
+    };
+  }
+`;
+}
+
 export const powershellDispatchCommand =
   "$runPath='C:/fixtures/arc/.claude/ship-logs/2026-09-30-rail-head-phase3-132913-758280594ce0090c'\n" +
   "python C:/tools/dispatch.py --runner claude --model claude-opus-5-5 --effort high --cwd 'C:/fixtures/arc/.claude/worktrees/2026-09-30-rail-head-phase3-132913-758280594ce0090c' --prompt (Join-Path $runPath 'implementation-prompt.md') --log (Join-Path $runPath 'implementation.log') --name rail-head-phase3-implement --add-dir C:/fixtures/arc --notify-thread 01a0eea1-3eec-7832-affb-83676f62b6a0 --arc-dispatch | Tee-Object -FilePath (Join-Path $runPath 'implementation-launch.txt')";
