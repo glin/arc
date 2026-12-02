@@ -39,12 +39,18 @@
   "hostBytes": {
     "all fields": {
       "reason": "The sum of every provider field that no row excludes. A rise means some field keeps more for each session.",
-      "budget": 28791,
-      "margin": 2880
+      "budget": 27485,
+      "margin": 2749
+    },
+    "distinct objects": {
+      "reason": "The objects that all provider fields reach together, each counted once. A rise means some field holds new objects for each session, such as copies of rows that another field holds.",
+      "unit": "objects",
+      "budget": 87.01,
+      "margin": 0.5
     },
     "compressedFacts": {
       "reason": "The display form of each compressed rollout entry. A rise means the host keeps more than the display form, such as the full entry with its spend state.",
-      "budget": 3413,
+      "budget": 3415,
       "margin": 342
     },
     "compressedRollouts": {
@@ -59,27 +65,27 @@
     },
     "compressedRowsHeld": {
       "reason": "The session row of each compressed entry that the last list gave.",
-      "budget": 390,
+      "budget": 391,
       "margin": 64
     },
     "catalog": {
       "reason": "The row of each listed session in the held catalog.",
-      "budget": 283,
+      "budget": 285,
       "margin": 64
     },
     "authoritativeCatalog": {
       "reason": "The row of each listed session in the accepted list.",
-      "budget": 283,
+      "budget": 285,
       "margin": 64
     },
     "sessionParentCatalog": {
       "reason": "The catalog rows that the last parent index read.",
-      "budget": 283,
+      "budget": 285,
       "margin": 64
     },
     "spendSourceRows": {
       "reason": "The catalog rows that the last spend source signature signed.",
-      "budget": 283,
+      "budget": 285,
       "margin": 64
     },
     "sessionRows": {
@@ -124,23 +130,23 @@
     },
     "sessionSpendSourceIndex": {
       "reason": "The spend sources by session, file and project.",
-      "budget": 816,
-      "margin": 82
+      "budget": 498,
+      "margin": 64
     },
     "lifetimeRail": {
       "reason": "The lifetime session list figures of each session with spend.",
-      "budget": 2710,
-      "margin": 271
+      "budget": 2711,
+      "margin": 272
     },
     "lifetimeFigures": {
       "reason": "The lifetime priced figures of each session with spend.",
-      "budget": 5102,
+      "budget": 5103,
       "margin": 511
     },
     "lifetimeDisplayPick": {
       "reason": "The spend display records that the last lifetime pick chose, one for each session with spend.",
-      "budget": 2140,
-      "margin": 214
+      "budget": 2141,
+      "margin": 215
     },
     "lifetimeRead": {
       "reason": "The lifetime session list facts that the last outcomes read.",
@@ -164,27 +170,27 @@
     },
     "selectionBasis": {
       "reason": "The state that the last computation of every listed session read, which holds the catalog and the facts of each session.",
-      "budget": 698,
+      "budget": 700,
       "margin": 70
     },
     "quietBasis": {
       "reason": "The state that the last quiet refresh read, which holds the catalog and the facts of each session.",
-      "budget": 799,
-      "margin": 80
+      "budget": 801,
+      "margin": 81
     },
     "sessionPageIndex": {
       "reason": "The session page index over the accepted catalog, with rows, identities and sources of each session.",
-      "budget": 1161,
-      "margin": 117
+      "budget": 912,
+      "margin": 92
     },
     "resolvedQueryContext": {
       "reason": "The query context of the last accepted catalog, with the identity of each session.",
-      "budget": 352,
+      "budget": 354,
       "margin": 64
     },
     "sessionQueryRevisionHeld": {
       "reason": "The revision texts of the last session query, which sign each listed session.",
-      "budget": 409,
+      "budget": 156,
       "margin": 64
     },
     "sourceEnumerations": {
@@ -199,12 +205,12 @@
     },
     "membershipCoverage": {
       "reason": "The sessions and paths that the accepted membership covers.",
-      "budget": 568,
+      "budget": 314,
       "margin": 64
     },
     "enumeratedMembers": {
       "reason": "The paths of every enumerated session file.",
-      "budget": 464,
+      "budget": 210,
       "margin": 64
     }
   },
