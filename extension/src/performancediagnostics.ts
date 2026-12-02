@@ -899,6 +899,7 @@ export class PanelPerformanceCounters {
   // The timer of the settled readings, the reader of the owner, and the sessions at the first `completeRender`.
   private settledTimer: ReturnType<typeof setTimeout> | null = null;
   private settledSource: (() => StartupSettledSource) | null = null;
+  private hostMapsSource: (() => Record<string, number>) | null = null;
   private sessionsAtCompleteRender: number | null = null;
   private disposed = false;
   // The counter, total and longest wait names of each worker message kind.
@@ -995,6 +996,12 @@ export class PanelPerformanceCounters {
   // `completeRender` and when the settled readings fire.
   readSettledFrom(source: () => StartupSettledSource): void {
     this.settledSource = source;
+  }
+
+  // The owner passes the reader of the entry counts of its host maps. Each snapshot calls it and sets the gauge
+  // `hostMapEntries:<name>` of each name. A reader that throws leaves the gauges as they were.
+  readHostMapsFrom(source: () => Record<string, number>): void {
+    this.hostMapsSource = source;
   }
 
   // The first `completeRender` arms one timer. When it fires, it reads the host heap as `heapMiB.settled` and writes
@@ -1556,6 +1563,17 @@ export class PanelPerformanceCounters {
     }
   }
 
+  private readHostMaps(): void {
+    if (!this.hostMapsSource) return;
+    let sizes: Record<string, number>;
+    try {
+      sizes = this.hostMapsSource();
+    } catch {
+      return;
+    }
+    for (const [name, entries] of Object.entries(sizes)) this.recordGauge(`hostMapEntries:${name}`, entries);
+  }
+
   // Counts each ledger save attempt. The work counters `spendLedgerSaveHostMs`, `spendLedgerSaveBytes` and
   // `spendLedgerSaveFailures` add its rounded host time, its bytes and its failure, and each one appears at its first
   // nonzero value. The gauge `spendLedgerSaveSliceMaxMs` holds the longest slice of any save.
@@ -1571,6 +1589,7 @@ export class PanelPerformanceCounters {
   }
 
   snapshot(): PerformanceCounterSnapshot {
+    this.readHostMaps();
     return {
       discovery: { ...this.discovery },
       sourceId: this.sourceId,

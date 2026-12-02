@@ -136,6 +136,8 @@ export const REPORT_ONLY = new Set([
 ]);
 // The gauges of the largest posted size of a worker message, by kind.
 const WORKER_MESSAGE_BYTES_PREFIX = 'workerMessageBytesMax:';
+// The gauges of the entry counts of the host maps, by map.
+const HOST_MAP_ENTRIES_PREFIX = 'hostMapEntries:';
 export const REPORT_ONLY_PREFIXES = [
   'refreshMs:',
   'refreshMaxMs:',
@@ -150,6 +152,7 @@ export const REPORT_ONLY_PREFIXES = [
   'workerMessageWaitMaxMs:',
   WORKER_MESSAGE_BYTES_PREFIX,
   ...STORE_READ_PREFIXES,
+  HOST_MAP_ENTRIES_PREFIX,
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -164,6 +167,7 @@ function kindOf(name: string): Kind {
     name.startsWith('processStart:') ||
     name.startsWith(STARTUP_HEAP_PREFIX) ||
     name.startsWith('storeReadRecords:') ||
+    name.startsWith(HOST_MAP_ENTRIES_PREFIX) ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
     : BYTES.has(name) || name.startsWith(WORKER_MESSAGE_BYTES_PREFIX) || name.startsWith('storeReadBytes:')
