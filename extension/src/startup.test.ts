@@ -3394,6 +3394,7 @@ test('the counters that name why walks and passes ran reach the measures as repo
         'discoveryRequest:walked': 5,
         'poll:quiet': 30,
         'poll:quietMiss:basis': 2,
+        'catalogBuild:orderedRows': 40,
         catalogWalk: 12,
       },
     },
@@ -3412,6 +3413,7 @@ test('the counters that name why walks and passes ran reach the measures as repo
     ['discoveryRequest:walked', 5],
     ['poll:quiet', 30],
     ['poll:quietMiss:basis', 2],
+    ['catalogBuild:orderedRows', 40],
   ] as const) {
     const row = report.find((measure) => measure.name === name);
     assert.ok(row, `the report has no ${name} row`);
@@ -13477,8 +13479,30 @@ test.each(['unresolved scope', 'reused catalog', 'targeted catalog'])(
   },
 );
 
+// The parts of a catalog enumeration that sum to its time. `openings` holds the four opening readers.
+const ENUMERATION_PARTS = [
+  'listing',
+  'stats',
+  'openings',
+  'prompts',
+  'build',
+  ...[
+    'claude-walk',
+    'codex-rows',
+    'sources',
+    'compressed-rows',
+    'prune',
+    'order',
+    'collisions',
+    'membership',
+    'reuse',
+    'named',
+  ].map((part) => `build:${part}`),
+];
+
 // A walk records the directory reads, file stats, opening reads and prompt checks of the catalog enumeration as parts of
-// its time, and the catalog build as the rest. A controlled clock moves only inside each part.
+// its time, and each section of the catalog build as a `build:` part. A controlled clock moves only inside each part, so
+// the rest of the build holds nothing.
 test('a catalog walk records each part of the enumeration time, and the parts sum to the enumeration', async () => {
   let clock = 0;
   const advance = (ms: number) => {
@@ -13588,6 +13612,8 @@ test('a catalog walk records each part of the enumeration time, and the parts su
       metaOf: (file: string, stat: () => unknown, inFolders: (cwd: string) => boolean) => unknown,
       statOf: (file: string) => unknown,
     ) => {
+      // The rows of the listing, outside its stats and opening reads.
+      advance(17);
       // As the listing does, each rollout pays one stat at most, and the opening lookup receives that stat.
       const statOnce = (file: string) => {
         let held: unknown;
@@ -13615,8 +13641,36 @@ test('a catalog walk records each part of the enumeration time, and the parts su
       advance(13);
       return [];
     },
+    // The trims of the held caches run once for the stats and once for the openings.
+    staleMetas: () => {
+      advance(19);
+      return [];
+    },
+    reconcileSessionCollisions: (...args: Parameters<typeof reconcileSessionCollisions>) => {
+      advance(37);
+      return reconcileSessionCollisions(...args);
+    },
+    sessionCoverageMember: (session: SessionFile) => {
+      advance(1);
+      return sessionCoverageMember(session);
+    },
   });
   provider.codexColdReads = null;
+  provider.compressedRowsOf = () => {
+    advance(23);
+    return [];
+  };
+  provider.subagentDirectories = {
+    sweep() {
+      advance(29);
+    },
+  };
+  // Each comparison of the order reads the activity of two rows.
+  const activityOf = provider.activityFor.bind(provider);
+  provider.activityFor = (session: SessionFile) => {
+    advance(1);
+    return activityOf(session);
+  };
   const readFakeCodexOpening = (_file: string, onRead?: () => void) => {
     advance(6);
     readerOpens('codex', onRead);
@@ -13645,13 +13699,35 @@ test('a catalog walk records each part of the enumeration time, and the parts su
 
   await provider.refresh(true);
 
-  const parts = ['listing', 'stats', 'openings', 'prompts', 'build'];
+  const partsOf = () =>
+    Object.fromEntries(ENUMERATION_PARTS.map((part) => [part, refreshes.get(`catalog-enumeration:${part}`)]));
+  const walked = partsOf();
+  const ordered = walked['build:order']?.[0] ?? 0;
+  const members = walked['build:membership']?.[0] ?? 0;
+  assert.ok(ordered > 0 && members > 0, 'the order or the membership of the walk was not timed');
   assert.deepEqual(
-    Object.fromEntries(parts.map((part) => [part, refreshes.get(`catalog-enumeration:${part}`)])),
-    { listing: [9], stats: [6], openings: [36], prompts: [11], build: [13] },
+    walked,
+    {
+      listing: [9],
+      stats: [6],
+      openings: [36],
+      prompts: [11],
+      build: [0],
+      // The Claude spend-source census runs in the steps of the walk.
+      'build:claude-walk': [13],
+      'build:codex-rows': [17],
+      'build:sources': [38],
+      'build:compressed-rows': [23],
+      'build:prune': [29],
+      'build:order': [ordered],
+      'build:collisions': [37],
+      'build:membership': [members],
+      'build:reuse': [0],
+      'build:named': [0],
+    },
     'a part of the walk was not timed, or its time went to another part',
   );
-  assert.deepEqual(refreshes.get('catalog-enumeration'), [75]);
+  assert.deepEqual(refreshes.get('catalog-enumeration'), [219 + ordered + members]);
   const sources = ['parents', 'codex', 'collisions', 'children'];
   assert.deepEqual(
     Object.fromEntries(sources.map((source) => [source, refreshes.get(`catalog-enumeration:openings:${source}`)])),
@@ -13699,32 +13775,113 @@ test('a catalog walk records each part of the enumeration time, and the parts su
   provider.walkedChildSources = lastCensusRows;
   await provider.refresh(true);
   assert.equal(censusLastRows, lastCensusRows, 'the walk did not pass the rows of the last census');
+  const sumOfParts = () =>
+    ENUMERATION_PARTS.reduce((sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)!.at(-1)!, 0);
   assert.equal(
-    parts.reduce((sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)![0], 0),
-    refreshes.get('catalog-enumeration')![0],
+    sumOfParts(),
+    refreshes.get('catalog-enumeration')!.at(-1),
     'the parts do not sum to the enumeration time',
   );
 
   // The file stats of a refresh that reuses the held catalog, of a refresh that names files, and of a selected-only
-  // refresh each check the selected file again, and each counts under the stats part.
+  // refresh each check the selected file again, and each counts under the stats part. The order of the held rows counts
+  // under the part of its branch.
   provider.showing = claude.sessionId;
   const statsOf = async (refresh: () => Promise<void>) => {
     refreshes.clear();
     await refresh();
     return refreshes.get('catalog-enumeration:stats');
   };
+  const heldBranch = (part: 'reuse' | 'named') => {
+    const { build, ...rest } = partsOf();
+    assert.deepEqual(build, [0], `the ${part} branch left time in the rest of the build`);
+    assert.ok(rest[`build:${part}`]![0] > 0, `the ${part} branch was not timed`);
+    assert.equal(sumOfParts(), refreshes.get('catalog-enumeration')![0], `the parts of the ${part} branch do not sum`);
+  };
   assert.deepEqual(
     await statsOf(() => provider.refresh(true, true)),
     [8],
     'the stat of a refresh that reuses the held catalog was not timed',
   );
+  heldBranch('reuse');
   provider.targetedRefreshPaths = [claude.file];
   assert.deepEqual(await statsOf(() => provider.refresh(true, true)), [8], 'the stat of a named file was not timed');
+  heldBranch('named');
   provider.targetedRefreshPaths = null;
   assert.deepEqual(
     await statsOf(() => provider.refresh(true, false, false, true)),
     [8],
     'the stat of a selected-only refresh was not timed',
+  );
+});
+
+// Two child transcripts that share one session ID and three stored compressed entries size the build sections of a walk.
+test('a catalog walk counts once the collision inputs, the compressed row stats and the ordered rows of its build', async () => {
+  const twins = ['a', 'b', 'c'].map((id) => `rollout-${id}.jsonl.zst`);
+  let rolloutStats = 0;
+  const children: SessionFile[] = ['one', 'two'].map((name) => ({
+    agent: 'claude',
+    file: `${name}/subagents/agent.jsonl`,
+    sessionId: 'shared',
+    cwd: 'project',
+    size: 1,
+    mtimeMs: 1,
+    childTranscript: true,
+  }));
+  const { provider, codex } = bumpedCatalogHarness({
+    isHiddenThread,
+    isAgentRun,
+    readRolloutStat: () => {
+      rolloutStats++;
+      return null;
+    },
+    enumerateClaudeChildSources: () => ({
+      sessions: children,
+      files: children.map((child) => child.file),
+      directories: [],
+      status: 'complete',
+      uncertain: [],
+    }),
+    codexSessionFiles: () => ({
+      walked: [codex.file],
+      sessions: [codex],
+      subagents: [],
+      sources: [],
+      enumeration: { status: 'complete', files: [codex.file], uncertain: [], compressed: twins },
+      admission: 'complete',
+      admissionGaps: {},
+    }),
+  });
+  provider.codexColdReads = null;
+  for (const [index, twin] of twins.entries())
+    provider.compressedFacts.set(twin, {
+      file: twin,
+      size: 1,
+      mtimeMs: 1,
+      threadId: `thread-${index}`,
+      opening: { sessionId: `thread-${index}`, cwd: 'project' },
+    });
+  const recorded: [string, number][] = [];
+  provider.performanceCounters = {
+    ...provider.performanceCounters,
+    recordWork: (name: string, count = 1) => recorded.push([name, count]),
+  };
+
+  await provider.refresh(true);
+
+  assert.equal(rolloutStats, 3, 'the fixture did not stat each compressed entry once');
+  assert.deepEqual(
+    recorded.filter(([name]) => name.startsWith('catalogBuild:')).sort(),
+    [
+      // The two children of the census.
+      ['catalogBuild:collisionObservations', 2],
+      // One Claude parent, the two children and one rollout.
+      ['catalogBuild:collisionFiles', 4],
+      ['catalogBuild:compressedRowStats', 3],
+      // One Claude parent and one rollout. A compressed entry whose stat fails lists no row.
+      ['catalogBuild:orderedRows', 2],
+    ].sort(),
+    'a count of the build was wrong, or was recorded other than once',
   );
 });
 
@@ -14850,11 +15007,9 @@ test('the yields of a sliced walk count under the listing part, and the parts su
   await refresh;
   assert.ok(pausedMs() > 0, 'the walk never stopped');
   assert.equal(refreshes.get('catalog-enumeration:listing'), pausedMs(), 'the yields went to another part');
+  assert.ok(refreshes.get('catalog-enumeration:build:claude-walk')! > 0, 'the slices of the walk were not timed');
   assert.equal(
-    ['listing', 'stats', 'openings', 'prompts', 'build'].reduce(
-      (sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)!,
-      0,
-    ),
+    ENUMERATION_PARTS.reduce((sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)!, 0),
     refreshes.get('catalog-enumeration'),
     'the parts do not sum to the enumeration time',
   );

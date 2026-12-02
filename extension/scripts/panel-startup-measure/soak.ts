@@ -313,14 +313,15 @@ export const OPENING_READ_COUNTERS = [
   'openingsRead:children',
 ] as const;
 
-// The work counters that name why a walk or a discovery pass ran, and whether a poll ran a refresh. Each one appears only
-// when the snapshot holds it.
+// The work counters that name why a walk or a discovery pass ran, whether a poll ran a refresh, and the inputs that size
+// the sections of the catalog build. Each one appears only when the snapshot holds it.
 export const CAUSE_COUNTER_PREFIXES = [
   'walk:',
   'discoveryRequest:',
   'acceptedUnsettled',
   'compressedNames:',
   'poll:quiet',
+  'catalogBuild:',
 ] as const;
 
 // The work counters of the repository scope reads and of the process starts on the host thread. `repositoryScope:` and

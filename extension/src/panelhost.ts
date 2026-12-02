@@ -836,10 +836,26 @@ import { panelShell } from './paneldevelopment';
 // The members of the built-in Git extension's API, version 1, that Arc reads.
 // The wall time of each part of one catalog enumeration that the counters time on their own, in milliseconds.
 // `time` adds the duration of one call to its part. A call inside another timed call adds nothing.
+// `build` adds the duration of one build section less the time that the parts inside it added. A build section inside
+// another timed call adds nothing.
 interface CatalogEnumerationParts {
-  ms: Record<ListingPart | 'prompts', number>;
+  ms: Record<ListingPart | 'prompts' | `build:${CatalogBuildPart}`, number>;
   time: ListingTimer;
+  build: <T>(part: CatalogBuildPart, run: () => T) => T;
 }
+
+// The synchronous sections of the catalog build that the counters time on their own.
+type CatalogBuildPart =
+  | 'claude-walk'
+  | 'codex-rows'
+  | 'sources'
+  | 'compressed-rows'
+  | 'prune'
+  | 'order'
+  | 'collisions'
+  | 'membership'
+  | 'reuse'
+  | 'named';
 
 // The prompt admission work of a discovery request. `discoveryWaitMs` adds the time that the request waited for the worker.
 interface DiscoveryWork {
@@ -6677,9 +6693,11 @@ export class PanelProvider implements vscode.Disposable {
 
   // The session rows a walk gives for compressed rollouts: the row of an unsettled adoption, and each entry with facts
   // whose plain twin the walk does not list. A complete walk drops an entry whose paths are both absent or out of scope.
+  // `sized.compressedRowStats` adds the number of file stats that the rows read.
   private compressedRowsOf(
     listing: ReturnType<typeof codexSessionFiles>,
     inFolders: (cwd: string) => boolean,
+    sized: { compressedRowStats: number } = { compressedRowStats: 0 },
   ): SessionFile[] {
     const out: SessionFile[] = [];
     const walked = new Set(listing.walked);
@@ -6695,6 +6713,7 @@ export class PanelProvider implements vscode.Disposable {
         if (!listed.has(twin)) continue;
         // A new compression of a resumed rollout replaces the twin, so an entry of another revision adopts again.
         const entry = this.compressedFacts.get(twin);
+        if (entry) sized.compressedRowStats++;
         const stat = entry ? readRolloutStat(twin) : null;
         if (!entry || (stat && (entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)))
           this.beginCompressedAdoption(row.file, twin, row);
@@ -6720,7 +6739,7 @@ export class PanelProvider implements vscode.Disposable {
         this.compressedFactsChanged();
         continue;
       }
-      const row = this.compressedRowOf(twin, entry, walked);
+      const row = this.compressedRowOf(twin, entry, walked, sized);
       if (!row) continue;
       out.push(row);
       this.compressedRowsHeld?.set(twin, row);
@@ -6728,13 +6747,19 @@ export class PanelProvider implements vscode.Disposable {
     return out;
   }
 
-  // The row of one compressed entry, or null when the entry gives none.
-  private compressedRowOf(twin: string, entry: CompressedFactDisplay, walked: ReadonlySet<string>): SessionFile | null {
+  // The row of one compressed entry, or null when the entry gives none. `sized.compressedRowStats` adds the file stat.
+  private compressedRowOf(
+    twin: string,
+    entry: CompressedFactDisplay,
+    walked: ReadonlySet<string>,
+    sized?: { compressedRowStats: number },
+  ): SessionFile | null {
     const plain = twin.replace(/\.zst$/, '');
     const opening = entry.opening;
     if (entry.adoptionFailed || entry.nameOnly || walked.has(plain) || !opening?.cwd || isHiddenThread(opening))
       return null;
     if (this.adoptionsUnsettled.has(plain)) return null;
+    if (sized) sized.compressedRowStats++;
     const stat = readRolloutStat(twin);
     if (!stat?.isFile || !entry.threadId) return null;
     // Before the first complete render, an entry lists only at the saved revision of its file. A file replaced at the
@@ -12354,8 +12379,9 @@ export class PanelProvider implements vscode.Disposable {
       }
       const catalogStarted = performance.now();
       // The counters time the directory reads, file stats, opening reads and prompt checks of the enumeration.
-      // The catalog build is the rest of it.
+      // The `build:` parts time sections of the catalog build, and the catalog build is the rest of it.
       let timing = false;
+      let building = false;
       const enumerationParts: CatalogEnumerationParts = {
         ms: {
           listing: 0,
@@ -12365,6 +12391,16 @@ export class PanelProvider implements vscode.Disposable {
           'openings:collisions': 0,
           'openings:children': 0,
           prompts: 0,
+          'build:claude-walk': 0,
+          'build:codex-rows': 0,
+          'build:sources': 0,
+          'build:compressed-rows': 0,
+          'build:prune': 0,
+          'build:order': 0,
+          'build:collisions': 0,
+          'build:membership': 0,
+          'build:reuse': 0,
+          'build:named': 0,
         },
         time: (part, run) => {
           if (timing) return run();
@@ -12375,6 +12411,23 @@ export class PanelProvider implements vscode.Disposable {
           } finally {
             enumerationParts.ms[part] += performance.now() - started;
             timing = false;
+          }
+        },
+        // A timed call inside a build section adds its own time to its own part, and the section subtracts it, so each
+        // millisecond counts in one part.
+        build: (part, run) => {
+          if (timing || building) return run();
+          building = true;
+          let held = 0;
+          for (const ms of Object.values(enumerationParts.ms)) held += ms;
+          const started = performance.now();
+          try {
+            return run();
+          } finally {
+            let inside = -held;
+            for (const ms of Object.values(enumerationParts.ms)) inside += ms;
+            enumerationParts.ms[`build:${part}`] += performance.now() - started - inside;
+            building = false;
           }
         },
       };
@@ -16794,11 +16847,21 @@ export class PanelProvider implements vscode.Disposable {
     if (!scope.ready) return { enumeration };
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
     const folderPrint = `${workspaceFolders.join('\n')}\0${scope.revision}`;
+    // The Claude walk part holds the time of the slices less the parts that the steps timed. The listing part holds the
+    // pauses between the slices.
+    let held = 0;
+    for (const ms of Object.values(parts?.ms ?? {})) held += ms;
+    const walkStarted = performance.now();
     const claudeWalk = await walkInSlices(
       this.claudeWalkSteps(scope.roots, workspaceFolders, folderPrint, started, time),
       signal,
       parts ? { paused: (ms) => (parts.ms.listing += ms) } : {},
     );
+    if (parts) {
+      let inside = -held;
+      for (const ms of Object.values(parts.ms)) inside += ms;
+      parts.ms['build:claude-walk'] += performance.now() - walkStarted - inside;
+    }
     return claudeWalk && { enumeration, claudeWalk };
   }
 
@@ -16961,69 +17024,76 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.startupHistory?.stage('scopeResolved');
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
+    const build: CatalogEnumerationParts['build'] = parts?.build ?? ((_part, run) => run());
     const folderPrint = `${workspaceFolders.join('\n')}\0${scope.revision}`;
     let namedFileChanged = false;
     // A read that follows a walk's commit keeps `catalogWalked`, so the refresh that continues does not stat every Claude row again.
     const settled = reuseCatalog === 'settled';
     if (this.targetedRefreshPaths?.length && this.catalog && this.catalog.folders === folderPrint) {
-      // A request that reuses the held catalog also revalidates the selected session, as one that names no file does.
-      const selected = reuseCatalog
-        ? this.catalog.sessions.filter((session) => session.sessionId === this.showing).map((session) => session.file)
-        : [];
-      const named = [...new Set([...this.targetedRefreshPaths, ...selected])];
-      const statOf = (file: string) =>
-        time('stats', () => {
-          try {
-            return fileRevisionOf(fs.statSync(file, { bigint: true }));
-          } catch {
-            return null;
+      const heldCatalog = this.catalog;
+      const targetedPaths = this.targetedRefreshPaths;
+      const namedListing = build('named', (): SessionFile[] | null => {
+        // A request that reuses the held catalog also revalidates the selected session, as one that names no file does.
+        const selected = reuseCatalog
+          ? heldCatalog.sessions.filter((session) => session.sessionId === this.showing).map((session) => session.file)
+          : [];
+        const named = [...new Set([...targetedPaths, ...selected])];
+        const statOf = (file: string) =>
+          time('stats', () => {
+            try {
+              return fileRevisionOf(fs.statSync(file, { bigint: true }));
+            } catch {
+              return null;
+            }
+          });
+        // A named file that the last walk listed and the held catalog lacks revalidates its walked row, and the row joins
+        // the listing as it does after a walk. Prompt admission then decides it as in a walk, and discovery progress keeps
+        // only accepted rows. Each walked parent stays in the next discovery request.
+        const walk = this.currentWalkedCatalog();
+        const heldFiles = new Set(heldCatalog.sessions.map((session) => normalizeFsPath(session.file)));
+        const unheld = named.filter((file) => !heldFiles.has(normalizeFsPath(file)));
+        const walkedFiles = unheld.length
+          ? new Set(walk?.sessions.map((session) => normalizeFsPath(session.file)))
+          : null;
+        const walkNamed = new Set(unheld.filter((file) => walkedFiles?.has(normalizeFsPath(file))));
+        const heldNamed = named.filter((file) => !walkNamed.has(file));
+        const held = heldNamed.length
+          ? revalidatedCatalogPaths(heldCatalog.sessions, heldNamed, statOf)
+          : [...heldCatalog.sessions];
+        const walked =
+          walk && walkNamed.size ? revalidatedCatalogPaths(walk.sessions, [...walkNamed], statOf) : walk?.sessions;
+        if (held && walked !== null) {
+          let parents = walk?.parents ?? [];
+          if (walk && walked && walked !== walk.sessions) {
+            const revised = new Map(walked.map((session) => [session.file, session]));
+            parents = parents.map((session) => revised.get(session.file) ?? session);
+            this.walkedCatalog = { ...walk, sessions: walked, parents };
           }
-        });
-      // A named file that the last walk listed and the held catalog lacks revalidates its walked row, and the row joins
-      // the listing as it does after a walk. Prompt admission then decides it as in a walk, and discovery progress keeps
-      // only accepted rows. Each walked parent stays in the next discovery request.
-      const walk = this.currentWalkedCatalog();
-      const heldFiles = new Set(this.catalog.sessions.map((session) => normalizeFsPath(session.file)));
-      const unheld = named.filter((file) => !heldFiles.has(normalizeFsPath(file)));
-      const walkedFiles = unheld.length
-        ? new Set(walk?.sessions.map((session) => normalizeFsPath(session.file)))
-        : null;
-      const walkNamed = new Set(unheld.filter((file) => walkedFiles?.has(normalizeFsPath(file))));
-      const heldNamed = named.filter((file) => !walkNamed.has(file));
-      const held = heldNamed.length
-        ? revalidatedCatalogPaths(this.catalog.sessions, heldNamed, statOf)
-        : [...this.catalog.sessions];
-      const walked =
-        walk && walkNamed.size ? revalidatedCatalogPaths(walk.sessions, [...walkNamed], statOf) : walk?.sessions;
-      if (held && walked !== null) {
-        let parents = walk?.parents ?? [];
-        if (walk && walked && walked !== walk.sessions) {
-          const revised = new Map(walked.map((session) => [session.file, session]));
-          parents = parents.map((session) => revised.get(session.file) ?? session);
-          this.walkedCatalog = { ...walk, sessions: walked, parents };
+          const joining = new Set([...walkNamed].map(normalizeFsPath));
+          const listing = [...held, ...(walked ?? []).filter((session) => joining.has(normalizeFsPath(session.file)))];
+          const admitted = deferHumanPrompts
+            ? listing
+            : listing.filter(
+                (session) =>
+                  session.agent !== 'claude' || session.childTranscript === true || this.hasHumanPrompt(session),
+              );
+          const sorted = orderSessionCatalog(admitted, (session) => this.activityFor(session));
+          // The parents are the parents of the last walk. A listed parent comes first, at the revision of its listed row.
+          // With no walk of these roots, they are the listed rows without child transcripts and compressed rollouts.
+          if (walk) {
+            const unlisted = new Set(parents.map((session) => session.file));
+            const listed = sorted.filter((session) => unlisted.delete(session.file));
+            this.claudeParents = unlisted.size
+              ? [...listed, ...parents.filter((session) => unlisted.has(session.file))]
+              : listed;
+          } else this.claudeParents = discoveryParentsOf(sorted);
+          this.catalog = { folders: folderPrint, sessions: sorted };
+          if (!settled) this.catalogWalked = false;
+          return sorted;
         }
-        const joining = new Set([...walkNamed].map(normalizeFsPath));
-        const listing = [...held, ...(walked ?? []).filter((session) => joining.has(normalizeFsPath(session.file)))];
-        const admitted = deferHumanPrompts
-          ? listing
-          : listing.filter(
-              (session) =>
-                session.agent !== 'claude' || session.childTranscript === true || this.hasHumanPrompt(session),
-            );
-        const sorted = orderSessionCatalog(admitted, (session) => this.activityFor(session));
-        // The parents are the parents of the last walk. A listed parent comes first, at the revision of its listed row.
-        // With no walk of these roots, they are the listed rows without child transcripts and compressed rollouts.
-        if (walk) {
-          const unlisted = new Set(parents.map((session) => session.file));
-          const listed = sorted.filter((session) => unlisted.delete(session.file));
-          this.claudeParents = unlisted.size
-            ? [...listed, ...parents.filter((session) => unlisted.has(session.file))]
-            : listed;
-        } else this.claudeParents = discoveryParentsOf(sorted);
-        this.catalog = { folders: folderPrint, sessions: sorted };
-        if (!settled) this.catalogWalked = false;
-        return sorted;
-      }
+        return null;
+      });
+      if (namedListing) return namedListing;
       // A named file went missing, changed identity or was never listed, so only a walk can say what replaced it.
       namedFileChanged = true;
     }
@@ -17031,38 +17101,40 @@ export class PanelProvider implements vscode.Disposable {
     const outsideWalk = reuseCatalog && (settled || !!this.catalogWalkRunning) && !deferWalk && !codexEnumeration;
     if (reuseCatalog && this.catalog && this.catalog.folders === folderPrint && (!namedFileChanged || outsideWalk)) {
       const heldCatalog = this.catalog;
-      const reused = this.hostStep('catalog:reuse', () => {
-        // With no selection, or a draft selected, the held catalog has no row to revalidate. A draft has no file to list.
-        const revalidated =
-          !this.showing || this.newDrafts?.[this.showing]
-            ? [...heldCatalog.sessions]
-            : revalidatedCatalog(heldCatalog.sessions, this.showing, (file) =>
-                time('stats', () => {
-                  try {
-                    return fileRevisionOf(fs.statSync(file, { bigint: true }));
-                  } catch {
-                    selectedFileGone = true;
-                    return null;
-                  }
-                }),
+      const reused = build('reuse', () =>
+        this.hostStep('catalog:reuse', () => {
+          // With no selection, or a draft selected, the held catalog has no row to revalidate. A draft has no file to list.
+          const revalidated =
+            !this.showing || this.newDrafts?.[this.showing]
+              ? [...heldCatalog.sessions]
+              : revalidatedCatalog(heldCatalog.sessions, this.showing, (file) =>
+                  time('stats', () => {
+                    try {
+                      return fileRevisionOf(fs.statSync(file, { bigint: true }));
+                    } catch {
+                      selectedFileGone = true;
+                      return null;
+                    }
+                  }),
+                );
+          const held = revalidated ?? (outsideWalk ? [...heldCatalog.sessions] : null);
+          if (!held) return null;
+          // Reorder reused catalog rows after updating file revisions.
+          const joined = this.withCompressedFactRows(held);
+          const admitted = deferHumanPrompts
+            ? joined
+            : joined.filter(
+                (session) =>
+                  session.agent !== 'claude' || session.childTranscript === true || this.hasHumanPrompt(session),
               );
-        const held = revalidated ?? (outsideWalk ? [...heldCatalog.sessions] : null);
-        if (!held) return null;
-        // Reorder reused catalog rows after updating file revisions.
-        const joined = this.withCompressedFactRows(held);
-        const admitted = deferHumanPrompts
-          ? joined
-          : joined.filter(
-              (session) =>
-                session.agent !== 'claude' || session.childTranscript === true || this.hasHumanPrompt(session),
-            );
-        const sorted = orderSessionCatalog(admitted, (session) => this.activityFor(session));
-        // Retain the updated rows so later selections reuse their current revisions.
-        this.catalog = { folders: folderPrint, sessions: sorted };
-        if (!settled) this.catalogWalked = false;
-        this.noteCompressedRowsGauge(sorted);
-        return sorted;
-      });
+          const sorted = orderSessionCatalog(admitted, (session) => this.activityFor(session));
+          // Retain the updated rows so later selections reuse their current revisions.
+          this.catalog = { folders: folderPrint, sessions: sorted };
+          if (!settled) this.catalogWalked = false;
+          this.noteCompressedRowsGauge(sorted);
+          return sorted;
+        }),
+      );
       if (reused) return reused;
     }
     if (outsideWalk) return [];
@@ -17136,6 +17208,7 @@ export class PanelProvider implements vscode.Disposable {
     slicedClaude?: ClaudeWalk,
   ): SessionFile[] {
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
+    const build: CatalogEnumerationParts['build'] = parts?.build ?? ((_part, run) => run());
     const codexRevision = this.codexMetas.revision;
     const inRoots = folderMatcher(roots);
     const collides = this.collidingSources();
@@ -17171,133 +17244,154 @@ export class PanelProvider implements vscode.Disposable {
     const claude = claudeListing.sessions;
     const countCodexOpeningRead = () => this.performanceCounters?.recordWork('openingsRead:codex');
     // A hidden panel ignores watcher events, so a walk then stats every rollout and holds none.
-    const listing = codexSessionFiles(
-      codexSessionsRoot(),
-      roots,
-      (file, stat, inFolders) => {
-        if (isCompressedRollout(file)) return null;
-        if (collides('codex', file)) {
-          const qualified = time('openings:collisions', () => {
-            const opening = readQualifiedCodexOpening(file, countCollisionRead);
-            if (!opening) return null;
-            const source: SessionFile = {
-              agent: 'codex',
-              file,
-              sessionId: opening.value.sessionId!,
-              cwd: opening.value.cwd!,
-              ...opening.revision,
-            };
-            this.codexMetas.install(file, opening.value);
-            this.codexStats.delete(file);
+    const listing = build('codex-rows', () =>
+      codexSessionFiles(
+        codexSessionsRoot(),
+        roots,
+        (file, stat, inFolders) => {
+          if (isCompressedRollout(file)) return null;
+          if (collides('codex', file)) {
+            const qualified = time('openings:collisions', () => {
+              const opening = readQualifiedCodexOpening(file, countCollisionRead);
+              if (!opening) return null;
+              const source: SessionFile = {
+                agent: 'codex',
+                file,
+                sessionId: opening.value.sessionId!,
+                cwd: opening.value.cwd!,
+                ...opening.revision,
+              };
+              this.codexMetas.install(file, opening.value);
+              this.codexStats.delete(file);
+              sourceObservations.push({
+                ...physicalContext,
+                source,
+                excluded: !inRoots(source.cwd!),
+                hidden: isHiddenThread(opening.value),
+              });
+              qualifiedCodexStats.set(file, { ...opening.revision, isFile: true });
+              return opening.value;
+            });
+            if (qualified) return qualified;
+          }
+          return this.codexMetas.listingOpening(file, stat, inFolders, countCodexOpeningRead, (lookup) =>
+            time('openings:codex', lookup),
+          );
+        },
+        (file) =>
+          time(
+            'stats',
+            () =>
+              qualifiedCodexStats.get(file) ??
+              (watching ? this.codexStats.get(file, this.codexMetas.savedOpening(file)) : readRolloutStat(file)),
+          ),
+        undefined,
+        codexEnumeration,
+        (file) => this.codexMetas.openingGap(file),
+      ),
+    );
+    const childSources = build('sources', () => {
+      if (!heldClaude) {
+        const census =
+          claudeWalk?.census ??
+          enumerateClaudeChildSources(
+            [...claude, ...this.claudeChildren],
+            time,
+            () => this.performanceCounters?.recordWork('openingsRead:children'),
+            this.walkedChildSources,
+            this.savedChildOpenings,
+          );
+        // A new working directory is the change to save. An append moves only the stat and waits for another save.
+        const heldOpenings =
+          this.savedChildOpenings ?? new Map((this.walkedChildSources ?? []).map((row) => [row.file, row]));
+        if (census.sessions.some((row) => row.cwd && heldOpenings.get(row.file)?.cwd !== row.cwd))
+          this.claudeOpeningsMoved = true;
+        this.savedChildOpenings = null;
+        this.walkedChildSources = census.sessions;
+        claudeListing.files = [...claudeListing.files, ...census.files];
+        claudeListing.directories = [...(claudeListing.directories ?? []), ...(census.directories ?? [])];
+        claudeListing.uncertain = [...claudeListing.uncertain, ...census.uncertain];
+        if (census.status !== 'complete') claudeListing.status = 'incomplete';
+        for (const source of census.sessions)
+          if (source.cwd)
             sourceObservations.push({
               ...physicalContext,
               source,
-              excluded: !inRoots(source.cwd!),
-              hidden: isHiddenThread(opening.value),
+              excluded: !inRoots(source.cwd),
             });
-            qualifiedCodexStats.set(file, { ...opening.revision, isFile: true });
-            return opening.value;
-          });
-          if (qualified) return qualified;
-        }
-        return this.codexMetas.listingOpening(file, stat, inFolders, countCodexOpeningRead, (lookup) =>
-          time('openings:codex', lookup),
-        );
-      },
-      (file) =>
-        time(
-          'stats',
-          () =>
-            qualifiedCodexStats.get(file) ??
-            (watching ? this.codexStats.get(file, this.codexMetas.savedOpening(file)) : readRolloutStat(file)),
-        ),
-      undefined,
-      codexEnumeration,
-      (file) => this.codexMetas.openingGap(file),
-    );
-    if (!heldClaude) {
-      const census =
-        claudeWalk?.census ??
-        enumerateClaudeChildSources(
-          [...claude, ...this.claudeChildren],
-          time,
-          () => this.performanceCounters?.recordWork('openingsRead:children'),
-          this.walkedChildSources,
-          this.savedChildOpenings,
-        );
-      // A new working directory is the change to save. An append moves only the stat and waits for another save.
-      const heldOpenings =
-        this.savedChildOpenings ?? new Map((this.walkedChildSources ?? []).map((row) => [row.file, row]));
-      if (census.sessions.some((row) => row.cwd && heldOpenings.get(row.file)?.cwd !== row.cwd))
-        this.claudeOpeningsMoved = true;
-      this.savedChildOpenings = null;
-      this.walkedChildSources = census.sessions;
-      claudeListing.files = [...claudeListing.files, ...census.files];
-      claudeListing.directories = [...(claudeListing.directories ?? []), ...(census.directories ?? [])];
-      claudeListing.uncertain = [...claudeListing.uncertain, ...census.uncertain];
-      if (census.status !== 'complete') claudeListing.status = 'incomplete';
-      for (const source of census.sessions)
-        if (source.cwd)
-          sourceObservations.push({
-            ...physicalContext,
-            source,
-            excluded: !inRoots(source.cwd),
-          });
-    }
-    if (this.claudeOpeningsMoved) {
-      this.claudeOpeningsMoved = false;
-      this.derivedCacheCheckpointState.markChanged();
-    }
-    const childSources = (this.walkedChildSources ?? []).filter((source) => !source.cwd || inRoots(source.cwd));
-    this.sourceEnumerations = { claude: claudeListing, codex: listing.enumeration };
-    this.codexListingPhysical =
-      codexEnumeration === undefined || !!this.physicalCodexEnumerations?.has(codexEnumeration);
-    this.codexListingSeeded =
-      slicedClaude?.seeded ?? (codexEnumeration !== undefined && codexEnumeration === this.codexColdPass?.listing);
-    this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration);
-    // Only a cached file that the walk missed needs this, so a refresh with none builds no path sets.
-    let physical: SessionCoverage | undefined;
-    const absent = (file: string) => {
-      if (!isInside(file, [codexSessionsRoot()])) return false;
-      physical ??= {
-        ...listing.enumeration,
-        ...physicalContext,
-        paths: new Set(listing.enumeration.files.map(normalizeFsPath)),
-        directoryPaths: listing.enumeration.directories
-          ? new Set(listing.enumeration.directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
-          : undefined,
+      }
+      if (this.claudeOpeningsMoved) {
+        this.claudeOpeningsMoved = false;
+        this.derivedCacheCheckpointState.markChanged();
+      }
+      const childSources = (this.walkedChildSources ?? []).filter((source) => !source.cwd || inRoots(source.cwd));
+      this.sourceEnumerations = { claude: claudeListing, codex: listing.enumeration };
+      this.codexListingPhysical =
+        codexEnumeration === undefined || !!this.physicalCodexEnumerations?.has(codexEnumeration);
+      this.codexListingSeeded =
+        slicedClaude?.seeded ?? (codexEnumeration !== undefined && codexEnumeration === this.codexColdPass?.listing);
+      this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration);
+      // Only a cached file that the walk missed needs this, so a refresh with none builds no path sets.
+      let physical: SessionCoverage | undefined;
+      const absent = (file: string) => {
+        if (!isInside(file, [codexSessionsRoot()])) return false;
+        physical ??= {
+          ...listing.enumeration,
+          ...physicalContext,
+          paths: new Set(listing.enumeration.files.map(normalizeFsPath)),
+          directoryPaths: listing.enumeration.directories
+            ? new Set(listing.enumeration.directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
+            : undefined,
+        };
+        return sessionPresence(physical, physicalContext, { file }) === 'absent';
       };
-      return sessionPresence(physical, physicalContext, { file }) === 'absent';
+      for (const file of staleMetas(this.codexStats.keys(), listing.walked, listing.enumeration, absent)) {
+        this.codexStats.delete(file);
+      }
+      // Trim opening metadata against every walked rollout, including files excluded from the session list.
+      for (const file of staleMetas(this.codexMetas.keys(), listing.walked, listing.enumeration, absent)) {
+        if (this.adoptionsUnsettled.has(file)) continue;
+        this.codexMetas.delete(file);
+      }
+      // Opening reads can finish before an incomplete walk visits their paths.
+      this.codexOpenings?.setWalk(
+        listing.enumeration.status === 'complete'
+          ? [...listing.walked, ...this.adoptionsUnsettled.keys()]
+          : [...new Set([...listing.walked, ...this.codexMetas.keys()])],
+      );
+      if (this.codexMetas.revision !== codexRevision) {
+        this.derivedCacheCheckpointState.markChanged(true);
+      }
+      this.enumeratedSpendSources =
+        heldClaude && this.enumeratedSpendSources
+          ? { ...this.enumeratedSpendSources, codex: listing.sources, children: listing.subagents }
+          : {
+              claude: claudeWalk?.spendSources ?? discoverClaudeSessionSpendSources(claude, this.subagentDirectories),
+              codex: listing.sources,
+              children: listing.subagents,
+            };
+      return childSources;
+    });
+    // The work that sizes each build section. Each count is a plain number that the section adds to.
+    const sized = { compressedRowStats: 0, orderedRows: 0 };
+    // Each enumeration records the counts once, with the inputs of the check of shared session IDs.
+    const recordSized = () => {
+      if (!parts) return;
+      const enumerations = this.sourceEnumerations!;
+      this.performanceCounters?.recordWork('catalogBuild:collisionObservations', sourceObservations.length);
+      this.performanceCounters?.recordWork(
+        'catalogBuild:collisionFiles',
+        enumerations.claude.files.length + enumerations.codex.files.length,
+      );
+      for (const [name, count] of Object.entries(sized))
+        this.performanceCounters?.recordWork(`catalogBuild:${name}`, count);
     };
-    for (const file of staleMetas(this.codexStats.keys(), listing.walked, listing.enumeration, absent)) {
-      this.codexStats.delete(file);
-    }
-    // Trim opening metadata against every walked rollout, including files excluded from the session list.
-    for (const file of staleMetas(this.codexMetas.keys(), listing.walked, listing.enumeration, absent)) {
-      if (this.adoptionsUnsettled.has(file)) continue;
-      this.codexMetas.delete(file);
-    }
-    // Opening reads can finish before an incomplete walk visits their paths.
-    this.codexOpenings?.setWalk(
-      listing.enumeration.status === 'complete'
-        ? [...listing.walked, ...this.adoptionsUnsettled.keys()]
-        : [...new Set([...listing.walked, ...this.codexMetas.keys()])],
-    );
-    if (this.codexMetas.revision !== codexRevision) {
-      this.derivedCacheCheckpointState.markChanged(true);
-    }
-    this.enumeratedSpendSources =
-      heldClaude && this.enumeratedSpendSources
-        ? { ...this.enumeratedSpendSources, codex: listing.sources, children: listing.subagents }
-        : {
-            claude: claudeWalk?.spendSources ?? discoverClaudeSessionSpendSources(claude, this.subagentDirectories),
-            codex: listing.sources,
-            children: listing.subagents,
-          };
-    const compressedRows = this.compressedRowsOf(listing, inRoots);
-    const codex = compressedRows.length
-      ? [...listing.sessions, ...compressedRows].sort((a, b) => b.mtimeMs - a.mtimeMs)
-      : listing.sessions;
+    const codex = build('compressed-rows', () => {
+      const compressedRows = this.compressedRowsOf(listing, inRoots, sized);
+      return compressedRows.length
+        ? [...listing.sessions, ...compressedRows].sort((a, b) => b.mtimeMs - a.mtimeMs)
+        : listing.sessions;
+    });
     this.claudeParents = discoveryParentsOf([...claude, ...codex]);
     this.walkedClaude = claude.map((s) => s.file);
     // Exclude Claude peer wakes and commands answered by the CLI before catalog publication.
@@ -17323,52 +17417,61 @@ export class PanelProvider implements vscode.Disposable {
           const scan = this.humanScans.get(source.file);
           return scan?.found || scan?.complete === true;
         }));
-    if (!heldClaude) this.subagentDirectories.sweep();
-    // Order the catalog by recorded activity before initializing stable session-list placement.
-    const walked = new Set([
-      ...listing.walked,
-      ...claude.map((session) => session.file),
-      ...this.claudeChildren.map((session) => session.file),
-    ]);
-    // Defer title pruning until discovery supplies Claude child transcripts. Earlier walks cannot establish their absence.
-    if (this.claudeChildrenDiscovered && this.pruneDerivedTitles(walked)) {
-      this.derivedCacheCheckpointState.markChanged();
-    }
-    const walkedSessions = orderSessionCatalog([...listed, ...this.claudeChildren, ...codex], (session) =>
-      this.activityFor(session),
+    build('prune', () => {
+      if (!heldClaude) this.subagentDirectories.sweep();
+      // Order the catalog by recorded activity before initializing stable session-list placement.
+      const walked = new Set([
+        ...listing.walked,
+        ...claude.map((session) => session.file),
+        ...this.claudeChildren.map((session) => session.file),
+      ]);
+      // Defer title pruning until discovery supplies Claude child transcripts. Earlier walks cannot establish their absence.
+      if (this.claudeChildrenDiscovered && this.pruneDerivedTitles(walked)) {
+        this.derivedCacheCheckpointState.markChanged();
+      }
+    });
+    sized.orderedRows += listed.length + this.claudeChildren.length + codex.length;
+    const walkedSessions = build('order', () =>
+      orderSessionCatalog([...listed, ...this.claudeChildren, ...codex], (session) => this.activityFor(session)),
     );
     this.enumeratedMembers = new Set();
-    const enumeratedSources = sessionPageSources([...claude, ...childSources, ...codex]);
-    this.enumeratedCollisions = reconcileSessionCollisions(
-      enumeratedSources,
-      this.enumeratedCollisions,
-      physicalContext,
-      this.sourceEnumerations,
-      sourceObservations,
-    );
-    this.enumeratedAmbiguousIds = new Set(this.enumeratedCollisions.sources.map((source) => source.sessionId));
-    for (const entry of enumeratedSources) {
-      if (!this.enumeratedAmbiguousIds.has(entry.session.sessionId))
-        this.enumeratedMembers.add(sessionCoverageMember(entry.session));
-    }
-    const acceptedCoverage = this.membershipCoverage;
-    if (acceptedCoverage?.scope === JSON.stringify(roots)) {
-      const unchanged =
-        acceptedCoverage.status === 'complete' &&
-        this.sourceEnumerations.claude.status === 'complete' &&
-        this.sourceEnumerations.codex.status === 'complete' &&
-        this.enumeratedAdmissionComplete &&
-        this.enumeratedAmbiguousIds.size === 0 &&
-        sessionCatalogMembership(acceptedCoverage.scope, walkedSessions) ===
-          sessionCatalogMembership(acceptedCoverage.scope, this.authoritativeCatalog ?? []);
-      this.membershipCoverage = {
-        ...acceptedCoverage,
-        status: unchanged ? 'complete' : 'incomplete',
-        members: unchanged
-          ? acceptedCoverage.members
-          : new Set([...(acceptedCoverage.members ?? [])].filter((member) => this.enumeratedMembers!.has(member))),
-      };
-    }
+    const sourceEnumerations = this.sourceEnumerations!;
+    const enumeratedSources = build('collisions', () => {
+      const sources = sessionPageSources([...claude, ...childSources, ...codex]);
+      this.enumeratedCollisions = reconcileSessionCollisions(
+        sources,
+        this.enumeratedCollisions,
+        physicalContext,
+        sourceEnumerations,
+        sourceObservations,
+      );
+      return sources;
+    });
+    build('membership', () => {
+      this.enumeratedAmbiguousIds = new Set(this.enumeratedCollisions!.sources.map((source) => source.sessionId));
+      for (const entry of enumeratedSources) {
+        if (!this.enumeratedAmbiguousIds.has(entry.session.sessionId))
+          this.enumeratedMembers!.add(sessionCoverageMember(entry.session));
+      }
+      const acceptedCoverage = this.membershipCoverage;
+      if (acceptedCoverage?.scope === JSON.stringify(roots)) {
+        const unchanged =
+          acceptedCoverage.status === 'complete' &&
+          sourceEnumerations.claude.status === 'complete' &&
+          sourceEnumerations.codex.status === 'complete' &&
+          this.enumeratedAdmissionComplete &&
+          this.enumeratedAmbiguousIds.size === 0 &&
+          sessionCatalogMembership(acceptedCoverage.scope, walkedSessions) ===
+            sessionCatalogMembership(acceptedCoverage.scope, this.authoritativeCatalog ?? []);
+        this.membershipCoverage = {
+          ...acceptedCoverage,
+          status: unchanged ? 'complete' : 'incomplete',
+          members: unchanged
+            ? acceptedCoverage.members
+            : new Set([...(acceptedCoverage.members ?? [])].filter((member) => this.enumeratedMembers!.has(member))),
+        };
+      }
+    });
     this.catalogWalk = {
       generation: (this.catalogWalk?.generation ?? 0) + 1,
       startedAt: slicedClaude?.startedAt ?? this.catalogWalkPendingAt ?? Date.now(),
@@ -17378,17 +17481,20 @@ export class PanelProvider implements vscode.Disposable {
     this.walkedCatalog = { scope: JSON.stringify(roots), sessions: walkedSessions, parents: this.claudeParents };
     if (heldClaude) {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
-      const held = orderSessionCatalog(
-        [...(this.catalog?.sessions ?? []).filter((session) => session.agent !== 'codex'), ...codex],
-        (session) => this.activityFor(session),
-      );
+      const held = build('order', () => {
+        const ordering = [...(this.catalog?.sessions ?? []).filter((session) => session.agent !== 'codex'), ...codex];
+        sized.orderedRows += ordering.length;
+        return orderSessionCatalog(ordering, (session) => this.activityFor(session));
+      });
       this.catalog = { folders: folderPrint, sessions: held };
       this.catalogWalked = true;
       this.performanceCounters?.recordWork('catalogWalk');
       this.performanceCounters?.recordWork('codexRelist');
+      recordSized();
       this.noteCompressedRowsGauge(held);
       return held;
     }
+    recordSized();
     this.noteCompressedRowsGauge(walkedSessions);
     this.catalog = { folders: folderPrint, sessions: walkedSessions };
     this.catalogWalked = true;
