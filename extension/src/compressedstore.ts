@@ -759,8 +759,10 @@ export class CompressedStoreFollower {
   private readonly consumed = new Map<string, number>();
   private readonly best = new Map<string, { ranked: RankedEntry; mark: string }>();
   private readonly seeds = new Map<string, CompressedEntrySeed>();
-  // The bytes every poll read so far.
+  // The bytes every poll read so far, without the version probe of a new file.
   bytesRead = 0;
+  // The lines every poll read so far that parse as an entry of a readable version.
+  recordsRead = 0;
 
   constructor(
     readonly directory: string,
@@ -837,6 +839,7 @@ export class CompressedStoreFollower {
           end = offset + line.length + 1;
           const entry = parseEntry(line.toString('utf8'));
           if (!entry || !readableFactsVersion(entry.factsVersion)) return;
+          this.recordsRead++;
           this.rank(entry, line.length, input, offset, changed);
         },
         openForRead,

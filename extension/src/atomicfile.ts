@@ -150,6 +150,18 @@ export function retryingReplace({
   };
 }
 
+// Reads a whole text file through one descriptor. `bytes` is the size of the opened file. It throws as
+// `fs.readFileSync` throws, so a missing file gives `ENOENT`.
+export function readTextWithSize(file: string): { text: string; bytes: number } {
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    const bytes = fs.fstatSync(descriptor).size;
+    return { text: fs.readFileSync(descriptor, 'utf8'), bytes };
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
 // Writes synchronously through the rename so writes in this process cannot interleave.
 // Other editor windows use separate temporaries. Cleanup retains their temporaries while their processes run.
 // `replace` lets a caller supply the rename operation.

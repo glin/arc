@@ -10,11 +10,13 @@ import {
   CAUSE_COUNTER_PREFIXES,
   COMPRESSED_FACTS_BYTES,
   COMPRESSED_LOAD_MEASURES,
+  DERIVED_CACHE_WRITE_MEASURES,
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
   REQUIRED_DISCOVERY_MEASURES,
   SPEND_LEDGER_MEASURES,
   STARTUP_HEAP_PREFIX,
+  STORE_READ_PREFIXES,
 } from './soak';
 
 // A candidate regresses when its value exceeds the baseline by this ratio and by the floor of its kind.
@@ -98,6 +100,7 @@ const BYTES = new Set([
   ...COMPRESSED_FACTS_BYTES,
   'compressedLoadPostedBytes',
   'spendLedgerSaveBytes',
+  ...DERIVED_CACHE_WRITE_MEASURES,
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => name.endsWith('Bytes')),
 ]);
 // Measures that the report shows and the comparison gates only through a bound. Every row whose name starts with a
@@ -128,6 +131,7 @@ export const REPORT_ONLY = new Set([
   'compressedLoadApplyMaxMs',
   ...SPEND_LEDGER_MEASURES,
   'spendLedgerSaveSliceMaxMs',
+  ...DERIVED_CACHE_WRITE_MEASURES,
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
 // The gauges of the largest posted size of a worker message, by kind.
@@ -145,6 +149,7 @@ export const REPORT_ONLY_PREFIXES = [
   STARTUP_HEAP_PREFIX,
   'workerMessageWaitMaxMs:',
   WORKER_MESSAGE_BYTES_PREFIX,
+  ...STORE_READ_PREFIXES,
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -158,9 +163,10 @@ function kindOf(name: string): Kind {
     name.startsWith('repositoryScope:') ||
     name.startsWith('processStart:') ||
     name.startsWith(STARTUP_HEAP_PREFIX) ||
+    name.startsWith('storeReadRecords:') ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
-    : BYTES.has(name) || name.startsWith(WORKER_MESSAGE_BYTES_PREFIX)
+    : BYTES.has(name) || name.startsWith(WORKER_MESSAGE_BYTES_PREFIX) || name.startsWith('storeReadBytes:')
       ? 'bytes'
       : 'time';
 }

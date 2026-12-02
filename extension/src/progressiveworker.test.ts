@@ -19637,6 +19637,44 @@ test('the host messages take no full fact entry, and no full record takes a disp
   assert.ok(loaded && adopted && batch && ledger && adoption);
 });
 
+test('a load reply carries the bytes and the entries that its poll read, and a follow carries only the appended line', async () => {
+  const directory = tempDir('worker-fact-reads-');
+  const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };
+  fs.mkdirSync(stores.facts);
+  const line = (name: string) => `${JSON.stringify(markedFact(name, 64))}\n`;
+  const segment = path.join(stores.facts, 'segment-1-holder-0');
+  // A line that parses as no entry adds its bytes and no entry.
+  fs.writeFileSync(segment, `${line('a')}{"file": "broken\n${line('b')}`);
+  const worker = new ProgressiveWorker(source);
+  const signal = new AbortController().signal;
+  const reads = (value: ProgressiveResult['value'] | undefined) => {
+    assert.ok(value?.kind === 'compressed-load', `the load answered ${value?.kind}`);
+    return [value.readBytes, value.readRecords];
+  };
+  try {
+    assert.deepEqual(
+      reads((await worker.run({ kind: 'compressed-load', stores }, 1, signal))?.value),
+      [fs.statSync(segment).size, 2],
+      'the load reply carried other read counts',
+    );
+    const appended = line('c');
+    fs.appendFileSync(segment, appended);
+    assert.deepEqual(
+      reads((await worker.run({ kind: 'compressed-load', stores }, 2, signal))?.value),
+      [Buffer.byteLength(appended), 1],
+      'the follow reply carried other read counts than its appended line',
+    );
+    assert.deepEqual(
+      reads((await worker.run({ kind: 'compressed-load', stores }, 3, signal))?.value),
+      [0, 0],
+      'a follow without appended bytes carried a read',
+    );
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('each load post and the follow carry the display form of a fact, and a malformed state keeps its batch', async () => {
   const directory = tempDir('worker-fact-display-');
   const stores = { facts: path.join(directory, 'facts'), openings: path.join(directory, 'openings') };

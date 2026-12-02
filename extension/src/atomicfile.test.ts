@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { test, vi } from 'vitest';
 import {
   ReplacementRefused,
+  readTextWithSize,
   STREAMED_WRITE_UNITS,
   streamedWriteMeter,
   WriteAborted,
@@ -78,6 +79,15 @@ test('a write replaces the target and leaves nothing beside it', () => {
   writeFileAtomically(target, 'second');
   assert.equal(fs.readFileSync(target, 'utf8'), 'second');
   assert.deepEqual(fs.readdirSync(path.dirname(target)), ['store.json']);
+});
+
+test('a whole read gives the text of the file and its size in bytes', () => {
+  const file = path.join(dir(), 'store.json');
+  const text = '{"name":"café ☕ 𝄞"}';
+  fs.writeFileSync(file, text, 'utf8');
+  assert.deepEqual(readTextWithSize(file), { text, bytes: Buffer.byteLength(text) });
+  assert.notEqual(Buffer.byteLength(text), text.length, 'the text holds no character of more than one byte');
+  assert.throws(() => readTextWithSize(path.join(dir(), 'absent.json')), { code: 'ENOENT' });
 });
 
 test('a write clears the temporaries an earlier write in this process left behind', () => {
