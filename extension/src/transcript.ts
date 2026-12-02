@@ -4098,6 +4098,8 @@ export interface WalkPacing {
   pause?: () => Promise<void>;
   // Receives the length of each pause, so a caller can count the time that the walk gave to other work.
   paused?: (ms: number) => void;
+  // Receives the length of each synchronous slice, the final slice too, so a caller can count the time that the steps ran.
+  sliced?: (ms: number) => void;
 }
 
 // Runs the steps and yields to the event loop once a slice of `WALK_SLICE_MS` has passed. One synchronous filesystem call
@@ -4109,15 +4111,23 @@ export async function walkInSlices<T>(
     now = () => performance.now(),
     pause = () => new Promise<void>((resolve) => setImmediate(resolve)),
     paused,
+    sliced,
   }: WalkPacing = {},
 ): Promise<T | null> {
   let slice = now();
   for (;;) {
     const step = steps.next();
-    if (step.done) return step.value;
-    if (signal?.aborted) return null;
+    if (step.done) {
+      sliced?.(now() - slice);
+      return step.value;
+    }
+    if (signal?.aborted) {
+      sliced?.(now() - slice);
+      return null;
+    }
     if (now() - slice < WALK_SLICE_MS) continue;
     const pausedAt = now();
+    sliced?.(pausedAt - slice);
     await pause();
     slice = now();
     paused?.(slice - pausedAt);

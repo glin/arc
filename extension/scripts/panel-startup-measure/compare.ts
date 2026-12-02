@@ -175,13 +175,14 @@ function kindOf(name: string): Kind {
       : 'time';
 }
 
-// The refresh rows, opening read rows and merge rows that the comparison reads from the hold snapshot when the run holds, and from
-// the end snapshot of the measured launch otherwise.
+// The refresh rows, opening read rows, catalog build counts and merge rows that the comparison reads from the hold snapshot
+// when the run holds, and from the end snapshot of the measured launch otherwise.
 export function readFromHold(name: string): boolean {
   return (
     name.startsWith('refreshMs:') ||
     name.startsWith('refreshMaxMs:') ||
     name.startsWith('openingsRead:') ||
+    name.startsWith('catalogBuild:') ||
     name.startsWith('compressedMerge') ||
     name === 'refreshCount:compressed-facts'
   );

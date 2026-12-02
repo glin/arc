@@ -4625,11 +4625,15 @@ test('refresh rows read the hold snapshot when the run holds', () => {
     'refreshMaxMs:compressed-facts': 10,
     'refreshMs:compressed-facts': 20,
     'refreshCount:compressed-facts': 2,
+    'refreshMs:catalog-enumeration:build:order': 4,
+    'catalogBuild:orderedRows': 40,
   });
   const hold = {
     'refreshMaxMs:compressed-facts': 80,
     'refreshMs:compressed-facts': 300,
     'refreshCount:compressed-facts': 6,
+    'refreshMs:catalog-enumeration:build:order': 9,
+    'catalogBuild:orderedRows': 90,
     publications: 99,
   };
   const held = { ...launch, warmUp: { hold: { snapshot: hold } } };
@@ -4647,6 +4651,13 @@ test('refresh rows read the hold snapshot when the run holds', () => {
     ),
     [300, 6, 3],
   );
+  // The time of a catalog build part and the count that sizes it describe the same builds.
+  assert.deepEqual(
+    ['refreshMs:catalog-enumeration:build:order', 'catalogBuild:orderedRows'].map((name) => measures.get(name)?.value),
+    [9, 90],
+    'a catalog build count came from another launch than its time',
+  );
+  assert.equal(measures.get('catalogBuild:orderedRows')?.kind, 'count');
 });
 
 test('margin sets one measure ratio without a floor', () => {
@@ -13491,12 +13502,15 @@ const ENUMERATION_PARTS = [
     'codex-rows',
     'sources',
     'compressed-rows',
+    'discovery-parents',
     'prune',
     'order',
+    'page-sources',
     'collisions',
     'membership',
     'reuse',
     'named',
+    'selection-index',
   ].map((part) => `build:${part}`),
 ];
 
@@ -13525,6 +13539,9 @@ test('a catalog walk records each part of the enumeration time, and the parts su
     askedReaders.add(reader);
     if (!readsRefused) onRead?.();
   };
+  // The clock moves that the activity reads of the order and the coverage members of the membership make.
+  let orderMs = 0;
+  let membershipMs = 0;
   const { provider, claude, codex } = bumpedCatalogHarness({
     performance: { now: () => clock },
     enumerateRolloutFilesAsync: async () => {
@@ -13650,8 +13667,18 @@ test('a catalog walk records each part of the enumeration time, and the parts su
       advance(37);
       return reconcileSessionCollisions(...args);
     },
+    sessionPageSources: (...args: Parameters<typeof sessionPageSources>) => {
+      advance(31);
+      return sessionPageSources(...args);
+    },
+    discoveryParentsOf: (...args: Parameters<typeof discoveryParentsOf>) => {
+      advance(41);
+      return discoveryParentsOf(...args);
+    },
+    // Each coverage member moves the clock by its own step, apart from the order, so the two rows differ.
     sessionCoverageMember: (session: SessionFile) => {
-      advance(1);
+      advance(5);
+      membershipMs += 5;
       return sessionCoverageMember(session);
     },
   });
@@ -13668,7 +13695,8 @@ test('a catalog walk records each part of the enumeration time, and the parts su
   // Each comparison of the order reads the activity of two rows.
   const activityOf = provider.activityFor.bind(provider);
   provider.activityFor = (session: SessionFile) => {
-    advance(1);
+    advance(2);
+    orderMs += 2;
     return activityOf(session);
   };
   const readFakeCodexOpening = (_file: string, onRead?: () => void) => {
@@ -13691,9 +13719,14 @@ test('a catalog walk records each part of the enumeration time, and the parts su
   };
   const refreshes = new Map<string, number[]>();
   const work = new Map<string, number>();
+  // The clock moves of the order and of the membership up to the end of the first enumeration.
+  let enumerated: { ordered: number; members: number } | undefined;
   provider.performanceCounters = {
     ...provider.performanceCounters,
-    recordRefresh: (name: string, ms: number) => refreshes.set(name, [...(refreshes.get(name) ?? []), ms]),
+    recordRefresh: (name: string, ms: number) => {
+      if (name === 'catalog-enumeration') enumerated ??= { ordered: orderMs, members: membershipMs };
+      refreshes.set(name, [...(refreshes.get(name) ?? []), ms]);
+    },
     recordWork: (name: string, count = 1) => work.set(name, (work.get(name) ?? 0) + count),
   };
 
@@ -13702,9 +13735,11 @@ test('a catalog walk records each part of the enumeration time, and the parts su
   const partsOf = () =>
     Object.fromEntries(ENUMERATION_PARTS.map((part) => [part, refreshes.get(`catalog-enumeration:${part}`)]));
   const walked = partsOf();
-  const ordered = walked['build:order']?.[0] ?? 0;
-  const members = walked['build:membership']?.[0] ?? 0;
-  assert.ok(ordered > 0 && members > 0, 'the order or the membership of the walk was not timed');
+  const { ordered, members } = enumerated!;
+  assert.ok(
+    ordered > 0 && members > 0 && ordered !== members,
+    'the order and the membership did not move the clock apart',
+  );
   assert.deepEqual(
     walked,
     {
@@ -13718,16 +13753,19 @@ test('a catalog walk records each part of the enumeration time, and the parts su
       'build:codex-rows': [17],
       'build:sources': [38],
       'build:compressed-rows': [23],
+      'build:discovery-parents': [41],
       'build:prune': [29],
       'build:order': [ordered],
+      'build:page-sources': [31],
       'build:collisions': [37],
       'build:membership': [members],
       'build:reuse': [0],
       'build:named': [0],
+      'build:selection-index': [0],
     },
     'a part of the walk was not timed, or its time went to another part',
   );
-  assert.deepEqual(refreshes.get('catalog-enumeration'), [219 + ordered + members]);
+  assert.deepEqual(refreshes.get('catalog-enumeration'), [219 + 31 + 41 + ordered + members]);
   const sources = ['parents', 'codex', 'collisions', 'children'];
   assert.deepEqual(
     Object.fromEntries(sources.map((source) => [source, refreshes.get(`catalog-enumeration:openings:${source}`)])),
@@ -13816,9 +13854,15 @@ test('a catalog walk records each part of the enumeration time, and the parts su
 });
 
 // Two child transcripts that share one session ID and three stored compressed entries size the build sections of a walk.
+// A held plain rollout that the walk no longer lists has a stored compressed twin. Another has a twin with no stored entry,
+// so the walk adopts it, and one adoption waits unsettled.
 test('a catalog walk counts once the collision inputs, the compressed row stats and the ordered rows of its build', async () => {
   const twins = ['a', 'b', 'c'].map((id) => `rollout-${id}.jsonl.zst`);
-  let rolloutStats = 0;
+  const heldPlain = 'rollout-held.jsonl';
+  const heldTwin = `${heldPlain}.zst`;
+  const adoptedPlain = 'rollout-adopted.jsonl';
+  const unsettledPlain = 'rollout-unsettled.jsonl';
+  const rolloutStats = new Map<string, number>();
   const children: SessionFile[] = ['one', 'two'].map((name) => ({
     agent: 'claude',
     file: `${name}/subagents/agent.jsonl`,
@@ -13828,32 +13872,43 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
     mtimeMs: 1,
     childTranscript: true,
   }));
-  const { provider, codex } = bumpedCatalogHarness({
-    isHiddenThread,
-    isAgentRun,
-    readRolloutStat: () => {
-      rolloutStats++;
-      return null;
+  const enumeration = {
+    status: 'complete',
+    root: 'sessions',
+    files: [] as string[],
+    uncertain: [],
+    compressed: [...twins, heldTwin, `${adoptedPlain}.zst`],
+  };
+  const { provider, claude, codex } = bumpedCatalogHarness(
+    {
+      isHiddenThread,
+      isAgentRun,
+      readRolloutStat: (file: string) => {
+        rolloutStats.set(file, (rolloutStats.get(file) ?? 0) + 1);
+        return null;
+      },
+      enumerateClaudeChildSources: () => ({
+        sessions: children,
+        files: children.map((child) => child.file),
+        directories: [],
+        status: 'complete',
+        uncertain: [],
+      }),
+      codexSessionFiles: () => ({
+        walked: [codex.file],
+        sessions: [codex],
+        subagents: [],
+        sources: [],
+        enumeration: { ...enumeration, files: [codex.file] },
+        admission: 'complete',
+        admissionGaps: {},
+      }),
     },
-    enumerateClaudeChildSources: () => ({
-      sessions: children,
-      files: children.map((child) => child.file),
-      directories: [],
-      status: 'complete',
-      uncertain: [],
-    }),
-    codexSessionFiles: () => ({
-      walked: [codex.file],
-      sessions: [codex],
-      subagents: [],
-      sources: [],
-      enumeration: { status: 'complete', files: [codex.file], uncertain: [], compressed: twins },
-      admission: 'complete',
-      admissionGaps: {},
-    }),
-  });
+    false,
+    ['relistHeldCodex', 'noteColdPassNamedPaths'],
+  );
   provider.codexColdReads = null;
-  for (const [index, twin] of twins.entries())
+  for (const [index, twin] of [...twins, heldTwin].entries())
     provider.compressedFacts.set(twin, {
       file: twin,
       size: 1,
@@ -13861,28 +13916,83 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
       threadId: `thread-${index}`,
       opening: { sessionId: `thread-${index}`, cwd: 'project' },
     });
+  provider.catalog = {
+    folders: 'held',
+    sessions: [heldPlain, adoptedPlain].map((file) => ({ agent: 'codex', file, sessionId: file, size: 1, mtimeMs: 1 })),
+  };
+  provider.adoptionsUnsettled.set(unsettledPlain, { twin: `${unsettledPlain}.zst`, row: null, running: false });
   const recorded: [string, number][] = [];
   provider.performanceCounters = {
     ...provider.performanceCounters,
     recordWork: (name: string, count = 1) => recorded.push([name, count]),
   };
+  const counts = () => recorded.filter(([name]) => name.startsWith('catalogBuild:')).sort();
 
   await provider.refresh(true);
 
-  assert.equal(rolloutStats, 3, 'the fixture did not stat each compressed entry once');
+  // The held twin pays one stat where it replaces the held plain row, and one more as a compressed row.
   assert.deepEqual(
-    recorded.filter(([name]) => name.startsWith('catalogBuild:')).sort(),
+    Object.fromEntries([...twins, heldTwin].map((twin) => [twin, rolloutStats.get(twin)])),
+    { ...Object.fromEntries(twins.map((twin) => [twin, 1])), [heldTwin]: 2 },
+    'the fixture did not stat each compressed entry as the walk does',
+  );
+  assert.deepEqual(
+    counts(),
     [
       // The two children of the census.
       ['catalogBuild:collisionObservations', 2],
       // One Claude parent, the two children and one rollout.
       ['catalogBuild:collisionFiles', 4],
-      ['catalogBuild:compressedRowStats', 3],
-      // One Claude parent and one rollout. A compressed entry whose stat fails lists no row.
-      ['catalogBuild:orderedRows', 2],
+      // The three entries and the held twin as compressed rows, and the held twin once more where it replaces its plain row.
+      ['catalogBuild:compressedRowStats', 5],
+      // The walk adopts the twin with no stored entry, and the unsettled adoption starts again.
+      ['catalogBuild:compressedAdoptions', 2],
+      // One Claude parent, one rollout and the row of the new adoption. A compressed entry whose stat fails lists no row.
+      ['catalogBuild:orderedRows', 3],
     ].sort(),
     'a count of the build was wrong, or was recorded other than once',
   );
+
+  // A Codex-only relist orders the walked rows, then the held catalog, and counts the rows of both sorts. Discovery
+  // listed one Claude child after the walk.
+  recorded.length = 0;
+  assert.equal(provider.claudeChildren.length, 1, 'discovery did not list the Claude child');
+  assert.deepEqual(
+    provider.catalog.sessions.map((session: SessionFile) => session.file).sort(),
+    [claude.file, provider.claudeChildren[0].file, codex.file, adoptedPlain].sort(),
+    'the held catalog is not the Claude parent, its child, the rollout and the adopted row',
+  );
+  provider.finishedColdPass = {
+    released: true,
+    root: 'sessions',
+    walkGeneration: provider.catalogWalk.generation,
+    startedAt: 1,
+    enumeration: { ...enumeration, files: [codex.file] },
+  };
+  await provider.refresh(true, true);
+  assert.equal(
+    recorded.filter(([name]) => name === 'codexRelist').length,
+    1,
+    'the refresh did not relist the rollouts',
+  );
+  // The walked rows are the Claude parent, the child, the rollout and the adopted row. The held rows are the same four rows.
+  assert.deepEqual(
+    counts().filter(([name]) => name === 'catalogBuild:orderedRows'),
+    [['catalogBuild:orderedRows', 4 + 4]],
+    'the relist did not count the rows of both sorts',
+  );
+
+  // A walk without parts counts nothing and hands the compressed rows no tally.
+  recorded.length = 0;
+  const tallies: unknown[] = [];
+  const compressedRowsOf = provider.compressedRowsOf.bind(provider);
+  provider.compressedRowsOf = (...args: unknown[]) => {
+    tallies.push(args[2]);
+    return compressedRowsOf(...args);
+  };
+  provider.allSessions(false, true);
+  assert.deepEqual(tallies, [undefined], 'a walk without parts handed the compressed rows a tally');
+  assert.deepEqual(counts(), [], 'a walk without parts recorded a count of the build');
 });
 
 // A refresh with a controlled clock that moves only inside one step of each stage.
@@ -14992,8 +15102,46 @@ test('a walk over a supplied enumeration runs in slices, folds broad requests an
   assert.equal(walks.length, 0, 'the walk read the rollout tree again');
 });
 
+// Each step of the walk moves the clock by its own amount, each pause by 50 ms, and each opening read of a parent by 7 ms.
+// A callback queued by the final step runs after the final slice and before the walk's caller resumes.
 test('the yields of a sliced walk count under the listing part, and the parts sum to the enumeration', async () => {
-  const { provider, walks, writeParent, pausedMs } = slicedWalkHarness();
+  let clock = 0;
+  let stepsMs = 0;
+  let pausesMs = 0;
+  let openingsMs = 0;
+  let queuedMs = 0;
+  function* advancing<T>(steps: WalkSteps<T>): WalkSteps<T> {
+    for (let index = 1; index <= 10_000; index++) {
+      clock += index;
+      stepsMs += index;
+      const step = steps.next();
+      if (step.done) {
+        queueMicrotask(() => {
+          clock += 1_000;
+          queuedMs += 1_000;
+        });
+        return step.value;
+      }
+      yield;
+    }
+    throw new Error('the walk did not end within 10,000 steps');
+  }
+  const { provider, walks, writeParent } = slicedWalkHarness({
+    performance: { now: () => clock },
+    scanSessionCwd: (...args: Parameters<typeof scanSessionCwd>) => {
+      clock += 7;
+      openingsMs += 7;
+      return scanSessionCwd(...args);
+    },
+    walkInSlices: <T>(steps: WalkSteps<T>, signal: AbortSignal, pacing: WalkPacing) =>
+      walkInSlices(advancing(steps), signal, {
+        ...pacing,
+        pause: async () => {
+          clock += 50;
+          pausesMs += 50;
+        },
+      }),
+  });
   writeParent('first');
   writeParent('second');
   const refreshes = new Map<string, number>();
@@ -15005,9 +15153,17 @@ test('the yields of a sliced walk count under the listing part, and the parts su
   await vi.waitFor(() => assert.equal(walks.length, 1));
   walks[0].release();
   await refresh;
-  assert.ok(pausedMs() > 0, 'the walk never stopped');
-  assert.equal(refreshes.get('catalog-enumeration:listing'), pausedMs(), 'the yields went to another part');
-  assert.ok(refreshes.get('catalog-enumeration:build:claude-walk')! > 0, 'the slices of the walk were not timed');
+  assert.ok(
+    pausesMs > 0 && openingsMs > 0 && queuedMs === 1_000,
+    'the walk never stopped, read no opening or queued no work',
+  );
+  assert.equal(refreshes.get('catalog-enumeration:listing'), pausesMs, 'the yields went to another part');
+  assert.equal(refreshes.get('catalog-enumeration:openings'), openingsMs, 'the opening reads went to another part');
+  assert.equal(
+    refreshes.get('catalog-enumeration:build:claude-walk'),
+    stepsMs,
+    'the Claude walk part does not hold exactly the slices less the parts inside them',
+  );
   assert.equal(
     ENUMERATION_PARTS.reduce((sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)!, 0),
     refreshes.get('catalog-enumeration'),
