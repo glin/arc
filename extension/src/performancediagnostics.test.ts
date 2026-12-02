@@ -1526,6 +1526,42 @@ test('counters whose first processor reading throws stop their garbage collectio
   assert.equal(enabled, false, 'the counters that failed to construct left their loop delay histogram enabled');
 });
 
+test('counters whose processor reading and observer stop both throw still throw the reading error and disable the histogram', () => {
+  const failure = new Error('processor reading failed');
+  const loop = histogram();
+  let enabled = false;
+  loop.enable = () => (enabled = true);
+  loop.disable = () => {
+    const was = enabled;
+    enabled = false;
+    return was;
+  };
+  const samplers: HostSamplers = {
+    cpuUsage: () => {
+      throw failure;
+    },
+    memory: () => ({ rss: 0, heapUsed: 0 }),
+    observeGc: () => () => {
+      throw new Error('observer stop failed');
+    },
+    threadCpuUsage: () => null,
+    eventLoopUtilization: () => null,
+  };
+  assert.throws(
+    () =>
+      new PanelPerformanceCounters(
+        1_000,
+        'window-a',
+        { enabled: () => false, emit: () => {} },
+        () => 0,
+        loop,
+        samplers,
+      ),
+    (error) => error === failure,
+  );
+  assert.equal(enabled, false, 'the counters that failed to construct left their loop delay histogram enabled');
+});
+
 test('the capture says whether the garbage collection observer registered', () => {
   for (const gcFails of [false, true]) {
     const { counters, done } = lateTicks(0, undefined, { gcFails });

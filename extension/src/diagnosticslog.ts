@@ -707,9 +707,10 @@ export class HostHealth {
     }
   }
 
-  // Starts the bound of the clean wait again while that bound is armed. Before the offer, after the clean wait ended and
-  // without a clean text, it does nothing. Synchronous work after the offer can keep the file callbacks of the writer
-  // behind a bound that is already due.
+  // Starts the bound of the clean wait again while that bound is armed. The clean wait ends when its bound expires or
+  // when the writer ends the publication of the clean text, and `endClean` runs for both. A renewal after either end,
+  // before the offer, or without a clean text starts no new wait. Synchronous work after the offer can keep the file
+  // callbacks of the writer behind a bound that is already due.
   renewCleanBound(): void {
     if (this.cleanBound) this.armCleanBound();
   }

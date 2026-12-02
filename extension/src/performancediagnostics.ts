@@ -959,9 +959,18 @@ export class PanelPerformanceCounters {
       this.threadCpuAtTick = samplers.threadCpuUsage();
       this.loopAtTick = samplers.eventLoopUtilization();
     } catch (error) {
-      this.stopGc?.();
+      // Each cleanup runs even when the other throws, and the reading error is the one that reaches the caller.
+      try {
+        this.stopGc?.();
+      } catch {
+        // The reading error is the first error.
+      }
       this.stopGc = null;
-      this.loopDelay.disable();
+      try {
+        this.loopDelay.disable();
+      } catch {
+        // The reading error is the first error.
+      }
       throw error;
     }
   }
