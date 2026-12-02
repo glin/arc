@@ -25158,6 +25158,8 @@ test.each([
   async ({ change, keeps }) => {
     const requests: string[] = [];
     let retainedAttempts = 0;
+    // Whether the pages existed when the first window read started, before its reply.
+    let pagesAtWindow: boolean | undefined;
     let provider: any;
     provider = selectedWindowHarness(async (request, generation) => {
       requests.push(request.kind);
@@ -25166,6 +25168,7 @@ test.each([
         if (++retainedAttempts === 1) provider.session = change(provider.session);
         return { generation, revision, value: { kind: 'retained', pages: request.pages } };
       }
+      pagesAtWindow ??= provider.history.has('selected');
       const result = windowResult(generation, revision);
       assert.ok(result.value.kind === 'window');
       result.value.appendFrom = provider.cache.get('selected.jsonl').revision;
@@ -25200,6 +25203,7 @@ test.each([
       );
       assert.equal(provider.dropped, 0);
     } else {
+      assert.equal(pagesAtWindow, false, 'the retained read of a changed file kept the pages');
       assert.equal(provider.history.has('selected'), false, 'a changed file kept the pages');
       assert.equal(provider.dropped, 1);
     }

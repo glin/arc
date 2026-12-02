@@ -14530,8 +14530,11 @@ test('a page read keeps its page when the transcript grows during the read and a
       Array.from({ length: 20 }, (_, index) => `turn ${20 + index}`),
     );
   } finally {
-    await stopWorker(worker);
-    fs.rmSync(fixture.directory, { recursive: true, force: true });
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
   }
 });
 
@@ -14582,8 +14585,11 @@ test.each([
     );
     assert.ok(['value stale', 'page stale'].includes(String(pagePrompts(result))), String(pagePrompts(result)));
   } finally {
-    await stopWorker(worker);
-    fs.rmSync(fixture.directory, { recursive: true, force: true });
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
   }
 });
 
@@ -14608,8 +14614,11 @@ test.each([
     );
     assert.equal(pagePrompts(result), 'value stale');
   } finally {
-    await stopWorker(worker);
-    fs.rmSync(fixture.directory, { recursive: true, force: true });
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
   }
 });
 
@@ -14634,8 +14643,11 @@ test('a page read answers stale when the transcript grows during the read and is
     assert.ok(after.size > fixture.requested.size);
     assert.equal(pagePrompts(result), 'value stale');
   } finally {
-    await stopWorker(worker);
-    fs.rmSync(fixture.directory, { recursive: true, force: true });
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
   }
 });
 
