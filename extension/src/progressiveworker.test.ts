@@ -19653,19 +19653,26 @@ test('a load reply carries the bytes and the entries that its poll read, and a f
   };
   try {
     assert.deepEqual(
-      reads((await worker.run({ kind: 'compressed-load', stores }, 1, signal))?.value),
+      reads(
+        (await within(worker.run({ kind: 'compressed-load', stores }, 1, signal), 'the load never replied'))?.value,
+      ),
       [fs.statSync(segment).size, 2],
       'the load reply carried other read counts',
     );
     const appended = line('c');
     fs.appendFileSync(segment, appended);
     assert.deepEqual(
-      reads((await worker.run({ kind: 'compressed-load', stores }, 2, signal))?.value),
+      reads(
+        (await within(worker.run({ kind: 'compressed-load', stores }, 2, signal), 'the follow never replied'))?.value,
+      ),
       [Buffer.byteLength(appended), 1],
       'the follow reply carried other read counts than its appended line',
     );
     assert.deepEqual(
-      reads((await worker.run({ kind: 'compressed-load', stores }, 3, signal))?.value),
+      reads(
+        (await within(worker.run({ kind: 'compressed-load', stores }, 3, signal), 'the empty follow never replied'))
+          ?.value,
+      ),
       [0, 0],
       'a follow without appended bytes carried a read',
     );
@@ -21104,7 +21111,7 @@ test.skipIf(!zstdCompress)(
 test.skipIf(!zstdCompress)('a list that arrives during the first store read replaces the held list', async () => {
   const pair = compressedRolloutPair();
   const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
-  const poll = 'const polled = await follower.poll();';
+  const poll = 'const polled = await follower.poll(pollRead);';
   assert.equal(source.split(poll).length - 1, 1, 'The store poll did not match');
   const deferred = source.replace(
     poll,

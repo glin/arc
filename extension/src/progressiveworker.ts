@@ -559,8 +559,8 @@ export type ProgressiveValue =
       nameOnly?: string[];
       // On the final reply: the size of the list that waited for this first load, which the worker now records.
       heldNamesRecorded?: number;
-      // On the final reply: the bytes that the poll of this request read from the facts store, and the lines that
-      // parse as entries of a readable version. The version probe of a new file is in neither.
+      // On the final reply: the bytes of the complete lines that the poll of this request consumed from the facts store,
+      // and the entries among them that the follower accepts. The version probe of a new file is in neither.
       readBytes?: number;
       readRecords?: number;
       // The largest used heap of the worker in MiB that this request read, at the end of its poll and at each post.
