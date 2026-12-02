@@ -320,8 +320,11 @@ test('the collision check reads each listed file and visited directory at most o
   };
   const size = 300;
   const listedFile = (agent: 'claude' | 'codex', index: number) => `C:/sources/${agent}/${index}.jsonl`;
+  // `owned` names where the own `paths: undefined` and `directoryPaths: undefined` fields sit.
   const runs = [30, size].flatMap((observed) =>
-    [true, false].flatMap((present) => [false, true].map((owned) => ({ observed, present, owned }))),
+    [true, false].flatMap((present) =>
+      ([undefined, 'enumeration', 'context'] as const).map((owned) => ({ observed, present, owned })),
+    ),
   );
   for (const { observed, present, owned } of runs) {
     const lists = (['claude', 'codex'] as const).map((agent) => ({
@@ -337,8 +340,13 @@ test('the collision check reads each listed file and visited directory at most o
       files: files.list,
       directories: directories.list,
       uncertain: [],
-      ...(owned ? { paths: undefined, directoryPaths: undefined } : {}),
+      ...(owned === 'enumeration' ? { paths: undefined, directoryPaths: undefined } : {}),
     }));
+    // The type of the context holds no sets, so the context with its own sets is a cast.
+    const coverageContext =
+      owned === 'context'
+        ? ({ ...physical, paths: undefined, directoryPaths: undefined } as typeof physical)
+        : physical;
     const sources = lists.flatMap(({ agent }) =>
       Array.from({ length: observed }, (_, index): SessionFile => ({
         ...source,
@@ -351,7 +359,7 @@ test('the collision check reads each listed file and visited directory at most o
     reconcileSessionCollisions(
       [],
       { scope: context.scope, sources },
-      physical,
+      coverageContext,
       { claude, codex },
       sources.map((entry) => ({ ...physical, source: entry, excluded: false })),
     );
@@ -363,7 +371,7 @@ test('the collision check reads each listed file and visited directory at most o
         const most = Math.max(...reads);
         assert.ok(
           most <= 1,
-          `${agent} ${name} read an entry ${most} times for ${observed} ${present ? 'present' : 'absent'} observations${owned ? ' with own undefined sets' : ''}`,
+          `${agent} ${name} read an entry ${most} times for ${observed} ${present ? 'present' : 'absent'} observations${owned ? ` with own undefined sets on the ${owned}` : ''}`,
         );
       }
     }
@@ -619,6 +627,12 @@ test('the collision check keeps the result of a scan of the listed files and vis
       previous: [source, competitor],
       enumeration: { claude: { ...listed, status: 'incomplete' } },
       retained: [],
+    },
+    {
+      name: 'an incomplete enumeration and a competitor in a directory that the walk did not visit',
+      previous: [source, unvisited],
+      enumeration: { claude: { ...listed, status: 'incomplete' } },
+      retained: [source.file, unvisited.file],
     },
   ];
   for (const row of rows) {
