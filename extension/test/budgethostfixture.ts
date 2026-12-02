@@ -351,13 +351,18 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
       return false;
     return !provider.codexPriming && !provider.pollInFlight;
   };
-  // Throws once real time passes `deadline`, a `process.hrtime.bigint()` reading that fake timers leave alone. `waiting`
-  // is true while the settle awaits started calls. The error names the work that still runs, or says that none runs.
-  const checkDeadline = (deadline: bigint | undefined, waiting = false) => {
+  // Throws once real time passes `deadline`, a `process.hrtime.bigint()` reading that fake timers leave alone. `check`
+  // names the check: `waiting` while the settle awaits started calls, `return` right before the settle returns, and
+  // `turn` at the top of each turn of the settle. The error names the work that still runs, or says that none runs. The
+  // `return` check then also says that the settle was about to return.
+  const checkDeadline = (deadline: bigint | undefined, check: 'turn' | 'waiting' | 'return' = 'turn') => {
     if (deadline === undefined || process.hrtime.bigint() <= deadline) return;
-    if (!waiting && !started.length && idle())
+    const none = 'no started call, worker request, refresh, Codex priming or poll runs.';
+    if (check !== 'waiting' && !started.length && idle())
       throw new Error(
-        'The host passed its deadline with no work running: no started call, worker request, refresh, Codex priming or poll runs.',
+        check === 'return'
+          ? `The host passed its deadline right before the settle returned, with no work running: ${none}`
+          : `The host passed its deadline with no work running: ${none}`,
       );
     const state = worker.snapshot();
     throw new Error(
@@ -383,7 +388,7 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
           const check = () => {
             if (ended) return;
             try {
-              checkDeadline(deadline, true);
+              checkDeadline(deadline, 'waiting');
               setImmediate(check);
             } catch (error) {
               reject(error);
@@ -405,7 +410,7 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
       }
       if (!idle()) continue;
       if (advanced === 10) {
-        checkDeadline(deadline);
+        checkDeadline(deadline, 'return');
         return;
       }
       vi.advanceTimersByTime(stepMs);
