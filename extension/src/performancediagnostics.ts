@@ -988,10 +988,12 @@ export class PanelPerformanceCounters {
     this.loopTimer.unref?.();
   }
 
-  // Stop the loop delay samplers and garbage collection observer. Snapshots keep the measurements already recorded.
+  // Stop the loop delay samplers and garbage collection observer, and drop the reader of the host maps. Snapshots keep
+  // the measurements already recorded.
   dispose(): void {
     for (const panel of this.pendingSelections.keys()) this.abandonSelection(panel, 'host-disposed');
     this.disposed = true;
+    this.hostMapsSource = null;
     this.loopDelay.disable();
     if (this.loopTimer) clearTimeout(this.loopTimer);
     this.loopTimer = null;
@@ -1007,8 +1009,8 @@ export class PanelPerformanceCounters {
     this.settledSource = source;
   }
 
-  // The owner passes the reader of the entry counts of its host maps. Each snapshot calls it and sets the gauge
-  // `hostMapEntries:<name>` of each name. A reader that throws leaves the gauges as they were.
+  // The owner passes the reader of the entry counts of its host maps. Each snapshot before `dispose` calls it and sets
+  // the gauge `hostMapEntries:<name>` of each name. A reader that throws leaves the gauges as they were.
   readHostMapsFrom(source: () => Record<string, number>): void {
     this.hostMapsSource = source;
   }
