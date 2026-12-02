@@ -3775,8 +3775,9 @@ async function handleMessage(message: {
     const stableWindow = value.kind !== 'window' || sameRevision(value.checkpoint.revision, windowRevision);
     const kept = stable ? undefined : scanKeptThroughGrowth(value, before, after);
     const metadataPrefix = value.kind === 'metadata' && after && after.size > before.size && onlyGrew(before, after);
-    // A plain page stays when the final stat keeps the device and inode and is no smaller than the revision that its
-    // reader held. This gate compares stats and reads no bytes.
+    // A plain page stays when the final stat equals the revision that its reader held. It also stays when the final stat
+    // keeps that device and inode and is larger. This gate compares stats and reads no bytes.
+    const held = pageHeldRevisions.get(controller.signal) ?? null;
     const pageThroughGrowth =
       value.kind === 'page' &&
       value.page.kind === 'page' &&
@@ -3784,7 +3785,8 @@ async function handleMessage(message: {
       after !== null &&
       after.size > before.size &&
       onlyGrew(before, after) &&
-      onlyGrew(pageHeldRevisions.get(controller.signal) ?? null, after);
+      held !== null &&
+      (sameRevision(held, after) || (onlyGrew(held, after) && after.size > held.size));
     const result: ProgressiveResult = {
       generation: message.generation,
       revision: metadataPrefix ? before : after,
