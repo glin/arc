@@ -466,6 +466,37 @@ function write(output: string, report: Record<string, unknown>, table: string): 
   fs.writeFileSync(path.join(output, 'compare.md'), table + '\n');
 }
 
+// One finished run of one side, as `status.md` and the result line of `compare.md` name it.
+export interface RunState {
+  side: Side;
+  commit: string;
+  run: number;
+  complete: boolean;
+  note: string | null;
+}
+
+function runName({ side, commit, run }: Pick<RunState, 'side' | 'commit' | 'run'>, repeat: number): string {
+  return `${side} ${commit}, run ${run} of ${repeat}`;
+}
+
+// The text of `status.md`: the run that starts now, or the report once it exists, then the state of each finished run.
+// A job that its time limit stops leaves this file, so it names the run that the limit stopped.
+export function statusText(
+  current: { side: Side; commit: string; run: number; startedAt: string } | 'reported',
+  finished: RunState[],
+  repeat: number,
+): string {
+  const head =
+    current === 'reported'
+      ? 'The comparison wrote its report to compare.md and compare.json.'
+      : `Running ${runName(current, repeat)}, started ${current.startedAt}.`;
+  const states = finished.map(
+    (state) =>
+      `- ${runName(state, repeat)}: ${state.complete ? 'complete.' : `incomplete. ${state.note ?? 'The run left no note.'}`}`,
+  );
+  return [head, ...(states.length ? ['', 'Finished runs:', ...states] : [])].join('\n') + '\n';
+}
+
 // What a comparison calls outside itself. A test replaces them.
 export interface ComparisonDependencies {
   measure?: (args: string[], log: string) => Promise<Repetition>;
@@ -492,12 +523,86 @@ export function manifestBounds(manifest: { generated?: { expected?: { foreignLau
   for (const [name, bound] of Object.entries(named)) bounds[name] ??= bound;
 }
 
+// The share of each count of the manifest that every run of both sides must read with `--prove-scale`.
+export const SCALE_SHARE_PERCENT = 95;
+
+interface ExpectedCounts {
+  claudeParents?: unknown;
+  claudeChildren?: unknown;
+  codexWorkspace?: unknown;
+  codexToday?: unknown;
+  codexRunning?: unknown;
+  collisions?: unknown;
+  compressedWorkspace?: unknown;
+  compressedOther?: unknown;
+  foreignLaunches?: unknown;
+}
+
+// The floors of `--prove-scale`, from the expected counts of a generated fixture. The facts store holds one record for
+// each decoded compressed rollout, and the ledger holds one for each Claude parent, Claude child and plain workspace
+// Codex rollout. The panel lists a row for each compressed workspace rollout.
+export function scaleFloors(manifest: { generated?: { expected?: ExpectedCounts } }): Record<string, number> {
+  const expected = manifest.generated?.expected ?? {};
+  const sum = (...names: (keyof ExpectedCounts)[]) =>
+    names.reduce((total, name) => {
+      const value = expected[name];
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+        throw new Error(`--prove-scale reads generated.expected.${name} of the manifest, which holds no count.`);
+      return total + value;
+    }, 0);
+  const floor = (count: number) => Math.ceil((count * SCALE_SHARE_PERCENT) / 100);
+  return {
+    'storeReadRecords:compressedFacts': floor(sum('compressedWorkspace', 'compressedOther')),
+    'storeReadRecords:spendLedger': floor(
+      sum('claudeParents', 'claudeChildren', 'codexWorkspace', 'codexToday', 'codexRunning', 'collisions'),
+    ),
+    compressedRows: floor(sum('compressedWorkspace')),
+  };
+}
+
+export interface ScaleShortfall {
+  side: Side;
+  run: number;
+  measure: string;
+  value: number | null;
+  floor: number;
+}
+
+// Each run of each side below a floor of `scaleFloors`, or without its measure.
+export function scaleShortfalls(floors: Record<string, number>, runs: Record<Side, RunResult[]>): ScaleShortfall[] {
+  const out: ScaleShortfall[] = [];
+  for (const side of ['baseline', 'candidate'] as const)
+    runs[side].forEach((result, index) => {
+      const measures = measuresOf(result);
+      for (const [measure, floor] of Object.entries(floors)) {
+        const value = measures.get(measure)?.value ?? null;
+        const read = value !== null && Number.isFinite(value) ? value : null;
+        if (read === null || read < floor) out.push({ side, run: index + 1, measure, value: read, floor });
+      }
+    });
+  return out;
+}
+
+// The line of `compare.md` that gives each floor of `--prove-scale` and the smallest value of each side.
+export function scaleLine(floors: Record<string, number>, runs: Record<Side, RunResult[]>): string {
+  const smallest = (side: Side, measure: string) => {
+    const values = runs[side].map((result) => measuresOf(result).get(measure)?.value ?? null);
+    if (!values.length || values.some((value) => value === null || !Number.isFinite(value))) return 'not reported';
+    return String(Math.min(...(values as number[])));
+  };
+  const parts = Object.entries(floors).map(
+    ([measure, floor]) =>
+      `${measure} at least ${floor}, smallest ${smallest('baseline', measure)} and ${smallest('candidate', measure)}`,
+  );
+  return `Scale: ${parts.join('. ')}. Each smallest value names the baseline, then the candidate.`;
+}
+
 // Read a fixture manifest, and answer its record in `compare.json` and its parsed text.
 function readManifest(manifest: string) {
   const text = fs.readFileSync(manifest);
   const parsed = JSON.parse(text.toString('utf8')) as {
     frozen?: unknown;
-    generated?: { expected?: { foreignLaunches?: unknown } };
+    generated?: { expected?: ExpectedCounts };
   };
   return {
     parsed,
@@ -551,17 +656,23 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
   let baselineLabel: string;
   let candidateLabel: string;
   let fixture: Record<string, unknown> | null = null;
+  let floors: Record<string, number> | null = null;
+  const proveScale = args.includes('--prove-scale');
   const utcDates: RunDate[] = [];
   const runOrder: string[] = [];
+  const finished: RunState[] = [];
   const results = value('--results');
   if (results) {
     // Compare two saved runner results without launching an editor. A named manifest adds its bounds, as it does to a
     // live comparison.
     const manifest = value('--fixture');
+    if (proveScale && !manifest)
+      throw new Error('--prove-scale reads its floors from the manifest that --fixture names.');
     if (manifest) {
       const read = readManifest(manifest);
       fixture = read.fixture;
       manifestBounds(read.parsed, bounds);
+      if (proveScale) floors = scaleFloors(read.parsed);
     }
     const [a, b] = [results, args[args.indexOf('--results') + 2]];
     baselineResults = [JSON.parse(fs.readFileSync(a, 'utf8')) as RunResult];
@@ -569,6 +680,11 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     utcDates.push(runDate('baseline', 1, baselineResults[0]), runDate('candidate', 1, candidateResults[0]));
     baselineLabel = baselineResults[0].source?.slice(0, 9) ?? 'baseline';
     candidateLabel = candidateResults[0].source?.slice(0, 9) ?? 'candidate';
+    for (const [side, label, result] of [
+      ['baseline', baselineLabel, baselineResults[0]],
+      ['candidate', candidateLabel, candidateResults[0]],
+    ] as const)
+      finished.push({ side, commit: label, run: 1, complete: result.complete === true, note: result.note ?? null });
   } else {
     const manifest = value('--fixture');
     const candidate = value('--candidate');
@@ -583,18 +699,23 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     // A limit that the runner refuses stops the comparison before either build starts.
     const capRefusal = args.includes('--warm-cap-minutes') ? warmCapRefusal(Number(warmCap)) : null;
     if (capRefusal) throw new Error(capRefusal);
-    // The candidate alone holds its warm-up until each named measure reads its value.
+    // The candidate holds its warm-up until each named measure reads its value. With `--hold-both`, the baseline holds
+    // too.
     const warmUntil = args.flatMap((arg, index) =>
       arg === '--warm-until' && args[index + 1] !== undefined ? ['--warm-until', args[index + 1]] : [],
     );
+    const holdBoth = args.includes('--hold-both');
     fs.mkdirSync(output, { recursive: true });
     const read = readManifest(manifest);
     fixture = read.fixture;
     manifestBounds(read.parsed, bounds);
+    if (proveScale) floors = scaleFloors(read.parsed);
     const refs: Record<Side, string> = { baseline, candidate };
     // Each repetition runs its warm-up launch and its measured launch back to back. The builds never overlap.
     const run = async (side: Side, index: number, buildDirectory: string) => {
       runOrder.push(`${side} ${index + 1}`);
+      const status = { side, commit: refs[side], run: index + 1, startedAt: new Date().toISOString() };
+      fs.writeFileSync(path.join(output, 'status.md'), statusText(status, finished, repeat));
       const suffix = repeat > 1 ? `-${index + 1}` : '';
       const repetition = await (dependencies.measure ?? runMeasure)(
         [
@@ -609,7 +730,8 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
           timeout,
           '--build-cache',
           buildDirectory,
-          ...(side === 'candidate' ? [...warmUntil, '--require-key-index'] : []),
+          ...(side === 'candidate' || holdBoth ? warmUntil : []),
+          ...(side === 'candidate' ? ['--require-key-index'] : []),
           ...(minimumFree != null ? ['--min-free-gb', minimumFree] : []),
           ...(warmCap != null ? ['--warm-cap-minutes', warmCap] : []),
           ...(args.includes('--keep') ? ['--keep'] : []),
@@ -619,6 +741,13 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       if (repetition.file) fs.copyFileSync(repetition.file, path.join(output, `${side}-result${suffix}.json`));
       // A warm-up can move the measured launch past midnight, so the date comes from the measured launch.
       utcDates.push(runDate(side, index + 1, repetition.result));
+      finished.push({
+        side,
+        commit: refs[side],
+        run: index + 1,
+        complete: repetition.result.complete === true,
+        note: repetition.result.note ?? null,
+      });
       return repetition;
     };
     const repetitions = await runRepetitions({
@@ -638,16 +767,32 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
     baseline: missingMeasures(baselineResults, {}, margins),
     candidate: missingMeasures(candidateResults, bounds, margins),
   };
-  // A repetition that fails or times out leaves the comparison incomplete.
+  const runs = { baseline: baselineResults, candidate: candidateResults };
+  const shortfalls = floors ? scaleShortfalls(floors, runs) : [];
+  // A repetition that fails or times out, or a run below a floor of `--prove-scale`, leaves the comparison incomplete.
   const complete =
     [...baselineResults, ...candidateResults].every((result) => result.complete === true) &&
     !missing.baseline.length &&
-    !missing.candidate.length;
+    !missing.candidate.length &&
+    !shortfalls.length;
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
-  // The run order and the mark of a repetition whose sides read different clock days follow the table. The gate reads
-  // neither.
+  const runCount = results ? 1 : repeat;
+  // The result line opens the report, and a line for each incomplete run follows it. The run order and the mark of a
+  // repetition whose sides read different clock days follow the table. The gate reads neither.
   const midnight = midnightNote(utcDates);
+  const result = !complete
+    ? [
+        'Result: incomplete. No row of this table is evidence.',
+        ...finished
+          .filter((state) => !state.complete)
+          .map((state) => `Incomplete run: ${runName(state, runCount)}. ${state.note ?? 'The run left no note.'}`),
+      ].join('\n\n')
+    : regressions.length
+      ? `Result: regressed: ${regressions.join(', ')}.`
+      : 'Result: within margins.';
   const table = [
+    result,
+    ...(floors ? [scaleLine(floors, runs)] : []),
     markdownTable(measures, baselineLabel, candidateLabel),
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
     ...(midnight ? [midnight] : []),
@@ -677,10 +822,12 @@ export async function runComparison(args: string[], dependencies: ComparisonDepe
       measures,
       missing,
       regressions,
+      scale: floors ? { floors, shortfalls } : null,
       complete,
     },
     table,
   );
+  fs.writeFileSync(path.join(output, 'status.md'), statusText('reported', finished, runCount));
   process.stdout.write(`\n${table}\n\nComparison: ${output}\n`);
   if (!complete) {
     process.stderr.write('A run remained incomplete or missed a required measure, so the comparison proves nothing.\n');
