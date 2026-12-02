@@ -3,6 +3,7 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import fsBuiltin from 'node:fs';
 import * as ts from 'typescript';
 import { tempDir } from './temproot.ts';
 import * as path from 'node:path';
@@ -444,6 +445,30 @@ test('the derived cache and spend source loaders pass the size of the file they 
     [Buffer.byteLength('{"sources": "é')],
     'a malformed set did not pass its size once',
   );
+});
+
+test('a derived cache load keeps the current file and passes its size once when the close of the file throws', () => {
+  const root = folder();
+  const cache = path.join(root, 'cache.json');
+  saveDerivedCache(cache, [], []);
+  const previous = path.join(root, 'previous.json');
+  fs.writeFileSync(previous, JSON.stringify({ formatVersion: 1, metadataVersion: 0, titles: [] }), 'utf8');
+  const size = fs.statSync(cache).size;
+  assert.notEqual(size, fs.statSync(previous).size, 'the two candidates have one size');
+  const realClose = fsBuiltin.closeSync;
+  const close = vi.spyOn(fsBuiltin, 'closeSync').mockImplementation((descriptor) => {
+    realClose(descriptor);
+    throw Object.assign(new Error('close failed'), { code: 'ENOENT' });
+  });
+  const read: number[] = [];
+  let loaded: DerivedCache;
+  try {
+    loaded = loadDerivedCache(cache, { previous, agentOf: claudeSession, read: (bytes) => read.push(bytes) });
+  } finally {
+    close.mockRestore();
+  }
+  assert.equal(loaded.reuse?.source, 'current', 'a close that threw lost the current file');
+  assert.deepEqual(read, [size], 'the load did not pass the size of the current file once');
 });
 
 test('a derived cache save passes every argument of the write to its replacement', () => {
