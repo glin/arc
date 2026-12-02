@@ -6729,10 +6729,16 @@ test('building one cost record prices a usage no more times than the bound allow
 });
 
 // A Codex session with one main part, its waits and two tool kinds, at the short context band.
-// The main part takes one quote for its total and one for each of its three priced categories:
-// output, cached input reads and uncached input. Thinking has no category of its own. The waits
-// take one quote. Each tool kind takes one. Neither prices its categories.
+// The main part takes one quote for its total and one for each of its three priced categories.
+// Those are output, cached input reads and uncached input. Thinking has no category of its own.
+// The waits take one quote. Each tool kind takes one. Neither prices its categories.
 const PRICINGS_PER_CODEX_PROJECTION = 1 + 3 + 1 + 2;
+
+// A Codex session with one main part and one tool kind, with no context band on the part. The
+// part's usage and the tool kind's usage each hold a short and a long band. The main part takes
+// one quote for its total and one for each of its three priced categories. The tool kind takes
+// one quote for each of its two bands, and prices no category.
+const PRICINGS_PER_BANDED_TOOL_PROJECTION = 1 + 3 + 2;
 
 // With a quote time, the warnings and the per-scope layout read the prices of the projection's own pass.
 test('a session cost projection prices each part once', () => {
@@ -6790,6 +6796,42 @@ test('a session cost projection prices each part once', () => {
     },
     usage: tokenUsage({ requests: 30, input: 300_000, cacheRead: 6_000_000, output: 60_000, thinking: 20_000 }),
   };
+  // Usage that holds a short and a long band, with totals equal to the sums of the bands.
+  const banded = (short: Turn['usage'], long: Turn['usage']): Turn['usage'] => ({
+    ...tokenUsage({
+      requests: (short.requests ?? 0) + (long.requests ?? 0),
+      input: short.input + long.input,
+      cacheRead: short.cacheRead + long.cacheRead,
+      output: short.output + long.output,
+    }),
+    byContextBand: { short, long },
+  });
+  const bandedTool: SessionCostUsage = {
+    agent: 'codex',
+    role: 'main',
+    model: 'gpt-5.5',
+    provider: 'openai',
+    contextWindow: 1_050_000,
+    contextBand: null,
+    inferenceClass: null,
+    serviceTier: null,
+    tools: {
+      requests: 3,
+      kinds: {
+        'file read': {
+          requests: 3,
+          usage: banded(
+            tokenUsage({ requests: 2, input: 40_000, cacheRead: 200_000, output: 2_000 }),
+            tokenUsage({ requests: 1, input: 300_000, cacheRead: 100_000, output: 1_000 }),
+          ),
+        },
+      },
+    },
+    usage: banded(
+      tokenUsage({ requests: 4, input: 100_000, cacheRead: 400_000, output: 20_000 }),
+      tokenUsage({ requests: 2, input: 600_000, cacheRead: 200_000, output: 10_000 }),
+    ),
+  };
   const quotedAt = Date.UTC(2026, 10, 15);
   // Each subagent entry shows the price of its own scope's one part, quoted apart from the projection.
   const ownValues = parts
@@ -6813,17 +6855,23 @@ test('a session cost projection prices each part once', () => {
       'each subagent entry shows the price of its own part',
     );
     assert.deepEqual(counts, [1, 1, 1, 1], `each part's usage reached estimateCost ${counts.join(', ')} times`);
-    // A part without a quote time reads the clock at each pricing, so each site prices it again.
+    // The price of a part without a quote time can depend on the clock, so each site prices it again.
+    // The total, the cache-write warning and the wait warning each price the main part. The total,
+    // the cache-write warning and the per-scope layout each price each delegated part.
     spy.mockClear();
     sessionCostProjection(parts);
     const unquoted = pricingsOf();
-    assert.ok(
-      unquoted.every((count) => count > 1),
+    assert.deepEqual(
+      unquoted,
+      [3, 3, 3, 3],
       `without a quote time, each part's usage reached estimateCost ${unquoted.join(', ')} times`,
     );
     spy.mockClear();
     sessionCostProjection([codex], false, { quotedAt });
     assert.equal(spy.mock.calls.length, PRICINGS_PER_CODEX_PROJECTION);
+    spy.mockClear();
+    sessionCostProjection([bandedTool], false, { quotedAt });
+    assert.equal(spy.mock.calls.length, PRICINGS_PER_BANDED_TOOL_PROJECTION);
   } finally {
     spy.mockRestore();
   }
