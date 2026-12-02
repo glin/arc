@@ -25251,6 +25251,47 @@ test.each([
   assert.equal(provider.history.has('selected'), false);
 });
 
+// The window read starts before any window is cached. Another read draws its window at `drawnSize` while this one runs.
+test.each([
+  { name: 'at the drawn revision keeps', drawnSize: 11, ends: false },
+  { name: 'at another revision than the drawn one ends', drawnSize: 10, ends: true },
+])(
+  'a window read that started without a drawn window and lands $name a pending first older page',
+  async ({ drawnSize, ends }) => {
+    let provider: any;
+    provider = selectedWindowHarness(
+      async (request, generation) => {
+        assert.equal(request.kind, 'window');
+        const revision = provider.revisionOf(provider.session);
+        provider.cache.set('selected.jsonl', {
+          key: 'drawn',
+          agentKey: '',
+          structuralKey: '',
+          revision: { ...revision, size: drawnSize, mtimeMs: drawnSize },
+          read: { turns: [], compactions: [], readBytes: 10, turnLimitReached: false },
+          checkpoint: {} as ProgressiveCheckpoint,
+          bytes: 10,
+          checkpointBytes: 1,
+        });
+        return windowResult(generation, revision);
+      },
+      ['dropOlderHistory'],
+    );
+    provider.session = { ...provider.session, size: 11, mtimeMs: 11 };
+    const controller = new AbortController();
+    const pending = { sessionId: 'selected', controller, generation: 1 };
+    provider.historyRequest = pending;
+
+    await provider.completeSelectedWindow('selected', 1);
+    await vi.waitFor(() => assert.equal(provider.selectionWork, null), { timeout: 5000 });
+
+    assert.notEqual(provider.cache.get('selected.jsonl').key, 'drawn', 'the window was not accepted');
+    assert.equal(controller.signal.aborted, ends);
+    assert.equal(provider.historyRequest, ends ? null : pending);
+    assert.equal(provider.history.has('selected'), false);
+  },
+);
+
 const selectedFileChanges = [
   {
     name: 'replacement',
