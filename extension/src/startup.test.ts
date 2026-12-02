@@ -31324,7 +31324,8 @@ test.each(['no rename', 'a held rename'] as const)(
         ordinary.push(partition.admits());
         writeLedger(entry);
       };
-      // The order of the final writes and of the renewal of the bound of the clean health wait.
+      // The order of the clean health wait, the offer of the clean snapshot, the final writes and the renewal of the bound
+      // of the clean health wait.
       const finalSteps: string[] = [];
       provider.health = {
         begin: () => 0,
@@ -31332,8 +31333,11 @@ test.each(['no rename', 'a held rename'] as const)(
         event() {},
         observe() {},
         sample() {},
-        dispose() {},
-        closed: () => Promise.resolve(),
+        dispose: () => finalSteps.push('offer'),
+        closed: () => {
+          finalSteps.push('closed');
+          return Promise.resolve();
+        },
         renewCleanBound: () => finalSteps.push('renewCleanBound'),
       };
       const writeShutdownLedger = provider.writeShutdownLedger.bind(provider);
@@ -31353,19 +31357,31 @@ test.each(['no rename', 'a held rename'] as const)(
         await within(rename.reached, 'the save never reached its rename');
         newest = owedLedgerLists(provider, 3);
       }
+      // Deactivation asks for the shutdown wait before the provider is disposed.
+      const closing = provider.closed();
       provider.dispose();
       rename?.release();
-      await within(provider.closed(), 'the shutdown wait never ended');
+      await within(closing, 'the shutdown wait never ended');
       assert.deepEqual(ordinary, [false], 'the partition admitted an ordinary write during the final ledger write');
       assert.equal(close.mock.calls.length, 1, 'the partition did not close once');
       assert.deepEqual(published, [true], 'the shutdown did not publish the migration of the pending seed');
       assert.deepEqual(savedLedger(storage), newest, 'the final ledger write lost the newest lists');
+      assert.equal(finalSteps[0], 'closed', 'the shutdown wait did not start before the disposal');
       assert.deepEqual(
-        finalSteps.slice(-3),
+        finalSteps.filter((step) => step !== 'closed' && step !== 'offer').slice(-3),
         ['writeShutdownLedger', 'publishShutdownMigration', 'renewCleanBound'],
         'the deferred final writes did not start the bound of the clean wait again after them',
       );
       assert.equal(finalSteps.filter((step) => step === 'renewCleanBound').length, 1);
+      // Only the seed holds the final writes without a held rename, and its save ends inside the disposal, so the renewal
+      // runs before the offer and does nothing. A held rename defers the final writes and the renewal past the offer.
+      assert.deepEqual(
+        finalSteps.filter((step) => step === 'offer' || step === 'renewCleanBound'),
+        moment === 'no rename' ? ['renewCleanBound', 'offer'] : ['offer', 'renewCleanBound'],
+        moment === 'no rename'
+          ? 'the final writes of the disposal did not run before the offer of the clean snapshot'
+          : 'the deferred final writes did not start the bound of the clean wait again after the offer',
+      );
     } catch (error) {
       caseFailed = true;
       throw error;
