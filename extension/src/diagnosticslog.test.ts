@@ -146,8 +146,6 @@ test('health recovers after transient writes and observation exceptions on later
   // The module mock spies on `fs.promises` in place, so each actual call comes from the callback form.
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
   for (const stage of ['mkdir', 'writeFile', 'rename'] as const) {
-    vi.useFakeTimers();
-    const directory = tempDir(`host-health-retry-${stage}`);
     let clock = 0;
     let observationFails = false;
     let pulseFails = false;
@@ -155,6 +153,8 @@ test('health recovers after transient writes and observation exceptions on later
     let health: HostHealth | undefined;
     let failing: { mockRestore(): void } | undefined;
     try {
+      vi.useFakeTimers();
+      const directory = tempDir(`host-health-retry-${stage}`);
       health = new HostHealth({
         directory,
         workspace: 'test',
@@ -282,15 +282,15 @@ async function immediateFileCalls(directory: string, stages: ('mkdir' | 'writeFi
 }
 
 test('a health tick calls no synchronous file function', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-tick');
-  const bundle = path.join(directory, 'extension.js');
-  fs.writeFileSync(bundle, 'loaded');
   let clock = 0;
   let caseFailed = false;
   let health: HostHealth | undefined;
   const spies: (readonly [string, MockInstance])[] = [];
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-tick');
+    const bundle = path.join(directory, 'extension.js');
+    fs.writeFileSync(bundle, 'loaded');
     health = new HostHealth({
       directory,
       workspace: 'test',
@@ -322,8 +322,6 @@ test('a health tick calls no synchronous file function', async () => {
 });
 
 test('one health publication runs at a time and the writer stamps the text it takes', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-one-writer');
   let clock = 0;
   let caseFailed = false;
   let health: HostHealth | undefined;
@@ -331,6 +329,8 @@ test('one health publication runs at a time and the writer stamps the text it ta
   let mkdirs: MockInstance | undefined;
   let writes: MockInstance | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-one-writer');
     const recorder = (health = new HostHealth({
       directory,
       workspace: 'test',
@@ -375,14 +375,14 @@ test('one health publication runs at a time and the writer stamps the text it ta
 });
 
 test('a stalled health publication leaves the last complete snapshot and the next one reports its length', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-stall');
   let clock = 0;
   let caseFailed = false;
   let health: HostHealth | undefined;
   let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
   let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-stall');
     const recorder = (health = new HostHealth({
       directory,
       workspace: 'test',
@@ -434,12 +434,12 @@ test('a stalled health publication leaves the last complete snapshot and the nex
 });
 
 test('a health sample whose counts dispose the recorder leaves the clean snapshot', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-dispose-in-sample');
   let disposeNow = false;
   let caseFailed = false;
   let health: HostHealth | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-dispose-in-sample');
     const recorder: HostHealth = (health = new HostHealth({
       directory,
       workspace: 'test',
@@ -466,8 +466,6 @@ test('a health sample whose counts dispose the recorder leaves the clean snapsho
 });
 
 test('a disposal from the counts of the clean snapshot offers one clean snapshot and keeps the bound from the offer', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-dispose-in-clean');
   let clock = 0;
   let disposals = 0;
   let caseFailed = false;
@@ -475,6 +473,8 @@ test('a disposal from the counts of the clean snapshot offers one clean snapshot
   let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
   let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-dispose-in-clean');
     const recorder: HostHealth = (health = new HostHealth({
       directory,
       workspace: 'test',
@@ -570,14 +570,14 @@ test('a disposal after a disposal whose clock threw in the clean event publishes
 });
 
 test('the clean health snapshot counts a publication that failed after disposal', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-clean-failure');
   let clock = 0;
   let caseFailed = false;
   let health: HostHealth | undefined;
   let rename: Awaited<ReturnType<typeof holdRename>> | undefined;
   let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-clean-failure');
     const recorder = (health = new HostHealth({
       directory,
       workspace: 'test',
@@ -722,10 +722,15 @@ test('a renewal of the clean bound gives the clean wait a full bound from the re
     await within(rename.called, 'the clean publication never renamed to the snapshot');
     await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
     health.renewCleanBound();
+    // The rename stays held through the renewed bound, so only that bound can end the wait.
     await vi.advanceTimersByTimeAsync(HOST_HEALTH_CLOSE_MS - 1);
     assert.equal(close.settled, false, 'the clean wait ended before its bound from the renewal');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(close.settled, true, 'the clean wait outlived its bound from the renewal');
+    await within(closing, 'the clean wait never settled at its bound from the renewal');
+    assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'unknown');
     rename.release();
-    await within(closing, 'the clean wait never ended after the rename');
+    await within(health.written(), 'the clean publication never ended after the late rename');
     assert.equal(JSON.parse(fs.readFileSync(health.file, 'utf8')).termination, 'clean');
   } catch (error) {
     caseFailed = true;
@@ -1073,17 +1078,8 @@ test('health preserves the loaded build identity when the disk bundle changes', 
 });
 
 test('the bundle stat runs apart from the writer and a failed stat leaves the journal running', async () => {
-  vi.useFakeTimers();
-  const directory = tempDir('host-health-bundle-stat');
-  const bundle = path.join(directory, 'extension.js');
-  fs.writeFileSync(bundle, 'loaded');
   const build = { sourceCommit: null, dirty: null, builtAt: 1 };
   let clock = 0;
-  const real = await vi.importActual<typeof import('node:fs')>('node:fs');
-  const actual = promisify(real.stat);
-  // Holds each `mkdir` of this case's own folder until the case runs it. The writer starts each publication with this
-  // call, so the bounded wait for it spans no real file call.
-  const actualMkdir = promisify(real.mkdir) as (...args: unknown[]) => Promise<unknown>;
   const mkdirs: Array<() => Promise<unknown>> = [];
   // The held stat runs once, when the case or its cleanup releases it.
   let release = () => {};
@@ -1094,6 +1090,21 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
   let files: Awaited<ReturnType<typeof immediateFileCalls>> | undefined;
   let stat: MockInstance | undefined;
   try {
+    vi.useFakeTimers();
+    const directory = tempDir('host-health-bundle-stat');
+    const bundle = path.join(directory, 'extension.js');
+    fs.writeFileSync(bundle, 'loaded');
+    const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const statFile = promisify(real.stat);
+    // Each call of the real stat function that the held stat makes.
+    let realStats = 0;
+    const actual = (file: fs.PathLike) => {
+      realStats++;
+      return statFile(file);
+    };
+    // Holds each `mkdir` of this case's own folder until the case runs it. The writer starts each publication with this
+    // call, so the bounded wait for it spans no real file call.
+    const actualMkdir = promisify(real.mkdir) as (...args: unknown[]) => Promise<unknown>;
     const recorder = (health = new HostHealth({ directory, workspace: 'test', build, bundle, now: () => clock }));
     mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(((...args: unknown[]) => {
       if (args[0] !== directory) return actualMkdir(...args);
@@ -1144,6 +1155,7 @@ test('the bundle stat runs apart from the writer and a failed stat leaves the jo
     // A second release starts no second stat.
     release();
     assert.equal(stats.mock.calls.length, 1, 'a second release started a second bundle stat');
+    assert.equal(realStats, 1, 'a second release of the held stat called the real stat function again');
     clock = 15000;
     vi.advanceTimersByTime(5000);
     await publish(15000);
