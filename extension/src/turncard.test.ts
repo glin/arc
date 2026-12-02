@@ -6734,7 +6734,7 @@ test('building one cost record prices a usage no more times than the bound allow
 // take one quote. Each tool kind takes one. Neither prices its categories.
 const PRICINGS_PER_CODEX_PROJECTION = 1 + 3 + 1 + 2;
 
-// The warnings and the per-scope layout read the prices of the projection's own pass.
+// With a quote time, the warnings and the per-scope layout read the prices of the projection's own pass.
 test('a session cost projection prices each part once', () => {
   const toolKinds = (scale: number) => ({
     requests: 4 * scale,
@@ -6761,10 +6761,11 @@ test('a session cost projection prices each part once', () => {
     tools: toolKinds(2),
     usage: tokenUsage({ requests: 20, input: 200_000, cacheRead: 4_000_000, output: 40_000 }),
   };
-  // Six requests that write 3M of their 3.12M input tokens to the 5-minute cache, for $7.50.
+  // Six requests that write 20M of their 20.12M input tokens to the 5-minute cache. At Sonnet 5's
+  // $2.50 per million 5-minute writes, that is $50, ten times the warning's $5 floor.
   const writeHeavy = scope(
     'heavy',
-    tokenUsage({ requests: 6, input: 20_000, cacheWrite5m: 3_000_000, cacheRead: 100_000, output: 10_000 }),
+    tokenUsage({ requests: 6, input: 20_000, cacheWrite5m: 20_000_000, cacheRead: 100_000, output: 10_000 }),
   );
   const parts = [
     main,
@@ -6789,19 +6790,39 @@ test('a session cost projection prices each part once', () => {
     },
     usage: tokenUsage({ requests: 30, input: 300_000, cacheRead: 6_000_000, output: 60_000, thinking: 20_000 }),
   };
+  const quotedAt = Date.UTC(2026, 10, 15);
+  // Each subagent entry shows the price of its own scope's one part, quoted apart from the projection.
+  const ownValues = parts
+    .filter((part) => part.role === 'delegated')
+    .map((part) =>
+      formatCost(pricing.estimateCost(part.usage, part.model, part.provider, part.contextWindow, null, { quotedAt })),
+    );
   const spy = vi.spyOn(pricing, 'estimateCost');
+  const pricingsOf = () => parts.map((part) => spy.mock.calls.filter(([usage]) => usage === part.usage).length);
   try {
-    const chip = sessionCostProjection(parts).stats[0];
-    const counts = parts.map((part) => spy.mock.calls.filter(([usage]) => usage === part.usage).length);
+    const chip = sessionCostProjection(parts, false, { quotedAt }).stats[0];
+    const counts = pricingsOf();
     // The per-scope layout runs only under a cache-write warning.
     assert.deepEqual(
       chip.warnings?.map((warning) => warning.scope),
       ['delegated'],
     );
-    assert.match(chip.detail, /^Subagent 3 · /m);
+    assert.deepEqual(
+      chip.detailList?.entries.filter((entry) => entry.label.startsWith('Subagent ')).map((entry) => entry.value),
+      ownValues,
+      'each subagent entry shows the price of its own part',
+    );
     assert.deepEqual(counts, [1, 1, 1, 1], `each part's usage reached estimateCost ${counts.join(', ')} times`);
+    // A part without a quote time reads the clock at each pricing, so each site prices it again.
     spy.mockClear();
-    sessionCostProjection([codex]);
+    sessionCostProjection(parts);
+    const unquoted = pricingsOf();
+    assert.ok(
+      unquoted.every((count) => count > 1),
+      `without a quote time, each part's usage reached estimateCost ${unquoted.join(', ')} times`,
+    );
+    spy.mockClear();
+    sessionCostProjection([codex], false, { quotedAt });
     assert.equal(spy.mock.calls.length, PRICINGS_PER_CODEX_PROJECTION);
   } finally {
     spy.mockRestore();
