@@ -89,6 +89,14 @@ export function startSessionHistory<Cursor>(
   };
 }
 
+// The history at the size and modification time of `revision`, or `held` when no revision exists.
+export function historyAtWindow<Cursor>(
+  held: SessionHistory<Cursor>,
+  revision: { size: number; mtimeMs: number } | undefined,
+): SessionHistory<Cursor> {
+  return revision ? { ...held, size: revision.size, mtimeMs: revision.mtimeMs } : held;
+}
+
 // A window for another path than the one the pages read drops the pages.
 export function historyOfOtherPath(held: { file?: string } | undefined, file: string): boolean {
   return held?.file !== undefined && held.file !== file;

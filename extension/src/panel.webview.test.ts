@@ -2373,7 +2373,13 @@ import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } f
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity.ts';
-import { claudeDispatchTranscript, codexContextRecords, turn as fixtureTurn } from './turnfixtures';
+import {
+  afterChunkReadPrelude,
+  claudeDispatchTranscript,
+  codexContextRecords,
+  largeClaudeTurns,
+  turn as fixtureTurn,
+} from './turnfixtures';
 import { readCodexContext } from './codexcontext';
 import { normalizeContext, unavailableContext } from './domain/context-detail';
 import { drawContextDetail } from './webview/context-detail';
@@ -2702,6 +2708,84 @@ test(
       assert.equal(restored.outcome, null);
       assert.equal(railEnrichmentNeeds(restored, session)?.recovery, true);
     } finally {
+      fixture.worker.stop();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'an older page of a growing Claude session loads and survives the next window',
+  { tags: ['subprocess'] },
+  async () => {
+    const directory = tempDir('panel-older-growth-');
+    const file = path.join(directory, 'session.jsonl');
+    fs.writeFileSync(
+      file,
+      largeClaudeTurns()
+        .map((record) => JSON.stringify(record) + '\n')
+        .join(''),
+    );
+    const record = (text: string) =>
+      JSON.stringify({
+        type: 'user',
+        promptId: text,
+        timestamp: new Date(Date.UTC(2026, 0, 1, 1)).toISOString(),
+        message: { role: 'user', content: [{ type: 'text', text }] },
+      }) + '\n';
+    const stat = () => revisionOf(fs.statSync(file, { bigint: true }));
+    const session = { file, sessionId: '0', agent: 'claude', ...stat() };
+    const fixture = metadataEnrichmentFixture([session]);
+    const pageWorker = new ProgressiveWorker(
+      afterChunkReadPrelude(file, `fs.appendFileSync(file, ${JSON.stringify(record('appended during the page'))});`) +
+        getProgressiveWorkerSource(),
+    );
+    const provider = fixture.provider;
+    // The case runs the provider's own window, page and history methods.
+    for (const name of ['progressiveInput', 'progressiveCurrent', 'structuralKey', 'dropOlderHistory'])
+      delete provider[name];
+    // The panel's commit rows are outside this case.
+    Object.assign(provider, { readWindows: new Map(), historyGeneration: 0, repositoryCommits: { apply() {} } });
+    const completions: Promise<void>[] = [];
+    const complete = provider.completeSelectedWindow.bind(provider);
+    provider.completeSelectedWindow = (...args: any[]) => {
+      const completion = complete(...args);
+      completions.push(completion);
+      return completion;
+    };
+    const settled = () => vi.waitFor(() => Promise.all(completions), { timeout: 10000 });
+    const prompts = () =>
+      (provider.history.get('0')?.pages ?? []).flatMap((page: any) => page.turns.map((turn: any) => turn.prompt));
+    const older = Array.from({ length: 20 }, (_, index) => `turn ${index}`);
+    try {
+      provider.show('0');
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: 10000 });
+      await settled();
+      provider.collect([session]);
+      const loaded = provider.readWindows.get('0').loadedTurns;
+      // A catalog refresh moves the row past the drawn window without a window read.
+      fs.appendFileSync(file, record('appended before the press'));
+      Object.assign(session, stat());
+      provider.progressiveWorker = pageWorker;
+      await vi.waitFor(() => provider.loadOlderHistory('0'), { timeout: 10000 });
+      assert.ok(stat().size > session.size, 'the prelude did not append during the page read');
+      assert.deepEqual(prompts(), older);
+      await settled();
+      fs.appendFileSync(file, record('appended after the press'));
+      const grown = stat().size;
+      void provider.completeSelectedWindow('0', provider.selectionGeneration);
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: 10000 });
+      await settled();
+      provider.collect([session]);
+      const history = provider.history.get('0');
+      assert.deepEqual(prompts(), older);
+      assert.ok(history.requests > 0);
+      assert.equal(history.failed, false);
+      assert.equal(history.atBeginning, false);
+      assert.ok(provider.readWindows.get('0').loadedTurns > loaded);
+    } finally {
+      await vi.waitFor(() => Promise.all(completions), { timeout: 10000 }).catch(() => {});
+      pageWorker.stop();
       fixture.worker.stop();
       fs.rmSync(directory, { recursive: true, force: true });
     }

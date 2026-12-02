@@ -351,6 +351,7 @@ import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCou
 import {
   afterHistoryPage,
   afterHistoryRequest,
+  historyAtWindow,
   historyBytes,
   historyEvictions,
   historyOfOtherPath,
@@ -11016,6 +11017,7 @@ test('two loads of older history during the cold pass show the loading status at
     startSessionHistory,
     historyPageReads,
     afterHistoryPage,
+    historyAtWindow,
     historyRequestContinues,
     afterHistoryRequest,
     staleCursorIsStuck,
@@ -11071,6 +11073,7 @@ test('loading older turns repaints the selected panel while a catalog refresh is
     startSessionHistory,
     historyPageReads,
     afterHistoryPage,
+    historyAtWindow,
     historyRequestContinues,
     afterHistoryRequest,
     staleCursorIsStuck,
@@ -14058,6 +14061,7 @@ test('older history that waited for a sliced walk past its deadline reads no sou
           return noListing;
         },
         startSessionHistory,
+        historyAtWindow,
       },
       ['loadOlderHistory'],
     );
@@ -14096,6 +14100,7 @@ test('older history during the first sliced walk waits for the commit and reads 
       startSessionHistory,
       historyPageReads,
       afterHistoryPage,
+      historyAtWindow,
       historyRequestContinues,
       afterHistoryRequest,
       staleCursorIsStuck,
