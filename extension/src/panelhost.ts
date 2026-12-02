@@ -4543,8 +4543,10 @@ export class PanelProvider implements vscode.Disposable {
         this.cacheShutdownFlushing = false;
       }
     };
-    // A migration that waits for its opening seed publishes after the shutdown save of the opening records. The cache
-    // partition closes after that save. A wait whose bound already passed holds nothing.
+    // A migration that waits for its opening seed holds the cache partition until the shutdown save of the opening
+    // records ends or its bound passes. The migration publishes only when that save made the seed durable. When the
+    // bound passes before the seed is durable, the hold ends and the migration writes nothing. A wait whose bound
+    // already passed holds nothing.
     const seedPending =
       this.derivedMigrationNeedsOpenings &&
       this.codexOpenings?.seedPersisted === false &&
