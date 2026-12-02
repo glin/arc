@@ -1368,13 +1368,18 @@ export interface WarmHold {
 }
 
 // One reading of a warm-up hold: the measures of a diagnostics snapshot and the runner measures, in one map. A
-// snapshot that fails to arrive gives no reading.
+// snapshot that fails to arrive gives no reading. `lastLedgerSaveSucceeded` is 1 when the newest ledger save of the
+// snapshot succeeded. It is 0 before the first save, after a newest save that failed or stopped, and for a snapshot
+// without that record. Only a reading of the hold carries it.
 export function holdReading(
-  snapshot: Parameters<typeof soakMeasures>[0] | null,
+  snapshot:
+    | (Parameters<typeof soakMeasures>[0] & { counters?: { lastLedgerSave?: { succeeded?: unknown } | null } })
+    | null,
   runner: () => Record<string, number>,
 ): Record<string, number> | null {
   if (!snapshot) return null;
   const measures = soakMeasures(snapshot);
+  measures.lastLedgerSaveSucceeded = snapshot.counters?.lastLedgerSave?.succeeded === true ? 1 : 0;
   for (const [name, value] of Object.entries(runner())) {
     if (Object.hasOwn(measures, name))
       throw new Error(`The runner measure ${name} has the name of a snapshot measure.`);
