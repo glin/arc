@@ -2320,7 +2320,9 @@ function spendCost(agent: TurnAgent): AgentCost {
 // its usage. `own` is null when no part of the main agent's usage has a price.
 function turnOwnCost(turn: Turn): { own: number | null; exactOwn: SessionCostTotal | null } {
   const exactOwn = turn.usageParts?.length
-    ? sessionCostTotalOf(turn.usageParts.map((part) => priceSessionCost({ agent: turn.agent, role: 'main', ...part })))
+    ? sessionCostTotalOf(
+        turn.usageParts.map((part) => priceSessionDollars({ agent: turn.agent, role: 'main', ...part })),
+      )
     : null;
   return {
     own: exactOwn ? exactOwn.dollars : estimateCost(turn.usage, turn.model, turn.provider ?? null, turn.contextWindow),
@@ -5760,7 +5762,7 @@ export function composerRuntimeBySession(
 // Prices request groups with retained rate and tier facts, falling back to aggregate usage when absent.
 function factCost(turn: SessionFigureTurn, quotedAt?: number): SessionCostTotal {
   const exact = turn.usageParts?.length
-    ? sessionCostTotalOf(turn.usageParts.map((part) => priceSessionCost({ role: 'main', ...part, quotedAt })))
+    ? sessionCostTotalOf(turn.usageParts.map((part) => priceSessionDollars({ role: 'main', ...part, quotedAt })))
     : null;
   const dollars = exact
     ? exact.dollars
@@ -5854,7 +5856,12 @@ export interface CacheWriteWarning {
   scopeCost: number;
 }
 
-export function cacheWriteWarnings(scopes: readonly CacheWriteScope[]): CacheWriteWarning[] {
+// `price` gives a part's price. A caller that holds the prices of the same part objects passes a
+// lookup over them.
+export function cacheWriteWarnings(
+  scopes: readonly CacheWriteScope[],
+  price: (part: SessionCostUsage) => PricedSessionCost = priceSessionCost,
+): CacheWriteWarning[] {
   return scopes
     .flatMap((scope): CacheWriteWarning[] => {
       if (scope.incomplete || !scope.parts.length) {
@@ -5875,7 +5882,7 @@ export function cacheWriteWarnings(scopes: readonly CacheWriteScope[]): CacheWri
         ) {
           return [];
         }
-        const priced = priceSessionCost(part);
+        const priced = price(part);
         if (priced.partial || priced.dollars === null || priced.unallocatedRecordedCost) {
           return [];
         }
@@ -5931,9 +5938,13 @@ export const WAIT_WARNING_MIN_DOLLARS = 1;
 export const WAIT_WARNING_MIN_SHARE = 0.2;
 
 // The main agent's requests that read a subagent wait return, against the main agent's own cost.
-// Only Codex wait returns record waits. The main scope must be complete and priced.
-export function waitShareWarnings(main: CacheWriteScope): WaitShareWarning[] {
-  const figures = main.incomplete ? null : mainWaitFigures(main.parts.map(priceSessionCost));
+// Only Codex wait returns record waits. The main scope must be complete and priced. `price` gives a
+// part's price, as in `cacheWriteWarnings`.
+export function waitShareWarnings(
+  main: CacheWriteScope,
+  price: (part: SessionCostUsage) => PricedSessionCost = priceSessionCost,
+): WaitShareWarning[] {
+  const figures = main.incomplete ? null : mainWaitFigures(main.parts.map((part) => price(part)));
   if (!figures || !(figures.mainCost > 0)) {
     return [];
   }
@@ -6079,7 +6090,13 @@ interface PricedSessionCost {
   publiclyPriced: boolean;
 }
 
-function priceSessionCost(part: SessionCostUsage): PricedSessionCost {
+// A part's dollars and partial flag, with the usage and price context its categories need.
+// A caller that reads only the dollars or the flag calls this and prices no category.
+function priceSessionDollars(part: SessionCostUsage): SessionCostTotal & {
+  usage: Turn['usage'];
+  priceContext: UsagePriceContext;
+  hasRecordedListCost: boolean;
+} {
   const usage = part.contextBand ? usageInContextBand(part.usage, part.contextBand) : part.usage;
   const priceContext = {
     inferenceClass: part.inferenceClass ?? null,
@@ -6101,6 +6118,11 @@ function priceSessionCost(part: SessionCostUsage): PricedSessionCost {
       !part.linkedInvocationId) ||
     (dollars === null && spentTokens(part.usage)) ||
     (!hasRecordedListCost && (part.unclassifiedCacheWrite ?? 0) > 0);
+  return { dollars, partial, usage, priceContext, hasRecordedListCost };
+}
+
+function priceSessionCost(part: SessionCostUsage): PricedSessionCost {
+  const { dollars, partial, usage, priceContext, hasRecordedListCost } = priceSessionDollars(part);
   return {
     part,
     dollars,
@@ -6123,7 +6145,7 @@ function unavailableReasons(cost: PricedSessionCost): string[] {
     if (
       cost.part.serviceTier &&
       !usesStandardPublicRate(cost.part.provider, cost.part.serviceTier) &&
-      priceSessionCost({ ...cost.part, serviceTier: null }).dollars !== null
+      priceSessionDollars({ ...cost.part, serviceTier: null }).dollars !== null
     ) {
       reasons.push(
         speedName(cost.part.provider, cost.part.serviceTier) === 'Fast'
@@ -6602,7 +6624,7 @@ function mainWaitFigures(
       continue;
     }
     const { recordedCost: _recordedCost, costBasis: _costBasis, ...unrecorded } = part;
-    const wait = priceSessionCost({ ...unrecorded, usage: part.waits.usage });
+    const wait = priceSessionDollars({ ...unrecorded, usage: part.waits.usage });
     if (wait.partial || wait.dollars === null) {
       return null;
     }
@@ -6656,12 +6678,12 @@ const TOOL_KIND_LABELS: Record<string, string> = {
 function toolKindDollars(part: SessionCostUsage, usage: Turn['usage']): number {
   const { recordedCost: _recordedCost, costBasis: _costBasis, ...unrecorded } = part;
   const bands = usage.byContextBand;
-  if (!bands || part.contextBand) return priceSessionCost({ ...unrecorded, usage }).dollars ?? 0;
+  if (!bands || part.contextBand) return priceSessionDollars({ ...unrecorded, usage }).dollars ?? 0;
   return (['short', 'long'] as const).reduce(
     (sum, band) =>
       sum +
       (bands[band]
-        ? (priceSessionCost({ ...unrecorded, contextBand: band, usage: { ...bands[band] } }).dollars ?? 0)
+        ? (priceSessionDollars({ ...unrecorded, contextBand: band, usage: { ...bands[band] } }).dollars ?? 0)
         : 0),
     0,
   );
@@ -7043,6 +7065,9 @@ export function sessionCostProjection(
   const incomplete = mainShort || short;
   parts = parts.map((part) => ({ ...part, quotedAt: overheads.quotedAt ?? part.quotedAt }));
   const costs = parts.map(priceSessionCost);
+  // The warnings and the per-scope layout read these prices by part.
+  const pricedParts = new Map(costs.map((cost) => [cost.part, cost]));
+  const priced = (part: SessionCostUsage): PricedSessionCost => pricedParts.get(part) ?? priceSessionCost(part);
   const totals: readonly SessionCostTotal[] = incomplete ? [...costs, { dollars: null, partial: true }] : costs;
   const total = captured?.combined ?? sessionCostTotalOf(totals);
   const unavailable = unavailableUsage(costs, overheads.labels);
@@ -7077,8 +7102,8 @@ export function sessionCostProjection(
       parts: held,
     })),
   ];
-  const warnings = cacheWriteWarnings(warningScopes);
-  const waitWarnings = waitShareWarnings(warningScopes[0]);
+  const warnings = cacheWriteWarnings(warningScopes, priced);
+  const waitWarnings = waitShareWarnings(warningScopes[0], priced);
   const hasAutoReview = delegated.some((cost) => cost.part.model === 'codex-auto-review');
   // Only a cache warning selects the per-scope layout. A wait warning leads the entries, as on a
   // turn, so the plain text reads wait, cache expiry, then cache writes.
@@ -7101,7 +7126,7 @@ export function sessionCostProjection(
             ]
           : []),
         ...[...delegatedScopes].map(([id, held], index) => {
-          const scopeCosts = held.map(priceSessionCost);
+          const scopeCosts = held.map(priced);
           const identities = [...new Set(held.map((part) => usageIdentity(part, overheads.labels).label))];
           return withCostWarnings(
             {

@@ -6728,6 +6728,86 @@ test('building one cost record prices a usage no more times than the bound allow
   );
 });
 
+// A Codex session with one main part, its waits and two tool kinds, at the short context band.
+// The main part takes one quote for its total and one for each of its three priced categories:
+// output, cached input reads and uncached input. Thinking has no category of its own. The waits
+// take one quote. Each tool kind takes one. Neither prices its categories.
+const PRICINGS_PER_CODEX_PROJECTION = 1 + 3 + 1 + 2;
+
+// The warnings and the per-scope layout read the prices of the projection's own pass.
+test('a session cost projection prices each part once', () => {
+  const toolKinds = (scale: number) => ({
+    requests: 4 * scale,
+    kinds: {
+      'file read': {
+        requests: 3 * scale,
+        usage: tokenUsage({ requests: 3 * scale, input: 30_000 * scale, cacheRead: 600_000 * scale, output: 3_000 }),
+      },
+      search: {
+        requests: scale,
+        usage: tokenUsage({ requests: scale, input: 10_000, cacheRead: 200_000, output: 1_000 }),
+      },
+    },
+  });
+  const scope = (id: string, usage: Turn['usage']): SessionCostUsage => ({
+    ...sonnetPart,
+    role: 'delegated',
+    scopeId: id,
+    tools: toolKinds(1),
+    usage,
+  });
+  const main: SessionCostUsage = {
+    ...sonnetPart,
+    tools: toolKinds(2),
+    usage: tokenUsage({ requests: 20, input: 200_000, cacheRead: 4_000_000, output: 40_000 }),
+  };
+  // Six requests that write 3M of their 3.12M input tokens to the 5-minute cache, for $7.50.
+  const writeHeavy = scope(
+    'heavy',
+    tokenUsage({ requests: 6, input: 20_000, cacheWrite5m: 3_000_000, cacheRead: 100_000, output: 10_000 }),
+  );
+  const parts = [
+    main,
+    writeHeavy,
+    scope('light', tokenUsage({ requests: 8, input: 40_000, cacheWrite5m: 50_000, cacheRead: 900_000, output: 9_000 })),
+    scope('quiet', tokenUsage({ requests: 5, input: 30_000, cacheRead: 700_000, output: 6_000 })),
+  ];
+  const codex: SessionCostUsage = {
+    agent: 'codex',
+    role: 'main',
+    model: 'gpt-6.1-sol',
+    provider: 'openai',
+    contextWindow: 272_000,
+    contextBand: 'short',
+    inferenceClass: null,
+    serviceTier: null,
+    tools: toolKinds(2),
+    waits: {
+      requests: 6,
+      timedOut: 1,
+      usage: tokenUsage({ requests: 6, input: 60_000, cacheRead: 900_000, output: 4_000 }),
+    },
+    usage: tokenUsage({ requests: 30, input: 300_000, cacheRead: 6_000_000, output: 60_000, thinking: 20_000 }),
+  };
+  const spy = vi.spyOn(pricing, 'estimateCost');
+  try {
+    const chip = sessionCostProjection(parts).stats[0];
+    const counts = parts.map((part) => spy.mock.calls.filter(([usage]) => usage === part.usage).length);
+    // The per-scope layout runs only under a cache-write warning.
+    assert.deepEqual(
+      chip.warnings?.map((warning) => warning.scope),
+      ['delegated'],
+    );
+    assert.match(chip.detail, /^Subagent 3 · /m);
+    assert.deepEqual(counts, [1, 1, 1, 1], `each part's usage reached estimateCost ${counts.join(', ')} times`);
+    spy.mockClear();
+    sessionCostProjection([codex]);
+    assert.equal(spy.mock.calls.length, PRICINGS_PER_CODEX_PROJECTION);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 // Recorded Claude CLI totals retain request scale in child cost detail.
 test('a recorded Claude CLI total keeps request scale on the turn card and in session detail', () => {
   const usage = {
