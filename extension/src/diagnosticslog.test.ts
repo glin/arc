@@ -1312,8 +1312,11 @@ test('startup history records a pending deadline without waiting for selected te
       ),
     );
   } finally {
-    history?.dispose();
-    vi.useRealTimers();
+    try {
+      history?.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   }
 });
 
@@ -1425,7 +1428,7 @@ test('unfinished startup keeps fresh durable work after the pending deadline wit
     readBytes = 65_536;
     clock = 180_000;
     await vi.advanceTimersByTimeAsync(150_000);
-    await health.written();
+    await within(health.written(), 'the publication of the samples never ended');
     const record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
     assert.equal(record.elapsedMs, 180_000);
     assert.equal(record.work.discovery.readBytes, 65_536);
@@ -1460,9 +1463,15 @@ test('unfinished startup keeps fresh durable work after the pending deadline wit
     assert.equal(record.work.discoveryPending, true);
     assert.ok(fs.statSync(health.file).size < 16 * 1024);
   } finally {
-    history?.dispose();
-    health?.dispose();
-    vi.useRealTimers();
+    try {
+      history?.dispose();
+    } finally {
+      try {
+        health?.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
   }
 });
 

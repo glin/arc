@@ -38185,21 +38185,22 @@ test('reader menu keeps a provisional source identity until either end adopts', 
 });
 
 test('the provider constructor counts the bytes of each store it reads and reads the host map gauges', () => {
-  const listener = vi
-    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
-    .mockImplementation(() => {});
-  const directory = tempDir('provider-store-reads-');
-  const derived = path.join(directory, 'derived.json');
-  const sources = path.join(directory, SAVED_SPEND_SOURCES_FILE);
-  const openings = path.join(directory, 'openings.json');
-  const texts = new Map([
-    [derived, JSON.stringify({ formatVersion: 2, note: 'café' })],
-    [sources, JSON.stringify({ scope: 'crème brûlée' })],
-    [openings, JSON.stringify({ codexMetaVersion: CODEX_META_VERSION, codexMetas: [], note: '☕☕' })],
-  ]);
-  for (const [file, text] of texts) fs.writeFileSync(file, text, 'utf8');
+  let listener: { mockRestore(): void } | undefined;
   let provider: InstanceType<typeof PanelProvider> | undefined;
   try {
+    listener = vi
+      .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+      .mockImplementation(() => {});
+    const directory = tempDir('provider-store-reads-');
+    const derived = path.join(directory, 'derived.json');
+    const sources = path.join(directory, SAVED_SPEND_SOURCES_FILE);
+    const openings = path.join(directory, 'openings.json');
+    const texts = new Map([
+      [derived, JSON.stringify({ formatVersion: 2, note: 'café' })],
+      [sources, JSON.stringify({ scope: 'crème brûlée' })],
+      [openings, JSON.stringify({ codexMetaVersion: CODEX_META_VERSION, codexMetas: [], note: '☕☕' })],
+    ]);
+    for (const [file, text] of texts) fs.writeFileSync(file, text, 'utf8');
     provider = new PanelProvider('', {} as vscode.Uri, undefined, undefined, derived, openings);
     const snapshot = (provider as unknown as Record<string, any>).performanceCounters.snapshot();
     assert.deepEqual(
@@ -38213,8 +38214,11 @@ test('the provider constructor counts the bytes of each store it reads and reads
     );
     assert.equal(snapshot.gauges['hostMapEntries:titles'], 0, 'the constructor registered no host map reader');
   } finally {
-    provider?.dispose();
-    listener.mockRestore();
+    try {
+      provider?.dispose();
+    } finally {
+      listener?.mockRestore();
+    }
   }
 });
 
