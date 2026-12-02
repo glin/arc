@@ -3713,11 +3713,21 @@ async function handleMessage(message: {
     }
     // Read catalog metadata against the revision present when the worker starts.
     // An active session can append after listing.
-    // History windows and pages require the exact requested revision.
+    // History windows require the exact requested revision. A page of a plain file also reads a file that grew past
+    // the requested revision at the same device and inode, and its reader proves the growth again.
     const metadataRequest =
       request.kind === 'metadata' ? { ...request, session: { ...request.session, ...before } } : null;
+    const pageOfGrownFile =
+      request.kind === 'page' &&
+      !isCompressedRollout(file) &&
+      'dev' in requested &&
+      'ino' in requested &&
+      requested.dev === before.dev &&
+      requested.ino === before.ino &&
+      before.size > requested.size;
     if (
       !metadataRequest &&
+      !pageOfGrownFile &&
       (before.size !== requested.size ||
         before.mtimeMs !== requested.mtimeMs ||
         ('dev' in requested && requested.dev !== before.dev) ||
@@ -3762,11 +3772,19 @@ async function handleMessage(message: {
     const stableWindow = value.kind !== 'window' || sameRevision(value.checkpoint.revision, windowRevision);
     const kept = stable ? undefined : scanKeptThroughGrowth(value, before, after);
     const metadataPrefix = value.kind === 'metadata' && after && after.size > before.size && onlyGrew(before, after);
+    // An older page lies below the bytes that the file gained during the read, and its reader proved the growth.
+    const pageThroughGrowth =
+      value.kind === 'page' &&
+      value.page.kind === 'page' &&
+      !isCompressedRollout(file) &&
+      after !== null &&
+      after.size > before.size &&
+      onlyGrew(before, after);
     const result: ProgressiveResult = {
       generation: message.generation,
       revision: metadataPrefix ? before : after,
       value:
-        (stable && stableWindow) || metadataPrefix
+        (stable && stableWindow) || metadataPrefix || pageThroughGrowth
           ? value
           : kept
             ? {
