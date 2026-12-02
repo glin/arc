@@ -638,43 +638,67 @@ const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
 
 // Real time for all settles of one sample of the host bytes case.
 const HOST_BYTES_SAMPLE_NS = 12_000_000_000n;
-// Real time for the worker thread to exit after the stop of one sample.
+// Real time for the worker threads of one sample to exit after its stop.
 const WORKER_EXIT_NS = 5_000_000_000n;
-// Real time after which the exit wait moves the fake clock, and the distance that it moves it. The stop of a worker that
-// opened a store ends the thread by a timer when the worker does not answer, and the move fires that timer.
+// Real time between two moves of the fake clock in the exit wait, and the distance of each move. A stop arms the 250 ms
+// release timer for a worker that opened a store and holds no pending save of the opening records, and one move fires
+// that timer. With such a save pending, the stop arms the 30 s bound of a stale lock. The moves of one wait do not reach
+// that bound, and the wait warns.
 const WORKER_RELEASE_NS = 250_000_000n;
 const WORKER_RELEASE_ADVANCE_MS = 1000;
 
-// Watches the thread of a progressive worker, read before the stop clears it. The returned wait resolves at the exit of
-// the thread. Once 250 ms of real time passed, it moves the fake clock once, as a live clock moves past the release
-// timer of the stop. At its bound of real time it writes a warning with the worker state and resolves. Each sample has
-// its own root, so a thread that writes after the bound reaches no other sample. Fake timers leave that clock alone.
-function watchWorkerExit(worker: any, bound = WORKER_EXIT_NS): () => Promise<void> {
-  const thread: Worker | null = worker?.worker ?? null;
-  const seen = { exit: !thread };
-  const exited = () => (seen.exit = true);
-  thread?.once('exit', exited);
+// Watches each thread of a progressive worker that a sample stops. That is the thread at this call, read before the stop
+// clears it, and each thread that a later `workerStart` step of the worker starts, such as the thread of the final save
+// of the opening records. The step keeps its result and its errors. The returned wait resolves once each of those
+// threads exited and `pending` answers false. Under fake timers it moves the fake clock by 1 second at each 250 ms of
+// real time that it runs, as a live clock moves past the timers of the stop and of the shutdown save. A due move comes
+// before the check of the bound, so a process that pauses past the bound still fires the release timer. At its bound of
+// real time the wait writes one warning that names each thread that lives, the worker state and `pending`, and resolves.
+// It then removes each exit listener and puts the original step back. Each sample has its own root, so a thread that
+// writes after the bound reaches no other sample.
+function watchWorkerExit(worker: any, options: { bound?: bigint; pending?: () => boolean } = {}): () => Promise<void> {
+  const { bound = WORKER_EXIT_NS, pending = () => false } = options;
+  const threads = new Map<Worker, { threadId: number; exited: boolean; listener: () => void }>();
+  const watch = (thread: Worker | null | undefined) => {
+    if (!thread || threads.has(thread)) return;
+    const entry = { threadId: thread.threadId, exited: false, listener: () => (entry.exited = true) };
+    threads.set(thread, entry);
+    thread.once('exit', entry.listener);
+  };
+  watch(worker?.worker);
+  const step: (<T>(name: string, run: () => T) => T) | undefined = worker?.hostStep;
+  if (step)
+    worker.hostStep = <T>(name: string, run: () => T): T => {
+      const result: T = step.call(worker, name, run) as T;
+      if (name === 'workerStart') watch(result as Worker);
+      return result;
+    };
+  const live = () => [...threads.values()].filter((entry) => !entry.exited);
+  const done = () => !live().length && !pending();
   return async () => {
     const start = process.hrtime.bigint();
-    let advanced = false;
+    let moves = 0n;
     try {
-      while (!seen.exit) {
+      while (!done()) {
         const elapsed = process.hrtime.bigint() - start;
+        if (vi.isFakeTimers() && elapsed / WORKER_RELEASE_NS > moves) {
+          moves = elapsed / WORKER_RELEASE_NS;
+          vi.advanceTimersByTime(WORKER_RELEASE_ADVANCE_MS);
+          if (done()) return;
+        }
         if (elapsed > bound) {
           const state = worker.snapshot();
+          const threadIds = live().map((entry) => entry.threadId);
           console.warn(
-            `The worker thread ${thread!.threadId} did not exit within ${bound / 1_000_000n} ms of its stop: worker state ${state.state}, ${state.pendingCount} requests pending.`,
+            `The exit wait of a sample reached its bound of ${bound / 1_000_000n} ms: worker threads that live ${JSON.stringify(threadIds)}, worker state ${state.state}, ${state.pendingCount} requests pending, shutdown save pending ${pending()}.`,
           );
           return;
-        }
-        if (!advanced && elapsed >= WORKER_RELEASE_NS && vi.isFakeTimers()) {
-          advanced = true;
-          vi.advanceTimersByTime(WORKER_RELEASE_ADVANCE_MS);
         }
         await new Promise((resolve) => setImmediate(resolve));
       }
     } finally {
-      thread?.off('exit', exited);
+      for (const [thread, entry] of threads) thread.off('exit', entry.listener);
+      if (step) worker.hostStep = step;
     }
   };
 }
@@ -728,9 +752,12 @@ async function hostBytesAfterLoad(count: number): Promise<HostSample> {
     assert.deepEqual(sample.failures, [], 'a provider field did not serialize');
     return sample;
   } finally {
-    // The opening repairs of the backfill write in the worker thread until it exits, so the next sample starts after the
-    // exit, or after the bound of the wait.
-    const exit = watchWorkerExit(active?.worker);
+    // The opening repairs of the backfill write in the worker thread until it exits, and the final save of the opening
+    // records can start one more thread. The next sample starts after each thread exited and the shutdown save ended, or
+    // after the bound of the wait.
+    const exit = watchWorkerExit(active?.worker, {
+      pending: () => active?.provider.shutdownSaveState?.over === false,
+    });
     // Each step runs after an error of the step before it.
     try {
       active?.provider.dispose();
@@ -778,37 +805,140 @@ test('the host keeps a bounded number of bytes for each added compressed session
 
 test('the exit wait of a sample moves the fake clock past the release timer, and warns at its bound', async () => {
   const { EventEmitter } = await import('node:events');
-  const fakeWorker = (threadId: number) => {
-    const thread = Object.assign(new EventEmitter(), { threadId });
-    return { thread, worker: { worker: thread, snapshot: () => ({ state: 'cancelled', pendingCount: 0 }) } };
+  const thread = (threadId: number) => Object.assign(new EventEmitter(), { threadId });
+  const fakeWorker = (first: ReturnType<typeof thread> | null) => {
+    const hostStep = <T>(_name: string, run: () => T): T => run();
+    return { worker: first, hostStep, original: hostStep, snapshot: () => ({ state: 'cancelled', pendingCount: 0 }) };
   };
-  const released = fakeWorker(101);
-  const stuck = fakeWorker(102);
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  let fired = false;
+  // The controlled real-time clock. Each reading moves it by 50 ms, and `script` gives the next readings in its place.
+  const step = 50_000_000n;
+  let now = 0n;
+  let read = 0n;
+  let script: bigint[] = [];
+  // The controlled time in milliseconds of each move of the fake clock.
+  let moves: number[] = [];
+  let warn: { mockRestore(): void; mockClear(): void; mock: { calls: unknown[][] } } | undefined;
+  let hrtime: { mockRestore(): void } | undefined;
+  let advance: { mockRestore(): void } | undefined;
+  // Runs one wait from a controlled time of 0, and answers its moves and its warnings.
+  const measure = async (exit: () => Promise<void>, readings: bigint[] = []) => {
+    now = 0n;
+    script = [...readings];
+    moves = [];
+    warn!.mockClear();
+    await exit();
+    return { moves, warnings: warn!.mock.calls.map((call) => String(call[0])) };
+  };
+  // After each wait no thread holds an exit listener, and the worker has its own step again.
+  const assertReleased = (worker: ReturnType<typeof fakeWorker>, ...threads: ReturnType<typeof thread>[]) => {
+    assert.deepEqual(
+      threads.map((entry) => entry.listenerCount('exit')),
+      threads.map(() => 0),
+      'a wait left its exit listener on a thread',
+    );
+    assert.equal(worker.hostStep, worker.original, 'a wait left its own step on the worker');
+  };
   try {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    const releasedExit = watchWorkerExit(released.worker);
-    // The thread exits only when its release timer fires, as a stopped worker that does not answer exits.
+    const move = vi.advanceTimersByTime.bind(vi);
+    advance = vi.spyOn(vi, 'advanceTimersByTime').mockImplementation((ms: number) => {
+      moves.push(Number(read / 1_000_000n));
+      return move(ms);
+    });
+    hrtime = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => {
+      read = script.length ? script.shift()! : now;
+      now = read + step;
+      return read;
+    });
+    // A thread that exits on its release timer of 250 ms, as a stopped worker that does not answer exits, ends the wait
+    // after one move.
+    const released = thread(101);
+    const releasedWorker = fakeWorker(released);
+    const releasedExit = watchWorkerExit(releasedWorker);
+    setTimeout(() => released.emit('exit'), 250);
+    assert.deepEqual(
+      await measure(releasedExit),
+      { moves: [250], warnings: [] },
+      'the wait did not end after one move at 250 ms',
+    );
+    assertReleased(releasedWorker, released);
+    // No move comes before 250 ms, and the moves are 250 ms apart.
+    const slow = thread(102);
+    const slowWorker = fakeWorker(slow);
+    const slowExit = watchWorkerExit(slowWorker);
+    setTimeout(() => slow.emit('exit'), 2500);
+    assert.deepEqual(
+      await measure(slowExit),
+      { moves: [250, 500, 750], warnings: [] },
+      'the moves did not start at 250 ms and come 250 ms apart',
+    );
+    assertReleased(slowWorker, slow);
+    // The thread of the final save starts after the first thread exited, while the shutdown save runs. The wait stays
+    // open until that thread exits and the save ends.
+    const first = thread(103);
+    const second = thread(104);
+    const saving = fakeWorker(first);
+    let pending = true;
+    const savingExit = watchWorkerExit(saving, { pending: () => pending });
+    assert.throws(
+      () =>
+        saving.hostStep('workerStart', () => {
+          throw new Error('The thread did not start.');
+        }),
+      /The thread did not start/,
+      'the step lost its error',
+    );
+    let started: unknown;
+    let secondExited = false;
     setTimeout(() => {
-      fired = true;
-      released.thread.emit('exit');
+      first.emit('exit');
+      started = saving.hostStep('workerStart', () => second);
     }, 250);
-    await releasedExit();
-    // A thread that never exits ends the wait at its bound.
-    await assert.doesNotReject(watchWorkerExit(stuck.worker, 50_000_000n)(), 'the wait rejected at its bound');
-    assert.equal(fired, true, 'the wait never moved the fake clock past the release timer');
+    setTimeout(() => (pending = false), 1500);
+    setTimeout(() => {
+      secondExited = true;
+      second.emit('exit');
+    }, 2500);
+    const savingRun = await measure(savingExit);
+    assert.equal(started, second, 'the step lost its result');
     assert.deepEqual(
-      warn.mock.calls.map((call) => /The worker thread (\d+) did not exit/.exec(String(call[0]))?.[1]),
-      ['102'],
+      [savingRun, secondExited],
+      [{ moves: [250, 500, 750], warnings: [] }, true],
+      'the wait ended before the thread of the final save exited',
     );
+    assertReleased(saving, first, second);
+    // A thread that never exits ends the wait at its bound with one warning that names it. A shutdown save that never
+    // ends does the same.
+    const stuck = thread(105);
+    const stuckWorker = fakeWorker(stuck);
+    const stuckRun = await measure(watchWorkerExit(stuckWorker, { bound: 2_000_000_000n }));
+    assert.deepEqual(stuckRun.warnings, [
+      'The exit wait of a sample reached its bound of 2000 ms: worker threads that live [105], worker state cancelled, 0 requests pending, shutdown save pending false.',
+    ]);
+    assertReleased(stuckWorker, stuck);
+    const held = fakeWorker(null);
+    const heldRun = await measure(watchWorkerExit(held, { bound: 2_000_000_000n, pending: () => true }));
+    assert.deepEqual(heldRun.warnings, [
+      'The exit wait of a sample reached its bound of 2000 ms: worker threads that live [], worker state cancelled, 0 requests pending, shutdown save pending true.',
+    ]);
+    assertReleased(held);
+    // The process pauses from below 250 ms to past the bound. The due move still fires the release timer, and the wait
+    // ends with no warning.
+    const paused = thread(106);
+    const pausedWorker = fakeWorker(paused);
+    const pausedExit = watchWorkerExit(pausedWorker);
+    setTimeout(() => paused.emit('exit'), 250);
     assert.deepEqual(
-      [released.thread.listenerCount('exit'), stuck.thread.listenerCount('exit')],
-      [0, 0],
-      'a wait left its exit listener on the thread',
+      await measure(pausedExit, [0n, 100_000_000n, 6_000_000_000n]),
+      { moves: [6000], warnings: [] },
+      'a pause past the bound gave a warning before the due move',
     );
+    assertReleased(pausedWorker, paused);
   } finally {
-    warn.mockRestore();
+    hrtime?.mockRestore();
+    advance?.mockRestore();
+    warn?.mockRestore();
     vi.useRealTimers();
   }
 });
