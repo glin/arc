@@ -14651,6 +14651,40 @@ test('a page read answers stale when the transcript grows during the read and is
   }
 });
 
+test('a page read answers stale when the transcript grows during the read and then changes its modification time at that size', async () => {
+  const fixture = grownPageFixture('panel-progressive-page-touch-');
+  const appended = fixture.record('appended during the read');
+  const grown = fixture.requested.size + Buffer.byteLength(appended);
+  const touched = new Date(Date.UTC(2030, 0, 1));
+  const marker = source.match(/const after = revisionOf\d*\(file\);/)?.[0];
+  assert.ok(marker);
+  // The prelude appends after the first chunk read. The new modification time is set after the last range read, before
+  // the final stat.
+  const worker = new ProgressiveWorker(
+    afterChunkReadPrelude(fixture.file, `fs.appendFileSync(file, ${JSON.stringify(appended)});`) +
+      source.replace(
+        marker,
+        `require('node:fs').utimesSync(file, ${touched.getTime() / 1000}, ${touched.getTime() / 1000}); ${marker}`,
+      ),
+  );
+  try {
+    const result = await within(
+      worker.run({ kind: 'page', input: fixture.input, cursor: null }, 1, new AbortController().signal),
+      'the page did not answer',
+    );
+    const after = revisionOf(fs.statSync(fixture.file, { bigint: true }));
+    assert.equal(after.size, grown, 'the prelude did not append');
+    assert.equal(after.mtimeMs, touched.getTime(), 'the modification time did not change');
+    assert.equal(pagePrompts(result), 'value stale');
+  } finally {
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test('loaded history requires an exact revision or append proof from that revision', () => {
   const previous = { size: 10, mtimeMs: 10, dev: 1, ino: 2 };
   const result: ProgressiveResult = {
