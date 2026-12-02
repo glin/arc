@@ -719,6 +719,17 @@ test('a snapshot after the disposal of the counters calls no host map reader and
     'a snapshot after the disposal changed the gauges',
   );
   assert.equal(reads, 1, 'a snapshot after the disposal called the reader');
+  let lateReads = 0;
+  counters.readHostMapsFrom(() => {
+    lateReads++;
+    return { titles: 7 };
+  });
+  assert.deepEqual(
+    counters.snapshot().gauges,
+    { 'hostMapEntries:titles': 1 },
+    'a reader registered after the disposal changed the gauges',
+  );
+  assert.equal(lateReads, 0, 'a snapshot after the disposal called a reader registered after it');
 });
 test('the saved snapshot carries refresh stages, discovery, decisions, row posts and work', () => {
   const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));

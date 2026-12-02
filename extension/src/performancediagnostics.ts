@@ -1010,8 +1010,10 @@ export class PanelPerformanceCounters {
   }
 
   // The owner passes the reader of the entry counts of its host maps. Each snapshot before `dispose` calls it and sets
-  // the gauge `hostMapEntries:<name>` of each name. A reader that throws leaves the gauges as they were.
+  // the gauge `hostMapEntries:<name>` of each name. A reader that throws leaves the gauges as they were. After `dispose`,
+  // the counters drop a new reader.
   readHostMapsFrom(source: () => Record<string, number>): void {
+    if (this.disposed) return;
     this.hostMapsSource = source;
   }
 
