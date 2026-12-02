@@ -682,6 +682,28 @@ test('the ledger save rows add the rounded host time, the bytes and the failures
   assert.equal(snapshot.ledgerSaveCount, 3);
   assert.equal(snapshot.lastLedgerSave?.aborted, true);
 });
+test('each snapshot reads the host map entries into one gauge for each name, and a reader that throws keeps them', () => {
+  const counters = caseCounters(new PanelPerformanceCounters());
+  assert.deepEqual(counters.snapshot().gauges, {}, 'counters without a reader set a gauge');
+  let sizes: Record<string, number> | null = { titles: 3, cache: 0 };
+  counters.readHostMapsFrom(() => {
+    if (!sizes) throw new Error('reader failed');
+    return sizes;
+  });
+  assert.deepEqual(counters.snapshot().gauges, { 'hostMapEntries:cache': 0, 'hostMapEntries:titles': 3 });
+  sizes = { titles: 5, cache: 2 };
+  assert.deepEqual(
+    counters.snapshot().gauges,
+    { 'hostMapEntries:cache': 2, 'hostMapEntries:titles': 5 },
+    'a later snapshot did not read the sizes again',
+  );
+  sizes = null;
+  assert.deepEqual(
+    counters.snapshot().gauges,
+    { 'hostMapEntries:cache': 2, 'hostMapEntries:titles': 5 },
+    'a reader that throws changed the gauges',
+  );
+});
 test('the saved snapshot carries refresh stages, discovery, decisions, row posts and work', () => {
   const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   counters.recordRefreshStage('unchanged');

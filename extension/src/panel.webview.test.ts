@@ -38184,7 +38184,7 @@ test('reader menu keeps a provisional source identity until either end adopts', 
   assert.equal(f.created[0][2], parent);
 });
 
-test('the provider constructor counts the bytes of each store it reads', () => {
+test('the provider constructor counts the bytes of each store it reads and reads the host map gauges', () => {
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
     .mockImplementation(() => {});
@@ -38211,6 +38211,7 @@ test('the provider constructor counts the bytes of each store it reads', () => {
       [derived, sources, openings].map((file) => Buffer.byteLength(texts.get(file)!)),
       'the constructor counted other bytes than the sizes of the stores it read',
     );
+    assert.equal(snapshot.gauges['hostMapEntries:titles'], 0, 'the constructor registered no host map reader');
   } finally {
     provider?.dispose();
     listener.mockRestore();

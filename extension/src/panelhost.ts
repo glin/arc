@@ -2811,6 +2811,34 @@ export class PanelProvider implements vscode.Disposable {
     return { sessions: this.sessionRows.length, worker: this.progressiveWorker.snapshot().memory };
   }
 
+  // The entry counts of the host maps and lists that grow with the sessions, for the `hostMapEntries:` gauges. `catalog`
+  // counts the sessions of the held catalog.
+  hostMapSizes(): Record<string, number> {
+    return {
+      titles: this.titles.size,
+      carriedNames: this.carriedNames.size,
+      claudeChildReferenceEntries: this.claudeChildReferenceEntries.size,
+      dispatchFacts: this.dispatchFacts.size,
+      cwds: this.cwds.size,
+      humanScans: this.humanScans.size,
+      savedPromptScans: this.savedPromptScans.size,
+      cache: this.cache.size,
+      history: this.history.size,
+      sessionOutcomes: this.sessionOutcomes.size,
+      windows: this.windows.size,
+      corpus: this.corpus.size,
+      compressedRowsHeld: this.compressedRowsHeld.size,
+      compressedNameOnly: this.compressedNameOnly.size,
+      spendSourcesByFile: this.spendSourcesByFile.size,
+      spendRecordsByFile: this.spendRecordsByFile.size,
+      projectSpendFiles: this.projectSpendFiles.length,
+      projectSpendVisibleFiles: this.projectSpendVisibleFiles.length,
+      sessionRows: this.sessionRows.length,
+      catalog: this.catalog?.sessions.length ?? 0,
+      authoritativeCatalog: this.authoritativeCatalog?.length ?? 0,
+    };
+  }
+
   // Ends a host step that started at `startedAt` on the clock of the counters, for a step that spans a wait.
   hostStepSince(name: string, startedAt: number): void {
     this.performanceCounters?.hostStepSince?.(name, startedAt);
@@ -4458,6 +4486,7 @@ export class PanelProvider implements vscode.Disposable {
       if (this.derivedMigrationPending) this.checkpointDerivedCache();
       this.startupHistory?.stage('providerConstructed');
       this.performanceCounters.readSettledFrom(() => this.startupSettledSource());
+      this.performanceCounters.readHostMapsFrom(() => this.hostMapSizes());
       this.performanceCounters.startLoopDelayTimer();
     } catch (error) {
       this.untimeTemporaryLists?.();
