@@ -40,7 +40,7 @@ permissions:
 jobs:
   compare:
     runs-on: windows-latest
-    # The Compare step stops 20 minutes before the job, so the Publish step still runs.
+    # The job limit counts from the start of the job. The Compare step names its own limit.
     timeout-minutes: ${{ fromJSON(inputs.scale == 'owner' && '360' || '240') }}
     defaults:
       run:
@@ -173,10 +173,14 @@ jobs:
           "The display is $($bounds.Width) by $($bounds.Height)."
       # At the `owner` scale, both builds hold each warm-up until the backfill ends, and every run must prove the scale of
       # the fixture. The margins of the memory, load and store rows are estimates until the calibration run, main against
-      # main at this scale, measures the spread between repetitions of one build.
+      # main at this scale, measures the spread between repetitions of one build. `derivedCacheWriteBytes` stays
+      # report-only, because the host records it only for a launch that writes the derived cache.
+      # The step limit counts from the start of this step: 320 minutes at `owner` and 220 at `ci`. The Publish step runs
+      # after a stopped comparison only when the setup steps end within the rest of the job limit, 40 minutes at `owner`
+      # and 20 at `ci`.
       - name: Compare the builds
         working-directory: extension
-        timeout-minutes: ${{ fromJSON(inputs.scale == 'owner' && '340' || '220') }}
+        timeout-minutes: ${{ fromJSON(inputs.scale == 'owner' && '320' || '220') }}
         env:
           BASELINE: ${{ steps.refs.outputs.baseline }}
           CANDIDATE: ${{ steps.refs.outputs.candidate }}
@@ -195,7 +199,6 @@ jobs:
               --margin storeReadBytes:compressedFacts=1.05
               --margin storeReadBytes:spendLedger=1.05
               --margin storeReadBytes:derivedCache=1.10
-              --margin derivedCacheWriteBytes=1.10
             )
           fi
           npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}"
