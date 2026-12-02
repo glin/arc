@@ -6571,8 +6571,8 @@ function costDetailRow(
 const byDollars = (rows: (CostDetailRow & { dollars: number })[]): CostDetailRow[] =>
   rows.sort((a, b) => b.dollars - a.dollars).map(({ dollars: _dollars, ...row }) => row);
 
-// The usage categories that get a Usage row: each category with dollars above zero, and cached
-// input reads when a category is priced and the usage has a cache hit percent. It builds no row.
+// The usage categories that get a Usage row: each category with dollars above zero. Cached input
+// reads get one too when a category is priced and the usage has a cache hit percent. It builds no row.
 function costUsageSelection(costs: readonly PricedSessionCost[]): {
   shown: (typeof USAGE_COST_CATEGORIES)[number][];
   dollars: Map<PricedUsageKey, number>;
