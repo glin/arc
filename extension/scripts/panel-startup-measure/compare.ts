@@ -592,10 +592,20 @@ export function scaleShortfalls(floors: Record<string, number>, runs: Record<Sid
   );
 }
 
+// True when `note` holds `reason` as a whole: from the start of the note or after white space, to the end of the note or
+// before white space. A saved run joins its reasons with a space.
+function holdsReason(note: string, reason: string): boolean {
+  for (let at = note.indexOf(reason); at >= 0; at = note.indexOf(reason, at + 1)) {
+    const end = at + reason.length;
+    if ((at === 0 || /\s/.test(note[at - 1])) && (end === note.length || /\s/.test(note[end]))) return true;
+  }
+  return false;
+}
+
 // The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete. It is also
 // incomplete when it reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report.
 // The note names each reason. A runner note of only white space counts as no note. A reason that the saved note of
-// an incomplete run already holds, as a replay of a saved run computes it again, stays out of the note.
+// an incomplete run already holds as a whole, as a replay of a saved run computes it again, stays out of the note.
 function runState(
   run: Pick<RunState, 'side' | 'commit' | 'run'>,
   result: RunResult,
@@ -607,7 +617,7 @@ function runState(
   const reasons: string[] = [];
   if (result.complete !== true) reasons.push(saved ?? 'The run left no note.');
   const add = (reason: string) => {
-    if (!saved?.includes(reason)) reasons.push(reason);
+    if (!saved || !holdsReason(saved, reason)) reasons.push(reason);
   };
   for (const { measure, value, floor } of floors ? belowFloors(floors, result) : [])
     add(
