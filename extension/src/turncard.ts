@@ -7065,9 +7065,11 @@ export function sessionCostProjection(
   const incomplete = mainShort || short;
   parts = parts.map((part) => ({ ...part, quotedAt: overheads.quotedAt ?? part.quotedAt }));
   const costs = parts.map(priceSessionCost);
-  // The warnings and the per-scope layout read these prices by part.
+  // The warnings and the per-scope layout read these prices by part when the part has a quote time.
+  // A part without a quote time reads the clock at each pricing, and it gets a pricing of its own at each site.
   const pricedParts = new Map(costs.map((cost) => [cost.part, cost]));
-  const priced = (part: SessionCostUsage): PricedSessionCost => pricedParts.get(part) ?? priceSessionCost(part);
+  const priced = (part: SessionCostUsage): PricedSessionCost =>
+    (part.quotedAt !== undefined ? pricedParts.get(part) : undefined) ?? priceSessionCost(part);
   const totals: readonly SessionCostTotal[] = incomplete ? [...costs, { dollars: null, partial: true }] : costs;
   const total = captured?.combined ?? sessionCostTotalOf(totals);
   const unavailable = unavailableUsage(costs, overheads.labels);
