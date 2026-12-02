@@ -2283,7 +2283,8 @@ test('repeat builds each side once', async () => {
     'Result: incomplete. No row of this table is evidence.',
     'Incomplete run: candidate candidate, run 1 of 1. The runner exited with 1.',
   ]);
-  // The start time in `status.md` is the UTC instant of the clock, also in a time zone east of UTC.
+  // The start time in `status.md` is the UTC instant of the clock at the start of each run, also in a time zone east of
+  // UTC. The clock moves between the two runs.
   const zone = process.env.TZ;
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const started: string[] = [];
@@ -2291,11 +2292,14 @@ test('repeat builds each side once', async () => {
     process.env.TZ = 'Asia/Kolkata';
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.UTC(2026, 11, 2, 23, 30, 15, 250));
+    // The zone applies in this test process, so a local time written with a literal `Z` reads 5.5 hours off.
+    assert.equal(new Date().getTimezoneOffset(), -330);
     const clocked = await runComparison(
       ['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--output', path.join(output, 'clocked')],
       {
         measure: async (_args, log) => {
           started.push(fs.readFileSync(path.join(path.dirname(log), 'status.md'), 'utf8').split('\n')[0]);
+          vi.setSystemTime(Date.now() + 61_500);
           return { file: null, scratch: null, result: runnerResult() };
         },
         installed: () => null,
@@ -2311,7 +2315,7 @@ test('repeat builds each side once', async () => {
   }
   assert.deepEqual(started, [
     'Running baseline base, run 1 of 1, started 2026-12-02T23:30:15.250Z.',
-    'Running candidate next, run 1 of 1, started 2026-12-02T23:30:15.250Z.',
+    'Running candidate next, run 1 of 1, started 2026-12-02T23:31:16.750Z.',
   ]);
 });
 
@@ -2388,11 +2392,15 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedLoadMs: 850,
   };
   // `low` replaces the reads of one run of one side. Each run writes its own complete result file, as a runner does.
-  const compare = async (name: string, low?: { side: string; run: number; end: Record<string, number> }) => {
+  const compare = async (
+    name: string,
+    low?: { side: string; run: number; end: Record<string, number> },
+    fixture = manifest,
+  ) => {
     const runs = { baseline: 0, candidate: 0 };
     const status = await runComparison(
       [
-        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '2'],
+        ...['--fixture', fixture, '--baseline', 'base', '--candidate', 'next', '--repeat', '2'],
         ...['--prove-scale', '--output', path.join(output, name)],
       ],
       {
@@ -2518,12 +2526,25 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedRows: 0,
   });
   // Compressed rollouts in other folders alone also need the compressed load time.
-  assert.deepEqual(scaleFloors({ generated: { expected: { ...expected, compressedWorkspace: 0 } } }), {
+  const otherOnly = { generated: { expected: { ...expected, compressedWorkspace: 0 } } };
+  assert.deepEqual(scaleFloors(otherOnly), {
     'storeReadRecords:compressedFacts': 2062,
     'storeReadRecords:spendLedger': 358,
     compressedRows: 0,
     compressedLoadMs: 1,
   });
+  // A live comparison on such a manifest leaves a run without a counted load time incomplete.
+  const otherManifest = path.join(output, 'other-only-manifest.json');
+  fs.writeFileSync(otherManifest, JSON.stringify(otherOnly));
+  const otherLoadless = await compare(
+    'other loadless',
+    { side: 'baseline', run: 1, end: { ...read, compressedLoadMs: 0 } },
+    otherManifest,
+  );
+  assert.deepEqual(
+    [otherLoadless.status, otherLoadless.scale.shortfalls],
+    [2, [{ side: 'baseline', run: 1, measure: 'compressedLoadMs', value: 0, floor: 1 }]],
+  );
   // A run at each floor holds it, and a run one record below the facts floor does not.
   const exact = {
     'storeReadRecords:compressedFacts': 2290,
@@ -2627,7 +2648,16 @@ test('a replayed comparison opens its report with its result', async () => {
   );
   // A comparison that fails after it wrote its report removes that report, and leaves every other file.
   const late = tempDir('compare-late-failure');
+  // The reports that exist at each write of `status.md`, which fails because that name holds a directory.
+  const atStatus: boolean[][] = [];
+  const writeFile = mutableFs.writeFileSync;
+  const write = vi.spyOn(mutableFs, 'writeFileSync').mockImplementation((file, ...rest) => {
+    if (file === path.join(late, 'status.md'))
+      atStatus.push(['compare.md', 'compare.json'].map((name) => fs.existsSync(path.join(late, name))));
+    return writeFile(file, ...rest);
+  });
   try {
+    syncBuiltinESMExports();
     fs.mkdirSync(path.join(late, 'status.md'));
     fs.writeFileSync(path.join(late, 'notes.txt'), 'kept');
     await assert.rejects(
@@ -2635,11 +2665,14 @@ test('a replayed comparison opens its report with its result', async () => {
         installed: () => null,
       }),
     );
+    assert.deepEqual(atStatus[0], [true, true], 'the comparison failed before it wrote both reports');
     assert.deepEqual(
       ['compare.md', 'compare.json', 'notes.txt'].map((name) => fs.existsSync(path.join(late, name))),
       [false, false, true],
     );
   } finally {
+    write.mockRestore();
+    syncBuiltinESMExports();
     fs.rmSync(late, { recursive: true, force: true });
   }
   // A runner note of only white space reads as no note in both reports.
@@ -5078,7 +5111,13 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
 test.skipIf(!rolloutCompression.zstdCompressSync)(
   'a generated fixture with request counts writes requests that the spend readers count',
   async () => {
-    const shape: FixtureShape = { ...GENERATED_SHAPE, compressedRequests: 60, claudeRequests: 24 };
+    // Children above one turn of filler hold two turns, so the fixture holds Claude children of one turn and of two.
+    const shape: FixtureShape = {
+      ...GENERATED_SHAPE,
+      childBytes: { p50: 270_000, p90: 300_000, max: 400_000 },
+      compressedRequests: 60,
+      claudeRequests: 24,
+    };
     const fixture = await generateFixture({
       output: path.join(tempDir('generated-requests'), 'fixture'),
       shape,
@@ -5105,8 +5144,11 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     // Each request holds its four token counts. A transcript of several turns holds its requests in its last turn,
     // after the prompt that opens that turn.
     const multiple = plan.files.find((entry) => entry.kind === 'claude-parent' && entry.turns > 1)!;
+    const multipleChild = plan.files.find((entry) => entry.kind === 'claude-child' && entry.turns === 2);
+    assert.ok(multipleChild, 'the fixture holds no Claude child of two turns');
     for (const transcript of [
       multiple,
+      multipleChild,
       ...plan.files.filter((entry) => entry.agent === 'claude' && entry.turns === 1),
     ]) {
       const records = fs
