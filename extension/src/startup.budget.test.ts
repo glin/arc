@@ -24,8 +24,10 @@ import {
   hostBytesGrowth,
   outsideHostBytes,
   HOST_BYTES_FLOOR,
+  HOST_OBJECTS,
+  HOST_OBJECTS_MARGIN,
 } from '../test/budgethostfixture.ts';
-import type { Counts, HostBytesRow } from '../test/budgethostfixture.ts';
+import type { Counts, HostBytesRow, HostSample } from '../test/budgethostfixture.ts';
 import { tempDir } from './temproot.ts';
 
 beforeAll(() => initializeBudgetHost());
@@ -451,10 +453,98 @@ test.each([
   }
 });
 
+test('a host bytes row without a budget or a margin fails', () => {
+  const failures = outsideHostBytes(
+    { 'no margin': 100_000, 'no budget': 100_000 },
+    { 'no margin': { reason: 'A test row.', budget: 64 }, 'no budget': { reason: 'A test row.', margin: 64 } },
+  );
+  for (const name of ['no margin', 'no budget'])
+    assert.ok(
+      failures.some((failure) => failure.includes(`"${name}"`) && failure.includes('ARC_UPDATE_HOST_BYTES=1')),
+      `row "${name}" passed: ${failures.join('\n')}`,
+    );
+});
+
+test('host bytes rows and fields match by their own names only', () => {
+  const failures = outsideHostBytes(
+    { toString: 256 },
+    { constructor: { reason: 'A test row.', budget: 1, margin: 64 } },
+  );
+  assert.ok(
+    failures.some((failure) => failure.startsWith('Field toString:') && failure.includes('with no row')),
+    `the field toString passed with no row: ${failures.join('\n')}`,
+  );
+  assert.ok(
+    failures.some((failure) => failure.startsWith('Host bytes row "constructor": no provider field measures it')),
+    `the row constructor passed with no field: ${failures.join('\n')}`,
+  );
+});
+
+test('the nesting depth of an encoded path and the separators of the root move no host byte', () => {
+  // A path below the root as plain text, as JSON text, and as JSON text of each layer before it.
+  const encoded = (root: string, paths: path.PlatformPath) => {
+    const file = paths.join(root, 'sessions', 'a.jsonl');
+    const once = JSON.stringify([file, '1']);
+    const twice = JSON.stringify([once]);
+    return { file, once, twice, thrice: JSON.stringify([twice]) };
+  };
+  const count = (root: string, paths: path.PlatformPath, platform: NodeJS.Platform) => {
+    const { bytes, failures } = hostFieldBytes({ paths: encoded(root, paths) }, root, platform);
+    assert.deepEqual(failures, []);
+    return bytes.paths;
+  };
+  const shallow = `C:\\${'a'.repeat(20)}`;
+  const deep = `C:\\${'a\\'.repeat(9)}aa`;
+  const posix = `/${'a'.repeat(22)}`;
+  assert.equal(new Set([shallow.length, deep.length, posix.length]).size, 1);
+  const windows = count(shallow, path.win32, 'win32');
+  assert.equal(count(deep, path.win32, 'win32'), windows, 'the separators of the root moved a byte');
+  assert.equal(count(posix, path.posix, 'linux'), windows, 'the platform moved a byte');
+});
+
+test('a custom serializer hides no host byte', () => {
+  const cache = { data: 'x'.repeat(4096), toJSON: () => null };
+  const held = hostFieldBytes({ cache }, '/root', 'linux').bytes.cache;
+  assert.ok(held >= 4096, `a cache of 4 KiB counts ${held} bytes`);
+  const when = new Date(0);
+  assert.equal(hostFieldBytes({ when }, '/root', 'linux').bytes.when, Buffer.byteLength(JSON.stringify(when)));
+});
+
+test('every own data field of the provider counts its host bytes', () => {
+  const provider: Record<PropertyKey, unknown> = { plain: 'x' };
+  Object.defineProperty(provider, 'hidden', { value: 'y'.repeat(100), enumerable: false });
+  provider[Symbol('keyed')] = 'z'.repeat(100);
+  let called = false;
+  Object.defineProperty(provider, 'computed', {
+    enumerable: true,
+    get() {
+      called = true;
+      return 'w'.repeat(100);
+    },
+  });
+  const { bytes, failures } = hostFieldBytes(provider, '/root', 'linux');
+  assert.deepEqual(failures, []);
+  assert.equal(bytes.hidden, 102, 'a field that is not enumerable');
+  assert.equal(bytes.keyed, 102, 'a field with a symbol key');
+  assert.equal(Object.hasOwn(bytes, 'computed'), false);
+  assert.equal(called, false, 'the measurement called a getter');
+});
+
+test('fields that share objects count each object once', () => {
+  const rows = Array.from({ length: 10 }, (_, index) => ({ index }));
+  // Each field holds its own array, which counts as one more object.
+  assert.equal(hostFieldBytes({ first: rows, second: [...rows] }, '/root', 'linux').objects, 12);
+  assert.equal(hostFieldBytes({ first: rows, second: rows.map((row) => ({ ...row })) }, '/root', 'linux').objects, 22);
+});
+
 const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
 
-// The provider fields after the load of `count` compressed rollouts, as JSON bytes with the root as one token.
-async function hostBytesAfterLoad(count: number): Promise<Record<string, number>> {
+// Real time for all settles of one sample of the host bytes case.
+const HOST_BYTES_SAMPLE_NS = 12_000_000_000n;
+
+// The provider fields after the load of `count` compressed rollouts, as JSON bytes with the root as one token, and the
+// distinct objects that they reach.
+async function hostBytesAfterLoad(count: number): Promise<HostSample> {
   const { workspace, restore } = await useWorkspace('host-bytes-');
   const { writeCompressedRollouts, seedCompressedFacts, sessionId } = await import('./budgetworkspace.ts');
   let active: ReturnType<typeof activate> | undefined;
@@ -468,9 +558,10 @@ async function hostBytesAfterLoad(count: number): Promise<Record<string, number>
     clock = vi.spyOn(performance, 'now').mockReturnValue(0);
     interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => 0) as unknown as typeof setInterval);
     active = activate({ stubReadPasses: false });
+    const deadline = process.hrtime.bigint() + HOST_BYTES_SAMPLE_NS;
     const { provider } = active;
     void active.receive({ type: 'ready' });
-    await active.settle();
+    await active.settle(deadline);
     void active.receive({
       type: 'painted',
       generation: provider.refreshGeneration,
@@ -482,22 +573,46 @@ async function hostBytesAfterLoad(count: number): Promise<Record<string, number>
         pass < 20,
         `The compressed load did not end: compressedLoadPending ${provider.compressedLoadPending}, compressedFacts.size ${provider.compressedFacts.size} of ${count}.`,
       );
-      await active.settle();
+      await active.settle(deadline);
     }
-    await active.settle();
+    // The panel reports its first complete render, which starts the backfill, the store poll and the adoptions.
+    void active.receive({ type: 'painted', generation: provider.refreshGeneration, stage: 'completeRender' });
+    await active.settle(deadline);
+    assert.equal(provider.compressedLoadPending, false, 'the compressed load restarted before the measurement');
+    assert.deepEqual(
+      [...provider.compressedFacts.keys()].sort(),
+      [...files].sort(),
+      'the held facts are not the seeded rollouts',
+    );
     const listed = new Set(provider.authoritativeCatalog.map((row: { sessionId: string }) => row.sessionId));
     const missing = files.map((_file, index) => sessionId(8, index)).filter((id) => !listed.has(id));
     assert.deepEqual(missing, [], 'the catalog does not list every compressed rollout');
-    const { bytes, failures } = hostFieldBytes(provider, workspace.root);
-    assert.deepEqual(failures, [], 'a provider field did not serialize');
-    return bytes;
+    const sample = hostFieldBytes(provider, workspace.root);
+    assert.deepEqual(sample.failures, [], 'a provider field did not serialize');
+    return sample;
   } finally {
-    active?.provider.dispose();
-    active?.worker.stop();
-    clock?.mockRestore();
-    interval?.mockRestore();
-    vi.useRealTimers();
-    restore();
+    // Each step runs after an error of the step before it.
+    try {
+      active?.provider.dispose();
+    } finally {
+      try {
+        active?.worker.stop();
+      } finally {
+        try {
+          clock?.mockRestore();
+        } finally {
+          try {
+            interval?.mockRestore();
+          } finally {
+            try {
+              vi.useRealTimers();
+            } finally {
+              restore();
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -511,7 +626,12 @@ test('the host keeps a bounded number of bytes for each added compressed session
   const growth = hostBytesGrowth(low, high, sessions, rows);
   if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
     for (const [name, row] of Object.entries(rows)) {
-      if (row.excluded || growth[name] === undefined) continue;
+      if (row.excluded || !Object.hasOwn(growth, name)) continue;
+      if (name === HOST_OBJECTS) {
+        row.budget = Math.max(0, Number(growth[name].toFixed(2)));
+        row.margin = HOST_OBJECTS_MARGIN;
+        continue;
+      }
       row.budget = Math.max(0, Math.ceil(growth[name]));
       row.margin = Math.max(HOST_BYTES_FLOOR, Math.ceil(row.budget / 10));
     }
