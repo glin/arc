@@ -689,8 +689,9 @@ function failedStatus(output: string, error: unknown): void {
 }
 
 // Run one comparison from its command line arguments, and answer the exit status. The output directory holds no
-// `compare.md` or `compare.json` of an earlier comparison. An error also removes the two reports that this comparison
-// wrote, so a comparison that fails leaves no report. Its error goes to `status.md`.
+// `compare.md` or `compare.json` of an earlier comparison. After an error, it tries to remove the two reports, also
+// those that this comparison wrote, and then tries to write the error to `status.md`. A failed removal or a failed write
+// leaves the error as it is.
 export async function runComparison(args: string[], dependencies: ComparisonDependencies = {}): Promise<number> {
   const index = args.indexOf('--output');
   const output = path.resolve(
