@@ -2901,6 +2901,65 @@ test(
 );
 
 test(
+  'an older page read from a cursor does not claim the beginning when a window accepted during the read restarts coverage',
+  { tags: ['subprocess'] },
+  async () => {
+    const growth = olderGrowthFixture('panel-older-restart-');
+    const { file, stat, session, provider, settled, left, press, prompts } = growth;
+    const read = provider.readOlderHistoryPage;
+    let displaced: string | undefined;
+    let restarted = false;
+    try {
+      provider.show('0');
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
+      await settled();
+      provider.collect([session]);
+      // The read from a cursor that follows the scan past turn 20, the oldest turn of the full tail, reaches turn 0.
+      // Turn 60 ends before its reply, and the window accepted then displaces turn 20 and restarts coverage.
+      provider.readOlderHistoryPage = async (...args: any[]) => {
+        const outcome = await read.apply(provider, args);
+        const oldest = provider.cache.get(file).read.turns[0];
+        if (
+          displaced === undefined &&
+          args[1] !== null &&
+          provider.history.get('0')?.scanTailTurnKeys.includes(turnKey(oldest))
+        ) {
+          displaced = oldest.prompt;
+          fs.appendFileSync(
+            file,
+            largeClaudeTurns(61)
+              .slice(-2)
+              .map((record) => JSON.stringify(record) + '\n')
+              .join(''),
+          );
+          const grown = stat().size;
+          void provider.completeSelectedWindow('0', provider.selectionGeneration);
+          await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: left() });
+          restarted = provider.history.get('0')?.cursor === null;
+        }
+        return outcome;
+      };
+      await press();
+      assert.equal(displaced, 'turn 20', 'no read from a cursor followed a scan past the oldest turn of the tail');
+      assert.ok(restarted, 'the accepted window did not restart coverage');
+      const tail: string[] = provider.cache.get(file).read.turns.map((turn: any) => turn.prompt);
+      assert.ok(tail.includes('turn 60') && !tail.includes('turn 20'), 'the accepted window displaced no turn');
+      if (!prompts().includes('turn 20')) {
+        assert.equal(
+          provider.history.get('0').atBeginning,
+          false,
+          'the history claims the beginning while turn 20 is in no page and no tail',
+        );
+      }
+    } finally {
+      await growth.cleanup(() => {
+        provider.readOlderHistoryPage = read;
+      });
+    }
+  },
+);
+
+test(
   'completed Claude metadata recovery preserves genuine tail background commands',
   { tags: ['subprocess'] },
   async () => {
