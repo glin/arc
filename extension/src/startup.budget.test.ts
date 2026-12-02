@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
+import type { Worker } from 'node:worker_threads';
 import { beforeAll, test, vi } from 'vitest';
 import {
   initializeBudgetHost,
@@ -541,6 +542,8 @@ const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
 
 // Real time for all settles of one sample of the host bytes case.
 const HOST_BYTES_SAMPLE_NS = 12_000_000_000n;
+// Real time for the worker thread to exit after the stop of one sample.
+const WORKER_EXIT_NS = 5_000_000_000n;
 
 // The provider fields after the load of `count` compressed rollouts, as JSON bytes with the root as one token, and the
 // distinct objects that they reach.
@@ -591,6 +594,11 @@ async function hostBytesAfterLoad(count: number): Promise<HostSample> {
     assert.deepEqual(sample.failures, [], 'a provider field did not serialize');
     return sample;
   } finally {
+    // The worker thread, read before the stop clears it. The opening repairs of the backfill write in that thread until it
+    // exits, so the next sample starts only after the exit.
+    const thread: Worker | null = active?.worker.worker ?? null;
+    let exited = !thread;
+    thread?.once('exit', () => (exited = true));
     // Each step runs after an error of the step before it.
     try {
       active?.provider.dispose();
@@ -599,15 +607,28 @@ async function hostBytesAfterLoad(count: number): Promise<HostSample> {
         active?.worker.stop();
       } finally {
         try {
-          clock?.mockRestore();
+          const deadline = process.hrtime.bigint() + WORKER_EXIT_NS;
+          while (!exited) {
+            if (process.hrtime.bigint() > deadline) {
+              const state = active!.worker.snapshot();
+              throw new Error(
+                `The worker thread ${thread!.threadId} did not exit within ${WORKER_EXIT_NS / 1_000_000n} ms of its stop: worker state ${state.state}, ${state.pendingCount} requests pending.`,
+              );
+            }
+            await new Promise((resolve) => setImmediate(resolve));
+          }
         } finally {
           try {
-            interval?.mockRestore();
+            clock?.mockRestore();
           } finally {
             try {
-              vi.useRealTimers();
+              interval?.mockRestore();
             } finally {
-              restore();
+              try {
+                vi.useRealTimers();
+              } finally {
+                restore();
+              }
             }
           }
         }
