@@ -2686,15 +2686,14 @@ function consumeSpendPadding(record: SpendFileIndex): SpendFileIndex {
   return { ...record, offset: record.size, trailing: '', trailingBytes: '' };
 }
 
-// `read` takes the size of the ledger file after a read that succeeded, before the parse.
+// `readTextWithSize` passes the size of the ledger file to `read`, before the parse.
 export function loadSpendLedger(
   storageDirectory: string,
   workspace: string,
   read?: (bytes: number) => void,
 ): SpendLedger {
   try {
-    const { text, bytes } = readTextWithSize(spendLedgerFile(storageDirectory, workspace));
-    read?.(bytes);
+    const text = readTextWithSize(spendLedgerFile(storageDirectory, workspace), read);
     const parsed: unknown = JSON.parse(text);
     const ledger = parseSpendLedger(parsed, normalizeWorkspace(workspace), spendParserCurrent, normalizeWorkspace);
     if (!ledger) {
