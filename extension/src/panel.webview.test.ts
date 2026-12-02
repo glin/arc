@@ -2714,80 +2714,119 @@ test(
   },
 );
 
+// A prompt record of the large Claude fixture, after every turn of it.
+const olderGrowthRecord = (text: string) =>
+  JSON.stringify({
+    type: 'user',
+    promptId: text,
+    timestamp: new Date(Date.UTC(2026, 0, 1, 1)).toISOString(),
+    message: { role: 'user', content: [{ type: 'text', text }] },
+  }) + '\n';
+
+// The panel host of a selected Claude session of 60 large turns, with its own window, page and history methods. Each
+// wait takes its bound from one deadline of the case, below the test timeout. `cleanup` awaits every queued window
+// read, puts back the wrapped method and awaits the exit of each worker in `workers` before it removes the folder.
+function olderGrowthFixture(prefix: string) {
+  const deadline = Date.now() + 25_000;
+  const left = () => Math.max(1, deadline - Date.now());
+  const directory = tempDir(prefix);
+  const file = path.join(directory, 'session.jsonl');
+  fs.writeFileSync(
+    file,
+    largeClaudeTurns()
+      .map((record) => JSON.stringify(record) + '\n')
+      .join(''),
+  );
+  const stat = () => revisionOf(fs.statSync(file, { bigint: true }));
+  const session = { file, sessionId: '0', agent: 'claude', ...stat() };
+  const fixture = metadataEnrichmentFixture([session]);
+  const provider = fixture.provider;
+  for (const name of ['progressiveInput', 'progressiveCurrent', 'structuralKey', 'dropOlderHistory'])
+    delete provider[name];
+  // The panel's commit rows are outside these cases.
+  Object.assign(provider, { readWindows: new Map(), historyGeneration: 0, repositoryCommits: { apply() {} } });
+  const completions: Promise<void>[] = [];
+  const complete = provider.completeSelectedWindow;
+  provider.completeSelectedWindow = (...args: any[]) => {
+    const completion = complete.apply(provider, args);
+    completions.push(completion);
+    return completion;
+  };
+  // A settled read can queue another, so the wait ends when no read was queued during it.
+  const settled = () =>
+    vi.waitFor(
+      async () => {
+        const queued = completions.length;
+        await Promise.all(completions);
+        assert.equal(completions.length, queued);
+      },
+      { timeout: left() },
+    );
+  const prompts = (): string[] =>
+    (provider.history.get('0')?.pages ?? []).flatMap((page: any) => page.turns.map((turn: any) => turn.prompt));
+  const workers: ProgressiveWorker[] = [fixture.worker];
+  const cleanup = async () => {
+    try {
+      await settled();
+    } finally {
+      provider.completeSelectedWindow = complete;
+      const exits = workers.map((worker) => {
+        const thread = (worker as unknown as { worker: import('node:worker_threads').Worker | null }).worker;
+        return thread && thread.threadId !== -1
+          ? once(thread, 'exit', { signal: AbortSignal.timeout(left()) })
+          : Promise.resolve([]);
+      });
+      for (const worker of workers) worker.stop();
+      await Promise.all(exits);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+  return { file, stat, session, provider, settled, left, prompts, workers, cleanup };
+}
+
 test(
   'an older page of a growing Claude session loads and survives the next window',
   { tags: ['subprocess'] },
   async () => {
-    const directory = tempDir('panel-older-growth-');
-    const file = path.join(directory, 'session.jsonl');
-    fs.writeFileSync(
-      file,
-      largeClaudeTurns()
-        .map((record) => JSON.stringify(record) + '\n')
-        .join(''),
-    );
-    const record = (text: string) =>
-      JSON.stringify({
-        type: 'user',
-        promptId: text,
-        timestamp: new Date(Date.UTC(2026, 0, 1, 1)).toISOString(),
-        message: { role: 'user', content: [{ type: 'text', text }] },
-      }) + '\n';
-    const stat = () => revisionOf(fs.statSync(file, { bigint: true }));
-    const session = { file, sessionId: '0', agent: 'claude', ...stat() };
-    const fixture = metadataEnrichmentFixture([session]);
+    const growth = olderGrowthFixture('panel-older-growth-');
+    const { file, stat, session, provider, settled, left, prompts } = growth;
     const pageWorker = new ProgressiveWorker(
-      afterChunkReadPrelude(file, `fs.appendFileSync(file, ${JSON.stringify(record('appended during the page'))});`) +
-        getProgressiveWorkerSource(),
+      afterChunkReadPrelude(
+        file,
+        `fs.appendFileSync(file, ${JSON.stringify(olderGrowthRecord('appended during the page'))});`,
+      ) + getProgressiveWorkerSource(),
     );
-    const provider = fixture.provider;
-    // The case runs the provider's own window, page and history methods.
-    for (const name of ['progressiveInput', 'progressiveCurrent', 'structuralKey', 'dropOlderHistory'])
-      delete provider[name];
-    // The panel's commit rows are outside this case.
-    Object.assign(provider, { readWindows: new Map(), historyGeneration: 0, repositoryCommits: { apply() {} } });
-    const completions: Promise<void>[] = [];
-    const complete = provider.completeSelectedWindow.bind(provider);
-    provider.completeSelectedWindow = (...args: any[]) => {
-      const completion = complete(...args);
-      completions.push(completion);
-      return completion;
-    };
-    const settled = () => vi.waitFor(() => Promise.all(completions), { timeout: 10000 });
-    const prompts = () =>
-      (provider.history.get('0')?.pages ?? []).flatMap((page: any) => page.turns.map((turn: any) => turn.prompt));
+    growth.workers.push(pageWorker);
     const older = Array.from({ length: 20 }, (_, index) => `turn ${index}`);
     try {
       provider.show('0');
-      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: 10000 });
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
       await settled();
       provider.collect([session]);
       const loaded = provider.readWindows.get('0').loadedTurns;
       // A catalog refresh moves the row past the drawn window without a window read.
-      fs.appendFileSync(file, record('appended before the press'));
+      fs.appendFileSync(file, olderGrowthRecord('appended before the press'));
       Object.assign(session, stat());
       provider.progressiveWorker = pageWorker;
-      await vi.waitFor(() => provider.loadOlderHistory('0'), { timeout: 10000 });
+      await vi.waitFor(() => provider.loadOlderHistory('0'), { timeout: left() });
       assert.ok(stat().size > session.size, 'the prelude did not append during the page read');
       assert.deepEqual(prompts(), older);
       await settled();
-      fs.appendFileSync(file, record('appended after the press'));
+      fs.appendFileSync(file, olderGrowthRecord('appended after the press'));
       const grown = stat().size;
       void provider.completeSelectedWindow('0', provider.selectionGeneration);
-      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: 10000 });
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: left() });
       await settled();
       provider.collect([session]);
       const history = provider.history.get('0');
       assert.deepEqual(prompts(), older);
       assert.ok(history.requests > 0);
       assert.equal(history.failed, false);
+      // Each appended prompt displaces a turn from the full tail, so coverage starts again after the page reached turn 0.
       assert.equal(history.atBeginning, false);
       assert.ok(provider.readWindows.get('0').loadedTurns > loaded);
     } finally {
-      await vi.waitFor(() => Promise.all(completions), { timeout: 10000 }).catch(() => {});
-      pageWorker.stop();
-      fixture.worker.stop();
-      fs.rmSync(directory, { recursive: true, force: true });
+      await growth.cleanup();
     }
   },
 );

@@ -14587,6 +14587,32 @@ test.each([
   }
 });
 
+// The row of each request differs from the file before the worker reads, and the file does not change.
+test.each([
+  {
+    name: 'names another inode',
+    row: (requested: PageRevision) => ({ ...requested, size: requested.size - 1, ino: `${requested.ino}0` }),
+  },
+  {
+    name: 'is larger than the file',
+    row: (requested: PageRevision) => ({ ...requested, size: requested.size + 1 }),
+  },
+])('a page request from a row that $name answers stale', async ({ row }) => {
+  const fixture = grownPageFixture('panel-progressive-page-row-');
+  const worker = new ProgressiveWorker(source);
+  try {
+    const input = { ...fixture.input, session: { ...fixture.input.session, ...row(fixture.requested) } };
+    const result = await within(
+      worker.run({ kind: 'page', input, cursor: null }, 1, new AbortController().signal),
+      'the page did not answer',
+    );
+    assert.equal(pagePrompts(result), 'value stale');
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test('loaded history requires an exact revision or append proof from that revision', () => {
   const previous = { size: 10, mtimeMs: 10, dev: 1, ino: 2 };
   const result: ProgressiveResult = {

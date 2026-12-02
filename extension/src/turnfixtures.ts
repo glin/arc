@@ -1552,26 +1552,38 @@ export function largeClaudeTurns(turns = 60): object[] {
 }
 
 // Worker source text to put before the worker source. It runs `action` once, at the first open of `file` after a read
-// of 1 MiB returns, and before that open. `action` is JavaScript with `fs` and `file` in scope.
+// of 1 MiB from a descriptor of `file` returns, and before that open. It then puts back the functions that it wrapped.
+// `action` is JavaScript with `fs` and `file` in scope.
 export function afterChunkReadPrelude(file: string, action: string): string {
   return `{
     const fs = require('node:fs');
     const file = ${JSON.stringify(file)};
     const readSync = fs.readSync;
     const openSync = fs.openSync;
+    const closeSync = fs.closeSync;
+    const descriptors = new Set();
     let armed = false;
-    let done = false;
     fs.readSync = function (...args) {
       const count = readSync.apply(this, args);
-      if (args[3] === 1024 * 1024) armed = true;
+      if (descriptors.has(args[0]) && args[3] === 1024 * 1024) armed = true;
       return count;
     };
+    fs.closeSync = function (descriptor, ...rest) {
+      descriptors.delete(descriptor);
+      return closeSync.call(this, descriptor, ...rest);
+    };
     fs.openSync = function (target, ...rest) {
-      if (armed && !done && String(target) === file) {
-        done = true;
+      if (String(target) !== file) return openSync.call(this, target, ...rest);
+      if (armed) {
+        fs.readSync = readSync;
+        fs.openSync = openSync;
+        fs.closeSync = closeSync;
         ${action}
+        return openSync.call(this, target, ...rest);
       }
-      return openSync.call(this, target, ...rest);
+      const descriptor = openSync.call(this, target, ...rest);
+      descriptors.add(descriptor);
+      return descriptor;
     };
   }
 `;

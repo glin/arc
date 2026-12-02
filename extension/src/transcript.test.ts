@@ -3032,18 +3032,52 @@ test('a rewrite of the bytes at an older Claude page cursor makes it stale', () 
   assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });
 
-test('truncation makes an older Claude page cursor stale', () => {
+test('an append makes an older Claude page cursor stale', () => {
   const { file, cursor } = claudeCursorFixture();
   assert.ok(cursor);
+  assert.equal(cursor.fragment.length, 0);
+  fs.appendFileSync(file, JSON.stringify(userPrompt('four', 6)) + '\n');
+  assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
+});
+
+test('truncation makes an older Claude page cursor stale', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
+  assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0);
   fs.truncateSync(file, Math.floor(fs.statSync(file).size / 2));
   assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });
 
-test('replacement makes an older Claude page cursor stale', () => {
-  const { file, cursor } = claudeCursorFixture();
+test('a shrink that keeps the bytes at an older Claude page cursor makes it stale', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
   assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0);
+  const text = fs.readFileSync(file, 'utf8');
+  const size = Buffer.byteLength(text.slice(0, text.lastIndexOf('\n', text.length - 2) + 1));
+  assert.ok(size > cursor.end + cursor.fragment.length, 'the shrink reaches the bytes at the cursor');
+  fs.truncateSync(file, size);
+  assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
+});
+
+test('replacement makes an older Claude page cursor stale', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
+  assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0);
   fs.unlinkSync(file);
   fs.writeFileSync(file, JSON.stringify(userPrompt('replacement', 7)) + '\n');
+  assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
+});
+
+test('a longer copy renamed over the file makes an older Claude page cursor stale', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
+  assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0);
+  const before = fs.statSync(file, { bigint: true });
+  const copy = `${file}.copy`;
+  fs.writeFileSync(copy, fs.readFileSync(file, 'utf8') + JSON.stringify(userPrompt('four', 6)) + '\n');
+  fs.renameSync(copy, file);
+  const after = fs.statSync(file, { bigint: true });
+  assert.ok(after.ino !== before.ino && after.size > before.size, 'the copy kept the identity or the size');
   assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });
 
