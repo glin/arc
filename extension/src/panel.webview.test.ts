@@ -13781,7 +13781,7 @@ test('a compressed row shows the cost of its stored spend record', () => {
   assert.ok(dollars !== null && dollars > 0, 'the compressed row showed no cost');
 });
 
-// Only the heading popover of the shown session reads the cost form, so the host builds no other form.
+// A session list post and a selection post carry the cost form of the shown session only, so the host builds no other form.
 test('a session list post carries the cost form of the shown session only', () => {
   const folder = tempDir('cost-form-');
   const fileOf = (id: string) => path.join(folder, `${id}.jsonl`);
@@ -13823,8 +13823,11 @@ test('a session list post carries the cost form of the shown session only', () =
       lifetimeBuckets: aggregateUsageEvents(events),
     };
   });
-  type Chip = { metric?: string; detailList?: { cost?: { tabs: { name: string }[] } } };
-  type Posted = { stats: Record<string, Chip[]> };
+  type Chip = {
+    metric?: string;
+    detailList?: { cost?: { tabs: { name: string; parts: { rows: { label: string; title: string }[] }[] }[] } };
+  };
+  type Posted = { type?: string; stats?: Record<string, Chip[]> };
   const posts: Posted[] = [];
   const panel = {};
   const host = Object.assign(Object.create(PanelProvider.prototype), {
@@ -13852,9 +13855,9 @@ test('a session list post carries the cost form of the shown session only', () =
     dispatchFacts: new Map(),
     hosts: [panel],
     readyHosts: new Set([panel]),
-    // The webview transport clones each message, so the panel receives only what a clone keeps.
+    // VS Code serializes each webview message with `JSON.stringify`, so the panel receives only what that text keeps.
     sendToHost: (_host: unknown, message: Posted) => {
-      posts.push(structuredClone(message));
+      posts.push(JSON.parse(JSON.stringify(message)) as Posted);
       return Promise.resolve(true);
     },
     catalog: null,
@@ -13895,7 +13898,7 @@ test('a session list post carries the cost form of the shown session only', () =
     ids.map((id) => ({ sessionId: id, file: fileOf(id), agent: 'claude' })),
   );
   const costOf = (chips: Chip[] | undefined) => chips?.find((chip) => chip.metric === 'cost');
-  const postedTabs = (id: string) => costOf(posts.at(-1)?.stats[id])?.detailList?.cost?.tabs.map((tab) => tab.name);
+  const postedTabs = (id: string) => costOf(posts.at(-1)?.stats?.[id])?.detailList?.cost?.tabs.map((tab) => tab.name);
   // The held figures of a session the panel does not show keep the form unbuilt.
   const unbuilt = (id: string) => {
     const list = costOf(host.lifetimeFiguresBySession().stats[id])?.detailList;
@@ -13910,14 +13913,108 @@ test('a session list post carries the cost form of the shown session only', () =
   host.postRail(true);
   assert.deepEqual(postedTabs('first'), ['Usage', 'Tools'], 'the shown session was posted without its cost form');
   for (const id of ['second', 'third']) {
-    const posted = costOf(posts.at(-1)?.stats[id]);
+    const posted = costOf(posts.at(-1)?.stats?.[id]);
     assert.ok(posted && !('detailList' in posted), `the post of ${id} holds a detail list`);
     unbuilt(id);
   }
 
+  // A click on another session posts a selection through the host's post loop.
+  const loopAt = panelHostSource.indexOf('let largestRenderBytes: number | null = null;');
+  const loopEnd = panelHostSource.indexOf('// The payload just posted words the rail', loopAt);
+  assert.ok(loopAt > 0 && loopEnd > loopAt, 'the host post loop is no longer available to this case');
+  const loopModule = { exports: {} as { post: (...args: unknown[]) => void } };
+  new Function(
+    'module',
+    'exports',
+    'drawnSessionCards',
+    'railPayload',
+    'sameProgressiveRevision',
+    'newestTurnLoading',
+    'olderHistoryControl',
+    'olderHistoryPossible',
+    'emptyTimeline',
+    'readSetting',
+    'selectionPayload',
+    'renderPayload',
+    'startingWorktree',
+    'PayloadRows',
+    'RailPayloadRows',
+    'wordingDay',
+    esbuild.transformSync(
+      `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = 0; const owedServing = null;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
+      { loader: 'ts', format: 'cjs' },
+    ).code,
+  )(
+    loopModule,
+    loopModule.exports,
+    drawnSessionCards,
+    railPayload,
+    () => true,
+    newestTurnLoading,
+    olderHistoryControl,
+    olderHistoryPossible,
+    emptyTimeline,
+    (name: string) => (name === 'maxSessions' ? 50 : 'compact'),
+    selectionPayload,
+    renderPayload,
+    startingWorktree,
+    PayloadRows,
+    RailPayloadRows,
+    railWordingDay(1),
+  );
+  // The loop reads no session window here, so these stand in for the loading line and the cards.
+  Object.assign(host, {
+    cards: [],
+    newDrafts: {},
+    readWindows: new Map(),
+    history: new Map(),
+    cache: new Map(),
+    repositoryScopeRoots: [],
+    authoritativeCatalog: null,
+    authoritativeCatalogScope: null,
+    parentOfShown: () => null,
+    folders: () => [],
+    sessionLoadingBlocker: () => null,
+    sessionLoadingState: () => ({ complete: true }),
+    settleSourceCount: () => {},
+    loadingLineState: { hold: () => {}, held: () => false, present: () => undefined },
+    publishSessionQueryContext: () => {},
+    usagePayloadForSession: () => null,
+    themedFor: (cards: unknown[]) => cards,
+  });
   host.showing = 'second';
-  host.postRail(true);
-  assert.deepEqual(postedTabs('second'), ['Usage', 'Tools'], 'a newly shown session was posted without its cost form');
+  loopModule.exports.post.call(
+    host,
+    'first',
+    new Map(),
+    new Map(),
+    new Map(),
+    Date.parse('2026-08-31T12:00:00'),
+    [],
+    true,
+    [],
+    new Map(),
+    false,
+    1,
+    [],
+  );
+  const selection = posts.at(-1);
+  assert.equal(selection?.type, 'selection', 'the click posted no selection');
+  assert.ok(selection?.stats, 'the selection post carried no heading figures');
+  const shownForm = costOf(selection.stats.second)?.detailList?.cost;
+  assert.deepEqual(
+    shownForm?.tabs.map((tab) => tab.name),
+    ['Usage', 'Tools'],
+    'the selection post carried no cost form for the session it shows',
+  );
+  // Only the second session read 40,000 uncached input tokens.
+  assert.match(
+    shownForm?.tabs[0].parts[0].rows.find((row) => row.label === 'Uncached input')?.title ?? '',
+    /(^|, )40,000 tokens/,
+    'the selection post carried the cost form of another session',
+  );
+  const before = costOf(selection.stats.first);
+  assert.ok(before && !('detailList' in before), 'the selection post kept the detail list of the session shown before');
   unbuilt('third');
 });
 
