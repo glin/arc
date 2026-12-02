@@ -7066,7 +7066,7 @@ export function sessionCostProjection(
   parts = parts.map((part) => ({ ...part, quotedAt: overheads.quotedAt ?? part.quotedAt }));
   const costs = parts.map(priceSessionCost);
   // The warnings and the per-scope layout read these prices by part when the part has a quote time.
-  // A part without a quote time reads the clock at each pricing, and it gets a pricing of its own at each site.
+  // The price of a part without a quote time can depend on the clock, so each site prices it again.
   const pricedParts = new Map(costs.map((cost) => [cost.part, cost]));
   const priced = (part: SessionCostUsage): PricedSessionCost =>
     (part.quotedAt !== undefined ? pricedParts.get(part) : undefined) ?? priceSessionCost(part);

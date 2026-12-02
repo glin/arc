@@ -13279,7 +13279,7 @@ function walkedSessionsStatement(): string {
 
 // The whole catalog order statement, in the expression form or in the block form with `return` and the sort on one line.
 const WALKED_SESSIONS_ORDER =
-  /^const walkedSessions = build\('order', \(\) =>\s*(?:\{\s*return[ \t]+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);$/;
+  /^const walkedSessions = build\(\s*'order'\s*,\s*\(\) =>\s*(?:\{\s*return[ \t]+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);$/;
 
 test('a session joins the list only once a human has prompted it, and the cut stays cheap', () => {
   // Filter Claude sessions by human-prompt presence before combining the session catalog.
