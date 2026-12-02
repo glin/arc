@@ -2,7 +2,8 @@ name: perf-compare
 
 # Run the build comparison of `extension/scripts/panel-startup-measure/compare.ts` on a generated fixture.
 # A push to a `ci/perf-*` branch measures its merge base with main against its tip, unless the tip commit names
-# `Perf-Baseline:` or `Perf-Candidate:` trailers. A manual run names its own commits.
+# `Perf-Baseline:` or `Perf-Candidate:` trailers. A manual run names its own commits. A push always takes the `ci`
+# scale, so only a manual run measures the `owner` shape.
 on:
   workflow_dispatch:
     inputs:
@@ -22,6 +23,13 @@ on:
         description: Minutes that each measured editor stays open after startup.
         required: false
         default: '10'
+      scale:
+        description: Fixture shape. ci takes shape-ci.json. owner takes shape-owner.json, holds both builds until the backfill ends, and proves the scale.
+        type: choice
+        options:
+          - ci
+          - owner
+        default: ci
   push:
     branches:
       - 'ci/perf-*'
@@ -32,7 +40,8 @@ permissions:
 jobs:
   compare:
     runs-on: windows-latest
-    timeout-minutes: 240
+    # The Compare step stops 20 minutes before the job, so the Publish step still runs.
+    timeout-minutes: ${{ fromJSON(inputs.scale == 'owner' && '360' || '240') }}
     defaults:
       run:
         shell: bash
@@ -52,17 +61,22 @@ jobs:
           "REPORT=$env:RUNNER_TEMP/arc-compare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # Each run of a build counts its idle minutes and three parts, each rounded up to whole minutes. The warm-up stays
-      # open 6 minutes, `WARM_UP_OPEN_MS` in `measure.ts`. A warm-up that writes no key index of the launches of other
-      # repositories waits 5 minutes more, up to `KEY_INDEX_WAIT_MS`. The build, the launches and the editor stops take
-      # 5 minutes. Each of the two builds runs `repeat` times. The job has 240 minutes. The runs take at most 200 of them,
-      # and setup and publication keep the other 40.
+      # At the `ci` scale, each run of a build counts its idle minutes and three parts, each rounded up to whole minutes.
+      # The warm-up stays open 6 minutes, `WARM_UP_OPEN_MS` in `measure.ts`. A warm-up that writes no key index of the
+      # launches of other repositories waits 5 minutes more, up to `KEY_INDEX_WAIT_MS`. The build, the launches and the
+      # editor stops take 5 minutes. The job has 240 minutes. The runs take at most 200 of them, and setup and
+      # publication keep the other 40.
+      # At the `owner` scale, each run counts its idle minutes and 30: the warm-up limit of 20 minutes that the Compare
+      # step names, and 10 for the build, the launches and the editor stops. The job has 360 minutes. The runs take at
+      # most 300 of them, and generation, setup and publication keep the other 60.
+      # Each of the two builds runs `repeat` times.
       # A value of more than three digits is refused before any arithmetic, so no value overflows the shell.
       - name: Check the run length
         id: length
         env:
           REPEAT: ${{ inputs.repeat || '3' }}
           IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
+          SCALE: ${{ inputs.scale || 'ci' }}
         run: |
           for name in repeat idle_minutes; do
             value=$REPEAT
@@ -75,9 +89,15 @@ jobs:
             if [ "$((10#$value))" -lt 1 ]; then echo "::error::$name takes a whole number of at least 1."; exit 1; fi
             if [ "$((10#$value))" -gt "$limit" ]; then echo "::error::$name takes a whole number of at most $limit."; exit 1; fi
           done
-          minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 6 + 5 + 5)))
-          if [ "$minutes" -gt 200 ]; then
-            echo "::error::These inputs give about $minutes minutes of runs, above the limit of 200. Lower repeat or idle_minutes."
+          if [ "$SCALE" = owner ]; then
+            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 30)))
+            limit=300
+          else
+            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 6 + 5 + 5)))
+            limit=200
+          fi
+          if [ "$minutes" -gt "$limit" ]; then
+            echo "::error::These inputs give about $minutes minutes of runs, above the limit of $limit. Lower repeat or idle_minutes."
             exit 1
           fi
       - uses: actions/checkout@v7
@@ -126,11 +146,15 @@ jobs:
       - name: Generate the fixture
         id: fixture
         working-directory: extension
+        env:
+          SCALE: ${{ inputs.scale || 'ci' }}
         run: |
           now=$(date -u +%s)
           if [ "$(date -u -d "@$now" +%H)" = 00 ]; then now=$((now - 3600)); fi
           clock=$(date -u -d "@$now" +%Y-%m-%dT%H:00:00Z)
-          npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock"
+          shape=()
+          if [ "$SCALE" = owner ]; then shape=(--shape scripts/panel-startup-measure/shape-owner.json); fi
+          npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock" "${shape[@]}"
       - name: Show free disk and memory
         id: resources
         shell: pwsh
@@ -147,15 +171,34 @@ jobs:
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "The display is $($bounds.Width) by $($bounds.Height), not 1920 by 1080." }
           "The display is $($bounds.Width) by $($bounds.Height)."
+      # At the `owner` scale, both builds hold each warm-up until the backfill ends, and every run must prove the scale of
+      # the fixture. The margins of the memory, load and store rows are estimates until the calibration run, main against
+      # main at this scale, measures the spread between repetitions of one build.
       - name: Compare the builds
         working-directory: extension
+        timeout-minutes: ${{ fromJSON(inputs.scale == 'owner' && '340' || '220') }}
         env:
           BASELINE: ${{ steps.refs.outputs.baseline }}
           CANDIDATE: ${{ steps.refs.outputs.candidate }}
           REPEAT: ${{ inputs.repeat || '3' }}
           IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
-        run: >-
-          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT"
+          SCALE: ${{ inputs.scale || 'ci' }}
+        run: |
+          scale=()
+          if [ "$SCALE" = owner ]; then
+            scale=(
+              --hold-both --warm-until compressedPending=0 --warm-cap-minutes 20 --prove-scale
+              --margin peakHostMemoryBytes=1.10
+              --margin startupHeapMiB:settled=1.10
+              --margin startupHeapMiB:peak=1.15
+              --margin compressedLoadMs=1.30
+              --margin storeReadBytes:compressedFacts=1.05
+              --margin storeReadBytes:spendLedger=1.05
+              --margin storeReadBytes:derivedCache=1.10
+              --margin derivedCacheWriteBytes=1.10
+            )
+          fi
+          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}"
       # Without `compare.md`, the summary takes `status.md` and the outcome of each setup step. `RUNNER_TEMP` names the
       # report directory, because a failed first step leaves `REPORT` unset.
       - name: Publish the comparison
