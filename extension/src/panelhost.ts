@@ -20388,6 +20388,11 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         const current = this.history.get(sessionId) ?? held;
+        // A window accepted during a read from a cursor can restart coverage and clear the cursor. The reply then reads
+        // below a turn that left the tail, so the next attempt reads again from the restarted history.
+        if (held.cursor !== null && current.cursor === null) {
+          continue;
+        }
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
         const drawn = this.cache.get(session.file);
         const tail = drawn?.read ?? { turns: [], compactions: [] };
