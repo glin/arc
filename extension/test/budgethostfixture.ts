@@ -454,8 +454,10 @@ interface HostSample {
 // other than a Date, writes its own enumerable properties, so a custom serializer hides nothing. A Date writes as its
 // text. Each run of backslashes in a string value becomes one `/`, and then the root spellings in that string become
 // tokens. The nesting depth of an encoded path and the separators of the root then move no byte. The whole text takes
-// the root replacement again, which covers object keys. An object key keeps its backslashes, except on Windows in a path
-// below the root, where each separator becomes `/`. A repeated object of one field writes as "[seen]". A field that throws joins `failures`.
+// the root replacement again, which covers object keys. A root match continues through path parts of letters, digits,
+// `_`, `.` and `-`. On macOS and Linux a backslash also counts as such a character. A space or any other character ends
+// the match. On Windows, each separator inside the match becomes `/`. Outside a match, an object key keeps its
+// backslashes. A repeated object of one field writes as "[seen]". A field that throws joins `failures`.
 // `objects` counts the distinct objects that all fields reach together. The count walks the fields in name order with
 // one set, so a field that holds copies of the objects of another field adds objects. Map and Set contents count as
 // they serialize, and the provider itself counts nothing.
