@@ -348,7 +348,7 @@ export class HostHealth {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private journalFailed = false;
-  // True from the start of `dispose`.
+  // True while `dispose` runs.
   private disposing = false;
   private clean = false;
   private bytes = 0;
@@ -688,17 +688,22 @@ export class HostHealth {
     // A `counts` or `work` callback that disposes the recorder while this call builds the clean text returns here.
     if (this.clean || this.disposing) return;
     this.disposing = true;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.event('clean');
-    const text = this.sampleText('clean', true);
-    this.clean = true;
-    this.active.clear();
-    if (text === null) this.cleanEnded();
-    else {
-      this.cleanText = text;
-      this.armCleanBound();
-      this.offer(text);
+    // A disposal that throws, for example from the clock, leaves a later call free to publish the clean snapshot.
+    try {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+      this.event('clean');
+      const text = this.sampleText('clean', true);
+      this.clean = true;
+      this.active.clear();
+      if (text === null) this.cleanEnded();
+      else {
+        this.cleanText = text;
+        this.armCleanBound();
+        this.offer(text);
+      }
+    } finally {
+      this.disposing = false;
     }
   }
 
