@@ -23,11 +23,11 @@ import {
   BUDGET_FILE,
   hostFieldBytes,
   hostBytesGrowth,
+  updateHostBytesRows,
   outsideHostBytes,
   HOST_BYTES_FLOOR,
   HOST_OBJECTS,
   HOST_OBJECTS_MARGIN,
-  hostBytesExcluded,
 } from '../test/budgethostfixture.ts';
 import type { Counts, HostBytesRow, HostSample } from '../test/budgethostfixture.ts';
 import { tempDir } from './temproot.ts';
@@ -481,6 +481,33 @@ test('a host bytes row without a budget or a margin fails', () => {
     flagged.some((failure) => failure.startsWith('Field inherited: 100000 bytes')),
     `the row with an inherited excluded skipped its budget: ${flagged.join('\n')}`,
   );
+  // The sum and the update skip only the row with an own `excluded` of `true`.
+  const excludedRow = { reason: 'A test row.', budget: 64, margin: 64, excluded: true as const };
+  const rows: Record<string, HostBytesRow> = {
+    excluded: { ...excludedRow },
+    'text flag': { reason: 'A test row.', budget: 64, margin: 64, excluded: 'false' as unknown as true },
+    inherited: Object.assign(Object.create({ excluded: true }), { reason: 'A test row.', budget: 64, margin: 64 }),
+  };
+  const names = Object.keys(rows);
+  const growth = hostBytesGrowth(
+    { bytes: Object.fromEntries(names.map((name) => [name, 0])), objects: 0 },
+    { bytes: Object.fromEntries(names.map((name) => [name, 100_000])), objects: 0 },
+    100,
+    rows,
+  );
+  assert.deepEqual(
+    names.map((name) => growth[name]),
+    [1000, 1000, 1000],
+  );
+  assert.equal(growth['all fields'], 2000, 'the sum left out a row that is not excluded, or kept the excluded one');
+  updateHostBytesRows(rows, growth);
+  assert.deepEqual(rows.excluded, excludedRow, 'the update changed the excluded row');
+  for (const name of ['text flag', 'inherited'])
+    assert.deepEqual(
+      [rows[name].budget, rows[name].margin],
+      [1000, Math.max(HOST_BYTES_FLOOR, 100)],
+      `the update skipped the row "${name}"`,
+    );
 });
 
 test('host bytes rows and fields match by their own names only', () => {
@@ -498,10 +525,21 @@ test('host bytes rows and fields match by their own names only', () => {
   );
   for (const name of ['all fields', HOST_OBJECTS]) {
     const sample = { bytes: { [name]: 1 }, objects: 0 };
+    const empty = { bytes: {}, objects: 0 };
     assert.throws(
       () => hostBytesGrowth(sample, sample, 1, {}),
       /takes the name of a host bytes total row/,
       `a provider field named "${name}" passed`,
+    );
+    assert.throws(
+      () => hostBytesGrowth(sample, empty, 1, {}),
+      /takes the name of a host bytes total row/,
+      `a provider field named "${name}" in the low sample only passed`,
+    );
+    assert.throws(
+      () => hostBytesGrowth(empty, sample, 1, {}),
+      /takes the name of a host bytes total row/,
+      `a provider field named "${name}" in the high sample only passed`,
     );
   }
 });
@@ -530,6 +568,19 @@ test('the nesting depth of an encoded path and the separators of the root move n
   assert.notEqual(longer.length, shallow.length);
   assert.equal(count(longer, path.win32, 'win32'), windows, 'the length of the root moved a byte');
   assert.equal(count(`/${'b'.repeat(40)}`, path.posix, 'linux'), windows, 'the length of the root moved a byte');
+  // An object key that holds a path below the root.
+  const keyed = (root: string, paths: path.PlatformPath, platform: NodeJS.Platform) => {
+    const { bytes, failures } = hostFieldBytes(
+      { keyed: { [paths.join(root, 'sessions', 'a.jsonl')]: 1 } },
+      root,
+      platform,
+    );
+    assert.deepEqual(failures, []);
+    return bytes.keyed;
+  };
+  const key = keyed(shallow, path.win32, 'win32');
+  assert.equal(keyed(longer, path.win32, 'win32'), key, 'the length of the root in an object key moved a byte');
+  assert.equal(keyed(`/${'b'.repeat(40)}`, path.posix, 'linux'), key, 'the platform of an object key moved a byte');
 });
 
 test('a custom serializer hides no host byte', () => {
@@ -573,6 +624,14 @@ test('fields that share objects count each object once', () => {
     above.some((failure) => failure.startsWith(`Field ${HOST_OBJECTS}: 88.01 objects`)),
     `one more object for each session passed: ${above.join('\n')}`,
   );
+  // The margin of half an object holds a growth at the budget plus the margin, and no more.
+  const ceiling = { reason: 'A test row.', unit: 'objects', budget: 87, margin: HOST_OBJECTS_MARGIN };
+  assert.deepEqual(outsideHostBytes({ [HOST_OBJECTS]: 87.5 }, { [HOST_OBJECTS]: ceiling }), []);
+  const past = outsideHostBytes({ [HOST_OBJECTS]: 87.51 }, { [HOST_OBJECTS]: ceiling });
+  assert.ok(
+    past.some((failure) => failure.startsWith(`Field ${HOST_OBJECTS}: 87.51 objects`)),
+    `a growth past the margin passed: ${past.join('\n')}`,
+  );
 });
 
 const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
@@ -581,23 +640,41 @@ const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
 const HOST_BYTES_SAMPLE_NS = 12_000_000_000n;
 // Real time for the worker thread to exit after the stop of one sample.
 const WORKER_EXIT_NS = 5_000_000_000n;
+// Real time after which the exit wait moves the fake clock, and the distance that it moves it. The stop of a worker that
+// opened a store ends the thread by a timer when the worker does not answer, and the move fires that timer.
+const WORKER_RELEASE_NS = 250_000_000n;
+const WORKER_RELEASE_ADVANCE_MS = 1000;
 
 // Watches the thread of a progressive worker, read before the stop clears it. The returned wait resolves at the exit of
-// the thread, and rejects with the worker state once real time passes its bound. Fake timers leave that clock alone.
-function watchWorkerExit(worker: any): () => Promise<void> {
+// the thread. Once 250 ms of real time passed, it moves the fake clock once, as a live clock moves past the release
+// timer of the stop. At its bound of real time it writes a warning with the worker state and resolves. Each sample has
+// its own root, so a thread that writes after the bound reaches no other sample. Fake timers leave that clock alone.
+function watchWorkerExit(worker: any, bound = WORKER_EXIT_NS): () => Promise<void> {
   const thread: Worker | null = worker?.worker ?? null;
   const seen = { exit: !thread };
-  thread?.once('exit', () => (seen.exit = true));
+  const exited = () => (seen.exit = true);
+  thread?.once('exit', exited);
   return async () => {
-    const deadline = process.hrtime.bigint() + WORKER_EXIT_NS;
-    while (!seen.exit) {
-      if (process.hrtime.bigint() > deadline) {
-        const state = worker.snapshot();
-        throw new Error(
-          `The worker thread ${thread!.threadId} did not exit within ${WORKER_EXIT_NS / 1_000_000n} ms of its stop: worker state ${state.state}, ${state.pendingCount} requests pending.`,
-        );
+    const start = process.hrtime.bigint();
+    let advanced = false;
+    try {
+      while (!seen.exit) {
+        const elapsed = process.hrtime.bigint() - start;
+        if (elapsed > bound) {
+          const state = worker.snapshot();
+          console.warn(
+            `The worker thread ${thread!.threadId} did not exit within ${bound / 1_000_000n} ms of its stop: worker state ${state.state}, ${state.pendingCount} requests pending.`,
+          );
+          return;
+        }
+        if (!advanced && elapsed >= WORKER_RELEASE_NS && vi.isFakeTimers()) {
+          advanced = true;
+          vi.advanceTimersByTime(WORKER_RELEASE_ADVANCE_MS);
+        }
+        await new Promise((resolve) => setImmediate(resolve));
       }
-      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      thread?.off('exit', exited);
     }
   };
 }
@@ -651,8 +728,8 @@ async function hostBytesAfterLoad(count: number): Promise<HostSample> {
     assert.deepEqual(sample.failures, [], 'a provider field did not serialize');
     return sample;
   } finally {
-    // The opening repairs of the backfill write in the worker thread until it exits, so the next sample starts only after
-    // the exit.
+    // The opening repairs of the backfill write in the worker thread until it exits, so the next sample starts after the
+    // exit, or after the bound of the wait.
     const exit = watchWorkerExit(active?.worker);
     // Each step runs after an error of the step before it.
     try {
@@ -692,18 +769,93 @@ test('the host keeps a bounded number of bytes for each added compressed session
   const rows: Record<string, HostBytesRow> = budget.hostBytes;
   const growth = hostBytesGrowth(low, high, sessions, rows);
   if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
-    for (const [name, row] of Object.entries(rows)) {
-      if (hostBytesExcluded(row) || !Object.hasOwn(growth, name)) continue;
-      if (name === HOST_OBJECTS) {
-        row.budget = Math.max(0, Number(growth[name].toFixed(2)));
-        row.margin = HOST_OBJECTS_MARGIN;
-        continue;
-      }
-      row.budget = Math.max(0, Math.ceil(growth[name]));
-      row.margin = Math.max(HOST_BYTES_FLOOR, Math.ceil(row.budget / 10));
-    }
+    updateHostBytesRows(rows, growth);
     fs.writeFileSync(BUDGET_FILE, `${JSON.stringify(budget, null, 2)}\n`);
   }
   const failures = outsideHostBytes(growth, rows);
   assert.equal(failures.length, 0, failures.join('\n'));
+});
+
+test('the exit wait of a sample moves the fake clock past the release timer, and warns at its bound', async () => {
+  const { EventEmitter } = await import('node:events');
+  const fakeWorker = (threadId: number) => {
+    const thread = Object.assign(new EventEmitter(), { threadId });
+    return { thread, worker: { worker: thread, snapshot: () => ({ state: 'cancelled', pendingCount: 0 }) } };
+  };
+  const released = fakeWorker(101);
+  const stuck = fakeWorker(102);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  let fired = false;
+  try {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const releasedExit = watchWorkerExit(released.worker);
+    // The thread exits only when its release timer fires, as a stopped worker that does not answer exits.
+    setTimeout(() => {
+      fired = true;
+      released.thread.emit('exit');
+    }, 250);
+    await releasedExit();
+    // A thread that never exits ends the wait at its bound.
+    await assert.doesNotReject(watchWorkerExit(stuck.worker, 50_000_000n)(), 'the wait rejected at its bound');
+    assert.equal(fired, true, 'the wait never moved the fake clock past the release timer');
+    assert.deepEqual(
+      warn.mock.calls.map((call) => /The worker thread (\d+) did not exit/.exec(String(call[0]))?.[1]),
+      ['102'],
+    );
+    assert.deepEqual(
+      [released.thread.listenerCount('exit'), stuck.thread.listenerCount('exit')],
+      [0, 0],
+      'a wait left its exit listener on the thread',
+    );
+  } finally {
+    warn.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test('a settle with a deadline checks the deadline again right before it returns', async () => {
+  let active: ReturnType<typeof activate> | undefined;
+  let interval: { mockRestore(): void } | undefined;
+  let advance: { mockRestore(): void } | undefined;
+  let hrtime: { mockRestore(): void } | undefined;
+  try {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(modules.BUDGET_CLOCK);
+    interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => 0) as unknown as typeof setInterval);
+    active = activate({ stubReadPasses: true });
+    const { provider } = active;
+    void active.receive({ type: 'ready' });
+    await active.settle();
+    // Each move of the clock that the settle counts as quiet, as the settle counts it.
+    let quiet = 0;
+    const move = vi.advanceTimersByTime.bind(vi);
+    advance = vi.spyOn(vi, 'advanceTimersByTime').mockImplementation((ms: number) => {
+      move(ms);
+      if (!provider.dispatchDiscoveryPending && !provider.dispatchSpendPending) quiet++;
+      return vi;
+    });
+    // Real time reads before the deadline until after the tenth quiet move, then before it once more, then after it.
+    const deadline = 1_000n;
+    let spent = false;
+    hrtime = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => {
+      if (quiet < 10) return 0n;
+      if (!spent) {
+        spent = true;
+        return 0n;
+      }
+      return 2n * deadline;
+    });
+    await assert.rejects(active.settle(deadline), /The host did not settle before its deadline/);
+    assert.equal(quiet, 10);
+  } finally {
+    hrtime?.mockRestore();
+    advance?.mockRestore();
+    if (active) {
+      active.provider.writeDerivedCache = () => true;
+      active.provider.dispose();
+      active.worker.stop();
+    }
+    interval?.mockRestore();
+    vi.useRealTimers();
+  }
 });
