@@ -13,6 +13,7 @@ import {
   CODEX_META_VERSION,
   CODEX_OPENINGS_FILE_IO,
   CodexOpeningsWriter,
+  codexOpeningsAtStartup,
   loadCodexOpenings,
   localCodexOpeningsSave,
   saveCodexOpenings,
@@ -156,6 +157,34 @@ test('opening validation drops malformed file stats without dropping other rows'
     ],
   });
   assert.deepEqual([...rows], [[rollout, meta]]);
+});
+
+test('an opening load passes the size of the shared file once, and a missing file passes nothing', () => {
+  const root = tempDir('codex-openings-read-');
+  const rollout = path.join(root, 'café ☕.jsonl');
+  fs.writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: 'session', cwd: root } }) + '\n');
+  const meta = readCodexSessionMeta(rollout)!;
+  const shared = path.join(root, 'openings.json');
+  const text = JSON.stringify({ codexMetaVersion: CODEX_META_VERSION, codexMetas: [{ file: rollout, meta }] });
+  fs.writeFileSync(shared, text, 'utf8');
+  assert.notEqual(Buffer.byteLength(text), text.length, 'the shared file holds no character of several bytes');
+  // The sizes that the load passed, and the size and the seed mark of the start from the same file.
+  const sizes = (file: string) => {
+    const read: number[] = [];
+    loadCodexOpenings(file, (bytes) => read.push(bytes));
+    const started = codexOpeningsAtStartup(file, undefined);
+    return [read, started.readBytes, started.seeded] as const;
+  };
+  const size = Buffer.byteLength(text);
+  assert.deepEqual(sizes(shared), [[size], size, false], 'the load passed another size or read count');
+  assert.deepEqual(sizes(path.join(root, 'absent.json')), [[], null, true], 'a missing file passed a size');
+  const malformed = '{"codexMetas": "é';
+  fs.writeFileSync(shared, malformed, 'utf8');
+  assert.deepEqual(
+    sizes(shared),
+    [[Buffer.byteLength(malformed)], Buffer.byteLength(malformed), true],
+    'a malformed file did not pass its size once',
+  );
 });
 
 // Opening rows that a test changes by hand. Each change moves the revision.

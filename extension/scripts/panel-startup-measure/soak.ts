@@ -341,6 +341,13 @@ export const SPEND_LEDGER_MEASURES = [
   'spendLedgerSaveFailures',
 ] as const;
 
+// The work counters of the store reads. `storeReadBytes:<store>` adds the bytes that the host or the worker read from a
+// store. `storeReadRecords:<store>` adds the records of those reads. Each one appears only when the snapshot holds it.
+export const STORE_READ_PREFIXES = ['storeReadBytes:', 'storeReadRecords:'] as const;
+
+// The bytes of each derived cache write. It appears only when the snapshot holds it.
+export const DERIVED_CACHE_WRITE_MEASURES = ['derivedCacheWriteBytes'] as const;
+
 // The posts of the store load and follow that carry an entry, and their posted bytes. Each one appears only when the
 // snapshot holds it. The gauges `compressedLoadWorkerHeapMB` and `compressedLoadApplyMaxMs` pass through with every other
 // gauge.
@@ -440,10 +447,17 @@ export function soakMeasures(snapshot: {
   for (const [name, value] of Object.entries(work))
     if (
       typeof value === 'number' &&
-      [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES].some((prefix) => name.startsWith(prefix))
+      [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES, ...STORE_READ_PREFIXES].some((prefix) =>
+        name.startsWith(prefix),
+      )
     )
       out[name] = value;
-  for (const name of [...COMPRESSED_FACTS_BYTES, ...COMPRESSED_LOAD_MEASURES, ...SPEND_LEDGER_MEASURES])
+  for (const name of [
+    ...COMPRESSED_FACTS_BYTES,
+    ...COMPRESSED_LOAD_MEASURES,
+    ...SPEND_LEDGER_MEASURES,
+    ...DERIVED_CACHE_WRITE_MEASURES,
+  ])
     if (typeof work[name] === 'number') out[name] = work[name];
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
     if (typeof value === 'number') out[name] = value;

@@ -369,6 +369,83 @@ test('saved links load at any age and name why a start cannot use them', () => {
   assert.equal(load(cache), 'scope');
 });
 
+test('the derived cache and spend source loaders pass the size of the file they read, and a save passes the size it wrote', () => {
+  const root = folder();
+  const cache = path.join(root, 'cache.json');
+  // Each loader passes the sizes it read. A read gets the size of the file, not the length of its text.
+  const sizes = (load: (read: (bytes: number) => void) => unknown) => {
+    const read: number[] = [];
+    load((bytes) => read.push(bytes));
+    return read;
+  };
+  const written: (number | null)[] = [];
+  const save = (label: string) =>
+    saveDerivedCache(
+      cache,
+      [],
+      [],
+      [['/repo/carried.jsonl', { label, fullLabel: `${label} ☕` }]],
+      undefined,
+      undefined,
+      [],
+      claudeSession,
+      undefined,
+      [],
+      [],
+      undefined,
+      (_dropped, bytes) => written.push(bytes),
+    );
+  save('café');
+  save('café crème brûlée');
+  const size = fs.statSync(cache).size;
+  assert.notEqual(size, fs.readFileSync(cache, 'utf8').length, 'the saved cache holds no character of several bytes');
+  assert.equal(written.length, 2);
+  assert.equal(written[1], size, 'the save passed another size than the file it wrote');
+  assert.deepEqual(
+    sizes((read) => loadDerivedCache(cache, { agentOf: claudeSession, read })),
+    [size],
+    'the derived cache load passed another size or read count',
+  );
+  const absent = path.join(root, 'absent.json');
+  assert.deepEqual(
+    sizes((read) => loadDerivedCache(absent, { read })),
+    [],
+    'a missing cache passed a size',
+  );
+  const malformed = path.join(root, 'malformed.json');
+  fs.writeFileSync(malformed, '{"titles": "é', 'utf8');
+  assert.deepEqual(
+    sizes((read) => loadDerivedCache(malformed, { read })),
+    [Buffer.byteLength('{"titles": "é')],
+    'a malformed cache did not pass its size once',
+  );
+  const sources = path.join(root, SAVED_SPEND_SOURCES_FILE);
+  const set = JSON.stringify({
+    version: SAVED_SPEND_SOURCES_VERSION,
+    scope: 'é',
+    compatibility: '☕',
+    sources: [],
+    files: [],
+  });
+  fs.writeFileSync(sources, set, 'utf8');
+  assert.deepEqual(
+    sizes((read) => loadSavedSpendSources(sources, read)),
+    [Buffer.byteLength(set)],
+    'the spend source load passed another size or read count',
+  );
+  assert.deepEqual(
+    sizes((read) => loadSavedSpendSources(absent, read)),
+    [],
+    'a missing set passed a size',
+  );
+  fs.writeFileSync(sources, '{"sources": "é', 'utf8');
+  assert.deepEqual(
+    sizes((read) => loadSavedSpendSources(sources, read)),
+    [Buffer.byteLength('{"sources": "é')],
+    'a malformed set did not pass its size once',
+  );
+});
+
 test('the derived cache keeps the saved discovery links and drops a malformed or oversized set', () => {
   const cache = path.join(folder(), 'cache.json');
   const child = '/repo/parent/subagents/agent-child.jsonl';
