@@ -4543,14 +4543,14 @@ export class PanelProvider implements vscode.Disposable {
         this.cacheShutdownFlushing = false;
       }
     };
-    // A migration that waits for its opening seed publishes after the shutdown save of the opening records, so the cache
+    // A migration that waits for its opening seed publishes after the shutdown save of the opening records. The cache
     // partition closes after that save. A wait whose bound already passed holds nothing.
     const seedPending =
       this.derivedMigrationNeedsOpenings &&
       this.codexOpenings?.seedPersisted === false &&
       this.shutdownSaveState?.over !== true;
     // An outstanding ledger rename holds the final ledger writes until that rename settles or the bound of the final
-    // ledger write passes, so the cache partition closes after that too. A bound that `closed` armed can pass before this
+    // ledger write passes. The cache partition closes after that too. A bound that `closed` armed can pass before this
     // rename starts. The rename then gets a bound of its own from the shutdown.
     const queue = this.spendLedgerSaves;
     const ledgerHeld = queue?.submitted === true;
@@ -4561,8 +4561,8 @@ export class PanelProvider implements vscode.Disposable {
     // The partition closes once, when the last of the two waits ends.
     const release = () => {
       if (--holds > 0) return;
-      // These writes can block the host thread for seconds after the offer of the clean health snapshot, so the bound of
-      // the clean wait starts again after them while that bound is armed.
+      // These writes can block the host thread for seconds after the offer of the clean health snapshot. The bound of the
+      // clean wait starts again after them while that bound is armed.
       const flush = () => {
         this.writeShutdownLedger();
         if (seedPending) this.publishShutdownMigration();
