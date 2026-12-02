@@ -2391,11 +2391,13 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedRows: 240,
     compressedLoadMs: 850,
   };
-  // `low` replaces the reads of one run of one side. Each run writes its own complete result file, as a runner does.
+  // `low` replaces the reads of one run of one side, and `base` gives the reads of every other run. Each run writes its
+  // own complete result file, as a runner does.
   const compare = async (
     name: string,
     low?: { side: string; run: number; end: Record<string, number> },
     fixture = manifest,
+    base: Record<string, number> = read,
   ) => {
     const runs = { baseline: 0, candidate: 0 };
     const status = await runComparison(
@@ -2407,7 +2409,7 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
         measure: async (args) => {
           const side = readOptions(args).commit === 'base' ? 'baseline' : 'candidate';
           const run = ++runs[side];
-          const end = low && low.side === side && low.run === run ? low.end : read;
+          const end = low && low.side === side && low.run === run ? low.end : base;
           const result = runnerResult(end);
           const file = path.join(output, `${name}-${side}-${run}.json`);
           fs.writeFileSync(file, JSON.stringify(result));
@@ -2519,6 +2521,11 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     [loadless.status, loadless.scale.shortfalls],
     [2, [{ side: 'candidate', run: 2, measure: 'compressedLoadMs', value: 0, floor: 1 }]],
   );
+  // The side summary of `compare.json` names the candidate run below the floor too.
+  assert.deepEqual(loadless.sides, [
+    [true, null],
+    [false, 'compressedLoadMs reads 0, below its scale floor of 1.'],
+  ]);
   const uncompressed = { generated: { expected: { ...expected, compressedWorkspace: 0, compressedOther: 0 } } };
   assert.deepEqual(scaleFloors(uncompressed), {
     'storeReadRecords:compressedFacts': 0,
@@ -2533,13 +2540,16 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedRows: 0,
     compressedLoadMs: 1,
   });
-  // A live comparison on such a manifest leaves a run without a counted load time incomplete.
+  // A live comparison on such a manifest leaves a run without a counted load time incomplete. Each of its runs reports no
+  // compressed row, as a workspace without compressed rollouts does.
   const otherManifest = path.join(output, 'other-only-manifest.json');
   fs.writeFileSync(otherManifest, JSON.stringify(otherOnly));
+  const otherRead = { ...read, compressedRows: 0 };
   const otherLoadless = await compare(
     'other loadless',
-    { side: 'baseline', run: 1, end: { ...read, compressedLoadMs: 0 } },
+    { side: 'baseline', run: 1, end: { ...otherRead, compressedLoadMs: 0 } },
     otherManifest,
+    otherRead,
   );
   assert.deepEqual(
     [otherLoadless.status, otherLoadless.scale.shortfalls],
@@ -5166,10 +5176,14 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
             `${transcript.file} request ${index} has no ${field} count`,
           );
       }
-      const opening = Math.max(
-        ...records.flatMap((record, index) => (record.type === 'user' && record.uuid ? [index] : [])),
+      // Each turn opens with its prompt.
+      const prompts = records.flatMap((record, index) => (record.type === 'user' && record.uuid ? [index] : []));
+      assert.equal(
+        prompts.length,
+        transcript.turns,
+        `${transcript.file} does not open each of its turns with a prompt`,
       );
-      assert.ok(requests[0] > opening, `${transcript.file} holds a request before its last turn`);
+      assert.ok(requests[0] > Math.max(...prompts), `${transcript.file} holds a request before its last turn`);
     }
     assert.throws(
       () => checkShape({ ...GENERATED_SHAPE, compressedRequests: 65 }),

@@ -488,24 +488,26 @@ test('a host bytes row without a budget or a margin fails', () => {
     'text flag': { reason: 'A test row.', budget: 64, margin: 64, excluded: 'false' as unknown as true },
     inherited: Object.assign(Object.create({ excluded: true }), { reason: 'A test row.', budget: 64, margin: 64 }),
   };
+  // Each row grows by its own amount, so the sum names the rows that it keeps.
+  const added = { excluded: 100_000, 'text flag': 200_000, inherited: 400_000 };
   const names = Object.keys(rows);
   const growth = hostBytesGrowth(
     { bytes: Object.fromEntries(names.map((name) => [name, 0])), objects: 0 },
-    { bytes: Object.fromEntries(names.map((name) => [name, 100_000])), objects: 0 },
+    { bytes: added, objects: 0 },
     100,
     rows,
   );
   assert.deepEqual(
     names.map((name) => growth[name]),
-    [1000, 1000, 1000],
+    [1000, 2000, 4000],
   );
-  assert.equal(growth['all fields'], 2000, 'the sum left out a row that is not excluded, or kept the excluded one');
+  assert.equal(growth['all fields'], 6000, 'the sum left out a row that is not excluded, or kept the excluded one');
   updateHostBytesRows(rows, growth);
   assert.deepEqual(rows.excluded, excludedRow, 'the update changed the excluded row');
   for (const name of ['text flag', 'inherited'])
     assert.deepEqual(
       [rows[name].budget, rows[name].margin],
-      [1000, Math.max(HOST_BYTES_FLOOR, 100)],
+      [growth[name], Math.max(HOST_BYTES_FLOOR, growth[name] / 10)],
       `the update skipped the row "${name}"`,
     );
 });
