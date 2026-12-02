@@ -12427,7 +12427,7 @@ export class PanelProvider implements vscode.Disposable {
             timing = false;
           }
         },
-        // A timed call inside a build section adds its own time to its own part, and the section subtracts it, so each
+        // A timed call inside a build section adds its time to its own part. The section subtracts that time, so each
         // millisecond counts in one part.
         build: (part, run) => {
           if (timing || building) return run();
