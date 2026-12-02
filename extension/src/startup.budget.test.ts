@@ -944,6 +944,9 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
 });
 
 test('a settle with a deadline checks the deadline again right before it returns', async () => {
+  const { restore } = await useWorkspace('settle-deadline-');
+  // Real time for the first settle, and for the mocked clock to reach the tenth quiet move.
+  const settleNs = 12_000_000_000n;
   let active: ReturnType<typeof activate> | undefined;
   let interval: { mockRestore(): void } | undefined;
   let advance: { mockRestore(): void } | undefined;
@@ -955,7 +958,7 @@ test('a settle with a deadline checks the deadline again right before it returns
     active = activate({ stubReadPasses: true });
     const { provider } = active;
     void active.receive({ type: 'ready' });
-    await active.settle();
+    await active.settle(process.hrtime.bigint() + settleNs);
     // Each move of the clock that the settle counts as quiet, as the settle counts it.
     let quiet = 0;
     const move = vi.advanceTimersByTime.bind(vi);
@@ -965,27 +968,54 @@ test('a settle with a deadline checks the deadline again right before it returns
       return vi;
     });
     // Real time reads before the deadline until after the tenth quiet move, then before it once more, then after it.
+    // Past a real-time bound of its own before the tenth quiet move, it reads after the deadline.
     const deadline = 1_000n;
+    const now = process.hrtime.bigint.bind(process.hrtime);
+    const bound = now() + settleNs;
     let spent = false;
+    let idleAtExpiry: boolean | undefined;
+    const settling = active;
     hrtime = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => {
-      if (quiet < 10) return 0n;
+      if (quiet < 10) return now() > bound ? 2n * deadline : 0n;
       if (!spent) {
         spent = true;
         return 0n;
       }
+      idleAtExpiry ??= settling.idle();
       return 2n * deadline;
     });
-    await assert.rejects(active.settle(deadline), /The host did not settle before its deadline/);
-    assert.equal(quiet, 10);
+    await assert.rejects(active.settle(deadline), /its deadline/);
+    assert.equal(quiet, 10, 'the settle passed its deadline before the tenth quiet move');
+    assert.equal(idleAtExpiry, true, 'work ran at the reading that expired the deadline');
   } finally {
-    hrtime?.mockRestore();
-    advance?.mockRestore();
-    if (active) {
-      active.provider.writeDerivedCache = () => true;
-      active.provider.dispose();
-      active.worker.stop();
+    // Each step runs after an error of the step before it.
+    try {
+      hrtime?.mockRestore();
+    } finally {
+      try {
+        advance?.mockRestore();
+      } finally {
+        try {
+          if (active) {
+            active.provider.writeDerivedCache = () => true;
+            active.provider.dispose();
+          }
+        } finally {
+          try {
+            active?.worker.stop();
+          } finally {
+            try {
+              interval?.mockRestore();
+            } finally {
+              try {
+                vi.useRealTimers();
+              } finally {
+                restore();
+              }
+            }
+          }
+        }
+      }
     }
-    interval?.mockRestore();
-    vi.useRealTimers();
   }
 });
