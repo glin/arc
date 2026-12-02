@@ -520,6 +520,9 @@ const HOST_OBJECTS = 'distinct objects';
 // The object count holds to within half an object between runs, so one more object for each session fails.
 const HOST_OBJECTS_MARGIN = 0.5;
 
+// Only an own `excluded` of `true` excludes a row.
+const hostBytesExcluded = (row: HostBytesRow) => Object.hasOwn(row, 'excluded') && row.excluded === true;
+
 // The bytes for each added session of each field and of the sum of the fields that no row excludes, and the distinct
 // objects for each added session. A provider field with the name of the sum or of the object count fails.
 function hostBytesGrowth(
@@ -537,7 +540,7 @@ function hostBytesGrowth(
       `The provider field "${name}" takes the name of a host bytes total row. Rename the field.`,
     );
     growth[name] = (read(high.bytes, name) - read(low.bytes, name)) / added;
-    if (!(Object.hasOwn(rows, name) && rows[name].excluded)) total += growth[name];
+    if (!(Object.hasOwn(rows, name) && hostBytesExcluded(rows[name]))) total += growth[name];
   }
   growth[HOST_BYTES_TOTAL] = total;
   growth[HOST_OBJECTS] = (high.objects - low.objects) / added;
@@ -546,16 +549,20 @@ function hostBytesGrowth(
 
 const countable = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-// Names each row without a usable budget and margin, each field above its row, each field above the floor with no row,
-// and each row that no field measures.
+// Names each row with an `excluded` other than `true`, each row without a usable budget and margin, each field above its
+// row, each field above the floor with no row, and each row that no field measures.
 function outsideHostBytes(growth: Record<string, number>, rows: Record<string, HostBytesRow>): string[] {
   const failures: string[] = [];
   for (const [name, row] of Object.entries(rows)) {
+    if (Object.hasOwn(row, 'excluded') && row.excluded !== true)
+      failures.push(
+        `Host bytes row "${name}": its excluded value ${JSON.stringify(row.excluded)} is not true. Set it to true or remove it in scripts/test-budget.json.`,
+      );
     if (!Object.hasOwn(growth, name))
       failures.push(
         `Host bytes row "${name}": no provider field measures it. The row says: ${row.reason} If the field was renamed or removed, rename or delete the row in scripts/test-budget.json.`,
       );
-    else if (!row.excluded && !(countable(row.budget) && countable(row.margin)))
+    else if (!hostBytesExcluded(row) && !(countable(row.budget) && countable(row.margin)))
       failures.push(
         `Host bytes row "${name}": its budget ${row.budget} or margin ${row.margin} is not a number of 0 or more. Run the case with ARC_UPDATE_HOST_BYTES=1 to record both.`,
       );
@@ -570,7 +577,7 @@ function outsideHostBytes(growth: Record<string, number>, rows: Record<string, H
       continue;
     }
     const row = rows[name];
-    if (row.excluded || !countable(row.budget) || !countable(row.margin)) continue;
+    if (hostBytesExcluded(row) || !countable(row.budget) || !countable(row.margin)) continue;
     if (bytes > row.budget! + row.margin!)
       failures.push(
         `Field ${name}: ${measured} ${row.unit ?? 'bytes'} for each added session, row "${name}" records ${row.budget} with margin ${row.margin}. The row says: ${row.reason} If the growth is intended, raise the row with a reason. If it is not intended, find the cause.`,
@@ -755,5 +762,6 @@ export {
   HOST_BYTES_FLOOR,
   HOST_OBJECTS,
   HOST_OBJECTS_MARGIN,
+  hostBytesExcluded,
 };
 export type { Counts, BudgetRow, HostBytesRow, HostSample };
