@@ -36,6 +36,178 @@
       "margin": 0
     }
   },
+  "hostBytes": {
+    "all fields": {
+      "reason": "The sum of every provider field that no row excludes. A rise means some field keeps more for each session.",
+      "budget": 28791,
+      "margin": 2880
+    },
+    "compressedFacts": {
+      "reason": "The display form of each compressed rollout entry. A rise means the host keeps more than the display form, such as the full entry with its spend state.",
+      "budget": 3413,
+      "margin": 342
+    },
+    "compressedRollouts": {
+      "reason": "The path of each compressed rollout that the walk listed.",
+      "budget": 104,
+      "margin": 64
+    },
+    "compressedWalk": {
+      "reason": "The paths of the compressed rollouts that the last walk read and listed.",
+      "budget": 104,
+      "margin": 64
+    },
+    "compressedRowsHeld": {
+      "reason": "The session row of each compressed entry that the last list gave.",
+      "budget": 390,
+      "margin": 64
+    },
+    "catalog": {
+      "reason": "The row of each listed session in the held catalog.",
+      "budget": 283,
+      "margin": 64
+    },
+    "authoritativeCatalog": {
+      "reason": "The row of each listed session in the accepted list.",
+      "budget": 283,
+      "margin": 64
+    },
+    "sessionParentCatalog": {
+      "reason": "The catalog rows that the last parent index read.",
+      "budget": 283,
+      "margin": 64
+    },
+    "spendSourceRows": {
+      "reason": "The catalog rows that the last spend source signature signed.",
+      "budget": 283,
+      "margin": 64
+    },
+    "sessionRows": {
+      "reason": "The session list row of each listed session from the last catalog render.",
+      "budget": 211,
+      "margin": 64
+    },
+    "sessionRowIndex": {
+      "reason": "The session rows of the last render and the position of each session among them.",
+      "budget": 254,
+      "margin": 64
+    },
+    "heldSessionRows": {
+      "reason": "The serialized session list rows that the host held for the last payload.",
+      "budget": 384,
+      "margin": 64
+    },
+    "heldRailPayloads": {
+      "reason": "The complete session list row projections for each selected session.",
+      "budget": 3782,
+      "margin": 379
+    },
+    "lastRailKey": {
+      "reason": "The inputs of the last session list payload, which hold each listed session.",
+      "budget": 2512,
+      "margin": 252
+    },
+    "lastSignature": {
+      "reason": "The signature of the last catalog, with one part for each listed session.",
+      "budget": 121,
+      "margin": 64
+    },
+    "lastSpendSourceSignature": {
+      "reason": "The signature of the last spend sources, with one part for each spend source.",
+      "budget": 121,
+      "margin": 64
+    },
+    "sessionSpendSources": {
+      "reason": "The spend source of each listed session.",
+      "budget": 175,
+      "margin": 64
+    },
+    "sessionSpendSourceIndex": {
+      "reason": "The spend sources by session, file and project.",
+      "budget": 816,
+      "margin": 82
+    },
+    "lifetimeRail": {
+      "reason": "The lifetime session list figures of each session with spend.",
+      "budget": 2710,
+      "margin": 271
+    },
+    "lifetimeFigures": {
+      "reason": "The lifetime priced figures of each session with spend.",
+      "budget": 5102,
+      "margin": 511
+    },
+    "lifetimeDisplayPick": {
+      "reason": "The spend display records that the last lifetime pick chose, one for each session with spend.",
+      "budget": 2140,
+      "margin": 214
+    },
+    "lifetimeRead": {
+      "reason": "The lifetime session list facts that the last outcomes read.",
+      "budget": 83,
+      "margin": 64
+    },
+    "metadataStatFigures": {
+      "reason": "The figures of each session from its metadata facts.",
+      "budget": 115,
+      "margin": 64
+    },
+    "metadataCacheFigures": {
+      "reason": "The cache marks of each session from its metadata facts.",
+      "budget": 113,
+      "margin": 64
+    },
+    "windows": {
+      "reason": "The turn starts of each listed session.",
+      "budget": 68,
+      "margin": 64
+    },
+    "selectionBasis": {
+      "reason": "The state that the last computation of every listed session read, which holds the catalog and the facts of each session.",
+      "budget": 698,
+      "margin": 70
+    },
+    "quietBasis": {
+      "reason": "The state that the last quiet refresh read, which holds the catalog and the facts of each session.",
+      "budget": 799,
+      "margin": 80
+    },
+    "sessionPageIndex": {
+      "reason": "The session page index over the accepted catalog, with rows, identities and sources of each session.",
+      "budget": 1161,
+      "margin": 117
+    },
+    "resolvedQueryContext": {
+      "reason": "The query context of the last accepted catalog, with the identity of each session.",
+      "budget": 352,
+      "margin": 64
+    },
+    "sessionQueryRevisionHeld": {
+      "reason": "The revision texts of the last session query, which sign each listed session.",
+      "budget": 409,
+      "margin": 64
+    },
+    "sourceEnumerations": {
+      "reason": "The paths that the last catalog walk enumerated for each source tree.",
+      "budget": 104,
+      "margin": 64
+    },
+    "physicalCoverage": {
+      "reason": "The paths that the last walk covered in each source tree.",
+      "budget": 104,
+      "margin": 64
+    },
+    "membershipCoverage": {
+      "reason": "The sessions and paths that the accepted membership covers.",
+      "budget": 568,
+      "margin": 64
+    },
+    "enumeratedMembers": {
+      "reason": "The paths of every enumerated session file.",
+      "budget": 464,
+      "margin": 64
+    }
+  },
   "rows": {
     "prompt scan save | selection:hostArrived": {
       "reason": "The reader selects one session, which starts one selection timing measurement.",

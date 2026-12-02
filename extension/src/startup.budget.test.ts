@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { beforeAll, test, vi } from 'vitest';
 import {
   initializeBudgetHost,
@@ -19,8 +20,12 @@ import {
   activate,
   CHECKPOINT_WAIT_MS,
   BUDGET_FILE,
+  hostFieldBytes,
+  hostBytesGrowth,
+  outsideHostBytes,
+  HOST_BYTES_FLOOR,
 } from '../test/budgethostfixture.ts';
-import type { Counts } from '../test/budgethostfixture.ts';
+import type { Counts, HostBytesRow } from '../test/budgethostfixture.ts';
 import { tempDir } from './temproot.ts';
 
 beforeAll(() => initializeBudgetHost());
@@ -444,4 +449,74 @@ test.each([
     vi.useRealTimers();
     restore();
   }
+});
+
+const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
+
+// The provider fields after the load of `count` compressed rollouts, as JSON bytes with the root as one token.
+async function hostBytesAfterLoad(count: number): Promise<Record<string, number>> {
+  const { workspace, restore } = await useWorkspace('host-bytes-');
+  const { writeCompressedRollouts, seedCompressedFacts, sessionId } = await import('./budgetworkspace.ts');
+  let active: ReturnType<typeof activate> | undefined;
+  let clock: { mockRestore(): void } | undefined;
+  let interval: { mockRestore(): void } | undefined;
+  try {
+    const files = writeCompressedRollouts(workspace, count);
+    await seedCompressedFacts(workspace, files);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(modules.BUDGET_CLOCK);
+    clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => 0) as unknown as typeof setInterval);
+    active = activate({ stubReadPasses: false });
+    const { provider } = active;
+    void active.receive({ type: 'ready' });
+    await active.settle();
+    void active.receive({
+      type: 'painted',
+      generation: provider.refreshGeneration,
+      stage: 'railReady',
+      usableRows: true,
+    });
+    for (let pass = 0; provider.compressedLoadPending || provider.compressedFacts.size !== count; pass++) {
+      assert.ok(
+        pass < 20,
+        `The compressed load did not end: compressedLoadPending ${provider.compressedLoadPending}, compressedFacts.size ${provider.compressedFacts.size} of ${count}.`,
+      );
+      await active.settle();
+    }
+    await active.settle();
+    const listed = new Set(provider.authoritativeCatalog.map((row: { sessionId: string }) => row.sessionId));
+    const missing = files.map((_file, index) => sessionId(8, index)).filter((id) => !listed.has(id));
+    assert.deepEqual(missing, [], 'the catalog does not list every compressed rollout');
+    const { bytes, failures } = hostFieldBytes(provider, workspace.root);
+    assert.deepEqual(failures, [], 'a provider field did not serialize');
+    return bytes;
+  } finally {
+    active?.provider.dispose();
+    active?.worker.stop();
+    clock?.mockRestore();
+    interval?.mockRestore();
+    vi.useRealTimers();
+    restore();
+  }
+}
+
+test('the host keeps a bounded number of bytes for each added compressed session', async ({ skip }) => {
+  if (!zstd.zstdCompressSync) skip(`Node.js ${process.version} has no zstdCompressSync to write compressed rollouts.`);
+  const sessions = 100;
+  const low = await hostBytesAfterLoad(sessions);
+  const high = await hostBytesAfterLoad(2 * sessions);
+  const budget = JSON.parse(fs.readFileSync(BUDGET_FILE, 'utf8'));
+  const rows: Record<string, HostBytesRow> = budget.hostBytes;
+  const growth = hostBytesGrowth(low, high, sessions, rows);
+  if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
+    for (const [name, row] of Object.entries(rows)) {
+      if (row.excluded || growth[name] === undefined) continue;
+      row.budget = Math.max(0, Math.ceil(growth[name]));
+      row.margin = Math.max(HOST_BYTES_FLOOR, Math.ceil(row.budget / 10));
+    }
+    fs.writeFileSync(BUDGET_FILE, `${JSON.stringify(budget, null, 2)}\n`);
+  }
+  const failures = outsideHostBytes(growth, rows);
+  assert.equal(failures.length, 0, failures.join('\n'));
 });
