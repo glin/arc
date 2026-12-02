@@ -13781,6 +13781,146 @@ test('a compressed row shows the cost of its stored spend record', () => {
   assert.ok(dollars !== null && dollars > 0, 'the compressed row showed no cost');
 });
 
+// Only the heading popover of the shown session reads the cost form, so the host builds no other form.
+test('a session list post carries the cost form of the shown session only', () => {
+  const folder = tempDir('cost-form-');
+  const fileOf = (id: string) => path.join(folder, `${id}.jsonl`);
+  const ids = ['first', 'second', 'third'];
+  const records = ids.map((id, index) => {
+    const events = (['file read', 'search'] as const).map((kind, request) => ({
+      timestamp: Date.parse('2026-08-31T10:00:00') + request * 1000,
+      agent: 'claude',
+      provider: null,
+      model: 'claude-opus-5',
+      contextWindow: null,
+      billingClass: 'metered' as const,
+      inferenceClass: null,
+      serviceTier: null,
+      reportedCost: null,
+      requestKey: null,
+      toolResults: [kind],
+      usage: {
+        requests: 1,
+        input: 10_000 * (index + 1),
+        cacheWrite1h: 0,
+        cacheWrite5m: 0,
+        cacheWrite30m: 0,
+        cacheRead: 50_000,
+        output: 2_000,
+        thinking: 0,
+      },
+    }));
+    return {
+      file: fileOf(id),
+      workspace: 'w',
+      size: 10,
+      mtimeMs: 1,
+      offset: 10,
+      trailing: '',
+      buckets: [],
+      indexedAt: 1,
+      complete: true,
+      lifetimeBuckets: aggregateUsageEvents(events),
+    };
+  });
+  type Chip = { metric?: string; detailList?: { cost?: { tabs: { name: string }[] } } };
+  type Posted = { stats: Record<string, Chip[]> };
+  const posts: Posted[] = [];
+  const panel = {};
+  const host = Object.assign(Object.create(PanelProvider.prototype), {
+    claudeChildReferences: [],
+    sessionParents: null,
+    startedHere: new Set<string>(),
+    claudeSpendSources: ids.map((id) => ({ sessionId: id, file: fileOf(id), primary: true })),
+    claudeChildren: [],
+    codexSubagents: [],
+    subagentDirectories: { files: () => [] },
+    sessionSpendSourceIndex: new SessionSpendSourceIndex(),
+    sessionSpendSources: [],
+    projectSpendRevision: 0,
+    lifetimeFigures: new SessionFiguresCache(),
+    projectSpendHydrated: true,
+    projectSpendIndexing: false,
+    projectSpendOffers: new Set(),
+    projectSpendQueued: new Set<string>(),
+    projectSpendFiles: records,
+    projectSpendVisibleFiles: records,
+    projectSpendHistoryCutoff: () => null,
+    postProjectSpend: () => {},
+    projectSpendRailOwed: false,
+    metaFor: () => ({ agentRun: false }),
+    dispatchFacts: new Map(),
+    hosts: [panel],
+    readyHosts: new Set([panel]),
+    // The webview transport clones each message, so the panel receives only what a clone keeps.
+    sendToHost: (_host: unknown, message: Posted) => {
+      posts.push(structuredClone(message));
+      return Promise.resolve(true);
+    },
+    catalog: null,
+    railRevision: 0,
+    lastRailRevision: -1,
+    lastRailDay: '',
+    lastRailKey: null,
+    lastRailAdoptionsJson: '',
+    railOrder: [],
+    sessionAliases: new Map(),
+    sessionRows: ids.map((id) => ({ id, label: id })),
+    sessionParentEdgeSet: null,
+    unreadCounts: () => new Map(),
+    railStatuses: () => ({ statuses: new Map(), openChildren: new Map() }),
+    newestTurns: () => new Map(),
+    runningSessions: () => new Set(),
+    runningSince: () => new Map(),
+    waitingSessions: () => new Set(),
+    liveBackgroundCommands: () => new Map(),
+    sessionOutcomes: new Map(),
+    hidden: new Set(),
+    pinnedTop: new Set(),
+    drafts: {},
+    saved: normalizePanelState({}),
+    metadataStatsBySession: {},
+    parsedRailCaches: {},
+    metadataRailCaches: {},
+    metadataRailRevisions: {},
+    showing: 'first',
+  }) as {
+    showing: string;
+    postRail(inputsChanged: boolean): void;
+    updateSessionSpendSources(codex: unknown[], sessions: unknown[]): void;
+    lifetimeFiguresBySession(): { stats: Record<string, Chip[]> };
+  };
+  host.updateSessionSpendSources(
+    [],
+    ids.map((id) => ({ sessionId: id, file: fileOf(id), agent: 'claude' })),
+  );
+  const costOf = (chips: Chip[] | undefined) => chips?.find((chip) => chip.metric === 'cost');
+  const postedTabs = (id: string) => costOf(posts.at(-1)?.stats[id])?.detailList?.cost?.tabs.map((tab) => tab.name);
+  // The held figures of a session the panel does not show keep the form unbuilt.
+  const unbuilt = (id: string) => {
+    const list = costOf(host.lifetimeFiguresBySession().stats[id])?.detailList;
+    assert.ok(list, `${id} has no held cost figure`);
+    assert.equal(
+      typeof Object.getOwnPropertyDescriptor(list, 'cost')?.get,
+      'function',
+      `the host built the form of ${id}`,
+    );
+  };
+
+  host.postRail(true);
+  assert.deepEqual(postedTabs('first'), ['Usage', 'Tools'], 'the shown session was posted without its cost form');
+  for (const id of ['second', 'third']) {
+    const posted = costOf(posts.at(-1)?.stats[id]);
+    assert.ok(posted && !('detailList' in posted), `the post of ${id} holds a detail list`);
+    unbuilt(id);
+  }
+
+  host.showing = 'second';
+  host.postRail(true);
+  assert.deepEqual(postedTabs('second'), ['Usage', 'Tools'], 'a newly shown session was posted without its cost form');
+  unbuilt('third');
+});
+
 test("the host counts a dispatched session in its parent's cost once and files it by who asked for it", async () => {
   const folder = tempDir('dispatch-cost-');
   const bucket = (input: number) =>

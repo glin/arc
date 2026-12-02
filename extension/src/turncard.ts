@@ -6571,9 +6571,14 @@ function costDetailRow(
 const byDollars = (rows: (CostDetailRow & { dollars: number })[]): CostDetailRow[] =>
   rows.sort((a, b) => b.dollars - a.dollars).map(({ dollars: _dollars, ...row }) => row);
 
-// One row per priced usage category, largest first. Cached input reads stay at $0 when the
-// usage read input, as the flat lines do.
-function costUsageRows(costs: readonly PricedSessionCost[], whole: number, of: string): CostDetailRow[] {
+// The usage categories that get a Usage row: each category with dollars above zero, and cached
+// input reads when a category is priced and the usage has a cache hit percent. It builds no row.
+function costUsageSelection(costs: readonly PricedSessionCost[]): {
+  shown: (typeof USAGE_COST_CATEGORIES)[number][];
+  dollars: Map<PricedUsageKey, number>;
+  usage: Turn['usage'];
+  cached: number | null;
+} {
   const dollars = new Map<PricedUsageKey, number>();
   const usage = emptyUsage();
   for (const cost of costs) {
@@ -6583,24 +6588,30 @@ function costUsageRows(costs: readonly PricedSessionCost[], whole: number, of: s
     }
     addUsage(usage, cost.part.usage);
   }
+  const cached = cacheHitPercent(usage);
+  const shown = USAGE_COST_CATEGORIES.filter(
+    ({ key }) => (dollars.get(key) ?? 0) > 0 || (key === 'cacheRead' && dollars.size > 0 && cached !== null),
+  );
+  return { shown, dollars, usage, cached };
+}
+
+// One row per priced usage category, largest first. Cached input reads stay at $0 when the
+// usage read input, as the flat lines do.
+function costUsageRows(costs: readonly PricedSessionCost[], whole: number, of: string): CostDetailRow[] {
+  const { shown, dollars, usage, cached: hit } = costUsageSelection(costs);
   return byDollars(
-    USAGE_COST_CATEGORIES.flatMap(({ key, label }) => {
+    shown.map(({ key, label }) => {
       const spent = dollars.get(key) ?? 0;
-      if (!(spent > 0) && !(key === 'cacheRead' && dollars.size && cacheHitPercent(usage) !== null)) {
-        return [];
-      }
       const tokens = (usage as unknown as Record<string, number | undefined>)[key] ?? 0;
-      const cached = key === 'cacheRead' ? cacheHitPercent(usage) : null;
-      return [
-        costDetailRow(
-          label,
-          spent,
-          whole,
-          of,
-          [`${tokens.toLocaleString('en-US')} tokens${key === 'cacheRead' ? ' at the cache-read rate' : ''}`],
-          cached === null ? {} : { facts: [`${cached}% of input tokens served from the cache`] },
-        ),
-      ];
+      const cached = key === 'cacheRead' ? hit : null;
+      return costDetailRow(
+        label,
+        spent,
+        whole,
+        of,
+        [`${tokens.toLocaleString('en-US')} tokens${key === 'cacheRead' ? ' at the cache-read rate' : ''}`],
+        cached === null ? {} : { facts: [`${cached}% of input tokens served from the cache`] },
+      );
     }),
   );
 }
@@ -6689,12 +6700,35 @@ function toolKindDollars(part: SessionCostUsage, usage: Turn['usage']): number {
   );
 }
 
+// Whether a Tools tab section of these costs holds a row. It holds one when a part records tools,
+// the priced cost is above zero, and one more fact holds. A priced part has a tool kind, a request
+// read no tool result, or the priced cost is at least half a cent. It prices no tool kind.
+function toolRowsShown(costs: readonly PricedSessionCost[]): boolean {
+  if (!costs.some((cost) => cost.part.tools)) {
+    return false;
+  }
+  let mainCost = 0;
+  let requests = 0;
+  let toolRequests = 0;
+  let kinds = false;
+  for (const priced of costs) {
+    if (priced.dollars === null) {
+      continue;
+    }
+    mainCost += priced.dollars;
+    requests += priced.part.usage.requests ?? 0;
+    toolRequests += priced.part.tools?.requests ?? 0;
+    kinds ||= Object.keys(priced.part.tools?.kinds ?? {}).length > 0;
+  }
+  return mainCost > 0 && (kinds || requests > toolRequests || mainCost >= 0.005);
+}
+
 // The Tools tab: the main agent's cost by the tool result each request read, split evenly between
 // the results one request read, as `arc cost --by-tool` splits it. Waits, the two largest other
 // named kinds, Other tool results for the rest, and No tool result. A merged row's title names
 // the kinds it holds, and the Waits row's title names the wait tools.
 function costToolRows(costs: readonly PricedSessionCost[], of: string): CostDetailRow[] {
-  if (!costs.some((cost) => cost.part.tools)) {
+  if (!toolRowsShown(costs)) {
     return [];
   }
   const kinds = new Map<string, { dollars: number; requests: number }>();
@@ -6718,9 +6752,6 @@ function costToolRows(costs: readonly PricedSessionCost[], of: string): CostDeta
     for (const [tool, count] of Object.entries(priced.part.waits?.tools ?? {})) {
       waitTools.set(tool, (waitTools.get(tool) ?? 0) + count);
     }
-  }
-  if (!(mainCost > 0)) {
-    return [];
   }
   const named = [...kinds]
     .filter(([kind]) => kind !== 'wait' && kind !== 'other')
@@ -7036,6 +7067,37 @@ export interface SessionOverheads {
   expiry?: CacheExpiryFacts | null;
   // Display names from the CLIs' model lists, which the model names read first.
   labels?: ModelLabels;
+  // When the projection builds the cost form. `built`, the default, builds it with the chip.
+  // `onRead` builds it at the first read of `detailList.cost`, and applies only with `quotedAt`.
+  costForm?: 'built' | 'onRead';
+}
+
+type SessionCostCaptured = { main: SessionCostTotal; delegated: SessionCostTotal; combined: SessionCostTotal };
+
+// Defines `cost` on a session's detail list as an accessor. Its first read projects the session
+// again with the form built, and puts that form in its place as a plain property. The accessor
+// holds the projection's arguments and the list, and no priced part.
+function defineCostOnRead(
+  detailList: StatDetailList,
+  parts: readonly SessionCostUsage[],
+  coverage: boolean | SessionSpendCoverage,
+  overheads: SessionOverheads,
+  captured: SessionCostCaptured | undefined,
+): void {
+  const keep = (cost: CostDetailView | undefined): CostDetailView | undefined => {
+    Object.defineProperty(detailList, 'cost', { value: cost, enumerable: true, configurable: true, writable: true });
+    return cost;
+  };
+  Object.defineProperty(detailList, 'cost', {
+    enumerable: true,
+    configurable: true,
+    get: () =>
+      keep(
+        sessionCostProjection(parts, coverage, { ...overheads, costForm: 'built' }, captured).stats[0]?.detailList
+          ?.cost,
+      ),
+    set: keep,
+  });
 }
 
 // Groups delegated work without a named scope, marking missing usage as partial.
@@ -7055,8 +7117,10 @@ export function sessionCostProjection(
   parts: readonly SessionCostUsage[],
   coverage: boolean | SessionSpendCoverage = false,
   overheads: SessionOverheads = {},
-  captured?: { main: SessionCostTotal; delegated: SessionCostTotal; combined: SessionCostTotal },
+  captured?: SessionCostCaptured,
 ): SessionCostProjection {
+  // A form built on read projects the parts as given, before each part takes the quote time.
+  const givenParts = parts;
   const mainShort = typeof coverage === 'boolean' ? false : coverage.main;
   const short = typeof coverage === 'boolean' ? coverage : coverage.delegated;
   const scopeShort = (id: string) => typeof coverage !== 'boolean' && coverage.delegatedScopeIds.has(id);
@@ -7267,8 +7331,19 @@ export function sessionCostProjection(
   const mainValue = sessionCostValue([mainTotal]);
   const mainOf = mainTotal.partial ? 'priced main agent cost' : "the main agent's cost";
   const delegatedOf = delegatedTotal.partial ? 'priced delegated work' : 'delegated work';
-  const mainUsage = costUsageRows(main, mainTotal.dollars ?? 0, mainOf);
-  if (mainUsage.length || delegated.some((cost) => (cost.dollars ?? 0) > 0)) {
+  // A later projection can read another clock value, so only a quoted projection defers its form.
+  const onRead = overheads.costForm === 'onRead' && overheads.quotedAt !== undefined;
+  const mainUsage = onRead ? [] : costUsageRows(main, mainTotal.dollars ?? 0, mainOf);
+  if (onRead) {
+    // The same gate, footer and notes as the built form, read from the row selections.
+    if (costUsageSelection(main).shown.length || delegated.some((cost) => (cost.dollars ?? 0) > 0)) {
+      detailList.footer = [...(detailList.footer ?? []), ...unavailableUsageLines(unavailable)];
+      if (toolRowsShown(main) || ((delegated.length > 0 || short) && toolRowsShown(delegated))) {
+        detailList.notes = [TOOL_RESULT_NOTE, ...(detailList.notes ?? [])];
+      }
+      defineCostOnRead(detailList, givenParts, coverage, overheads, captured);
+    }
+  } else if (mainUsage.length || delegated.some((cost) => (cost.dollars ?? 0) > 0)) {
     const delegatedValue = sessionCostValue([delegatedTotal]);
     const mainDollars = captured?.main.dollars ?? dollarsOf(main);
     const delegatedDollars = captured?.delegated.dollars ?? dollarsOf(delegated);
