@@ -649,7 +649,8 @@ const HOST_BYTES_CASE_MS = Number((2n * (HOST_BYTES_SAMPLE_NS + WORKER_EXIT_NS))
 // Real time between two moves of the fake clock in the exit wait, and the distance of each move. A stop arms the 250 ms
 // release timer for a worker that opened a store and holds no pending save of the opening records, and one move fires
 // that timer. With such a save pending, the stop arms the 30 s bound of a stale lock. The moves of one wait do not reach
-// that bound, and the wait warns.
+// that bound. The wait warns when that save still runs at the bound of the wait. A save that ends within the wait gives
+// no warning.
 const WORKER_RELEASE_NS = 250_000_000n;
 const WORKER_RELEASE_ADVANCE_MS = 1000;
 
