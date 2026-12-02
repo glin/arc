@@ -4271,9 +4271,14 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // Earlier cache files that the current derived cache file imports when it is absent.
+  // Earlier cache files that the current derived cache file imports when it is absent, and the counter of the bytes
+  // that the load reads.
   private get derivedCacheImports(): DerivedCacheSources {
-    return { previous: this.previousDerivedCacheFile, legacy: this.legacyDerivedCacheFile };
+    return {
+      previous: this.previousDerivedCacheFile,
+      legacy: this.legacyDerivedCacheFile,
+      read: (bytes) => this.performanceCounters?.recordWork?.('storeReadBytes:derivedCache', bytes),
+    };
   }
 
   constructor(
@@ -4317,6 +4322,7 @@ export class PanelProvider implements vscode.Disposable {
       });
       this.projectSpendSaveScheduler = this.newProjectSpendSaveScheduler();
       this.compressedLoadPending = !!this.derivedCacheFile;
+      // Each store read of the constructor adds the size of its file to `storeReadBytes:<store>`.
       const cached = this.derivedCacheFile ? loadDerivedCache(this.derivedCacheFile, this.derivedCacheImports) : null;
       if (cached) {
         this.adoptionsUnsettled = new Map(
@@ -4345,7 +4351,9 @@ export class PanelProvider implements vscode.Disposable {
         if (this.derivedMigrationPending) this.derivedCacheCheckpointState.markChanged(true);
       }
       if (this.derivedCacheFile) {
-        const loaded = loadSavedSpendSources(this.spendSourcesFile(this.derivedCacheFile));
+        const loaded = loadSavedSpendSources(this.spendSourcesFile(this.derivedCacheFile), (bytes) =>
+          this.performanceCounters?.recordWork?.('storeReadBytes:spendSources', bytes),
+        );
         this.savedSpendSources = loaded.sources;
         this.savedSpendSourcesRefused = loaded.refused;
       }
@@ -4392,6 +4400,8 @@ export class PanelProvider implements vscode.Disposable {
       if (this.codexOpeningsFile) {
         const openings = codexOpeningsAtStartup(this.codexOpeningsFile, cached?.codexMetas);
         this.codexMetas.load(openings.rows);
+        if (openings.readBytes !== null)
+          this.performanceCounters?.recordWork?.('storeReadBytes:codexOpenings', openings.readBytes);
         this.savedCodexOpeningFiles = [...this.codexMetas.keys()];
         this.codexOpenings = new CodexOpeningsWriter(
           this.codexOpeningsFile,
@@ -6390,6 +6400,11 @@ export class PanelProvider implements vscode.Disposable {
     for (const file of value.nameOnly ?? []) this.compressedNameOnly.add(file);
     if (value.heldNamesRecorded)
       this.performanceCounters?.recordWork?.('compressedNames:recorded', value.heldNamesRecorded);
+    // The final reply of a load or a follow gives what its poll read from the facts store.
+    if (typeof value.readBytes === 'number')
+      this.performanceCounters?.recordWork?.('storeReadBytes:compressedFacts', value.readBytes);
+    if (typeof value.readRecords === 'number')
+      this.performanceCounters?.recordWork?.('storeReadRecords:compressedFacts', value.readRecords);
     if (value.consumed)
       this.compressedLoadCursor = { worker: this.progressiveWorker.currentThreadId ?? null, consumed: value.consumed };
   }
@@ -14457,9 +14472,10 @@ export class PanelProvider implements vscode.Disposable {
             [...(this.savedPromptScans ?? []), ...(this.humanScans ?? [])],
             [...(this.adoptionsUnsettled ?? [])].map(([plain, held]): [string, string] => [plain, held.twin]),
             { parents: parentOpenings, children: childOpenings },
-            (dropped) => {
+            (dropped, bytes) => {
               for (const agent of ['claude', 'codex'] as const)
                 this.performanceCounters?.recordGauge?.(`relationshipSaveCapDropped:${agent}`, dropped[agent]);
+              if (bytes) this.performanceCounters?.recordWork?.('derivedCacheWriteBytes', bytes);
             },
           );
           // The source set changes only at a settled reply, so a write for another reason leaves its file alone.
@@ -15564,9 +15580,15 @@ export class PanelProvider implements vscode.Disposable {
       const epoch = this.projectSpendEpoch;
       const revision = this.projectSpendRevision;
       const storageDir = this.projectSpendStorageDir;
+      let readBytes = null as number | null;
       const ledger = timedHostStep(this.performanceCounters, 'spendLedgerLoad', () =>
-        loadSpendLedger(storageDir, workspace),
+        loadSpendLedger(storageDir, workspace, (bytes) => (readBytes = bytes)),
       );
+      // A ledger that the read reached gives its size and its records, also when its parse failed.
+      if (readBytes !== null) {
+        this.performanceCounters?.recordWork?.('storeReadBytes:spendLedger', readBytes);
+        this.performanceCounters?.recordWork?.('storeReadRecords:spendLedger', ledger.files.length);
+      }
       if (epoch !== this.projectSpendEpoch || revision !== this.projectSpendRevision) {
         this.scheduleProjectSpendHydration(this.refreshGeneration);
         return;

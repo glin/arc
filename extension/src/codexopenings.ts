@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
-import { writeFileAtomically } from './atomicfile';
+import { readTextWithSize, writeFileAtomically } from './atomicfile';
 import type { CodexSessionMeta } from './codex';
 import { fileIdentityValue } from './filerevision';
 
@@ -102,11 +102,13 @@ export function storedCodexMetas(parsed: unknown): Map<string, CodexSessionMeta>
 }
 
 // Reads the shared opening rows, or null for a missing, unreadable, or malformed file.
-// A null result lets startup use workspace rows.
-export function loadCodexOpenings(file: string): Map<string, CodexSessionMeta> | null {
+// A null result lets startup use workspace rows. `read` takes the size of the file after a read that succeeded.
+export function loadCodexOpenings(file: string, read?: (bytes: number) => void): Map<string, CodexSessionMeta> | null {
   let text: string;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    const loaded = readTextWithSize(file);
+    text = loaded.text;
+    read?.(loaded.bytes);
   } catch {
     return null;
   }
@@ -118,13 +120,17 @@ export function loadCodexOpenings(file: string): Map<string, CodexSessionMeta> |
 }
 
 // Starts with shared opening rows when the file loads, including an empty map.
-// Otherwise, workspace rows seed the first save into the shared file.
+// Otherwise, workspace rows seed the first save into the shared file. `readBytes` is the size of the shared file after
+// a read that succeeded, and null when no read succeeded.
 export function codexOpeningsAtStartup(
   sharedFile: string,
   workspaceRows: ReadonlyMap<string, CodexSessionMeta> | undefined,
-): { rows: ReadonlyMap<string, CodexSessionMeta>; seeded: boolean } {
-  const shared = loadCodexOpenings(sharedFile);
-  return shared ? { rows: shared, seeded: false } : { rows: workspaceRows ?? new Map(), seeded: true };
+): { rows: ReadonlyMap<string, CodexSessionMeta>; seeded: boolean; readBytes: number | null } {
+  let readBytes = null as number | null;
+  const shared = loadCodexOpenings(sharedFile, (bytes) => (readBytes = bytes));
+  return shared
+    ? { rows: shared, seeded: false, readBytes }
+    : { rows: workspaceRows ?? new Map(), seeded: true, readBytes };
 }
 
 function readText(file: string): string | null {

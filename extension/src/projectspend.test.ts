@@ -3206,6 +3206,23 @@ test('a gap in either list handed over does not spoil the written file', () => {
   );
 });
 
+test('a ledger load passes the size of the ledger file once, and a missing ledger passes nothing', () => {
+  const folder = dir();
+  saveSpendLedger(folder, 'one', [spendRecord('café ☕.jsonl', { size: 40, offset: 40 })]);
+  const file = path.join(folder, ledgerName(folder));
+  const size = fs.statSync(file).size;
+  assert.notEqual(size, fs.readFileSync(file, 'utf8').length, 'the ledger holds no character of several bytes');
+  const sizes = (storage: string) => {
+    const read: number[] = [];
+    loadSpendLedger(storage, 'one', (bytes) => read.push(bytes));
+    return read;
+  };
+  assert.deepEqual(sizes(folder), [size], 'the load passed another size or read count');
+  assert.deepEqual(sizes(dir()), [], 'a missing ledger passed a size');
+  fs.writeFileSync(file, '{"files": "é', 'utf8');
+  assert.deepEqual(sizes(folder), [Buffer.byteLength('{"files": "é')], 'a malformed ledger did not pass its size once');
+});
+
 test('a ledger written before the display ledger was shared still loads whole', () => {
   const folder = dir();
   const whole = spendRecord('rescanned.jsonl', { size: 40, offset: 40 });

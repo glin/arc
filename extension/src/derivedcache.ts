@@ -3,7 +3,7 @@ import { validClaudeTaskCompletions } from './transcript';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { boundedCommitRepositories, type VerifiedCommitRepository } from './commitrepositories';
-import { writeFileAtomically } from './atomicfile';
+import { readTextWithSize, writeFileAtomically } from './atomicfile';
 import { storedCodexMetas } from './codexopenings';
 import { compatibleDiscovery, validDiscoveryCheckpoint } from './progressiveworker';
 import {
@@ -737,11 +737,14 @@ export interface LoadedSpendSources {
   refused?: 'malformed' | 'incompatible';
 }
 
-// The saved set in `file`. A missing or unreadable file holds no set.
-export function loadSavedSpendSources(file: string): LoadedSpendSources {
+// The saved set in `file`. A missing or unreadable file holds no set. `read` takes the size of the file after a read
+// that succeeded.
+export function loadSavedSpendSources(file: string, read?: (bytes: number) => void): LoadedSpendSources {
   let content: string;
   try {
-    content = fs.readFileSync(file, 'utf8');
+    const loaded = readTextWithSize(file);
+    content = loaded.text;
+    read?.(loaded.bytes);
   } catch {
     return {};
   }
@@ -1866,6 +1869,8 @@ export interface DerivedCacheSources {
   legacy?: string;
   // Qualifies each entry's agent. Defaults to `sourceAgentOf`.
   agentOf?: (file: string) => AgentKind | null;
+  // Takes the size of the file that loaded, once, after its read and before its parse.
+  read?: (bytes: number) => void;
 }
 
 // Format 2 stores one metadata generation per agent and an agent on every title row.
@@ -1876,11 +1881,12 @@ export function loadDerivedCache(
   sources: string | DerivedCacheSources = {},
   generations: MetadataGenerations = METADATA_GENERATIONS,
 ): DerivedCache {
-  const options = typeof sources === 'string' ? { legacy: sources } : sources;
+  const options: DerivedCacheSources = typeof sources === 'string' ? { legacy: sources } : sources;
   const agentOf = options.agentOf ?? sourceAgentOf;
   let source: 'current' | 'previous' | 'legacy' | undefined;
   try {
     let text = '';
+    let bytes = 0;
     for (const [name, candidate] of [
       ['current', file],
       ['previous', options.previous],
@@ -1888,7 +1894,7 @@ export function loadDerivedCache(
     ] as const) {
       if (candidate === undefined) continue;
       try {
-        text = fs.readFileSync(candidate, 'utf8');
+        ({ text, bytes } = readTextWithSize(candidate));
         source = name;
         break;
       } catch (error) {
@@ -1896,6 +1902,7 @@ export function loadDerivedCache(
       }
     }
     if (source === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    options.read?.(bytes);
     const parsed: unknown = JSON.parse(text);
     const loaded = empty();
     loaded.reuse = { reason: 'reused', source, checkpoint: 'missing' };
@@ -2095,7 +2102,8 @@ export function saveDerivedCache(
   promptScans: Iterable<[string, HumanPromptScan]> = [],
   unsettledAdoptions: Iterable<[string, string]> = [],
   claudeOpenings?: SavedClaudeOpenings,
-  saved?: (dropped: Record<AgentKind, number>) => void,
+  // `bytes` is the size of the written file before its rename, or null when its stat failed.
+  saved?: (dropped: Record<AgentKind, number>, bytes: number | null) => void,
 ): void {
   const savedScans = new Map<string, HumanPromptScan>();
   for (const [scanFile, scan] of promptScans) {
@@ -2160,10 +2168,18 @@ export function saveDerivedCache(
       children: storedClaudeOpeningRows(claudeOpenings.children),
     },
   };
-  writeFileAtomically(file, JSON.stringify(data), replace);
+  let bytes = null as number | null;
+  writeFileAtomically(file, JSON.stringify(data), (temporary, target) => {
+    try {
+      bytes = fs.statSync(temporary).size;
+    } catch {
+      bytes = null;
+    }
+    replace(temporary, target);
+  });
   const dropped = { claude: 0, codex: 0 };
   for (const row of childRows.slice(MAX_CLAUDE_CHILD_REFERENCE_FILES)) dropped[row.entry.source ?? 'claude']++;
-  saved?.(dropped);
+  saved?.(dropped, bytes);
 }
 
 // Changed parent files recreate discarded cursors. Unchanged finished sources retain their evidence.

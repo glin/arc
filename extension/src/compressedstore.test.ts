@@ -1150,6 +1150,25 @@ test('a stepped read of the store yields after every file', async () => {
   assert.ok(yields >= 3, `${yields} yields across 3 files`);
 });
 
+test('a follower counts the lines of each poll that parse as entries, and a malformed line adds none', async () => {
+  const { directory } = storeFixture('store-follow-records');
+  const segment = path.join(directory, 'segment-1-t-1');
+  const line = (name: string) => `${JSON.stringify(entry(name))}\n`;
+  fs.writeFileSync(segment, `${line('a.jsonl.zst')}{"file": "broken\n${line('b.jsonl.zst')}`);
+  const follower = new CompressedStoreFollower(
+    directory,
+    () => null,
+    async () => {},
+  );
+  await follower.poll();
+  assert.equal(follower.recordsRead, 2, 'the first poll counted another number of entries');
+  fs.appendFileSync(segment, `${line('c.jsonl.zst')}not an entry\n`);
+  await follower.poll();
+  assert.equal(follower.recordsRead, 3, 'the poll after an append counted another number of entries');
+  await follower.poll();
+  assert.equal(follower.recordsRead, 3, 'a poll with no appended bytes counted an entry');
+});
+
 test('a follower reads only the bytes appended since its last poll and a compaction repeats no entry', async () => {
   const { directory, clock, make, names } = storeFixture('store-follow', {
     segmentBytes: 4096,

@@ -3625,6 +3625,73 @@ test('the load end reads the heap apart for a failed load and for the follow tha
   }
 });
 
+test('the load and follow replies, the ledger hydrate and the derived cache write add their store read and write counters', async () => {
+  const { provider } = adoptionHarness();
+  const stores = provider.compressedStorePaths();
+  provider.anyVisible = () => true;
+  const replies = [
+    { readBytes: 300, readRecords: 2 },
+    { readBytes: 40, readRecords: 1 },
+  ];
+  provider.progressiveWorker = {
+    run: async () => ({
+      value: { kind: 'compressed-load', entries: [], done: true, fullBytes: 0, postedBytes: 0, ...replies.shift() },
+    }),
+  };
+  const work = () => provider.performanceCounters.snapshot().work;
+  try {
+    await provider.loadCompressedFacts(stores);
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+    await provider.followCompressedFacts();
+    assert.deepEqual(
+      [work()['storeReadBytes:compressedFacts'], work()['storeReadRecords:compressedFacts']],
+      [340, 3],
+      'the load and the follow did not add their read bytes and entries',
+    );
+  } finally {
+    clearTimeout(provider.compressedFollowTimer);
+    provider.compressedFollowTimer = null;
+  }
+  // The ledger hydrate counts the bytes and the records of a ledger that the read reached.
+  for (const [read, expected] of [
+    [true, [512, 2]],
+    [false, [undefined, undefined]],
+  ] as const) {
+    const hydrating = projectSpendHydrationHarness(((
+      _storage: string,
+      _workspace: string,
+      reached?: (bytes: number) => void,
+    ) => {
+      if (read) reached?.(512);
+      return { files: [{ file: 'a.jsonl' }, { file: 'b.jsonl' }], completeFiles: [] };
+    }) as never);
+    hydrating.performanceCounters = caseCounters(new PanelPerformanceCounters());
+    hydrating.hydrateProjectSpend('project', hydrating.refreshGeneration, null);
+    const counted = hydrating.performanceCounters.snapshot().work;
+    assert.equal(hydrating.projectSpendHydrated, true, 'the ledger did not hydrate');
+    assert.deepEqual(
+      [counted['storeReadBytes:spendLedger'], counted['storeReadRecords:spendLedger']],
+      expected,
+      read ? 'the hydrate did not count the ledger read' : 'a ledger that no read reached gave a count',
+    );
+  }
+  // Each derived cache write adds the size of the file it wrote.
+  const cacheFile = path.join(tempDir('derived-write-bytes-'), 'derived.json');
+  const writer = metadataHarness(async () => null, undefined, cacheFile);
+  writer.performanceCounters = caseCounters(new PanelPerformanceCounters());
+  writer.carriedNames.set('/repo/a.jsonl', { label: 'café', fullLabel: 'café ☕' });
+  assert.equal(writer.writeDerivedCache(), true, 'the first write failed');
+  const first = fs.statSync(cacheFile).size;
+  writer.carriedNames.set('/repo/b.jsonl', { label: 'crème', fullLabel: 'crème brûlée' });
+  assert.equal(writer.writeDerivedCache(), true, 'the second write failed');
+  assert.equal(
+    writer.performanceCounters.snapshot().work.derivedCacheWriteBytes,
+    first + fs.statSync(cacheFile).size,
+    'the writes did not add the sizes of the files they wrote',
+  );
+});
+
 test('the settled readings read the rows of the session list and the newest worker heap with its age', () => {
   const provider = completeDiscoveryHarness(undefined, false, ['startupSettledSource']);
   const memory = {
@@ -3686,6 +3753,38 @@ test('the compressed fact bytes, the entry gauge and the startup heap appear in 
     compressedFactsEntries: ['count', 9],
     'startupHeapMiB:completeRender': ['count', 812.5],
     'startupHeapMiB:compressedLoaded': ['count', 640],
+  };
+  const compared = compareResults([runnerResult()], [runnerResult(measures)]);
+  for (const [name, [kind, value]] of Object.entries(rows)) {
+    const row = compared.find((measure) => measure.name === name);
+    assert.deepEqual([row?.kind, row?.candidate, row?.reportOnly, row?.regressed], [kind, value, true, false], name);
+  }
+  const older = soakMeasures({ counters: { work: { catalogWalk: 1 } } });
+  assert.deepEqual(
+    Object.keys(rows).filter((name) => name in older),
+    [],
+    'a snapshot without the counters reported their rows',
+  );
+});
+
+test('the store read and write counters appear in each sample as report-only rows', () => {
+  const measures = soakMeasures({
+    counters: {
+      work: {
+        'storeReadBytes:derivedCache': 4096,
+        'storeReadBytes:compressedFacts': 8192,
+        'storeReadRecords:compressedFacts': 12,
+        'storeReadRecords:spendLedger': 7,
+        derivedCacheWriteBytes: 2048,
+      },
+    },
+  });
+  const rows = {
+    'storeReadBytes:derivedCache': ['bytes', 4096],
+    'storeReadBytes:compressedFacts': ['bytes', 8192],
+    'storeReadRecords:compressedFacts': ['count', 12],
+    'storeReadRecords:spendLedger': ['count', 7],
+    derivedCacheWriteBytes: ['bytes', 2048],
   };
   const compared = compareResults([runnerResult()], [runnerResult(measures)]);
   for (const [name, [kind, value]] of Object.entries(rows)) {

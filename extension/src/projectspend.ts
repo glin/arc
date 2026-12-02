@@ -23,6 +23,7 @@ import {
   type ClaudeCostSupplement,
 } from './claudecoststate';
 import {
+  readTextWithSize,
   ReplacementRefused,
   streamedWriteMeter,
   WriteAborted,
@@ -2685,9 +2686,16 @@ function consumeSpendPadding(record: SpendFileIndex): SpendFileIndex {
   return { ...record, offset: record.size, trailing: '', trailingBytes: '' };
 }
 
-export function loadSpendLedger(storageDirectory: string, workspace: string): SpendLedger {
+// `read` takes the size of the ledger file after a read that succeeded, before the parse.
+export function loadSpendLedger(
+  storageDirectory: string,
+  workspace: string,
+  read?: (bytes: number) => void,
+): SpendLedger {
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(spendLedgerFile(storageDirectory, workspace), 'utf8'));
+    const { text, bytes } = readTextWithSize(spendLedgerFile(storageDirectory, workspace));
+    read?.(bytes);
+    const parsed: unknown = JSON.parse(text);
     const ledger = parseSpendLedger(parsed, normalizeWorkspace(workspace), spendParserCurrent, normalizeWorkspace);
     if (!ledger) {
       throw new Error('invalid ledger');

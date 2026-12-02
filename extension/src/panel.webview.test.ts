@@ -15,7 +15,8 @@ import { groupCommitRows } from './view/card-presentation';
 import { candidateGitRunner } from './turnfixtures';
 import { compressedPairKey } from './compressedstore';
 import { CommitRepositories } from './commitrepositories';
-import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION } from './derivedcache';
+import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, SAVED_SPEND_SOURCES_FILE } from './derivedcache';
+import { CODEX_META_VERSION } from './codexopenings';
 import { discoveryCompatibility } from './progressiveworker';
 import { sessionPageSources } from './sessionreads';
 import { sessionCoverageMember, reconcileSessionCollisions } from './sessioncoverage';
@@ -38181,6 +38182,39 @@ test('reader menu keeps a provisional source identity until either end adopts', 
   assert.equal(f.created.length, 1);
   assert.deepEqual(f.provider.saved.readerParents, { [f.created[0][0] as string]: parent });
   assert.equal(f.created[0][2], parent);
+});
+
+test('the provider constructor counts the bytes of each store it reads', () => {
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const directory = tempDir('provider-store-reads-');
+  const derived = path.join(directory, 'derived.json');
+  const sources = path.join(directory, SAVED_SPEND_SOURCES_FILE);
+  const openings = path.join(directory, 'openings.json');
+  const texts = new Map([
+    [derived, JSON.stringify({ formatVersion: 2, note: 'café' })],
+    [sources, JSON.stringify({ scope: 'crème brûlée' })],
+    [openings, JSON.stringify({ codexMetaVersion: CODEX_META_VERSION, codexMetas: [], note: '☕☕' })],
+  ]);
+  for (const [file, text] of texts) fs.writeFileSync(file, text, 'utf8');
+  let provider: InstanceType<typeof PanelProvider> | undefined;
+  try {
+    provider = new PanelProvider('', {} as vscode.Uri, undefined, undefined, derived, openings);
+    const snapshot = (provider as unknown as Record<string, any>).performanceCounters.snapshot();
+    assert.deepEqual(
+      [
+        snapshot.work['storeReadBytes:derivedCache'],
+        snapshot.work['storeReadBytes:spendSources'],
+        snapshot.work['storeReadBytes:codexOpenings'],
+      ],
+      [derived, sources, openings].map((file) => Buffer.byteLength(texts.get(file)!)),
+      'the constructor counted other bytes than the sizes of the stores it read',
+    );
+  } finally {
+    provider?.dispose();
+    listener.mockRestore();
+  }
 });
 
 test('provider reload sweeps provisional reader parents independently of labels and keeps stale-panel saves host-owned', async () => {
