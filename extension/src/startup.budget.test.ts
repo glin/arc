@@ -996,7 +996,13 @@ test('a settle with a deadline checks the deadline again right before it returns
       idleAtExpiry ??= settling.idle();
       return 2n * deadline;
     });
-    await assert.rejects(active.settle(deadline), /its deadline/);
+    // Only the check right before the return writes this error.
+    await assert.rejects(
+      active.settle(deadline),
+      new Error(
+        'The host passed its deadline right before the settle returned, with no work running: no started call, worker request, refresh, Codex priming or poll runs.',
+      ),
+    );
     assert.equal(quiet, 10, 'the settle passed its deadline before the tenth quiet move');
     assert.equal(idleAtExpiry, true, 'work ran at the reading that expired the deadline');
   } finally {
