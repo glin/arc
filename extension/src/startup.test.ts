@@ -2170,6 +2170,9 @@ test('repeat builds each side once', async () => {
     const scratch = path.join(output, `scratch-${order.length}`);
     const result = runnerResult({}, startup);
     if (!runnerFiles) return { file: null, scratch, result };
+    // The last baseline run fails before its runner writes a result.
+    if (side === 'baseline' && index === 2)
+      return { file: null, scratch, result: { complete: false, note: 'The runner wrote no result.' } };
     const written = path.join(output, `runner-${order.length}.json`);
     fs.writeFileSync(written, JSON.stringify(result));
     if (side === 'baseline' || index > 0) return { file: written, scratch, result };
@@ -2259,6 +2262,9 @@ test('repeat builds each side once', async () => {
   assert.equal(failed, 2);
   const savedCandidate = JSON.parse(fs.readFileSync(path.join(saved, 'candidate-result-1.json'), 'utf8'));
   assert.deepEqual([savedCandidate.complete, savedCandidate.note], [false, 'The runner exited with 1.']);
+  // A run that fails without a runner file saves its incomplete result too.
+  const unwritten = JSON.parse(fs.readFileSync(path.join(saved, 'baseline-result-3.json'), 'utf8'));
+  assert.deepEqual([unwritten.complete, unwritten.note.startsWith('The runner wrote no result. ')], [false, true]);
   // A complete run keeps the runner's own file.
   assert.equal(
     fs.readFileSync(path.join(saved, 'baseline-result-1.json'), 'utf8'),
@@ -2276,6 +2282,36 @@ test('repeat builds each side once', async () => {
   assert.deepEqual(fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8').split('\n\n').slice(0, 2), [
     'Result: incomplete. No row of this table is evidence.',
     'Incomplete run: candidate candidate, run 1 of 1. The runner exited with 1.',
+  ]);
+  // The start time in `status.md` is the UTC instant of the clock, also in a time zone east of UTC.
+  const zone = process.env.TZ;
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const started: string[] = [];
+  try {
+    process.env.TZ = 'Asia/Kolkata';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 2, 23, 30, 15, 250));
+    const clocked = await runComparison(
+      ['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--output', path.join(output, 'clocked')],
+      {
+        measure: async (_args, log) => {
+          started.push(fs.readFileSync(path.join(path.dirname(log), 'status.md'), 'utf8').split('\n')[0]);
+          return { file: null, scratch: null, result: runnerResult() };
+        },
+        installed: () => null,
+        discard: () => {},
+      },
+    );
+    assert.equal(clocked, 0);
+  } finally {
+    vi.useRealTimers();
+    // Assigning the zone resets the zone that dates read. Deleting the variable afterwards keeps that zone.
+    process.env.TZ = zone ?? localZone;
+    if (zone === undefined) delete process.env.TZ;
+  }
+  assert.deepEqual(started, [
+    'Running baseline base, run 1 of 1, started 2026-12-02T23:30:15.250Z.',
+    'Running candidate next, run 1 of 1, started 2026-12-02T23:30:15.250Z.',
   ]);
 });
 
@@ -2351,7 +2387,7 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedRows: 240,
     compressedLoadMs: 850,
   };
-  // `low` replaces the reads of one run of one side.
+  // `low` replaces the reads of one run of one side. Each run writes its own complete result file, as a runner does.
   const compare = async (name: string, low?: { side: string; run: number; end: Record<string, number> }) => {
     const runs = { baseline: 0, candidate: 0 };
     const status = await runComparison(
@@ -2364,7 +2400,10 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
           const side = readOptions(args).commit === 'base' ? 'baseline' : 'candidate';
           const run = ++runs[side];
           const end = low && low.side === side && low.run === run ? low.end : read;
-          return { file: null, scratch: null, result: runnerResult(end) };
+          const result = runnerResult(end);
+          const file = path.join(output, `${name}-${side}-${run}.json`);
+          fs.writeFileSync(file, JSON.stringify(result));
+          return { file, scratch: null, result };
         },
         installed: () => null,
         discard: () => {},
@@ -2411,6 +2450,31 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     '- candidate next, run 2 of 2: complete.',
     `- baseline base, run 2 of 2: incomplete. ${shortfall}`,
   ]);
+  // The saved result of the run below the floor says that it is incomplete. A replay without `--prove-scale` keeps it so.
+  const replayed = path.join(output, 'ledger replay');
+  const replay = await runComparison(
+    [
+      ...['--results', path.join(output, 'ledger', 'baseline-result-2.json')],
+      ...[path.join(output, 'ledger', 'candidate-result-2.json'), '--output', replayed],
+    ],
+    { installed: () => null },
+  );
+  assert.equal(replay, 2);
+  assert.deepEqual(fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8').split('\n\n').slice(0, 2), [
+    'Result: incomplete. No row of this table is evidence.',
+    `Incomplete run: baseline baseline, run 1 of 1. ${shortfall}`,
+  ]);
+  // A run without a required measure names that measure in its line of the report and of the status.
+  const unpassed = await compare('required', { side: 'baseline', run: 1, end: { ...read, passMs: Number.NaN } });
+  const unpassedNote = 'It reports no passMs.';
+  assert.deepEqual(
+    [unpassed.status, unpassed.text.split('\n\n')[1], unpassed.states[0]],
+    [
+      2,
+      `Incomplete run: baseline base, run 1 of 2. ${unpassedNote}`,
+      `- baseline base, run 1 of 2: incomplete. ${unpassedNote}`,
+    ],
+  );
   // A build that never counts its compressed load time reads 0, below the floor of a fixture with compressed rollouts.
   const loadless = await compare('loadless', { side: 'candidate', run: 2, end: { ...read, compressedLoadMs: 0 } });
   assert.deepEqual(
@@ -2422,6 +2486,13 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     'storeReadRecords:compressedFacts': 0,
     'storeReadRecords:spendLedger': 358,
     compressedRows: 0,
+  });
+  // Compressed rollouts in other folders alone also need the compressed load time.
+  assert.deepEqual(scaleFloors({ generated: { expected: { ...expected, compressedWorkspace: 0 } } }), {
+    'storeReadRecords:compressedFacts': 2062,
+    'storeReadRecords:spendLedger': 358,
+    compressedRows: 0,
+    compressedLoadMs: 1,
   });
   // A run at each floor holds it, and a run one record below the facts floor does not.
   const exact = {
@@ -2440,6 +2511,15 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
   assert.deepEqual(
     [facts.status, facts.scale.shortfalls],
     [2, [{ side: 'candidate', run: 1, measure: 'storeReadRecords:compressedFacts', value: 2289, floor: 2290 }]],
+  );
+  const baselineFacts = await compare('baseline facts', {
+    side: 'baseline',
+    run: 2,
+    end: { ...exact, 'storeReadRecords:compressedFacts': 2289 },
+  });
+  assert.deepEqual(
+    [baselineFacts.status, baselineFacts.scale.shortfalls],
+    [2, [{ side: 'baseline', run: 2, measure: 'storeReadRecords:compressedFacts', value: 2289, floor: 2290 }]],
   );
   const rows = await compare('rows', { side: 'candidate', run: 1, end: { ...read, compressedRows: 227 } });
   assert.deepEqual(
@@ -2514,6 +2594,33 @@ test('a replayed comparison opens its report with its result', async () => {
   assert.equal(
     fs.readFileSync(path.join(reused, 'status.md'), 'utf8'),
     `The comparison failed and wrote no report: ${failures[0].message}\n`,
+  );
+  // A comparison that fails after it wrote its report removes that report, and leaves every other file.
+  const late = tempDir('compare-late-failure');
+  try {
+    fs.mkdirSync(path.join(late, 'status.md'));
+    fs.writeFileSync(path.join(late, 'notes.txt'), 'kept');
+    await assert.rejects(
+      runComparison(['--results', baseline, path.join(output, 'within.json'), '--output', late], {
+        installed: () => null,
+      }),
+    );
+    assert.deepEqual(
+      ['compare.md', 'compare.json', 'notes.txt'].map((name) => fs.existsSync(path.join(late, name))),
+      [false, false, true],
+    );
+  } finally {
+    fs.rmSync(late, { recursive: true, force: true });
+  }
+  // A runner note of only white space reads as no note in both reports.
+  const blank = await replay('blank', { ...runnerResult(), source: 'f6dcc393b', complete: false, note: '   ' });
+  assert.deepEqual(
+    [blank.status, blank.lines[1], fs.readFileSync(path.join(output, 'blank', 'status.md'), 'utf8').split('\n')[4]],
+    [
+      2,
+      'Incomplete run: candidate f6dcc393b, run 1 of 1. The run left no note.',
+      '- candidate f6dcc393b, run 1 of 1: incomplete. The run left no note.',
+    ],
   );
 });
 
@@ -4982,7 +5089,10 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       for (const index of requests) {
         const usage = records[index].message.usage;
         for (const field of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'])
-          assert.ok(usage[field] > 0, `${transcript.file} request ${index} has no ${field}`);
+          assert.ok(
+            typeof usage[field] === 'number' && usage[field] > 0,
+            `${transcript.file} request ${index} has no ${field} count`,
+          );
       }
       const opening = Math.max(
         ...records.flatMap((record, index) => (record.type === 'user' && record.uuid ? [index] : [])),
