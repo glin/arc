@@ -55,6 +55,7 @@ import {
 } from './agentspend.ts';
 import { tempDir } from './temproot.ts';
 import * as pricing from './pricing.ts';
+import * as projectspend from './projectspend.ts';
 import * as richtext from './richtext.ts';
 import {
   Compaction,
@@ -6972,13 +6973,24 @@ test('a session cost form built on read equals the built form', () => {
   type Projection = ReturnType<typeof sessionCostProjection>;
   const toolsTab = (projection: Projection) =>
     projection.stats[0].detailList?.cost?.tabs.some((tab) => tab.name === 'Tools') ?? false;
+  const toolRows = (projection: Projection) =>
+    projection.stats[0].detailList?.cost?.tabs.find((tab) => tab.name === 'Tools')?.parts[0].rows ?? [];
+  // Fixed prices for the fixtures whose fact needs a price over a floor, so the fact holds at any
+  // list rate. Each million tokens costs $1, and each million cached input reads costs 10 cents.
+  const fixedPrice = (usage: Turn['usage']): number =>
+    (usage.input + usage.cacheWrite1h + usage.cacheWrite5m + (usage.cacheWrite30m ?? 0) + usage.output) / 1_000_000 +
+    usage.cacheRead / 10_000_000;
+  const labels = modelLabels([[{ value: 'claude-sonnet-5', label: 'Sonnet Listed' }]]);
   const cases: {
     name: string;
     parts: SessionCostUsage[];
     coverage?: Parameters<typeof sessionCostProjection>[1];
+    overheads?: Parameters<typeof sessionCostProjection>[2];
     captured?: Parameters<typeof sessionCostProjection>[3];
-    // The fact the fixture holds, read from the built projection.
-    holds?: (built: Projection) => boolean | undefined;
+    // The fixture prices its parts and its cache expiries with `fixedPrice`.
+    fixed?: true;
+    // The fact the fixture holds, read from the built projection or from the one built on read.
+    holds?: (built: Projection, onRead: Projection) => boolean | undefined;
   }[] = [
     {
       name: 'tools and delegated scopes',
@@ -6992,7 +7004,8 @@ test('a session cost form built on read equals the built form', () => {
     },
     {
       name: 'a cache-write warning',
-      // 200M 5-minute cache writes stay over the $5 floor at any rate above 2.5 cents per million.
+      // At the fixed price the 200M 5-minute cache writes cost $200, over the warning's $5 floor.
+      fixed: true,
       parts: [
         main(),
         child('heavy', {
@@ -7009,6 +7022,9 @@ test('a session cost form built on read equals the built form', () => {
     },
     {
       name: 'a wait warning',
+      // At the fixed price the waits cost $2.20 of the main agent's $2.64. That is over the
+      // warning's $1 floor and its 20% share.
+      fixed: true,
       parts: [codex],
       holds: (built) => built.stats[0].warnings?.some((warning) => warning.scope === 'wait'),
     },
@@ -7041,6 +7057,30 @@ test('a session cost form built on read equals the built form', () => {
       holds: (built) => toolsTab(built),
     },
     {
+      name: 'a request without a tool result under half a cent',
+      parts: [
+        recorded(0.004, {
+          usage: tokenUsage({ requests: 3, input: 1_000, output: 100 }),
+          tools: { requests: 2, kinds: {} },
+        }),
+        child(undefined, { recordedCost: 1, costBasis: 'list' }),
+      ],
+      holds: (built) => toolRows(built).some((row) => row.label === 'No tool result'),
+    },
+    {
+      name: 'a tool kind under half a cent',
+      parts: [
+        recorded(0.004, {
+          tools: {
+            requests: 2,
+            kinds: { search: { requests: 2, usage: tokenUsage({ requests: 2, input: 1_000, output: 100 }) } },
+          },
+        }),
+        child(undefined, { recordedCost: 1, costBasis: 'list' }),
+      ],
+      holds: (built) => toolsTab(built),
+    },
+    {
       name: 'a cached input reads row at $0',
       parts: [main({ usage: tokenUsage({ requests: 3, input: 40_000, output: 4_000 }) })],
       holds: (built) =>
@@ -7056,25 +7096,57 @@ test('a session cost form built on read equals the built form', () => {
       },
     },
     {
+      name: 'model labels and a priced cache expiry',
+      // At the fixed price the expiry resends 2M input tokens for $2.00, against $0.20 for a cache
+      // read of them. The $1.80 it adds is over the warning's $1 floor.
+      fixed: true,
+      parts: [main()],
+      overheads: { labels, expiry: sidedExpiry(2_000_000) },
+      holds: (_built, onRead) => {
+        const form = onRead.stats[0].detailList?.cost;
+        return (
+          form?.warnings.some((warning) => warning.title === CACHE_EXPIRY_COST_ADDED_HINT) &&
+          form.sections[0].detail === 'Sonnet Listed'
+        );
+      },
+    },
+    {
       name: 'a session with no cost form',
       parts: [recorded(2)],
-      holds: (built) => !('cost' in built.stats[0].detailList!),
+      holds: (built, onRead) =>
+        !Object.hasOwn(built.stats[0].detailList!, 'cost') && !Object.hasOwn(onRead.stats[0].detailList!, 'cost'),
     },
   ];
-  for (const { name, parts, coverage, captured, holds } of cases) {
-    const built = sessionCostProjection(parts, coverage, { quotedAt, costForm: 'built' }, captured);
-    const onRead = sessionCostProjection(parts, coverage, { quotedAt, costForm: 'onRead' }, captured);
-    const chip = onRead.stats[0];
-    assert.equal(chip.detail, built.stats[0].detail, `${name}: the detail text`);
-    assert.equal(chip.name, built.stats[0].name, `${name}: the name`);
-    const form = () => Object.getOwnPropertyDescriptor(chip.detailList, 'cost');
-    const formed = 'cost' in built.stats[0].detailList!;
-    assert.equal(typeof form()?.get, formed ? 'function' : 'undefined', `${name}: the form waits for its read`);
-    assert.equal(JSON.stringify(onRead), JSON.stringify(built), `${name}: the projection`);
-    if (formed) {
-      assert.ok(form()?.enumerable && 'value' in form()!, `${name}: the read keeps the form`);
+  for (const { name, parts, coverage, overheads, captured, fixed, holds } of cases) {
+    const prices = fixed
+      ? [
+          vi.spyOn(pricing, 'estimateCost').mockImplementation(fixedPrice),
+          vi.spyOn(projectspend, 'publicProjectSpendPrice').mockImplementation((bucket) => ({
+            dollars: fixedPrice(bucket.usage),
+            source: 'fixed price',
+            effectiveDate: null,
+            estimated: true,
+            provenance: 'public',
+          })),
+        ]
+      : [];
+    try {
+      const built = sessionCostProjection(parts, coverage, { ...overheads, quotedAt, costForm: 'built' }, captured);
+      const onRead = sessionCostProjection(parts, coverage, { ...overheads, quotedAt, costForm: 'onRead' }, captured);
+      const chip = onRead.stats[0];
+      assert.equal(chip.detail, built.stats[0].detail, `${name}: the detail text`);
+      assert.equal(chip.name, built.stats[0].name, `${name}: the name`);
+      const form = () => Object.getOwnPropertyDescriptor(chip.detailList, 'cost');
+      const formed = 'cost' in built.stats[0].detailList!;
+      assert.equal(typeof form()?.get, formed ? 'function' : 'undefined', `${name}: the form waits for its read`);
+      assert.equal(JSON.stringify(onRead), JSON.stringify(built), `${name}: the projection`);
+      if (formed) {
+        assert.ok(form()?.enumerable && 'value' in form()!, `${name}: the read keeps the form`);
+      }
+      assert.ok(!holds || holds(built, onRead) === true, `${name}: the fixture holds what its name says`);
+    } finally {
+      for (const price of prices) price.mockRestore();
     }
-    assert.ok(!holds || holds(built) === true, `${name}: the fixture holds what its name says`);
   }
   // A list frozen before its first read keeps the form that the read builds.
   const frozenParts = [main({ tools: kinds(2) }), child('a')];

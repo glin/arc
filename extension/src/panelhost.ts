@@ -15067,8 +15067,8 @@ export class PanelProvider implements vscode.Disposable {
             ),
           ];
           const contextDetail = sessionCompactionContextDetail(cache?.compactions ?? []);
-          // The cost projection is the step that reads the model display names. Only the heading
-          // popover of a shown session reads the cost form, so the projection builds it on read.
+          // The cost projection is the step that reads the model display names. A post carries the
+          // cost form of a shown session only, and the projection builds that form at its first read.
           const lifetime = (labels: ModelLabels | undefined): SessionLifetimeFigures => {
             const cost = sessionCostProjection(parts, covered, {
               compactionCount: turns?.compactionCount ?? null,
