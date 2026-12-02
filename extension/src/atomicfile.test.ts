@@ -137,6 +137,54 @@ test('a whole read gives the text when its size reading throws or its observer t
   assert.equal(observed, 1);
 });
 
+// The text of a whole read of `file`, or the error that it threw, while each close closes the descriptor and then throws.
+function readWithFailingClose(file: string, observe: (bytes: number) => void): { result: unknown; closes: number } {
+  const realClose = fs.closeSync;
+  const close = vi.spyOn(fs, 'closeSync').mockImplementation((descriptor) => {
+    realClose(descriptor);
+    throw Object.assign(new Error('close failed'), { code: 'EIO' });
+  });
+  try {
+    try {
+      return { result: readTextWithSize(file, observe), closes: close.mock.calls.length };
+    } catch (error) {
+      return { result: error, closes: close.mock.calls.length };
+    }
+  } finally {
+    close.mockRestore();
+  }
+}
+
+test('a whole read keeps its text and passes its size once when the close throws', () => {
+  const file = path.join(dir(), 'store.json');
+  const text = '{"name":"café"}';
+  fs.writeFileSync(file, text, 'utf8');
+  const sizes: number[] = [];
+  const { result, closes } = readWithFailingClose(file, (bytes) => sizes.push(bytes));
+  assert.equal(result, text, 'a close that threw lost the text');
+  assert.deepEqual(sizes, [Buffer.byteLength(text)], 'the observer did not run once with the size');
+  assert.equal(closes, 1, 'the read did not close its descriptor once');
+});
+
+test('a whole read throws the error of its read and passes no size when the read and the close throw', () => {
+  const file = path.join(dir(), 'store.json');
+  fs.writeFileSync(file, '{"name":"café"}', 'utf8');
+  const readError = Object.assign(new Error('read failed'), { code: 'EISDIR' });
+  const readText = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+    throw readError;
+  });
+  const sizes: number[] = [];
+  let outcome: { result: unknown; closes: number };
+  try {
+    outcome = readWithFailingClose(file, (bytes) => sizes.push(bytes));
+  } finally {
+    readText.mockRestore();
+  }
+  assert.equal(outcome.result, readError, 'a close that threw replaced the error of the read');
+  assert.deepEqual(sizes, [], 'a read that threw called the observer');
+  assert.equal(outcome.closes, 1, 'a read that threw did not close its descriptor once');
+});
+
 test('a write clears the temporaries an earlier write in this process left behind', () => {
   const folder = dir();
   const target = path.join(folder, 'store.json');
