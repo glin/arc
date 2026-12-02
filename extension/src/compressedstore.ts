@@ -112,6 +112,13 @@ export interface CompressedPollItem {
   position?: CompressedStorePosition;
 }
 
+// What one poll read. `bytes` adds the complete lines that the poll consumed. `records` adds the lines among them that
+// parse as entries of a readable version and that the follower does not reject as malformed.
+export interface CompressedPollTally {
+  bytes: number;
+  records: number;
+}
+
 // The item of one entry. The caller passes the length of the stored line, so only the display entry serializes.
 export function compressedPollItem(
   entry: CompressedFactEntry,
@@ -761,8 +768,6 @@ export class CompressedStoreFollower {
   private readonly seeds = new Map<string, CompressedEntrySeed>();
   // The bytes every poll read so far, without the version probe of a new file.
   bytesRead = 0;
-  // The lines every poll read so far that parse as an entry of a readable version.
-  recordsRead = 0;
 
   constructor(
     readonly directory: string,
@@ -800,21 +805,22 @@ export class CompressedStoreFollower {
   }
 
   // The entries that are new or changed since the last poll, in display form. The follower keeps no full entry after
-  // the read of its line.
-  async poll(): Promise<CompressedPollItem[]> {
+  // the read of its line. `tally` adds what this poll reads, also when another poll of the follower runs in its yields.
+  async poll(tally?: CompressedPollTally): Promise<CompressedPollItem[]> {
     const names = listDirectory(this.directory);
     const view = storeView(this.directory, names);
     const present = new Set(names);
     for (const name of this.consumed.keys()) if (!present.has(name)) this.consumed.delete(name);
     const changed = new Map<string, CompressedPollItem>();
     for (const input of view.inputs) {
-      if (this.readInput(input, changed)) await this.yieldStep();
+      if (this.readInput(input, changed, tally)) await this.yieldStep();
     }
     return [...changed.values()];
   }
 
-  // True when the input had new bytes.
-  private readInput(input: StoreName, changed: Map<string, CompressedPollItem>): boolean {
+  // True when the input had new bytes. The tally gets the bytes up to the offset that the read reached, also when the
+  // read throws, so it never holds a record without its bytes.
+  private readInput(input: StoreName, changed: Map<string, CompressedPollItem>, tally?: CompressedPollTally): boolean {
     const file = path.join(this.directory, input.name);
     let size: number;
     try {
@@ -832,6 +838,7 @@ export class CompressedStoreFollower {
     }
     if (size <= consumed) return false;
     let end = consumed;
+    let records = 0;
     try {
       this.bytesRead += eachLine(
         file,
@@ -839,8 +846,7 @@ export class CompressedStoreFollower {
           end = offset + line.length + 1;
           const entry = parseEntry(line.toString('utf8'));
           if (!entry || !readableFactsVersion(entry.factsVersion)) return;
-          this.recordsRead++;
-          this.rank(entry, line.length, input, offset, changed);
+          if (this.rank(entry, line.length, input, offset, changed)) records++;
         },
         openForRead,
         consumed,
@@ -849,18 +855,22 @@ export class CompressedStoreFollower {
       // The file went away. The next listing no longer names it.
     }
     this.consumed.set(input.name, end);
+    if (tally) {
+      tally.bytes += end - consumed;
+      tally.records += records;
+    }
     return true;
   }
 
   // A winning line with a new mark becomes a poll item before the follower records its mark and seed. `fullBytes` is
-  // the length of the line without its line break.
+  // the length of the line without its line break. False for a line that counts as malformed.
   private rank(
     entry: CompressedFactEntry,
     fullBytes: number,
     input: StoreName,
     offset: number,
     changed: Map<string, CompressedPollItem>,
-  ): void {
+  ): boolean {
     const ranked: RankedEntry = {
       entry: rankFields(entry),
       epoch: input.epoch,
@@ -870,7 +880,7 @@ export class CompressedStoreFollower {
       seq: input.seq,
     };
     const held = this.best.get(entry.file);
-    if (held && compareRankedEntries(ranked, held.ranked, this.statOf(entry.file)) <= 0) return;
+    if (held && compareRankedEntries(ranked, held.ranked, this.statOf(entry.file)) <= 0) return true;
     const mark = compressedEntryMark(entry);
     const position = { epoch: input.epoch, token: input.token, seq: input.seq, offset };
     let item: CompressedPollItem | null = null;
@@ -879,7 +889,7 @@ export class CompressedStoreFollower {
         item = compressedPollItem(entry, fullBytes, position);
       } catch (error) {
         // A line nested too deep to serialize counts as malformed. Any other error leaves the read.
-        if (tooDeepToSerialize(error)) return;
+        if (tooDeepToSerialize(error)) return false;
         throw error;
       }
     }
@@ -892,6 +902,7 @@ export class CompressedStoreFollower {
       const pending = changed.get(entry.file);
       if (pending) pending.position = position;
     }
+    return true;
   }
 }
 
