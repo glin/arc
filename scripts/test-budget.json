@@ -99,7 +99,7 @@
       "margin": 64
     },
     "heldSessionRows": {
-      "reason": "The serialized session list rows that the host held for the last payload.",
+      "reason": "The input values and the session list row object of each listed session, which the host keeps to reuse the row for the next payload.",
       "budget": 384,
       "margin": 64
     },
@@ -129,7 +129,7 @@
       "margin": 64
     },
     "sessionSpendSourceIndex": {
-      "reason": "The spend sources by session, file and project.",
+      "reason": "The spend sources and two comparison strings: the key of the inputs and the print of the sources, each with a line for each spend source.",
       "budget": 498,
       "margin": 64
     },
