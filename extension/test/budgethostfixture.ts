@@ -379,23 +379,31 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
           };
           setImmediate(check);
         });
+  // True when no started call, worker request, refresh, Codex priming or poll runs.
+  const idle = () => {
+    const state = options.coverage ? { pendingCount: worker.pending.size, active: [] } : worker.snapshot();
+    if (state.pendingCount || state.active.length || provider.refreshController || provider.pendingRefresh)
+      return false;
+    return !provider.codexPriming && !provider.pollInFlight;
+  };
   // Waits for the host to go idle, then moves the clock a fixed distance, so every timer fires at one point of the script.
-  // With a `deadline`, it throws and names what still runs once real time passes it.
+  // With a `deadline`, it throws and names what still runs once real time passes it. It then also waits until the work
+  // that the last move started ends, with no further move.
   const settle = async (deadline?: bigint) => {
     const stepMs = 200;
-    for (let advanced = 0; advanced < 10;) {
+    for (let advanced = 0; ;) {
       checkDeadline(deadline);
       await new Promise((resolve) => setImmediate(resolve));
       if (started.length) {
         await within(Promise.all(started.splice(0)), deadline);
         continue;
       }
-      const state = options.coverage ? { pendingCount: worker.pending.size, active: [] } : worker.snapshot();
-      if (state.pendingCount || state.active.length || provider.refreshController || provider.pendingRefresh) continue;
-      if (provider.codexPriming || provider.pollInFlight) continue;
+      if (!idle()) continue;
+      if (advanced === 10) return;
       vi.advanceTimersByTime(stepMs);
       // Discovery can take many passes, and each pass waits on one zero-length timer. Only quiet time counts.
       if (!provider.dispatchDiscoveryPending && !provider.dispatchSpendPending) advanced++;
+      if (advanced === 10 && deadline === undefined) return;
     }
   };
   return {
