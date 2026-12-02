@@ -109,7 +109,7 @@ let modules: {
   normalizeFsPath: (file: string) => string;
   POLL_BACKSTOP_WALK_MS: number;
   BUDGET_CLOCK: number;
-  rootNormalizer: (root: string) => (text: string) => string;
+  rootNormalizer: (root: string, platform?: NodeJS.Platform) => (text: string) => string;
 };
 let workspace: BudgetWorkspace;
 let workerSource: (home: string, clock?: string) => string;
@@ -344,13 +344,50 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
     onDidChangeVisibility: () => disposable,
     onDidDispose: () => disposable,
   });
+  // Throws once real time passes `deadline`, a `process.hrtime.bigint()` reading that fake timers leave alone.
+  const checkDeadline = (deadline: bigint | undefined) => {
+    if (deadline === undefined || process.hrtime.bigint() <= deadline) return;
+    const state = worker.snapshot();
+    throw new Error(
+      `The host did not settle before its deadline: worker requests ${JSON.stringify(state.active.map((request: { kind: string }) => request.kind))} of ${state.pendingCount} pending, refreshController ${Boolean(provider.refreshController)}, pendingRefresh ${Boolean(provider.pendingRefresh)}, codexPriming ${Boolean(provider.codexPriming)}, pollInFlight ${Boolean(provider.pollInFlight)}.`,
+    );
+  };
+  // Awaits `work`, and rejects once real time passes `deadline` while it still runs.
+  const within = (work: Promise<unknown>, deadline: bigint | undefined) =>
+    deadline === undefined
+      ? work
+      : new Promise((resolve, reject) => {
+          let ended = false;
+          work.then(
+            (value) => {
+              ended = true;
+              resolve(value);
+            },
+            (error) => {
+              ended = true;
+              reject(error);
+            },
+          );
+          const check = () => {
+            if (ended) return;
+            try {
+              checkDeadline(deadline);
+              setImmediate(check);
+            } catch (error) {
+              reject(error);
+            }
+          };
+          setImmediate(check);
+        });
   // Waits for the host to go idle, then moves the clock a fixed distance, so every timer fires at one point of the script.
-  const settle = async () => {
+  // With a `deadline`, it throws and names what still runs once real time passes it.
+  const settle = async (deadline?: bigint) => {
     const stepMs = 200;
     for (let advanced = 0; advanced < 10;) {
+      checkDeadline(deadline);
       await new Promise((resolve) => setImmediate(resolve));
       if (started.length) {
-        await Promise.all(started.splice(0));
+        await within(Promise.all(started.splice(0)), deadline);
         continue;
       }
       const state = options.coverage ? { pendingCount: worker.pending.size, active: [] } : worker.snapshot();
@@ -379,86 +416,156 @@ function replaceWorkspace(next: BudgetWorkspace): BudgetWorkspace {
   return previous;
 }
 
-// The JSON bytes of each own field of the provider, with each spelling of `root` as one token. Map and Set contents
-// count as arrays and a BigInt as a string. Every finite number writes as 0, so a clock value, a duration or a heap
-// reading moves no byte, while a collection that grows adds bytes. A repeated object of one field writes as "[seen]".
-// A field that throws joins `failures` with its error.
-function hostFieldBytes(provider: object, root: string): { bytes: Record<string, number>; failures: string[] } {
-  const normalize = modules.rootNormalizer(root);
-  const bytes: Record<string, number> = {};
+interface HostSample {
+  // JSON bytes by field name.
+  bytes: Record<string, number>;
+  // The distinct objects that all fields reach together.
+  objects: number;
+  failures: string[];
+}
+
+// The JSON bytes of each own data field of the provider, with each spelling of `root` as one token. `Reflect.ownKeys`
+// lists the fields, so a field that is not enumerable counts, and a symbol key counts under its description. An
+// accessor field counts nothing, and its getter never runs. Nested values follow `JSON.stringify`, with these changes.
+// Map and Set contents count as arrays and a BigInt as a string. Every finite number writes as 0, so a clock value, a
+// duration or a heap reading moves no byte, while a collection that grows adds bytes. A value with a `toJSON` method,
+// other than a Date, writes its own enumerable properties, so a custom serializer hides nothing. A Date writes as its
+// text. Each run of backslashes in a string becomes one `/`, and then the root spellings in that string become tokens.
+// The nesting depth of an encoded path and the separators of the root then move no byte. The whole text takes the root
+// replacement again, which covers object keys. A repeated object of one field writes as "[seen]". A field that throws
+// joins `failures`.
+// `objects` counts the distinct objects that all fields reach together. The count walks the fields in name order with
+// one set, so a field that holds copies of the objects of another field adds objects. Map and Set contents count as
+// they serialize, and the provider itself counts nothing.
+function hostFieldBytes(provider: object, root: string, platform: NodeJS.Platform = process.platform): HostSample {
+  const normalize = modules.rootNormalizer(root, platform);
+  const bytes: Record<string, number> = Object.create(null);
   const failures: string[] = [];
-  for (const name of Object.keys(provider)) {
+  const reached = new WeakSet();
+  // The entry pairs that the Map conversion builds. They are not objects of the provider.
+  const built = new WeakSet();
+  let objects = 0;
+  const fields = Reflect.ownKeys(provider)
+    .flatMap((key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(provider, key)!;
+      if (!('value' in descriptor)) return [];
+      return [{ name: typeof key === 'symbol' ? (key.description ?? '') : key, value: descriptor.value as unknown }];
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const { name, value } of fields) {
+    if (Object.hasOwn(bytes, name)) {
+      failures.push(`${name}: two provider fields take this name`);
+      continue;
+    }
     const seen = new WeakSet();
     try {
-      const text = JSON.stringify((provider as Record<string, unknown>)[name], (_key, value: unknown) => {
-        if (value === provider) return undefined;
-        if (typeof value === 'bigint') return value.toString();
-        if (typeof value === 'number') return Number.isFinite(value) ? 0 : value;
-        if (value && typeof value === 'object') {
-          if (seen.has(value)) return '[seen]';
-          seen.add(value);
-          if (value instanceof Map || value instanceof Set) return [...value];
+      const text = JSON.stringify(value, function (this: object, key: string, serialized: unknown) {
+        // JSON.stringify calls `toJSON` before the replacer, so the original value comes from its holder.
+        const held = Object.getOwnPropertyDescriptor(this, key);
+        const original: unknown = held && 'value' in held ? held.value : serialized;
+        if (original === provider) return undefined;
+        if (original && typeof original === 'object') {
+          if (seen.has(original)) return '[seen]';
+          seen.add(original);
+          if (!built.has(original) && !reached.has(original)) {
+            reached.add(original);
+            objects++;
+          }
+          if (original instanceof Map) {
+            const pairs = [...original];
+            for (const pair of pairs) built.add(pair);
+            return pairs;
+          }
+          if (original instanceof Set) return [...original];
+          if (!(original instanceof Date) && typeof (original as { toJSON?: unknown }).toJSON === 'function')
+            return { ...original };
         }
-        return value;
+        if (typeof serialized === 'bigint') return serialized.toString();
+        if (typeof serialized === 'number') return Number.isFinite(serialized) ? 0 : serialized;
+        if (typeof serialized === 'string') {
+          const forward = serialized.replace(/\\+/g, '/');
+          return forward.includes('/') ? normalize(forward) : forward;
+        }
+        return serialized;
       });
       bytes[name] = text === undefined ? 0 : Buffer.byteLength(normalize(text));
     } catch (error) {
       failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { bytes, failures };
+  return { bytes, objects, failures };
 }
 
 interface HostBytesRow {
   reason: string;
   budget?: number;
   margin?: number;
+  // What the row counts, when it counts no bytes.
+  unit?: string;
   excluded?: true;
 }
 
 // A field above this many bytes for each added session needs a row.
 const HOST_BYTES_FLOOR = 64;
 const HOST_BYTES_TOTAL = 'all fields';
+const HOST_OBJECTS = 'distinct objects';
+// The object count holds to within half an object between runs, so one more object for each session fails.
+const HOST_OBJECTS_MARGIN = 0.5;
 
-// The bytes for each added session of each field and of the sum of the fields that no row excludes.
+// The bytes for each added session of each field and of the sum of the fields that no row excludes, and the distinct
+// objects for each added session. A provider field with the name of the sum or of the object count fails.
 function hostBytesGrowth(
-  low: Record<string, number>,
-  high: Record<string, number>,
+  low: Pick<HostSample, 'bytes' | 'objects'>,
+  high: Pick<HostSample, 'bytes' | 'objects'>,
   added: number,
   rows: Record<string, HostBytesRow>,
 ): Record<string, number> {
-  const growth: Record<string, number> = {};
+  const growth: Record<string, number> = Object.create(null);
+  const read = (table: Record<string, number>, name: string) => (Object.hasOwn(table, name) ? table[name] : 0);
   let total = 0;
-  for (const name of new Set([...Object.keys(low), ...Object.keys(high)])) {
-    growth[name] = ((high[name] ?? 0) - (low[name] ?? 0)) / added;
-    if (!rows[name]?.excluded) total += growth[name];
+  for (const name of new Set([...Object.keys(low.bytes), ...Object.keys(high.bytes)])) {
+    assert.ok(
+      name !== HOST_BYTES_TOTAL && name !== HOST_OBJECTS,
+      `The provider field "${name}" takes the name of a host bytes total row. Rename the field.`,
+    );
+    growth[name] = (read(high.bytes, name) - read(low.bytes, name)) / added;
+    if (!(Object.hasOwn(rows, name) && rows[name].excluded)) total += growth[name];
   }
   growth[HOST_BYTES_TOTAL] = total;
+  growth[HOST_OBJECTS] = (high.objects - low.objects) / added;
   return growth;
 }
 
-// Names each field above its row, each field above the floor with no row, and each row that no field measures.
+const countable = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+// Names each row without a usable budget and margin, each field above its row, each field above the floor with no row,
+// and each row that no field measures.
 function outsideHostBytes(growth: Record<string, number>, rows: Record<string, HostBytesRow>): string[] {
   const failures: string[] = [];
-  for (const [name, row] of Object.entries(rows))
-    if (growth[name] === undefined)
+  for (const [name, row] of Object.entries(rows)) {
+    if (!Object.hasOwn(growth, name))
       failures.push(
         `Host bytes row "${name}": no provider field measures it. The row says: ${row.reason} If the field was renamed or removed, rename or delete the row in scripts/test-budget.json.`,
       );
+    else if (!row.excluded && !(countable(row.budget) && countable(row.margin)))
+      failures.push(
+        `Host bytes row "${name}": its budget ${row.budget} or margin ${row.margin} is not a number of 0 or more. Run the case with ARC_UPDATE_HOST_BYTES=1 to record both.`,
+      );
+  }
   for (const [name, bytes] of Object.entries(growth)) {
-    const row = rows[name];
     const measured = Number(bytes.toFixed(2));
-    if (!row) {
+    if (!Object.hasOwn(rows, name)) {
       if (bytes > HOST_BYTES_FLOOR)
         failures.push(
           `Field ${name}: ${measured} bytes for each added session, above the floor of ${HOST_BYTES_FLOOR} with no row in scripts/test-budget.json. The field keeps a copy for each session. If the copy is intended, add a row with a reason. If it is not intended, find the cause.`,
         );
       continue;
     }
-    if (row.excluded) continue;
+    const row = rows[name];
+    if (row.excluded || !countable(row.budget) || !countable(row.margin)) continue;
     if (bytes > row.budget! + row.margin!)
       failures.push(
-        `Field ${name}: ${measured} bytes for each added session, row "${name}" records ${row.budget} with margin ${row.margin}. The row says: ${row.reason} If the growth is intended, raise the row with a reason. If it is not intended, find the cause.`,
+        `Field ${name}: ${measured} ${row.unit ?? 'bytes'} for each added session, row "${name}" records ${row.budget} with margin ${row.margin}. The row says: ${row.reason} If the growth is intended, raise the row with a reason. If it is not intended, find the cause.`,
       );
   }
   return failures;
@@ -638,5 +745,7 @@ export {
   hostBytesGrowth,
   outsideHostBytes,
   HOST_BYTES_FLOOR,
+  HOST_OBJECTS,
+  HOST_OBJECTS_MARGIN,
 };
-export type { Counts, BudgetRow, HostBytesRow };
+export type { Counts, BudgetRow, HostBytesRow, HostSample };
