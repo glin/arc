@@ -344,9 +344,21 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
     onDidChangeVisibility: () => disposable,
     onDidDispose: () => disposable,
   });
-  // Throws once real time passes `deadline`, a `process.hrtime.bigint()` reading that fake timers leave alone.
-  const checkDeadline = (deadline: bigint | undefined) => {
+  // True when no worker request, refresh, Codex priming or poll runs.
+  const idle = () => {
+    const state = options.coverage ? { pendingCount: worker.pending.size, active: [] } : worker.snapshot();
+    if (state.pendingCount || state.active.length || provider.refreshController || provider.pendingRefresh)
+      return false;
+    return !provider.codexPriming && !provider.pollInFlight;
+  };
+  // Throws once real time passes `deadline`, a `process.hrtime.bigint()` reading that fake timers leave alone. `waiting`
+  // is true while the settle awaits started calls. The error names the work that still runs, or says that none runs.
+  const checkDeadline = (deadline: bigint | undefined, waiting = false) => {
     if (deadline === undefined || process.hrtime.bigint() <= deadline) return;
+    if (!waiting && !started.length && idle())
+      throw new Error(
+        'The host passed its deadline with no work running: no started call, worker request, refresh, Codex priming or poll runs.',
+      );
     const state = worker.snapshot();
     throw new Error(
       `The host did not settle before its deadline: worker requests ${JSON.stringify(state.active.map((request: { kind: string }) => request.kind))} of ${state.pendingCount} pending, refreshController ${Boolean(provider.refreshController)}, pendingRefresh ${Boolean(provider.pendingRefresh)}, codexPriming ${Boolean(provider.codexPriming)}, pollInFlight ${Boolean(provider.pollInFlight)}.`,
@@ -371,7 +383,7 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
           const check = () => {
             if (ended) return;
             try {
-              checkDeadline(deadline);
+              checkDeadline(deadline, true);
               setImmediate(check);
             } catch (error) {
               reject(error);
@@ -379,16 +391,9 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
           };
           setImmediate(check);
         });
-  // True when no started call, worker request, refresh, Codex priming or poll runs.
-  const idle = () => {
-    const state = options.coverage ? { pendingCount: worker.pending.size, active: [] } : worker.snapshot();
-    if (state.pendingCount || state.active.length || provider.refreshController || provider.pendingRefresh)
-      return false;
-    return !provider.codexPriming && !provider.pollInFlight;
-  };
   // Waits for the host to go idle, then moves the clock a fixed distance, so every timer fires at one point of the script.
-  // With a `deadline`, it throws and names what still runs once real time passes it, also right before it returns. It
-  // then also waits until the work that the last move started ends, with no further move.
+  // With a `deadline`, it throws once real time passes it, also right before it returns. Its error names what still runs,
+  // or says that none runs. It then also waits until the work that the last move started ends, with no further move.
   const settle = async (deadline?: bigint) => {
     const stepMs = 200;
     for (let advanced = 0; ;) {
@@ -414,6 +419,7 @@ function activate(options: { stubReadPasses: boolean; coverage?: boolean; worker
     worker,
     posts,
     settle,
+    idle,
     started,
     recordPosts,
     receive: (message: unknown) => receive(message),
