@@ -13259,6 +13259,28 @@ test('the record of starting a session outlives the window', () => {
   );
 });
 
+// The panel host's one `walkedSessions` variable statement. The parser skips comments, so only live code reaches the pattern.
+function walkedSessionsStatement(): string {
+  const found = sourceNodes(
+    panelHostSource,
+    (node) =>
+      ts.isVariableStatement(node) &&
+      node.declarationList.declarations.some(
+        (declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === 'walkedSessions',
+      ),
+  );
+  assert.equal(
+    found.length,
+    1,
+    'panelhost.ts does not declare one walkedSessions variable, so the guard cannot read it',
+  );
+  return found[0];
+}
+
+// The whole catalog order statement, in the expression form or in the block form with `return` and the sort on one line.
+const WALKED_SESSIONS_ORDER =
+  /^const walkedSessions = build\('order', \(\) =>\s*(?:\{\s*return[ \t]+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);$/;
+
 test('a session joins the list only once a human has prompted it, and the cut stays cheap', () => {
   // Filter Claude sessions by human-prompt presence before combining the session catalog.
   sourceMatch(
@@ -13266,11 +13288,7 @@ test('a session joins the list only once a human has prompted it, and the cut st
     /const listed = deferHumanPrompts \? claude : claude\.filter\(\(s\) => this\.hasHumanPrompt\(s, true\)\);/,
     'the peer-wake sessions still join the list',
   );
-  sourceMatch(
-    panelHostSource,
-    /const walkedSessions = build\('order', \(\) =>\s*(?:\{\s*return\s+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);/,
-    'the filtered list is not what the panel merges',
-  );
+  assert.match(walkedSessionsStatement(), WALKED_SESSIONS_ORDER, 'the filtered list is not what the panel merges');
   sourceMatch(
     panelHostSource,
     /this\.catalog = \{ folders: folderPrint, sessions: walkedSessions \};[\s\S]{0,80}return walkedSessions;/,
@@ -13580,9 +13598,15 @@ test('both agents reach one list, and each session is read and named by its own 
     'startup creates a draft before the reader presses New',
   );
   // Match the combined catalog through its return statement.
-  sourceMatch(
-    merge,
-    /const walkedSessions = build\('order', \(\) =>\s*(?:\{\s*return\s+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);[\s\S]*return walkedSessions;/,
+  const order = walkedSessionsStatement();
+  const orderAt = merge.indexOf(order);
+  assert.match(
+    order,
+    WALKED_SESSIONS_ORDER,
+    'what the panel gets back is not both lists in one order, whatever was listed above it',
+  );
+  assert.ok(
+    orderAt >= 0 && /return walkedSessions;/.test(merge.slice(orderAt + order.length)),
     'what the panel gets back is not both lists in one order, whatever was listed above it',
   );
   // Retain rollout metadata and trim its cache against walked files.
@@ -26550,9 +26574,9 @@ test('the rail is reworded when work starts or stops, and not on every event', (
 
 test('activity changes leave the rail order alone while a host remains open', () => {
   // The catalog orders by activity, while the session list reconciles its displayed order separately.
-  sourceMatch(
-    panelHostSource,
-    /const walkedSessions = build\('order', \(\) =>\s*(?:\{\s*return\s+)?orderSessionCatalog\(\s*\[\s*\.\.\.listed,\s*\.\.\.this\.claudeChildren,\s*\.\.\.codex,?\s*\],\s*\(session\) => this\.activityFor\(session\),?\s*\)(?:;?\s*\})?,?\s*\);/,
+  assert.match(
+    walkedSessionsStatement(),
+    WALKED_SESSIONS_ORDER,
     'the stable rail order replaced the recency order used outside the rail',
   );
   // Reused catalogs also order by the current activity reading.
