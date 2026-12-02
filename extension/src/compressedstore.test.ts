@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import defaultFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { test, vi } from 'vitest';
@@ -1150,23 +1151,141 @@ test('a stepped read of the store yields after every file', async () => {
   assert.ok(yields >= 3, `${yields} yields across 3 files`);
 });
 
+// Fails with `message` when `wait` has not settled within four seconds.
+function within<T>(wait: Promise<T>, message: string): Promise<T> {
+  const signal = AbortSignal.timeout(4_000);
+  return Promise.race([
+    wait,
+    new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(new assert.AssertionError({ message })), { once: true }),
+    ),
+  ]);
+}
+
+const factLine = (name: string) => `${JSON.stringify(entry(name))}\n`;
+
 test('a follower counts the lines of each poll that parse as entries, and a malformed line adds none', async () => {
   const { directory } = storeFixture('store-follow-records');
   const segment = path.join(directory, 'segment-1-t-1');
-  const line = (name: string) => `${JSON.stringify(entry(name))}\n`;
-  fs.writeFileSync(segment, `${line('a.jsonl.zst')}{"file": "broken\n${line('b.jsonl.zst')}`);
+  const first = `${factLine('a.jsonl.zst')}{"file": "broken\n${factLine('b.jsonl.zst')}`;
+  fs.writeFileSync(segment, first);
   const follower = new CompressedStoreFollower(
     directory,
     () => null,
     async () => {},
   );
-  await follower.poll();
-  assert.equal(follower.recordsRead, 2, 'the first poll counted another number of entries');
-  fs.appendFileSync(segment, `${line('c.jsonl.zst')}not an entry\n`);
-  await follower.poll();
-  assert.equal(follower.recordsRead, 3, 'the poll after an append counted another number of entries');
-  await follower.poll();
-  assert.equal(follower.recordsRead, 3, 'a poll with no appended bytes counted an entry');
+  const counted = async () => {
+    const tally = { bytes: 0, records: 0 };
+    await within(follower.poll(tally), 'the poll never ended');
+    return tally;
+  };
+  assert.deepEqual(
+    await counted(),
+    { bytes: Buffer.byteLength(first), records: 2 },
+    'the first poll counted another number of entries',
+  );
+  const appended = `${factLine('c.jsonl.zst')}not an entry\n`;
+  fs.appendFileSync(segment, appended);
+  assert.deepEqual(
+    await counted(),
+    { bytes: Buffer.byteLength(appended), records: 1 },
+    'the poll after an append counted another number of entries',
+  );
+  assert.deepEqual(await counted(), { bytes: 0, records: 0 }, 'a poll with no appended bytes counted an entry');
+});
+
+test('two polls of one follower that overlap each count only the lines that they consumed', async () => {
+  const { directory } = storeFixture('store-follow-overlap');
+  fs.writeFileSync(path.join(directory, 'segment-1-t-1'), `${factLine('a.jsonl.zst')}${factLine('b.jsonl.zst')}`);
+  fs.writeFileSync(path.join(directory, 'segment-1-t-2'), factLine('c.jsonl.zst'));
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let yields = 0;
+  // The first yield holds the first poll after its first input, so the second poll reads the other input in that wait.
+  const follower = new CompressedStoreFollower(
+    directory,
+    () => null,
+    async () => {
+      if (yields++ === 0) await held;
+    },
+  );
+  const load = { bytes: 0, records: 0 };
+  const follow = { bytes: 0, records: 0 };
+  try {
+    const loading = follower.poll(load);
+    assert.equal(yields, 1, 'the first poll did not wait in its yield');
+    const followed = (await within(follower.poll(follow), 'the second poll never ended')).map(
+      (item) => item.entry.file,
+    );
+    release();
+    const loaded = (await within(loading, 'the first poll never ended')).map((item) => item.entry.file);
+    assert.ok(loaded.length > 0 && followed.length > 0, `the polls did not overlap: ${loaded} and ${followed}`);
+    const bytesOf = (files: string[]) => files.reduce((sum, file) => sum + Buffer.byteLength(factLine(file)), 0);
+    assert.deepEqual(
+      [load, follow],
+      [
+        { bytes: bytesOf(loaded), records: loaded.length },
+        { bytes: bytesOf(followed), records: followed.length },
+      ],
+      'a poll counted the lines that the other poll consumed',
+    );
+    assert.equal(load.bytes + follow.bytes, bytesOf(['a.jsonl.zst', 'b.jsonl.zst', 'c.jsonl.zst']));
+  } finally {
+    release();
+  }
+});
+
+test('a poll whose read fails after complete lines counts those lines with their bytes, and the next poll starts after them', async () => {
+  const { directory } = storeFixture('store-follow-partial');
+  const segment = path.join(directory, 'segment-1-t-1');
+  const complete = `${factLine('a.jsonl.zst')}${factLine('b.jsonl.zst')}`;
+  const tail = factLine('c.jsonl.zst');
+  fs.writeFileSync(segment, `${complete}${tail.slice(0, 10)}`);
+  const size = fs.statSync(segment).size;
+  const follower = new CompressedStoreFollower(
+    directory,
+    () => null,
+    async () => {},
+  );
+  const real = defaultFs.readSync;
+  const positions: number[] = [];
+  // The read after the first chunk of the segment fails.
+  const reads = vi.spyOn(defaultFs, 'readSync').mockImplementation(((
+    fd: number,
+    buffer: NodeJS.ArrayBufferView,
+    offset: number,
+    length: number,
+    position: number,
+  ) => {
+    positions.push(position);
+    if (position === size) throw Object.assign(new Error('read failed'), { code: 'EIO' });
+    return real(fd, buffer, offset, length, position);
+  }) as typeof defaultFs.readSync);
+  const tally = { bytes: 0, records: 0 };
+  try {
+    syncBuiltinESMExports();
+    assert.deepEqual(
+      (await within(follower.poll(tally), 'the poll never ended')).map((item) => item.entry.file),
+      ['a.jsonl.zst', 'b.jsonl.zst'],
+    );
+    assert.ok(positions.includes(size), 'the read after the first chunk did not run');
+  } finally {
+    reads.mockRestore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(
+    tally,
+    { bytes: Buffer.byteLength(complete), records: 2 },
+    'the poll counted records without the bytes of their lines',
+  );
+  fs.appendFileSync(segment, tail.slice(10));
+  const next = { bytes: 0, records: 0 };
+  assert.deepEqual(
+    (await within(follower.poll(next), 'the next poll never ended')).map((item) => item.entry.file),
+    ['c.jsonl.zst'],
+    'the next poll did not start after the consumed lines',
+  );
+  assert.deepEqual(next, { bytes: Buffer.byteLength(tail), records: 1 });
 });
 
 test('a follower reads only the bytes appended since its last poll and a compaction repeats no entry', async () => {
@@ -1332,8 +1451,9 @@ test('a malformed old line keeps its row and the rows after it', async () => {
     () => null,
     async () => {},
   );
+  const tally = { bytes: 0, records: 0 };
   assert.deepEqual(
-    (await follower.poll()).map((item) => item.entry.file),
+    (await follower.poll(tally)).map((item) => item.entry.file),
     facts.map((fact) => fact.file),
     'a malformed line lost its row or a later row',
   );
@@ -1342,7 +1462,22 @@ test('a malformed old line keeps its row and the rows after it', async () => {
     [['segment-1-holder-0', Buffer.byteLength(text)]],
     'the poll did not move past the last line',
   );
+  assert.deepEqual(
+    tally,
+    { bytes: Buffer.byteLength(text), records: facts.length },
+    'the line nested too deep counted as a record',
+  );
   assert.deepEqual(await follower.poll(), [], 'an unchanged store gave an item');
+  // A valid copy of the last line gives no item and still counts as a record.
+  const duplicate = `${lines.at(-1)}\n`;
+  fs.appendFileSync(path.join(directory, 'segment-1-holder-0'), duplicate);
+  const followed = { bytes: 0, records: 0 };
+  assert.deepEqual(await follower.poll(followed), [], 'a copy of a known line gave an item');
+  assert.deepEqual(
+    followed,
+    { bytes: Buffer.byteLength(duplicate), records: 1 },
+    'a valid duplicate line did not count as one record',
+  );
 });
 
 test('successive load batches wait one second between posts', async () => {

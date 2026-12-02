@@ -1238,12 +1238,9 @@ async function executeCompressedLoad(
   }
   // A batch of the backfill after this count can carry a newer revision of a polled path.
   const flushesBefore = compressedBackfills.get(request.stores.facts)?.flushes ?? 0;
-  // The reply carries what this poll read: the bytes and the lines that parse as entries of a readable version.
-  const bytesBefore = follower.bytesRead;
-  const recordsBefore = follower.recordsRead;
-  const polled = await follower.poll();
-  const readBytes = follower.bytesRead - bytesBefore;
-  const readRecords = follower.recordsRead - recordsBefore;
+  // The reply carries what this poll read, also when another request polls the same follower at the same time.
+  const pollRead = { bytes: 0, records: 0 };
+  const polled = await follower.poll(pollRead);
   let workerHeapMB = heapMB();
   // An unreadable name stays in the reply, so a replaced worker keeps its mark. Other names reach the host only as paths.
   const backfill = compressedBackfills.get(request.stores.facts);
@@ -1275,8 +1272,8 @@ async function executeCompressedLoad(
     done: true,
     consumed: follower.offsets(),
     nameOnly,
-    readBytes,
-    readRecords,
+    readBytes: pollRead.bytes,
+    readRecords: pollRead.records,
     workerHeapMB: Math.max(workerHeapMB, heapMB()),
     ...(held ? { heldNamesRecorded: held.length } : {}),
   };
