@@ -27,6 +27,7 @@ import {
   HOST_BYTES_FLOOR,
   HOST_OBJECTS,
   HOST_OBJECTS_MARGIN,
+  hostBytesExcluded,
 } from '../test/budgethostfixture.ts';
 import type { Counts, HostBytesRow, HostSample } from '../test/budgethostfixture.ts';
 import { tempDir } from './temproot.ts';
@@ -464,6 +465,22 @@ test('a host bytes row without a budget or a margin fails', () => {
       failures.some((failure) => failure.includes(`"${name}"`) && failure.includes('ARC_UPDATE_HOST_BYTES=1')),
       `row "${name}" passed: ${failures.join('\n')}`,
     );
+  // Only an own `excluded` of `true` skips the budget.
+  const flagged = outsideHostBytes(
+    { 'text flag': 100_000, inherited: 100_000 },
+    {
+      'text flag': { reason: 'A test row.', budget: 64, margin: 64, excluded: 'false' as unknown as true },
+      inherited: Object.assign(Object.create({ excluded: true }), { reason: 'A test row.', budget: 64, margin: 64 }),
+    },
+  );
+  assert.ok(
+    flagged.some((failure) => failure.startsWith('Host bytes row "text flag": its excluded value "false" is not true')),
+    `the row with excluded "false" passed as valid: ${flagged.join('\n')}`,
+  );
+  assert.ok(
+    flagged.some((failure) => failure.startsWith('Field inherited: 100000 bytes')),
+    `the row with an inherited excluded skipped its budget: ${flagged.join('\n')}`,
+  );
 });
 
 test('host bytes rows and fields match by their own names only', () => {
@@ -479,6 +496,14 @@ test('host bytes rows and fields match by their own names only', () => {
     failures.some((failure) => failure.startsWith('Host bytes row "constructor": no provider field measures it')),
     `the row constructor passed with no field: ${failures.join('\n')}`,
   );
+  for (const name of ['all fields', HOST_OBJECTS]) {
+    const sample = { bytes: { [name]: 1 }, objects: 0 };
+    assert.throws(
+      () => hostBytesGrowth(sample, sample, 1, {}),
+      /takes the name of a host bytes total row/,
+      `a provider field named "${name}" passed`,
+    );
+  }
 });
 
 test('the nesting depth of an encoded path and the separators of the root move no host byte', () => {
@@ -501,6 +526,10 @@ test('the nesting depth of an encoded path and the separators of the root move n
   const windows = count(shallow, path.win32, 'win32');
   assert.equal(count(deep, path.win32, 'win32'), windows, 'the separators of the root moved a byte');
   assert.equal(count(posix, path.posix, 'linux'), windows, 'the platform moved a byte');
+  const longer = `C:\\${'b\\'.repeat(15)}bb`;
+  assert.notEqual(longer.length, shallow.length);
+  assert.equal(count(longer, path.win32, 'win32'), windows, 'the length of the root moved a byte');
+  assert.equal(count(`/${'b'.repeat(40)}`, path.posix, 'linux'), windows, 'the length of the root moved a byte');
 });
 
 test('a custom serializer hides no host byte', () => {
@@ -536,6 +565,14 @@ test('fields that share objects count each object once', () => {
   // Each field holds its own array, which counts as one more object.
   assert.equal(hostFieldBytes({ first: rows, second: [...rows] }, '/root', 'linux').objects, 12);
   assert.equal(hostFieldBytes({ first: rows, second: rows.map((row) => ({ ...row })) }, '/root', 'linux').objects, 22);
+  // A growth at the budget passes, and one more object for each added session fails.
+  const row = { reason: 'A test row.', unit: 'objects', budget: 87.01, margin: HOST_OBJECTS_MARGIN };
+  assert.deepEqual(outsideHostBytes({ [HOST_OBJECTS]: 87.01 }, { [HOST_OBJECTS]: row }), []);
+  const above = outsideHostBytes({ [HOST_OBJECTS]: 88.01 }, { [HOST_OBJECTS]: row });
+  assert.ok(
+    above.some((failure) => failure.startsWith(`Field ${HOST_OBJECTS}: 88.01 objects`)),
+    `one more object for each session passed: ${above.join('\n')}`,
+  );
 });
 
 const zstd = zlib as typeof zlib & { zstdCompressSync?: unknown };
@@ -656,7 +693,7 @@ test('the host keeps a bounded number of bytes for each added compressed session
   const growth = hostBytesGrowth(low, high, sessions, rows);
   if (process.env.ARC_UPDATE_HOST_BYTES === '1') {
     for (const [name, row] of Object.entries(rows)) {
-      if (row.excluded || !Object.hasOwn(growth, name)) continue;
+      if (hostBytesExcluded(row) || !Object.hasOwn(growth, name)) continue;
       if (name === HOST_OBJECTS) {
         row.budget = Math.max(0, Number(growth[name].toFixed(2)));
         row.margin = HOST_OBJECTS_MARGIN;
