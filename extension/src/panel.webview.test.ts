@@ -13268,7 +13268,7 @@ test('a session joins the list only once a human has prompted it, and the cut st
   );
   sourceMatch(
     panelHostSource,
-    /const walkedSessions = orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\);/,
+    /const walkedSessions = build\('order', \(\) =>\s*orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\),\s*\);/,
     'the filtered list is not what the panel merges',
   );
   sourceMatch(
@@ -13582,7 +13582,7 @@ test('both agents reach one list, and each session is read and named by its own 
   // Match the combined catalog through its return statement.
   sourceMatch(
     merge,
-    /const walkedSessions = orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\);[\s\S]*return walkedSessions;/,
+    /const walkedSessions = build\('order', \(\) =>\s*orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\),\s*\);[\s\S]*return walkedSessions;/,
     'what the panel gets back is not both lists in one order, whatever was listed above it',
   );
   // Retain rollout metadata and trim its cache against walked files.
@@ -26552,7 +26552,7 @@ test('activity changes leave the rail order alone while a host remains open', ()
   // The catalog orders by activity, while the session list reconciles its displayed order separately.
   sourceMatch(
     panelHostSource,
-    /const walkedSessions = orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\);/,
+    /const walkedSessions = build\('order', \(\) =>\s*orderSessionCatalog\(\[\.\.\.listed, \.\.\.this\.claudeChildren, \.\.\.codex\],[\s\S]*this\.activityFor\(session\)\),\s*\);/,
     'the stable rail order replaced the recency order used outside the rail',
   );
   // Reused catalogs also order by the current activity reading.
@@ -46800,8 +46800,16 @@ test.each([false, true])(
       'sessionCoverageMember',
       'sessionCatalogMembership',
       'reconcileSessionCollisions',
+      'build',
       quarantineSource + '\nreturn quarantine;',
-    )(sessionPageSources, sessionCoverageMember, sessionCatalogMembership, reconcileSessionCollisions);
+    )(
+      sessionPageSources,
+      sessionCoverageMember,
+      sessionCatalogMembership,
+      reconcileSessionCollisions,
+      // The sections of the build run untimed.
+      <T>(_part: string, run: () => T) => run(),
+    );
     const refresh = methodBody('async refresh(');
     const acknowledgmentSource = ts.transpileModule(
       `function acknowledge() { ${refresh.slice(refresh.indexOf('for (const session of Object.keys(this.awaitingSessionRecords))'), refresh.indexOf('const scopedDrafts ='))} }`,
