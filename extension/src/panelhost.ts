@@ -20758,7 +20758,8 @@ export class PanelProvider implements vscode.Disposable {
       (held?.file !== undefined && held.file !== file) ||
       !preservesLoadedHistory(previous.revision, result, previous.checkpoint?.bodyHash)
     ) {
-      if (held) {
+      // A pending first page would bind to this window, so a window that does not extend the drawn one ends it too.
+      if (held || this.historyRequest?.sessionId === sessionId) {
         this.dropOlderHistory(sessionId);
       }
       return;

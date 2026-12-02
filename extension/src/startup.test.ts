@@ -25136,6 +25136,47 @@ test('growth during selected retained-history enrichment preserves pages and adv
   });
 });
 
+// The window is not an append of the drawn window when it carries no append revision.
+test.each([
+  { name: 'does not extend the drawn window and ends', appends: false, ends: true },
+  { name: 'extends the drawn window and keeps', appends: true, ends: false },
+])('a window that $name a pending first older page', async ({ appends, ends }) => {
+  let provider: any;
+  provider = selectedWindowHarness(
+    async (request, generation) => {
+      assert.equal(request.kind, 'window');
+      const result = windowResult(generation, provider.revisionOf(provider.session));
+      assert.ok(result.value.kind === 'window');
+      if (appends) result.value.appendFrom = drawn;
+      return result;
+    },
+    ['dropOlderHistory'],
+  );
+  const drawn = provider.revisionOf(provider.session);
+  provider.cache.set('selected.jsonl', {
+    key: 'previous',
+    agentKey: '',
+    structuralKey: '',
+    revision: drawn,
+    read: { turns: [], compactions: [], readBytes: 10, turnLimitReached: false },
+    checkpoint: {} as ProgressiveCheckpoint,
+    bytes: 10,
+    checkpointBytes: 1,
+  });
+  provider.session = { ...provider.session, size: 11, mtimeMs: 11 };
+  const controller = new AbortController();
+  const pending = { sessionId: 'selected', controller, generation: 1 };
+  provider.historyRequest = pending;
+
+  await provider.completeSelectedWindow('selected', 1);
+  await vi.waitFor(() => assert.equal(provider.selectionWork, null), { timeout: 5000 });
+
+  assert.equal(provider.cache.get('selected.jsonl').revision.size, 11, 'the window was not accepted');
+  assert.equal(controller.signal.aborted, ends);
+  assert.equal(provider.historyRequest, ends ? null : pending);
+  assert.equal(provider.history.has('selected'), false);
+});
+
 const selectedFileChanges = [
   {
     name: 'replacement',
