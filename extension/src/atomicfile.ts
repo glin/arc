@@ -151,29 +151,35 @@ export function retryingReplace({
 }
 
 // Reads a whole text file through one descriptor. After a read that succeeded, `observe` takes the size that the open
-// file had before the read, once. A size reading that fails calls no `observe`, and an `observe` that throws leaves the
-// text as it is. It throws as `fs.readFileSync` throws, so a missing file gives `ENOENT`.
+// file had before the read, once, after the close. A size reading that fails calls no `observe`, and an `observe` that
+// throws leaves the text as it is. A close that fails leaves the text or the error of the read as it is. It throws as
+// `fs.readFileSync` throws, so a missing file gives `ENOENT`.
 export function readTextWithSize(file: string, observe?: (bytes: number) => void): string {
   const descriptor = fs.openSync(file, 'r');
+  let bytes: number | null = null;
+  let text: string;
   try {
-    let bytes: number | null = null;
     try {
       bytes = fs.fstatSync(descriptor).size;
     } catch {
       // The read goes on without a size.
     }
-    const text = fs.readFileSync(descriptor, 'utf8');
-    if (bytes !== null && observe) {
-      try {
-        observe(bytes);
-      } catch {
-        // The size is a measurement and changes nothing that the read gives.
-      }
-    }
-    return text;
+    text = fs.readFileSync(descriptor, 'utf8');
   } finally {
-    fs.closeSync(descriptor);
+    try {
+      fs.closeSync(descriptor);
+    } catch {
+      // A close error changes nothing that the read gives.
+    }
   }
+  if (bytes !== null && observe) {
+    try {
+      observe(bytes);
+    } catch {
+      // The size is a measurement and changes nothing that the read gives.
+    }
+  }
+  return text;
 }
 
 // Writes synchronously through the rename so writes in this process cannot interleave.
