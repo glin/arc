@@ -3,7 +3,7 @@ import { validClaudeTaskCompletions } from './transcript';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { boundedCommitRepositories, type VerifiedCommitRepository } from './commitrepositories';
-import { readTextWithSize, writeFileAtomically } from './atomicfile';
+import { readTextWithSize, writeFileAtomically, type Replacement } from './atomicfile';
 import { storedCodexMetas } from './codexopenings';
 import { compatibleDiscovery, validDiscoveryCheckpoint } from './progressiveworker';
 import {
@@ -2165,13 +2165,15 @@ export function saveDerivedCache(
     },
   };
   let bytes = null as number | null;
-  writeFileAtomically(file, JSON.stringify(data), (temporary, target) => {
+  const passOn: Replacement = replace;
+  // The wrapper passes every argument of the write on to `replace`.
+  writeFileAtomically(file, JSON.stringify(data), (...replacement: Parameters<Replacement>) => {
     try {
-      bytes = fs.statSync(temporary).size;
+      bytes = fs.statSync(replacement[0]).size;
     } catch {
       bytes = null;
     }
-    replace(temporary, target);
+    passOn(...replacement);
   });
   const dropped = { claude: 0, codex: 0 };
   for (const row of childRows.slice(MAX_CLAUDE_CHILD_REFERENCE_FILES)) dropped[row.entry.source ?? 'claude']++;

@@ -446,6 +446,20 @@ test('the derived cache and spend source loaders pass the size of the file they 
   );
 });
 
+test('a derived cache save passes every argument of the write to its replacement', () => {
+  const cache = path.join(folder(), 'cache.json');
+  const calls: unknown[][] = [];
+  saveDerivedCache(cache, [], [], [], (...args: unknown[]) => {
+    calls.push(args);
+    fs.renameSync(String(args[0]), String(args[1]));
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 3, 'the replacement got another number of arguments than the write passes');
+  assert.match(String(calls[0][0]), /\.tmp$/);
+  assert.deepEqual(calls[0].slice(1), [cache, undefined]);
+  assert.ok(fs.existsSync(cache));
+});
+
 test('the derived cache keeps the saved discovery links and drops a malformed or oversized set', () => {
   const cache = path.join(folder(), 'cache.json');
   const child = '/repo/parent/subagents/agent-child.jsonl';
