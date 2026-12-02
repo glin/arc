@@ -19702,6 +19702,7 @@ test('two overlapping load requests carry together the bytes and the entries of 
   const signal = new AbortController().signal;
   const reads = (value: ProgressiveResult['value'] | undefined) => {
     assert.ok(value?.kind === 'compressed-load', `the load answered ${value?.kind}`);
+    assert.ok(value.readBytes !== undefined && value.readRecords !== undefined, 'a load reply carried no read counts');
     return [value.readBytes, value.readRecords];
   };
   try {
