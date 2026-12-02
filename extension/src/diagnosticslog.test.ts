@@ -298,7 +298,16 @@ test('a health tick calls no synchronous file function', async () => {
       bundle,
       now: () => clock,
     });
-    for (const name of ['statSync', 'mkdirSync', 'writeFileSync', 'renameSync'] as const) {
+    for (const name of [
+      'statSync',
+      'mkdirSync',
+      'writeFileSync',
+      'renameSync',
+      'existsSync',
+      'unlinkSync',
+      'appendFileSync',
+      'rmSync',
+    ] as const) {
       const spy = vi.spyOn(fs, name);
       spies.push([name, spy]);
       spy.mockClear();
@@ -741,12 +750,12 @@ test('a renewal of the clean bound gives the clean wait a full bound from the re
 });
 
 test('a renewal of the clean bound arms no timer before the offer, after the clean publication or without a clean text', async () => {
-  vi.useFakeTimers();
   let caseFailed = false;
   let health: HostHealth | undefined;
   let unbuilt: HostHealth | undefined;
   let unreadable = false;
   try {
+    vi.useFakeTimers();
     const recorder = (health = new HostHealth({
       directory: tempDir('host-health-renewal-states'),
       workspace: 'test',
@@ -787,10 +796,10 @@ test('a renewal of the clean bound arms no timer before the offer, after the cle
 });
 
 test('the clean health wait ends at its own bound when the recorder is never disposed', async () => {
-  vi.useFakeTimers();
   let caseFailed = false;
   let health: HostHealth | undefined;
   try {
+    vi.useFakeTimers();
     const recorder = (health = new HostHealth({
       directory: tempDir('host-health-close-without-dispose'),
       workspace: 'test',
@@ -1278,9 +1287,10 @@ test('measurement diagnostics carry the launched run identity', () => {
 
 test('startup history records a pending deadline without waiting for selected text', async () => {
   const directory = tempDir('startup-history');
-  vi.useFakeTimers();
-  const history = new StartupHistory(directory, () => ({ artifact: 'fixture', cache: { reason: 'missing' } }));
+  let history: StartupHistory | undefined;
   try {
+    vi.useFakeTimers();
+    history = new StartupHistory(directory, () => ({ artifact: 'fixture', cache: { reason: 'missing' } }));
     history.stage('panelOpened');
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => {
@@ -1302,17 +1312,15 @@ test('startup history records a pending deadline without waiting for selected te
       ),
     );
   } finally {
-    history.dispose();
+    history?.dispose();
     vi.useRealTimers();
   }
 });
 
 test('unfinished startup keeps fresh durable work after the pending deadline with detailed logging disabled', async () => {
   const directory = tempDir('startup-health-progress');
-  vi.useFakeTimers();
   let clock = 0;
   let readBytes = 0;
-  const log = createDiagnosticsLog({ enabled: false, directory, workspace: 'private', pid: 1, startedAt: 0 });
   const discovery = {
     readBytes: 0,
     hits: 0,
@@ -1353,59 +1361,63 @@ test('unfinished startup keeps fresh durable work after the pending deadline wit
     publications: 0,
     partialPublications: 0,
   };
-  const health = new HostHealth({
-    directory,
-    workspace: 'private',
-    build: { sourceCommit: null, dirty: false, builtAt: 1 },
-    now: () => clock,
-    work: () => ({
-      worker: {
-        role: 'session-reader',
-        threadId: 2,
-        state: 'running',
-        pendingCount: 1,
-        waitingDiscovery: false,
-        active: [{ id: 7, kind: 'claude-children', generation: 2, ageMs: clock, status: 'pending' }],
-        recentWindows: [],
-        lastFailure: null,
-        memory: {
-          scope: 'session-reader worker thread',
-          threadId: null,
-          requestId: null,
-          observed: null,
-          ageSinceReceiptMs: null,
-        },
-      },
-      discovery: { ...discovery, readBytes },
-      discoveryObservation: {
-        hostRequest: 7,
-        generation: 2,
-        sequence: 3,
-        ageSinceReceiptMs: 0,
-        charges: {
-          ...discovery,
-          dispatchSpendAggregateStarts: 1,
-          dispatchSpendAggregateCompletions: 2,
-          dispatchSpendRelationshipInvalidations: 3,
-          dispatchSpendConsumedSourceInvalidations: 4,
-          dispatchSpendSourceRestarts: 5,
-          dispatchSpendParserAdvancements: 6,
-          dispatchSpendRootWaits: 7,
-        },
-      },
-      generation: 2,
-      discoveryPending: true,
-      loadingFailed: false,
-      checkpoint: { position: 1, sequence: 3, sources: 5, completed: 1 },
-    }),
-  });
-  const history = new StartupHistory(
-    path.join(directory, 'startup'),
-    () => ({}),
-    () => clock,
-    0,
-  );
+  let health: HostHealth | undefined;
+  let history: StartupHistory | undefined;
   try {
+    vi.useFakeTimers();
+    const log = createDiagnosticsLog({ enabled: false, directory, workspace: 'private', pid: 1, startedAt: 0 });
+    health = new HostHealth({
+      directory,
+      workspace: 'private',
+      build: { sourceCommit: null, dirty: false, builtAt: 1 },
+      now: () => clock,
+      work: () => ({
+        worker: {
+          role: 'session-reader',
+          threadId: 2,
+          state: 'running',
+          pendingCount: 1,
+          waitingDiscovery: false,
+          active: [{ id: 7, kind: 'claude-children', generation: 2, ageMs: clock, status: 'pending' }],
+          recentWindows: [],
+          lastFailure: null,
+          memory: {
+            scope: 'session-reader worker thread',
+            threadId: null,
+            requestId: null,
+            observed: null,
+            ageSinceReceiptMs: null,
+          },
+        },
+        discovery: { ...discovery, readBytes },
+        discoveryObservation: {
+          hostRequest: 7,
+          generation: 2,
+          sequence: 3,
+          ageSinceReceiptMs: 0,
+          charges: {
+            ...discovery,
+            dispatchSpendAggregateStarts: 1,
+            dispatchSpendAggregateCompletions: 2,
+            dispatchSpendRelationshipInvalidations: 3,
+            dispatchSpendConsumedSourceInvalidations: 4,
+            dispatchSpendSourceRestarts: 5,
+            dispatchSpendParserAdvancements: 6,
+            dispatchSpendRootWaits: 7,
+          },
+        },
+        generation: 2,
+        discoveryPending: true,
+        loadingFailed: false,
+        checkpoint: { position: 1, sequence: 3, sources: 5, completed: 1 },
+      }),
+    });
+    history = new StartupHistory(
+      path.join(directory, 'startup'),
+      () => ({}),
+      () => clock,
+      0,
+    );
     assert.equal(log.enabled(), false);
     history.stage('panelOpened');
     clock = 30_000;
@@ -1448,8 +1460,8 @@ test('unfinished startup keeps fresh durable work after the pending deadline wit
     assert.equal(record.work.discoveryPending, true);
     assert.ok(fs.statSync(health.file).size < 16 * 1024);
   } finally {
-    history.dispose();
-    health.dispose();
+    history?.dispose();
+    health?.dispose();
     vi.useRealTimers();
   }
 });
