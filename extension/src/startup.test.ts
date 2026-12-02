@@ -2133,12 +2133,21 @@ test('repeat builds each side once', async () => {
   const floors: number[] = [];
   const caps: number[] = [];
   const keyIndex: string[] = [];
+  const statuses: string[] = [];
   // The measure runner of each repetition reads the arguments that the comparison passes, as `measure.ts` reads them.
-  const measure = async (args: string[]): Promise<Repetition> => {
+  const measure = async (args: string[], log: string): Promise<Repetition> => {
     const options = readOptions(args);
     caps.push(options.warmCapMinutes);
     const side = options.commit === 'base' ? 'baseline' : 'candidate';
     const index = order.filter((name) => name.startsWith(side)).length;
+    // The status of the comparison names the run that starts, and the runs that finished before it.
+    const file = path.join(path.dirname(log), 'status.md');
+    const status = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'no status';
+    assert.match(
+      status,
+      new RegExp(`^Running ${side} ${options.commit}, run ${index + 1} of 3, started \\d{4}-\\d{2}-\\d{2}T`),
+    );
+    statuses.push(status);
     order.push(`${side}-${index}`);
     if (options.warmUntil.length) warmUntil.push(side);
     if (options.requireKeyIndex) keyIndex.push(side);
@@ -2190,6 +2199,30 @@ test('repeat builds each side once', async () => {
   assert.ok(
     fs.readFileSync(path.join(output, 'report', 'compare.md'), 'utf8').includes(`Run order: ${runOrder.join(', ')}.`),
   );
+  assert.deepEqual(
+    statuses.map((status) => status.split('\n').filter((line) => line.startsWith('- ')).length),
+    [0, 1, 2, 3, 4, 5],
+  );
+  assert.ok(statuses[5].includes('- candidate next, run 2 of 3: complete.'), statuses[5]);
+  const reported = fs.readFileSync(path.join(output, 'report', 'status.md'), 'utf8');
+  assert.match(reported, /^The comparison wrote its report to compare\.md and compare\.json\./);
+  assert.equal(reported.split('\n').filter((line) => line.startsWith('- ')).length, 6);
+  // With `--hold-both`, every run of both sides holds its warm-up, and the key index stays with the candidate.
+  warmUntil.length = 0;
+  keyIndex.length = 0;
+  order.length = 0;
+  statuses.length = 0;
+  const held = await runComparison(
+    [
+      ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '3', '--hold-both'],
+      ...['--warm-until', 'stubPending=0', '--output', path.join(output, 'held')],
+      ...['--min-free-gb', '0', '--warm-cap-minutes', '45'],
+    ],
+    { measure, installed: () => null, discard: () => {} },
+  );
+  assert.equal(held, 0);
+  assert.deepEqual(warmUntil, ['baseline', 'candidate', 'candidate', 'baseline', 'baseline', 'candidate']);
+  assert.deepEqual(keyIndex, ['candidate', 'candidate', 'candidate']);
 });
 
 test('a generated fixture with launches of other repositories bounds the launches that the candidate skips', async () => {
@@ -2241,6 +2274,120 @@ test('a generated fixture with launches of other repositories bounds the launche
     status: 0,
     bounds: { receiptLaunchesSkippedByScope: { floor: 2 }, ...limits },
   });
+});
+
+test('a comparison that proves its scale leaves a run below a floor of the manifest incomplete', async () => {
+  const output = tempDir('compare-scale');
+  const manifest = path.join(output, 'manifest.json');
+  // The expected counts of the default generated fixture.
+  const expected = {
+    claudeParents: 86,
+    claudeChildren: 242,
+    codexWorkspace: 40,
+    codexToday: 4,
+    codexRunning: 1,
+    collisions: 3,
+    compressedWorkspace: 240,
+    compressedOther: 2170,
+  };
+  fs.writeFileSync(manifest, JSON.stringify({ generated: { expected } }));
+  const read = { 'storeReadRecords:compressedFacts': 2658, 'storeReadRecords:spendLedger': 376, compressedRows: 240 };
+  // `low` replaces the reads of one run of one side.
+  const compare = async (name: string, low?: { side: string; run: number; end: Record<string, number> }) => {
+    const runs = { baseline: 0, candidate: 0 };
+    const status = await runComparison(
+      [
+        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '2'],
+        ...['--prove-scale', '--output', path.join(output, name)],
+      ],
+      {
+        measure: async (args) => {
+          const side = readOptions(args).commit === 'base' ? 'baseline' : 'candidate';
+          const run = ++runs[side];
+          const end = low && low.side === side && low.run === run ? low.end : read;
+          return { file: null, scratch: null, result: runnerResult(end) };
+        },
+        installed: () => null,
+        discard: () => {},
+      },
+    );
+    const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
+    return { status, scale: report.scale, text: fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8') };
+  };
+  const floors = {
+    'storeReadRecords:compressedFacts': 2290,
+    'storeReadRecords:spendLedger': 358,
+    compressedRows: 228,
+  };
+  const ledger = await compare('ledger', {
+    side: 'baseline',
+    run: 2,
+    end: { ...read, 'storeReadRecords:spendLedger': 357 },
+  });
+  assert.deepEqual(
+    [ledger.status, ledger.scale],
+    [
+      2,
+      {
+        floors,
+        shortfalls: [{ side: 'baseline', run: 2, measure: 'storeReadRecords:spendLedger', value: 357, floor: 358 }],
+      },
+    ],
+  );
+  const rows = await compare('rows', { side: 'candidate', run: 1, end: { ...read, compressedRows: 227 } });
+  assert.deepEqual(
+    [rows.status, rows.scale.shortfalls],
+    [2, [{ side: 'candidate', run: 1, measure: 'compressedRows', value: 227, floor: 228 }]],
+  );
+  const unrowed: Record<string, number> = { ...read };
+  delete unrowed.compressedRows;
+  const missing = await compare('missing', { side: 'candidate', run: 2, end: unrowed });
+  assert.deepEqual(
+    [missing.status, missing.scale.shortfalls],
+    [2, [{ side: 'candidate', run: 2, measure: 'compressedRows', value: null, floor: 228 }]],
+  );
+  const held = await compare('held');
+  assert.deepEqual([held.status, held.scale.shortfalls], [0, []]);
+  assert.equal(
+    held.text.split('\n\n')[1],
+    'Scale: storeReadRecords:compressedFacts at least 2290, smallest 2658 and 2658. storeReadRecords:spendLedger at least 358, smallest 376 and 376. compressedRows at least 228, smallest 240 and 240. Each smallest value names the baseline, then the candidate.',
+  );
+});
+
+test('a replayed comparison opens its report with its result', async () => {
+  const output = tempDir('compare-result-line');
+  const save = (name: string, value: unknown) => {
+    fs.writeFileSync(path.join(output, `${name}.json`), JSON.stringify(value));
+    return path.join(output, `${name}.json`);
+  };
+  const baseline = save('baseline', { ...runnerResult(), source: 'b204536a1' });
+  const replay = async (name: string, candidate: unknown) => {
+    const status = await runComparison(
+      ['--results', baseline, save(name, candidate), '--output', path.join(output, name)],
+      {
+        installed: () => null,
+      },
+    );
+    return {
+      status,
+      lines: fs
+        .readFileSync(path.join(output, name, 'compare.md'), 'utf8')
+        .split('\n\n')
+        .slice(0, 2),
+    };
+  };
+  const note = 'The editor exited with 1 before the run finished.';
+  assert.deepEqual(await replay('incomplete', { ...runnerResult(), source: 'f6dcc393b', complete: false, note }), {
+    status: 2,
+    lines: [
+      'Result: incomplete. No row of this table is evidence.',
+      `Incomplete run: candidate f6dcc393b, run 1 of 1. ${note}`,
+    ],
+  });
+  const regressed = await replay('regressed', runnerResult({}, 352_000));
+  assert.deepEqual([regressed.status, regressed.lines[0]], [1, 'Result: regressed: firstUsableRowMs, firstPassMs.']);
+  const within = await replay('within', runnerResult());
+  assert.deepEqual([within.status, within.lines[0]], [0, 'Result: within margins.']);
 });
 
 test('a candidate that reads the launches of other repositories at startup fails live and on replay', async () => {
