@@ -2832,6 +2832,55 @@ test(
 );
 
 test(
+  'an older page is admitted against the window that the panel accepted during the page read',
+  { tags: ['subprocess'] },
+  async () => {
+    const growth = olderGrowthFixture('panel-older-tail-');
+    const { file, stat, session, provider, settled, left, prompts } = growth;
+    const read = provider.readOlderHistoryPage;
+    let reads = 0;
+    try {
+      provider.show('0');
+      await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
+      await settled();
+      provider.collect([session]);
+      // Turn 60 ends before the first page read, and the window accepted then displaces turn 20 from its full tail.
+      provider.readOlderHistoryPage = async (...args: any[]) => {
+        if (++reads === 1) {
+          fs.appendFileSync(
+            file,
+            largeClaudeTurns(61)
+              .slice(-2)
+              .map((record) => JSON.stringify(record) + '\n')
+              .join(''),
+          );
+          const grown = stat().size;
+          void provider.completeSelectedWindow('0', provider.selectionGeneration);
+          await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: left() });
+        }
+        return read.apply(provider, args);
+      };
+      await provider.loadOlderHistory('0');
+      const tail: string[] = provider.cache.get(file).read.turns.map((turn: any) => turn.prompt);
+      assert.ok(tail.includes('turn 60') && !tail.includes('turn 20'), 'the accepted window displaced no turn');
+      assert.equal(provider.history.get('0').atBeginning, false);
+      assert.deepEqual(
+        prompts().filter((prompt) => tail.includes(prompt)),
+        [],
+        'a turn of the drawn window was counted as an older turn',
+      );
+      assert.deepEqual(
+        prompts(),
+        Array.from({ length: 20 }, (_, index) => `turn ${index + 1}`),
+      );
+    } finally {
+      provider.readOlderHistoryPage = read;
+      await growth.cleanup();
+    }
+  },
+);
+
+test(
   'completed Claude metadata recovery preserves genuine tail background commands',
   { tags: ['subprocess'] },
   async () => {
