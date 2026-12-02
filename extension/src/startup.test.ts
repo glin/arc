@@ -505,6 +505,7 @@ import {
   markdownTable,
   missingMeasures,
   runComparison,
+  scaleFloors,
   type Repetition,
 } from '../scripts/panel-startup-measure/compare';
 import {
@@ -2134,6 +2135,9 @@ test('repeat builds each side once', async () => {
   const caps: number[] = [];
   const keyIndex: string[] = [];
   const statuses: string[] = [];
+  // With `runnerFiles`, each run writes its own result file. The first candidate run then fails after it wrote a
+  // complete result, as a runner does when its cleanup fails.
+  let runnerFiles = false;
   // The measure runner of each repetition reads the arguments that the comparison passes, as `measure.ts` reads them.
   const measure = async (args: string[], log: string): Promise<Repetition> => {
     const options = readOptions(args);
@@ -2159,11 +2163,13 @@ test('repeat builds each side once', async () => {
       return { vsix, artifact: `${side}-artifact` };
     });
     const startup = (side === 'baseline' ? 50_000 : 60_000) + [0, 30_000, 10_000][index];
-    return {
-      file: null,
-      scratch: path.join(output, `scratch-${order.length}`),
-      result: runnerResult({}, startup),
-    };
+    const scratch = path.join(output, `scratch-${order.length}`);
+    const result = runnerResult({}, startup);
+    if (!runnerFiles) return { file: null, scratch, result };
+    const written = path.join(output, `runner-${order.length}.json`);
+    fs.writeFileSync(written, JSON.stringify(result));
+    if (side === 'baseline' || index > 0) return { file: written, scratch, result };
+    return { file: written, scratch, result: { ...result, complete: false, note: 'The runner exited with 1.' } };
   };
   const status = await runComparison(
     [
@@ -2194,6 +2200,8 @@ test('repeat builds each side once', async () => {
   const report = JSON.parse(fs.readFileSync(path.join(output, 'report', 'compare.json'), 'utf8'));
   const row = report.measures.find((measure: { name: string }) => measure.name === 'firstUsableRowMs');
   assert.deepEqual([report.repeat, row.baseline, row.candidate], [3, 60_000, 70_000]);
+  // Without `--prove-scale`, the report holds no scale.
+  assert.equal(Object.keys(report).includes('scale'), false);
   const runOrder = ['baseline 1', 'candidate 1', 'candidate 2', 'baseline 2', 'baseline 3', 'candidate 3'];
   assert.deepEqual(report.runOrder, runOrder);
   assert.ok(
@@ -2223,6 +2231,39 @@ test('repeat builds each side once', async () => {
   assert.equal(held, 0);
   assert.deepEqual(warmUntil, ['baseline', 'candidate', 'candidate', 'baseline', 'baseline', 'candidate']);
   assert.deepEqual(keyIndex, ['candidate', 'candidate', 'candidate']);
+  // The saved result of a run that the runner left incomplete says so, also when the runner's own file says that the
+  // run is complete. A replay of the saved results then reads the run as incomplete.
+  order.length = 0;
+  runnerFiles = true;
+  const saved = path.join(output, 'saved');
+  const failed = await runComparison(
+    [
+      ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '3'],
+      ...['--output', saved, '--min-free-gb', '0', '--warm-cap-minutes', '45'],
+    ],
+    { measure, installed: () => null, discard: () => {} },
+  );
+  assert.equal(failed, 2);
+  const savedCandidate = JSON.parse(fs.readFileSync(path.join(saved, 'candidate-result-1.json'), 'utf8'));
+  assert.deepEqual([savedCandidate.complete, savedCandidate.note], [false, 'The runner exited with 1.']);
+  // A complete run keeps the runner's own file.
+  assert.equal(
+    fs.readFileSync(path.join(saved, 'baseline-result-1.json'), 'utf8'),
+    fs.readFileSync(path.join(output, 'runner-1.json'), 'utf8'),
+  );
+  const replayed = path.join(output, 'replayed');
+  const replay = await runComparison(
+    [
+      ...['--results', path.join(saved, 'baseline-result-1.json'), path.join(saved, 'candidate-result-1.json')],
+      ...['--output', replayed],
+    ],
+    { installed: () => null },
+  );
+  assert.equal(replay, 2);
+  assert.deepEqual(fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8').split('\n\n').slice(0, 2), [
+    'Result: incomplete. No row of this table is evidence.',
+    'Incomplete run: candidate candidate, run 1 of 1. The runner exited with 1.',
+  ]);
 });
 
 test('a generated fixture with launches of other repositories bounds the launches that the candidate skips', async () => {
@@ -2291,7 +2332,12 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
     compressedOther: 2170,
   };
   fs.writeFileSync(manifest, JSON.stringify({ generated: { expected } }));
-  const read = { 'storeReadRecords:compressedFacts': 2658, 'storeReadRecords:spendLedger': 376, compressedRows: 240 };
+  const read = {
+    'storeReadRecords:compressedFacts': 2658,
+    'storeReadRecords:spendLedger': 376,
+    compressedRows: 240,
+    compressedLoadMs: 850,
+  };
   // `low` replaces the reads of one run of one side.
   const compare = async (name: string, low?: { side: string; run: number; end: Record<string, number> }) => {
     const runs = { baseline: 0, candidate: 0 };
@@ -2312,12 +2358,21 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
       },
     );
     const report = JSON.parse(fs.readFileSync(path.join(output, name, 'compare.json'), 'utf8'));
-    return { status, scale: report.scale, text: fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8') };
+    return {
+      status,
+      scale: report.scale,
+      text: fs.readFileSync(path.join(output, name, 'compare.md'), 'utf8'),
+      states: fs
+        .readFileSync(path.join(output, name, 'status.md'), 'utf8')
+        .split('\n')
+        .filter((line) => line.startsWith('- ')),
+    };
   };
   const floors = {
     'storeReadRecords:compressedFacts': 2290,
     'storeReadRecords:spendLedger': 358,
     compressedRows: 228,
+    compressedLoadMs: 1,
   };
   const ledger = await compare('ledger', {
     side: 'baseline',
@@ -2333,6 +2388,45 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
         shortfalls: [{ side: 'baseline', run: 2, measure: 'storeReadRecords:spendLedger', value: 357, floor: 358 }],
       },
     ],
+  );
+  // The report and the status name the run below the floor, its measure, its value and the floor.
+  const shortfall = 'storeReadRecords:spendLedger reads 357, below its scale floor of 358.';
+  assert.equal(ledger.text.split('\n\n')[1], `Incomplete run: baseline base, run 2 of 2. ${shortfall}`);
+  assert.deepEqual(ledger.states, [
+    '- baseline base, run 1 of 2: complete.',
+    '- candidate next, run 1 of 2: complete.',
+    '- candidate next, run 2 of 2: complete.',
+    `- baseline base, run 2 of 2: incomplete. ${shortfall}`,
+  ]);
+  // A build that never counts its compressed load time reads 0, below the floor of a fixture with compressed rollouts.
+  const loadless = await compare('loadless', { side: 'candidate', run: 2, end: { ...read, compressedLoadMs: 0 } });
+  assert.deepEqual(
+    [loadless.status, loadless.scale.shortfalls],
+    [2, [{ side: 'candidate', run: 2, measure: 'compressedLoadMs', value: 0, floor: 1 }]],
+  );
+  const uncompressed = { generated: { expected: { ...expected, compressedWorkspace: 0, compressedOther: 0 } } };
+  assert.deepEqual(scaleFloors(uncompressed), {
+    'storeReadRecords:compressedFacts': 0,
+    'storeReadRecords:spendLedger': 358,
+    compressedRows: 0,
+  });
+  // A run at each floor holds it, and a run one record below the facts floor does not.
+  const exact = {
+    'storeReadRecords:compressedFacts': 2290,
+    'storeReadRecords:spendLedger': 358,
+    compressedRows: 228,
+    compressedLoadMs: 1,
+  };
+  const atFloors = await compare('at floors', { side: 'baseline', run: 1, end: exact });
+  assert.deepEqual([atFloors.status, atFloors.scale.shortfalls], [0, []]);
+  const facts = await compare('facts', {
+    side: 'candidate',
+    run: 1,
+    end: { ...exact, 'storeReadRecords:compressedFacts': 2289 },
+  });
+  assert.deepEqual(
+    [facts.status, facts.scale.shortfalls],
+    [2, [{ side: 'candidate', run: 1, measure: 'storeReadRecords:compressedFacts', value: 2289, floor: 2290 }]],
   );
   const rows = await compare('rows', { side: 'candidate', run: 1, end: { ...read, compressedRows: 227 } });
   assert.deepEqual(
@@ -2350,7 +2444,7 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
   assert.deepEqual([held.status, held.scale.shortfalls], [0, []]);
   assert.equal(
     held.text.split('\n\n')[1],
-    'Scale: storeReadRecords:compressedFacts at least 2290, smallest 2658 and 2658. storeReadRecords:spendLedger at least 358, smallest 376 and 376. compressedRows at least 228, smallest 240 and 240. Each smallest value names the baseline, then the candidate.',
+    'Scale: storeReadRecords:compressedFacts at least 2290, smallest 2658 and 2658. storeReadRecords:spendLedger at least 358, smallest 376 and 376. compressedRows at least 228, smallest 240 and 240. compressedLoadMs at least 1, smallest 850 and 850. Each smallest value names the baseline, then the candidate.',
   );
 });
 
@@ -2388,6 +2482,26 @@ test('a replayed comparison opens its report with its result', async () => {
   assert.deepEqual([regressed.status, regressed.lines[0]], [1, 'Result: regressed: firstUsableRowMs, firstPassMs.']);
   const within = await replay('within', runnerResult());
   assert.deepEqual([within.status, within.lines[0]], [0, 'Result: within margins.']);
+  // A comparison that fails in the same output directory leaves no report, and its status names the error.
+  const reused = path.join(output, 'within');
+  const malformed = path.join(output, 'malformed.json');
+  fs.writeFileSync(malformed, '{"complete": ');
+  const failures: Error[] = [];
+  await assert.rejects(
+    runComparison(['--results', baseline, malformed, '--output', reused], { installed: () => null }),
+    (error: Error) => {
+      failures.push(error);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    ['compare.md', 'compare.json'].map((name) => fs.existsSync(path.join(reused, name))),
+    [false, false],
+  );
+  assert.equal(
+    fs.readFileSync(path.join(reused, 'status.md'), 'utf8'),
+    `The comparison failed and wrote no report: ${failures[0].message}\n`,
+  );
 });
 
 test('a candidate that reads the launches of other repositories at startup fails live and on replay', async () => {
