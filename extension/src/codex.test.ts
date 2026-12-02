@@ -4423,6 +4423,30 @@ test('Codex history rereads metadata when a cursor belongs to another session', 
   );
 });
 
+test('an append to a plain rollout keeps an older Codex page cursor', () => {
+  const file = writeRollout([
+    meta(),
+    ...Array.from({ length: 6 }, (_, index) => [
+      event('task_started', 10 * index, { turn_id: `turn-${index}` }),
+      turnContext(10 * index + 1, `turn-${index}`, 'gpt-5.6-sol', 'high'),
+      event('user_message', 10 * index + 2, { message: `prompt ${index}` }),
+      event('task_complete', 10 * index + 3, { turn_id: `turn-${index}`, last_agent_message: `answer ${index}` }),
+    ]).flat(),
+  ]);
+  const first = readCodexHistoryPage(file, 'sess', null, { chunkBytes: 80, targetTurns: 1 });
+  const cursor = first.page?.nextOlderCursor;
+  assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0, 'the cursor holds no bytes to prove the growth with');
+  const prompts = (result: ReturnType<typeof readCodexHistoryPage>) => [
+    result.kind,
+    result.page?.turns.map((turn) => turn.prompt),
+  ];
+  const unchanged = prompts(readCodexHistoryPage(file, 'sess', cursor, { chunkBytes: 80, targetTurns: 1 }));
+  assert.deepEqual(unchanged, ['page', ['prompt 4']]);
+  fs.appendFileSync(file, JSON.stringify(event('task_started', 70, { turn_id: 'appended' })) + '\n');
+  assert.deepEqual(prompts(readCodexHistoryPage(file, 'sess', cursor, { chunkBytes: 80, targetTurns: 1 })), unchanged);
+});
+
 test('a delayed Codex context retracts a completed copied turn across page edges', () => {
   const records = [
     recordedAt(meta(), '2026-08-27T12:00:00.000Z'),
