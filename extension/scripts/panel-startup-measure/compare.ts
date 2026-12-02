@@ -594,7 +594,8 @@ export function scaleShortfalls(floors: Record<string, number>, runs: Record<Sid
 
 // The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete. It is also
 // incomplete when it reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report.
-// The note names each reason. A runner note of only white space counts as no note.
+// The note names each reason. A runner note of only white space counts as no note. A reason that the saved note of
+// an incomplete run already holds, as a replay of a saved run computes it again, stays out of the note.
 function runState(
   run: Pick<RunState, 'side' | 'commit' | 'run'>,
   result: RunResult,
@@ -602,17 +603,21 @@ function runState(
   bounds: Bounds,
   margins: Margins,
 ): RunState {
+  const saved = result.complete !== true && result.note?.trim() ? result.note : null;
   const reasons: string[] = [];
-  if (result.complete !== true) reasons.push(result.note?.trim() ? result.note : 'The run left no note.');
+  if (result.complete !== true) reasons.push(saved ?? 'The run left no note.');
+  const add = (reason: string) => {
+    if (!saved?.includes(reason)) reasons.push(reason);
+  };
   for (const { measure, value, floor } of floors ? belowFloors(floors, result) : [])
-    reasons.push(
+    add(
       value === null
         ? `It reports no ${measure}, whose scale floor is ${floor}.`
         : `${measure} reads ${value}, below its scale floor of ${floor}.`,
     );
   // Only the candidate takes the bounds.
   const missing = missingMeasures(result, run.side === 'candidate' ? bounds : {}, margins);
-  if (missing.length) reasons.push(`It reports no ${missing.join(', ')}.`);
+  if (missing.length) add(`It reports no ${missing.join(', ')}.`);
   return { ...run, complete: !reasons.length, note: reasons.length ? reasons.join(' ') : null };
 }
 
@@ -865,18 +870,23 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
     ...(midnight ? [midnight] : []),
   ].join('\n\n');
-  const sideReport = (label: string, runs: RunResult[]) => ({
-    label,
-    source: runs[0]?.source ?? null,
-    complete: runs.every((result) => result.complete === true),
-    note: runs.map((result) => result.note).find((note) => note) ?? null,
-    repetitions: runs.length,
-  });
+  // Each side reads its state from the runs that `compare.md` and `status.md` count, with the note of its first
+  // incomplete run.
+  const sideReport = (side: Side, label: string, runs: RunResult[]) => {
+    const states = finished.filter((state) => state.side === side);
+    return {
+      label,
+      source: runs[0]?.source ?? null,
+      complete: states.every((state) => state.complete),
+      note: states.find((state) => !state.complete)?.note ?? null,
+      repetitions: runs.length,
+    };
+  };
   write(
     output,
     {
-      baseline: sideReport(baselineLabel, baselineResults),
-      candidate: sideReport(candidateLabel, candidateResults),
+      baseline: sideReport('baseline', baselineLabel, baselineResults),
+      candidate: sideReport('candidate', candidateLabel, candidateResults),
       installed,
       fixture,
       repeat,
