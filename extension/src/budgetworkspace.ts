@@ -1,9 +1,22 @@
+import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ARC_IDENTITY } from './identity';
+import * as zlib from 'node:zlib';
+import { ARC_IDENTITY, MULTI_ROOT_SPEND_WORKSPACE_PREFIX } from './identity';
+import { compressedFactsFromDerivation, RolloutDerivation } from './compressedbackfill';
+import { streamCompressedRollout } from './compressedrollouts';
+import {
+  COMPRESSED_FACTS_STORE,
+  compressedFactDisplay,
+  CompressedStoreHolder,
+  type CompressedFactEntry,
+} from './compressedstore';
 import { DispatchReceipts } from './dispatchreceipts';
+import { projectSpendWorkspace } from './projectspend';
 import { payloadSha256 } from './sessionwrites';
 import { projectSlug } from './transcript';
+
+type ZstdZlib = typeof zlib & { zstdCompressSync(bytes: Buffer): Buffer };
 
 // A synthetic workspace for the count budget test. The seed decides every size and link, so two calls with one seed and
 // one clock write the same bytes and the same timestamps under different roots.
@@ -161,12 +174,16 @@ export function* rolloutRecords(
   filler: Iterable<string> = [],
   meta: Record<string, unknown> = {},
 ): Generator {
-  yield {
+  yield rolloutOpening(id, cwd, at, meta);
+  yield* rolloutTurn(id, at, complete, filler);
+}
+
+function rolloutOpening(id: string, cwd: string, at: number, meta: Record<string, unknown>) {
+  return {
     type: 'session_meta',
     timestamp: stamp(at),
     payload: { id, cwd, source: 'exec', model_provider: 'openai', ...meta },
   };
-  yield* rolloutTurn(id, at, complete, filler);
 }
 
 // One Codex turn. Each filler text becomes a reasoning item inside the turn.
@@ -181,6 +198,40 @@ export function* rolloutTurn(turn: string, at: number, complete: boolean, filler
       payload: { type: 'reasoning', summary: [], content: [{ type: 'reasoning_text', text }] },
     };
   if (complete) yield* rolloutEnd(turn, at + 4);
+}
+
+// One Codex turn with `requests` model requests. The model comes before the first request, and each request carries input
+// tokens and a total that grows, so the spend reader counts every request.
+export function* rolloutRequestTurn(turn: string, at: number, requests: number): Generator {
+  yield { type: 'event_msg', timestamp: stamp(at + 1), payload: { type: 'user_message', message: 'Review the work.' } };
+  yield { type: 'event_msg', timestamp: stamp(at + 2), payload: { type: 'task_started', turn_id: turn } };
+  yield { type: 'turn_context', timestamp: stamp(at + 3), payload: { turn_id: turn, model: 'gpt-6-sol' } };
+  const total = {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    output_tokens: 0,
+    reasoning_output_tokens: 0,
+    total_tokens: 0,
+  };
+  for (let request = 0; request < requests; request++) {
+    const last = {
+      input_tokens: 1000 + request,
+      cached_input_tokens: 500,
+      output_tokens: 200,
+      reasoning_output_tokens: 50,
+      total_tokens: 1200 + request,
+    };
+    for (const name of Object.keys(total) as (keyof typeof total)[]) total[name] += last[name];
+    yield {
+      type: 'event_msg',
+      timestamp: stamp(at + 4 + request),
+      payload: {
+        type: 'token_count',
+        info: { last_token_usage: last, total_token_usage: { ...total }, model_context_window: 258400 },
+      },
+    };
+  }
+  yield { type: 'event_msg', timestamp: stamp(at + 4 + requests), payload: { type: 'task_complete', turn_id: turn } };
 }
 
 function rolloutEnd(id: string, at: number) {
@@ -249,6 +300,65 @@ export function writeDispatchReceipt(
     sha256: payloadSha256(opening.toString()),
   });
   receipts.standaloneSession(launchId, target.sessionId);
+}
+
+const COMPRESSED_REQUESTS = 48;
+const DAY_MS = 86_400_000;
+
+// Writes `count` compressed Codex rollouts of one turn with request usage, and returns their paths. Each file time lies
+// two days or more before the clock.
+export function writeCompressedRollouts(workspace: BudgetWorkspace, count: number, clock = BUDGET_CLOCK): string[] {
+  const directory = path.join(workspace.codexSessions, '2026', '10', '20');
+  fs.mkdirSync(directory, { recursive: true });
+  const files: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const id = sessionId(8, index);
+    const cwd = workspace.folders[index % workspace.folders.length];
+    const file = path.join(directory, `rollout-2026-10-20T00-00-00-${id}.jsonl.zst`);
+    const at = clock - 2 * DAY_MS - (index + 1) * 60_000;
+    const records = [
+      rolloutOpening(id, cwd, at, { source: 'cli' }),
+      ...rolloutRequestTurn(id, at, COMPRESSED_REQUESTS),
+    ];
+    const text = records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+    fs.writeFileSync(file, (zlib as ZstdZlib).zstdCompressSync(Buffer.from(text, 'utf8')));
+    fs.utimesSync(file, new Date(at), new Date(at));
+    files.push(file);
+  }
+  // The touched directories take the settled time again, so a poll that compares their times reads no move.
+  const settled = new Date(clock - 3_600_000);
+  for (let at = directory; at.length > workspace.root.length; at = path.dirname(at))
+    fs.utimesSync(at, settled, settled);
+  return files;
+}
+
+// Stores the facts of each compressed rollout in the facts store of the host, derived as the backfill derives them.
+export async function seedCompressedFacts(workspace: BudgetWorkspace, files: readonly string[]): Promise<void> {
+  const key = projectSpendWorkspace(workspace.folders, MULTI_ROOT_SPEND_WORKSPACE_PREFIX);
+  const entries: CompressedFactEntry[] = [];
+  for (const file of files) {
+    const derivation = new RolloutDerivation(file, key);
+    const read = await streamCompressedRollout(file, (chunk) => derivation.push(chunk));
+    assert.ok(read.kind === 'decoded', `${file} did not decode`);
+    const entry = compressedFactsFromDerivation(file, read, derivation);
+    const full = Buffer.byteLength(JSON.stringify(entry));
+    const display = Buffer.byteLength(JSON.stringify(compressedFactDisplay(entry)));
+    assert.ok(
+      full - display >= 16 * 1024,
+      `The entry of ${file} holds ${full - display} bytes more than its display form, fewer than 16 KiB.`,
+    );
+    entries.push(entry);
+  }
+  const holder = new CompressedStoreHolder(path.join(workspace.root, COMPRESSED_FACTS_STORE));
+  try {
+    const written = await holder.append(entries);
+    assert.ok(
+      written.every(Boolean),
+      `The facts store did not write ${written.filter((ok) => !ok).length} of ${entries.length} entries.`,
+    );
+  } finally {
+    holder.dispose();
+  }
 }
 
 // Writes the workspace beneath `root`.
