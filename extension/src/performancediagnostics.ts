@@ -945,15 +945,24 @@ export class PanelPerformanceCounters {
     this.now = now;
     this.loopDelay = loopDelay;
     this.loopDelay.enable();
-    // The observer starts before the span of the first tick, so a pause during the readings below or before the loop delay
-    // timer starts counts in it. A pause that starts before that span counts in no tick.
-    this.stopGc = samplers.observeGc((pause) => this.noteGcPause(pause));
-    this.gcObserved = this.stopGc !== null;
-    // This clock reading sets the first tick's deadline one period after the counters start.
-    this.loopTickAt = now();
-    this.cpuAtTick = samplers.cpuUsage();
-    this.threadCpuAtTick = samplers.threadCpuUsage();
-    this.loopAtTick = samplers.eventLoopUtilization();
+    // A reading that throws leaves the caller without counters to dispose, so the constructor stops the observer and the
+    // histogram before it throws that error again.
+    try {
+      // The observer starts before the span of the first tick, so a pause during the readings below or before the loop
+      // delay timer starts counts in it. A pause that starts before that span counts in no tick.
+      this.stopGc = samplers.observeGc((pause) => this.noteGcPause(pause));
+      this.gcObserved = this.stopGc !== null;
+      // This clock reading sets the first tick's deadline one period after the counters start.
+      this.loopTickAt = now();
+      this.cpuAtTick = samplers.cpuUsage();
+      this.threadCpuAtTick = samplers.threadCpuUsage();
+      this.loopAtTick = samplers.eventLoopUtilization();
+    } catch (error) {
+      this.stopGc?.();
+      this.stopGc = null;
+      this.loopDelay.disable();
+      throw error;
+    }
   }
 
   // Arm the first tick for the time left until its deadline. Later ticks run at full intervals.
