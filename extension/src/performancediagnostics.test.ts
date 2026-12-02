@@ -704,6 +704,22 @@ test('each snapshot reads the host map entries into one gauge for each name, and
     'a reader that throws changed the gauges',
   );
 });
+test('a snapshot after the disposal of the counters calls no host map reader and keeps the earlier gauges', () => {
+  const counters = caseCounters(new PanelPerformanceCounters());
+  let reads = 0;
+  counters.readHostMapsFrom(() => {
+    reads++;
+    return { titles: reads };
+  });
+  assert.deepEqual(counters.snapshot().gauges, { 'hostMapEntries:titles': 1 });
+  counters.dispose();
+  assert.deepEqual(
+    counters.snapshot().gauges,
+    { 'hostMapEntries:titles': 1 },
+    'a snapshot after the disposal changed the gauges',
+  );
+  assert.equal(reads, 1, 'a snapshot after the disposal called the reader');
+});
 test('the saved snapshot carries refresh stages, discovery, decisions, row posts and work', () => {
   const counters = caseCounters(new PanelPerformanceCounters(1_000, 'window-a'));
   counters.recordRefreshStage('unchanged');
