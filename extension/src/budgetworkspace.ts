@@ -340,7 +340,7 @@ export async function seedCompressedFacts(workspace: BudgetWorkspace, files: rea
     const derivation = new RolloutDerivation(file, key);
     const read = await streamCompressedRollout(file, (chunk) => derivation.push(chunk));
     assert.ok(read.kind === 'decoded', `${file} did not decode`);
-    // The backfill stores only a read that ends on a frame boundary.
+    // The backfill derives facts only from a read that ends on a frame boundary.
     assert.ok(read.complete, `${file} ended inside a frame`);
     const entry = compressedFactsFromDerivation(file, read, derivation);
     const full = Buffer.byteLength(JSON.stringify(entry));

@@ -99,7 +99,7 @@
       "margin": 64
     },
     "heldSessionRows": {
-      "reason": "The input values and the session list row object of each listed session, which the host keeps to reuse the row for the next payload.",
+      "reason": "The inputs and the session list row of each listed session. The host reuses the row in the next payload when each input is the same value.",
       "budget": 384,
       "margin": 64
     },
@@ -129,7 +129,7 @@
       "margin": 64
     },
     "sessionSpendSourceIndex": {
-      "reason": "The spend sources and two comparison strings: the key of the inputs and the print of the sources, each with a line for each spend source.",
+      "reason": "The held spend sources and two strings that the next update compares. The key holds a line for each input session, child and dispatch relation. The print holds a line for each held source.",
       "budget": 498,
       "margin": 64
     },
