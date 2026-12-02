@@ -2984,8 +2984,10 @@ test('Claude semantic pages reconstruct UTF-8 records split across chunks', () =
   });
 });
 
-function claudeCursorFixture(): { file: string; cursor: ClaudeHistoryCursor | null } {
+// `lead` records come before the turns. Earlier turns keep the first page's cursor above byte zero.
+function claudeCursorFixture(lead: object[] = []): { file: string; cursor: ClaudeHistoryCursor | null } {
   const file = writeTranscript([
+    ...lead,
     userPrompt('one', 0),
     assistantAnswer('one done', 1),
     userPrompt('two', 2),
@@ -2998,9 +3000,34 @@ function claudeCursorFixture(): { file: string; cursor: ClaudeHistoryCursor | nu
   return { file, cursor: first.page?.nextOlderCursor ?? null };
 }
 
-test('an append makes an older Claude page cursor stale', () => {
-  const { file, cursor } = claudeCursorFixture();
+const cursorLead = Array.from({ length: 4 }, (_, index) => [
+  userPrompt(`earlier ${index}`, -10 + 2 * index),
+  assistantAnswer(`earlier ${index} done`, -9 + 2 * index),
+]).flat();
+
+test('an append keeps an older Claude page cursor', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
   assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0, 'the cursor holds no bytes to prove the growth with');
+  fs.appendFileSync(file, JSON.stringify(userPrompt('four', 6)) + '\n');
+  const result = readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 });
+  assert.equal(result.kind, 'page');
+  assert.deepEqual(
+    result.page?.turns.map((turn) => turn.prompt),
+    ['two'],
+  );
+});
+
+test('a rewrite of the bytes at an older Claude page cursor makes it stale', () => {
+  const { file, cursor } = claudeCursorFixture(cursorLead);
+  assert.ok(cursor);
+  assert.ok(cursor.fragment.length > 0);
+  const descriptor = fs.openSync(file, 'r+');
+  try {
+    fs.writeSync(descriptor, Buffer.alloc(cursor.fragment.length, '#'), 0, cursor.fragment.length, cursor.end);
+  } finally {
+    fs.closeSync(descriptor);
+  }
   fs.appendFileSync(file, JSON.stringify(userPrompt('four', 6)) + '\n');
   assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });

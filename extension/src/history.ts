@@ -327,6 +327,44 @@ export function readStableRange(file: string, start: number, length: number, rev
   }
 }
 
+const GROWING_READ_ATTEMPTS = 4;
+
+// A backward page read of a file that grows while it reads. The reader holds one revision and the bytes it read
+// next to the read position. `grown` moves the held revision to `current` when the file keeps its device and inode,
+// grows, and those bytes read the same at `current`. A null anchor holds no proof, so the file must not move.
+// An empty anchor holds no bytes, so growth needs no compare.
+function growingRangeReader(
+  file: string,
+  revision: FileRevision,
+  anchor: ContentAnchor | null,
+  revisionOfFile: (file: string) => FileRevision | null,
+): { read: BackwardRangeReader; grown: (current: FileRevision) => boolean } {
+  let held = revision;
+  let heldAnchor = anchor;
+  const grown = (current: FileRevision): boolean => {
+    if (!heldAnchor || !sameIdentity(held, current) || current.size <= held.size) return false;
+    if (heldAnchor.bytes.length) {
+      const again = readStableRange(file, heldAnchor.start, heldAnchor.bytes.length, current);
+      if (!again?.equals(heldAnchor.bytes)) return false;
+    }
+    held = current;
+    return true;
+  };
+  const read: BackwardRangeReader = (source, start, length) => {
+    for (let attempt = 1; ; attempt++) {
+      const bytes = readStableRange(source, start, length, held);
+      if (bytes) {
+        heldAnchor = { start, bytes: Buffer.from(bytes.subarray(0, CONTENT_ANCHOR_BYTES)) };
+        return bytes;
+      }
+      if (attempt >= GROWING_READ_ATTEMPTS) return null;
+      const current = revisionOfFile(source);
+      if (!current || !grown(current)) return null;
+    }
+  };
+  return { read, grown };
+}
+
 function anchorFor(
   file: string,
   revision: FileRevision,
@@ -763,11 +801,28 @@ function* scanSemanticHistoryPage<State>(
     }
     cursor = reset.cursor;
   }
+  // A plain source page goes on when the file only grew. A cursor of an earlier read proves its growth by the bytes
+  // of its fragment. A cursor that this read made holds no bytes yet. An export and a supplied reader or revision
+  // keep the exact revision.
+  const continued = cursor === initial;
+  const growth =
+    !options.exportLimits && !options.readRange && !options.evidenceReadRange && !options.revision
+      ? growingRangeReader(
+          file,
+          cursor.revision,
+          !continued
+            ? { start: cursor.end, bytes: Buffer.alloc(0) }
+            : cursor.fragment.length
+              ? { start: cursor.end, bytes: Buffer.from(cursor.fragment.subarray(0, CONTENT_ANCHOR_BYTES)) }
+              : null,
+          revisionOfFile,
+        )
+      : null;
   const current = revisionOfFile(file);
   if (!current) {
     return { kind: 'missing', page: null, openRange: null };
   }
-  if (!sameRevision(current, cursor.revision)) {
+  if (!sameRevision(current, cursor.revision) && !growth?.grown(current)) {
     return { kind: 'stale', page: null, openRange: null };
   }
 
@@ -827,7 +882,7 @@ function* scanSemanticHistoryPage<State>(
     }
     return pieces.length === 1 ? pieces[0] : Buffer.concat(pieces, length);
   };
-  const readRange = limits && !options.evidenceReadRange ? captureRange : options.readRange;
+  const readRange = limits && !options.evidenceReadRange ? captureRange : (options.readRange ?? growth?.read);
   while (true) {
     if (options.signal?.aborted) {
       return { kind: 'cancelled', page: null, openRange: null };
@@ -901,7 +956,7 @@ function* scanSemanticHistoryPage<State>(
           file,
           evidenceCursor,
           Math.min(chunkBytes, BACKGROUND_SCAN_BYTES - evidenceSliceBytes),
-          options.evidenceReadRange ?? (limits ? readRange : undefined),
+          options.evidenceReadRange ?? (limits ? readRange : growth?.read),
           limits?.recordBytes,
         );
         if (!batch) {
