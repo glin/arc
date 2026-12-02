@@ -173,8 +173,8 @@ jobs:
           if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "The display is $($bounds.Width) by $($bounds.Height), not 1920 by 1080." }
           "The display is $($bounds.Width) by $($bounds.Height)."
       # At the `owner` scale, both builds hold each warm-up until the backfill ends, and every run must prove the scale of
-      # the fixture. The margins of the memory, load and store rows are estimates until the calibration run. That run
-      # compares main against main at this scale, and measures the spread between repetitions of one build.
+      # the fixture. The margins of the memory, load and store rows come from a comparison of one build against itself at
+      # this scale. Each margin is at least 1 plus twice the largest spread between repetitions of one build.
       # `derivedCacheWriteBytes` stays report-only, because the host records it only for a launch that writes the
       # derived cache.
       # The step limit counts from the start of this step: 320 minutes at `owner` and 220 at `ci`. The Publish step
@@ -194,8 +194,8 @@ jobs:
           if [ "$SCALE" = owner ]; then
             scale=(
               --hold-both --warm-until compressedPending=0 --warm-cap-minutes 20 --prove-scale
-              --margin peakHostMemoryBytes=1.10
-              --margin startupHeapMiB:settled=1.10
+              --margin peakHostMemoryBytes=1.12
+              --margin startupHeapMiB:settled=1.19
               --margin startupHeapMiB:peak=1.15
               --margin compressedLoadMs=1.30
               --margin storeReadBytes:compressedFacts=1.05
