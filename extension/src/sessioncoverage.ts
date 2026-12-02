@@ -65,6 +65,20 @@ export function reconcileSessionCollisions(
     ...(previous?.sources.map((source) => source.sessionId) ?? []),
   ]);
   if (!known.size) return { scope: context.scope, sources: [] };
+  // Each agent's coverage holds its normalized files and visited directories as sets, built once on first use.
+  // The sets come first in the object, so the fields of the enumeration and the context keep their precedence.
+  const coverages: Partial<Record<'claude' | 'codex', SessionCoverage>> = {};
+  const physicalCoverage = (agent: 'claude' | 'codex'): SessionCoverage => {
+    const listed = enumeration[agent];
+    return (coverages[agent] ??= {
+      paths: new Set(listed.files.map(normalizeFsPath)),
+      directoryPaths: listed.directories
+        ? new Set(listed.directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
+        : undefined,
+      ...listed,
+      ...context,
+    });
+  };
   const contested = new Set(known);
   const sources = new Map<string, Map<string, SessionFile>>();
   const files = new Map<string, SessionFile>();
@@ -84,7 +98,7 @@ export function reconcileSessionCollisions(
       source.size < 0 ||
       !Number.isFinite(source.mtimeMs) ||
       source.mtimeMs < 0 ||
-      sessionPresence({ ...enumeration[source.agent], ...context }, context, { file: source.file }) !== 'present'
+      sessionPresence(physicalCoverage(source.agent), context, { file: source.file }) !== 'present'
     )
       continue;
     const listed = files.get(fileKey(source));
@@ -118,8 +132,7 @@ export function reconcileSessionCollisions(
     for (const source of previous.sources) {
       const observation = qualified.get(fileKey(source));
       if (observation) continue;
-      const physical = { ...enumeration[source.agent], ...context };
-      if (sessionPresence(physical, context, { file: source.file }) === 'absent') continue;
+      if (sessionPresence(physicalCoverage(source.agent), context, { file: source.file }) === 'absent') continue;
       const group = sources.get(source.sessionId) ?? new Map<string, SessionFile>();
       group.set(sessionSourceKey(source.agent, source.sessionId, source.file), source);
       sources.set(source.sessionId, group);

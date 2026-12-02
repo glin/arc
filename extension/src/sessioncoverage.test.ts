@@ -4,11 +4,14 @@ import {
   sessionPresence,
   sessionCoverageMember,
   reconcileSessionCollisions,
+  type SessionCollisionEvidence,
   type SessionCollisionObservation,
   type SessionCoverage,
+  type SessionCoverageContext,
+  type SourceEnumeration,
 } from './sessioncoverage';
-import { sessionPageSources } from './sessionreads';
-import type { SessionFile } from './transcript';
+import { sessionPageSources, sessionSourceKey, type SessionPageSource } from './sessionreads';
+import { normalizeFsPath, sameSessionRevision, supportedFileIdentity, type SessionFile } from './transcript';
 
 const context = { domain: 'admitted' as const, scope: 'repository', revision: 'accepted' };
 const source: SessionFile = {
@@ -195,4 +198,309 @@ test('hidden Codex collision evidence reserves current identity without a displa
     ),
     'hidden evidence released an unqualified displayed survivor',
   );
+});
+
+type Enumerations = { claude: SourceEnumeration; codex: SourceEnumeration };
+const platforms = ['win32', 'darwin', 'linux'] as const;
+
+function onPlatform<T>(platform: (typeof platforms)[number], run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...original, value: platform });
+  try {
+    return run();
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+}
+
+// Reference collision check: each file lookup scans the listed files and visited directories of its agent.
+function scannedCollisions(
+  current: readonly SessionPageSource[],
+  previous: SessionCollisionEvidence | undefined,
+  context: SessionCoverageContext & { domain: 'physical' },
+  enumeration: Enumerations,
+  observations: readonly SessionCollisionObservation[],
+): SessionCollisionEvidence {
+  const known = new Set([
+    ...current.filter((entry) => entry.ambiguous).map((entry) => entry.session.sessionId),
+    ...(previous?.sources.map((source) => source.sessionId) ?? []),
+  ]);
+  if (!known.size) return { scope: context.scope, sources: [] };
+  const contested = new Set(known);
+  const sources = new Map<string, Map<string, SessionFile>>();
+  const files = new Map<string, SessionFile>();
+  const fileKey = (source: SessionFile) => source.agent + '\0' + normalizeFsPath(source.file);
+  for (const entry of current) {
+    files.set(fileKey(entry.session), entry.session);
+  }
+  const qualified = new Map<string, SessionCollisionObservation>();
+  for (const observation of observations) {
+    const source = observation.source;
+    if (
+      observation.scope !== context.scope ||
+      observation.revision !== context.revision ||
+      (source.agent !== 'claude' && source.agent !== 'codex') ||
+      !supportedFileIdentity(source) ||
+      !Number.isSafeInteger(source.size) ||
+      source.size < 0 ||
+      !Number.isFinite(source.mtimeMs) ||
+      source.mtimeMs < 0 ||
+      sessionPresence({ ...enumeration[source.agent], ...context }, context, { file: source.file }) !== 'present'
+    )
+      continue;
+    const listed = files.get(fileKey(source));
+    const hidden = observation.hidden === true && source.agent === 'codex';
+    if (observation.hidden && (!hidden || listed)) continue;
+    if (
+      !observation.excluded &&
+      !hidden &&
+      (!listed ||
+        !sameSessionRevision(source, listed) ||
+        sessionCoverageMember(source) !== sessionCoverageMember(listed))
+    )
+      continue;
+    qualified.set(fileKey(source), observation);
+  }
+  for (const observation of qualified.values()) {
+    if (observation.excluded || !observation.hidden) continue;
+    const source = observation.source;
+    known.add(source.sessionId);
+    const group = sources.get(source.sessionId) ?? new Map<string, SessionFile>();
+    group.set(sessionSourceKey(source.agent, source.sessionId, source.file), source);
+    sources.set(source.sessionId, group);
+  }
+  for (const entry of current) {
+    if (!known.has(entry.session.sessionId)) continue;
+    const group = sources.get(entry.session.sessionId) ?? new Map<string, SessionFile>();
+    group.set(entry.source, entry.session);
+    sources.set(entry.session.sessionId, group);
+  }
+  if (previous) {
+    for (const source of previous.sources) {
+      const observation = qualified.get(fileKey(source));
+      if (observation) continue;
+      const physical = { ...enumeration[source.agent], ...context };
+      if (sessionPresence(physical, context, { file: source.file }) === 'absent') continue;
+      const group = sources.get(source.sessionId) ?? new Map<string, SessionFile>();
+      group.set(sessionSourceKey(source.agent, source.sessionId, source.file), source);
+      sources.set(source.sessionId, group);
+    }
+  }
+  const retained: SessionFile[] = [];
+  for (const id of known) {
+    const group = sources.get(id);
+    if (!group?.size) continue;
+    const only = group.values().next().value;
+    if (group.size === 1 && !contested.has(id)) continue;
+    const observed = only && files.get(fileKey(only));
+    if (
+      group.size === 1 &&
+      only &&
+      observed?.sessionId === id &&
+      qualified.get(fileKey(observed))?.source.sessionId === id &&
+      sessionCoverageMember(only) === sessionCoverageMember(observed)
+    )
+      continue;
+    retained.push(...group.values());
+  }
+  return { scope: context.scope, sources: retained };
+}
+
+test('the collision check reads each listed file and visited directory at most once, whatever the number of observations', () => {
+  const physical = { ...context, domain: 'physical' as const };
+  const counted = (values: string[]) => {
+    const reads = values.map(() => 0);
+    const list = new Proxy(values, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads[Number(key)]++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    return { list, reads };
+  };
+  const size = 300;
+  const listedFile = (agent: 'claude' | 'codex', index: number) => `C:/sources/${agent}/${index}.jsonl`;
+  for (const observed of [30, size]) {
+    for (const present of [true, false]) {
+      const lists = (['claude', 'codex'] as const).map((agent) => ({
+        agent,
+        files: counted(Array.from({ length: size }, (_, index) => listedFile(agent, index))),
+        directories: counted([
+          ...Array.from({ length: size - 1 }, (_, index) => `C:/sources/${agent}/visited-${index}`),
+          `C:/sources/${agent}/missing`,
+        ]),
+      }));
+      const [claude, codex] = lists.map(({ files, directories }): SourceEnumeration => ({
+        status: 'complete',
+        files: files.list,
+        directories: directories.list,
+        uncertain: [],
+      }));
+      const sources = lists.flatMap(({ agent }) =>
+        Array.from({ length: observed }, (_, index): SessionFile => ({
+          ...source,
+          agent,
+          sessionId: `${agent}-${index}`,
+          file: present ? listedFile(agent, index) : `C:/sources/${agent}/missing/${index}.jsonl`,
+          ino: index + 3,
+        })),
+      );
+      reconcileSessionCollisions(
+        [],
+        { scope: context.scope, sources },
+        physical,
+        { claude, codex },
+        sources.map((entry) => ({ ...physical, source: entry, excluded: false })),
+      );
+      for (const { agent, files, directories } of lists) {
+        for (const [name, reads] of [
+          ['files', files.reads],
+          ['directories', directories.reads],
+        ] as const) {
+          const most = Math.max(...reads);
+          assert.ok(
+            most <= 1,
+            `${agent} ${name} read an entry ${most} times for ${observed} ${present ? 'present' : 'absent'} observations`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('the collision check keeps the result of a scan of the listed files and visited directories', () => {
+  const physical = { ...context, domain: 'physical' as const };
+  const listing = (files: string[], fields: Partial<SourceEnumeration> = {}): SourceEnumeration => ({
+    status: 'complete',
+    files,
+    uncertain: [],
+    directories: ['C:\\Sources\\'],
+    ...fields,
+  });
+  const listed = listing(['C:\\SOURCES\\Retained.JSONL']);
+  const competitor = { ...source, file: 'C:/Sources/Competitor.jsonl', ino: 3 };
+  const codexCompetitor = { ...competitor, agent: 'codex' as const, file: 'C:/Codex/Competitor.jsonl' };
+  const codexListed = listing(['c:\\codex\\COMPETITOR.jsonl'], { directories: ['C:/Codex'] });
+  const survivor: SessionCollisionObservation = { ...physical, source, excluded: false };
+  const posix = { ...source, file: '/Users/Me/Sources/Retained.jsonl' };
+  const posixCompetitor = { ...competitor, file: '/Users/Me/Sources/Competitor.jsonl' };
+  const unvisited = { ...competitor, file: 'C:/Sources/Unvisited/Competitor.jsonl' };
+  const unread = { ...competitor, file: 'c:/sources/unread/competitor.jsonl' };
+  const outside = { ...competitor, file: 'D:/Elsewhere/Competitor.jsonl' };
+  type Retained = readonly string[] | Record<(typeof platforms)[number], readonly string[]>;
+  const rows: {
+    name: string;
+    current?: SessionFile[];
+    previous: SessionFile[];
+    enumeration: Partial<Enumerations>;
+    observations?: SessionCollisionObservation[];
+    retained: Retained;
+  }[] = [
+    {
+      name: 'a listed file and an absent competitor in a visited directory with a trailing separator',
+      previous: [source, competitor],
+      enumeration: {},
+      retained: [],
+    },
+    {
+      name: 'macOS and Linux paths whose case differs from the listing',
+      current: [posix],
+      previous: [posix, posixCompetitor],
+      enumeration: {
+        claude: listing(['/users/me/sources/retained.jsonl'], { directories: ['\\users\\me\\sources\\'] }),
+      },
+      observations: [{ ...survivor, source: posix }],
+      retained: {
+        win32: [],
+        darwin: [posix.file, posixCompetitor.file],
+        linux: [posix.file, posixCompetitor.file],
+      },
+    },
+    {
+      name: 'a competitor in a directory that the walk did not visit',
+      previous: [source, unvisited],
+      enumeration: {},
+      retained: [source.file, unvisited.file],
+    },
+    {
+      name: 'a competitor under an uncertain root of a visited directory',
+      previous: [source, unread],
+      enumeration: {
+        claude: {
+          ...listed,
+          uncertain: ['C:\\Sources\\Unread\\'],
+          directories: ['C:\\Sources\\', 'C:/Sources/Unread'],
+        },
+      },
+      retained: [source.file, unread.file],
+    },
+    {
+      name: 'a missing root',
+      previous: [source, competitor],
+      enumeration: { claude: listing([], { root: 'C:/Sources', missingRoot: true }) },
+      retained: [source.file],
+    },
+    {
+      name: 'a competitor outside the root',
+      previous: [source, outside],
+      enumeration: { claude: { ...listed, root: 'C:\\Sources\\' } },
+      retained: [source.file, outside.file],
+    },
+    {
+      name: 'an unavailable enumeration',
+      previous: [source, competitor],
+      enumeration: { claude: { ...listed, status: 'unavailable' } },
+      retained: [source.file, competitor.file],
+    },
+    {
+      name: 'a Codex competitor that the Codex walk lists',
+      previous: [source, codexCompetitor],
+      enumeration: { codex: codexListed },
+      retained: [source.file, codexCompetitor.file],
+    },
+    {
+      name: 'a Codex competitor absent from a visited Codex directory',
+      previous: [source, codexCompetitor],
+      enumeration: { codex: listing([], { directories: ['C:/Codex/'] }) },
+      retained: [],
+    },
+    {
+      name: 'a hidden Codex observation',
+      previous: [source, codexCompetitor],
+      enumeration: { codex: codexListed },
+      observations: [
+        survivor,
+        { ...physical, source: { ...codexCompetitor, sessionId: 'replacement' }, excluded: false, hidden: true },
+      ],
+      retained: [],
+    },
+    {
+      name: 'an excluded observation',
+      previous: [source, codexCompetitor],
+      enumeration: { codex: codexListed },
+      observations: [survivor, { ...physical, source: codexCompetitor, excluded: true }],
+      retained: [],
+    },
+  ];
+  for (const row of rows) {
+    const current = sessionPageSources(row.current ?? [source]);
+    const previous = { scope: context.scope, sources: row.previous };
+    const enumeration = { claude: listed, codex: listing([]), ...row.enumeration };
+    const observations = row.observations ?? [survivor];
+    for (const platform of platforms) {
+      const indexed = onPlatform(platform, () =>
+        reconcileSessionCollisions(current, previous, physical, enumeration, observations),
+      );
+      const scanned = onPlatform(platform, () =>
+        scannedCollisions(current, previous, physical, enumeration, observations),
+      );
+      assert.deepEqual(indexed, scanned, `${row.name} on ${platform} differs from the scan`);
+      const retained = 'win32' in row.retained ? row.retained[platform] : row.retained;
+      assert.deepEqual(
+        indexed.sources.map((entry) => entry.file),
+        retained,
+        `${row.name} on ${platform}`,
+      );
+    }
+  }
 });
