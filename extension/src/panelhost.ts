@@ -722,6 +722,7 @@ import {
   HistoryPageOutcome,
   afterHistoryPage,
   afterHistoryRequest,
+  historyAtWindow,
   historyBudgetBytes,
   historyBytes,
   historyEvictions,
@@ -20386,7 +20387,13 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         const current = this.history.get(sessionId) ?? held;
-        const applied = afterHistoryPage(current, outcome, tail, Date.now());
+        // A first page binds the pages to the revision of the drawn window, which the next accepted window extends.
+        const applied = afterHistoryPage(
+          this.history.get(sessionId) ? current : historyAtWindow(current, this.cache.get(session.file)?.revision),
+          outcome,
+          tail,
+          Date.now(),
+        );
         this.history.set(sessionId, { ...applied.history, file: applied.history.file ?? session.file });
         // A child listing can move while the page reader is yielding. Reproject every
         // page after admission so a page parsed against the earlier listing cannot stay stale.
