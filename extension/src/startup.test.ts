@@ -2135,6 +2135,7 @@ test('repeat builds each side once', async () => {
   const caps: number[] = [];
   const keyIndex: string[] = [];
   const statuses: string[] = [];
+  const holds: unknown[] = [];
   // With `runnerFiles`, each run writes its own result file. The first candidate run then fails after it wrote a
   // complete result, as a runner does when its cleanup fails.
   let runnerFiles = false;
@@ -2149,11 +2150,14 @@ test('repeat builds each side once', async () => {
     const status = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'no status';
     assert.match(
       status,
-      new RegExp(`^Running ${side} ${options.commit}, run ${index + 1} of 3, started \\d{4}-\\d{2}-\\d{2}T`),
+      new RegExp(
+        `^Running ${side} ${options.commit}, run ${index + 1} of 3, started \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\\.\\n`,
+      ),
     );
     statuses.push(status);
     order.push(`${side}-${index}`);
     if (options.warmUntil.length) warmUntil.push(side);
+    holds.push(options.warmUntil);
     if (options.requireKeyIndex) keyIndex.push(side);
     floors.push(options.minimumFreeGb);
     preparedBuild(options.buildCache, buildKeyOf(options, side), () => {
@@ -2220,10 +2224,11 @@ test('repeat builds each side once', async () => {
   keyIndex.length = 0;
   order.length = 0;
   statuses.length = 0;
+  holds.length = 0;
   const held = await runComparison(
     [
       ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next', '--repeat', '3', '--hold-both'],
-      ...['--warm-until', 'stubPending=0', '--output', path.join(output, 'held')],
+      ...['--warm-until', 'stubPending=0', '--warm-until', 'otherPending=2', '--output', path.join(output, 'held')],
       ...['--min-free-gb', '0', '--warm-cap-minutes', '45'],
     ],
     { measure, installed: () => null, discard: () => {} },
@@ -2231,6 +2236,14 @@ test('repeat builds each side once', async () => {
   assert.equal(held, 0);
   assert.deepEqual(warmUntil, ['baseline', 'candidate', 'candidate', 'baseline', 'baseline', 'candidate']);
   assert.deepEqual(keyIndex, ['candidate', 'candidate', 'candidate']);
+  const conditions = [
+    { measure: 'stubPending', value: 0 },
+    { measure: 'otherPending', value: 2 },
+  ];
+  assert.deepEqual(
+    holds,
+    Array.from({ length: 6 }, () => conditions),
+  );
   // The saved result of a run that the runner left incomplete says so, also when the runner's own file says that the
   // run is complete. A replay of the saved results then reads the run as incomplete.
   order.length = 0;
@@ -4952,6 +4965,30 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       const transcript = plan.files.find((entry) => entry.kind === kind && entry.turns === 1)!;
       assert.equal(readSessionRequests(transcript.file).length, 25, transcript.file);
     }
+    // Each request holds its four token counts. A transcript of several turns holds its requests in its last turn,
+    // after the prompt that opens that turn.
+    const multiple = plan.files.find((entry) => entry.kind === 'claude-parent' && entry.turns > 1)!;
+    for (const transcript of [
+      multiple,
+      ...plan.files.filter((entry) => entry.agent === 'claude' && entry.turns === 1),
+    ]) {
+      const records = fs
+        .readFileSync(transcript.file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const requests = records.flatMap((record, index) => (record.requestId ? [index] : []));
+      assert.equal(requests.length, 24, transcript.file);
+      for (const index of requests) {
+        const usage = records[index].message.usage;
+        for (const field of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'])
+          assert.ok(usage[field] > 0, `${transcript.file} request ${index} has no ${field}`);
+      }
+      const opening = Math.max(
+        ...records.flatMap((record, index) => (record.type === 'user' && record.uuid ? [index] : [])),
+      );
+      assert.ok(requests[0] > opening, `${transcript.file} holds a request before its last turn`);
+    }
     assert.throws(
       () => checkShape({ ...GENERATED_SHAPE, compressedRequests: 65 }),
       /compressedRequests takes at most 64/,
@@ -4961,9 +4998,50 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
 
 test('the owner shape file passes the shape check, and each new shape value takes its flag', () => {
   const file = path.join(__dirname, '../scripts/panel-startup-measure/shape-owner.json');
+  // The floors of `--prove-scale` come from the manifest, so these values set the scale that a run at `owner` proves.
+  const ci = {
+    claudeParents: 86,
+    childrenPerParent: 2.81,
+    codexWorkspace: 40,
+    codexToday: 4,
+    codexRunning: 1,
+    codexOther: 162,
+    otherFolders: 12,
+    compressedWorkspace: 240,
+    compressedOther: 2170,
+    compressedUndecodable: 4,
+    compressedTruncated: 4,
+    receiptsCodex: 24,
+    receiptsClaude: 6,
+    foreignLaunches: 1000,
+    foreignRepositories: 8,
+    collisions: 3,
+    largeTranscripts: 1,
+    largeBytes: 204_000_000,
+    selectedBytes: 4_900_000,
+    dayFolders: 158,
+    claudeBytes: { p50: 965_000, p90: 4_900_000, max: 24_000_000 },
+    childBytes: { p50: 100_000, p90: 600_000, max: 4_000_000 },
+    codexBytes: { p50: 1_240_000, p90: 2_350_000, max: 8_000_000 },
+    compressedBytes: { p50: 950_000, p90: 3_300_000, max: 16_000_000 },
+    ageDays: { p50: 20, p90: 90, max: 157 },
+  };
+  assert.deepEqual(readShape([]), ci);
   const shape = readShape(['--shape', file]);
-  for (const key of ['compressedRequests', 'claudeRequests', 'compressedOtherBytes'] as const)
-    assert.notEqual(shape[key], undefined, key);
+  assert.deepEqual(shape, {
+    ...ci,
+    claudeParents: 1700,
+    childrenPerParent: 3.1,
+    compressedWorkspace: 9200,
+    compressedOther: 10_500,
+    compressedUndecodable: 0,
+    compressedTruncated: 0,
+    claudeBytes: { p50: 48_000, p90: 200_000, max: 1_000_000 },
+    childBytes: { p50: 12_000, p90: 48_000, max: 200_000 },
+    compressedRequests: 60,
+    claudeRequests: 24,
+    compressedOtherBytes: { p50: 2000, p90: 8000, max: 32_000 },
+  });
   const flagged = readShape([
     ...['--shape', file, '--compressed-requests', '2', '--claude-requests', '3'],
     ...['--compressed-other-bytes', '10,20,30'],
