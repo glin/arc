@@ -850,12 +850,15 @@ type CatalogBuildPart =
   | 'codex-rows'
   | 'sources'
   | 'compressed-rows'
+  | 'discovery-parents'
   | 'prune'
   | 'order'
+  | 'page-sources'
   | 'collisions'
   | 'membership'
   | 'reuse'
-  | 'named';
+  | 'named'
+  | 'selection-index';
 
 // The prompt admission work of a discovery request. `discoveryWaitMs` adds the time that the request waited for the worker.
 interface DiscoveryWork {
@@ -6608,12 +6611,14 @@ export class PanelProvider implements vscode.Disposable {
       if (!held.running) this.beginCompressedAdoption(plain, held.twin, held.row);
   }
 
-  private beginCompressedAdoption(plain: string, twin: string, row: SessionFile | null): void {
+  // Answers whether the call started an adoption.
+  private beginCompressedAdoption(plain: string, twin: string, row: SessionFile | null): boolean {
     const held = this.adoptionsUnsettled.get(plain);
-    if (held?.running) return;
+    if (held?.running) return false;
     this.adoptionsUnsettled.set(plain, { twin, row: row ?? held?.row ?? null, running: true });
     this.derivedCacheCheckpointState.markChanged(true);
     void this.adoptCompressedTwin(plain, twin);
+    return true;
   }
 
   // Worker adoption of a twin. A settled adoption ends the retention of the plain path and lists the session again.
@@ -6693,11 +6698,12 @@ export class PanelProvider implements vscode.Disposable {
 
   // The session rows a walk gives for compressed rollouts: the row of an unsettled adoption, and each entry with facts
   // whose plain twin the walk does not list. A complete walk drops an entry whose paths are both absent or out of scope.
-  // `sized.compressedRowStats` adds the number of file stats that the rows read.
+  // `sized.compressedRowStats` adds the number of file stats that the rows read, and `sized.compressedAdoptions` the
+  // number of adoptions that the call starts.
   private compressedRowsOf(
     listing: ReturnType<typeof codexSessionFiles>,
     inFolders: (cwd: string) => boolean,
-    sized: { compressedRowStats: number } = { compressedRowStats: 0 },
+    sized?: { compressedRowStats: number; compressedAdoptions: number },
   ): SessionFile[] {
     const out: SessionFile[] = [];
     const walked = new Set(listing.walked);
@@ -6713,13 +6719,18 @@ export class PanelProvider implements vscode.Disposable {
         if (!listed.has(twin)) continue;
         // A new compression of a resumed rollout replaces the twin, so an entry of another revision adopts again.
         const entry = this.compressedFacts.get(twin);
-        if (entry) sized.compressedRowStats++;
+        if (entry && sized) sized.compressedRowStats++;
         const stat = entry ? readRolloutStat(twin) : null;
-        if (!entry || (stat && (entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs)))
-          this.beginCompressedAdoption(row.file, twin, row);
+        if (
+          (!entry || (stat && (entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs))) &&
+          this.beginCompressedAdoption(row.file, twin, row) &&
+          sized
+        )
+          sized.compressedAdoptions++;
       }
       for (const [plain, held] of this.adoptionsUnsettled)
-        if (!held.running) this.beginCompressedAdoption(plain, held.twin, held.row);
+        if (!held.running && this.beginCompressedAdoption(plain, held.twin, held.row) && sized)
+          sized.compressedAdoptions++;
     }
     for (const [plain, held] of this.adoptionsUnsettled) {
       if (!walked.has(plain) && held.row) out.push(held.row);
@@ -12395,12 +12406,15 @@ export class PanelProvider implements vscode.Disposable {
           'build:codex-rows': 0,
           'build:sources': 0,
           'build:compressed-rows': 0,
+          'build:discovery-parents': 0,
           'build:prune': 0,
           'build:order': 0,
+          'build:page-sources': 0,
           'build:collisions': 0,
           'build:membership': 0,
           'build:reuse': 0,
           'build:named': 0,
+          'build:selection-index': 0,
         },
         time: (part, run) => {
           if (timing) return run();
@@ -12448,7 +12462,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       const switched = selectedOnly ? this.switchedSessions(previousSelection) : null;
       let all = selectedOnly
-        ? this.sourcesForSelection(this.authoritativeCatalog ?? [], switched!)
+        ? this.sourcesForSelection(this.authoritativeCatalog ?? [], switched!, enumerationParts.build)
         : codexOnly
           ? codexRelisted
           : this.allSessions(
@@ -13677,17 +13691,24 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The sources of `sessions` in `catalog`, in catalog order for each session. The index follows the catalog's identity.
-  private sourcesForSelection(catalog: readonly SessionFile[], sessions: ReadonlySet<string>): SessionFile[] {
+  // `build` times the rebuild of the index for the enumeration of a selected-only refresh.
+  private sourcesForSelection(
+    catalog: readonly SessionFile[],
+    sessions: ReadonlySet<string>,
+    build: CatalogEnumerationParts['build'] = (_part, run) => run(),
+  ): SessionFile[] {
     if (this.selectionSources?.catalog !== catalog) {
-      const byId = new Map<string, SessionFile[]>();
-      const byFile = new Map<string, SessionFile>();
-      for (const source of catalog) {
-        const rows = byId.get(source.sessionId);
-        if (rows) rows.push(source);
-        else byId.set(source.sessionId, [source]);
-        if (!byFile.has(source.file)) byFile.set(source.file, source);
-      }
-      this.selectionSources = { catalog, byId, byFile };
+      build('selection-index', () => {
+        const byId = new Map<string, SessionFile[]>();
+        const byFile = new Map<string, SessionFile>();
+        for (const source of catalog) {
+          const rows = byId.get(source.sessionId);
+          if (rows) rows.push(source);
+          else byId.set(source.sessionId, [source]);
+          if (!byFile.has(source.file)) byFile.set(source.file, source);
+        }
+        this.selectionSources = { catalog, byId, byFile };
+      });
     }
     return [...sessions].flatMap((id) => this.selectionSources!.byId.get(id) ?? []);
   }
@@ -16847,20 +16868,31 @@ export class PanelProvider implements vscode.Disposable {
     if (!scope.ready) return { enumeration };
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
     const folderPrint = `${workspaceFolders.join('\n')}\0${scope.revision}`;
-    // The Claude walk part holds the time of the slices less the parts that the steps timed. The listing part holds the
-    // pauses between the slices.
+    // The Claude walk part holds the synchronous slices less the parts that the steps timed. The listing part holds the
+    // pauses between the slices. Work of another task after the final slice counts in neither.
     let held = 0;
     for (const ms of Object.values(parts?.ms ?? {})) held += ms;
-    const walkStarted = performance.now();
+    let slicedMs = 0;
+    let pausedMs = 0;
     const claudeWalk = await walkInSlices(
       this.claudeWalkSteps(scope.roots, workspaceFolders, folderPrint, started, time),
       signal,
-      parts ? { paused: (ms) => (parts.ms.listing += ms) } : {},
+      parts
+        ? {
+            // The slices and the parts read one clock.
+            now: () => performance.now(),
+            paused: (ms) => {
+              pausedMs += ms;
+              parts.ms.listing += ms;
+            },
+            sliced: (ms) => (slicedMs += ms),
+          }
+        : {},
     );
     if (parts) {
-      let inside = -held;
+      let inside = -held - pausedMs;
       for (const ms of Object.values(parts.ms)) inside += ms;
-      parts.ms['build:claude-walk'] += performance.now() - walkStarted - inside;
+      parts.ms['build:claude-walk'] += slicedMs - inside;
     }
     return claudeWalk && { enumeration, claudeWalk };
   }
@@ -17225,15 +17257,18 @@ export class PanelProvider implements vscode.Disposable {
       observations: [],
       unavailable: new Set(heldClaude ? this.claudeWalkOpeningUnavailable : []),
     };
+    // A walk that scope moved under reads the Claude sources again here, and the time counts under the Claude walk part.
     const claudeListing =
       heldClaude ??
       claudeWalk?.listing ??
-      enumerateSessionFilesFor(
-        projectsRoot(),
-        roots,
-        this.claudeOpeningReader(inRoots, openings, time),
-        workspaceFolders,
-        time,
+      build('claude-walk', () =>
+        enumerateSessionFilesFor(
+          projectsRoot(),
+          roots,
+          this.claudeOpeningReader(inRoots, openings, time),
+          workspaceFolders,
+          time,
+        ),
       );
     const sourceObservations: SessionCollisionObservation[] = openings.observations.map((observation) => ({
       ...physicalContext,
@@ -17372,11 +17407,12 @@ export class PanelProvider implements vscode.Disposable {
             };
       return childSources;
     });
-    // The work that sizes each build section. Each count is a plain number that the section adds to.
-    const sized = { compressedRowStats: 0, orderedRows: 0 };
-    // Each enumeration records the counts once, with the inputs of the check of shared session IDs.
+    // The work that sizes each build section. Each count is a plain number that the section adds to. A walk without
+    // parts counts nothing.
+    const sized = parts ? { compressedRowStats: 0, compressedAdoptions: 0, orderedRows: 0 } : undefined;
+    // Each catalog build of a walk with parts records the counts once, with the inputs of the check of shared session IDs.
     const recordSized = () => {
-      if (!parts) return;
+      if (!sized) return;
       const enumerations = this.sourceEnumerations!;
       this.performanceCounters?.recordWork('catalogBuild:collisionObservations', sourceObservations.length);
       this.performanceCounters?.recordWork(
@@ -17392,7 +17428,7 @@ export class PanelProvider implements vscode.Disposable {
         ? [...listing.sessions, ...compressedRows].sort((a, b) => b.mtimeMs - a.mtimeMs)
         : listing.sessions;
     });
-    this.claudeParents = discoveryParentsOf([...claude, ...codex]);
+    this.claudeParents = build('discovery-parents', () => discoveryParentsOf([...claude, ...codex]));
     this.walkedClaude = claude.map((s) => s.file);
     // Exclude Claude peer wakes and commands answered by the CLI before catalog publication.
     const listed = deferHumanPrompts ? claude : claude.filter((s) => this.hasHumanPrompt(s, true));
@@ -17430,23 +17466,22 @@ export class PanelProvider implements vscode.Disposable {
         this.derivedCacheCheckpointState.markChanged();
       }
     });
-    sized.orderedRows += listed.length + this.claudeChildren.length + codex.length;
+    if (sized) sized.orderedRows += listed.length + this.claudeChildren.length + codex.length;
     const walkedSessions = build('order', () =>
       orderSessionCatalog([...listed, ...this.claudeChildren, ...codex], (session) => this.activityFor(session)),
     );
     this.enumeratedMembers = new Set();
     const sourceEnumerations = this.sourceEnumerations!;
-    const enumeratedSources = build('collisions', () => {
-      const sources = sessionPageSources([...claude, ...childSources, ...codex]);
-      this.enumeratedCollisions = reconcileSessionCollisions(
-        sources,
+    const enumeratedSources = build('page-sources', () => sessionPageSources([...claude, ...childSources, ...codex]));
+    this.enumeratedCollisions = build('collisions', () =>
+      reconcileSessionCollisions(
+        enumeratedSources,
         this.enumeratedCollisions,
         physicalContext,
         sourceEnumerations,
         sourceObservations,
-      );
-      return sources;
-    });
+      ),
+    );
     build('membership', () => {
       this.enumeratedAmbiguousIds = new Set(this.enumeratedCollisions!.sources.map((source) => source.sessionId));
       for (const entry of enumeratedSources) {
@@ -17483,7 +17518,7 @@ export class PanelProvider implements vscode.Disposable {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
       const held = build('order', () => {
         const ordering = [...(this.catalog?.sessions ?? []).filter((session) => session.agent !== 'codex'), ...codex];
-        sized.orderedRows += ordering.length;
+        if (sized) sized.orderedRows += ordering.length;
         return orderSessionCatalog(ordering, (session) => this.activityFor(session));
       });
       this.catalog = { folders: folderPrint, sessions: held };
