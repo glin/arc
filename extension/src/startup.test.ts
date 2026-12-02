@@ -285,6 +285,7 @@ import {
 } from './payload';
 import { replaceRows, replaceStats, RowDeltaReceiver, RowDeltaSender } from './webview/row-deltas.ts';
 import {
+  acceptsGrownPage,
   acceptsProgressiveResult,
   CommitRepositoryReservations,
   commitRepositorySourceKey,
@@ -6280,6 +6281,7 @@ function selectedWindowHarness(
     'sameSessionRevision',
     'transcriptReadCacheKey',
     'acceptsProgressiveResult',
+    'acceptsGrownPage',
     'sameProgressiveRevision',
     'preservesLoadedHistory',
     'historyStateAfterRevision',
@@ -6331,6 +6333,7 @@ function selectedWindowHarness(
     sameSessionRevision,
     transcriptReadCacheKey,
     acceptsProgressiveResult,
+    acceptsGrownPage,
     sameProgressiveRevision,
     preservesLoadedHistory,
     historyStateAfterRevision,
@@ -6927,6 +6930,42 @@ test('a page read of a compressed session releases its body when its panel leave
   provider.hostSessions.set(firstPanel, 'plain');
   provider.releaseUnselectedCompressedBody();
   assert.deepEqual(released, [first.file], 'the body of the page read stayed after its panel left it');
+});
+
+test('a page reply stays when the plain file only grew after the worker stat', async () => {
+  const read = { size: 10, mtimeMs: 10, dev: 1, ino: 2 };
+  const page = {
+    kind: 'page',
+    turns: [],
+    compactions: [],
+    cursor: null,
+    ownedRange: { start: 0, end: 5 },
+    openRange: null,
+  };
+  const provider = selectedWindowHarness(
+    async (request, generation) =>
+      request.kind === 'page'
+        ? ({ generation, revision: read, value: { kind: 'page', page, recoveryBytes: 0 } } as ProgressiveResult)
+        : null,
+    ['readOlderHistoryPage'],
+  );
+  provider.historyGeneration = 3;
+  const outcome = async (file: string, revision: object) => {
+    provider.revisionOf = () => revision;
+    return (await provider.readOlderHistoryPage({ ...provider.session, file }, null, new AbortController().signal))
+      .kind;
+  };
+  const grown = { ...read, size: 20, mtimeMs: 20 };
+  assert.equal(await outcome('selected.jsonl', grown), 'page');
+  assert.equal(await outcome('selected.jsonl', { ...grown, ino: 3 }), 'stale', 'a file of another inode kept the page');
+  assert.equal(
+    await outcome('selected.jsonl', { ...grown, dev: 4 }),
+    'stale',
+    'a file of another device kept the page',
+  );
+  assert.equal(await outcome('selected.jsonl', { ...grown, size: 5 }), 'stale', 'a smaller file kept the page');
+  assert.equal(await outcome('selected.jsonl', { ...read, mtimeMs: 20 }), 'stale', 'a same-size change kept the page');
+  assert.equal(await outcome('selected.jsonl.zst', grown), 'stale', 'a compressed rollout kept the page');
 });
 
 test('a slow selected read keeps its request until selection cancels it', async () => {

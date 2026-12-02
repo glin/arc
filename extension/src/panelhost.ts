@@ -813,6 +813,7 @@ import {
 } from './payload';
 import {
   ProgressiveWorker,
+  acceptsGrownPage,
   acceptsProgressiveResult,
   metadataReadBudget,
   preservesLoadedHistory,
@@ -20474,7 +20475,11 @@ export class PanelProvider implements vscode.Disposable {
     if (
       !result ||
       signal.aborted ||
-      !acceptsProgressiveResult(result, this.historyGeneration, this.revisionOf(session))
+      !(
+        acceptsProgressiveResult(result, this.historyGeneration, this.revisionOf(session)) ||
+        (!isCompressedRollout(session.file) &&
+          acceptsGrownPage(result, this.historyGeneration, this.revisionOf(session)))
+      )
     ) {
       return { kind: 'stale' };
     }
