@@ -213,7 +213,7 @@ function onPlatform<T>(platform: (typeof platforms)[number], run: () => T): T {
   }
 }
 
-// Reference collision check: each file lookup scans the listed files and visited directories of its agent.
+// Reference collision check: a copy of the base function. Each presence check gets the merged enumeration and context, as in the base.
 function scannedCollisions(
   current: readonly SessionPageSource[],
   previous: SessionCollisionEvidence | undefined,
@@ -320,49 +320,51 @@ test('the collision check reads each listed file and visited directory at most o
   };
   const size = 300;
   const listedFile = (agent: 'claude' | 'codex', index: number) => `C:/sources/${agent}/${index}.jsonl`;
-  for (const observed of [30, size]) {
-    for (const present of [true, false]) {
-      const lists = (['claude', 'codex'] as const).map((agent) => ({
+  const runs = [30, size].flatMap((observed) =>
+    [true, false].flatMap((present) => [false, true].map((owned) => ({ observed, present, owned }))),
+  );
+  for (const { observed, present, owned } of runs) {
+    const lists = (['claude', 'codex'] as const).map((agent) => ({
+      agent,
+      files: counted(Array.from({ length: size }, (_, index) => listedFile(agent, index))),
+      directories: counted([
+        ...Array.from({ length: size - 1 }, (_, index) => `C:/sources/${agent}/visited-${index}`),
+        `C:/sources/${agent}/missing`,
+      ]),
+    }));
+    const [claude, codex] = lists.map(({ files, directories }): SourceEnumeration => ({
+      status: 'complete',
+      files: files.list,
+      directories: directories.list,
+      uncertain: [],
+      ...(owned ? { paths: undefined, directoryPaths: undefined } : {}),
+    }));
+    const sources = lists.flatMap(({ agent }) =>
+      Array.from({ length: observed }, (_, index): SessionFile => ({
+        ...source,
         agent,
-        files: counted(Array.from({ length: size }, (_, index) => listedFile(agent, index))),
-        directories: counted([
-          ...Array.from({ length: size - 1 }, (_, index) => `C:/sources/${agent}/visited-${index}`),
-          `C:/sources/${agent}/missing`,
-        ]),
-      }));
-      const [claude, codex] = lists.map(({ files, directories }): SourceEnumeration => ({
-        status: 'complete',
-        files: files.list,
-        directories: directories.list,
-        uncertain: [],
-      }));
-      const sources = lists.flatMap(({ agent }) =>
-        Array.from({ length: observed }, (_, index): SessionFile => ({
-          ...source,
-          agent,
-          sessionId: `${agent}-${index}`,
-          file: present ? listedFile(agent, index) : `C:/sources/${agent}/missing/${index}.jsonl`,
-          ino: index + 3,
-        })),
-      );
-      reconcileSessionCollisions(
-        [],
-        { scope: context.scope, sources },
-        physical,
-        { claude, codex },
-        sources.map((entry) => ({ ...physical, source: entry, excluded: false })),
-      );
-      for (const { agent, files, directories } of lists) {
-        for (const [name, reads] of [
-          ['files', files.reads],
-          ['directories', directories.reads],
-        ] as const) {
-          const most = Math.max(...reads);
-          assert.ok(
-            most <= 1,
-            `${agent} ${name} read an entry ${most} times for ${observed} ${present ? 'present' : 'absent'} observations`,
-          );
-        }
+        sessionId: `${agent}-${index}`,
+        file: present ? listedFile(agent, index) : `C:/sources/${agent}/missing/${index}.jsonl`,
+        ino: index + 3,
+      })),
+    );
+    reconcileSessionCollisions(
+      [],
+      { scope: context.scope, sources },
+      physical,
+      { claude, codex },
+      sources.map((entry) => ({ ...physical, source: entry, excluded: false })),
+    );
+    for (const { agent, files, directories } of lists) {
+      for (const [name, reads] of [
+        ['files', files.reads],
+        ['directories', directories.reads],
+      ] as const) {
+        const most = Math.max(...reads);
+        assert.ok(
+          most <= 1,
+          `${agent} ${name} read an entry ${most} times for ${observed} ${present ? 'present' : 'absent'} observations${owned ? ' with own undefined sets' : ''}`,
+        );
       }
     }
   }
@@ -370,7 +372,7 @@ test('the collision check reads each listed file and visited directory at most o
 
 test('the collision check keeps the result of a scan of the listed files and visited directories', () => {
   const physical = { ...context, domain: 'physical' as const };
-  const listing = (files: string[], fields: Partial<SourceEnumeration> = {}): SourceEnumeration => ({
+  const listing = (files: readonly string[], fields: Partial<SourceEnumeration> = {}): SourceEnumeration => ({
     status: 'complete',
     files,
     uncertain: [],
@@ -387,12 +389,19 @@ test('the collision check keeps the result of a scan of the listed files and vis
   const unvisited = { ...competitor, file: 'C:/Sources/Unvisited/Competitor.jsonl' };
   const unread = { ...competitor, file: 'c:/sources/unread/competitor.jsonl' };
   const outside = { ...competitor, file: 'D:/Elsewhere/Competitor.jsonl' };
+  const top = { ...source, file: '/retained.jsonl' };
+  const topCompetitor = { ...competitor, file: '/competitor.jsonl' };
+  const drive = { ...source, file: 'C:/Retained.jsonl' };
+  const driveCompetitor = { ...competitor, file: 'C:/Competitor.jsonl' };
+  type Sets = Pick<SessionCoverage, 'paths' | 'directoryPaths'>;
+  const supplied = (listing: SourceEnumeration, sets: Sets): SourceEnumeration => ({ ...listing, ...sets });
   type Retained = readonly string[] | Record<(typeof platforms)[number], readonly string[]>;
   const rows: {
     name: string;
     current?: SessionFile[];
     previous: SessionFile[];
     enumeration: Partial<Enumerations>;
+    context?: Partial<SourceEnumeration> & Sets;
     observations?: SessionCollisionObservation[];
     retained: Retained;
   }[] = [
@@ -481,18 +490,149 @@ test('the collision check keeps the result of a scan of the listed files and vis
       observations: [survivor, { ...physical, source: codexCompetitor, excluded: true }],
       retained: [],
     },
+    {
+      name: 'a context that lists a file the enumeration does not list',
+      previous: [source, competitor],
+      enumeration: { claude: listing([]) },
+      context: { files: [source.file] },
+      retained: [],
+    },
+    {
+      name: 'a context that leaves out the file the enumeration lists',
+      previous: [source, competitor],
+      enumeration: {},
+      context: { files: [] },
+      retained: [source.file],
+    },
+    {
+      name: 'a context whose visited directories leave out the directory of the competitor',
+      previous: [source, competitor],
+      enumeration: {},
+      context: { directories: ['C:/Elsewhere'] },
+      retained: [source.file, competitor.file],
+    },
+    {
+      name: 'a context that visits the directory of the competitor and the enumeration does not',
+      previous: [source, competitor],
+      enumeration: { claude: { ...listed, directories: ['C:/Elsewhere'] } },
+      context: { directories: ['C:\\Sources\\'] },
+      retained: [],
+    },
+    {
+      name: 'a context with an empty directory list against a visited directory',
+      previous: [source, competitor],
+      enumeration: {},
+      context: { directories: [] },
+      retained: [source.file, competitor.file],
+    },
+    {
+      name: 'an enumeration with its own set of files',
+      previous: [source, competitor],
+      enumeration: { claude: supplied(listing([]), { paths: new Set(['c:/sources/retained.jsonl']) }) },
+      retained: [],
+    },
+    {
+      name: 'an enumeration with its own empty set of files',
+      previous: [source, competitor],
+      enumeration: { claude: supplied(listed, { paths: new Set() }) },
+      retained: [source.file],
+    },
+    {
+      name: 'an enumeration with its own set of directories and an empty directory list',
+      previous: [source, competitor],
+      enumeration: { claude: supplied({ ...listed, directories: [] }, { directoryPaths: new Set(['c:/sources']) }) },
+      retained: [],
+    },
+    {
+      name: 'an enumeration with its own empty set of directories',
+      previous: [source, competitor],
+      enumeration: { claude: supplied(listed, { directoryPaths: new Set() }) },
+      retained: [source.file, competitor.file],
+    },
+    {
+      name: 'an enumeration with its own undefined sets',
+      previous: [source, competitor],
+      enumeration: { claude: supplied(listed, { paths: undefined, directoryPaths: undefined }) },
+      retained: [],
+    },
+    {
+      name: 'a context with its own undefined sets',
+      previous: [source, competitor],
+      enumeration: {},
+      context: { paths: undefined, directoryPaths: undefined },
+      retained: [],
+    },
+    {
+      name: 'a file directly in the visited root directory',
+      current: [top],
+      previous: [top, topCompetitor],
+      enumeration: { claude: listing([top.file], { directories: ['/'] }) },
+      observations: [{ ...survivor, source: top }],
+      retained: [],
+    },
+    {
+      name: 'a file directly in the visited root of a drive',
+      current: [drive],
+      previous: [drive, driveCompetitor],
+      enumeration: { claude: listing(['C:\\Retained.jsonl'], { directories: ['C:\\'] }) },
+      observations: [{ ...survivor, source: drive }],
+      retained: [],
+    },
+    {
+      name: 'an empty file entry and an empty directory entry beside the listing',
+      previous: [source, competitor],
+      enumeration: { claude: listing(['', ...listed.files], { directories: ['', 'C:\\Sources\\'] }) },
+      retained: [],
+    },
+    {
+      name: 'an empty file entry and an empty directory entry against files in the root directory',
+      current: [top],
+      previous: [top, topCompetitor],
+      enumeration: { claude: listing([''], { directories: [''] }) },
+      observations: [{ ...survivor, source: top }],
+      retained: [top.file],
+    },
+    {
+      name: 'listed files and visited directories that normalize to the same text',
+      previous: [source, competitor],
+      enumeration: {
+        claude: listing([...listed.files, 'c:/sources/retained.jsonl'], {
+          directories: ['C:\\Sources\\', 'c:/sources'],
+        }),
+      },
+      retained: [],
+    },
+    {
+      name: 'an enumeration without a directory list',
+      previous: [source, unvisited],
+      enumeration: { claude: { status: 'complete', files: listed.files, uncertain: [] } },
+      retained: [],
+    },
+    {
+      name: 'an enumeration with an empty directory list',
+      previous: [source, competitor],
+      enumeration: { claude: listing(listed.files, { directories: [] }) },
+      retained: [source.file, competitor.file],
+    },
+    {
+      name: 'an incomplete enumeration',
+      previous: [source, competitor],
+      enumeration: { claude: { ...listed, status: 'incomplete' } },
+      retained: [],
+    },
   ];
   for (const row of rows) {
     const current = sessionPageSources(row.current ?? [source]);
     const previous = { scope: context.scope, sources: row.previous };
     const enumeration = { claude: listed, codex: listing([]), ...row.enumeration };
     const observations = row.observations ?? [survivor];
+    const merged = { ...physical, ...row.context };
     for (const platform of platforms) {
       const indexed = onPlatform(platform, () =>
-        reconcileSessionCollisions(current, previous, physical, enumeration, observations),
+        reconcileSessionCollisions(current, previous, merged, enumeration, observations),
       );
       const scanned = onPlatform(platform, () =>
-        scannedCollisions(current, previous, physical, enumeration, observations),
+        scannedCollisions(current, previous, merged, enumeration, observations),
       );
       assert.deepEqual(indexed, scanned, `${row.name} on ${platform} differs from the scan`);
       const retained = 'win32' in row.retained ? row.retained[platform] : row.retained;

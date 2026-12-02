@@ -65,19 +65,26 @@ export function reconcileSessionCollisions(
     ...(previous?.sources.map((source) => source.sessionId) ?? []),
   ]);
   if (!known.size) return { scope: context.scope, sources: [] };
-  // Each agent's coverage holds its normalized files and visited directories as sets, built once on first use.
-  // The sets come first in the object, so the fields of the enumeration and the context keep their precedence.
+  // Each agent's coverage merges its enumeration and the context once in a call, on first use.
+  // A `paths` or `directoryPaths` set of the merged coverage stays. A missing set comes from the merged `files` or `directories`.
+  // The function builds no directory set when the merged coverage has no `directories`.
   const coverages: Partial<Record<'claude' | 'codex', SessionCoverage>> = {};
   const physicalCoverage = (agent: 'claude' | 'codex'): SessionCoverage => {
-    const listed = enumeration[agent];
-    return (coverages[agent] ??= {
-      paths: new Set(listed.files.map(normalizeFsPath)),
-      directoryPaths: listed.directories
-        ? new Set(listed.directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
-        : undefined,
-      ...listed,
-      ...context,
-    });
+    const cached = coverages[agent];
+    if (cached) return cached;
+    const merged: SessionCoverage = { ...enumeration[agent], ...context };
+    const directories = merged.directories;
+    const coverage: SessionCoverage = {
+      ...merged,
+      paths: merged.paths ?? new Set(merged.files.map(normalizeFsPath)),
+      directoryPaths:
+        merged.directoryPaths ??
+        (directories
+          ? new Set(directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
+          : undefined),
+    };
+    coverages[agent] = coverage;
+    return coverage;
   };
   const contested = new Set(known);
   const sources = new Map<string, Map<string, SessionFile>>();
