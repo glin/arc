@@ -20765,6 +20765,18 @@ export class PanelProvider implements vscode.Disposable {
       (held?.file !== undefined && held.file !== file) ||
       !preservesLoadedHistory(previous.revision, result, previous.checkpoint?.bodyHash)
     ) {
+      // A window read that started before any window was cached can land at the revision of the window drawn since.
+      // A pending first page binds to that drawn window, so the press stays.
+      const drawn = this.cache.get(file);
+      if (
+        !held &&
+        this.historyRequest?.sessionId === sessionId &&
+        drawn &&
+        result.revision !== null &&
+        sameProgressiveRevision(drawn.revision, result.revision)
+      ) {
+        return;
+      }
       // A pending first page would bind to this window, so a window that does not extend the drawn one ends it too.
       if (held || this.historyRequest?.sessionId === sessionId) {
         this.dropOlderHistory(sessionId);
