@@ -827,19 +827,33 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
   let now = 0n;
   let read = 0n;
   let script: bigint[] = [];
-  // The controlled time in milliseconds of each move of the fake clock.
+  // The controlled time in milliseconds of each move of the fake clock, and the distance of each move.
   let moves: number[] = [];
-  let warn: { mockRestore(): void; mockClear(): void; mock: { calls: unknown[][] } } | undefined;
+  let distances: number[] = [];
+  // The controlled time in milliseconds of each warning, and its text.
+  let warnings: { at: number; text: string }[] = [];
+  let warn: { mockRestore(): void } | undefined;
   let hrtime: { mockRestore(): void } | undefined;
   let advance: { mockRestore(): void } | undefined;
-  // Runs one wait from a controlled time of 0, and answers its moves and its warnings.
+  // Runs one wait from a controlled time of 0, and answers its moves and its warnings. Each move moves the fake clock by
+  // the same distance.
   const measure = async (exit: () => Promise<void>, readings: bigint[] = []) => {
     now = 0n;
     script = [...readings];
     moves = [];
-    warn!.mockClear();
+    distances = [];
+    warnings = [];
     await exit();
-    return { moves, warnings: warn!.mock.calls.map((call) => String(call[0])) };
+    assert.deepEqual(
+      distances,
+      moves.map(() => WORKER_RELEASE_ADVANCE_MS),
+      'a move did not move the fake clock by its distance',
+    );
+    return {
+      moves,
+      warnings: warnings.map((warning) => warning.text),
+      warnedAt: warnings.map((warning) => warning.at),
+    };
   };
   // After each wait no thread holds an exit listener, and the worker has its own step again.
   const assertReleased = (worker: ReturnType<typeof fakeWorker>, ...threads: ReturnType<typeof thread>[]) => {
@@ -851,11 +865,14 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     assert.equal(worker.hostStep, worker.original, 'a wait left its own step on the worker');
   };
   try {
-    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warn = vi.spyOn(console, 'warn').mockImplementation((message: unknown) => {
+      warnings.push({ at: Number(read / 1_000_000n), text: String(message) });
+    });
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const move = vi.advanceTimersByTime.bind(vi);
     advance = vi.spyOn(vi, 'advanceTimersByTime').mockImplementation((ms: number) => {
       moves.push(Number(read / 1_000_000n));
+      distances.push(ms);
       return move(ms);
     });
     hrtime = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => {
@@ -871,7 +888,7 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     setTimeout(() => released.emit('exit'), 250);
     assert.deepEqual(
       await measure(releasedExit),
-      { moves: [250], warnings: [] },
+      { moves: [250], warnings: [], warnedAt: [] },
       'the wait did not end after one move at 250 ms',
     );
     assertReleased(releasedWorker, released);
@@ -882,12 +899,12 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     setTimeout(() => slow.emit('exit'), 2500);
     assert.deepEqual(
       await measure(slowExit),
-      { moves: [250, 500, 750], warnings: [] },
+      { moves: [250, 500, 750], warnings: [], warnedAt: [] },
       'the moves did not start at 250 ms and come 250 ms apart',
     );
     assertReleased(slowWorker, slow);
-    // The thread of the final save starts after the first thread exited, while the shutdown save runs. The wait stays
-    // open until that thread exits and the save ends.
+    // The first thread exits on the first move, while the shutdown save runs. The thread of the final save starts on the
+    // second move. The wait stays open between the two, and until that thread exits and the save ends.
     const first = thread(103);
     const second = thread(104);
     const saving = fakeWorker(first);
@@ -903,37 +920,37 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     );
     let started: unknown;
     let secondExited = false;
-    setTimeout(() => {
-      first.emit('exit');
-      started = saving.hostStep('workerStart', () => second);
-    }, 250);
-    setTimeout(() => (pending = false), 1500);
+    setTimeout(() => first.emit('exit'), 250);
+    setTimeout(() => (started = saving.hostStep('workerStart', () => second)), 1500);
+    setTimeout(() => (pending = false), 2500);
     setTimeout(() => {
       secondExited = true;
       second.emit('exit');
-    }, 2500);
+    }, 3500);
     const savingRun = await measure(savingExit);
-    assert.equal(started, second, 'the step lost its result');
     assert.deepEqual(
-      [savingRun, secondExited],
-      [{ moves: [250, 500, 750], warnings: [] }, true],
-      'the wait ended before the thread of the final save exited',
+      [savingRun, started !== undefined, secondExited],
+      [{ moves: [250, 500, 750, 1000], warnings: [], warnedAt: [] }, true, true],
+      'the wait ended before the thread of the final save started and exited',
     );
+    assert.equal(started, second, 'the step lost its result');
     assertReleased(saving, first, second);
-    // A thread that never exits ends the wait at its bound with one warning that names it. A shutdown save that never
-    // ends does the same.
+    // A thread that never exits ends the wait at its bound with one warning that names it. The warning comes at the first
+    // reading past the bound. A shutdown save that never ends does the same.
     const stuck = thread(105);
     const stuckWorker = fakeWorker(stuck);
     const stuckRun = await measure(watchWorkerExit(stuckWorker, { bound: 2_000_000_000n }));
     assert.deepEqual(stuckRun.warnings, [
       'The exit wait of a sample reached its bound of 2000 ms: worker threads that live [105], worker state cancelled, 0 requests pending, shutdown save pending false.',
     ]);
+    assert.deepEqual(stuckRun.warnedAt, [2050], 'the warning did not come at the first reading past the bound');
     assertReleased(stuckWorker, stuck);
     const held = fakeWorker(null);
     const heldRun = await measure(watchWorkerExit(held, { bound: 2_000_000_000n, pending: () => true }));
     assert.deepEqual(heldRun.warnings, [
       'The exit wait of a sample reached its bound of 2000 ms: worker threads that live [], worker state cancelled, 0 requests pending, shutdown save pending true.',
     ]);
+    assert.deepEqual(heldRun.warnedAt, [2050], 'the warning did not come at the first reading past the bound');
     assertReleased(held);
     // The process pauses from below 250 ms to past the bound. The due move still fires the release timer, and the wait
     // ends with no warning.
@@ -943,7 +960,7 @@ test('the exit wait of a sample moves the fake clock past the release timer, and
     setTimeout(() => paused.emit('exit'), 250);
     assert.deepEqual(
       await measure(pausedExit, [0n, 100_000_000n, 6_000_000_000n]),
-      { moves: [6000], warnings: [] },
+      { moves: [6000], warnings: [], warnedAt: [] },
       'a pause past the bound gave a warning before the due move',
     );
     assertReleased(pausedWorker, paused);
