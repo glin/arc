@@ -147,6 +147,18 @@ arc send SESSION_ID --prompt-file followup.txt --observation OBSERVATION --reque
 
 Copy `observation` from the eligible reply. `accepted` confirms prompt receipt, not completed work. `refused` means no prompt was sent. `unknown` blocks further follow-ups until reader intervention in the panel. An identical retry returns the retained result without resending. [Follow-up contracts](cli-reference.md#follow-ups) define ownership, stale observations, and admission.
 
+### Keepalive
+
+`keepalive` keeps an idle hosted session's prompt cache warm until an end time. The window submits a short fixed prompt to the session five minutes before the cache goes cold. Each tick is one submitted prompt. Reader input to the session ends the loop. Run the command again with a new request ID to continue.
+
+```bash
+arc keepalive SESSION_ID --until 3h --request-id WINDOW_ID:keepalive-1 --window WINDOW_ID --json
+arc keepalive SESSION_ID --status --window WINDOW_ID --json
+arc keepalive SESSION_ID --stop --window WINDOW_ID --json
+```
+
+`--status` reports the running loop, or the reason the last loop ended. [Keepalive](cli-reference.md#keepalive) defines the fields, refusals, and stop reasons.
+
 ### Compaction
 
 A hosted session can request its own compaction after the current turn:

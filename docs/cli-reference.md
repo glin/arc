@@ -204,6 +204,38 @@ Delivery uses the existing process in the owning window. It never resumes or for
 
 Results include `status`, `requestId`, `payloadSha256`, `nativeTurnId`, and `reason`. The [guide](cli.md#follow-ups) defines delivery statuses. The CLI's 120-second timeout reports transport `unknown` while the bounded host attempt continues. An identical retained retry retrieves that attempt without writing again. A client timeout does not release its target reservation. Terminal host `unknown` blocks later sends until panel input reaches that session. Prompts, queue changes, answers, Stop, compaction, and clear remove the block. Setting picks invalidate observations but preserve the block.
 
+## Keepalive
+
+`keepalive` requires the `sessionKeepalive` capability. Older windows refuse before transmission. `--until` takes whole minutes or hours, such as `90m` or `3h`, from 1 minute to 24 hours. A start on a running loop replaces its end time and keeps its counts and spending. [Keepalive](window-channel.md#keepalive) owns admission, tick delivery, and scheduling.
+
+Replies include `version`, `status`, `reason`, `session`, `endsAt`, `nextAt`, `ticks`, `unconfirmedTicks`, `spent`, and `coldPrice`. A start or stop reply adds `requestId`. A stopped loop adds `stoppedAt` and `stopReason`. Times are ISO 8601. A tick is one prompt that the session received. `ticks` counts ticks whose model request the transcript shows. `unconfirmedTicks` counts ticks whose model request the transcript does not show yet. `spent` and `coldPrice` are estimated dollars. `spent` counts every tick the session received, including a tick whose receipt arrives after the loop stopped. A cache miss or a longer reply costs more than `spent` shows.
+
+A start or stop whose reply is lost returns a transport receipt instead. It holds only `version`, `status` `unknown`, `requestId`, `window`, and `reason`. Retry only that request ID in that window.
+
+| Status | Meaning |
+| --- | --- |
+| `running` | The loop runs. `nextAt` is its next check, which is a tick when the session is idle. |
+| `waiting` | The session was busy at the start. Arc checks its cache when it turns idle, then runs or refuses the loop. |
+| `stopped` | The loop ended. `stopReason` and `reason` say why. |
+| `refused` | No loop started. `reason` says why. |
+| `none` | No loop ran for the session since the window loaded. |
+
+A start refuses a session without a single live child in the window, an archived, dispatched, or blocked session, a session without cache facts, a five-minute cache, a cache after compaction, a model or effort pick after the last model request, a model without a price, a cold cache, a tick that costs more than it saves, and an `arc.agentIdleMinutes` value shorter than the time the cache stays warm after a request.
+
+| Stop reason | Cause |
+| --- | --- |
+| `end` | The loop reached `endsAt`. |
+| `budget` | The next tick would cost more than the cold price minus the warm price. |
+| `expired` | The cache reached its cold boundary before a tick, for example after a long busy turn or system sleep. |
+| `owner` | Reader input reached the session. |
+| `stopped` | A `--stop` request. |
+| `unknown` | Arc cannot tell whether the session received a tick. Later sends refuse until reader input reaches the session. |
+| `refused` | The session refused a tick, or a loop that waited for idle found that its cache does not pay or found no cache facts. |
+| `lost` | The session lost its live child or its eligibility. |
+| `unpaid` | The panel holds no usable cache facts for the session, or a later request bought a five-minute cache. |
+| `unconfirmed` | The transcript does not show the model request of an accepted tick. |
+| `disposed` | The window closed or reloaded. |
+
 ## Compaction
 
 Arc writes a fresh `ARC_SESSION_NONCE` into the environment of each agent process it launches, and `compact request` sends it with the request. The window admits a request whose token names a live session that it holds, without seeing the command run. A token that names no live session in the window refuses. Subagents and background commands of the session inherit the token, so they can request compaction of that session. Standalone workers that the session starts do not inherit it. A request without a token needs the observed root command, the exact literal command as a live root tool call in the session. Reader delegation, submission ancestry, foreground execution, open questions, queued reader input, and the panel's session rows are not admission requirements. Notification and continuation turns can request repeated compaction without renewing task or spending authority. New reader activity after observation withdraws an observed call before admission. Arc starts the provider's compaction after the requesting turn ends, with or without success, once the session is idle with no open question and no queued reader input. After admission, a reader prompt carries unsubmitted work to the turn that answers it, and a queue change keeps it. Stop, setting picks, reader compaction, slash commands, and answers cancel unsubmitted work and suppress continuation. Reader text that Arc delivers while it holds a carried request ends with one line that names the request and `arc compact cancel`.

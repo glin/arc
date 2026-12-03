@@ -20,8 +20,10 @@ import {
   READ_OBSERVATION,
   guardedPromptRefusal,
   payloadSha256,
+  KEEPALIVE_LIMIT_MS,
   type SessionWriteParams,
 } from '../../extension/src/sessionwrites.ts';
+import type { KeepaliveResult } from '../../extension/src/keepalive.ts';
 
 // Reads at most 48 KiB from a regular file and drops a leading byte-order mark. The decoded text is the payload.
 export function readPromptFile(file: string): string {
@@ -142,6 +144,7 @@ export async function runManagement(command: string, args: string[]): Promise<st
     '--report-file',
     '--cache-lifetime',
     '--service-tier',
+    '--until',
   ]);
   const switches = new Set([
     '--read-only',
@@ -152,6 +155,8 @@ export async function runManagement(command: string, args: string[]): Promise<st
     '--force',
     '--queue',
     '-q',
+    '--stop',
+    '--status',
   ]);
   let agentRun = false;
   let agentRunSeen = false;
@@ -182,37 +187,39 @@ export async function runManagement(command: string, args: string[]): Promise<st
         ? ['--window', '--request-id', '--prompt-file', '--observation', '--answer-question', '--queue', '--json']
         : command === 'read'
           ? ['--window', '--request-id', '--observation', '--dry-run', '--json']
-          : command === 'start'
-            ? [
-                '--window',
-                '--request-id',
-                '--setup',
-                '--model',
-                '--effort',
-                '--permissions',
-                '--cwd',
-                '--read-only',
-                '--read-tool',
-                '--prompt-file',
-                '--name',
-                '--label',
-                '--json',
-                '--agent-run',
-                '--pinned',
-                '--arc-dispatch',
-                '--completion',
-                '--report-file',
-                '--cache-lifetime',
-                '--service-tier',
-              ]
-            : [
-                '--window',
-                '--request-id',
-                '--label',
-                '--json',
-                '--dry-run',
-                ...(command === 'archive' ? ['--force'] : []),
-              ];
+          : command === 'keepalive'
+            ? ['--window', '--request-id', '--until', '--stop', '--status', '--json']
+            : command === 'start'
+              ? [
+                  '--window',
+                  '--request-id',
+                  '--setup',
+                  '--model',
+                  '--effort',
+                  '--permissions',
+                  '--cwd',
+                  '--read-only',
+                  '--read-tool',
+                  '--prompt-file',
+                  '--name',
+                  '--label',
+                  '--json',
+                  '--agent-run',
+                  '--pinned',
+                  '--arc-dispatch',
+                  '--completion',
+                  '--report-file',
+                  '--cache-lifetime',
+                  '--service-tier',
+                ]
+              : [
+                  '--window',
+                  '--request-id',
+                  '--label',
+                  '--json',
+                  '--dry-run',
+                  ...(command === 'archive' ? ['--force'] : []),
+                ];
   for (const arg of [
     ...options.keys(),
     ...flags,
@@ -251,6 +258,7 @@ export async function runManagement(command: string, args: string[]): Promise<st
       ),
     );
   }
+  if (command === 'keepalive') return keepalive(sessions, options, flags);
   if (command === 'send') {
     if (sessions.length !== 1 || !options.has('--prompt-file') || !requestId)
       throw new Error(
@@ -382,4 +390,44 @@ export async function runManagement(command: string, args: string[]): Promise<st
       requestId,
     ),
   );
+}
+
+// Reads a keepalive duration in whole minutes or hours, such as 90m or 3h.
+export function keepaliveDuration(text: string): number {
+  const match = /^([1-9][0-9]{0,4})([mh])$/.exec(text);
+  const ms = match ? Number(match[1]) * (match[2] === 'h' ? 3_600_000 : 60_000) : 0;
+  if (!ms || ms > KEEPALIVE_LIMIT_MS) throw new Error('Choose --until from 1m to 24h, such as 90m or 3h.');
+  return ms;
+}
+
+async function keepalive(sessions: string[], options: Map<string, string>, flags: Set<string>): Promise<string> {
+  const modes = [options.has('--until'), flags.has('--stop'), flags.has('--status')].filter(Boolean).length;
+  if (sessions.length !== 1 || modes !== 1)
+    throw new Error(
+      'Usage: arc keepalive ID (--until DURATION | --stop | --status) [--window ID] [--request-id ID] [--json]',
+    );
+  if (flags.has('--status') && options.has('--request-id'))
+    throw new Error('--request-id is unavailable for --status.');
+  const params: SessionWriteParams = options.has('--until')
+    ? { sessionId: sessions[0], keepaliveAction: 'start', durationMs: keepaliveDuration(options.get('--until')!) }
+    : { sessionId: sessions[0], keepaliveAction: flags.has('--stop') ? 'stop' : 'status' };
+  const reply = (await requestWindow(
+    'keepalive',
+    params,
+    options.get('--window'),
+    undefined,
+    options.get('--request-id'),
+  )) as KeepaliveResult;
+  if (flags.has('--json')) return JSON.stringify(reply);
+  if (reply.status === 'unknown') return `${reply.reason} Request ID: ${reply.requestId}.`;
+  const lines = [reply.status === 'stopped' ? `Stopped (${reply.stopReason}). ${reply.reason}` : reply.reason];
+  if (reply.status === 'running' || reply.status === 'waiting') {
+    lines.push(`Ends: ${reply.endsAt}.`);
+    if (reply.nextAt) lines.push(`Next check: ${reply.nextAt}.`);
+  }
+  if (reply.status === 'running' || reply.status === 'stopped')
+    lines.push(
+      `Ticks: ${reply.ticks}.${reply.unconfirmedTicks ? ` Unconfirmed ticks: ${reply.unconfirmedTicks}.` : ''} Estimated spend: $${reply.spent.toFixed(4)}.`,
+    );
+  return lines.join('\n');
 }

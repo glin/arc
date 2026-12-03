@@ -76,7 +76,7 @@ Claude Code's [prompt-caching guide](https://code.claude.com/docs/en/prompt-cach
 
 - Batch work and limit multitasking if you often return after the cache expires.
 - Switching models or turning on fast mode can [invalidate the cache](https://code.claude.com/docs/en/prompt-caching#actions-that-invalidate-the-cache).
-- Empty keepalive messages can extend the cache lifetime for a time.
+- `arc keepalive SESSION_ID --until 3h` keeps an idle session in an Arc window warm. Each tick is one short prompt that Arc submits five minutes before the cache goes cold. Reader input ends the loop. It stops when the next tick would cost more than a warm cache saves.
 - If you will return after the cache expires, ask the agent for a handoff while it is warm. Resume from that handoff in a fresh session.
 
 See Anthropic's [prompt-caching guide](https://code.claude.com/docs/en/prompt-caching) and OpenAI's [prompt-caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).

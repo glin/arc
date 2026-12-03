@@ -514,6 +514,7 @@ import {
   resolveSessionAlias,
   sessionAdoptions,
   storedAskValue,
+  prospectiveNextTurn,
   type SessionAlias,
 } from './composerview';
 import { completePath } from './pathcompletion';
@@ -580,6 +581,7 @@ import {
   type ReaderReadEvent,
 } from './domain/read.ts';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
+import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
 import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
 import { withRecoveredCommits } from './childartifacts.ts';
 import {
@@ -9015,22 +9017,8 @@ export class PanelProvider implements vscode.Disposable {
     const original = questionId ? this.guardedTargetFacts(session) : null;
     const question = questionId ? binding.question?.(questionId) : null;
     const check = () => {
-      const state = this.stateFor(session);
       const facts = this.guardedTargetFacts(session);
-      if (
-        !this.repositoryScopeReady ||
-        !facts?.current ||
-        facts.archived ||
-        this.membershipOf(session) !== 'present' ||
-        this.enumeratedAmbiguousIds?.has(session) ||
-        !state ||
-        state.clearing ||
-        this.fastToggles?.has(session) ||
-        this.clearSettlements.has(session) ||
-        !binding.current() ||
-        binding.agent !== state.agent ||
-        binding.sessionId !== session
-      )
+      if (!facts || this.agentMessageUnavailable(session, binding, facts))
         return 'The destination session is unavailable. No message was sent.';
       if (questionId) {
         if (
@@ -9047,26 +9035,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       return binding.refusal() ?? slashSendRefusal(text, binding.sendTarget(), 'No message was sent.');
     };
-    const waiting = () => {
-      const state = this.stateFor(session)!;
-      const facts = this.guardedTargetFacts(session)!;
-      if (!questionId && state.queued.length) return 'Earlier messages are waiting.';
-      if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
-      // Accepted running prompts remain visible until completion. They do not represent preparation.
-      const activePrompts = (this.live[session] ?? []).filter(
-        (press) => press.kind === 'prompt' && press.ran && press.started && !press.completed && !press.failed,
-      ).length;
-      const queueDrain = questionId ? Number(this.pendingQueueDrains.has(session)) : 0;
-      if (
-        facts.pendingSubmissions > (questionId ? 0 : activePrompts) ||
-        facts.pendingControls > queueDrain ||
-        binding.pendingControl?.(queueDrain) ||
-        (questionId &&
-          (this.queueHandoffInProgress(state) || state.queued.some((entry) => entry.delivery?.phase === 'recovery')))
-      )
-        return 'The session has pending work.';
-      return null;
-    };
+    const waiting = () => this.agentMessageWaiting(session, binding, questionId);
     try {
       const blocked = check();
       if (blocked) return refuse(blocked);
@@ -9149,6 +9118,71 @@ export class PanelProvider implements vscode.Disposable {
       release?.();
       this.flushAgentQueue(session);
     }
+  }
+
+  // True when the session cannot take an agent message or a keepalive tick through this binding.
+  private agentMessageUnavailable(
+    session: string,
+    binding: AgentMessageBinding,
+    facts = this.guardedTargetFacts(session),
+  ): boolean {
+    const state = this.stateFor(session);
+    return (
+      !this.repositoryScopeReady ||
+      !facts?.current ||
+      facts.archived ||
+      this.membershipOf(session) !== 'present' ||
+      !!this.enumeratedAmbiguousIds?.has(session) ||
+      !state ||
+      state.clearing ||
+      this.fastToggles?.has(session) ||
+      this.clearSettlements.has(session) ||
+      !binding.current() ||
+      binding.agent !== state.agent ||
+      binding.sessionId !== session
+    );
+  }
+
+  // The work the panel holds for the session ahead of an agent message, an answer, or a keepalive tick, or null.
+  public agentMessageWaiting(session: string, binding: AgentMessageBinding, questionId?: string): string | null {
+    const state = this.stateFor(session);
+    const facts = this.guardedTargetFacts(session);
+    if (!state || !facts) return 'The destination session is unavailable.';
+    if (!questionId && state.queued.length) return 'Earlier messages are waiting.';
+    if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
+    // Accepted running prompts remain visible until completion. They do not represent preparation.
+    const activePrompts = (this.live[session] ?? []).filter(
+      (press) => press.kind === 'prompt' && press.ran && press.started && !press.completed && !press.failed,
+    ).length;
+    const queueDrain = questionId ? Number(this.pendingQueueDrains.has(session)) : 0;
+    if (
+      facts.pendingSubmissions > (questionId ? 0 : activePrompts) ||
+      facts.pendingControls > queueDrain ||
+      binding.pendingControl?.(queueDrain) ||
+      (questionId &&
+        (this.queueHandoffInProgress(state) || state.queued.some((entry) => entry.delivery?.phase === 'recovery')))
+    )
+      return 'The session has pending work.';
+    return null;
+  }
+
+  // The guarded send's eligibility checks for a keepalive tick, without a send. A tick carries no slash command.
+  public keepaliveEligibility(session: string, binding: AgentMessageBinding): string | null {
+    if (this.agentMessageUnavailable(session, binding)) return 'The session is unavailable in this Arc window.';
+    return binding.refusal();
+  }
+
+  // Cache facts for a keepalive loop, from the stored basis of the session's latest finished model request. The panel
+  // stores a basis for the sessions it reads in a refresh and for a session it reads for a handoff. A model or effort
+  // pick after that request makes the next request cold, as the prompt box shows it.
+  public keepaliveFacts(session: string): KeepaliveFactsResult {
+    const state = this.stateFor(session);
+    const prospective = state ? prospectiveNextTurn(state) : null;
+    if (prospective?.coldOnly)
+      return {
+        refusal: 'The model or effort changed after the last model request, so the next request has no warm cache.',
+      };
+    return keepaliveFactsOf(prospective?.basis ?? this.composerRuntime.get(session)?.nextTurn ?? null);
   }
 
   // The refusal for a session without an Arc child whose Claude transcript records background

@@ -18,6 +18,7 @@ For window commands, run `arc windows --json` and select by folders and `hostId`
 - Use `arc start` for a window session. Read [start.md](start.md) first.
 - Use `arc run` without a window. Read the service-tier guidance in [start.md](start.md). Run `arc run claude --help` or `arc run codex --help` first. Retrieve results with `arc dispatch status` and `arc dispatch result`.
 - Use `arc filter QUERY` only when asked to change the visible Session list query. `arc filter --clear` restores All sessions. Listing with `arc sessions --query` leaves the panel unchanged.
+- Use `arc keepalive ID --until DURATION` to keep an idle window session's cache warm while it waits. Run it only at the reader's request, or on your own session when a skill tells you to. Reader input ends the loop. `--status` reports why a loop ended.
 - Use `arc cost` for saved session estimates, without a window. Read [costs.md](costs.md) before reporting costs.
 
 Omitted or false `--agent-run` keeps reader ownership and Prompt box continuation. Keep it for reader-requested sessions, including coordinators. Bare or true `--agent-run` marks Run by agents. Use it for your workers or reviewers. Attribution grants neither ownership nor authority.

@@ -1877,3 +1877,48 @@ test.each(['transfer', 'caller-reuse', 'root-reuse', 'disposed'] as const)(
     assert.equal(second.mock.calls.length, 0);
   },
 );
+
+test(
+  'keepalive requests need their capability, bind start and stop IDs, and read status afresh',
+  { tags: ['subprocess'] },
+  async () => {
+    const { channel, home, entry } = await fixture();
+    const hour = 60 * 60_000;
+    const start = { sessionId: 'session-1', keepaliveAction: 'start' as const, durationMs: hour };
+    const valid = request(entry, { method: 'keepalive', params: start });
+    assert.deepEqual(parseSessionRequest(valid), valid);
+    assert.ok(parseSessionRequest({ ...valid, params: { ...start, durationMs: 24 * hour } }));
+    for (const params of [
+      { ...start, durationMs: 0 },
+      { ...start, durationMs: 24 * hour + 1 },
+      { ...start, durationMs: 1.5 },
+      { sessionId: 'session-1', keepaliveAction: 'start' },
+      { sessionId: 'session-1', keepaliveAction: 'stop', durationMs: hour },
+      { sessionId: '', keepaliveAction: 'status' },
+      { sessionId: 'session-1', keepaliveAction: 'pause' },
+    ])
+      assert.equal(parseSessionRequest({ ...valid, params }), null, JSON.stringify(params));
+    await assert.rejects(requestWindow('keepalive', start, channel.hostId, home), /must reload/);
+    const seen: unknown[] = [];
+    channel.setKeepaliveHandler((incoming) => {
+      seen.push(incoming);
+      return { version: 1, status: 'running', call: seen.length };
+    });
+    const call = async (params: object, id?: string) =>
+      (await requestWindow('keepalive', params, channel.hostId, home, id)) as { call: number; requestId?: string };
+    const first = await call(start, `${channel.hostId}:start`);
+    assert.deepEqual(first, { version: 1, status: 'running', call: 1, requestId: `${channel.hostId}:start` });
+    assert.equal((await call(start, `${channel.hostId}:start`)).call, 1, 'a retry returns the first receipt');
+    await assert.rejects(call({ ...start, durationMs: 2 * hour }, `${channel.hostId}:start`), /different request/);
+    const stop = { sessionId: 'session-1', keepaliveAction: 'stop' };
+    assert.equal((await call(stop, `${channel.hostId}:stop`)).call, 2);
+    assert.equal((await call(start, `${channel.hostId}:start-2`)).call, 3);
+    assert.equal((await call(stop, `${channel.hostId}:stop`)).call, 2, 'a retried stop leaves the new loop running');
+    const status = { sessionId: 'session-1', keepaliveAction: 'status' };
+    assert.equal((await call(status)).call, 4);
+    assert.equal((await call(status)).call, 5);
+    assert.equal((await call(status)).requestId, undefined);
+    assert.equal(seen.length, 6);
+    assert.deepEqual(seen[0], start, 'the window receives the bare session ID');
+  },
+);

@@ -645,6 +645,39 @@ const definitions: readonly Command[] = [
     },
   },
   {
+    name: 'keepalive',
+    section: 'Starting and sending',
+    route: 'management',
+    action: 'keepalive',
+    help: {
+      summary: "Keep an idle hosted session's prompt cache warm until an end time.",
+      synopsis: 'arc keepalive ID (--until DURATION | --stop | --status) [--window ID] [--request-id ID] [--json]',
+      flags: [
+        [
+          '--until DURATION',
+          'Start or extend a loop for this long, in minutes or hours such as 90m or 3h. At most 24h.',
+        ],
+        ['--stop', 'End the loop.'],
+        ['--status', 'Report the loop, or the reason the last loop ended.'],
+        windowFlag,
+        requestFlag,
+        readJsonFlag,
+      ],
+      output: [
+        'JSON: version, status, reason, session, endsAt, nextAt, ticks, unconfirmedTicks, spent, coldPrice, and requestId for a start or stop. A stopped loop adds stoppedAt and stopReason.',
+        'Status is running, waiting, stopped, refused, or none. Waiting means the session is busy and Arc checks its cache when it turns idle. spent is an estimate.',
+        'A start or stop whose reply is lost returns status unknown with only version, requestId, window, and reason. Retry only that request ID in that window.',
+        'stopReason is end, budget, expired, owner, stopped, unknown, refused, lost, unpaid, unconfirmed, or disposed. Reader input to the session ends the loop with owner.',
+      ],
+      refusals: [
+        'One session ID and exactly one of --until, --stop, or --status are required. --status takes no request ID.',
+        'A session without a single live agent in the window, a dispatched or archived session, a blocked session, a five-minute cache, a model or effort pick after the last request, a session without a price, or an idle limit shorter than the time the cache stays warm refuses a start.',
+        windowRefusal,
+      ],
+      example: 'arc keepalive SESSION_ID --until 3h --window WINDOW_ID --request-id WINDOW_ID:keepalive-1 --json',
+    },
+  },
+  {
     name: 'filter',
     section: 'Curating',
     route: 'sessions',
