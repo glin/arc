@@ -3085,6 +3085,33 @@ const dispatchedContribution = (input: number, ownSettledAt: number | null) => (
   ownSettledAt,
 });
 
+test('a Codex turn counts dispatches from overlapping Code Mode calls', () => {
+  const secondReceipt = `ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${UUID_B}"}`;
+  const file = writeRollout([
+    meta(),
+    event('task_started', 1, { turn_id: TURN }),
+    turnContext(2, TURN, 'gpt-6.2-sol', 'high'),
+    event('user_message', 3, { message: 'dispatch two workers' }),
+    item('custom_tool_call', 4, { name: 'exec', call_id: 'first-cell', input: 'text(1)' }),
+    item('custom_tool_call', 5, { name: 'exec', call_id: 'second-cell', input: 'text(2)' }),
+    commandCompleted(6, DISPATCH_COMMAND, 0, 'completed', 'first-launch', { aggregated_output: DISPATCH_RECEIPT }),
+    commandCompleted(7, 'python dispatch.py --runner codex --arc-dispatch', 0, 'completed', 'second-launch', {
+      aggregated_output: secondReceipt,
+    }),
+    event('task_complete', 8, { turn_id: TURN, last_agent_message: 'dispatched' }),
+  ]);
+  const [turn] = readCodexSession(file, 'parent').turns;
+  const references = scanCodexDispatchReferences(file, 'parent').references;
+  const callIds = new Set([
+    ...(turn.dispatchToolUseIds ?? []),
+    ...turn.steps.flatMap((step) => (step.sourceId ? [step.sourceId] : [])),
+  ]);
+  assert.deepEqual(
+    countedDispatchedCosts(turn, references, callIds, () => undefined, true).map((cost) => cost.sessionId),
+    [CLAUDE_SESSION, UUID_B],
+  );
+});
+
 test('a Codex turn counts a session that its native subagent dispatched, on the card that spawned it', () => {
   const turnId = 'spawn-turn';
   const records = [
@@ -11054,6 +11081,7 @@ test.each(['aggregated', 'stdout', 'both', 'empty stdout', 'stderr', 'missing so
       meta(),
       event('task_started', 1, { turn_id: TURN }),
       turnContext(1, TURN, 'gpt-6.1-sol', 'high'),
+      event('user_message', 1, { message: 'dispatch a worker' }),
       commandCompleted(
         2,
         'python dispatch.py --runner codex --owned --arc-dispatch | Tee-Object -FilePath receipt.log',
@@ -11074,6 +11102,7 @@ test.each(['aggregated', 'stdout', 'both', 'empty stdout', 'stderr', 'missing so
       references.map((edge) => [edge.sessionId, edge.owned, edge.toolUseIds]),
       owned ? [[id, true, ['dispatch']]] : [],
     );
+    assert.deepEqual(readCodexSession(parent, 'parent').turns[0].dispatchToolUseIds ?? [], owned ? ['dispatch'] : []);
     const root = sessionsRoot([
       { day: '2026/08/25', name: ROLLOUT(id), records: [meta({ id, source: 'exec', originator: 'codex_exec' })] },
     ]);
