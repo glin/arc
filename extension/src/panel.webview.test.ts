@@ -3605,6 +3605,7 @@ vi.stubGlobal('PANEL_JS', '');
 vi.stubGlobal('PANEL_DEV_SERVER_URL', null);
 let PanelProvider: typeof import('./panelhost.ts').PanelProvider;
 import { SessionReadObservations } from './sessionwrites.ts';
+import { endKeepaliveOnReaderInput } from './keepalive.ts';
 import { AgentReadSources } from './sessionreads.ts';
 import { createReadState } from './webview/read-state.ts';
 let previousArcHome: string | undefined;
@@ -44106,6 +44107,36 @@ test('each directing reader entry point makes older observations stale and repor
     // An answer is accepted only when its callback says so, so it reports right after the callback.
     assert.equal(seen[0].delivered, ran + Number(name === 'answer'), `${name} reached the agent before it reported`);
     assert.deepEqual(seen[0].queue, queue, `${name} changed the queue before it reported the input`);
+  }
+});
+
+// Catches a queue action that directs the session through the panel without ending its keepalive loop.
+test('removing or editing queued input and queuing compaction end the keepalive loop through the panel handlers', async () => {
+  const { provider, host, busy } = guardedPanelFixture();
+  const ended: string[] = [];
+  endKeepaliveOnReaderInput(
+    provider as any,
+    { invalidate: () => {} },
+    { onReaderInput: (session) => ended.push(session) },
+  );
+  const entries: [string, () => void, () => unknown][] = [
+    ['compaction queued behind a running turn', () => busy.add('worker'), () => provider.compact('worker')],
+    [
+      'queued prompt removal',
+      () => (provider.queues.worker = guardedQueued('remove-me')),
+      () => provider.dequeue('remove-me', 'worker'),
+    ],
+    [
+      'queued prompt edit request',
+      () => (provider.queues.worker = guardedQueued('edit-me')),
+      () => provider.requestQueuedEdit('edit-me', 'worker', 1, host),
+    ],
+  ];
+  for (const [name, setup, call] of entries) {
+    setup();
+    ended.length = 0;
+    await call();
+    assert.ok(ended.includes('worker'), `${name} left the keepalive loop running`);
   }
 });
 

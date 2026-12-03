@@ -1660,6 +1660,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
     panel,
     policyMoves: new Map(),
     compaction: null,
+    keepalive: null,
     vscode: { window: { showErrorMessage: (message: string) => errors.push(message) } },
     withExistingSessionActivity: async (agent: any, session: string, _cwd: string, work: any) => {
       const child = host.find(agent, session);
@@ -1988,6 +1989,7 @@ test('pending restricted Claude clear preserves unrestricted Codex clear and rea
       policies,
       refusePolicyChange: () => assert.fail('unrestricted permission refused'),
       compaction: null,
+      keepalive: null,
       guardedSends: { invalidate() {} },
       panel: { clearEffectiveModes() {} },
       settingBook: () => ({}),
@@ -6364,7 +6366,13 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
   const owner = file.statements.find(
     (one): one is ts.ClassDeclaration => ts.isClassDeclaration(one) && one.name?.text === 'PanelProvider',
   )!;
-  const names = ['sendAgentMessage', 'queueAgentMessage', 'queueHandoffInProgress'];
+  const names = [
+    'sendAgentMessage',
+    'agentMessageUnavailable',
+    'agentMessageWaiting',
+    'queueAgentMessage',
+    'queueHandoffInProgress',
+  ];
   const body = owner.members
     .filter((one) => one.name && names.includes(one.name.getText(file)))
     .map((one) => one.getText(file))
@@ -7505,7 +7513,7 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
     /new GuardedSends<AgentSession>\(channel\?\.hostId \?\? '', \(owner\) =>\s*host\.find\(owner\.child\.agent, owner\.worker\),?\s*\)/,
     'guarded observations require the exact child retained by the host',
   );
-  const intervention = activate.indexOf('interveneOnReaderInput(panel, guardedSends);');
+  const intervention = activate.indexOf('endKeepaliveOnReaderInput(panel, guardedSends, loops);');
   sourceMatch(
     activate,
     /panel\.onArchivedSessionsChange = \(sessions\) => \{\s*compaction\?\.archived\(sessions\);\s*const archived = new Set\(sessions\);/,
@@ -7515,6 +7523,21 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
     const assigned = activate.lastIndexOf(`panel.${name} =`);
     assert.ok(assigned >= 0 && assigned < intervention, `the wrapper runs after the last panel.${name} assignment`);
   }
+  const ports = activate.indexOf('Object.assign(panel, guardedPanelPorts(guardedSends));');
+  assert.ok(ports >= 0 && ports < intervention, 'the keepalive chain keeps the guarded reader input port');
+  assert.equal(activate.lastIndexOf('panel.onReaderInput ='), -1, 'only the keepalive chain replaces onReaderInput');
+  const [keepalive] = callSources(activate, 'channel?.setKeepaliveHandler');
+  assert.ok(keepalive, 'activate installs the channel keepalive handler');
+  sourceMatch(keepalive, /keepaliveRequest\(loops, params\)/);
+  assert.equal(
+    activate.lastIndexOf('panel.onReaderDirected ='),
+    -1,
+    'only the keepalive chain replaces onReaderDirected',
+  );
+  sourceMatch(
+    activate,
+    /onStateChange: \(state\) => \{\s*if \(state\.sessionId\) keepalive\?\.onStateChange\(state\.sessionId\);/,
+  );
   const draft = statementFrom(activate, activate.indexOf('panel.onSendDraftPrompt ='));
   sourceMatch(draft, /recordGuardedStart\(guardedSends, start, liveSession, prompted\)/);
   const askMode = statementFrom(activate, activate.indexOf('const setAskModeFor ='));
@@ -14111,6 +14134,7 @@ function extensionRemoteControl(
     codexAskMode,
     draftMcpKeys: options.draftKeys ?? new Map(),
     compaction: null,
+    keepalive: null,
     policies: { read: () => options.policy },
     launchFor: () => CLAUDE,
     askMode,

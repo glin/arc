@@ -20,7 +20,9 @@ import {
   SessionWriteRequests,
   guardedRefusal,
   sessionWriteBinding,
+  validKeepalive,
   validSessionWrite,
+  type KeepaliveParams,
   type GuardedSendResult,
   type ReadWriteResult,
   type RequesterProvider,
@@ -82,6 +84,8 @@ export const SESSION_READ_CAPABILITY = 'sessionRead';
 // The window saves its performance diagnostics on request. Each activation runs at most PERFORMANCE_CAPTURE_LIMIT.
 export const PERFORMANCE_CAPTURE_CAPABILITY = 'performanceCapture';
 export const PERFORMANCE_CAPTURE_LIMIT = 256;
+// The window keeps an idle hosted session's prompt cache warm on request.
+export const KEEPALIVE_CAPABILITY = 'sessionKeepalive';
 
 export interface HostRegistration extends WindowInfo {
   address: string;
@@ -124,7 +128,8 @@ export interface SessionRequest {
     | 'compact-status'
     | 'compact-cancel'
     | 'dispatch'
-    | 'performance-capture';
+    | 'performance-capture'
+    | 'keepalive';
   terminalOrigin?: TerminalOrigin;
   requester: string | null;
   // The requester's provider. The CLI sends it on send, session reads, and `arc start PROVIDER --arc-dispatch`, and only
@@ -250,6 +255,7 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       'compact-cancel',
       'dispatch',
       'performance-capture',
+      'keepalive',
     ].includes(value.method as string) ||
     !(
       value.requester === null ||
@@ -303,6 +309,8 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       return null;
   } else if (value.method === 'compact-cancel') {
     if (!validCompactCancel(value.params)) return null;
+  } else if (value.method === 'keepalive') {
+    if (!validKeepalive(value.params)) return null;
   } else if (value.method === 'compact-status') {
     if (
       Object.keys(value.params).join(',') !== 'requestId' ||
@@ -511,6 +519,13 @@ export class WindowChannel {
     this.compactHandler = handler;
   }
 
+  private keepaliveHandler: ((params: KeepaliveParams) => unknown) | null = null;
+
+  setKeepaliveHandler(handler: (params: KeepaliveParams) => unknown): void {
+    this.keepaliveHandler = handler;
+    if (this.listening) this.publish();
+  }
+
   // Without a handler, every send refuses before input because no session has a recorded owner.
   setGuardedSendHandler(handler: (request: SessionRequest) => Promise<GuardedSendResult>): void {
     this.guardedSendHandler = handler;
@@ -584,6 +599,7 @@ export class WindowChannel {
         ...(this.guardedReadHandler ? [SESSION_READ_CAPABILITY] : []),
         ...(this.guardedSendHandler ? ['agentMessageQueue', 'agentMessageSend', 'agentQuestionAnswer'] : []),
         ...(this.performanceCaptureHandler ? [PERFORMANCE_CAPTURE_CAPABILITY] : []),
+        ...(this.keepaliveHandler ? [KEEPALIVE_CAPABILITY] : []),
       ],
     };
   }
@@ -797,6 +813,26 @@ export class WindowChannel {
               });
             }
             const write = request.method === 'start' || request.method === 'curate' || request.method === 'send';
+            if (request.method === 'keepalive') {
+              const handler = this.keepaliveHandler;
+              if (!handler) throw new Error('This Arc window does not support keepalive.');
+              // `parseSessionRequest` admits only params that `validKeepalive` accepts.
+              const params = request.params as KeepaliveParams;
+              const action = params.keepaliveAction;
+              const apply = () => handler(params);
+              // A start uses the shared write allowance. A stop keeps ID binding in its own table, so a full shared
+              // table never prevents a stop and stops never fill it. A status is a read.
+              const data =
+                action === 'status'
+                  ? Promise.resolve().then(apply)
+                  : action === 'stop'
+                    ? this.writes.runStop(request.id, this.binding(request), apply)
+                    : this.writes.run(request.id, this.binding(request), apply);
+              return data.then((data) => ({
+                window: this.info(),
+                data: action === 'status' ? data : { ...(data as object), requestId: request.id },
+              }));
+            }
             if (request.method === 'read') {
               const apply = () =>
                 this.guardedReadHandler
@@ -1311,6 +1347,8 @@ export async function requestWindow(
       !entry.capabilities?.includes('dispatchResults')
     )
       throw new Error('The selected Arc window must reload before it can accept dispatch results. No prompt was sent.');
+    if (method === 'keepalive' && !entry.capabilities?.includes(KEEPALIVE_CAPABILITY))
+      throw new Error('The selected Arc window must reload before it can keep a session cache warm. Nothing changed.');
     if (method === 'performance-capture' && !entry.capabilities?.includes(PERFORMANCE_CAPTURE_CAPABILITY))
       throw new Error(
         'The selected Arc window must reload after an update before it can save performance diagnostics. Nothing was saved.',
@@ -1334,7 +1372,8 @@ export async function requestWindow(
       method === 'curate' ||
       method === 'send' ||
       method === 'read' ||
-      method === 'compact-request';
+      method === 'compact-request' ||
+      (method === 'keepalive' && params.keepaliveAction !== 'status');
     const attributed =
       method === 'send' || method === 'read' || method === 'session' || (method === 'start' && guardedStart);
     let timedOut = false;

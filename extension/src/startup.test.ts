@@ -41199,6 +41199,8 @@ function agentMessageHost(agent: 'claude' | 'codex') {
   )!;
   const names = [
     'sendAgentMessage',
+    'agentMessageUnavailable',
+    'agentMessageWaiting',
     'queueAgentMessage',
     'backgroundRefusal',
     'flushAgentMessage',
@@ -42147,6 +42149,7 @@ test('hosted child exit leaves an ordinary reader queue entry waiting without a 
   assert.ok(callback);
   const scope = {
     panel: f.host,
+    keepalive: null,
     policyMoves: new Map(),
     policies: { forgetClear: () => {} },
     compaction: undefined,

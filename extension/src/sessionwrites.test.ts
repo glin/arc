@@ -28,7 +28,11 @@ import {
   interveneOnReaderInput,
   recordGuardedStart,
   runGuardedSend,
+  agentMessageBinding,
+  deliverReserved,
+  soleLiveChild,
 } from './sessionwrites.ts';
+import { keepaliveHostPorts } from './keepalive.ts';
 import { OrderedReadOperations, type AgentReadRecord, type AgentReadSource } from './domain/read.ts';
 import { CodexWire } from './codexwire.ts';
 import { parseSessionRequest, WindowChannel } from './sessionrequests.ts';
@@ -1509,5 +1513,146 @@ test('named question writes require a sole explicit answer mode and bind retries
   assert.equal(sent, 1);
   await assert.rejects(async () =>
     writes.runGuarded('window:answer', { ...params, answerQuestion: 'different' }, apply),
+  );
+});
+
+// A tick binds the child the way an agent message does, so both settle the receipt through one policy path.
+function tickFixture(outcome?: 'accepted' | 'unknown' | 'refused') {
+  const fixture = guardFixture();
+  const { child, policy } = fixture;
+  if (outcome)
+    vi.spyOn(child, 'guardedPrompt').mockImplementation((text, uuid) => {
+      child.attempts.push(text);
+      const attempt = new GuardedAttempt(uuid);
+      attempt.markWritten();
+      attempt.settle({ outcome, nativeTurnId: outcome === 'accepted' ? 'turn' : null, reason: 'provider reply' });
+      return attempt;
+    });
+  const host = {
+    find: () => child,
+    withActivity: async <T>(_key: string, work: (live: GuardChild) => Promise<T>) => work(child),
+    guardedQuestion: () => null,
+    guardedAnswer: (): GuardedAttempt => {
+      throw new Error('A tick answers no question.');
+    },
+  };
+  const binding = agentMessageBinding(policy, child, host, activeWriterFailure, () => 'uuid');
+  return { ...fixture, binding };
+}
+
+test('the shared guarded delivery settles accepted, unknown, and refused receipts alike for a send and a tick', async () => {
+  for (const outcome of ['accepted', 'unknown', 'refused'] as const) {
+    const settled: unknown[] = [];
+    for (const route of ['send', 'tick'] as const) {
+      const { binding, policy, child } = tickFixture(outcome);
+      const receipt =
+        route === 'send'
+          ? await binding.deliver('Next.', () => {})
+          : await deliverReserved(binding, 'Next.', () => null);
+      settled.push([receipt?.outcome, policy.messageRefusal('worker'), child.attempts]);
+    }
+    assert.deepEqual(settled[0], settled[1], outcome);
+  }
+  const { binding, policy } = tickFixture('unknown');
+  await deliverReserved(binding, 'Next.', () => null);
+  assert.equal(policy.messageRefusal('worker'), GUARDED_SEND_REASONS.blocked, 'an unknown tick blocks later sends');
+});
+
+test('a tick waits while another delivery holds the reservation, and the write-time check refuses queued input', async () => {
+  const { binding, policy, child } = tickFixture('accepted');
+  const release = policy.reserve('worker')!;
+  assert.equal(await deliverReserved(binding, 'Next.', () => null), null);
+  assert.deepEqual(child.attempts, []);
+  release();
+  let checks = 0;
+  const receipt = await deliverReserved(binding, 'Next.', () =>
+    ++checks > 1 ? 'Earlier messages are waiting.' : null,
+  );
+  assert.equal(receipt?.outcome, 'refused');
+  assert.equal(receipt?.unwritten, true);
+  assert.match(receipt.reason, /Earlier messages are waiting/);
+  assert.deepEqual(child.attempts, []);
+  assert.equal(policy.reserved('worker'), false, 'the tick releases the reservation');
+});
+
+// Catches stops that fill the shared allowance, so that unrelated starts, sends, and curation refuse.
+test('keepalive stops bind their request IDs in their own table and leave an ordinary write slot', async () => {
+  const book = new SessionWriteRequests('window', 1, 1, 2);
+  let stops = 0;
+  const stop = () => ({ status: 'stopped', stop: ++stops });
+  for (const n of [1, 2, 3]) await book.runStop(`window:stop-${n}`, { stop: n }, stop);
+  assert.deepEqual(
+    await book.run('window:start', { start: 1 }, () => ({ status: 'running' })),
+    { status: 'running' },
+    'stops took the ordinary write slot',
+  );
+  await assert.rejects(
+    book.run('window:start-2', { start: 2 }, () => ({ status: 'running' })),
+    /request limit/,
+  );
+  // A full shared table never prevents a stop, and a retry returns the first receipt.
+  assert.deepEqual(await book.runStop('window:stop-4', { stop: 4 }, stop), { status: 'stopped', stop: 4 });
+  assert.deepEqual(await book.runStop('window:stop-4', { stop: 4 }, stop), { status: 'stopped', stop: 4 });
+  await assert.rejects(book.runStop('window:stop-4', { stop: 5 }, stop), /different request/);
+  await assert.rejects(book.runStop('window:start', { stop: 6 }, stop), /different request/);
+  // The stop table keeps its size by dropping its oldest binding.
+  assert.deepEqual(await book.runStop('window:stop-3', { stop: 3 }, stop), { status: 'stopped', stop: 3 });
+  assert.equal(stops, 4);
+});
+
+// Catches loop ports that stop a healthy loop while another agent's send waits for its receipt, write past the loop's
+// own check, lose the terminal unknown-delivery block, or reach a child that the bare session ID does not name.
+test('the window keepalive ports read real admission and reservation state for a child of either provider', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const { binding, policy, child, writes, send } = tickFixture('accepted');
+    child.agent = agent;
+    let live: 'one' | 'both' = 'one';
+    const ports = keepaliveHostPorts(
+      {
+        child: (session) =>
+          soleLiveChild(session, true, (provider, id) =>
+            id === 'worker' && (provider === agent || live === 'both') ? child : null,
+          ),
+        binding: () => binding,
+        dispatched: () => false,
+        reserved: (session) => policy.reserved(session),
+        panel: {
+          keepaliveEligibility: (_session, bound) => bound.refusal(),
+          agentMessageWaiting: () => null,
+          keepaliveFacts: () => null,
+          flushAgentQueue: () => {},
+        },
+        idleLimitMs: () => 60 * 60_000,
+      },
+      { now: () => 0, schedule: () => () => {} },
+    );
+    assert.equal(ports.admit('worker'), null, agent);
+    assert.equal(ports.busy('worker'), false, agent);
+    assert.match(ports.admit('other') ?? '', /no single live agent/, agent);
+    // Another agent's send that waits for its receipt makes the session busy, not ineligible.
+    const pending = send();
+    await vi.waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(policy.messageRefusal('worker'), GUARDED_SEND_REASONS.unsettled);
+    assert.equal(ports.admit('worker'), null, `${agent}: an unsettled send stopped the loop`);
+    assert.equal(ports.busy('worker'), true, agent);
+    assert.equal(await ports.deliver('worker', 'Tick.', () => null), 'busy', agent);
+    writes[0].settle({ outcome: 'accepted', nativeTurnId: 'turn-2', reason: '' });
+    await pending;
+    assert.equal(ports.busy('worker'), false, agent);
+    // The loop's own check refuses at the input write.
+    assert.equal(await ports.deliver('worker', 'Tick.', () => 'The keepalive loop ended.'), 'busy', agent);
+    assert.deepEqual(child.attempts, [], agent);
+    assert.equal(await ports.deliver('worker', 'Tick.', () => null), 'accepted', agent);
+    assert.deepEqual(child.attempts, ['Tick.'], agent);
+    // An unknown delivery blocks the session, and the block ends a loop.
+    policy.settle('worker', { outcome: 'unknown', nativeTurnId: null, reason: 'no answer' });
+    assert.equal(ports.admit('worker'), GUARDED_SEND_REASONS.blocked, agent);
+    live = 'both';
+    assert.match(ports.admit('worker') ?? '', /no single live agent/, `${agent}: an ambiguous session resolved`);
+  }
+  assert.equal(
+    soleLiveChild('worker', false, () => ({})),
+    null,
+    'a session without current source facts resolved',
   );
 });
