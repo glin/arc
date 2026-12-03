@@ -36,6 +36,10 @@ Codex records task starts and terminals directly. Copied parent history supplies
 
 `recordAnswer` in [`codex.ts`](../extension/src/codex.ts) joins final-answer envelopes. [Questions and recovery](question-recovery.md#codex-asynchronous-questions) owns asynchronous delivery, which supplies no final answer.
 
+### Turns that Arc stopped
+
+Arc saves a stop record when it closes a busy agent child of its own at window close. A child without one admitted transcript in the session list saves none. A Codex child that Arc launched through the npm package script saves none, because that script starts the agent as another process. The panel host gives the newest unfinished turn `processEndedAt` at the stop time, for the session row and for the newest card. A record applies only while the session has one listed transcript and no child of the window owns the session. The transcript must keep the recorded path, device, inode, size and modification time. Arc must also have seen the child exit while the transcript kept its device and inode, or the operating system must report the process as gone. The turn must start at or before the stop. A changed transcript clears the record, and so does a child that Arc opens again for the session. Until the record applies, the turn reads from the transcript. The overlay stays in the panel host. The derived cache, the worker, and the command line read the transcript alone.
+
 ## Card sources
 
 Recorded work remains available for sessions started in another window or terminal. Host-owned live activity temporarily overlays only the newest turn. Stable protocol identities let the transcript replace that overlay. Keep delivery and process authority separate from transcript identity.

@@ -57,6 +57,7 @@ import {
   sessionExitMatches,
   observeSessionExit,
   observeSessionRun,
+  sameFileRevision,
   sessionSourceAdmitted,
 } from './sessionreads';
 import { listingQueryError } from './domain/session-query';
@@ -64,6 +65,7 @@ import * as crypto from 'node:crypto';
 import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
 import { createPanelVisibility } from './panelvisibility';
+import { StoppedTurnStore } from './stoppedturns';
 import { liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
 import { runningSessionsSince } from './composerview';
 import { newestPerSession, newestTurnStarts } from './turnread';
@@ -5813,6 +5815,11 @@ function withCompanionMethods(names: Iterable<string>): string[] {
     out.push('projectSpendSaveQueue', 'projectSpendSaveEntry', 'projectSpendSaveSettled');
   if (out.includes('claudeStructuralKey') || out.includes('claudeChildRevisions')) out.push('childParents');
   if (out.includes('pollCatalog')) out.push('quietPoll', 'quietPollMiss', 'owedWalkDue');
+  if (out.includes('outcomesFor')) out.push('applyStops', 'fileGone');
+  if (out.includes('observeHostedSessions')) out.push('clearReopenedStop', 'admittedRunSource');
+  if (out.includes('renderTurnCard')) out.push('stoppedTurnOf');
+  if (['applyStops', 'clearReopenedStop', 'pollCatalog'].some((name) => out.includes(name)))
+    out.push('stopStore', 'moveStops');
   if (out.includes('refresh')) out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk');
   if (out.includes('runPendingWatch')) out.push('backstopOnlyEvidence', 'noteOwedWalk');
   if (out.includes('quietSnapshot') || out.includes('quietPollMiss')) out.push('hostSessionsKey', 'quietSpendInputs');
@@ -6128,6 +6135,8 @@ function completeDiscoveryHarness(
     sameSessionRevision,
     outcomesFor,
     runningKey,
+    StoppedTurnStore,
+    sameFileRevision,
     replacedCatalogFiles: async () => [],
     enumerateRolloutFilesAsync,
     enumerateClaudeChildSources,

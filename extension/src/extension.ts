@@ -7,7 +7,7 @@ import { savedDispatchResponse } from './sessionreads';
 import { payloadSha256, requesterOf } from './sessionwrites';
 import { MEASUREMENT_ENVIRONMENT } from './identity';
 import { askIdleDefaults } from './agenthost';
-import type { HostedSessionObservation } from './sessionreads';
+import { hostedPanelLink } from './hostedpanel';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
@@ -101,7 +101,6 @@ import {
   askMode,
   savedAskMode,
   storedAskValue,
-  runningKey,
   busyInSession,
   failedPromptDelivery,
   type PromptDelivery,
@@ -172,6 +171,8 @@ let usageRecorder: UsageRecorder | null = null;
 let windowChannel: WindowChannel | null = null;
 let snapshotSetup: ClaudePluginOffer | undefined;
 let panelProvider: PanelProvider | null = null;
+// Closes the agent children of this window. Deactivation runs it before the panel closes.
+let closeAgentChildren: (() => void) | null = null;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const activationAt = performance.now();
@@ -496,37 +497,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   channel?.setDispatchHandler((request) =>
     dispatch.request(channel.hostId, request.params, request.filterContext!.signal),
   );
-  const sessionTokens = new WeakMap<AgentSession, number>();
-  let nextSessionToken = 1;
-  const publishHostedSessions = () => {
-    const states = host.states();
-    const observations = new Map<string, HostedSessionObservation>();
-    for (const state of states) {
-      const instance = host.get(state.key);
-      const current = instance?.state();
-      if (!instance || current?.agent !== state.agent || current.sessionId !== state.sessionId) continue;
-      let token = sessionTokens.get(instance);
-      if (token === undefined) {
-        token = nextSessionToken++;
-        sessionTokens.set(instance, token);
-      }
-      if (!state.sessionId) continue;
-      const key = runningKey(state.agent, state.sessionId);
-      const held = observations.get(key);
-      if (!held || (held.exited && (!state.exited || token > held.token))) {
-        observations.set(key, { key, token, busy: state.busy, exited: state.exited });
-      }
-    }
-    const hosted = [...observations.values()];
-    panel.setRunning(
-      hosted.filter((one) => one.busy && !one.exited).map((one) => one.key),
-      hosted,
-    );
-    panel.setExited(
-      hosted.filter((one) => one.exited).map((one) => one.key),
-      hosted,
-    );
-  };
+  // Publishes busy children by session id and saves a stop for each busy child that closes with the window.
+  const hostedLink = hostedPanelLink(panel);
+  const publishHostedSessions = () => hostedLink.publish(host);
   // One deferred self-compaction owner per window activation. It never opens a missing child.
   let compaction: CompactHost<AgentSession> | null = null;
   let keepalive: KeepaliveLoops | null = null;
@@ -751,6 +724,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       panel.refreshFromChild(event.kind, host.get(key)?.state().sessionId ?? null);
     },
+    onBusyStop: hostedLink.onBusyStop,
     onStateChange: (state) => {
       if (state.sessionId) keepalive?.onStateChange(state.sessionId);
       panel.initialNamesChanged();
@@ -848,6 +822,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       host.setIdleDuration(readSetting('agentIdleMinutes') * 60_000);
     }),
   );
+  closeAgentChildren = () => host.dispose();
   context.subscriptions.push({ dispose: () => host.dispose() });
   context.subscriptions.push({
     dispose: () => {
@@ -948,6 +923,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return true;
       } catch {
         return false;
+      }
+    },
+    realPath: (p: string) => {
+      try {
+        return fs.realpathSync.native(p);
+      } catch {
+        return p;
       }
     },
   });
@@ -3160,6 +3142,8 @@ async function copyLink(arg: unknown): Promise<void> {
 }
 
 export function deactivate(): Thenable<void> {
+  // The panel saves a stop record for each busy child that closes here. VS Code disposes the panel after this call.
+  closeAgentChildren?.();
   const recording = usageRecorder?.dispose();
   return Promise.all([
     recording,

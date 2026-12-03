@@ -139,6 +139,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `sessionwrites.ts` | Session-write schema with scoped launch folders and read-only options, activation-bound request retention, archive refusal decisions, and guarded message and named question delivery, follow-up ownership, admission, and panel wiring | no |
 | `dispatchreceipts.ts` | Launch-private receipts, immutable report events, authoritative file identity checks, and read-only receipt relationship scans and root listings. The receipt root directory revision that a settled discovery holds for later walks, shared verification checkpoints, and bounded cache pruning. Retained claims, durable consumption dispositions, standalone capture checkpoints, and log alias publication | no |
 | `repositorykey.ts` | Resolves the repository key root and the comparison forms of a working folder, and decides whether a launch relates to a window's repository scope | no |
+| `hostedpanel.ts` | Publication of the hosted agent children of a window to its panel, and the stop of each busy child that closes with the window | no |
 | `dispatchhost.ts` | Exact hosted submission observation, native ending and saved-response agreement, and finite lifecycle waits | no |
 | `terminalownership.ts` | Bounded process ancestry, current terminal membership comparison, and independent process identity checks | no |
 | `windowpipe.ts` | Runs the Windows pipe bridge for the host's lifetime, resolves the shared native executable, checks the connected server's identity, and limits stdio | no |
@@ -183,6 +184,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `codexreply.ts` | Codex async-question ids and the reply envelope that answers them | no |
 | `questionrecovery.ts` | Durable captured questions, exclusive origin leases, local dispositions, admission, per-question attempt settlement, and contextual answer construction | no |
 | `questionrecords.ts` | Bounded exact-source reconciliation for captured question identities, with independent read cursors | no |
+| `stoppedturns.ts` | Shared stop records for busy agent children that Arc closed, with token-checked confirmation and removal and retention cleanup | no |
 | `launchpolicystore.ts` | Shared authoritative session restrictions, bounded per-session reads, atomic policy writes, and exclusive durable clear admission | no |
 | `keepalive.ts` | Keepalive loops for hosted sessions: cache facts from the stored next-turn basis, the tick schedule, the spending limit, stop reasons, the window ports that admit and deliver a tick, and the reader input chain that ends a loop | no |
 | `apierrorresume.ts` | Claude API error classification, transcript tail reads, bounded resume plans with backoff, and the in-memory check that resumes the same session | no |
