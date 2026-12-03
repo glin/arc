@@ -4062,6 +4062,14 @@ function commandText(item: Record<string, unknown>, commandArray = false): strin
   return str(item.command) ?? '';
 }
 
+function commandOutput(item: Record<string, unknown>): string {
+  return typeof item.stdout === 'string'
+    ? item.stdout
+    : typeof item.aggregated_output === 'string'
+      ? item.aggregated_output
+      : '';
+}
+
 // Only the recorded runtime invocation establishes the selected command's shell grammar.
 function commandShell(item: Record<string, unknown>): 'bash' | 'powershell' | undefined {
   const argv = item.command;
@@ -4884,12 +4892,7 @@ export function completedCommand(payload: Record<string, unknown>, commandArray 
     sourceId: str(item.id),
     status: status === 'failed' || (exit !== null && exit !== 0) ? 'failed' : 'done',
     cwd: localCommandCwd(item.cwd),
-    stdout:
-      typeof item.stdout === 'string'
-        ? item.stdout
-        : typeof item.aggregated_output === 'string'
-          ? item.aggregated_output
-          : '',
+    stdout: commandOutput(item),
     startedAt: num(item.started_at_ms),
     completedAt: num(item.completed_at_ms),
     failed: status !== 'completed' || exit !== 0,
@@ -7672,17 +7675,14 @@ function reduceCodexSessionLine(
     }
     case 'item_completed': {
       const dispatchItem = isRecord(payload.item) ? payload.item : null;
-      if (dispatchItem?.type === 'CommandExecution' && typeof dispatchItem.stdout === 'string') {
+      if (dispatchItem?.type === 'CommandExecution') {
         const commandId = str(dispatchItem.id);
-        const launch = claudeLaunchKind(commandText(dispatchItem, true), commandShell(dispatchItem));
-        if (
-          commandId &&
-          launch &&
-          launch.kind !== 'native' &&
-          shellDispatchFromOutput(dispatchItem.stdout, launch).length > 0 &&
-          !(turn.dispatchToolUseIds ?? []).includes(commandId)
-        ) {
-          (turn.dispatchToolUseIds ??= []).push(commandId);
+        const output = commandOutput(dispatchItem);
+        if (commandId && output.includes('{') && !(turn.dispatchToolUseIds ?? []).includes(commandId)) {
+          const launch = claudeLaunchKind(commandText(dispatchItem, true), commandShell(dispatchItem));
+          if (launch && launch.kind !== 'native' && shellDispatchFromOutput(output, launch).length > 0) {
+            (turn.dispatchToolUseIds ??= []).push(commandId);
+          }
         }
       }
       const activity = currentSubAgentActivity(payload);
