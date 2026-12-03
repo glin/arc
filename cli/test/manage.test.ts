@@ -1049,3 +1049,59 @@ test('named question sends preserve reader text and identity and refuse conflict
     await fixture.close();
   }
 });
+
+test('keepalive starts, stops, and reports a loop as text and JSON, and refuses a duration past 24 hours', async () => {
+  const fixture = await host();
+  try {
+    const seen: SessionRequest['params'][] = [];
+    fixture.channel.setKeepaliveHandler((params) => {
+      seen.push(params);
+      const stopped = params.keepaliveAction === 'stop';
+      return {
+        version: 1,
+        status: stopped ? 'stopped' : 'running',
+        reason: stopped
+          ? 'A stop request ended the loop.'
+          : 'Arc sends a tick five minutes before the cache goes cold.',
+        session: params.sessionId,
+        endsAt: '2026-12-02T15:00:00.000Z',
+        nextAt: stopped ? null : '2026-12-02T12:48:30.000Z',
+        ticks: 2,
+        unconfirmedTicks: 0,
+        spent: 0.12345,
+        coldPrice: 0.75,
+        ...(stopped ? { stoppedAt: '2026-12-02T13:00:00.000Z', stopReason: 'stopped' } : {}),
+      };
+    });
+    const id = `${fixture.channel.hostId}:keepalive`;
+    assert.equal(
+      await runManagement('keepalive', ['session-1', '--until', '3h', '--request-id', id]),
+      [
+        'Arc sends a tick five minutes before the cache goes cold.',
+        'Ends: 2026-12-02T15:00:00.000Z.',
+        'Next check: 2026-12-02T12:48:30.000Z.',
+        'Ticks: 2. Estimated spend: $0.1235.',
+      ].join('\n'),
+    );
+    assert.deepEqual(seen[0], { sessionId: 'session-1', keepaliveAction: 'start', durationMs: 3 * 60 * 60_000 });
+    const stopped = JSON.parse(await runManagement('keepalive', ['session-1', '--stop', '--json']));
+    assert.equal(stopped.stopReason, 'stopped');
+    assert.match(stopped.requestId, new RegExp(`^${fixture.channel.hostId}:`));
+    assert.equal(
+      await runManagement('keepalive', ['session-1', '--stop']),
+      'Stopped (stopped). A stop request ended the loop.\nTicks: 2. Estimated spend: $0.1235.',
+    );
+    const status = JSON.parse(await runManagement('keepalive', ['session-1', '--status', '--json']));
+    assert.equal(status.status, 'running');
+    assert.equal(status.requestId, undefined);
+    assert.deepEqual(seen.at(-1), { sessionId: 'session-1', keepaliveAction: 'status' });
+    assert.deepEqual(seen[1], { sessionId: 'session-1', keepaliveAction: 'stop' });
+    await assert.rejects(runManagement('keepalive', ['session-1', '--until', '25h']), /from 1m to 24h/);
+    await assert.rejects(runManagement('keepalive', ['session-1', '--until', '0m']), /from 1m to 24h/);
+    await assert.rejects(runManagement('keepalive', ['session-1', '--until', '3h', '--stop']), /Usage: arc keepalive/);
+    await assert.rejects(runManagement('keepalive', ['session-1', '--status', '--request-id', id]), /--status/);
+    assert.equal(seen.length, 4);
+  } finally {
+    await fixture.close();
+  }
+});

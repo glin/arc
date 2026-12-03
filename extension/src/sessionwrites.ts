@@ -53,6 +53,34 @@ export interface SessionWriteParams {
   observation?: string;
   answerQuestion?: string;
   delivery?: 'auto';
+  keepaliveAction?: 'start' | 'stop' | 'status';
+  durationMs?: number;
+}
+
+// The longest keepalive loop one start admits.
+export const KEEPALIVE_LIMIT_MS = 24 * 60 * 60_000;
+
+// A keepalive request names a bare session ID. Only a start carries its duration, relative to the window's clock.
+export type KeepaliveParams =
+  | { sessionId: string; keepaliveAction: 'start'; durationMs: number }
+  | { sessionId: string; keepaliveAction: 'stop' | 'status' };
+
+export function validKeepalive(params: Record<string, unknown>): params is KeepaliveParams {
+  const keys = Object.keys(params).sort().join(',');
+  const session = typeof params.sessionId === 'string' && params.sessionId.length > 0 && params.sessionId.length <= 256;
+  if (params.keepaliveAction === 'start')
+    return (
+      keys === 'durationMs,keepaliveAction,sessionId' &&
+      session &&
+      Number.isSafeInteger(params.durationMs) &&
+      (params.durationMs as number) >= 1 &&
+      (params.durationMs as number) <= KEEPALIVE_LIMIT_MS
+    );
+  return (
+    (params.keepaliveAction === 'stop' || params.keepaliveAction === 'status') &&
+    keys === 'keepaliveAction,sessionId' &&
+    session
+  );
 }
 
 // An opaque observation is base64url text with one dot. The host signs it, and the CLI passes it through unread.
@@ -177,6 +205,8 @@ export function sessionWriteBinding(
 
 // The shared result allowance for starts, curation, sends and read acknowledgments in one activation.
 const SESSION_WRITE_LIMIT = 4096;
+// Keepalive stops keep their bindings in their own table of this size, so a stop never takes a shared slot.
+const KEEPALIVE_STOP_LIMIT = 4096;
 // The guarded allowance bounds sends alone, so a runaway send loop stops well before the shared allowance.
 const GUARDED_SEND_LIMIT = 256;
 
@@ -185,14 +215,28 @@ const GUARDED_SEND_LIMIT = 256;
 export class SessionWriteRequests {
   private readonly results = new Map<string, { payload: string; result: Promise<unknown> }>();
   private readonly refusals = new Map<string, { payload: string; result: unknown }>();
+  private readonly stops = new Map<string, { payload: string; result: Promise<unknown> }>();
   private guardedAdmissions = 0;
   constructor(
     private readonly windowId: string,
     private readonly limit = SESSION_WRITE_LIMIT,
     private readonly guardedLimit = Math.min(limit, GUARDED_SEND_LIMIT),
+    private readonly stopLimit = KEEPALIVE_STOP_LIMIT,
   ) {}
   run(id: string, payload: unknown, apply: () => unknown | Promise<unknown>): Promise<unknown> {
     return this.runBound(id, payload, apply, false);
+  }
+
+  // Binds a keepalive stop in its own table, so a stop works when the shared allowance is spent and takes none of it.
+  // A full stop table drops its oldest binding.
+  runStop(id: string, payload: unknown, apply: () => unknown | Promise<unknown>): Promise<unknown> {
+    const hash = this.hash(payload);
+    const retained = this.retained(id, hash);
+    if (retained) return retained;
+    if (this.stops.size >= this.stopLimit) this.stops.delete(this.stops.keys().next().value!);
+    const result = Promise.resolve().then(apply);
+    this.stops.set(id, { payload: hash, result });
+    return result;
   }
 
   // Evaluates a request that changes nothing. It keeps the activation and ID checks but retains no result,
@@ -210,7 +254,7 @@ export class SessionWriteRequests {
       return refused.payload === hash
         ? Promise.resolve(refused.result)
         : Promise.reject(new Error('The request ID already names a different request.'));
-    const held = this.results.get(id);
+    const held = this.results.get(id) ?? this.stops.get(id);
     if (held)
       return held.payload === hash
         ? held.result
@@ -598,6 +642,9 @@ export interface AgentMessageBinding {
   deliver(text: string, beforeWrite: () => void): Promise<GuardedReceipt>;
 }
 
+// A binding to a child that takes the target's send reservation, as every binding `agentMessageBinding` returns does.
+export type ReservingBinding = AgentMessageBinding & { reserve(): (() => void) | null };
+
 // Delivery-mode port. The host supplies the live writer, the activity lease, and the input write.
 export interface GuardedDeliveryPort<C extends GuardedChild> {
   // The recorded child while it is still the live writer for its session, otherwise null.
@@ -715,6 +762,10 @@ export class GuardedSends<C extends GuardedChild = GuardedChild> {
         this.reservations.delete(sessionId);
       }
     };
+  }
+
+  reserved(sessionId: string): boolean {
+    return this.reservations.has(sessionId);
   }
 
   // Reader intervention port for accepted input. The host calls it once it knows it accepted directing input,
@@ -1085,7 +1136,7 @@ export function agentMessageBinding<C extends GuardedWriter>(
   writerFailure: (error: unknown) => boolean,
   clientUuid: () => string,
   submitted?: (child: C, turnId: number) => void,
-): AgentMessageBinding {
+): ReservingBinding {
   const session = child.state().sessionId ?? '';
   const current = () =>
     !!session &&
@@ -1174,6 +1225,41 @@ export function agentMessageBinding<C extends GuardedWriter>(
     policy.settle(session, receipt);
     return receipt;
   }
+}
+
+// Delivers one prompt through a bound child under the target's reservation, with the caller's check at admission and
+// again at the input write. Null means another delivery holds the reservation, so nothing was written.
+// A keepalive tick uses it with the same check as an agent message.
+export async function deliverReserved(
+  binding: Pick<ReservingBinding, 'reserve' | 'deliver'>,
+  text: string,
+  check: () => string | null,
+): Promise<GuardedReceipt | null> {
+  const release = binding.reserve();
+  if (!release) return null;
+  try {
+    const before = check();
+    if (before) return { outcome: 'refused', nativeTurnId: null, reason: before, unwritten: true };
+    return await binding.deliver(text, () => {
+      const reason = check();
+      if (reason) throw new Error(reason);
+    });
+  } finally {
+    release();
+  }
+}
+
+// The one live child of a bare session ID in this window, from either provider. A session without current source facts,
+// or with a live child of each provider, has none.
+export function soleLiveChild<C>(
+  sessionId: string,
+  current: boolean,
+  find: (agent: 'claude' | 'codex', sessionId: string) => C | null,
+): C | null {
+  if (!current) return null;
+  const claude = find('claude', sessionId);
+  const codex = find('codex', sessionId);
+  return claude && codex ? null : (claude ?? codex);
 }
 
 // Delivery-mode port over the host's retained children. It never opens a child.

@@ -235,7 +235,7 @@ Arc supplies raw session and cost data for agents to report by label, parent, or
 
 ## Cache expiry and handoff
 
-Arc reports context and prompt-cache evidence. The skill never automatically manages cache expiry, sends keepalive prompts, compacts sessions, or creates durable handoffs. [Lowering agent costs](lowering-agent-costs.md) owns continuation and handoff decisions.
+Arc reports context and prompt-cache evidence. The skill never automatically manages cache expiry, compacts sessions, or creates durable handoffs. `arc keepalive` sends keepalive prompts to a hosted session only when a person or an agent starts it. [Lowering agent costs](lowering-agent-costs.md) owns continuation and handoff decisions.
 
 A coordinator's handoff must retain the selected window, accepted session IDs, results, uncertain request IDs, and remaining reader decisions. Window reload changes the activation, so re-discover the window before new work. Saved session records and CLI reads do not restore a coordinator's own context.
 

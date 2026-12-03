@@ -94,6 +94,14 @@ arc send SESSION_ID --prompt-file message.txt --request-id WINDOW_ID:message --w
 
 Choose a new request ID for each message. See [follow-ups](../docs/cli.md#follow-ups) for queued messages and follow-ups to dispatched agents.
 
+Keep an idle live session's prompt cache warm for three hours:
+
+```sh
+arc keepalive SESSION_ID --until 3h --request-id WINDOW_ID:keepalive-1 --window WINDOW_ID --json
+```
+
+Reader input to the session ends the loop. See [keepalive](../docs/cli.md#keepalive) for status and stop.
+
 `arc start` uses a running Arc window. For launches without one, use `arc run --help`.
 
 ### Organize sessions

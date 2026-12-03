@@ -135,6 +135,7 @@ import {
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
+import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
   GuardedSends,
   guardedChannelSend,
@@ -142,8 +143,8 @@ import {
   guardedDeliveryPort,
   guardedFactsWithCompaction,
   guardedPanelPorts,
-  interveneOnReaderInput,
   recordGuardedStart,
+  soleLiveChild,
   runGuardedSend,
   type GuardedDelivery,
   type GuardedSendResult,
@@ -528,6 +529,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   // One deferred self-compaction owner per window activation. It never opens a missing child.
   let compaction: CompactHost<AgentSession> | null = null;
+  let keepalive: KeepaliveLoops | null = null;
   const recoveryPrompts = new WeakMap<AgentPrompt, GuardedAttempt>();
   const recoveryFailure = () => {
     void vscode.window.showWarningMessage(
@@ -750,6 +752,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       panel.refreshFromChild(event.kind, host.get(key)?.state().sessionId ?? null);
     },
     onStateChange: (state) => {
+      if (state.sessionId) keepalive?.onStateChange(state.sessionId);
       panel.initialNamesChanged();
       if (state.exited) panel.onDispatchExit?.(state.key);
       if (state.exited) {
@@ -2841,9 +2844,49 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     reportAnswer(answered);
     return answered;
   };
-  // Reader input makes observations of the session it directs stale before the provider sees it.
-  // The wrapper never clears the block an unknown delivery left. The panel host's `onReaderDirected` port does.
-  interveneOnReaderInput(panel, guardedSends);
+  // The one live child of a session in this window. A session with both providers' children is ambiguous.
+  const hostedChild = (sessionId: string): AgentSession | null =>
+    soleLiveChild(sessionId, !!panel.guardedTargetFacts(sessionId)?.current, (agent, id) => host.find(agent, id));
+  const messageBinding = (child: AgentSession) =>
+    agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
+      compaction?.submitted(live, turnId, 'followup'),
+    );
+  const loops = new KeepaliveLoops(
+    keepaliveHostPorts(
+      {
+        child: hostedChild,
+        binding: messageBinding,
+        dispatched: (session) => dispatch.hasSession(session),
+        reserved: (session) => guardedSends.reserved(session),
+        panel,
+        idleLimitMs: () => readSetting('agentIdleMinutes') * 60_000,
+      },
+      {
+        now: () => Date.now(),
+        schedule: (delayMs, run) => {
+          const timer = setTimeout(run, delayMs);
+          return () => clearTimeout(timer);
+        },
+      },
+    ),
+  );
+  keepalive = loops;
+  context.subscriptions.push({ dispose: () => loops.dispose() });
+  // A loop that waits for a finished turn's cache facts checks again when the panel publishes them.
+  const keepaliveRowsRefreshed = panel.onSessionRowsRefreshed;
+  panel.onSessionRowsRefreshed = () => {
+    keepaliveRowsRefreshed?.();
+    loops.onFactsPublished();
+  };
+  const keepaliveTurnsFinished = panel.onTurnsFinished;
+  panel.onTurnsFinished = (agents) => {
+    keepaliveTurnsFinished?.(agents);
+    loops.onFactsPublished();
+  };
+  // Reader input makes observations of the session it directs stale before the provider sees it, and ends its keepalive
+  // loop. The wrapper never clears the block an unknown delivery left. The panel host's `onReaderDirected` port does.
+  endKeepaliveOnReaderInput(panel, guardedSends, loops);
+  channel?.setKeepaliveHandler((params) => keepaliveRequest(loops, params));
   // The channel's send reaches the guarded mode of the wrapped `onSendPrompt`, which skips reader intervention.
   channel?.setGuardedReadHandler((request) => panel.guardedReadRequest(request));
   panel.onSessionQuestions = (agent, session) => {
@@ -2860,19 +2903,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           (...args) => panel.onSendPrompt?.(...args) ?? Promise.resolve({}),
         ).finally(() => panel.flushAgentQueue(request.params.sessionId ?? ''))
       : (() => {
-          const sessionId = request.params.sessionId ?? '';
-          const source = panel.guardedTargetFacts(sessionId);
-          const claude = host.find('claude', sessionId);
-          const codex = host.find('codex', sessionId);
-          const child = source?.current && !(claude && codex) ? (claude ?? codex) : null;
-          return panel.sendAgentMessage(
-            request,
-            child
-              ? agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
-                  compaction?.submitted(live, turnId, 'followup'),
-                )
-              : null,
-          );
+          const child = hostedChild(request.params.sessionId ?? '');
+          return panel.sendAgentMessage(request, child ? messageBinding(child) : null);
         })(),
   );
   updateAgentAffordance();
