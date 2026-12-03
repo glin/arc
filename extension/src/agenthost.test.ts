@@ -1392,6 +1392,7 @@ const COMPLETED_RESULT =
 // The fake child records stdin writes and delivers stdout chunks, including chunks split within a line.
 
 class FakeChild implements ChildLike {
+  pid?: number;
   written: string[] = [];
   killed = false;
   ended = false;
@@ -1581,6 +1582,7 @@ function fakeHost(
     onNativeObservation?: import('./agenthost').HostOptions['onNativeObservation'];
     onStateChange?: (state: SessionState) => void;
     recoverySource?: import('./agenthost').HostOptions['recoverySource'];
+    onBusyStop?: import('./agenthost').HostOptions['onBusyStop'];
   } = {},
 ): {
   host: AgentHost;
@@ -1607,6 +1609,7 @@ function fakeHost(
     timer: lifecycle.timer,
     exitGraceMs: lifecycle.exitGraceMs,
     recoverySource: lifecycle.recoverySource,
+    onBusyStop: lifecycle.onBusyStop,
     spawner: (_command, args, _cwd, env, _agent, _cli, _inherited, sessionToken) => {
       commands.push(args);
       envs.push(env);
@@ -11805,6 +11808,55 @@ async function liveClaude(
   child.answerHandshake();
   return { session: await opening, child };
 }
+
+// The panel saves a stop record from this report. Rename and idle children stop no turn.
+test('host disposal reports each busy child it closes and no idle or rename child, and a wrapper launch with no process id', async () => {
+  const stops: { state: SessionState; exited: Promise<void> }[] = [];
+  const { host, children } = fakeHost(undefined, undefined, {
+    onBusyStop: (state, exited) => stops.push({ state, exited }),
+  });
+  const { session: busy, child: claude } = await liveClaude(host, children);
+  claude.pid = 101;
+  const prompts = [busy.prompt('Run the long scan')];
+  const idleOpening = host.session('idle', claudePlan(CLAUDE, { cwd: WS, resume: 'session-8' }));
+  children.at(-1)!.answerHandshake();
+  await idleOpening;
+  const codexOpening = host.session(
+    'codex',
+    // The npm package script starts the native Codex program as another process.
+    codexPlan({ ...CODEX, wrapper: true }, { cwd: WS, resume: 'Thread-7', clientInfo: CODEX_CLIENT }),
+  );
+  const codex = children.at(-1)!;
+  codex.pid = 202;
+  codex.reply({ userAgent: 'codex' });
+  await vi.waitFor(() => assert.equal(codex.sent().at(-1)?.method, 'skills/list'));
+  codex.reply({ data: [{ cwd: WS, skills: [] }] });
+  await vi.waitFor(() => assert.equal(codex.sent().at(-1)?.method, 'thread/resume'));
+  codex.reply({ thread: { id: 'Thread-7' } });
+  const codexSession = await codexOpening;
+  prompts.push(codexSession.prompt('Run the long scan'));
+  const rename = host.renameSession('claude', 'session-9', 'Complete name', () =>
+    claudeRenamePlan(CLAUDE, { cwd: WS, resume: 'session-9', title: 'Complete name' }),
+  );
+  await vi.waitFor(() => assert.equal(children.length, 4));
+  children.at(-1)!.pid = 303;
+  assert.equal(busy.state().busy, true);
+  assert.equal(codexSession.state().busy, true);
+  // Closing refuses the open prompts and the rename.
+  for (const pending of [...prompts, rename]) pending.catch(() => undefined);
+  host.dispose();
+  assert.deepEqual(
+    stops.map(({ state }) => [state.agent, state.sessionId, state.pid, state.busy, state.wrapper]),
+    [
+      ['claude', 'session-7', 101, true, undefined],
+      ['codex', 'Thread-7', undefined, true, true],
+    ],
+  );
+  let ended = false;
+  void stops[0].exited.then(() => (ended = true));
+  claude.exit(0);
+  await vi.waitFor(() => assert.equal(ended, true, 'the report settles when the child exits'));
+});
 
 test('a live Claude session renames through its child with no model turn and no timeline event', async () => {
   const { host, children, events } = fakeHost();

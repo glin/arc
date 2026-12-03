@@ -11,7 +11,7 @@ interface Lease {
   pid: number;
 }
 const activationValid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
-function dead(pid: number): boolean {
+export function dead(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return false;

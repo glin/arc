@@ -101,6 +101,8 @@ export interface ChildLike {
   stdout: { on(event: 'data', listener: (chunk: string | Buffer) => void): void; setEncoding(encoding: string): void };
   stderr: { on(event: 'data', listener: (chunk: string | Buffer) => void): void; setEncoding(encoding: string): void };
   kill(): void;
+  // The process id that the platform reported at spawn.
+  readonly pid?: number;
   on(event: 'exit', listener: (code: number | null, signal: string | null) => void): void;
   on(event: 'close', listener: () => void): void;
   on(event: 'error', listener: (error: Error) => void): void;
@@ -301,6 +303,10 @@ export interface SessionState {
   ready: boolean;
   exited: boolean;
   backgroundPending?: boolean;
+  // The process id of the child that writes the transcript. A wrapper launch reports none.
+  pid?: number;
+  // The launched command starts another process that writes the transcript.
+  wrapper?: boolean;
 }
 
 export interface SessionEvent {
@@ -397,6 +403,8 @@ export interface Driver {
 // What to start, and how to talk to it once it is running.
 export interface AgentPlan {
   commandConfiguration: string;
+  // The command starts another process that writes the transcript, so the child's process id is not the agent's.
+  wrapper?: boolean;
   prepare?(): AgentPlan;
   // The same launch without Arc's session plugins, for a child that refused them while running.
   withoutSessionComponents?(): AgentPlan;
@@ -426,6 +434,8 @@ export interface Launch {
   command: string;
   leadingArgs: string[];
   env: Record<string, string>;
+  // The command starts another process that writes the transcript.
+  wrapper?: boolean;
 }
 
 // Returns the provider-specific permission fields selected by the reader.
@@ -575,6 +585,7 @@ export function claudePlan(
     agent: 'claude',
     sessionId: options.resume ?? options.sessionId ?? null,
     command: launch.command,
+    ...(launch.wrapper ? { wrapper: true } : {}),
     args: [
       ...(prepared?.args ?? [...launch.leadingArgs, ...spawnArgs(options, { ...process.env, ...launch.env })]),
       ...(prepared?.release && prepared.components?.skill ? ['--plugin-dir', prepared.release.claudePlugin] : []),
@@ -730,6 +741,7 @@ export function codexPlan(
     agent: 'codex',
     sessionId: options.resume ?? null,
     command: launch.command,
+    ...(launch.wrapper ? { wrapper: true } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -837,6 +849,7 @@ export async function checkCodexServiceTier(
     agent: 'codex',
     sessionId: null,
     command: launch.command,
+    ...(launch.wrapper ? { wrapper: true } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -894,6 +907,7 @@ export function codexIdlePlan(
     agent: 'codex',
     sessionId: null,
     command: launch.command,
+    ...(launch.wrapper ? { wrapper: true } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -956,6 +970,7 @@ export function codexRenamePlan(
     agent: 'codex',
     sessionId: options.threadId,
     command: launch.command,
+    ...(launch.wrapper ? { wrapper: true } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -1032,6 +1047,9 @@ export interface HostOptions {
   // Captures native command context before turn ownership waits for a prompt receipt.
   onNativeObservation?(key: string, event: NativeEvent): void;
   onStateChange(state: SessionState): void;
+  // Reports a busy child that host disposal closes, with its state before the close. `exited` settles when the child
+  // exits.
+  onBusyStop?(state: SessionState, exited: Promise<void>): void;
 }
 
 export interface AgentHostTimer {
@@ -1267,6 +1285,7 @@ export class AgentSession {
   readonly driver: Driver;
 
   private readonly child: ChildLike;
+  private readonly wrapper: boolean;
   private readonly asks = new Map<string, Ask>();
   private commands: PromptEntry[] = [];
   readonly commandScope: string;
@@ -1353,6 +1372,7 @@ export class AgentSession {
     if (plan.sessionId && retainedBackground) this.background.set(plan.sessionId, retainedBackground);
     this.key = key;
     this.agent = plan.agent;
+    this.wrapper = plan.wrapper === true;
     this.cwd = plan.cwd;
     this.commandScope = commandScope(plan.agent, plan.cwd, plan.commandConfiguration);
     this.policy = plan.policy;
@@ -1438,6 +1458,7 @@ export class AgentSession {
       ready: this.ready,
       exited: this.exited,
       ...([...this.background.values()].some((work) => work.pending) ? { backgroundPending: true } : {}),
+      ...(this.wrapper ? { wrapper: true } : this.child.pid !== undefined ? { pid: this.child.pid } : {}),
     };
   }
 
@@ -4516,7 +4537,7 @@ export class AgentHost {
     this.disposed = true;
     this.recovery?.release();
     for (const key of [...this.retirementTimers.keys()]) this.cancelRetirement(key);
-    for (const session of this.sessions.values()) void session.dispose();
+    for (const session of this.sessions.values()) void this.close(session);
     for (const child of this.renameChildren) void child.dispose();
     this.sessions.clear();
     this.renameChildren.clear();
@@ -4744,6 +4765,22 @@ export class AgentHost {
 
   private sessionIdentity(agent: AgentName, sessionId: string): string {
     return JSON.stringify([agent, sessionId]);
+  }
+
+  // Closes a hosted child at host disposal and reports it first when the close stops a turn, so the report reads the
+  // child's last published state. A rename child is never hosted here.
+  private close(session: AgentSession): Promise<void> {
+    const state = session.state();
+    let settle = () => {};
+    const exited = new Promise<void>((resolve) => (settle = resolve));
+    try {
+      if (state.busy && !state.exited && state.sessionId) this.options.onBusyStop?.(state, exited);
+    } catch {
+      // A failed report leaves the session to its transcript. The remaining children still close.
+    }
+    const closing = session.dispose();
+    void closing.then(settle, settle);
+    return closing;
   }
 
   private retire(key: string, session: AgentSession): Promise<void> {

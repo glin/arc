@@ -102,6 +102,8 @@ Identified background launches hold idle and targeted retirement until identifie
 
 Remote Control states except off prevent unarchived idle retirement. Returning off starts a fresh idle window. Archive, targeted retirement, and shutdown ignore that Remote Control hold. Closing input precedes termination after the grace period. Arc never signals processes the child started.
 
+Deactivation closes the agent children before VS Code disposes the panel, so the panel host can save a stop record for each busy child that closes. [Turns that Arc stopped](timeline.md#turns-that-arc-stopped) states when a record applies.
+
 Changing a draft setup, abandoning a draft, or closing the last panel retires retained draft children. Retirement preserves saved identity and accepted settings for resume.
 
 Agent-wide permission and MCP changes lease every target before the first await. MCP leases last through the final status read. Build replacement settings after prior exit. Preserve provisional draft settings during publication. A fork stores its accepted profile under the returned identity. [Catalogs and applied defaults](session-setup.md#catalogs-and-applied-defaults) owns draft profile acceptance.

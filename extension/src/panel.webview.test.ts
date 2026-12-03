@@ -2118,7 +2118,15 @@ test('the host reads closed child work once per file version and never reads ope
 import { comparableFolder, ConfigWatches, defaultsKey, defaultsKeyParts } from './configwatch.ts';
 import { EventEmitter, once } from 'node:events';
 import { TerminalTools } from './toolpath';
-import { askIdleDefaults, arcCliSpawner, claudeIdlePlan, type AgentPlan, type ChildLike } from './agenthost';
+import {
+  askIdleDefaults,
+  arcCliSpawner,
+  claudeIdlePlan,
+  type AgentPlan,
+  type ChildLike,
+  type SessionState,
+} from './agenthost';
+import { StoppedTurnStore } from './stoppedturns';
 import { unavailableDefaults } from './view/model-picks';
 import {
   WorkspaceCachePartition,
@@ -2366,8 +2374,11 @@ import {
   AgentSession,
   codexIdlePlan,
   claudePlan,
+  codexPlan,
+  AgentHost,
   renameAgentSession,
 } from './agenthost.ts';
+import { hostedPanelLink } from './hostedpanel.ts';
 import { USAGE_AGENT_ORDER, UsageBook, usageBar } from './usageview.ts';
 import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
@@ -7850,12 +7861,6 @@ test('window session pages archive a target past the first page and refuse curso
 
 test('hosted session publication keeps instance tokens through idle and both event paths', () => {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const start = source.indexOf('  const sessionTokens =');
-  const end = source.indexOf('  const host = new AgentHost(', start);
-  assert.ok(start >= 0 && end > start);
-  const compiled = ts.transpileModule(source.slice(start, end), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
   let state = { key: 'host-key', agent: 'claude', sessionId: 'parent', busy: true, exited: false };
   let instance = { state: () => ({ ...state }) };
   let snapshots = 0;
@@ -7872,12 +7877,10 @@ test('hosted session publication keeps instance tokens through idle and both eve
   const panel = {
     setRunning: (keys: string[], observed: any[]) => calls.push(['running', keys, observed]),
     setExited: (keys: string[], observed: any[]) => calls.push(['exited', keys, observed]),
+    noteHostedStop: () => {},
   };
-  const publish = new Function('host', 'panel', 'runningKey', compiled + '\nreturn publishHostedSessions;')(
-    host,
-    panel,
-    (agent: string, id: string) => agent + ':' + id,
-  );
+  const link = hostedPanelLink(panel);
+  const publish = () => link.publish(host as any);
   publish();
   const token = calls[0][2][0].token;
   assert.equal(calls[0][2], calls[1][2], 'one snapshot feeds both setters');
@@ -36743,6 +36746,627 @@ test.each([
       assert.deepEqual([statuses.statuses.get('Sess'), statuses.openChildren.get('Sess')], [rail, count]);
     } finally {
       vi.useRealTimers();
+    }
+  },
+);
+
+// Arc closes a busy child when its window closes. The next window reads that turn stopped only while the stop holds.
+test.each([
+  ['claude', 'process gone', 'stopped'],
+  ['claude', 'exit observed', 'stopped'],
+  ['claude', 'process alive', 'running'],
+  ['claude', 'write in the grace period', 'running'],
+  ['claude', 'replacement', 'running'],
+  ['claude', 'replacement with the same size and time', 'running'],
+  ['claude', 'replacement before the exit', 'running'],
+  ['claude', 'resume in another window before the exit', 'running'],
+  ['claude', 'newer stop in another window before the exit', 'stopped'],
+  ['claude', 'no record', 'running'],
+  ['claude', 'resumed', 'running'],
+  ['claude', 'wrapper launch', 'running'],
+  ['claude', 'source admitted after the last publication', 'stopped'],
+  ['claude', 'copied session', 'running'],
+  ['claude', 'failed transcript stat', 'running'],
+  ['claude', 'retired child of the next window', 'stopped'],
+  ['codex', 'process gone', 'stopped'],
+] as const)(
+  'a %s turn that Arc stopped at window close reads in the next window: %s',
+  async (agent, variant, expected) => {
+    const arcHome = process.env.ARC_HOME;
+    process.env.ARC_HOME = tempDir('Stopped-Turns-Home-');
+    const directory = tempDir('Stopped-Turn-');
+    const file = path.join(directory, agent === 'claude' ? 'Sess.jsonl' : 'rollout-Sess.jsonl');
+    const start = Date.UTC(2026, 10, 1);
+    const at = (second: number) => new Date(start + second * 1000).toISOString();
+    const lines =
+      agent === 'claude'
+        ? [
+            {
+              type: 'user',
+              promptId: 'p1',
+              timestamp: at(0),
+              message: { role: 'user', content: [{ type: 'text', text: 'Run the long scan' }] },
+            },
+            {
+              type: 'assistant',
+              timestamp: at(1),
+              message: {
+                role: 'assistant',
+                id: 'm1',
+                model: 'claude-opus-5',
+                content: [{ type: 'tool_use', id: 'scan', name: 'Bash', input: { command: 'scan' } }],
+              },
+            },
+          ]
+        : [
+            { type: 'session_meta', timestamp: at(0), payload: { id: 'Sess', cwd: directory } },
+            { type: 'event_msg', timestamp: at(0), payload: { type: 'task_started', turn_id: 'scan' } },
+            { type: 'event_msg', timestamp: at(0), payload: { type: 'user_message', message: 'Run the long scan' } },
+          ];
+    fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
+    fs.utimesSync(file, new Date(start + 1_000), new Date(start + 1_000));
+    // Moves a copy of the transcript into its place, with the same bytes and the given modification time.
+    const replace = (mtime: number) => {
+      fs.renameSync(file, file + '.old');
+      fs.copyFileSync(file + '.old', file);
+      fs.utimesSync(file, new Date(mtime), new Date(mtime));
+    };
+    const stat = fs.statSync(file, { bigint: true });
+    const source = {
+      agent,
+      sessionId: 'Sess',
+      file,
+      cwd: directory,
+      ...revisionOf(stat),
+    };
+    const key = agent + ':Sess';
+    const pid = 424242;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((target: number, signal?: string | number) => {
+      assert.deepEqual([target, signal], [pid, 0], 'the liveness read names only the stopped child');
+      if (
+        variant === 'process alive' ||
+        variant === 'exit observed' ||
+        variant.startsWith('replacement before') ||
+        variant.includes('before the exit')
+      )
+        return true;
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(start + 2_000);
+    try {
+      const closing: any = Object.assign(Object.create(PanelProvider.prototype), {
+        disposed: false,
+        folders: () => [directory],
+        repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
+        authoritativeCatalog: variant === 'source admitted after the last publication' ? [] : [source],
+        authoritativeCatalogScope: JSON.stringify([directory]),
+        running: new Set(),
+        runningSinceKeys: new Map(),
+        markStartedPresses: () => {},
+        dropSpentPresses: () => {},
+        post: async () => {},
+        usagePayload: () => ({}),
+        refreshFrom: () => {},
+      });
+      closing.setRunning([key], [{ key, token: 1, busy: true, exited: false }]);
+      // Discovery can admit the transcript after the child's last publication.
+      closing.authoritativeCatalog = [source];
+      let exit = () => {};
+      const exited = new Promise<void>((resolve) => (exit = resolve));
+      const state = {
+        agent,
+        sessionId: 'Sess',
+        busy: true,
+        exited: false,
+        pid,
+      } as unknown as SessionState;
+      if (variant !== 'no record')
+        closing.noteHostedStop(
+          variant === 'wrapper launch' ? { ...state, pid: undefined, wrapper: true } : state,
+          exited,
+        );
+      // The closing child can publish once more before it exits. Its own publication keeps its stop.
+      closing.setRunning([], [{ key, token: 1, busy: false, exited: false }]);
+      const store = path.join(process.env.ARC_HOME, 'stopped-turns');
+      const records = () =>
+        fs.existsSync(store) ? fs.readdirSync(store).filter((name) => name.endsWith('.json')) : [];
+      const saved = records();
+      const held = () => JSON.parse(fs.readFileSync(path.join(store, saved[0]), 'utf8'));
+      const first = saved.length ? held() : undefined;
+      let newer: { token: string } | undefined;
+      if (variant === 'replacement before the exit') replace(start + 1_000);
+      if (variant === 'resume in another window before the exit') new StoppedTurnStore(store).clear(first);
+      if (variant === 'newer stop in another window before the exit') {
+        const { version: _version, token: _token, ...facts } = first;
+        newer = new StoppedTurnStore(store).save({
+          ...facts,
+          exitConfirmed: true,
+        });
+      }
+      if (variant === 'exit observed' || variant.includes('before the exit')) {
+        exit();
+        await exited;
+        await Promise.resolve();
+      }
+      if (variant === 'exit observed') assert.equal(held().exitConfirmed, true, 'the exit confirms the stop');
+      if (variant === 'replacement before the exit')
+        assert.equal(held().exitConfirmed, false, 'a replaced transcript leaves the stop unconfirmed');
+      if (variant === 'resume in another window before the exit')
+        assert.deepEqual(records(), [], 'the exit brings back no record that another window removed');
+      if (variant === 'newer stop in another window before the exit')
+        assert.equal(held().token, newer!.token, 'the exit keeps the newer record of another window');
+      if (variant === 'write in the grace period') {
+        fs.appendFileSync(file, JSON.stringify({ type: 'system', timestamp: at(2), content: 'still working' }) + '\n');
+        fs.utimesSync(file, new Date(start + 2_000), new Date(start + 2_000));
+      }
+      if (variant === 'replacement') replace(start + 500);
+      if (variant === 'replacement with the same size and time') replace(start + 1_000);
+      if (variant === 'resumed') {
+        closing.setRunning([key], [{ key, token: 2, busy: true, exited: false }]);
+        assert.deepEqual(records(), [], 'a reopened child clears the stop');
+      }
+      const read = agent === 'claude' ? readSession(file, 'Sess') : readCodexSession(file, 'Sess');
+      const newest = read.turns.at(-1)!;
+      const outcome =
+        agent === 'claude'
+          ? readSessionMeta(file, 256 * 1024, 'Sess').outcome
+          : { startedAt: newest.startedAt, endedAt: newest.endedAt, finished: false, error: false, interrupted: false };
+      const { provider } = liveProviderFixture(livePress({ sessionId: 'Sess' }));
+      // A copy of the session under the same id, in another folder.
+      const copy = {
+        ...source,
+        file: path.join(tempDir('Stopped-Turn-Copy-'), path.basename(file)),
+      };
+      fs.copyFileSync(file, copy.file);
+      Object.assign(provider, {
+        live: {},
+        cache: new Map(
+          [file, copy.file].map((one) => [one, { read, revision: revisionOf(fs.statSync(one, { bigint: true })) }]),
+        ),
+        titles: new Map([
+          [file, { outcome }],
+          [copy.file, { outcome }],
+        ]),
+        lifetimeRailFacts: () => ({}),
+        catalog: { folders: '', sessions: [source] },
+        claudeChildren: [],
+        claudeChildReferences: [],
+        claudeChildStatWrites: new Map(),
+        // The next window reads the transcript from disk.
+        revisionOf:
+          variant === 'failed transcript stat'
+            ? () => ({ size: -1, mtimeMs: -1, dev: -1, ino: -1 })
+            : (PanelProvider.prototype as any).revisionOf,
+      });
+      const host = provider as unknown as {
+        sessionOutcomes: unknown;
+        hostedObservations: Map<string, unknown>;
+        outcomesFor(sessions: (typeof source)[]): unknown;
+        setRunning(keys: string[], hosted: unknown[]): void;
+        railStatuses(now: number): { statuses: Map<string, string> };
+        drawTurnCards(listed: unknown[], titleOf: () => string, now: number, folders: string[]): CardView[];
+      };
+      if (variant === 'retired child of the next window') {
+        // The next window's own idle child for the session retires, and the host publishes no child.
+        host.hostedObservations = new Map([[key, { key, token: 9, busy: false, exited: false }]]);
+        host.setRunning([], []);
+      }
+      const now = start + 5_000;
+      host.sessionOutcomes = host.outcomesFor(variant === 'copied session' ? [source, copy] : [source]);
+      const card = host.drawTurnCards([...read.turns], () => 'Session', now, []).at(-1)!;
+      assert.equal(host.railStatuses(now).statuses.get('Sess'), expected, 'session row status');
+      assert.equal(card.statusWord, expected === 'stopped' ? 'left unfinished' : 'running', 'newest card status');
+      assert.equal(
+        saved.length,
+        variant === 'no record' || variant === 'wrapper launch' ? 0 : 1,
+        'disposal of a busy child saves one record',
+      );
+      if (variant.startsWith('replacement') || variant === 'write in the grace period')
+        assert.deepEqual(records(), [], 'a changed transcript clears the stop');
+      if (variant === 'failed transcript stat') assert.equal(records().length, 1, 'a failed stat keeps the stop');
+    } finally {
+      vi.useRealTimers();
+      kill.mockRestore();
+      if (arcHome === undefined) delete process.env.ARC_HOME;
+      else process.env.ARC_HOME = arcHome;
+    }
+  },
+);
+
+// A minimal agent child for the agent host. Each stdin write is one JSON line, and a kill ends the child.
+// `onPrompt` receives the text of each prompt the child reads from its stdin.
+class StopChild implements ChildLike {
+  readonly pid = 424242;
+  written: string[] = [];
+  onPrompt: ((text: string) => void) | null = null;
+  private out: ((chunk: string | Buffer) => void) | null = null;
+  private exits: ((code: number | null, signal: string | null) => void)[] = [];
+  private closes: (() => void)[] = [];
+  stdin = {
+    write: (chunk: string) => {
+      this.written.push(chunk);
+      const line = JSON.parse(chunk) as Record<string, any>;
+      const parts: unknown =
+        line.type === 'user' ? line.message?.content : line.method === 'turn/start' ? line.params?.input : undefined;
+      if (parts === undefined) return;
+      const text =
+        typeof parts === 'string'
+          ? parts
+          : (parts as { type?: string; text?: string }[])
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('');
+      this.onPrompt?.(text);
+    },
+    end: () => {},
+  };
+  stdout = {
+    setEncoding: () => undefined,
+    on: (_event: 'data', listener: (chunk: string | Buffer) => void) => void (this.out = listener),
+  };
+  stderr = { setEncoding: () => undefined, on: () => {} };
+  kill(): void {
+    for (const listener of this.exits) listener(null, 'SIGTERM');
+    for (const listener of this.closes) listener();
+  }
+  on(event: 'exit' | 'close' | 'error', listener: never): void {
+    if (event === 'exit') this.exits.push(listener);
+    else if (event === 'close') this.closes.push(listener);
+  }
+  sent(): Record<string, any>[] {
+    return this.written.map((line) => JSON.parse(line) as Record<string, any>);
+  }
+  say(message: unknown): void {
+    this.out?.(JSON.stringify(message) + '\n');
+  }
+  reply(result: unknown): void {
+    const asked = this.sent().filter((message) => typeof message.id === 'number' && typeof message.method === 'string');
+    this.say({ id: asked.at(-1)!.id, result });
+  }
+}
+
+// An agent host whose children publish to the panel through the link that the extension connects.
+// Each child passes the prompts it reads to `onPrompt`.
+function linkedAgentHost(panel: unknown, onPrompt: ((text: string, child: StopChild) => void) | null = null) {
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  for (const connection of [
+    'const hostedLink = hostedPanelLink(panel);',
+    'const publishHostedSessions = () => hostedLink.publish(host);',
+    'onBusyStop: hostedLink.onBusyStop,',
+    'closeAgentChildren = () => host.dispose();',
+  ])
+    assert.ok(extensionSource.includes(connection), `the extension does not connect ${connection}`);
+  const children: StopChild[] = [];
+  const link = hostedPanelLink(panel as Parameters<typeof hostedPanelLink>[0]);
+  const host: AgentHost = new AgentHost({
+    idleDurationMs: 60 * 60_000,
+    spawner: () => {
+      const child = new StopChild();
+      if (onPrompt) child.onPrompt = (text) => onPrompt(text, child);
+      children.push(child);
+      return child;
+    },
+    onEvent: () => link.publish(host),
+    onStateChange: () => link.publish(host),
+    onBusyStop: link.onBusyStop,
+  });
+  // Opens the session `Sess` and sends it a prompt, so the child is busy.
+  const busy = async (agent: 'claude' | 'codex', cwd: string, prompt: string) => {
+    const opening = host.session(
+      agent,
+      agent === 'claude'
+        ? claudePlan({ command: 'claude', leadingArgs: [], env: {} }, { cwd, resume: 'Sess' })
+        : codexPlan(
+            { command: 'codex', leadingArgs: [], env: {} },
+            { cwd, resume: 'Sess', clientInfo: { name: 'arc-test', title: 'Arc test', version: '1' } },
+          ),
+    );
+    const child = children.at(-1)!;
+    if (agent === 'claude') {
+      const request = child.sent()[0].request_id;
+      child.say({ type: 'control_response', response: { subtype: 'success', request_id: request, response: {} } });
+    } else {
+      child.reply({ userAgent: 'codex' });
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'skills/list'));
+      child.reply({ data: [{ cwd, skills: [] }] });
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/resume'));
+      child.reply({ thread: { id: 'Sess' } });
+    }
+    const session = await opening;
+    const delivery = session.prompt(prompt);
+    delivery.catch(() => undefined);
+    await vi.waitFor(() => assert.equal(session.state().busy, true));
+    return { session, child, delivery };
+  };
+  return { host, busy };
+}
+
+// Arc closes a busy child when its window closes, through the stop callback that the extension connects to the host.
+test.each(['claude', 'codex'] as const)(
+  'a %s turn that the closing window stopped reads stopped in the next window, and a resumed prompt reads running',
+  async (agent) => {
+    const arcHome = process.env.ARC_HOME;
+    process.env.ARC_HOME = tempDir('Stopped-Wiring-Home-');
+    const directory = tempDir('Stopped-Wiring-');
+    const file = path.join(directory, agent === 'claude' ? 'Sess.jsonl' : 'rollout-Sess.jsonl');
+    const start = Date.UTC(2026, 10, 1);
+    const prompt = (id: string, at: number, text: string) =>
+      agent === 'claude'
+        ? [
+            {
+              type: 'user',
+              promptId: id,
+              timestamp: new Date(at).toISOString(),
+              message: { role: 'user', content: [{ type: 'text', text }] },
+            },
+          ]
+        : [
+            {
+              type: 'event_msg',
+              timestamp: new Date(at).toISOString(),
+              payload: { type: 'task_started', turn_id: id },
+            },
+            {
+              type: 'event_msg',
+              timestamp: new Date(at).toISOString(),
+              payload: { type: 'user_message', message: text },
+            },
+          ];
+    const write = (lines: unknown[]) =>
+      fs.appendFileSync(file, lines.map((line) => JSON.stringify(line) + '\n').join(''));
+    if (agent === 'codex')
+      write([
+        { type: 'session_meta', timestamp: new Date(start).toISOString(), payload: { id: 'Sess', cwd: directory } },
+      ]);
+    write(prompt('p1', start, 'Run the long scan'));
+    // The stopped Claude turn holds an open tool call, so the next prompt starts its own turn.
+    if (agent === 'claude')
+      write([
+        {
+          type: 'assistant',
+          timestamp: new Date(start + 1_000).toISOString(),
+          message: {
+            role: 'assistant',
+            id: 'm1',
+            model: 'claude-opus-5',
+            content: [{ type: 'tool_use', id: 'scan', name: 'Bash', input: { command: 'scan' } }],
+          },
+        },
+      ]);
+    fs.utimesSync(file, new Date(start + 1_000), new Date(start + 1_000));
+    const source = {
+      agent,
+      sessionId: 'Sess',
+      file,
+      cwd: directory,
+      ...revisionOf(fs.statSync(file, { bigint: true })),
+    };
+    const key = agent + ':Sess';
+    const store = path.join(process.env.ARC_HOME, 'stopped-turns');
+    const records = () => (fs.existsSync(store) ? fs.readdirSync(store).filter((name) => name.endsWith('.json')) : []);
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(start + 2_000);
+    try {
+      const closing: any = Object.assign(Object.create(PanelProvider.prototype), {
+        disposed: false,
+        folders: () => [directory],
+        repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
+        authoritativeCatalog: [source],
+        authoritativeCatalogScope: JSON.stringify([directory]),
+        running: new Set(),
+        runningSinceKeys: new Map(),
+        exitedSinceKeys: new Map(),
+        exitedNow: new Set(),
+        markStartedPresses: () => {},
+        dropSpentPresses: () => {},
+        post: async () => {},
+        usagePayload: () => ({}),
+        refreshFrom: () => {},
+      });
+      const closingWindow = linkedAgentHost(closing);
+      await closingWindow.busy(agent, directory, 'Run the long scan');
+      assert.deepEqual([...closing.running], [key], 'the busy child reaches the closing panel');
+      closingWindow.host.dispose();
+      assert.equal(records().length, 1, 'the closing window saves one stop');
+
+      // The next window reads the transcript and the stop from disk.
+      const { provider } = liveProviderFixture(livePress({ sessionId: 'Sess' }));
+      const read = () => {
+        const turns = agent === 'claude' ? readSession(file, 'Sess').turns : readCodexSession(file, 'Sess').turns;
+        const newest = turns.at(-1)!;
+        const outcome =
+          agent === 'claude'
+            ? readSessionMeta(file, 256 * 1024, 'Sess').outcome
+            : {
+                startedAt: newest.startedAt,
+                endedAt: newest.endedAt,
+                finished: false,
+                error: false,
+                interrupted: false,
+              };
+        Object.assign(provider, {
+          cache: new Map([[file, { read: { turns }, revision: revisionOf(fs.statSync(file, { bigint: true })) }]]),
+          titles: new Map([[file, { outcome }]]),
+        });
+        const next = provider as any;
+        const now = Date.now() + 1_000;
+        next.sessionOutcomes = next.outcomesFor([{ ...source, ...revisionOf(fs.statSync(file, { bigint: true })) }]);
+        const card = next.drawTurnCards([...turns], () => 'Session', now, []).at(-1)! as CardView;
+        return [next.railStatuses(now).statuses.get('Sess'), card.statusWord, card.prompt];
+      };
+      Object.assign(provider, {
+        live: {},
+        lifetimeRailFacts: () => ({}),
+        catalog: { folders: '', sessions: [source] },
+        claudeChildren: [],
+        claudeChildReferences: [],
+        claudeChildStatWrites: new Map(),
+        exitedNow: new Set(),
+        refreshFrom: () => {},
+        revisionOf: (PanelProvider.prototype as any).revisionOf,
+        folders: () => [directory],
+        repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
+        authoritativeCatalog: [source],
+        authoritativeCatalogScope: JSON.stringify([directory]),
+      });
+      assert.deepEqual(read(), ['stopped', 'left unfinished', 'Run the long scan']);
+
+      // The next window resumes the original session. The child records each prompt it reads in the transcript.
+      const delivered: string[] = [];
+      const nextWindow = linkedAgentHost(provider, (text) => {
+        delivered.push(text);
+        write(prompt('p2', Date.now(), text));
+      });
+      const resumed = await nextWindow.busy(agent, directory, 'Check the scan');
+      assert.deepEqual(records(), [], 'the resumed child clears the stop');
+      if (agent === 'codex') {
+        await vi.waitFor(() => assert.equal(resumed.child.sent().at(-1)?.method, 'turn/start'));
+        resumed.child.reply({ turn: { id: 'p2' } });
+      }
+      await resumed.delivery;
+      assert.deepEqual(delivered, ['Check the scan'], 'the resumed child reads the second prompt');
+      assert.deepEqual(read(), ['running', 'running', 'Check the scan']);
+      nextWindow.host.dispose();
+    } finally {
+      vi.useRealTimers();
+      kill.mockRestore();
+      if (arcHome === undefined) delete process.env.ARC_HOME;
+      else process.env.ARC_HOME = arcHome;
+    }
+  },
+);
+
+// Another window saves the stop, or the stopped process ends without a file write. The poll of an open quiet panel posts
+// the change to the session list and the newest card.
+test.each(['confirmed stop', 'unconfirmed stop'] as const)(
+  'an open quiet panel posts a turn read stopped after a %s',
+  async (variant) => {
+    const arcHome = process.env.ARC_HOME;
+    process.env.ARC_HOME = tempDir('Quiet-Stop-Home-');
+    const directory = tempDir('Quiet-Stop-');
+    const file = path.join(directory, 'Sess.jsonl');
+    const start = Date.UTC(2026, 10, 1);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        type: 'user',
+        promptId: 'p1',
+        timestamp: new Date(start).toISOString(),
+        message: { role: 'user', content: [{ type: 'text', text: 'Run the long scan' }] },
+      }) + '\n',
+    );
+    fs.utimesSync(file, new Date(start + 1_000), new Date(start + 1_000));
+    const source = { agent: 'claude', sessionId: 'Sess', file, ...revisionOf(fs.statSync(file, { bigint: true })) };
+    const turns = readSession(file, 'Sess').turns;
+    const outcome = readSessionMeta(file, 256 * 1024, 'Sess').outcome;
+    const gone = new Set<number>();
+    const scopeRevision = 1;
+    const store = path.join(process.env.ARC_HOME, 'stopped-turns');
+    vi.useFakeTimers({ now: start + 2_000, toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const fixture = dispatchedRefreshFixture([source], {} as ProgressiveWorker, turns);
+      const provider = fixture.provider;
+      Object.assign(provider, {
+        showing: 'Sess',
+        hostSessions: new Map([[fixture.host, 'Sess']]),
+        hostPreviousSessions: new Map([[fixture.host, 'Sess']]),
+        sessionRows: [{ id: 'Sess', label: 'Session', agentKey: 'claude', shown: true }],
+        trail: visitPlace(emptyTrail(), 'Sess'),
+        cache: new Map([[file, { read: { turns }, revision: revisionOf(fs.statSync(file, { bigint: true })) }]]),
+        metaFor: () => ({ starts: 1, outcome }),
+        lifetimeRailFacts: () => ({}),
+        outcomesFor: (PanelProvider.prototype as any).outcomesFor,
+        railStatuses: (PanelProvider.prototype as any).railStatuses,
+        revisionOf: (PanelProvider.prototype as any).revisionOf,
+        postRail: (PanelProvider.prototype as any).postRail,
+        stoppedTurns: new StoppedTurnStore(store, Date.now, (pid) => gone.has(pid)),
+        collect: () =>
+          turns.map((recorded, at) =>
+            provider.renderTurnCard(
+              recorded,
+              at === turns.length - 1,
+              'Session',
+              Date.now(),
+              [],
+              new Set(),
+              new Map(),
+              new Map(),
+            ),
+          ),
+        pollGate: { stats: 0, decide: async () => ({ kind: 'reuse' }) },
+        pollDirectories: () => null,
+        watchDirectories: () => 0,
+        folders: () => [directory],
+        repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: scopeRevision }) },
+        repositoryScopeRoots: [directory],
+        catalog: { folders: `${directory}\0${scopeRevision}`, sessions: [source] },
+      });
+      // The newest posted row of the session, and the newest card of the newest render.
+      const shown = () => {
+        const rows = fixture.posted
+          .flatMap((message: any) => (Array.isArray(message.rail) ? message.rail : []))
+          .filter((row: any) => row.id === 'Sess');
+        const cards = fixture.posted.filter((message) => message.type === 'render').at(-1)?.cards as any[];
+        const card = cards.filter((entry) => entry.kind === 'turn').at(-1);
+        return [rows.at(-1)?.status, card.status, card.statusWord];
+      };
+      const renders = () => fixture.posted.filter((message) => message.type === 'render').length;
+      const poll = async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await Promise.all(fixture.refreshes);
+      };
+      await provider.refresh(true, true);
+      await Promise.all(fixture.refreshes);
+      assert.deepEqual(shown(), ['running', 'running', 'running']);
+      const work: string[] = [];
+      provider.performanceCounters.recordWork = (name: string) => void work.push(name);
+      // The first poll after a render refreshes and keeps its quiet basis. The next poll finds it standing.
+      const settle = async () => {
+        const drawn = renders();
+        await poll();
+        work.length = 0;
+        await poll();
+        assert.equal(renders(), drawn, 'a poll with nothing changed posts no render');
+        assert.equal(work.at(-1), 'poll:quiet', 'the panel is quiet');
+        work.length = 0;
+      };
+      provider.startPolling();
+      await settle();
+
+      // Another window saves the stop of this turn.
+      new StoppedTurnStore(store).save({
+        agent: 'claude',
+        session: 'Sess',
+        file,
+        revision: revisionOf(fs.statSync(file, { bigint: true })),
+        stoppedAt: start + 1_500,
+        pid: 31337,
+        exitConfirmed: variant === 'confirmed stop',
+      });
+      await poll();
+      if (variant === 'unconfirmed stop') {
+        assert.deepEqual(shown(), ['running', 'running', 'running'], 'a live process keeps the turn running');
+        await settle();
+        const saved = fs.readdirSync(store).map((name) => fs.readFileSync(path.join(store, name), 'utf8'));
+        // The process ends, and nothing writes a file.
+        gone.add(31337);
+        await poll();
+        assert.deepEqual(
+          fs.readdirSync(store).map((name) => fs.readFileSync(path.join(store, name), 'utf8')),
+          saved,
+        );
+      }
+      assert.deepEqual(shown(), ['stopped', 'stopped', 'left unfinished']);
+      assert.ok(work.includes('poll:quietMiss:drawnStops'), 'the stop ends the quiet basis');
+      clearInterval(provider.poll);
+    } finally {
+      vi.useRealTimers();
+      if (arcHome === undefined) delete process.env.ARC_HOME;
+      else process.env.ARC_HOME = arcHome;
     }
   },
 );
