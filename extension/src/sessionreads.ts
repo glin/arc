@@ -257,12 +257,14 @@ export function sessionExitMatches(
   return (
     witness?.source?.file === file &&
     exit !== undefined &&
-    exit.revision.size === revision.size &&
-    exit.revision.mtimeMs === revision.mtimeMs &&
-    exit.revision.dev === revision.dev &&
-    exit.revision.ino === revision.ino &&
+    sameFileRevision(exit.revision, revision) &&
     (!held || (held.dev === revision.dev && held.ino === revision.ino))
   );
+}
+
+// The same file identity, size and modification time.
+export function sameFileRevision(a: FileRevision, b: FileRevision): boolean {
+  return a.size === b.size && a.mtimeMs === b.mtimeMs && a.dev === b.dev && a.ino === b.ino;
 }
 
 // Programmatic status uses held outcomes and native facts without reopening child transcripts.

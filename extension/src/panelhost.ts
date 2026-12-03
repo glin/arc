@@ -94,6 +94,7 @@ import {
   observeSessionRun,
   observeSessionExit,
   sessionExitMatches,
+  sameFileRevision,
   sessionSourceAdmitted,
   type HostedSessionObservation,
   type SessionRunWitness,
@@ -104,6 +105,7 @@ import {
   type SessionListingRow,
   type SessionPageSource,
 } from './sessionreads';
+import { StoppedTurnStore } from './stoppedturns';
 import { claudeRelationshipKey, selectedDependencies } from './selectedsource';
 import {
   LOADING_DEFAULTS,
@@ -351,7 +353,7 @@ import {
   visitPlace,
 } from './turnplaces';
 import type { DraftOrigin } from './composerview';
-import { claudeBackgroundHint, claudeBackgroundTranscript } from './agenthost';
+import { claudeBackgroundHint, claudeBackgroundTranscript, type SessionState } from './agenthost';
 import { ClaudeChildWorkCache, liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
 import { ChildCacheExpiryAttribution, type ChildExpiryCost } from './childcacheexpiry';
 import {
@@ -2686,6 +2688,19 @@ export class PanelProvider implements vscode.Disposable {
   private exitedSinceKeys = new Map<string, number>();
   private exitedNow = new Set<string>();
   private sessionRunWitnesses = new Map<string, SessionRunWitness>();
+  // The newest hosted observation of each running key, and the token of each child whose stop this window saved.
+  private hostedObservations = new Map<string, HostedSessionObservation>();
+  private stopTokens = new Map<string, number>();
+  // Stop records shared by every window. `appliedStops` holds the stop time of each record that the last outcome read
+  // applied, by running key.
+  private stoppedTurns: StoppedTurnStore | undefined;
+  private appliedStops = new Map<string, number>();
+  private appliedStopsKey = '';
+  // The process id of each record that waits only for its stopped child to end, by running key. The poll rechecks them.
+  private stopsAwaitingExit = new Map<string, number>();
+  // Moves when a stop record or its effect on the read changes. A refresh draws the rows and cards until it catches up.
+  private stopsRevision = 0;
+  private drawnStopsRevision = 0;
   // Claude child transcript write times used to determine live child status. Discovery trims unreferenced files.
   private claudeChildStatWrites = new Map<string, number>();
   // Child transcript versions read in the current synchronous run. A microtask clears it when the run ends.
@@ -4886,6 +4901,14 @@ export class PanelProvider implements vscode.Disposable {
       this.hostStep('pollCatalog:after', () => {
         this.performanceCounters.recordWork('pollDirectoryStats', gate.stats);
         if (!this.watching) return;
+        // Another window can save or clear a stop record, and a stopped child's process can end. Either one moves the
+        // stop revision, so the quiet check below refreshes. The first outcome read loads the store.
+        if (this.stoppedTurns?.reload()) this.moveStops();
+        for (const [key, pid] of this.stopsAwaitingExit ?? []) {
+          if (!this.stoppedTurns?.ended(pid)) continue;
+          this.stopsAwaitingExit.delete(key);
+          this.moveStops();
+        }
         // A walk or the cold pass lists every directory again, so a poll during either asks for no walk.
         if (decision.kind === 'walk' && !this.catalogWalkRunning && !this.codexPriming) {
           this.refreshFrom(`poll:${decision.cause}`);
@@ -8182,8 +8205,9 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Update running sessions by `runningKey`. An agent can run several sessions simultaneously.
-  public setRunning(keys: readonly string[], hosted: readonly HostedSessionObservation[] = []): void {
-    if (hosted.length) this.observeHostedSessions(hosted);
+  // `hosted` names every hosted child when the host publishes it.
+  public setRunning(keys: readonly string[], hosted?: readonly HostedSessionObservation[]): void {
+    if (hosted) this.observeHostedSessions(hosted);
     for (const session of this.catalog?.sessions ?? []) {
       if (keys.includes(runningKey(session.agent, session.sessionId)))
         this.spendIntegrity?.promote(this.spendFilesBySession?.get(session.sessionId) ?? []);
@@ -8215,34 +8239,181 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private observeHostedSessions(hosted: readonly HostedSessionObservation[]): void {
+    // Each publication names every hosted child, so a child missing from it no longer owns its session. Run witnesses
+    // keep their history.
+    this.hostedObservations = new Map(hosted.map((observation) => [observation.key, observation]));
     if (!hosted.length) return;
     this.sessionRunWitnesses ??= new Map();
-    const scope = this.repositoryScope.snapshot(this.folders());
-    const catalog =
-      scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots) ? this.authoritativeCatalog : null;
     for (const observation of hosted) {
+      if (!observation.exited) this.clearReopenedStop(observation);
       const previous = this.sessionRunWitnesses.get(observation.key);
       let source: SessionRunWitness['source'];
-      if (observation.busy && !observation.exited && (previous?.token !== observation.token || !previous.source)) {
-        const matches = (catalog ?? []).filter(
-          (row) =>
-            runningKey(row.agent, row.sessionId) === observation.key && (!row.cwd || isInside(row.cwd, scope.roots)),
-        );
-        if (matches.length === 1) {
-          const row = matches[0];
-          const revision = this.revisionOf(row);
-          if (sessionSourceAdmitted(row, revision)) source = { file: row.file, revision };
-        }
-      }
+      if (observation.busy && !observation.exited && (previous?.token !== observation.token || !previous.source))
+        source = this.admittedRunSource(observation.key);
       this.sessionRunWitnesses.set(observation.key, observeSessionRun(previous, observation, source, Date.now()));
     }
   }
 
+  // The one admitted transcript of a running key in the authoritative catalog under the current roots. Two sources for
+  // the key name none.
+  private admittedRunSource(key: string): SessionRunWitness['source'] {
+    const scope = this.repositoryScope.snapshot(this.folders());
+    const catalog =
+      scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots) ? this.authoritativeCatalog : null;
+    const matches = (catalog ?? []).filter(
+      (row) => runningKey(row.agent, row.sessionId) === key && (!row.cwd || isInside(row.cwd, scope.roots)),
+    );
+    if (matches.length !== 1) return undefined;
+    const row = matches[0];
+    const revision = this.revisionOf(row);
+    return sessionSourceAdmitted(row, revision) ? { file: row.file, revision } : undefined;
+  }
+
+  // The stop records of every window. The first call removes expired records and loads the rest.
+  private stopStore(): StoppedTurnStore {
+    if (!this.stoppedTurns) {
+      this.stoppedTurns = new StoppedTurnStore(path.join(arcHome(), 'stopped-turns'));
+      this.stoppedTurns.prune();
+      this.stoppedTurns.reload();
+    }
+    return this.stoppedTurns;
+  }
+
+  private moveStops(): void {
+    this.stopsRevision = (this.stopsRevision ?? 0) + 1;
+  }
+
+  // A child that this window did not stop owns the session again, so its stop no longer holds.
+  private clearReopenedStop(observation: HostedSessionObservation): void {
+    const store = this.stopStore();
+    const record = store.records.get(observation.key);
+    if (!record || this.stopTokens?.get(observation.key) === observation.token) return;
+    store.clear(record);
+    this.moveStops();
+  }
+
+  // Saves a stop record when Arc closes a busy hosted child, with the transcript revision at the close. A child without
+  // one admitted transcript saves nothing, and neither does a wrapper launch, whose process is not the agent's. When the
+  // child exits, the record is confirmed with the revision at the exit while the transcript keeps its file identity.
+  public noteHostedStop(state: SessionState, exited: Promise<void>): void {
+    if (!state.sessionId || state.wrapper) return;
+    const key = runningKey(state.agent, state.sessionId);
+    const observation = this.hostedObservations?.get(key);
+    const source = this.sessionRunWitnesses?.get(key)?.source ?? this.admittedRunSource(key);
+    if (!observation || !source) return;
+    const file = source.file;
+    const revision = this.revisionOf({ file } as SessionFile);
+    if (revision.dev !== source.revision.dev || revision.ino !== source.revision.ino) return;
+    const store = this.stopStore();
+    const saved = store.save({
+      agent: state.agent,
+      session: state.sessionId,
+      file,
+      revision,
+      stoppedAt: Date.now(),
+      ...(state.pid !== undefined ? { pid: state.pid } : {}),
+      exitConfirmed: false,
+    });
+    if (!saved) return;
+    (this.stopTokens ??= new Map()).set(key, observation.token);
+    this.moveStops();
+    void exited.then(() => {
+      const ended = this.revisionOf({ file } as SessionFile);
+      if (ended.dev !== saved.revision.dev || ended.ino !== saved.revision.ino) return;
+      if (store.confirm(saved, ended)) this.moveStops();
+    });
+  }
+
+  // Reads the newest unfinished turn of a session as stopped when Arc stopped its child. The record applies while the
+  // session has one listed transcript, that transcript keeps the recorded identity and revision, no child of this window
+  // owns the session, the child exited or its process is gone, and the turn started at or before the stop. A changed
+  // transcript clears the record, and so does a session whose recorded file is gone and whose one listed file is
+  // another. A failed stat keeps the record for the next read.
+  private applyStops(sessions: readonly SessionFile[], outcomes: Map<string, TurnOutcome | null>): void {
+    const store = this.stopStore();
+    this.appliedStops ??= new Map();
+    this.stopsAwaitingExit ??= new Map();
+    if (!store.records.size && !this.appliedStops.size) return;
+    const listed = new Map<string, number>();
+    for (const source of sessions) {
+      const key = runningKey(source.agent, source.sessionId);
+      listed.set(key, (listed.get(key) ?? 0) + 1);
+    }
+    for (const source of sessions) {
+      const key = runningKey(source.agent, source.sessionId);
+      this.appliedStops.delete(key);
+      this.stopsAwaitingExit.delete(key);
+      const record = store.records.get(key);
+      if (!record || listed.get(key) !== 1) continue;
+      if (record.file !== source.file) {
+        if (this.fileGone(record.file)) store.clear(record);
+        continue;
+      }
+      const revision = this.revisionOf(source);
+      if (revision.size < 0) continue;
+      if (!sameFileRevision(record.revision, revision)) {
+        store.clear(record);
+        continue;
+      }
+      const outcome = outcomes.get(source.sessionId);
+      const startedAt = outcome?.startedAt;
+      const hosted = this.hostedObservations?.get(key);
+      if (
+        !outcome ||
+        startedAt === undefined ||
+        outcome.finished ||
+        outcome.error ||
+        outcome.interrupted ||
+        outcome.processEndedAt !== undefined ||
+        !(startedAt > 0 && startedAt <= record.stoppedAt) ||
+        this.running?.has(key) ||
+        (hosted && !hosted.exited && this.stopTokens?.get(key) !== hosted.token)
+      )
+        continue;
+      if (!record.exitConfirmed) {
+        if (record.pid === undefined) continue;
+        if (!store.ended(record.pid)) {
+          this.stopsAwaitingExit.set(key, record.pid);
+          continue;
+        }
+      }
+      outcomes.set(source.sessionId, { ...outcome, processEndedAt: record.stoppedAt });
+      this.appliedStops.set(key, record.stoppedAt);
+    }
+    const applied = JSON.stringify([...this.appliedStops].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    if (applied !== (this.appliedStopsKey ?? '')) {
+      this.appliedStopsKey = applied;
+      this.moveStops();
+    }
+  }
+
+  private fileGone(file: string): boolean {
+    try {
+      fs.lstatSync(file);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  }
+
+  // The newest recorded turn with the stop that the outcome read applied to its session.
+  private stoppedTurnOf(turn: Turn): Turn {
+    const stoppedAt = this.appliedStops?.get(runningKey(turn.agent, turn.sessionId));
+    return stoppedAt !== undefined &&
+      turn.startedAt <= stoppedAt &&
+      !turn.finished &&
+      !turn.error &&
+      !turn.interrupted &&
+      turn.processEndedAt === undefined
+      ? { ...turn, processEndedAt: stoppedAt }
+      : turn;
+  }
+
   // Record exited hosted sessions by `runningKey` and refresh their status.
-  public setExited(keys: readonly string[], hosted: readonly HostedSessionObservation[] = []): void {
-    if (hosted.length) this.observeHostedSessions(hosted);
+  public setExited(keys: readonly string[], hosted?: readonly HostedSessionObservation[]): void {
+    if (hosted) this.observeHostedSessions(hosted);
     let observedExit = false;
-    for (const observation of hosted) {
+    for (const observation of hosted ?? []) {
       if (!observation.exited || !keys.includes(observation.key)) continue;
       const witness = this.sessionRunWitnesses.get(observation.key);
       if (!witness || witness.token !== observation.token || witness.exitObserved) continue;
@@ -12964,6 +13135,7 @@ export class PanelProvider implements vscode.Disposable {
       const basisBefore = this.selectionBasis;
       const changedBefore = this.settleChangedSessions(selectionScope, all);
       const outcomes = this.outcomesFor(all);
+      const stopsRevision = this.stopsRevision ?? 0;
       if (selectionScope) {
         this.selectionOutcomes = outcomes;
         this.sessionOutcomes ??= new Map();
@@ -13083,6 +13255,7 @@ export class PanelProvider implements vscode.Disposable {
             force ||
             (checkCommits && this.commitChecksSkipped) ||
             (this.metadataRevision ?? 0) !== (this.drawnMetadataRevision ?? 0) ||
+            (this.stopsRevision ?? 0) !== (this.drawnStopsRevision ?? 0) ||
             (this.metadataFactsRevision ?? 0) !== factsBefore,
           signature,
           lastSignature: this.lastSignature,
@@ -13548,6 +13721,7 @@ export class PanelProvider implements vscode.Disposable {
                   )
                 ) {
                   this.drawnMetadataRevision = Math.max(this.drawnMetadataRevision ?? 0, metadataRevision);
+                  this.drawnStopsRevision = Math.max(this.drawnStopsRevision ?? 0, stopsRevision);
                 }
               }
             }
@@ -14119,6 +14293,7 @@ export class PanelProvider implements vscode.Disposable {
     const spend = this.quietSpendInputs();
     if (spend.some((input, at) => input !== basis.spend[at])) return 'spendFacts';
     if ((this.metadataRevision ?? 0) !== (this.drawnMetadataRevision ?? 0)) return 'drawnMetadata';
+    if ((this.stopsRevision ?? 0) !== (this.drawnStopsRevision ?? 0)) return 'drawnStops';
     if (this.dispatchFiguresRevision !== this.drawnDispatchFiguresRevision) return 'drawnFigures';
     for (const [file, version] of basis.childVersions)
       if (this.claudeChildVersion(file) !== version) return 'childFiles';
@@ -19544,15 +19719,17 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The tail outcome with the open children the lifetime facts and the parsed window hold.
-  // The parsed window is the read already in memory, so this reads no file.
+  // The parsed window is the read already in memory. Only a session with a stop record stats its transcript.
   private outcomesFor(sessions: readonly SessionFile[]): Map<string, TurnOutcome | null> {
     this.lifetimeRead = this.lifetimeRailFacts();
-    return outcomesFor(
+    const outcomes = outcomesFor(
       sessions,
       this.lifetimeRead,
       (file) => this.cache.get(file)?.read,
       (session) => this.metaFor(session),
     );
+    this.applyStops(sessions, outcomes);
+    return outcomes;
   }
 
   // Held per session against the same key as the lifetime figures. A session's rail facts read
@@ -21343,7 +21520,7 @@ export class PanelProvider implements vscode.Disposable {
       this.cardLifetimeFigures().cacheExpiryFacts,
     childCosts?: ReadonlyMap<string, ChildExpiryCost>,
   ): RenderCard {
-    const activeTurn = latest ? this.withActivity(recordedTurn) : recordedTurn;
+    const activeTurn = latest ? this.withActivity(this.stoppedTurnOf(recordedTurn)) : recordedTurn;
     const rate =
       activeTurn.agent === 'claude' && this.responseRates?.length
         ? responseRateForTurn(activeTurn, this.responseRates)

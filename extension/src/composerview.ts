@@ -4296,6 +4296,8 @@ export interface Launch {
   problem: string | null;
   // Environment values required by the launch, added to the child's environment.
   env: Record<string, string>;
+  // The command starts another process that writes the transcript.
+  wrapper?: boolean;
 }
 
 // Machine paths and filesystem checks used to select an agent launch.
@@ -4315,6 +4317,8 @@ export interface Machine {
   node: string;
   exists(path: string): boolean;
   canExecute(path: string): boolean;
+  // The path with its links followed, or the path itself when it cannot be followed.
+  realPath?(path: string): string;
 }
 
 function join(platform: string, parts: string[]): string {
@@ -4328,6 +4332,35 @@ export function npmPackageScript(machine: Machine, parts: string[]): string | nu
   }
   const script = join(machine.platform, [machine.appData, 'npm', 'node_modules', ...parts]);
   return machine.exists(script) ? script : null;
+}
+
+// The Codex npm package script starts the native Codex program as another process, so a launch of that script is a
+// wrapper. The script is found at the path itself or at the file its links lead to. Windows and macOS compare names
+// without case, and Linux compares them exactly.
+function codexLauncherMark(machine: Machine, path: string): { wrapper?: true } {
+  const fold = machine.platform === 'win32' || machine.platform === 'darwin';
+  const tail = `/node_modules/${CODEX_PACKAGE.join('/')}`;
+  const ends = (candidate: string): boolean => {
+    const slashed = candidate.replace(/\\/g, '/');
+    return (fold ? slashed.toLowerCase() : slashed).endsWith(fold ? tail.toLowerCase() : tail);
+  };
+  return ends(path) || ends(machine.realPath?.(path) ?? path) ? { wrapper: true } : {};
+}
+
+// Starts a package script under Node.
+function packageScriptLaunch(machine: Machine, script: string): Launch {
+  return {
+    command: machine.node,
+    leadingArgs: [script],
+    problem: null,
+    env: {},
+    ...codexLauncherMark(machine, script),
+  };
+}
+
+// Starts an executable at its own path.
+function directLaunch(machine: Machine, command: string): Launch {
+  return { command, leadingArgs: [], problem: null, env: {}, ...codexLauncherMark(machine, command) };
 }
 
 // Resolve Windows batch shims to a package script launched under Node. Batch files cannot be spawned directly without a shell.
@@ -4345,7 +4378,7 @@ function throughNode(machine: Machine, path: string, parts: string[]): Launch | 
   if (script && machine.exists(script)) {
     const native = parts === CODEX_PACKAGE ? codexBinary(machine, directory) : null;
     if (native) return native;
-    return { command: machine.node, leadingArgs: [script], problem: null, env: {} };
+    return packageScriptLaunch(machine, script);
   }
   return {
     command: path,
@@ -4418,7 +4451,7 @@ function pathLaunch(machine: Machine, agent: 'claude' | 'codex'): Launch | null 
       }
       const command = dir === '/' ? `/${agent}` : join(machine.platform, [dir, agent]);
       if (machine.canExecute(command)) {
-        return { command, leadingArgs: [], problem: null, env: {} };
+        return directLaunch(machine, command);
       }
       continue;
     }
@@ -4443,7 +4476,7 @@ function pathLaunch(machine: Machine, agent: 'claude' | 'codex'): Launch | null 
     const parts = agent === 'codex' ? CODEX_PACKAGE : CLAUDE_PACKAGE;
     const script = join(machine.platform, [dir, 'node_modules', ...parts]);
     if (machine.exists(script)) {
-      return { command: machine.node, leadingArgs: [script], problem: null, env: {} };
+      return packageScriptLaunch(machine, script);
     }
   }
   return null;
@@ -4537,7 +4570,7 @@ export function claudeLaunch(configured: string, machine: Machine): Launch {
 
   const script = npmPackageScript(machine, CLAUDE_PACKAGE);
   if (script) {
-    return { command: machine.node, leadingArgs: [script], problem: null, env: {} };
+    return packageScriptLaunch(machine, script);
   }
 
   return { command: 'claude', leadingArgs: [], problem: null, env: {} };
@@ -4547,7 +4580,7 @@ export function claudeLaunch(configured: string, machine: Machine): Launch {
 export function codexLaunch(configured: string, machine: Machine): Launch {
   const set = configured.trim();
   if (set) {
-    return throughNode(machine, set, CODEX_PACKAGE) ?? { command: set, leadingArgs: [], problem: null, env: {} };
+    return throughNode(machine, set, CODEX_PACKAGE) ?? directLaunch(machine, set);
   }
 
   const onPath = pathLaunch(machine, 'codex');
@@ -4563,7 +4596,7 @@ export function codexLaunch(configured: string, machine: Machine): Launch {
   if (machine.platform !== 'win32') {
     const native = join(machine.platform, [machine.homeDir, '.local', 'bin', 'codex']);
     if (machine.canExecute(native)) {
-      return { command: native, leadingArgs: [], problem: null, env: {} };
+      return directLaunch(machine, native);
     }
   }
 
@@ -4574,7 +4607,7 @@ export function codexLaunch(configured: string, machine: Machine): Launch {
 
   const script = npmPackageScript(machine, CODEX_PACKAGE);
   if (script) {
-    return { command: machine.node, leadingArgs: [script], problem: null, env: {} };
+    return packageScriptLaunch(machine, script);
   }
 
   return { command: 'codex', leadingArgs: [], problem: null, env: {} };

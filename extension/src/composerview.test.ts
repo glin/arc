@@ -605,8 +605,64 @@ test('Codex falls back to its launcher when the program itself is not where it s
     leadingArgs: [CODEX_NPM],
     problem: null,
     env: {},
+    // The launcher starts the native program as another process.
+    wrapper: true,
   });
   assert.deepEqual(codexLaunch('', machine('linux')), { command: 'codex', leadingArgs: [], problem: null, env: {} });
+});
+
+// The launcher starts the native program as another process, so neither shim route reports the launcher as the agent.
+test('a Codex batch shim, named by the reader or found on PATH, starts its launcher as a wrapper', () => {
+  const npmBin = 'D:\\Tools\\Npm';
+  const script = `${npmBin}\\node_modules\\@openai\\codex\\bin\\codex.js`;
+  const launcher = { command: 'C:\\Code.exe', leadingArgs: [script], problem: null, env: {}, wrapper: true };
+  assert.deepEqual(codexLaunch(`${npmBin}\\codex.cmd`, machine('win32', [script])), launcher);
+  assert.deepEqual(
+    codexLaunch('', machine('win32', [`${npmBin}\\codex.cmd`, script], 'x64', '', '', npmBin)),
+    launcher,
+  );
+});
+
+// npm links the Codex command to its package script on macOS and Linux, and the script starts the native program.
+test('a Codex package script on macOS or Linux, named by the reader or linked from PATH, starts as a wrapper', () => {
+  const script = '/opt/Npm/lib/node_modules/@openai/codex/bin/codex.js';
+  const linked = (platform: string, links: Record<string, string>, pathEnv = ''): Machine => ({
+    ...machine(platform, [...Object.keys(links), script], 'x64', '', '', pathEnv),
+    realPath: (p) => links[p] ?? p,
+  });
+  const direct = (command: string, wrapper: boolean) => ({
+    command,
+    leadingArgs: [],
+    problem: null,
+    env: {},
+    ...(wrapper ? { wrapper: true } : {}),
+  });
+  for (const platform of ['darwin', 'linux']) {
+    assert.deepEqual(codexLaunch(script, linked(platform, {})), direct(script, true), platform);
+    assert.deepEqual(
+      codexLaunch('', linked(platform, { '/opt/Npm/bin/codex': script }, '/opt/Npm/bin')),
+      direct('/opt/Npm/bin/codex', true),
+      platform,
+    );
+    assert.deepEqual(
+      codexLaunch('', linked(platform, { '/home/g/.local/bin/codex': script })),
+      direct('/home/g/.local/bin/codex', true),
+      platform,
+    );
+    assert.deepEqual(
+      codexLaunch('', linked(platform, { '/usr/bin/codex': '/usr/bin/codex' }, '/usr/bin')),
+      direct('/usr/bin/codex', false),
+      platform,
+    );
+  }
+  // macOS folds case in file names, and Linux names a different file.
+  const mixed = '/opt/Npm/lib/node_modules/@OpenAI/Codex/bin/Codex.js';
+  assert.deepEqual(codexLaunch(mixed, linked('darwin', {})), direct(mixed, true));
+  assert.deepEqual(codexLaunch(mixed, linked('linux', {})), direct(mixed, false));
+  assert.deepEqual(
+    codexLaunch('', linked('linux', { '/opt/Npm/bin/codex': mixed.replace('/Codex.js', '/codex.js') }, '/opt/Npm/bin')),
+    direct('/opt/Npm/bin/codex', false),
+  );
 });
 
 test('the Codex program is started itself, not through the launcher that would spawn it', () => {
@@ -645,6 +701,7 @@ test('a machine of another shape is named for it, and one nobody named is left t
     leadingArgs: [CODEX_NPM],
     problem: null,
     env: {},
+    wrapper: true,
   });
 });
 

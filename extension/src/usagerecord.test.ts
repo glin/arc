@@ -962,6 +962,7 @@ test('terminal extension shutdown closes recorder admission before draining work
     module,
     exports,
     windowChannel: { dispose: () => Promise.resolve() },
+    closeAgentChildren: () => calls.push('agents'),
     panelProvider: {
       closed: () => {
         calls.push('panel');
@@ -992,7 +993,8 @@ test('terminal extension shutdown closes recorder admission before draining work
   const result = module.exports.deactivate!().then(() => {
     settled = true;
   });
-  assert.deepEqual(calls, ['closed', 'usage', 'settings', 'panel']);
+  // Agent children close while the panel can still save their stop records.
+  assert.deepEqual(calls, ['agents', 'closed', 'usage', 'settings', 'panel']);
   await Promise.resolve();
   assert.equal(settled, false);
   release();
