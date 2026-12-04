@@ -117,7 +117,16 @@ import {
   turnEndCompletesEveryPrompt,
 } from './composerview';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
-import { AgentUsage, UsageBook, UsageResetTimer, UsageWriteQueue, USAGE_AGENT_ORDER } from './usageview';
+import {
+  limitReading,
+  withClaudeProfile,
+  type SavedAgentUsage,
+  UsageBook,
+  UsageResetTimer,
+  UsageWriteQueue,
+  USAGE_AGENT_ORDER,
+} from './usageview';
+import { usageConfig, type AccountUsageRead, type UsageAccount } from './usageaccount';
 import { ClaudeProfileReader, gateUsageOnClaudeTier } from './claudeprofile';
 import { UsageRecorder, USAGE_STORE_DIRECTORY } from './usagerecord';
 import { sameSkillList, withDirectorySkills } from './domain/claude-skills';
@@ -413,9 +422,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void recorder.dispose();
     },
   });
-  const usage = new UsageBook(context.workspaceState.get<AgentUsage[]>(USAGE_KEY) ?? [], (agent, reading) =>
-    recorder.record(agent, reading),
+  const usageCwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const usageConfigs = {
+    claude: usageConfig('claude', usageCwd, process.env),
+    codex: usageConfig('codex', usageCwd, process.env),
+  };
+  const usage = new UsageBook(
+    context.workspaceState.get<SavedAgentUsage[]>(USAGE_KEY) ?? [],
+    (agent, reading) => recorder.record(agent, reading),
+    { claude: usageConfigs.claude.folder, codex: usageConfigs.codex.folder },
   );
+  let codexLoginRevision = 0;
   const usageReads = new UsageReadQueue(
     (state) => panel.setUsageRefresh(state),
     (agent) => usage.excluded(agent),
@@ -439,27 +456,44 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const draftMcpKeys = new Map<string, string>();
   let mcpSurfaceGeneration = 0;
   const usageResetTimer = new UsageResetTimer();
-  // The Claude plan name comes from the current local login's profile. Saved usage never carries it. While
-  // the first profile read runs, and for at most two seconds, publication of usage waits, so a restored heading does
-  // not show the fallback plan name. A failed or empty read shows it.
-  const claudeProfile = new ClaudeProfileReader();
-  const usageGate = gateUsageOnClaudeTier(claudeProfile, process.env, panel, () => usage.usages());
-  context.subscriptions.push({ dispose: () => usageGate.dispose() });
-  const postUsage = () => usageGate.publish();
+  let claudeTier = '';
+  let showClaudeHeading = false;
+  let sawClaudeLogin = false;
+  let claudeUsageEvents = Promise.resolve();
+  const saveUsage = () => {
+    const snapshot = usage.snapshot();
+    void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
+  };
   const scheduleUsageReset = () => {
     const next = usage.nextReset(Date.now());
     usageResetTimer.schedule(next, Date.now(), () => {
-      postUsage();
+      usageGate.publish();
       scheduleUsageReset();
     });
   };
-  const refreshClaudeTier = () => usageGate.refresh();
+  const usageGate = gateUsageOnClaudeTier(
+    new ClaudeProfileReader(),
+    usageConfigs.claude.file,
+    (profile) => {
+      const changed = usage.setAccount('claude', profile.key);
+      if (changed) showClaudeHeading = sawClaudeLogin;
+      sawClaudeLogin ||= profile.key !== null || Boolean(profile.tier);
+      const tier = profile.tier;
+      const tierChanged = claudeTier !== tier;
+      claudeTier = tier;
+      if (changed) {
+        scheduleUsageReset();
+        saveUsage();
+      }
+      return changed || tierChanged;
+    },
+    () => panel.setUsage(withClaudeProfile(usage.usages(), claudeTier, showClaudeHeading)),
+  );
+  context.subscriptions.push(usageGate);
   const publishUsage = () => {
-    const snapshot = usage.usages();
-    postUsage();
-    refreshClaudeTier();
+    usageGate.publish();
     scheduleUsageReset();
-    void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
+    saveUsage();
   };
   scheduleUsageReset();
   context.subscriptions.push(usageResetTimer);
@@ -470,6 +504,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void (async () => {
         await panel.forgetState();
         usage.clear();
+        showClaudeHeading = false;
         usageResetTimer.dispose();
         panel.setUsage([]);
         void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, undefined));
@@ -584,11 +619,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         void readMcpFrom(key, undefined, true);
       }
       if (agent && event.kind === 'rateLimit') {
-        const source = host.get(key)?.usageSource;
-        if (!usage.accepts(agent, source)) return;
-        usage.noteLimit(agent, event.limit, Date.now(), event.creditResetsAtSeconds, source);
-        if (event.limit && !event.limit.scope) usageReads.admitted(agent);
-        publishUsage();
+        const { usageAccount, usageReadAt } = event;
+        const reading = limitReading(event.limit, usageReadAt, event.creditResetsAtSeconds);
+        const admit = () => {
+          if (!usage.admit(agent, usageAccount, reading, usageSource)) return;
+          if (event.limit && !event.limit.scope) usageReads.admitted(agent);
+          publishUsage();
+        };
+        if (agent === 'claude') {
+          claudeUsageEvents = Promise.allSettled([claudeUsageEvents, usageGate.refresh()])
+            .then(([, check]) => {
+              if (check.status === 'fulfilled') admit();
+            })
+            .catch(() => undefined);
+        } else admit();
       }
       // Invalidate context readings when a child ends a turn, acquires a session, or reports readiness.
       if (['turnEnd', 'session', 'ready'].includes(event.kind)) {
@@ -1488,6 +1532,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Read account usage and the model catalog after a live child ends a turn. These controls consume no model tokens.
   //
   // Automatic failures retain readings without adding explicit refresh feedback.
+  const finishUsageRead = async (
+    agent: AgentName,
+    answer: AccountUsageRead,
+    source: number,
+    attempt?: number,
+    operation?: number,
+    failure = '',
+    emptyIsSilent = true,
+  ) => {
+    if (agent === 'claude') await usageGate.refresh();
+    const result = usage.finishRead(agent, answer, source, failure, emptyIsSilent);
+    if (result.phase === 'success') {
+      usageReads.admitted(agent);
+      publishUsage();
+    }
+    usageReads.result(agent, attempt, result.phase, result.detail, operation);
+    return result;
+  };
+  const canReadUsage = (agent: AgentName, account: UsageAccount): boolean =>
+    usage.matchesAccount(agent, account) ||
+    (agent === 'codex' &&
+      account.key === null &&
+      usage.matchesFolder(agent, account) &&
+      (!usage.accountKey(agent) || usage.excluded(agent)));
   const readFrom = async (key: string, force: boolean, attempt?: number, operation?: number): Promise<void> => {
     await host.withActivity(key, async (session) => {
       if (force && session.state().busy) {
@@ -1495,81 +1563,76 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       if (!usageReads.current(session.agent, attempt)) return;
-      const source = session.usageSource;
-      const liveSources = host
-        .states()
-        .filter((state) => state.agent === session.agent && !state.exited)
-        .map((state) => host.get(state.key)!.usageSource);
-      const revision = usage.beginDiscovery(session.agent, source, liveSources);
+      const { agent, usageSource: source } = session;
+      const revisionAtStart = codexLoginRevision;
+      const currentLogin = () => agent !== 'codex' || revisionAtStart === codexLoginRevision;
       let usageFailure = '';
-      if (!revision && force && operation !== undefined) {
-        await askAgent(session.agent, true, undefined, session.cwd, attempt, operation);
-        return;
-      }
-      if (!revision)
-        usageReads.result(session.agent, attempt, usage.excluded(session.agent) ? 'excluded' : 'empty', '', operation);
-      else {
+      const readAccount = async () => {
+        if (agent === 'claude') await usageGate.refresh();
+        const account = await session.usageIdentity();
+        if (!currentLogin() || !canReadUsage(agent, account)) {
+          const phase = usage.excluded(agent) ? 'excluded' : 'empty';
+          usageReads.result(
+            agent,
+            attempt,
+            phase,
+            phase === 'empty' ? 'No usage figures were found for this login.' : '',
+            operation,
+          );
+          return;
+        }
+        const liveSources = host
+          .states()
+          .filter((state) => state.agent === agent && !state.exited)
+          .flatMap((state) => {
+            const child = host.get(state.key)!;
+            return child.usageAccount && canReadUsage(agent, child.usageAccount) ? [child.usageSource] : [];
+          });
+        const revision = usage.beginDiscovery(agent, source, liveSources);
+        if (!revision) {
+          if (force && operation !== undefined) await askAgent(agent, true, undefined, session.cwd, attempt, operation);
+          else usageReads.result(agent, attempt, usage.excluded(agent) ? 'excluded' : 'empty', '', operation);
+          return;
+        }
         let discovered = false;
         try {
           const supported = await session.usageSupported(force);
+          if (!currentLogin()) return;
           discovered = true;
-          if (!usage.resolveDiscovery(session.agent, source, revision, supported)) {
-            usageReads.result(
-              session.agent,
-              attempt,
-              usage.excluded(session.agent) ? 'excluded' : 'empty',
-              '',
-              operation,
-            );
+          if (!usage.resolveDiscovery(agent, source, revision, supported)) {
+            usageReads.result(agent, attempt, usage.excluded(agent) ? 'excluded' : 'empty', '', operation);
           } else if (!supported) {
             publishUsage();
-            usageReads.result(session.agent, attempt, 'excluded', '', operation);
-          } else if (usageReads.reading(session.agent, attempt, operation)) {
-            const reading = await session.rateLimits(force);
-            if (!usage.accepts(session.agent, source)) {
-              usageReads.result(
-                session.agent,
-                attempt,
-                usage.excluded(session.agent) ? 'excluded' : 'empty',
-                '',
-                operation,
-              );
-            } else {
-              if (reading === 'unavailable') {
-                usage.noteSilent(session.agent);
-              } else if (reading) {
-                usage.note(session.agent, reading, source);
-                usageReads.admitted(session.agent);
-                publishUsage();
-              }
-              usageReads.result(
-                session.agent,
-                attempt,
-                reading === 'unavailable' ? 'unavailable' : reading ? 'success' : 'empty',
-                reading ? '' : 'No usable usage reading was returned.',
-                operation,
-              );
+            usageReads.result(agent, attempt, 'excluded', '', operation);
+          } else if (agent === 'codex' && !usage.matchesAccount(agent, account) && force && operation !== undefined) {
+            await askAgent(agent, true, undefined, session.cwd, attempt, operation);
+          } else if (usageReads.reading(agent, attempt, operation)) {
+            const answer = await session.rateLimits(force);
+            if (!currentLogin()) {
+              usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
+              return;
             }
+            await finishUsageRead(agent, answer, source, attempt, operation, '', false);
           } else {
-            usageReads.result(session.agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
+            usageReads.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
           }
         } catch (error) {
-          if (!discovered) usage.resolveDiscovery(session.agent, source, revision, true);
-          if (!usage.accepts(session.agent, source)) {
-            usageReads.result(
-              session.agent,
-              attempt,
-              usage.excluded(session.agent) ? 'excluded' : 'empty',
-              '',
-              operation,
-            );
-          } else {
-            usage.noteSilent(session.agent);
-            usageFailure = (error as Error).message;
-            usageReads.result(session.agent, attempt, 'failed', usageFailure, operation);
-          }
+          if (!currentLogin()) return;
+          if (!discovered) usage.resolveDiscovery(agent, source, revision, true);
+          const failure = (error as Error).message;
+          const result = await finishUsageRead(
+            agent,
+            { account, reading: null },
+            source,
+            attempt,
+            operation,
+            failure,
+            false,
+          );
+          if (result.phase === 'failed') usageFailure = failure;
         }
-      }
+      };
+      await readAccount();
       // Pass the explicit refresh flag to the model catalog. It clears a previous silent failure so the reader can retry.
       if (models.toAsk([session.agent], Date.now(), force).length > 0) {
         const readPath = cliPath(session.agent);
@@ -1698,17 +1761,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     mcpCwd?: string,
     attempt?: number,
     ownedOperation?: number,
+    loginRead?: number,
   ): Promise<void> => {
     const commandCwd = mcpCwd ?? workspaceCwd();
-    if (!force && commandCwd) void discoverCommands(agent, commandCwd, false, mcpOwner ?? `workspace:${agent}`);
+    if (!force && commandCwd && loginRead === undefined)
+      void discoverCommands(agent, commandCwd, false, mcpOwner ?? `workspace:${agent}`);
     const requestedMcpRevision = mcpOwner ? mcp.revision(mcpOwner) : 0;
     const requestedMcpGeneration = mcpSurfaceGeneration;
-    const requestOwner = mcpOwner ? `${mcpOwner}:${requestedMcpRevision}` : '';
+    const requestOwner =
+      loginRead === undefined ? (mcpOwner ? `${mcpOwner}:${requestedMcpRevision}` : '') : `login:${loginRead}`;
     return usageReads.run(
       agent,
       force,
       async (force, operation) => {
-        const cwd = mcpCwd ?? workspaceCwd();
+        if (loginRead !== undefined && loginRead !== codexLoginRevision) return;
+        const revisionAtStart = codexLoginRevision;
+        const identifyCodex =
+          agent === 'codex' && (loginRead !== undefined || (!usage.accountKey(agent) && !usage.excluded(agent)));
+        const cwd = identifyCodex ? (workspaceCwd() ?? usageCwd) : (mcpCwd ?? workspaceCwd());
         if (!cwd) {
           usageReads.result(agent, attempt, 'failed', 'Open a workspace folder before reading usage.', operation);
           return;
@@ -1723,11 +1793,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const mcpLive = mcpTarget?.state;
         const resolvedMcpOwner = mcpOwner ?? mcpTarget?.owner;
         const wantMcp = Boolean(resolvedMcpOwner && mcp.needsInitialRead(resolvedMcpOwner));
-        if (!wantUsage && !wantModels && !wantMcp) {
+        if (loginRead === undefined && !wantUsage && !wantModels && !wantMcp) {
           return;
         }
-        const liveSources = live.map((state) => host.get(state.key)!.usageSource);
-        const idleCandidates = live.filter(
+        if (agent === 'claude') await usageGate.refresh();
+        const claudeKeyAtStart = usage.accountKey('claude');
+        const eligibleLive = identifyCodex
+          ? []
+          : live.filter((state) => {
+              const account = host.get(state.key)!.usageAccount;
+              return account && canReadUsage(agent, account);
+            });
+        const liveSources = eligibleLive.map((state) => host.get(state.key)!.usageSource);
+        const idleCandidates = eligibleLive.filter(
           (state) => !state.busy && usage.canDiscover(agent, host.get(state.key)!.usageSource, liveSources),
         );
         const eligibleIdle = idleCandidates.sort((left, right) =>
@@ -1741,7 +1819,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               : eligibleIdle[0]
           : eligibleIdle[0];
         // Account reads use an idle child. All-busy requests wait without changing active authentication.
-        if (live.length && !idleLive && (live.every((state) => state.busy) || (mcpOwner && mcpLive?.busy))) {
+        if (
+          !identifyCodex &&
+          eligibleLive.length &&
+          !idleLive &&
+          (eligibleLive.every((state) => state.busy) || (mcpOwner && mcpLive?.busy))
+        ) {
           const waiting = usageReads.waitUntilIdle(agent, force, attempt, operation);
           if (waiting) {
             await waiting;
@@ -1773,7 +1856,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             return;
           }
-          if (!wantUsage && !wantModels && wantMcp && resolvedMcpOwner) {
+          if (loginRead === undefined && !wantUsage && !wantModels && wantMcp && resolvedMcpOwner) {
             const revision = mcp.beginInitialRead(resolvedMcpOwner, requestedMcpRevision);
             if (revision !== null) {
               void readIdleMcp(agent, mcpCwd ?? cwd, resolvedMcpOwner, revision, requestedMcpGeneration).then(
@@ -1783,7 +1866,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             return;
           }
           const readPath = cliPath(agent);
-          const plan = idlePlanFor(agent, cwd);
+          const accountCwd =
+            usageConfig(agent, cwd, process.env).folder === usageConfigs[agent].folder ? cwd : usageCwd;
+          const plan = idlePlanFor(agent, wantUsage || loginRead !== undefined ? accountCwd : cwd);
           if (!plan) {
             usageReads.result(
               agent,
@@ -1812,29 +1897,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             plan,
             spawner,
             undefined,
-            (reading, failure) => {
-              if (!usage.accepts(agent, source)) {
-                usageReads.result(agent, attempt, 'excluded', '', operation);
+            async (reading, failure, account) => {
+              if (agent === 'codex' && revisionAtStart !== codexLoginRevision) {
+                usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
                 return;
               }
-              if (reading === 'unavailable') {
-                usage.noteSilent(agent);
-              } else if (reading) {
-                usage.note(agent, reading, source);
-                usageReads.admitted(agent);
-                publishUsage();
-              } else usage.noteSilent(agent);
-              usageReads.result(
-                agent,
-                attempt,
-                failure ? 'failed' : reading === 'unavailable' ? 'unavailable' : reading ? 'success' : 'empty',
-                failure || (reading ? '' : 'No usable usage reading was returned.'),
-                operation,
-              );
+              await finishUsageRead(agent, { account, reading }, source, attempt, operation, failure);
             },
             () => usageReads.current(agent, attempt),
-            (supported, discoveredSource) => {
+            (supported, discoveredSource, account, confirmed = true) => {
               source = discoveredSource;
+              if (
+                agent === 'codex' &&
+                (revisionAtStart !== codexLoginRevision ||
+                  (!usage.matchesFolder(agent, account) && !usage.matchesAccount(agent, account)))
+              ) {
+                usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
+                return false;
+              }
               if (supported === null) {
                 revision = usage.beginDiscovery(agent, source);
                 if (!revision) usageReads.result(agent, attempt, 'excluded', '', operation);
@@ -1844,11 +1924,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 usageReads.result(agent, attempt, 'excluded', '', operation);
                 return false;
               }
+              const accountChanged =
+                agent === 'codex' &&
+                confirmed &&
+                usage.matchesFolder(agent, account) &&
+                usage.setAccount(agent, supported ? account.key : null);
+              if (accountChanged) {
+                revision = usage.beginDiscovery(agent, source);
+                usage.resolveDiscovery(agent, source, revision, supported);
+              }
               if (!supported) {
                 publishUsage();
                 usageReads.result(agent, attempt, 'excluded', '', operation);
                 return false;
               }
+              if (accountChanged) publishUsage();
               const reading = usageReads.reading(agent, attempt, operation);
               if (!reading)
                 usageReads.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
@@ -1879,7 +1969,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           if (resolvedMcpOwner && initialMcpRevision !== null) {
             mcp.noteSilent(resolvedMcpOwner, initialMcpRevision);
           }
-          usage.noteSilent(agent);
+          if (agent === 'claude') await usageGate.refresh();
+          if (
+            agent === 'claude' ? usage.accountKey(agent) === claudeKeyAtStart : revisionAtStart === codexLoginRevision
+          )
+            usage.noteSilent(agent);
           models.noteSilent(agent);
           publishPicks();
           if (force && attempt === undefined) {
@@ -1895,6 +1989,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       ownedOperation,
     );
   };
+
+  const claudeLoginChanged = () => void usageGate.refresh(true);
+  const codexLoginChanged = () => {
+    const revision = ++codexLoginRevision;
+    usage.resetDiscovery('codex');
+    if (!usage.accountKey('codex') && !usage.usages().some(({ agent }) => agent === 'codex')) return;
+    void askAgent('codex', false, undefined, undefined, undefined, undefined, revision).catch(() => undefined);
+  };
+  for (const [file, changed] of [
+    [usageConfigs.claude.file, claudeLoginChanged],
+    [usageConfigs.codex.file, codexLoginChanged],
+  ] as const) {
+    const observed = (current: fs.Stats, previous: fs.Stats) => {
+      if (current.nlink || previous.nlink) changed();
+    };
+    fs.watchFile(file, { persistent: false, interval: 1000 }, observed);
+    context.subscriptions.push({ dispose: () => fs.unwatchFile(file, observed) });
+  }
 
   const refreshUsage = (
     only: string | null,

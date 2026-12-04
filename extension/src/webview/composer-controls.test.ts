@@ -99,7 +99,7 @@ test('an Ultra account, reported as max with the 20x profile tier, draws its hea
     readAt: now,
   };
   const reported = { agent: 'claude', plan: 'max', windows: [window], spend: null, creditResetsAtSeconds: null };
-  const bar = usageBar([{ ...reported, checkedAt: now }], now, null, 'default_claude_max_20x');
+  const bar = usageBar([{ ...reported, checkedAt: now, profileTier: 'default_claude_max_20x' }], now);
   const root = await usageView(bar!.groups);
   assert.deepEqual(
     root.byClass('sbhead').map((head) => head.textContent),

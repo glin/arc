@@ -2214,8 +2214,6 @@ export class PanelProvider implements vscode.Disposable {
   // Account usage and permission readings supplied by `extension.ts`. Rendering computes each reading's age.
   private usage: AgentUsage[] = [];
   private usageRefresh: UsageRefresh | null = null;
-  // The local Claude profile's rate limit tier, which names the Claude plan only where the bar is drawn.
-  private claudeTier = '';
   private askLevels: Record<string, string> = {};
   private codexEffectiveModes: Record<string, CodexEffectiveMode> = {};
   private claudeEffectiveModes: Record<string, string> = {};
@@ -7059,7 +7057,7 @@ export class PanelProvider implements vscode.Disposable {
       }
     }
     return {
-      bar: usageBar(this.usage, Date.now(), this.usageRefresh, this.claudeTier),
+      bar: usageBar(this.usage, Date.now(), this.usageRefresh),
       composer: composerView(state),
       menus,
       launcher: sessionLauncherView(
@@ -7324,15 +7322,6 @@ export class PanelProvider implements vscode.Disposable {
   // Update account figures without reading transcripts.
   public setUsage(usage: AgentUsage[]): void {
     this.usage = usage;
-    void this.post({ type: 'usage', usage: this.usagePayload() });
-  }
-
-  // Update the Claude plan name without changing saved usage. An unchanged tier posts nothing.
-  public setClaudeTier(tier: string): void {
-    if (tier === this.claudeTier) {
-      return;
-    }
-    this.claudeTier = tier;
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 

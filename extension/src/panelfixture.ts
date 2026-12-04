@@ -45,7 +45,7 @@ import {
 } from './projectspend.ts';
 import type { CompleteSetupValues, PinnedSetup } from './domain/session-setups.ts';
 import type { Ask, PermissionAsk, QuestionAsk } from './agentwire.ts';
-import { usageBar } from './usageview.ts';
+import { withClaudeProfile, usageBar } from './usageview.ts';
 import { composerView, pickMenu, sessionLauncherView } from './composerview.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
 import { browserBundle, browserStylesheet } from './panelbundle.ts';
@@ -1337,7 +1337,7 @@ export function renderPayload(
     iconFonts: [],
     projectSpend: PROJECT_SPEND,
     usage: {
-      bar: usageBar(usage, NOW, null, CLAUDE_TIER),
+      bar: usageBar(withClaudeProfile(usage, CLAUDE_TIER), NOW),
       // Build settings and server menus from the prompt box state.
       // Remove empty menus, including the server menu when no servers exist.
       menus: Object.fromEntries(

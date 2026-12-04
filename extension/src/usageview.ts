@@ -3,6 +3,7 @@
 // This module determines labels, caution bands, resets, and reading age.
 
 import { RateLimit, SpendCap, UsageReading } from './agentwire';
+import { USAGE_KEY_PATTERN, type AccountUsageRead, type UsageAccount } from './usageaccount';
 import { CONTEXT_BANDS, bandForPercent, formatClock, wholePercent } from './turnview';
 import type { UsageBar, UsageBrief, UsageFigure, UsageGroup, UsageLine } from './view/usage.ts';
 import type { UsageRefresh } from './view/usage.ts';
@@ -106,6 +107,22 @@ export interface AgentUsage {
   // The last requested answer, including one that confirmed there was no cap or window.
   // Partial mid-turn events do not move it.
   checkedAt: number | null;
+  profileTier?: string;
+}
+
+export type SavedAgentUsage = AgentUsage & { accountKey?: string };
+
+export function withClaudeProfile(usages: AgentUsage[], tier: string, showHeading = false): AgentUsage[] {
+  if (!tier) return usages;
+  const plan = showHeading ? /(?:^|_)(ultra|max|pro|team|enterprise)(?:_|$)/i.exec(tier)?.[1].toLowerCase() : undefined;
+  if (usages.some((usage) => usage.agent === 'claude')) {
+    return usages.map((usage) =>
+      usage.agent === 'claude' ? { ...usage, plan: usage.plan || plan || '', profileTier: tier } : usage,
+    );
+  }
+  return plan
+    ? [...usages, { agent: 'claude', plan, profileTier: tier, windows: [], spend: null, checkedAt: null }]
+    : usages;
 }
 
 // Recognizes duration-based limit window names.
@@ -320,12 +337,12 @@ const CLAUDE_PLAN_NAMES = new Map([
 // Claude's usage response reports `max` for both Max and Ultra. The local profile's rate limit tier tells them
 // apart. A tier that contains `max_20x` or `ultra` names Ultra. The tier refines `max` only, so a Team or
 // Enterprise seat with a max-like tier keeps its own plan name.
-export function usagePlanLabel(usage: AgentUsage | undefined, claudeTier = ''): string {
+export function usagePlanLabel(usage: AgentUsage | undefined): string {
   if (!usage?.plan) {
     return '';
   }
   if (usage.agent === 'claude') {
-    const tier = claudeTier.toLowerCase();
+    const tier = (usage.profileTier ?? '').toLowerCase();
     if (usage.plan === 'max' && (tier.includes('max_20x') || tier.includes('ultra'))) {
       return 'Ultra plan';
     }
@@ -420,13 +437,7 @@ function agentOrder(agents: Iterable<string>): string[] {
 
 // Prepares the usage bar for all supplied agents with a displayed window or spend cap.
 // Returns null when no groups remain. Session selection does not narrow account usage.
-// `claudeTier` is the local Claude profile's rate limit tier, which only names the Claude plan.
-export function usageBar(
-  usages: AgentUsage[],
-  now: number,
-  refresh?: UsageRefresh | null,
-  claudeTier = '',
-): UsageBar | null {
+export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefresh | null): UsageBar | null {
   const byAgent = new Map(usages.map((u) => [u.agent, u]));
   const briefs: UsageBrief[] = [];
   const groups: UsageGroup[] = [];
@@ -456,7 +467,12 @@ export function usageBar(
     const usage = byAgent.get(agent);
     const live = usage ? liveLimits(usage, now) : [];
     const spend = usage?.spend ?? null;
-    if ((!usage || (!live.length && !spend)) && !statuses[agent] && refresh?.agents[agent]?.phase !== 'unavailable') {
+    if (
+      (!usage ||
+        (!live.length && !spend && !(usage.profileTier && !usage.windows.length && usage.checkedAt === null))) &&
+      !statuses[agent] &&
+      refresh?.agents[agent]?.phase !== 'unavailable'
+    ) {
       continue;
     }
     let agentReadAt = Number.POSITIVE_INFINITY;
@@ -533,7 +549,7 @@ export function usageBar(
     groups.push({
       agent,
       label,
-      plan: usage ? usagePlanLabel(usage, claudeTier) : '',
+      plan: usage ? usagePlanLabel(usage) : '',
       age:
         Number.isFinite(agentReadAt) && now - agentReadAt > USAGE_FRESH_MS
           ? `${lengthWord(now - agentReadAt)} ago`
@@ -616,6 +632,9 @@ export function agentsWithNewTurns(
 // Retains account readings per agent. Each bar projection uses the caller's current clock.
 export class UsageBook {
   private readonly byAgent = new Map<string, AgentUsage>();
+  private readonly keys = new Map<string, string | null>();
+  private readonly saved = new Map<string, SavedAgentUsage>();
+  private discoveryRevision = 0;
   private readonly record: ((agent: string, reading: UsageReading) => void) | undefined;
   // Agents with failed usage reads. Suppress repeated automatic requests until a forced read.
   private readonly silent = new Set<string>();
@@ -636,7 +655,7 @@ export class UsageBook {
     if (agent !== 'codex') return 1;
     const previous = this.sources.get(agent);
     if (!this.canDiscover(agent, source, liveSources)) return 0;
-    const revision = (previous?.revision ?? 0) + 1;
+    const revision = ++this.discoveryRevision;
     this.sources.set(agent, { source, revision, supported: previous?.supported ?? true, pending: true });
     return revision;
   }
@@ -649,6 +668,7 @@ export class UsageBook {
     current.pending = false;
     if (!supported) {
       this.byAgent.delete(agent);
+      this.saved.delete(agent);
       this.silent.delete(agent);
     }
     return true;
@@ -664,11 +684,91 @@ export class UsageBook {
     return this.sources.get(agent)?.supported === false;
   }
 
-  constructor(seed: readonly AgentUsage[] = [], record?: (agent: string, reading: UsageReading) => void) {
+  constructor(
+    seed: readonly SavedAgentUsage[] = [],
+    record?: (agent: string, reading: UsageReading) => void,
+    private readonly folders?: Readonly<Record<string, string>>,
+  ) {
     this.record = record;
     for (const usage of seed) {
-      this.byAgent.set(usage.agent, usage);
+      if (!folders) this.byAgent.set(usage.agent, usage);
+      else if (usage.accountKey && USAGE_KEY_PATTERN.test(usage.accountKey)) this.saved.set(usage.agent, usage);
     }
+  }
+
+  accountKey(agent: string): string | null {
+    return this.keys.get(agent) ?? null;
+  }
+
+  setAccount(agent: string, key: string | null): boolean {
+    if (this.keys.has(agent) && this.keys.get(agent) === key) return false;
+    this.keys.set(agent, key);
+    const saved = this.saved.get(agent);
+    this.dropAccountUsage(agent);
+    if (key && saved?.accountKey === key) this.byAgent.set(agent, saved);
+    return true;
+  }
+
+  resetDiscovery(agent: string): void {
+    this.sources.delete(agent);
+    this.silent.delete(agent);
+  }
+
+  private dropAccountUsage(agent: string): void {
+    this.byAgent.delete(agent);
+    this.saved.delete(agent);
+    this.resetDiscovery(agent);
+  }
+
+  matchesFolder(agent: string, account: UsageAccount): boolean {
+    return this.folders?.[agent] === account.folder;
+  }
+
+  matchesAccount(agent: string, account: UsageAccount): boolean {
+    return (
+      account.key === this.accountKey(agent) &&
+      (account.key !== null || (agent === 'claude' && this.matchesFolder(agent, account)))
+    );
+  }
+
+  admit(agent: string, account: UsageAccount, reading: UsageReading, source?: number): boolean {
+    if (!this.matchesAccount(agent, account) || !this.accepts(agent, source)) return false;
+    this.note(agent, reading, source);
+    return true;
+  }
+
+  finishRead(
+    agent: string,
+    answer: AccountUsageRead,
+    source: number,
+    failure = '',
+    emptyIsSilent = true,
+  ): {
+    phase: 'success' | 'empty' | 'failed' | 'unavailable' | 'excluded';
+    detail: string;
+  } {
+    const { account, reading } = answer;
+    if (!this.accepts(agent, source)) return { phase: this.excluded(agent) ? 'excluded' : 'empty', detail: '' };
+    if (!this.matchesAccount(agent, account)) {
+      return { phase: 'empty', detail: 'No usage figures were found for this login.' };
+    }
+    if (reading && reading !== 'unavailable') {
+      this.note(agent, reading, source);
+      return { phase: 'success', detail: '' };
+    }
+    if (failure || reading === 'unavailable' || emptyIsSilent) this.noteSilent(agent);
+    if (failure) return { phase: 'failed', detail: failure };
+    if (reading === 'unavailable') return { phase: 'unavailable', detail: '' };
+    return { phase: 'empty', detail: 'No usable usage reading was returned.' };
+  }
+
+  snapshot(): SavedAgentUsage[] {
+    const result = [...this.saved.values()];
+    for (const [agent, usage] of this.byAgent) {
+      const key = this.accountKey(agent);
+      if (key) result.push({ ...usage, accountKey: key });
+    }
+    return result;
   }
 
   note(agent: string, reading: UsageReading, source?: number): void {
@@ -680,16 +780,6 @@ export class UsageBook {
     }
     this.byAgent.set(agent, foldUsage(this.byAgent.get(agent) ?? null, agent, reading));
     this.silent.delete(agent);
-  }
-
-  noteLimit(
-    agent: string,
-    limit: RateLimit | null,
-    readAt: number,
-    creditResetsAtSeconds: number | null = null,
-    source?: number,
-  ): void {
-    this.note(agent, limitReading(limit, readAt, creditResetsAtSeconds), source);
   }
 
   // Marks an agent as unavailable without discarding its last reading.
@@ -723,6 +813,7 @@ export class UsageBook {
 
   clear(): void {
     this.byAgent.clear();
+    this.saved.clear();
     this.silent.clear();
     this.sources.clear();
   }
