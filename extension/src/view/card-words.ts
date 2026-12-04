@@ -191,6 +191,8 @@ export const CARD_ACTIONS = {
   railCountUnreadHint: 'Show only the unread sessions',
   railCountInputHint: 'Show only the sessions where an agent needs your input',
   railCountPressedHint: 'Show every session again',
+  railCountAddHint: 'Shift+click or Shift+Enter adds it to the current filter',
+  railCountRemoveHint: 'Stop filtering by',
   // Describe whether any Active session has a warm or expiring cache. The description states neither a cache count nor a shared state.
   railCountCacheWarm: 'Some active sessions have a warm cache.',
   railCountCacheExpiring: 'Some active sessions have a cache that is expiring.',

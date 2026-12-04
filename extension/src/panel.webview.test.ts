@@ -35448,6 +35448,8 @@ test('startup shows only the restored selected quick filter until the workspace 
     unreadHint: CARD_ACTIONS.railCountUnreadHint,
     inputHint: CARD_ACTIONS.railCountInputHint,
     pressedHint: CARD_ACTIONS.railCountPressedHint,
+    addHint: CARD_ACTIONS.railCountAddHint,
+    removeHint: CARD_ACTIONS.railCountRemoveHint,
     activeWithin: CARD_ACTIONS.railActiveWithin,
     activeHour: CARD_ACTIONS.railActiveHour,
     activeHours: CARD_ACTIONS.railActiveHours,

@@ -16,7 +16,7 @@ import {
   whereNote,
   withoutRailQueryTerm,
 } from './session-query.ts';
-import { RAIL_ACTIVE_WINDOWS, railActiveWindow, railLensWords } from '../domain/rail-filters.ts';
+import { RAIL_ACTIVE_WINDOWS, pressRailLens, railActiveWindow, railLensWords } from '../domain/rail-filters.ts';
 import { activeWindowValue } from '../domain/session-query.ts';
 
 const TERM_WORDS: RailTermWords = {
@@ -218,6 +218,34 @@ test('an Active word at another window stays beside the lens term it does not be
     ['is:active', null, true],
   ]);
   assert.equal(withoutRailQueryTerm(query, terms[0]), 'is:active');
+});
+
+test('a combination draws one term per lens and removes the same words as its button', () => {
+  const query = '-is:archived is:unread label:ui active:6h -is:agentrun';
+  const terms = railQueryTerms(query, TERM_WORDS);
+  assert.deepEqual(terms.map(termShape), [
+    ['Unread', null, true],
+    ['ui', null, true],
+    ['Active', '6h', true],
+  ]);
+  for (const [index, lens] of [
+    [0, 'unread'],
+    [2, 'active'],
+  ] as const) {
+    const remaining = withoutRailQueryTerm(query, terms[index]);
+    assert.equal(remaining, pressRailLens(query, lens));
+    const [last] = railQueryTerms(remaining, TERM_WORDS).filter((term) => term.text !== 'ui');
+    assert.equal(withoutRailQueryTerm(remaining, last), 'label:ui');
+  }
+
+  const twoWindows = 'active:6h is:active is:unread -is:archived -is:agentrun';
+  const [active] = railQueryTerms(twoWindows, TERM_WORDS);
+  const remaining = withoutRailQueryTerm(twoWindows, active);
+  assert.equal(remaining, 'is:active is:unread -is:archived -is:agentrun');
+  assert.deepEqual(shapes(remaining), [
+    ['Active', '1h', true],
+    ['Unread', null, true],
+  ]);
 });
 
 test('the fold keeps what fits, counts every hidden term, and always shows the first term', () => {

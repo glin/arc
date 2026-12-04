@@ -224,6 +224,8 @@ interface RailWords extends SessionRenameWords, RailHoverWords {
   railCountUnreadHint: string;
   railCountInputHint: string;
   railCountPressedHint: string;
+  railCountAddHint: string;
+  railCountRemoveHint: string;
   railActiveWithin: string;
   railActiveHour: string;
   railActiveHours: string;
@@ -2002,6 +2004,8 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     unreadHint: options.words.railCountUnreadHint,
     inputHint: options.words.railCountInputHint,
     pressedHint: options.words.railCountPressedHint,
+    addHint: options.words.railCountAddHint,
+    removeHint: options.words.railCountRemoveHint,
     activeWithin: options.words.railActiveWithin,
     activeHour: options.words.railActiveHour,
     activeHours: options.words.railActiveHours,
@@ -2479,21 +2483,24 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     drawList();
     drawFilterPop();
   };
-  // Restore focus to the selected filter button, else the first button, else the funnel.
-  const restoreRailCountFocus = () => {
-    const count = drawnCountButtons.find((each) => each.pressed) ?? drawnCountButtons[0];
+  // Prefer the used button while it stays pressed, then the first pressed button, first button, or funnel.
+  const restoreRailCountFocus = (kind?: RailCountKind) => {
+    const count =
+      drawnCountButtons.find((each) => each.kind === kind && each.pressed) ??
+      drawnCountButtons.find((each) => each.pressed) ??
+      drawnCountButtons[0];
     ((count ? found(topMount, count.control) : null) ?? found(topMount, 'railfilters'))?.focus();
   };
-  const pressRailCount = (kind: RailCountKind) => {
+  const pressRailCount = (kind: RailCountKind, add: boolean) => {
     if (naming) {
       return;
     }
     options.usageMetrics?.view('lens', kind);
     setLiveRailFilter(
-      { ...liveRailFilter(), query: pressRailLens(filter, kind, railActiveWindow(railActiveChoice)) },
+      { ...liveRailFilter(), query: pressRailLens(filter, kind, railActiveWindow(railActiveChoice), add) },
       railFilterId,
     );
-    restoreRailCountFocus();
+    restoreRailCountFocus(kind);
   };
   const postRailFilters = (next: SavedRailFilter[]) => {
     railFilterChanged = true;
@@ -2772,6 +2779,21 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
   // The count presentation stays until ordinary input's frame draws fresh figures.
   // Naming holds this presentation while the box takes the name.
   let drawnCountButtons: RailCountButton[] = [];
+  const shiftedCountKeys = new Set<string>();
+  // A press can move focus before the reader releases the key.
+  const suppressShiftedCountKey = (event: Event) => {
+    const { code, key, repeat } = event as KeyboardEvent;
+    const activation = code || key;
+    const handled =
+      event.type === 'keyup' ? shiftedCountKeys.delete(activation) : repeat && shiftedCountKeys.has(activation);
+    if (handled) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+  options.events.window('keydown', suppressShiftedCountKey, true);
+  options.events.window('keyup', suppressShiftedCountKey, true);
+  options.events.window('blur', () => shiftedCountKeys.clear());
   // Naming holds existing counts. Refresh them at the current time when naming ends.
   let countsHeld = false;
   // Reuse supplied clock counts. keepCounts preserves displayed figures until the scheduled typing frame refreshes them.
@@ -2834,9 +2856,22 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
           'data-hint': count.hint,
           // Cache detail already appears in the accessible name. Show it in the hint without repeating the spoken description.
           'data-hint-detail': count.cacheDetail ?? undefined,
-          'data-hint-description': count.cacheDetail ? '' : undefined,
+          'data-hint-description': count.hintDescription ?? (count.cacheDetail ? '' : undefined),
           disabled: Boolean(naming),
-          onClick: () => pressRailCount(count.kind),
+          onClick(event: MouseEvent) {
+            pressRailCount(count.kind, event.shiftKey);
+          },
+          onKeyDown(event: KeyboardEvent) {
+            if (!event.shiftKey || (event.key !== 'Enter' && event.key !== ' ')) {
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) {
+              shiftedCountKeys.add(event.code || event.key);
+              pressRailCount(count.kind, true);
+            }
+          },
         },
         inlineText([
           h('span', { class: 'railcountname' }, count.label),

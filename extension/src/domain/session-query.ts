@@ -309,7 +309,12 @@ function setsSearch(text: string): boolean {
   return prefix === FIND_PREFIX || prefix === WHERE_PREFIX;
 }
 
-function sessionSelector(word: QueryWord): FilterTerm | null {
+interface SessionSelector extends FilterTerm {
+  field: 'session';
+  identities: NonNullable<FilterTerm['identities']>;
+}
+
+function sessionSelector(word: QueryWord): SessionSelector | null {
   if (word.quotedHead) return null;
   const negated = !word.quotedHead && word.text.startsWith('-');
   const raw = negated ? word.text.slice(1) : word.text;
@@ -346,12 +351,7 @@ export function sessionQueryError(query: string): string | null {
     : null;
 }
 
-export function parseSessionQuery(query: string): SessionQuery {
-  const out: SessionQuery = { terms: [], find: [], where: 'both', unknownWhere: [], unknownIs: [] };
-  let searching = false;
-  const words = queryWords(query);
-  const selectors = words.map(sessionSelector);
-  const consumed = new Set<number>();
+function* sessionOrOperators(words: readonly QueryWord[], selectors: readonly (SessionSelector | null)[]) {
   for (let at = 0; at < words.length; at++) {
     if (words[at].text !== 'OR' || words[at].quoted) continue;
     let left = at - 1;
@@ -359,25 +359,48 @@ export function parseSessionQuery(query: string): SessionQuery {
     while (left >= 0 && words[left].text === 'OR' && !words[left].quoted) left--;
     while (right < words.length && words[right].text === 'OR' && !words[right].quoted) right++;
     if (!selectors[left] && !selectors[right]) continue;
+    yield { at, left, right };
+  }
+}
+
+// Lens edits preserve both operands of a session selector OR, even when the chain is invalid.
+export function sessionOrOperandStarts(query: string): Set<number> {
+  const starts = new Set<number>();
+  if (!query.includes('OR')) return starts;
+  const words = queryWords(query);
+  for (const { left, right } of sessionOrOperators(words, words.map(sessionSelector))) {
+    if (left >= 0) starts.add(words[left].start);
+    if (right < words.length) starts.add(words[right].start);
+  }
+  return starts;
+}
+
+export function parseSessionQuery(query: string): SessionQuery {
+  const out: SessionQuery = { terms: [], find: [], where: 'both', unknownWhere: [], unknownIs: [] };
+  let searching = false;
+  const words = queryWords(query);
+  const selectors = words.map(sessionSelector);
+  const consumed = new Set<number>();
+  for (const { at, left, right } of sessionOrOperators(words, selectors)) {
+    const first = selectors[left];
+    const next = selectors[right];
     if (
       left !== at - 1 ||
       right !== at + 1 ||
-      !selectors[left] ||
-      !selectors[right] ||
-      selectors[left]!.negated ||
-      selectors[right]!.negated ||
-      selectors[left]!.invalid ||
-      selectors[right]!.invalid
+      !first ||
+      !next ||
+      first.negated ||
+      next.negated ||
+      first.invalid ||
+      next.invalid
     ) {
       out.terms.push({ field: 'session', needle: '', invalid: true });
       consumed.add(at);
       continue;
     }
-    const first = selectors[left]!;
-    const next = selectors[right]!;
     if (next.shorthand) first.shorthand = true;
     for (const provider of ['any', 'claude', 'codex'] as const) {
-      for (const id of next.identities![provider]) first.identities![provider].add(id);
+      for (const id of next.identities[provider]) first.identities[provider].add(id);
     }
     selectors[right] = first;
     consumed.add(left);
