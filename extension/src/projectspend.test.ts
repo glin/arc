@@ -6,6 +6,8 @@ import {
   costStateDependency,
   costStateIdentity,
   matchingCostSupplementSteps,
+  materializeCostAllocation,
+  type Allocation,
   reconcileClaudeCostState,
   CLAUDE_COST_STATE_SNAPSHOTS,
   CLAUDE_COST_STATE_MODELS,
@@ -46,6 +48,8 @@ import {
   discoverCodexSpendSources,
   formatProjectCost,
   indexSpendFile,
+  createSpendLineScan,
+  localDate,
   invalidateSpendFileNormalization,
   loadSpendLedger,
   compressedSpendDisplayFiles,
@@ -734,9 +738,9 @@ test('shared child supplements reject either parent-child recency direction afte
     assert.equal(dependencySteps.next().done, false);
     assert.equal(dependencySteps.next().done, false);
     assert.deepEqual(dependencySteps.next(), { done: true, value: true });
-    assert.equal(prepareProjectSpendView(files, price, { now }).windows[0].dollars, 2);
+    assert.equal(prepareProjectSpendView(files, price, { now }).windows[1].dollars, 2);
     const changed = files.map((file) => (file.file === child.file ? { ...file, mtimeMs: file.mtimeMs + 1 } : file));
-    assert.equal(prepareProjectSpendView(changed, price, { now }).windows[0].dollars, 0);
+    assert.equal(prepareProjectSpendView(changed, price, { now }).windows[1].dollars, 0);
   }
 });
 
@@ -947,10 +951,378 @@ test('rail cost refreshes when a source becomes incomplete or completes', () => 
   assert.equal(spendRecordChangesRail(record(false), record(false)), false);
 });
 
+function fixtureHours(rows: { last: number; bucket: ProjectUsageBucket }[]): NonNullable<SpendFileIndex['rolling']> {
+  return {
+    rows: rows.map(({ last, bucket }) => ({
+      last,
+      bucket: { ...bucket, localDate: new Date(last).toISOString().slice(0, 10) },
+    })),
+    uncertain: [],
+  };
+}
+
+function rollingEvents(events: UsageEvent[], scannedAt: number): SpendFileIndex {
+  const scan = createSpendLineScan('timed.jsonl', 'w', reducer(undefined), () => scannedAt);
+  let size = 0;
+  for (const usage of events) {
+    const line = JSON.stringify(usage);
+    size += Buffer.byteLength(line) + 1;
+    scan.pushLine(line, size);
+  }
+  return scan.finish({ size, mtimeMs: scannedAt, sourceIdentity: 'timed' });
+}
+
+test('rolling dollars survive midnight and expire by UTC hour', () => {
+  const before = Date.UTC(2026, 0, 13, 23, 50);
+  const after = Date.UTC(2026, 0, 14, 0, 10);
+  const priorZone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  try {
+    const file = rollingEvents([event(before, { reportedCost: 12 }), event(after, { reportedCost: 3 })], after);
+    const view = (now: number) => prepareProjectSpendView([file], () => null, { now });
+    assert.equal(prepareProjectSpendView([file], () => null, { now: after }).windows[0].dollars, 15);
+    assert.deepEqual(
+      view(after).windows.map(({ dollars }) => dollars),
+      [15, 15, 15],
+    );
+    assert.deepEqual(view(Date.UTC(2026, 0, 14, 23)).windows[0], {
+      id: 'last24Hours',
+      label: '24 hours',
+      dollars: 3,
+      display: 'At least $3.00',
+      status: 'atLeast',
+      partial: true,
+      pricedRequests: 1,
+      unpricedRequests: 0,
+    });
+    assert.equal(view(Date.UTC(2026, 0, 15)).windows[0].display, 'Cost unknown');
+    assert.equal(view(Date.UTC(2026, 0, 15, 1)).windows[0].display, '$0.00');
+    assert.equal(spendRecordTotal(file).dollars, 15);
+  } finally {
+    if (priorZone === undefined) delete process.env.TZ;
+    else process.env.TZ = priorZone;
+  }
+});
+
+test('only the affected rows lose certainty at the oldest hour', () => {
+  const cutoff = Date.UTC(2026, 0, 13, 14);
+  const now = Date.UTC(2026, 0, 14, 14, 7);
+  const minute = 60_000;
+  const opening = [event(cutoff + 3 * minute, { reportedCost: 40 }), event(cutoff + 12 * minute, { reportedCost: 2 })];
+  for (const [dollars, display] of [
+    [5, 'At least $5.00'],
+    [10.6, 'At least $10'],
+    [1.019, 'At least $1.01'],
+    [0.09999999999999999, 'At least $0.09'],
+    [0.049999999999999996, 'At least $0.04'],
+    [0.004, 'At least $0.00'],
+  ] as const) {
+    const file = rollingEvents([...opening, event(now, { agent: 'codex', reportedCost: dollars })], now);
+    const read = viewAt(file, now);
+    assert.equal(read.windows[0].display, display);
+    assert.equal(read.windows[0].dollars, dollars);
+    assert.equal(read.categories[0].windows[0].display, 'Cost unknown');
+    assert.equal(read.categories[1].windows[0].status, 'exact');
+  }
+  const onlyOpening = rollingEvents(opening, now);
+  assert.equal(viewAt(onlyOpening, now).windows[0].display, 'Cost unknown');
+  assert.equal(viewAt(onlyOpening, now - 7 * minute).windows[0].display, 'Cost unknown');
+  const current = event(now, { reportedCost: 5 });
+  assert.equal(viewAt(rollingEvents([current], now), now).windows[0].dollars, 5);
+  assert.equal(
+    viewAt(rollingEvents([current, event(now + 1, { reportedCost: 3 })], now), now).windows[0].display,
+    'Cost unknown',
+  );
+  assert.equal(viewAt(rollingEvents([event(now + 60 * minute, { reportedCost: 3 })], now), now).windows[0].dollars, 0);
+  assert.equal(
+    viewAt(rollingEvents([event(now, { reportedCost: 0, usage: { ...emptyUsage(), requests: 0 } })], now), now)
+      .windows[0].dollars,
+    0,
+  );
+});
+
+function viewAt(file: SpendRecordView, now: number) {
+  return prepareProjectSpendView([file], () => null, { now });
+}
+
+test('retention keeps the cutoff hour until it expires in full', () => {
+  const at = Date.UTC(2026, 0, 1, 10, 21);
+  const expires = at + 86_400_000;
+  const foldAt = Date.UTC(2026, 0, 2, 11);
+  const charge = event(at, { reportedCost: 8 });
+  const source = path.join(dir(), 'expired.jsonl');
+  fs.writeFileSync(source, JSON.stringify(charge) + '\n');
+  const initial = indexSpendFile(undefined, source, 'w', reducer, at, { now: () => 0 }).record;
+  assert.equal(initial.rolling!.rows!.length, 1);
+  fs.appendFileSync(source, '\n');
+  const cutoff = indexSpendFile(initial, source, 'w', reducer, expires, { now: () => 0 }).record;
+  assert.equal(pruneSpendFilesWithResult([initial], expires).pruned, false);
+  assert.deepEqual(cutoff.rolling, rollingEvents([charge], expires).rolling);
+  assert.deepEqual(cutoff.rolling, initial.rolling);
+  fs.appendFileSync(source, '\n');
+  const resumed = indexSpendFile(cutoff, source, 'w', reducer, foldAt, { now: () => 0 }).record;
+  const quiet = pruneSpendFilesWithResult([initial], foldAt);
+  assert.equal(quiet.pruned, true);
+  assert.deepEqual(quiet.files[0].rolling, resumed.rolling);
+  assert.deepEqual(quiet.files[0].buckets, initial.buckets);
+  assert.deepEqual(quiet.files[0].lifetimeBuckets, initial.lifetimeBuckets);
+  for (const record of [rollingEvents([charge], foldAt), resumed, quiet.files[0]]) {
+    assert.equal(record.rolling!.rows, undefined);
+    assert.equal(viewAt(record, expires - 1).windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(record, expires).windows[0].dollars, 0);
+  }
+});
+
+test('plain ledgers reopen hourly cost for a request with tool results', () => {
+  const at = Date.UTC(2026, 0, 14, 12);
+  const charge = { ...event(at, { reportedCost: 4 }), toolResults: ['file read'] };
+  const file = rollingEvents([charge], at);
+  const storage = dir();
+  saveSpendLedger(storage, 'w', [file]);
+  const ledger = loadSpendLedger(storage, 'w');
+  for (const record of [ledger.files[0], ledger.completeFiles[0]]) {
+    assert.deepEqual(
+      viewAt(record, at).windows.map((window) => window.dollars),
+      [4, 4, 4],
+    );
+  }
+  assert.ok(file.buckets[0].tools);
+  assert.equal(spendRecordTotal(ledger.files[0]).dollars, 4);
+});
+
+test('a source modified outside the history limit stays outside the rolling figure until admitted', () => {
+  const now = Date.UTC(2026, 0, 14, 14);
+  const file = path.join(dir(), 'offered.jsonl');
+  fs.writeFileSync(file, JSON.stringify(event(now - 2 * 3_600_000, { reportedCost: 6 })) + '\n');
+  fs.utimesSync(file, new Date(now - 26 * 3_600_000), new Date(now - 26 * 3_600_000));
+  const stat = fs.statSync(file);
+  const offer = (historyDays: number) =>
+    projectSpendOfferDecision(undefined, stat, projectSpendHistoryCutoff(historyDays, now));
+  assert.equal(offer(1), 'skip');
+  assert.equal(offer(0), 'queue');
+  const record = indexSpendFile(undefined, file, 'w', reducer, now, { now: () => 0 }).record;
+  assert.equal(viewAt(record, now).windows[0].dollars, 6);
+});
+
+test('a legacy append preserves its offset and known new hours', () => {
+  const oldScanAt = Date.UTC(2025, 11, 31, 10);
+  const oldAt = Date.UTC(2026, 0, 1, 12, 30);
+  const futureAt = Date.UTC(2026, 0, 31, 12);
+  const now = Date.UTC(2026, 0, 2, 11);
+  const source = path.join(dir(), 'legacy.jsonl');
+  const lines = [event(oldAt, { reportedCost: 9 }), event(futureAt, { reportedCost: 7 })];
+  const zone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  try {
+    fs.writeFileSync(source, lines.map((line) => JSON.stringify(line) + '\n').join(''));
+    const indexed = indexSpendFile(undefined, source, 'w', reducer, oldScanAt, { now: () => 0 }).record;
+    const { rolling: _rolling, ...legacy } = indexed;
+    const storage = dir();
+    saveSpendLedger(storage, 'w', [legacy], [{ ...legacy, buckets: legacy.buckets.slice(1) }]);
+    const loaded = loadSpendLedger(storage, 'w');
+    const prefix = loaded.files[0];
+    const display = loaded.completeFiles[0];
+    assert.equal(viewAt(display, now).categories[0].windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(display, Date.UTC(2026, 0, 15)).windows[0].dollars, 0);
+    assert.equal(viewAt(display, Date.UTC(2026, 1, 1, 11)).windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12) - 2).windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12) - 1).windows[0].dollars, 0);
+
+    fs.appendFileSync(source, '\n');
+    const metadata = indexSpendFile(prefix, source, 'w', reducer, now, { now: () => 0 });
+    assert.equal(metadata.rebuilt, false);
+    assert.equal(metadata.record.offset, prefix.offset + 1);
+    assert.equal(metadata.totalsChanged, true);
+    assert.equal(metadata.record.rolling?.rows, undefined);
+    const frozen = structuredClone(metadata.record.rolling!.uncertain);
+    assert.equal(prefix.rolling, undefined);
+    saveSpendLedger(storage, 'w', [metadata.record]);
+    const resumed = loadSpendLedger(storage, 'w').files[0];
+    fs.appendFileSync(source, JSON.stringify(event(now, { reportedCost: 3 })) + '\n');
+    const appended = indexSpendFile(resumed, source, 'w', reducer, now + 1, { now: () => 0 });
+    assert.equal(appended.rebuilt, false);
+    assert.deepEqual(appended.record.rolling!.uncertain, frozen);
+    assert.equal(viewAt(appended.record, now + 1).windows[0].display, 'At least $3.00');
+    const pruned = pruneSpendFiles([appended.record], futureAt)[0];
+    saveSpendLedger(storage, 'w', [pruned]);
+    const reopened = loadSpendLedger(storage, 'w').files[0];
+    assert.deepEqual(reopened.rolling!.uncertain, frozen);
+    assert.equal(viewAt(reopened, Date.UTC(2026, 0, 15)).windows[0].dollars, 0);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test('a compressed winner contributes its own hours', () => {
+  const now = Date.UTC(2026, 0, 14, 12);
+  const at = now - 3_600_000;
+  const plain = { ...rollingEvents([event(at, { reportedCost: 8 })], now), file: 'plain.jsonl' };
+  const saved = {
+    ...rollingEvents([event(at - 86_400_000, { reportedCost: 9 }), event(at, { reportedCost: 2 })], now),
+    file: 'plain.jsonl.zst',
+  };
+  const picked = compressedSpendDisplayFiles(
+    [plain],
+    [
+      {
+        pairKey: normalizeSpendFile(plain.file),
+        threadId: 'thread',
+        spend: spendDisplayRecord(saved),
+        complete: true,
+      },
+    ],
+    () => 'thread',
+    now,
+  );
+  assert.equal(picked.length, 1);
+  assert.deepEqual(
+    prepareProjectSpendView(picked, () => null, { now }).windows.map(({ dollars }) => dollars),
+    [2, 11, 11],
+  );
+});
+
+test('bad rolling data preserves calendar and lifetime totals', () => {
+  const now = Date.UTC(2026, 0, 10, 12);
+  const valid = rollingEvents(
+    [event(now - 3_600_000, { reportedCost: 6 }), event(now - 1, { model: 'recorded-zero', reportedCost: 0 })],
+    now,
+  );
+  const storage = dir();
+  saveSpendLedger(storage, 'w', [valid]);
+  const reopened = loadSpendLedger(storage, 'w').files[0];
+  assert.equal(reopened.rolling!.rows![1].bucket.reportedCost, 0);
+  for (const bad of [
+    { ...valid.rolling!, rows: [{ ...valid.rolling!.rows![0], last: now + 0.5 }] },
+    { ...valid.rolling!, rows: [valid.rolling!.rows![0], valid.rolling!.rows![0]] },
+    { ...valid.rolling!, uncertain: [{ agent: 'Claude', linkedSessionId: null, start: now, end: now }] },
+  ]) {
+    saveSpendLedger(storage, 'w', [{ ...valid, rolling: bad }]);
+    const parsed = loadSpendLedger(storage, 'w').files[0];
+    assert.equal(parsed.rolling, undefined);
+    assert.deepEqual(parsed.buckets, reopened.buckets);
+    assert.deepEqual(parsed.lifetimeBuckets, reopened.lifetimeBuckets);
+    assert.deepEqual(
+      viewAt(parsed, now).windows.map(({ dollars }) => dollars),
+      [null, 6, 6],
+    );
+    assert.equal(spendRecordTotal(parsed).dollars, 6);
+  }
+});
+
+test('a dated supplement crosses the cutoff once', () => {
+  const now = Date.UTC(2026, 0, 14, 14, 7);
+  const source = rollingEvents([], now);
+  const cutoff = now - 86_400_000;
+  const allocations: Allocation[] = [
+    { at: cutoff - 60_000, model: 'old', tier: null, usage: { input: 11 } },
+    { at: cutoff + 60 * 60_000, model: 'recent', tier: null, usage: { input: 5 } },
+    { at: null, model: 'undated', tier: null, usage: { input: 8 } },
+  ];
+  const dependencies = [costStateDependency(source)];
+  const costStateSupplement = {
+    identity: costStateIdentity(dependencies),
+    dependencies,
+    snapshots: [],
+    lifetime: allocations.map(materializeCostAllocation),
+    dated: allocations.slice(0, 2).map(materializeCostAllocation),
+    lifetimeAllocations: allocations,
+    datedAllocations: allocations,
+  };
+  const withSupplement = { ...source, costStateSupplement };
+  const view = (record: SpendFileIndex, at: number) =>
+    prepareProjectSpendView(
+      [record],
+      (bucket) => ({
+        dollars: bucket.usage.input,
+        source: bucket.model!,
+        effectiveDate: null,
+        provenance: 'public',
+        estimated: true,
+      }),
+      { now: at },
+    );
+  const figures = view(withSupplement, now);
+  assert.deepEqual(
+    figures.windows.map(({ dollars, pricedRequests }) => [dollars, pricedRequests]),
+    [
+      [5, 0],
+      [16, 0],
+      [16, 0],
+    ],
+  );
+  assert.deepEqual(view(withSupplement, allocations[1].at! + 86_400_000 - 1).windows[0].display, 'Cost unknown');
+  assert.equal(view({ ...withSupplement, mtimeMs: source.mtimeMs + 1 }, now).windows[0].dollars, 0);
+});
+
+test('rolling-only pricing does not enter the calendar rate list', () => {
+  const now = Date.UTC(2026, 0, 14, 12);
+  const file = rollingEvents([event(now, { model: 'calendar-rate' })], now);
+  file.rolling!.rows![0].bucket.model = 'hourly-rate';
+  file.buckets.push({ ...file.buckets[0], localDate: '2026-01-16', model: 'future-rate' });
+  const view = prepareProjectSpendView(
+    [file],
+    (bucket) => ({
+      dollars: bucket.model === 'hourly-rate' ? 7 : 3,
+      source: bucket.model!,
+      effectiveDate: null,
+      provenance: 'public',
+      estimated: true,
+    }),
+    { now },
+  );
+  assert.deepEqual(
+    view.windows.map(({ dollars }) => dollars),
+    [7, 3, 3],
+  );
+  assert.deepEqual(
+    view.rateSources.map(({ source }) => source),
+    ['calendar-rate'],
+  );
+});
+
+test.each([
+  ['America/Chicago', '2026-03-08T08:00:00Z', '2026-03-08', '2026-03-02', '2026-02-07'],
+  ['America/Chicago', '2026-11-01T07:30:00Z', '2026-11-01', '2026-10-26', '2026-10-03'],
+  ['Asia/Kolkata', '2026-01-01T18:30:00Z', '2026-01-02', '2025-12-27', '2025-12-04'],
+  ['Asia/Kathmandu', '2026-01-01T18:15:00Z', '2026-01-02', '2025-12-27', '2025-12-04'],
+  ['Australia/Lord_Howe', '2026-04-04T15:00:00Z', '2026-04-05', '2026-03-30', '2026-03-07'],
+  ['Australia/Lord_Howe', '2026-10-03T15:30:00Z', '2026-10-04', '2026-09-28', '2026-09-05'],
+])(
+  'calendar boundaries and the elapsed start agree with their clocks in %s at %s',
+  (zone, instant, today, week, month) => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const now = Date.parse(instant);
+      const [rolling, seven, thirty] = projectSpendWindows(now);
+      assert.deepEqual(
+        [rolling.startMs, localDate(now), seven.startDate, thirty.startDate],
+        [now - 86_400_000, today, week, month],
+      );
+      const file = rollingEvents(
+        [
+          event(now, { reportedCost: 1 }),
+          event(Date.parse(week + 'T12:00:00'), { reportedCost: 2 }),
+          event(Date.parse(month + 'T12:00:00'), { reportedCost: 3 }),
+        ],
+        now,
+      );
+      assert.deepEqual(
+        viewAt(file, now).windows.map(({ dollars }) => dollars),
+        [1, 3, 6],
+      );
+    } finally {
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  },
+);
+
 test('calendar windows include local days rather than fixed hours', () => {
   const windows = projectSpendWindows(stamp('2026-03-09T12:00:00'));
   assert.deepEqual(
-    windows.map((window) => window.start),
+    [localDate(stamp('2026-03-09T12:00:00')), windows[1].startDate, windows[2].startDate],
     ['2026-03-09', '2026-03-03', '2026-02-08'],
   );
 });
@@ -962,7 +1334,7 @@ test('day windows cross daylight-saving time by calendar date', () => {
     const start = new Date(2026, 2, 8).getTime();
     const next = new Date(2026, 2, 9).getTime();
     assert.equal(next - start, 23 * 60 * 60 * 1000);
-    assert.equal(projectSpendWindows(next)[1].start, '2026-03-03');
+    assert.equal(projectSpendWindows(next)[1].startDate, '2026-03-03');
   } finally {
     if (previous === undefined) {
       delete process.env.TZ;
@@ -1033,7 +1405,13 @@ describe('Project cost history limit', () => {
     event(stamp('2026-08-31T10:00:00'), { reportedCost: 1.25 }),
     event(stamp('2026-08-10T10:00:00'), { reportedCost: 3.5 }),
   ]);
-  const files = [saved({ buckets, lifetimeBuckets: buckets })];
+  const files = [
+    saved({
+      buckets,
+      lifetimeBuckets: buckets,
+      rolling: fixtureHours(buckets.map((bucket) => ({ last: stamp(`${bucket.localDate}T12:00:00`), bucket }))),
+    }),
+  ];
 
   test('a limit of 0 offers every source and shows every window as before', () => {
     const cutoff = projectSpendHistoryCutoff(0, now);
@@ -1116,7 +1494,7 @@ test('agent categories require local evidence and retain a confirmed zero', () =
     evidenced.categories.map((category) => category.id),
     ['claude'],
   );
-  assert.equal(evidenced.categories[0].windows[0].display, '$0.00');
+  assert.equal(evidenced.categories[0].windows[1].display, '$0.00');
 
   const lifetimeOnly = prepareProjectSpendView(
     [
@@ -1139,7 +1517,7 @@ test('agent categories require local evidence and retain a confirmed zero', () =
     lifetimeOnly.categories.map((category) => category.id),
     ['claude'],
   );
-  assert.equal(lifetimeOnly.categories[0].windows[0].display, '$0.00');
+  assert.equal(lifetimeOnly.categories[0].windows[1].display, '$0.00');
 });
 
 test('view separates Claude and Codex spend regardless of billing class', () => {
@@ -1173,12 +1551,12 @@ test('view separates Claude and Codex spend regardless of billing class', () => 
         : { dollars: 99, source: 'Public rate', effectiveDate: '2026-01-01', estimated: true, provenance: 'public' },
     { now: stamp('2026-08-31T13:00:00') },
   );
-  assert.equal(view.windows[0].display, 'At least $104');
-  assert.equal(view.windows[0].status, 'atLeast');
+  assert.equal(view.windows[1].display, 'At least $104');
+  assert.equal(view.windows[1].status, 'atLeast');
   assert.equal(view.categories[0].label, 'Claude spend');
-  assert.equal(view.categories[0].windows[0].display, 'At least $4.82');
+  assert.equal(view.categories[0].windows[1].display, 'At least $4.82');
   assert.equal(view.categories[1].label, 'Codex spend');
-  assert.equal(view.categories[1].windows[0].display, '$99');
+  assert.equal(view.categories[1].windows[1].display, '$99');
   assert.deepEqual(view.rateSources.map((source) => source.provenance).sort(), ['public', 'reported']);
 });
 
@@ -1236,8 +1614,8 @@ test('reported request costs are summed and expired buckets stay out of the deta
       now: stamp('2026-08-31T12:00:00'),
     },
   );
-  assert.equal(view.windows[0].display, '$3.75');
-  assert.equal(view.categories[0].windows[0].display, '$3.75');
+  assert.equal(view.windows[1].display, '$3.75');
+  assert.equal(view.categories[0].windows[1].display, '$3.75');
 });
 
 test('a linked Claude result is used only when its direct transcript is absent', () => {
@@ -1277,6 +1655,7 @@ test('a linked Claude result is used only when its direct transcript is absent',
     offset: 1,
     trailing: '',
     buckets,
+    rolling: fixtureHours(buckets.map((bucket) => ({ last: at, bucket }))),
     lifetimeBuckets: buckets,
     turnCount: 1,
     parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS[parserKind],
@@ -1321,7 +1700,7 @@ test('a linked Claude result is used only when its direct transcript is absent',
   };
   const unfinishedView = prepareProjectSpendView([parent, unfinishedDirect], publicProjectSpendPrice, { now: at });
   assert.equal(unfinishedView.windows[0].dollars, 3.25);
-  assert.equal(unfinishedView.windows[0].status, 'atLeast');
+  assert.equal(unfinishedView.windows[1].status, 'atLeast');
   assert.deepEqual(
     sessionSpendBySession([parent, directSource], [{ sessionId: 'codex-parent', file: parent.file, primary: true }])[
       'codex-parent'
@@ -1378,7 +1757,7 @@ test('incomplete linked usage keeps known project cost partial and unclassified 
     publicProjectSpendPrice,
     { now: at },
   );
-  assert.equal(view.windows[0].display, 'At least $4.25');
+  assert.equal(view.windows[1].display, 'At least $4.25');
 
   const storage = dir();
   saveSpendLedger(storage, 'w', [
@@ -1448,7 +1827,7 @@ test('metered Codex usage remains Codex spend', () => {
     view.categories.map((category) => category.id),
     ['codex'],
   );
-  assert.equal(view.categories[0].windows[0].display, '$1.00');
+  assert.equal(view.categories[0].windows[1].display, '$1.00');
 });
 
 test('an unfinished long line stays in memory once, as pending bytes', () => {
@@ -1608,6 +1987,367 @@ test('a completed Claude child turn supplies lifetime timing and outcome facts',
   assert.equal(rebuilt.record.turnCount, 1);
   assert.equal(rebuilt.record.firstTurnAt, stamp('2026-08-31T10:00:00Z'));
   assert.equal(rebuilt.record.lastTurnAt, stamp('2026-08-31T10:00:05Z'));
+});
+
+function childSpendAnswer(id: string, at: number, dollars: number, model = 'claude-opus-5'): string {
+  return JSON.stringify({
+    type: 'assistant',
+    isSidechain: true,
+    uuid: `${id}-${dollars}`,
+    timestamp: new Date(at).toISOString(),
+    message: { id, model, usage: { input_tokens: 3, output_tokens: Math.ceil(dollars), cost_usd: dollars } },
+  });
+}
+
+function childSpendReducer(state: ClaudeUsageReducerState | undefined) {
+  return createClaudeUsageLineReducer(state, { childTranscript: true });
+}
+
+test('a signed correction subtracts only its original hourly row', () => {
+  const source = path.join(dir(), 'corrected.jsonl');
+  const original = Date.UTC(2026, 0, 14, 23, 50);
+  const next = Date.UTC(2026, 0, 15, 0, 10);
+  const scan = createSpendLineScan(source + '.zst', 'w', childSpendReducer(undefined), () => next);
+  let position = 0;
+  const rows = [
+    childSpendAnswer('corrected', original, 8),
+    childSpendAnswer('neighbor', original + 1, 1),
+    childSpendAnswer('corrected', original, 9),
+    childSpendAnswer('neighbor', original + 1, 2),
+    childSpendAnswer('next-hour', next - 1, 10),
+  ];
+  const zone = process.env.TZ;
+  const feed = (line: string) => scan.pushLine(line, (position += Buffer.byteLength(line) + 1));
+  try {
+    process.env.TZ = 'UTC';
+    rows.forEach(feed);
+    fs.writeFileSync(source, rows.join('\n') + '\n');
+    const prior = indexSpendFile(undefined, source, 'w', childSpendReducer, next, { now: () => 0 }).record;
+    assert.equal(viewAt(prior, next).windows[0].display, '$21');
+    const shown = structuredClone(prior.rolling);
+    process.env.TZ = 'Asia/Kolkata';
+    const replacement = childSpendAnswer('corrected', next, 4);
+    feed(replacement);
+    fs.appendFileSync(source, replacement + '\n');
+    const resumed = indexSpendFile(prior, source, 'w', childSpendReducer, next, { now: () => 0 });
+    assert.equal(resumed.rebuilt, false);
+    assert.deepEqual(prior.rolling, shown);
+    const complete = scan.finish({ size: position, mtimeMs: next, sourceIdentity: 'compressed' });
+    for (const file of [resumed.record, complete]) {
+      assert.deepEqual(
+        file.buckets.map(({ localDate, reportedCost }) => [localDate, reportedCost]),
+        [
+          ['2026-01-14', 11],
+          ['2026-01-15', 5],
+        ],
+      );
+      assert.equal(spendRecordTotal(file).dollars, 16);
+      const project = viewAt(file, next);
+      assert.deepEqual(
+        project.windows.map(({ dollars }) => dollars),
+        [16, 16, 16],
+      );
+      assert.equal(project.windows[0].display, '$16');
+      assert.equal(project.categories[0].windows[0].display, '$16');
+      assert.equal(viewAt(file, Date.UTC(2026, 0, 16, 1)).windows[0].status, 'exact');
+    }
+    process.env.TZ = 'UTC';
+    const only = path.join(dir(), 'missing-daily-key.jsonl');
+    fs.writeFileSync(only, rows[2] + '\n');
+    const beforeTravel = indexSpendFile(undefined, only, 'w', childSpendReducer, next, { now: () => 0 }).record;
+    process.env.TZ = 'Asia/Kolkata';
+    fs.appendFileSync(only, replacement + '\n');
+    const afterTravel = indexSpendFile(beforeTravel, only, 'w', childSpendReducer, next, { now: () => 0 }).record;
+    assert.deepEqual(
+      viewAt(afterTravel, next).windows.map((window) => window.dollars),
+      [4, 13, 13],
+    );
+    assert.equal(viewAt(afterTravel, next).windows[0].status, 'exact');
+    assert.equal(spendRecordTotal(afterTravel).dollars, 13);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test('a child debit with floating-point residue keeps other hourly charges', () => {
+  const source = path.join(dir(), 'child.jsonl');
+  const original = Date.UTC(2026, 0, 14, 12, 5);
+  const next = Date.UTC(2026, 0, 14, 13, 5);
+  const lines = [
+    childSpendAnswer('first', original, 0.01),
+    childSpendAnswer('second', original, 0.02),
+    childSpendAnswer('independent', original, 7, 'claude-sonnet-5'),
+    childSpendAnswer('first', next, 0.04),
+    childSpendAnswer('second', next, 0.05),
+  ];
+  fs.writeFileSync(source, lines.join('\n') + '\n');
+  const { record } = indexSpendFile(undefined, source, 'w', childSpendReducer, next, { now: () => 0 });
+  assert.equal(viewAt(record, next).windows[0].display, '$7.09');
+});
+
+test('a child debit moves the surviving hourly bound after a ledger reload', () => {
+  const root = dir();
+  const source = path.join(root, 'child.jsonl');
+  const early = Date.UTC(2026, 0, 14, 12, 5);
+  const late = Date.UTC(2026, 0, 14, 12, 55);
+  const next = Date.UTC(2026, 0, 14, 13, 5);
+  fs.writeFileSync(source, [childSpendAnswer('kept', early, 2), childSpendAnswer('moved', late, 9)].join('\n') + '\n');
+  const first = indexSpendFile(undefined, source, 'w', childSpendReducer, late, { now: () => 0 }).record;
+  saveSpendLedger(root, 'w', [first]);
+  const restored = loadSpendLedger(root, 'w').files[0];
+  const rollback = Date.UTC(2026, 0, 14, 12, 30);
+  assert.equal(viewAt(restored, rollback).windows[0].display, 'Cost unknown');
+  fs.appendFileSync(source, childSpendAnswer('moved', next, 4) + '\n');
+  const resumed = indexSpendFile(restored, source, 'w', childSpendReducer, next, { now: () => 0 });
+  assert.equal(resumed.rebuilt, false);
+  const full = indexSpendFile(undefined, source, 'w', childSpendReducer, next, { now: () => 0 }).record;
+  for (const record of [resumed.record, full]) {
+    const displays = [rollback, rollback + 24 * 60 * 60 * 1000].map((at) => viewAt(record, at).windows[0].display);
+    assert.deepEqual(displays, ['$2.00', '$4.00']);
+  }
+});
+
+test('a debit for an expired charge preserves a later charge in the same UTC hour', () => {
+  const source = path.join(dir(), 'child.jsonl');
+  const early = Date.UTC(2026, 0, 14, 12, 5);
+  const late = Date.UTC(2026, 0, 14, 12, 55);
+  const replacement = Date.UTC(2026, 0, 14, 13, 5);
+  const at = Date.UTC(2026, 0, 15, 12, 30);
+  const lines = [
+    childSpendAnswer('moved', early, 2),
+    childSpendAnswer('kept', late, 2),
+    childSpendAnswer('moved', replacement, 4),
+  ];
+  fs.writeFileSync(source, lines.join('\n') + '\n');
+  for (const scanAt of [Date.UTC(2026, 0, 15, 11, 30), at]) {
+    const { record } = indexSpendFile(undefined, source, 'w', childSpendReducer, scanAt, { now: () => 0 });
+    assert.deepEqual(
+      viewAt(record, at).windows.map((window) => window.display),
+      ['At least $4.00', '$6.00', '$6.00'],
+      new Date(scanAt).toISOString(),
+    );
+    assert.equal(viewAt(record, at - 2 * 60 * 60 * 1000).windows[0].display, '$6.00');
+    assert.equal(spendRecordTotal(record).dollars, 6);
+  }
+});
+
+test('two charges at the same timestamp and price keep separate counts after a correction', () => {
+  const root = dir();
+  const source = path.join(root, 'child.jsonl');
+  const at = Date.UTC(2026, 0, 14, 12, 5);
+  const next = Date.UTC(2026, 0, 14, 13, 5);
+  const lines = [childSpendAnswer('moved', at, 2), childSpendAnswer('kept', at, 2)];
+  fs.writeFileSync(source, lines.join('\n') + '\n');
+  const first = indexSpendFile(undefined, source, 'w', childSpendReducer, at, { now: () => 0 }).record;
+  saveSpendLedger(root, 'w', [first]);
+  const [restored] = loadSpendLedger(root, 'w').files;
+  fs.appendFileSync(source, childSpendAnswer('moved', next, 4) + '\n');
+  const record = indexSpendFile(restored, source, 'w', childSpendReducer, next, { now: () => 0 }).record;
+  assert.equal(viewAt(record, at).windows[0].display, '$2.00');
+  assert.equal(viewAt(record, next).windows[0].display, '$6.00');
+});
+
+test('a rollback debit cannot subtract a charge with the folded charge’s timestamp and price', () => {
+  const root = dir();
+  const source = path.join(root, 'child.jsonl');
+  const at = Date.UTC(2026, 0, 14, 12, 5);
+  const next = Date.UTC(2026, 0, 14, 13, 5);
+  fs.writeFileSync(source, childSpendAnswer('moved', at, 2) + '\n');
+  const first = indexSpendFile(undefined, source, 'w', childSpendReducer, at, { now: () => 0 }).record;
+  const [pruned] = pruneSpendFiles([first], next + 86_400_000);
+  saveSpendLedger(root, 'w', [pruned]);
+  const [restored] = loadSpendLedger(root, 'w').files;
+  assert.equal(restored.rolling?.rows, undefined);
+  fs.appendFileSync(
+    source,
+    [
+      childSpendAnswer('same-time', at, 2),
+      childSpendAnswer('same-hour', at + 1, 3),
+      childSpendAnswer('moved', next, 4),
+      childSpendAnswer('after-debit', at + 2, 1),
+    ].join('\n') + '\n',
+  );
+  const resumed = indexSpendFile(restored, source, 'w', childSpendReducer, next, { now: () => 0 });
+  assert.equal(resumed.rebuilt, false);
+  assert.deepEqual(
+    viewAt(resumed.record, next).windows.map(({ display }) => display),
+    ['At least $5.00', '$10', '$10'],
+  );
+  assert.equal(spendRecordTotal(resumed.record).dollars, 10);
+});
+
+test('a legacy rollback debit cannot subtract a new charge with the same timestamp and price', () => {
+  const root = dir();
+  const source = path.join(root, 'child.jsonl');
+  const at = Date.UTC(2026, 0, 2, 13, 5);
+  const next = Date.UTC(2026, 0, 2, 14, 5);
+  const scanAt = Date.UTC(2026, 0, 31, 12);
+  const budget = { now: () => 0 };
+  const zone = process.env.TZ;
+  const clockZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const append = (id: string, time: number, dollars: number) =>
+    fs.appendFileSync(source, childSpendAnswer(id, time, dollars) + '\n');
+  try {
+    process.env.TZ = 'UTC';
+    append('travel', Date.UTC(2026, 0, 1, 23), 2);
+    append('moved', at, 2);
+    const first = indexSpendFile(undefined, source, 'w', childSpendReducer, at, budget);
+
+    process.env.TZ = 'Asia/Kolkata';
+    append('travel', Date.UTC(2026, 0, 5, 12), 2);
+    const traveled = indexSpendFile(first.record, source, 'w', childSpendReducer, scanAt, budget);
+    const [{ rolling: _rolling, ...legacy }] = pruneSpendFiles([traveled.record], scanAt);
+    assert.deepEqual(
+      legacy.buckets.map(({ localDate }) => localDate),
+      ['2026-01-05'],
+    );
+    assert.deepEqual(
+      legacy.lifetimeBuckets?.map(({ localDate }) => localDate),
+      ['2026-01-01', '2026-01-05'],
+    );
+    saveSpendLedger(root, 'w', [legacy]);
+
+    const [prefix] = loadSpendLedger(root, 'w').files;
+    append('same-time', at, 2);
+    const resumed = indexSpendFile(prefix, source, 'w', childSpendReducer, at, budget);
+    assert.equal(resumed.rebuilt, false);
+    saveSpendLedger(root, 'w', [resumed.record]);
+
+    const [restored] = loadSpendLedger(root, 'w').files;
+    process.env.TZ = 'Pacific/Kiritimati';
+    append('moved', next, 4);
+    const corrected = indexSpendFile(restored, source, 'w', childSpendReducer, next, budget);
+    assert.equal(corrected.rebuilt, false);
+    assert.deepEqual(
+      viewAt(corrected.record, Date.UTC(2026, 0, 3, 12, 30)).windows.map(({ display }) => display),
+      ['At least $4.00', '$6.00', '$6.00'],
+    );
+    assert.equal(spendRecordTotal(corrected.record).dollars, 10);
+  } finally {
+    process.env.TZ = zone ?? clockZone;
+    if (zone === undefined) delete process.env.TZ;
+  }
+});
+
+test('a production child correction subtracts both price bands and retains independent linked spend', () => {
+  const source = path.join(dir(), 'child.jsonl');
+  const at = Date.UTC(2026, 9, 11, 10);
+  const lines = [150000, 350000].flatMap((input, i) =>
+    advisorResponseRecords({
+      sidechain: true,
+      at: i,
+      blocks: 1,
+      iterations: [advisorIteration({ input_tokens: 100000 }), advisorIteration({ input_tokens: input })],
+    }),
+  );
+  const linked = event(Date.UTC(2026, 9, 11, 9, 8), { linkedSessionId: 'independent', reportedCost: 7 });
+  fs.writeFileSync(source, ['linked', ...lines.map((line) => JSON.stringify(line))].join('\n') + '\n');
+  const { record } = indexSpendFile(
+    undefined,
+    source,
+    'w',
+    (state: ClaudeUsageReducerState | undefined) => {
+      const reducer = childSpendReducer(state);
+      return { ...reducer, pushLine: (line, end) => (line === 'linked' ? [linked] : reducer.pushLine(line, end)) };
+    },
+    at,
+    { now: () => 0 },
+  );
+  const pricer = (bucket: ProjectUsageBucket) => ({
+    dollars: (bucket.usage.input / 50000) * (bucket.contextBand === 'long' ? 2 : 1),
+    source: 'Test price',
+    effectiveDate: null,
+    estimated: true,
+    provenance: 'public' as const,
+  });
+  const inputs = (buckets: ProjectUsageBucket[]) =>
+    buckets.map(({ contextBand, usage }) => [contextBand, usage.input, usage.requests]);
+  const child = record.lifetimeBuckets!.filter((bucket) => !bucket.linkedSessionId);
+  assert.deepEqual(inputs(child), [
+    ['long', 350000, 1],
+    ['short', 100000, 0],
+  ]);
+  assert.equal(
+    child.reduce((sum, bucket) => sum + pricer(bucket).dollars, 0),
+    16,
+  );
+  assert.equal(record.lifetimeBuckets!.find((bucket) => bucket.linkedSessionId === 'independent')?.reportedCost, 7);
+  assert.deepEqual(
+    prepareProjectSpendView([record], pricer, { now: at }).windows.map(({ display }) => display),
+    ['$23', '$23', '$23'],
+  );
+});
+
+test('an overdrawn or missing split-band debit leaves linked spend intact', () => {
+  const at = Date.UTC(2026, 0, 14, 12);
+  const split = (sign: number) =>
+    event(at, {
+      usage: {
+        ...emptyUsage(),
+        input: 5 * sign,
+        requests: sign,
+        byContextBand: {
+          short: { ...emptyUsage(), input: 2 * sign, requests: 0 },
+          long: { ...emptyUsage(), input: 3 * sign, requests: sign },
+        },
+      },
+    });
+  const linked = event(at + 1, { linkedSessionId: 'independent', reportedCost: 7 });
+  const pricer = (bucket: ProjectUsageBucket) => ({
+    dollars: bucket.usage.input * (bucket.contextBand === 'long' ? 2 : 1),
+    source: 'Test price',
+    effectiveDate: null,
+    estimated: true,
+    provenance: 'public' as const,
+  });
+  const display = (file: SpendFileIndex) =>
+    prepareProjectSpendView([file], pricer, { now: at + 1 }).windows.map(({ display }) => display);
+  const overdrawn = rollingEvents([split(2), linked, split(-3)], at + 1);
+  assert.deepEqual(display(overdrawn), ['At least $7.00', '$-1.00', '$-1.00']);
+  assert.deepEqual(overdrawn.lifetimeBuckets, overdrawn.buckets);
+  const missing = rollingEvents([linked, split(-1), split(-1)], at + 1);
+  assert.deepEqual(display(missing), ['At least $7.00', '$7.00', '$7.00']);
+  assert.equal(spendRecordTotal(missing).dollars, 7);
+  assert.equal(missing.rolling!.uncertain.length, 1);
+});
+
+test('a direct Claude transcript with only hourly rows replaces linked hourly usage', () => {
+  const at = Date.UTC(2026, 0, 14, 12);
+  const parent = rollingEvents([event(at, { linkedSessionId: 'child', reportedCost: 9 })], at);
+  const child = { ...rollingEvents([event(at, { reportedCost: 3 })], at), file: 'child.jsonl', buckets: [] };
+  const view = prepareProjectSpendView([parent, child], () => null, { now: at });
+  assert.deepEqual(
+    view.windows.map((window) => window.dollars),
+    [3, 9, 9],
+  );
+  assert.equal(view.windows[0].status, 'exact');
+});
+
+test('the rolling figure keeps measured Codex compaction usage after a correction', () => {
+  const { records } = codexLeadingCompactionRecords({ snapshotBeforeCompaction: true });
+  const now = Date.parse(records.at(-1)!.timestamp);
+  const usageReducer = createCodexUsageLineReducer();
+  const scan = createSpendLineScan('compaction.jsonl.zst', 'w', usageReducer, () => now);
+  let size = 0;
+  for (const row of records) {
+    const line = JSON.stringify(row);
+    size += Buffer.byteLength(line) + 1;
+    scan.pushLine(line, size);
+  }
+  const record = scan.finish({ size, mtimeMs: now, sourceIdentity: 'compaction' });
+  const hourly = record.rolling!.rows!.map(({ bucket }) => bucket);
+  const view = prepareProjectSpendView([record], publicProjectSpendPrice, { now, quotedAt: now });
+  const expected = spendRecordTotal(record, now);
+  assert.equal(
+    hourly.filter((bucket) => bucket.compactionUsage).reduce((sum, bucket) => sum + bucket.requests, 0),
+    1,
+  );
+  assert.ok(expected.dollars > 0);
+  assert.equal(view.windows[1].dollars, expected.dollars);
+  assert.equal(view.windows[0].dollars, expected.dollars);
+  assert.equal(view.windows[0].status, 'exact');
+  assert.equal(view.categories[0].id, 'codex');
 });
 
 test('a Claude child replacement moves the request when date and cost provenance change', () => {
@@ -2517,7 +3257,7 @@ test('the display form of a compressed spend record shows the same pick, Project
             return { dollars: rounded(total.dollars), requests: total.requests };
           }),
         costs: {
-          project: rounded(project.windows.find((window) => window.id === 'today')?.dollars),
+          project: rounded(project.windows.find((window) => window.id === 'sevenDays')?.dollars),
           session: cost(parts),
           delegated: cost(parts.filter((part) => part.role === 'delegated')),
           label: parts.find((part) => part.role === 'delegated')?.agentName,
@@ -2571,7 +3311,7 @@ test('a compressed child in display form holds its usage open on each pending co
     const project = prepareProjectSpendView([parent, record], publicProjectSpendPrice, { now: at, quotedAt: at });
     return {
       partial: sessionCostProjection(parts.map(sessionCostUsageOf), coverage.get('parent')).total.partial,
-      projectPartial: project.windows.some((window) => window.partial),
+      projectPartial: project.windows.slice(1).some((window) => window.partial),
       label: parts.find((part) => part.role === 'delegated')?.agentName,
     };
   };
@@ -3831,7 +4571,7 @@ describe('a dispatched session in lifetime cost', () => {
       held.filter((file) => files.has(file.file)),
       publicProjectSpendPrice,
       { now: at },
-    ).windows[0].dollars;
+    ).windows[1].dollars;
   };
 
   // What each dispatched session adds to a turn card of a session above it.
@@ -5767,6 +6507,42 @@ test('project cost windows leave a Claude compaction estimate out', () => {
     1,
     'the recorded answer stays',
   );
+  const now = Date.UTC(2026, 8, 20, 11);
+  const measured = event(now - 60_000, { reportedCost: 5 });
+  const estimate = event(now - 45_000, { compactionEstimate: true, reportedCost: 7 });
+  const refinement = event(estimate.timestamp, {
+    compactionEstimate: true,
+    reportedCost: -7,
+    usage: { ...emptyUsage(), requests: -1 },
+  });
+  for (const events of [
+    [measured, estimate],
+    [measured, estimate, refinement, { ...estimate, reportedCost: 3 }],
+  ]) {
+    const source = rollingEvents(events, now);
+    assert.deepEqual(
+      viewAt(source, now).windows.map(({ dollars }) => dollars),
+      [5, 5, 5],
+    );
+    assert.equal(viewAt(source, now).windows[0].status, 'exact');
+  }
+});
+
+test('a missing Claude clock stays in lifetime beside a timed charge', () => {
+  const now = Date.UTC(2026, 0, 15, 12);
+  const source = path.join(dir(), 'untimed.jsonl');
+  const { timestamp: _timestamp, ...undated } = haikuAnswer('undated', now, false);
+  const dated = haikuAnswer('dated', now, false);
+  const record = createSpendLineScan(source, 'w', createClaudeUsageLineReducer(), () => now);
+  const lines = [undated, dated].map((row) => JSON.stringify(row) + '\n');
+  let size = 0;
+  for (const line of lines) record.pushLine(line.trimEnd(), (size += Buffer.byteLength(line)));
+  const finished = record.finish({ size, mtimeMs: now, sourceIdentity: 'untimed' });
+  const view = prepareProjectSpendView([finished], publicProjectSpendPrice, { now });
+  assert.equal(view.windows[0].pricedRequests, 1);
+  assert.equal(view.windows[0].status, 'exact');
+  assert.equal(spendRecordTotal(finished).requests, 2);
+  assert.deepEqual(finished.rolling!.uncertain, []);
 });
 
 test('a child transcript compaction estimate counts as delegated work', () => {
@@ -6025,6 +6801,7 @@ test('indexing does not change a known cost into a partial amount', () => {
         offset: 0,
         trailing: '',
         buckets,
+        rolling: fixtureHours([{ last: stamp('2026-08-31T10:00:00'), bucket: buckets[0] }]),
         indexedAt: stamp('2026-08-31T11:00:00'),
       },
     ],
@@ -6085,7 +6862,7 @@ test('Claude uses its public price without a billing route and accepts a configu
     publicProjectSpendPrice,
     { now: stamp('2026-08-31T12:00:00') },
   );
-  assert.equal(view.categories[0].windows[0].display, '$2.00');
+  assert.equal(view.categories[0].windows[1].display, '$2.00');
   const configured = publicProjectSpendPrice(bucket, [
     {
       model: 'claude-sonnet-5',
@@ -6303,9 +7080,9 @@ test('Project cost includes Auto Review in an exact Codex total', () => {
     publicProjectSpendPrice,
     { now: stamp('2026-08-31T12:00:00') },
   );
-  assert.equal(view.windows[0].display, '$1.35');
-  assert.equal(view.windows[0].status, 'exact');
-  assert.equal(view.categories.find((category) => category.id === 'codex')?.windows[0].unpricedRequests, 0);
+  assert.equal(view.windows[1].display, '$1.35');
+  assert.equal(view.windows[1].status, 'exact');
+  assert.equal(view.categories.find((category) => category.id === 'codex')?.windows[1].unpricedRequests, 0);
   assert.deepEqual(view.rateSources.map((source) => source.source).sort(), [
     'OpenAI Codex rate card',
     'OpenAI list price',
@@ -6333,8 +7110,8 @@ test('Project cost prices OpenAI default-tier usage at the standard public rate'
     publicProjectSpendPrice,
     { now: stamp('2026-08-31T12:00:00') },
   );
-  assert.equal(view.categories[0].windows[0].display, '$8.00');
-  assert.equal(view.categories[0].windows[0].unpricedRequests, 0);
+  assert.equal(view.categories[0].windows[1].display, '$8.00');
+  assert.equal(view.categories[0].windows[1].unpricedRequests, 0);
 });
 
 test('Project cost does not silently drop an unpublished OpenAI cache-write category', () => {
@@ -6576,8 +7353,8 @@ test('bounded scan progress is not reported as an incomplete source', () => {
     }),
     { now: stamp('2026-08-31T12:00:00'), indexing: true },
   );
-  assert.equal(view.windows[0].display, '$1.00');
-  assert.equal(view.categories[0].windows[0].display, '$1.00');
+  assert.equal(view.windows[1].display, '$1.00');
+  assert.equal(view.categories[0].windows[1].display, '$1.00');
 });
 
 test('a Bedrock session keeps its profile and its regional charge through a saved spend ledger', () => {
@@ -6714,6 +7491,7 @@ test('unfinished tails affect only reachable windows and agent categories', () =
     trailing: '{',
     trailingBytes: Buffer.from('{').toString('base64'),
     buckets,
+    rolling: fixtureHours(buckets.map((bucket) => ({ last: mtimeMs, bucket }))),
     lifetimeBuckets: buckets,
     indexedAt: now,
     complete: true,
@@ -6723,9 +7501,9 @@ test('unfinished tails affect only reachable windows and agent categories', () =
   const oldView = prepareProjectSpendView([old], publicProjectSpendPrice, { now });
   assert.deepEqual(
     oldView.windows.map((window) => window.display),
-    ['$0.00', 'At least $2.00', 'At least $2.00'],
+    ['Cost unknown', 'At least $2.00', 'At least $2.00'],
   );
-  const recent = unfinished('recent.jsonl', now, 'claude', oldBucket);
+  const recent = { ...unfinished('recent.jsonl', now, 'claude', oldBucket), rolling: fixtureHours([]) };
   assert.equal(prepareProjectSpendView([recent], publicProjectSpendPrice, { now }).windows[0].display, 'Cost unknown');
   assert.equal(
     prepareProjectSpendView([unfinished('empty.jsonl', now, 'claude')], publicProjectSpendPrice, { now }).windows[0]
@@ -7432,7 +8210,7 @@ describe('Claude background cost accounting', () => {
         );
         if (kind !== 'independent-tie')
           assert.equal(
-            prepareProjectSpendView(fixture.records, publicProjectSpendPrice, { now: at }).windows[0].dollars,
+            prepareProjectSpendView(fixture.records, publicProjectSpendPrice, { now: at }).windows[1].dollars,
             expected,
           );
       }

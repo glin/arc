@@ -744,8 +744,8 @@ export const PROJECT_SPEND = {
   name: 'Project cost',
   windows: [
     {
-      id: 'today' as const,
-      label: 'Today',
+      id: 'last24Hours' as const,
+      label: '24 hours',
       dollars: 4.82,
       display: '$4.82',
       status: 'exact',
@@ -780,8 +780,8 @@ export const PROJECT_SPEND = {
       label: 'Claude spend',
       windows: [
         {
-          id: 'today' as const,
-          label: 'Today',
+          id: 'last24Hours' as const,
+          label: '24 hours',
           dollars: 4.81,
           display: '$4.81',
           status: 'exact',
@@ -816,8 +816,8 @@ export const PROJECT_SPEND = {
       label: 'Codex spend',
       windows: [
         {
-          id: 'today' as const,
-          label: 'Today',
+          id: 'last24Hours' as const,
+          label: '24 hours',
           dollars: 0.01,
           display: '$0.01',
           status: 'exact',
