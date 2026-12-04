@@ -36,9 +36,9 @@ import {
   RAIL_LENSES,
   pressRailLens,
   railActiveWindow,
-  railHeldLensWords,
+  railLensWords,
   railQueryActiveWindow,
-  railQueryHeldLens,
+  railQueryLenses,
   withoutRailLenses,
   type RailActiveWindow,
   type RailLens,
@@ -865,25 +865,25 @@ export function railShownCards<Card extends RailSectionCard>(
   kept: RailKept | null = null,
 ): RailClockCard<Card>[] {
   const pool: RailClockCard<Card>[] = stamp ? railClockCards(cards, at) : [...cards];
-  const lens = railQueryHeldLens(rail.query);
-  const lensWords = railHeldLensWords(rail.query);
-  if (lens === null || lensWords === null) {
+  const held = railQueryLenses(rail.query);
+  const keeping = held.filter((lens) => RAIL_KEEPING_LENSES.includes(lens));
+  if (!keeping.length || kept?.query !== rail.query) {
     return matchSessions(pool, rail.query, rail.queryContext, at);
   }
+  const window = railQueryActiveWindow(rail.query) ?? ACTIVE_HOUR;
   const rest = matchSessions(pool, withoutRailLenses(rail.query), rail.queryContext, at);
-  const matched = new Set(matchSessions(rest, lensWords, undefined, at).map((card) => card.id));
-  const still = kept && kept.query === rail.query && railKeepingQuery(rail.query) ? kept.ids : null;
-  return rest.filter(
+  const nonKeeping = held.filter((lens) => !RAIL_KEEPING_LENSES.includes(lens));
+  const eligible = matchSessions(rest, nonKeeping.map((lens) => railLensWords(lens, window)).join(' '), undefined, at);
+  const keepingWords = keeping.map((lens) => railLensWords(lens)).join(' ');
+  const matched = new Set(matchSessions(eligible, keepingWords, undefined, at).map((card) => card.id));
+  return eligible.filter(
     (card) =>
-      matched.has(card.id) ||
-      (still !== null && still.has(card.id) && !card.archived && card.runByAgent !== null && !card.runByAgent),
+      matched.has(card.id) || (kept.ids.has(card.id) && !card.archived && card.runByAgent !== null && !card.runByAgent),
   );
 }
 
-// Whether the query's lens keeps what it drew: it holds one lens whole, and that lens keeps.
 function railKeepingQuery(query: string): boolean {
-  const lens = railQueryHeldLens(query);
-  return lens !== null && RAIL_KEEPING_LENSES.includes(lens);
+  return railQueryLenses(query).some((lens) => RAIL_KEEPING_LENSES.includes(lens));
 }
 
 // What the rail keeps after a draw of `shown` under this query, for the next `railShownCards`
@@ -914,7 +914,11 @@ export function railHeadCounts(
   const activeWindow = railActiveCountWindow(rail.query, chosenWindow);
   const byRest = new Map<string, RailCounts>();
   const countsFor = (lens: RailLens): RailCounts => {
-    const rest = withoutRailLenses(pressRailLens(rail.query, lens, activeWindow));
+    // Stripping after an Active release can treat a second typed window as the newly held lens.
+    const rest =
+      lens === 'active'
+        ? railActiveRest(rail.query, activeWindow)
+        : withoutRailLenses(pressRailLens(rail.query, lens, activeWindow));
     let counts = byRest.get(rest);
     if (!counts) {
       counts = railCountsInRest(
@@ -997,6 +1001,8 @@ export interface RailCountWords {
   unreadHint: string;
   inputHint: string;
   pressedHint: string;
+  addHint: string;
+  removeHint: string;
   // The parts of the Active window phrase, such as "in the last 6 hours" or "today".
   activeWithin: string;
   activeHour: string;
@@ -1087,19 +1093,14 @@ export interface RailCountButton {
   pressed: boolean;
   name: string;
   hint: string;
-}
-
-// A count is pressed when the query contains its complete lens and no other complete lens, regardless of query source.
-export function railCountPressed(kind: RailCountKind, lens: RailHeadLens): boolean {
-  return railQueryHeldLens(lens.query) === kind;
+  hintDescription?: string;
 }
 
 // Configured shortcuts draw while selected or while their scoped session count is positive.
 // An unselected Active hides at a count of 0, and its caret hides with it. A selected Active stays drawn at 0 like every other lens.
 // Before the catalog supplies counts, only a selected shortcut draws, without a figure, so a restored selection stays clearable.
 // Naming holds their counts and disables presses. Active adds its scoped cache information.
-// The Active label stays "Active" at every window. Its accessible name names the window. Its hint
-// names the window until the count is pressed, and then reads the pressed hint.
+// The Active label stays "Active" at every window. Its accessible name names the window.
 export function railCountButtons(
   counts: RailCounts | null,
   lens: RailHeadLens,
@@ -1107,6 +1108,7 @@ export function railCountButtons(
   headLenses: readonly RailLens[] = DEFAULT_RAIL_QUICK_FILTERS,
   chosenWindow: ActiveWindow = ACTIVE_HOUR,
 ): RailCountButton[] {
+  const held = railQueryLenses(lens.query);
   const within = railActiveWindowPhrase(railActiveCountWindow(lens.query, chosenWindow), words);
   const hints: Record<RailCountKind, string> = {
     running: words.runningHint,
@@ -1121,11 +1123,19 @@ export function railCountButtons(
     input: words.input,
   };
   return RAIL_LENSES.filter(
-    (kind) => headLenses.includes(kind) && ((counts?.[kind] ?? 0) > 0 || railCountPressed(kind, lens)),
+    (kind) => headLenses.includes(kind) && ((counts?.[kind] ?? 0) > 0 || held.includes(kind)),
   ).map((kind) => {
     const count = counts?.[kind];
     const figure = count === undefined ? '' : count.toLocaleString('en-US');
-    const pressed = railCountPressed(kind, lens);
+    const pressed = held.includes(kind);
+    const hintDescription = !pressed && held.length ? words.addHint : undefined;
+    const hint = pressed
+      ? held.length > 1
+        ? `${words.removeHint} ${named[kind]}`
+        : words.pressedHint
+      : hintDescription
+        ? `${hints[kind]}. ${hintDescription}`
+        : hints[kind];
     const cacheState: RailCacheState | null =
       kind !== 'active' || !counts ? null : counts.expiring > 0 ? 'nearly-gone' : counts.warm > 0 ? 'warm' : null;
     const cacheDetail =
@@ -1148,7 +1158,8 @@ export function railCountButtons(
         count === undefined
           ? named[kind]
           : `${named[kind]}, ${figure} ${count === 1 ? words.session : words.sessions}${cacheDetail ? `. ${cacheDetail}` : ''}`,
-      hint: pressed ? words.pressedHint : hints[kind],
+      hint,
+      ...(hintDescription ? { hintDescription } : {}),
     };
   });
 }
@@ -1190,9 +1201,9 @@ export interface RailNarrowToValue {
 
 // All clears the current status lens. Every lens remains selectable without matches.
 export function railNarrowToRow(query: string, words: Readonly<Record<'all' | RailLens, string>>): RailNarrowToValue[] {
-  const held = railQueryHeldLens(query);
+  const held = railQueryLenses(query);
   return (['all', ...RAIL_LENSES] as const).map((value) => {
-    const checked = value === 'all' ? held === null : held === value;
+    const checked = value === 'all' ? held.length === 0 : held.length === 1 && held[0] === value;
     return {
       value,
       control: `raillens:${value}`,

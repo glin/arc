@@ -3,7 +3,7 @@
 // A saved rail filter narrows every existing section in place. It does not claim a
 // session or create a section, which keeps it separate from SavedView.
 
-import { labelKey } from './labels.ts';
+import { LABEL_NAME_LIMIT, labelKey } from './labels.ts';
 import { normalizeRailSort, type RailSort } from './rail-sort.ts';
 import {
   ACTIVE_HOUR,
@@ -14,15 +14,15 @@ import {
   queryTokens,
   quoteQueryValue,
   sameQueryTerms,
+  sessionOrOperandStarts,
   type ActiveWindow,
   type FilterTerm,
   type QueryToken,
 } from './session-query.ts';
 import { cleanName } from './text.ts';
-import { VIEW_NAME_LIMIT, VIEW_QUERY_LIMIT } from './views.ts';
 
-export const RAIL_FILTER_NAME_LIMIT = VIEW_NAME_LIMIT;
-export const RAIL_FILTER_QUERY_LIMIT = VIEW_QUERY_LIMIT;
+export const RAIL_FILTER_NAME_LIMIT = LABEL_NAME_LIMIT;
+export const RAIL_FILTER_QUERY_LIMIT = 200;
 export const ALL_RAIL_FILTER_ID = 'all';
 // The saved filter id a build before rail lenses wrote while the rail sat on the Needs you
 // lens. No saved filter may take it, so a stored panel state that names it reads as All
@@ -82,19 +82,20 @@ export function railLensWords(lens: RailLens, window: ActiveWindow = ACTIVE_HOUR
 // Unread and Needs input retain sessions until the query changes. Running and Active retain no departed sessions.
 export const RAIL_KEEPING_LENSES: readonly RailLens[] = ['unread', 'input'];
 
-// The longest query the rail stores and reads back. The box takes at most
-// RAIL_FILTER_QUERY_LIMIT typed characters, and a lens press or a stored lens writes its words in
-// front of them, so the stored limit holds the longest lens's words and the space after them as
-// well. A press or a fold then never cuts a word the reader wrote. The older build's Needs you
-// words count among them, so a query that build stored reads back whole.
+function railLensPositiveWord(lens: RailLens, window: ActiveWindow = ACTIVE_HOUR): string {
+  return railLensWords(lens, window).split(' ')[0];
+}
+
+// A stored query has room for a full typed query, all four lenses, and the retired Needs you word.
 export const RAIL_FILTER_STORED_QUERY_LIMIT =
   RAIL_FILTER_QUERY_LIMIT +
-  Math.max(
-    OLD_NEEDS_YOU_WORDS.length,
-    ...RAIL_LENSES.map((lens) => RAIL_LENS_WORDS[lens].length),
-    ...RAIL_ACTIVE_WINDOWS.map((choice) => railLensWords('active', railActiveWindow(choice)).length),
-  ) +
-  1;
+  [
+    OLD_NEEDS_YOU_WORDS.split(' ')[0],
+    ...RAIL_LENSES.filter((lens) => lens !== 'active').map((lens) => railLensPositiveWord(lens)),
+    LENS_EXCLUSIONS,
+  ].join(' ').length +
+  Math.max(...RAIL_ACTIVE_WINDOWS.map((choice) => railLensPositiveWord('active', railActiveWindow(choice)).length)) +
+  2;
 
 export function isRailLens(raw: unknown): raw is RailLens {
   return RAIL_LENSES.includes(raw as RailLens);
@@ -280,48 +281,36 @@ function termActiveWindow(term: FilterTerm): ActiveWindow | null {
   return term.field === 'active' ? (term.activeWindow ?? null) : null;
 }
 
-// One query word as the parser reads it, sign included, or null for a word that is not a
-// single term, such as a `find:` word.
-function termKey(word: string): string | null {
-  const { terms } = parseSessionQuery(word);
-  if (terms.length !== 1) {
-    return null;
-  }
-  const [term] = terms;
-  if (termActiveWindow(term)) {
-    return ACTIVE_WINDOW_KEY;
-  }
-  return `${term.negated === true ? '-' : ''}${term.field}:${term.needle}`;
-}
-
-// Each word of a query, as written, beside the term key the parser reads from it.
-function queryWords(query: string): { text: string; key: string | null }[] {
+// Keep OR operands in the query so a lens edit cannot change which session selectors it joins.
+function queryWords(query: string) {
+  const operands = sessionOrOperandStarts(query);
   return queryTokens(query).map((token) => {
     const text = query.slice(token.start, token.end);
-    return { text, key: termKey(text) };
+    const terms = operands.has(token.start) ? [] : parseSessionQuery(text).terms;
+    const term = terms.length === 1 ? terms[0] : null;
+    const window = term ? termActiveWindow(term) : null;
+    const key = window ? ACTIVE_WINDOW_KEY : term ? `${term.negated ? '-' : ''}${term.field}:${term.needle}` : null;
+    return { ...token, text, key, window };
   });
 }
 
 // Whether the query holds every word of this lens, in any order and beside any other words.
 export function railQueryHoldsLens(query: string, lens: RailLens): boolean {
-  const held = new Set(queryWords(query).map((word) => word.key));
-  return queryWords(RAIL_LENS_WORDS[lens]).every((word) => held.has(word.key));
+  return railQueryLenses(query).includes(lens);
 }
 
-// Every lens the query holds whole, in RAIL_LENSES order. A press leaves at most one, and a
-// reader can still type the words of two.
+// Every lens the query holds whole, in RAIL_LENSES order.
 export function railQueryLenses(query: string): RailLens[] {
-  const held = new Set(queryWords(query).map((word) => word.key));
-  return RAIL_LENSES.filter((lens) => railLensKeys(lens).every((key) => held.has(key)));
+  return heldRailLenses(queryWords(query)).map(({ lens }) => lens);
 }
 
-// The one lens the query holds whole, beside any other words, or null. The Filter row checks
-// it and the head row draws its count pressed. No press writes two lenses, so a query that holds two
-// whole was typed or stored by an older build. It holds no lens and keeps the meaning the
-// grammar gives it.
-export function railQueryHeldLens(query: string): RailLens | null {
-  const lenses = railQueryLenses(query);
-  return lenses.length === 1 ? lenses[0] : null;
+function heldRailLenses(words: ReturnType<typeof queryWords>) {
+  const firstByKey = new Map(words.map((word) => [word.key, word] as const).reverse());
+  return RAIL_LENSES.flatMap((lens) => {
+    const keys = railLensKeys(lens);
+    const positive = firstByKey.get(keys[0]);
+    return positive && keys.slice(1).every((key) => firstByKey.has(key)) ? [{ lens, positive, keys }] : [];
+  });
 }
 
 // The lens the query holds and nothing else, in any order, or null. The funnel names the rail
@@ -344,13 +333,7 @@ export function railQueryLens(query: string): RailLens | null {
 // The window of the Active lens the query holds, or null when it holds no Active lens. A query
 // holding two Active words reads the first.
 export function railQueryActiveWindow(query: string): ActiveWindow | null {
-  return railQueryHeldLens(query) === 'active' ? firstActiveWindow(query) : null;
-}
-
-// The words of the lens the query holds, at the window the query holds them.
-export function railHeldLensWords(query: string): string | null {
-  const lens = railQueryHeldLens(query);
-  return lens === null ? null : railLensWords(lens, railQueryActiveWindow(query) ?? ACTIVE_HOUR);
+  return heldRailLenses(queryWords(query)).find(({ lens }) => lens === 'active')?.positive.window ?? null;
 }
 
 function railLensKeys(lens: RailLens): (string | null)[] {
@@ -365,47 +348,48 @@ function withoutWords(query: string, drop: ReadonlySet<string | null>): string {
     .join(' ');
 }
 
-// The words that make up the one lens the query holds whole, wherever they stand. An Active word
-// at a window other than the lens's window is not one of them, so `is:active` beside `active:6h`
-// stays and still keeps only the last hour. A query that holds no lens, or two whole, has none.
-export function railHeldLensTokens(query: string): QueryToken[] {
-  const held = railQueryHeldLens(query);
-  if (held === null) {
-    return [];
-  }
-  const lensKeys = new Set(railLensKeys(held));
-  const lensWindow = held === 'active' ? railQueryActiveWindow(query) : null;
-  return queryTokens(query).filter((token) => {
-    const text = query.slice(token.start, token.end);
-    const key = termKey(text);
-    if (key === null || !lensKeys.has(key)) {
-      return false;
-    }
-    if (key !== ACTIVE_WINDOW_KEY || lensWindow === null) {
-      return true;
-    }
-    const window = termActiveWindow(parseSessionQuery(text).terms[0]);
-    return window === null || activeWindowValue(window) === activeWindowValue(lensWindow);
+// The positive word places each lens term in the filter box. A combination shares the exclusions,
+// so its individual terms cover only positive words. Other Active windows stay typed.
+export function railHeldLensTerms(query: string) {
+  const words = queryWords(query);
+  const held = heldRailLenses(words);
+  const terms = held.map(({ lens, positive, keys }) => {
+    const termKeys = held.length === 1 ? keys : [positive.key];
+    const window = positive.window;
+    const covers = words.filter(
+      (word) =>
+        termKeys.includes(word.key) &&
+        (!word.window || (window && activeWindowValue(word.window) === activeWindowValue(window))),
+    );
+    return { lens, positive, covers, window };
   });
+  const covered = terms.flatMap(({ covers }) => covers);
+  if (held.length > 1) {
+    const exclusions = held[0].keys.slice(1);
+    covered.push(...words.filter((word) => exclusions.includes(word.key)));
+  }
+  return { terms, covered };
 }
 
-// The query without the words of the one lens it holds whole. A query that holds no lens, or
-// two lenses whole, comes back as it was.
-export function withoutRailLenses(query: string): string {
-  if (railQueryHeldLens(query) === null) {
+function withoutTokens(query: string, tokens: readonly QueryToken[]): string {
+  if (!tokens.length) {
     return query;
   }
-  const lensWords = new Set(railHeldLensTokens(query).map((token) => token.start));
+  const drop = new Set(tokens.map((token) => token.start));
   return queryTokens(query)
-    .filter((token) => !lensWords.has(token.start))
+    .filter((token) => !drop.has(token.start))
     .map((token) => query.slice(token.start, token.end))
     .join(' ');
 }
 
+// The query without the words of its held lenses.
+export function withoutRailLenses(query: string): string {
+  return withoutTokens(query, railHeldLensTerms(query).covered);
+}
+
 // The window of the query's first positive Active word, or null when it holds none.
 function firstActiveWindow(query: string): ActiveWindow | null {
-  const word = queryWords(query).find((each) => each.key === ACTIVE_WINDOW_KEY);
-  return word ? termActiveWindow(parseSessionQuery(word.text).terms[0]) : null;
+  return queryWords(query).find((word) => word.window)?.window ?? null;
 }
 
 // The query with every word of this lens. The missing words lead, and every word the query
@@ -430,39 +414,46 @@ export function withRailLens(query: string, lens: RailLens | null, window: Activ
     return withoutWords(query, new Set(railQueryLenses(query).flatMap((held) => railLensKeys(held))));
   }
   // A held Active lens keeps its own window. Choosing a window moves it.
-  if (lens === 'active' && railQueryHeldLens(query) === 'active') {
-    return query;
-  }
-  const written = withRailLensWords(query, lens, window);
+  const heldWindow = lens === 'active' ? railQueryActiveWindow(query) : null;
+  const written = heldWindow ? query : withRailLensWords(query, lens, window);
   const keep = new Set(railLensKeys(lens));
   const drop = new Set(
     railQueryLenses(written)
       .filter((other) => other !== lens)
-      .flatMap((other) => railLensKeys(other))
+      .flatMap(railLensKeys)
       .filter((key) => !keep.has(key)),
   );
   return drop.size ? withoutWords(written, drop) : written;
 }
 
-// What a count press writes. A press on the lens the query holds removes its words, and a press
-// on any other lens sets it in place of any other. Every other word stays.
-// An Active press writes the reader's chosen window.
-export function pressRailLens(query: string, lens: RailLens, window: ActiveWindow = ACTIVE_HOUR): string {
-  return railQueryHeldLens(query) === lens ? withoutRailLenses(query) : withRailLens(query, lens, window);
+export function removeRailLens(query: string, lens: RailLens): string {
+  const term = railHeldLensTerms(query).terms.find((term) => term.lens === lens);
+  return term ? withoutTokens(query, term.covers) : query;
 }
 
-// The query after the reader chooses another Active window. A held Active lens moves to the new
-// window, and any other query keeps its words. An Active word the reader typed at another window
-// stays.
+// A pressed button releases its lens. Shift adds to a held lens. A plain press selects one lens.
+export function pressRailLens(query: string, lens: RailLens, window: ActiveWindow = ACTIVE_HOUR, add = false): string {
+  const held = railQueryLenses(query);
+  if (held.includes(lens)) {
+    return removeRailLens(query, lens);
+  }
+  return add && held.length ? withRailLensWords(query, lens, window) : withRailLens(query, lens, window);
+}
+
+// Move the held Active lens while keeping the other lenses and any typed Active window.
 export function withRailActiveWindow(query: string, window: ActiveWindow): string {
-  return railQueryHeldLens(query) === 'active' ? withRailLens(withoutRailLenses(query), 'active', window) : query;
+  const current = railQueryActiveWindow(query);
+  if (!current || activeWindowValue(current) === activeWindowValue(window)) {
+    return query;
+  }
+  return withRailLensWords(removeRailLens(query, 'active'), 'active', window);
 }
 
-// The query an Active count at this window matches inside: the words left once the reader has
-// chosen the window and pressed Active. Only a typed Active word that names the window makes the
-// result depend on the window, because the press then takes that word as its own.
+// The Active window menu counts each window inside the words outside its held lenses.
 export function railActiveRest(query: string, window: ActiveWindow): string {
-  return withoutRailLenses(pressRailLens(withRailActiveWindow(query, window), 'active', window));
+  return railQueryHoldsLens(query, 'active')
+    ? withoutRailLenses(query)
+    : withoutRailLenses(pressRailLens(query, 'active', window));
 }
 
 // Whether one parsed term names this value, whatever sign the reader gave it.

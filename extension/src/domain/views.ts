@@ -2,18 +2,14 @@
 // The extension normalizes saved views. The browser draws and edits them.
 
 import { parseSessionQuery } from './session-query.ts';
-import { labelKey } from './labels.ts';
+import { LABEL_NAME_LIMIT, labelKey } from './labels.ts';
+import { RAIL_FILTER_STORED_QUERY_LIMIT } from './rail-filters.ts';
 import { normalizeSavedViewSort, type SavedViewSort } from './rail-sort.ts';
 import { cleanName } from './text.ts';
 
 // The longest a view's name is stored at. The same ceiling a label takes, because the two are drawn in
 // the same widths: a name on the rail's own row, and a name in a list inside a popover.
-export const VIEW_NAME_LIMIT = 40;
-
-// The longest query a view stands for. Far past any filter a reader types by hand. It
-// exists because the record comes back from storage that outlives the code that wrote it, and
-// a query of any length would be drawn on the row that names the view.
-export const VIEW_QUERY_LIMIT = 200;
+export const VIEW_NAME_LIMIT = LABEL_NAME_LIMIT;
 
 // What the editor tells the reader about the name they are typing. The one place either
 // sentence is written, so the panel holds no copy of a rule about names.
@@ -55,7 +51,7 @@ export function viewKey(name: string): string {
 // The cut runs before anything reads the grammar, which is why `viewFiles` asks
 // this first: a long query whose only term sits past the cut reaches storage with no term.
 export function viewQuery(raw: unknown): string {
-  return typeof raw === 'string' ? raw.trim().slice(0, VIEW_QUERY_LIMIT) : '';
+  return typeof raw === 'string' ? raw.trim().slice(0, RAIL_FILTER_STORED_QUERY_LIMIT) : '';
 }
 
 // Suggest the sole positive label in the query the view will store.

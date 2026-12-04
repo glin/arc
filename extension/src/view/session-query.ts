@@ -19,7 +19,7 @@ import {
   WHERE_PREFIX,
 } from '../domain/session-query.ts';
 import { labelKey } from '../domain/labels.ts';
-import { railHeldLensTokens, railQueryActiveWindow, railQueryHeldLens, type RailLens } from '../domain/rail-filters.ts';
+import { railHeldLensTerms, type RailLens } from '../domain/rail-filters.ts';
 
 export interface LabelSuggestionCount {
   name: string;
@@ -162,32 +162,30 @@ function joinsSessionTerm(left: string, right: string): boolean {
   return terms.length === 1 && terms[0].field === 'session' && !terms[0].invalid;
 }
 
-// The query as the terms the filter box draws, in query order. A held lens is one term at the
-// place of its first word. After a `find:` word, plain words are search text, as the parser reads them.
+// Draw one term for each held lens at its first positive word.
 export function railQueryTerms(query: string, words: RailTermWords): RailQueryTerm[] {
   const tokens = queryTokens(query);
   const textOf = (at: number): string => query.slice(tokens[at].start, tokens[at].end);
-  const lens = railQueryHeldLens(query);
-  const lensCovers = railHeldLensTokens(query);
-  const lensStarts = new Set(lensCovers.map((token) => token.start));
+  const held = railHeldLensTerms(query);
+  const lensStarts = new Set(held.covered.map((token) => token.start));
+  const lensTerms = new Map<number, RailQueryTerm>();
+  for (const { lens, positive, covers, window } of held.terms) {
+    lensTerms.set(positive.start, {
+      text: words.lens[lens],
+      detail: window ? activeWindowValue(window) : null,
+      name: window ? `${words.lens[lens]} ${words.windowPhrase(window)}` : words.lens[lens],
+      negated: false,
+      removable: true,
+      covers,
+    });
+  }
   const terms: RailQueryTerm[] = [];
-  let lensDrawn = false;
   let searching = false;
   for (let at = 0; at < tokens.length; at++) {
     const token = tokens[at];
     if (lensStarts.has(token.start)) {
-      if (!lensDrawn && lens !== null) {
-        lensDrawn = true;
-        const window = lens === 'active' ? railQueryActiveWindow(query) : null;
-        terms.push({
-          text: words.lens[lens],
-          detail: window ? activeWindowValue(window) : null,
-          name: window ? `${words.lens[lens]} ${words.windowPhrase(window)}` : words.lens[lens],
-          negated: false,
-          removable: true,
-          covers: lensCovers,
-        });
-      }
+      const term = lensTerms.get(token.start);
+      if (term) terms.push(term);
       continue;
     }
     if (token.prefix === FIND_PREFIX) {

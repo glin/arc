@@ -1357,6 +1357,147 @@ function activeWindowPayload(ages: readonly number[]) {
   return base;
 }
 
+test(
+  'quick filters combine by Shift press and keep focus on the button that stays pressed',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no installed browser');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      const initial = activeWindowPayload([0.1, 0.2, 2]);
+      initial.rail = initial.rail.map((row, index) => ({
+        ...row,
+        id: ['active-unread', 'active-read', 'old-unread'][index],
+        label: ['Active unread', 'Active read', 'Old unread'][index],
+        unread: index !== 1,
+        cache: index === 0 ? { expiresAt: FIXTURE_CLOCK + 60 * 60_000, nearlyGoneAt: null } : null,
+        status: index === 1 ? 'waiting' : 'done',
+        runByAgent: false,
+      }));
+      await openPage(page, initial, FIXTURE_CLOCK, { railQuickFilters: ['active', 'unread', 'input'], railFilter: '' });
+      const count = (kind: string) => page.locator(`[data-control="railcount:${kind}"]`);
+      const selected = page.locator('.railcount[aria-pressed="true"]');
+      const active = count('active');
+      const unread = count('unread');
+      const input = count('input');
+      const funnel = page.locator('[data-control="railfilters"]');
+      const focused = (kind: string) => page.locator(`[data-control="railcount:${kind}"]:focus`).waitFor();
+      const both = async () => {
+        await page.waitForFunction(() => document.querySelectorAll('.railcount[aria-pressed="true"]').length === 2);
+        assert.deepEqual(
+          await selected.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('data-control'))),
+          ['railcount:active', 'railcount:unread'],
+        );
+        assert.deepEqual(await page.locator('.railcard .railname').allTextContents(), ['Active unread']);
+      };
+      const shiftHint = CARD_ACTIONS.railCountAddHint;
+
+      await unread.press('Enter');
+      await active.focus();
+      await page.locator('#hintpop').waitFor({ state: 'visible' });
+      assert.equal(await active.getAttribute('aria-pressed'), 'false');
+      assert.equal(
+        await active
+          .and(
+            page.getByRole('button', {
+              name: 'Active in the last hour, 2 sessions. Some active sessions have a warm cache.',
+              exact: true,
+            }),
+          )
+          .count(),
+        1,
+      );
+      const description = await active.evaluate((button) =>
+        (button.getAttribute('aria-describedby') ?? '')
+          .split(' ')
+          .map((id) => document.getElementById(id)?.textContent)
+          .join(' '),
+      );
+      assert.equal(description, shiftHint);
+
+      await active.click();
+      await unread.click({ modifiers: ['Shift'] });
+      await both();
+      await unread.press('Escape');
+      await both();
+      await unread.click({ modifiers: ['Shift'] });
+      await focused('active');
+      assert.equal(await unread.getAttribute('aria-pressed'), 'false');
+
+      await unread.focus();
+      await page.keyboard.down('Shift');
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await both();
+      await focused('unread');
+      assert.equal(
+        await unread.getAttribute('data-hint'),
+        CARD_ACTIONS.railCountRemoveHint + ' ' + CARD_ACTIONS.railNarrowToValues.unread,
+      );
+      await funnel.focus();
+      await page.keyboard.up('Enter');
+      await page.keyboard.up('Shift');
+      await unread.focus();
+      await unread.press('Enter');
+      await focused('active');
+      assert.equal(await unread.getAttribute('aria-pressed'), 'false');
+
+      await unread.focus();
+      await page.keyboard.down('Shift');
+      await page.keyboard.down('Enter');
+      await both();
+      await page.keyboard.up('Shift');
+      await page.keyboard.down('Enter');
+      assert.equal(
+        await unread.getAttribute('aria-pressed'),
+        'true',
+        'repeating Enter after releasing Shift undid the press',
+      );
+      await page.keyboard.up('Enter');
+      await unread.press('Enter');
+      assert.equal(await unread.getAttribute('aria-pressed'), 'false');
+
+      await unread.press('Shift+Space');
+      await both();
+      await focused('unread');
+      const read = initial.rail.map((row) => (row.id === 'active-unread' ? { ...row, unread: false } : row));
+      await postToPage(page, railMessage(initial, read));
+      await both();
+      await pressActiveWindowCaret(page);
+      await page.locator('[data-control="railactivewindow:1h"]').click();
+      await both();
+
+      const noUnread = initial.rail.map((row) => ({ ...row, unread: false }));
+      await postToPage(page, railMessage(initial, noUnread));
+      assert.equal(await unread.locator('.railcountfig').textContent(), '0');
+      await unread.press('Shift+Enter');
+      await unread.waitFor({ state: 'detached' });
+      await focused('active');
+
+      await input.click();
+      await input.press('Enter');
+      await focused('active');
+      assert.equal(await selected.count(), 0);
+
+      await page.locator('[data-control="railsearch"]').click();
+      await page.locator('.railfilter').fill('active:4h is:unread -is:archived -is:agentrun');
+      await funnel.click();
+      assert.equal(await page.locator('[data-control^="raillens:"][aria-checked="true"]').count(), 0);
+      await page.locator('[data-control="raillens:active"]').click();
+      assert.equal(await page.locator('.railfilter').inputValue(), 'active:4h -is:archived -is:agentrun');
+      await pressActiveWindowCaret(page);
+      await page.locator('[data-control="railactivewindow:1h"]').click();
+      assert.equal(await page.locator('.railfilter').inputValue(), 'active:1h -is:archived -is:agentrun');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 async function foldEverySection(page: Page): Promise<void> {
   for (;;) {
     const open = page.locator('#rail .railfold[aria-expanded="true"]');
@@ -2223,13 +2364,20 @@ test(
         'the checked row at zero drew no figure',
       );
       await page.keyboard.press('Escape');
-      await active.click();
-      await page.waitForFunction(`!document.querySelector('[data-control="railcount:active"]')`);
-      assert.equal(
-        await page.evaluate(`document.activeElement?.dataset.control ?? null`),
-        'railfilters',
-        'clearing the held Active at zero lost focus',
-      );
+      await active.focus();
+      await page.keyboard.down('Shift');
+      await page.keyboard.down('Enter');
+      await active.waitFor({ state: 'detached' });
+      const funnel = page.locator('[data-control="railfilters"]');
+      await page.locator('[data-control="railfilters"]:focus').waitFor();
+      await page.keyboard.down('Enter');
+      assert.equal(await funnel.getAttribute('aria-expanded'), 'false', 'repeating Enter over the funnel opened View');
+      await page.keyboard.up('Shift');
+      await page.keyboard.down('Enter');
+      assert.equal(await funnel.getAttribute('aria-expanded'), 'false', 'releasing Shift let Enter open View');
+      await page.keyboard.up('Enter');
+      await page.keyboard.press('Enter');
+      await page.locator('#railfilterpop').waitFor({ state: 'visible' });
       const second = await browser.newPage();
       second.on('pageerror', (error) => failures.push(String(error)));
       await openPage(second, activeWindowPayload([5, 6, 7]), FIXTURE_CLOCK, held);
