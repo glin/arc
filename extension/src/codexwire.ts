@@ -6,6 +6,7 @@ import { promptToken } from './domain/composer-editing';
 import { compareVersion, parseVersion } from './domain/version';
 import { canonicalToolPath } from './toolownership';
 import { CODEX_COMMANDS } from './domain/codex-commands';
+import { usageAccountKey, usageIdentityHash } from './usageaccount';
 import {
   codexRawSkills,
   codexSkillConfigurationRefusal,
@@ -105,6 +106,12 @@ export interface ClientInfo {
   name: string;
   title: string;
   version: string;
+}
+
+interface CodexUsageAccount {
+  supported: boolean;
+  key: string | null;
+  workspace: string | null;
 }
 
 export interface CodexWireOptions {
@@ -1394,28 +1401,35 @@ export class CodexWire {
     await this.request('turn/interrupt', { threadId: pending.threadId, turnId });
   }
 
-  private usageEligibility: Promise<boolean> | null = null;
+  private usageDiscovery: Promise<CodexUsageAccount> | null = null;
 
-  async usageSupported(rediscover = false): Promise<boolean> {
-    if (rediscover || !this.usageEligibility) {
-      const discovery = this.request('account/read', { refreshToken: false }).then(
-        (answer) => obj(answer.account)?.type !== 'amazonBedrock',
-      );
-      this.usageEligibility = discovery;
+  usageAccount(rediscover = false, refreshToken = false): Promise<CodexUsageAccount> {
+    if (rediscover || !this.usageDiscovery) {
+      const discovery = this.request('account/read', { refreshToken }).then((answer) => {
+        const workspace = obj(answer.workspaceRouting)?.chatgptAccountId;
+        return {
+          supported: obj(answer.account)?.type !== 'amazonBedrock',
+          key: usageAccountKey(workspace, answer.userId),
+          workspace: typeof workspace === 'string' && workspace ? usageIdentityHash(workspace) : null,
+        };
+      });
+      this.usageDiscovery = discovery;
       void discovery.catch(() => {
-        if (this.usageEligibility === discovery) this.usageEligibility = null;
+        if (this.usageDiscovery === discovery) this.usageDiscovery = null;
       });
     }
-    return this.usageEligibility;
+    return this.usageDiscovery;
+  }
+
+  async usageSupported(rediscover = false): Promise<boolean> {
+    return (await this.usageAccount(rediscover)).supported;
   }
 
   // What the reader's account has left. The server answers this on a bare handshake, with
   // no thread started and no prompt sent, so asking it costs no model tokens.
   async rateLimits(refreshAuthentication = false): Promise<Json> {
     if (!(await this.usageSupported())) return {};
-    if (refreshAuthentication) {
-      await this.request('account/read', { refreshToken: true });
-    }
+    if (refreshAuthentication) await this.usageAccount(true, true);
     return await this.request('account/rateLimits/read', {});
   }
 
@@ -1592,7 +1606,7 @@ export class CodexWire {
     try {
       parsed = JSON.parse(text);
     } catch {
-      this.emit({ kind: 'error', message: `unreadable line from the agent: ${text.slice(0, 200)}` });
+      this.emit({ kind: 'error', message: 'The agent returned an unreadable response.' });
       return;
     }
     const message = obj(parsed);

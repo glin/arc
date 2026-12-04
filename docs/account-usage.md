@@ -24,6 +24,18 @@ Named Codex model buckets never replace account figures. Both usage faces omit t
 
 Claude's unnamed `seven_day_overage_included` bucket is omitted. Named account-response model limits remain available. The rate limit tier of the local Claude profile tells the Max plan from the Ultra plan. Arc applies the tier only to the popover heading. Saved readings and usage history keep the reported plan. Arc shows no usage multiplier. `usagePlanLabel` owns plan spelling.
 
+## Login changes
+
+The bar shows figures for the window's login. Arc resolves each window's configuration folder against its first workspace folder. A child resolves its folder against its own working directory at launch. An unset or empty override names the default login. An explicit path to the default folder names a separate login.
+
+Arc binds each Claude child to its opening account when both profile reads agree. Arc asks each Codex child for its opening account and holds live events until it answers. A Codex usage read checks the login again.
+
+A confirmed account key admits figures from any configuration folder with the same key. When Arc cannot identify the window's Claude login, it admits unidentified Claude readings from the window's configuration folder. An unidentified reading stays in its window. Read again reports when it finds no figures for the current login.
+
+Arc restores saved usage after it confirms the matching account key. A parsed Claude profile with different identity or no signed-in account clears its figures. The same update shows the new plan heading when the profile identifies the plan. A failed, incomplete, or oversized profile read leaves the key and figures in place.
+
+A Codex login file change clears the failed-read mark and account exclusion. Arc starts one idle read when the window already has Codex figures or a Codex key. The figures stay while Arc checks the login. A different or missing key from the account check clears the figures. Arc discards a limits answer without an account id and keeps the confirmed key and figures.
+
 ## Refresh contracts
 
 The usage popover ignores null focus destinations and redundant focus entry. Preact can remove the focused refresh button during rendering. Redrawing in that focusout handler can retain stale busy content. Outside presses clear both hovered and pinned state.

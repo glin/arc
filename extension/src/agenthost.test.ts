@@ -1,3 +1,4 @@
+import { readClaudeAccountKey } from './claudeprofile';
 import { afterEach, onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert';
 import { CONTEXT_FRAME_BYTES, contextFrameId } from './contextframe';
@@ -151,7 +152,8 @@ import {
   newSessionDraft,
   withSessionSettings,
 } from './composerview.ts';
-import { USAGE_FRESH_MS, UsageBook, usageBar } from './usageview.ts';
+import { usageConfig, usageAccountKey } from './usageaccount';
+import { USAGE_FRESH_MS, UsageBook, limitReading, usageBar } from './usageview.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { tempDir } from './temproot.ts';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
@@ -1478,8 +1480,8 @@ class FakeChild implements ChildLike {
 
   // Answer the first JSON-RPC request for the named method, even when later requests have been sent.
 
-  replyTo(method: string, result: unknown): void {
-    const found = this.sent().find((m) => m.method === method && typeof m.id === 'number');
+  replyTo(method: string, result: unknown, index = 0): void {
+    const found = this.sent().filter((m) => m.method === method && typeof m.id === 'number')[index];
     if (!found) throw new Error(`nothing asked ${method}`);
     this.say(JSON.stringify({ id: found.id, result }) + '\n');
   }
@@ -1574,6 +1576,7 @@ function fakeHost(
   now?: () => number,
   lifecycle: {
     recovery?: QuestionRecovery;
+    readClaudeAccount?: import('./agenthost').HostOptions['readClaudeAccount'];
     onRecoveryFailure?: () => void;
     idleDurationMs?: number;
     timer?: AgentHostTimer;
@@ -1603,6 +1606,7 @@ function fakeHost(
     openingDeadlineMs,
     now,
     recovery: lifecycle.recovery,
+    readClaudeAccount: lifecycle.readClaudeAccount ?? (() => null),
     onRecoveryFailure: lifecycle.onRecoveryFailure,
     onNativeObservation: lifecycle.onNativeObservation,
     idleDurationMs: lifecycle.idleDurationMs ?? 60_000,
@@ -2297,6 +2301,7 @@ test('a listener told a session is ready can read its commands off it there and 
     onStateChange: () => undefined,
   });
   const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
+  await vi.waitFor(() => assert.equal(children.length, 1));
   children[0].answerHandshake([{ name: 'compact', description: 'Compact', argumentHint: '' }]);
   await starting;
   assert.deepEqual(
@@ -5696,11 +5701,8 @@ test('a live Codex session replaces its commands after a skill change', async ()
   const session = await starting;
 
   child.say(JSON.stringify({ method: 'skills/changed', params: {} }) + '\n');
-  assert.deepEqual(child.sent().at(-1), {
-    id: 4,
-    method: 'skills/list',
-    params: { cwds: [WS], forceReload: true },
-  });
+  assert.equal(child.sent().at(-1)?.method, 'skills/list');
+  assert.deepEqual(child.sent().at(-1)?.params, { cwds: [WS], forceReload: true });
   child.reply({
     data: [{ cwd: WS, skills: [{ name: 'summarize', description: 'Summarize the text' }] }],
   });
@@ -6056,7 +6058,7 @@ test('a rejected Codex skill list does not stop the session from opening', async
   await tick();
   child.replyError(-32601, 'Method not found');
   await tick();
-  assert.equal(child.sent()[3].method, 'thread/start');
+  assert.equal(child.sent().at(-1)?.method, 'thread/start');
   child.reply({ thread: { id: 'thread-7' } });
   const session = await opening;
   assert.deepEqual(
@@ -7088,11 +7090,20 @@ test('an ask left open when the turn ends is dropped, not left waiting on the re
 
 function idleProbe(plan: AgentPlan): { children: FakeChild[]; answers: Promise<IdleAnswers> } {
   const children: FakeChild[] = [];
-  const answers = askIdle(plan, () => {
-    const child = new FakeChild();
-    children.push(child);
-    return child;
-  });
+  const answers = askIdle(
+    plan,
+    () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    { readClaudeAccount: () => null },
+  );
   return { children, answers };
 }
 
@@ -7151,7 +7162,7 @@ test('an explicit limits refresh reaches the running agent driver', async () => 
     () => {},
   );
   await session.start();
-  assert.deepEqual(await session.rateLimits(true), reading);
+  assert.deepEqual((await session.rateLimits(true)).reading, reading);
   assert.equal(refreshAuthentication, true);
   const disposing = session.dispose();
   child.exit(0);
@@ -7995,6 +8006,7 @@ test('a reused Claude child keeps its billing label after the host environment c
     vi.stubEnv('ARC_CLAUDE_BILLING_LABEL', 'claude-vscode');
     const plan = claudePlan(CLAUDE, { cwd: WS, sessionId: 'draft' });
     const opening = host.session('draft', plan);
+    await vi.waitFor(() => assert.equal(children.length, 1));
     children[0].answerHandshake();
     const first = await opening;
     vi.stubEnv('ARC_CLAUDE_BILLING_LABEL', 'omit');
@@ -8288,6 +8300,388 @@ test(
   },
 );
 
+function claudeUsageFixture() {
+  const cwd = tempDir('usage-login-');
+  const config = path.join(cwd, 'config');
+  fs.mkdirSync(config);
+  const file = path.join(config, '.claude.json');
+  const launch = { ...CLAUDE, env: { CLAUDE_CONFIG_DIR: 'config' } };
+  const switchLogin = (person: string) =>
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        oauthAccount: { accountUuid: person, organizationUuid: 'fixture-org' },
+      }),
+    );
+  return { config, cwd, launch, switchLogin };
+}
+
+test('an opening Claude login switch leaves the child without an account key', async () => {
+  const fixture = claudeUsageFixture();
+  fixture.switchLogin('fixture-a');
+  const child = new FakeChild();
+  let spawned = false;
+  const session = new AgentSession(
+    'opening',
+    claudeIdlePlan(fixture.launch, fixture.cwd),
+    () => {
+      spawned = true;
+      return child;
+    },
+    () => {},
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readClaudeAccountKey,
+  );
+  const start = session.start();
+  assert.equal(spawned, false);
+  await vi.waitFor(() => assert.equal(spawned, true));
+  fixture.switchLogin('fixture-b');
+  child.answerHandshake();
+  await start;
+  assert.equal((await session.usageIdentity()).key, null);
+  child.exit(0);
+});
+
+test('a login switch rejects the old child on every usage path and Read again reports no figures', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-08-28T01:00:00Z'));
+  const fixture = claudeUsageFixture();
+  fixture.switchLogin('fixture-a');
+  const plan = claudeIdlePlan(fixture.launch, fixture.cwd);
+  const folder = usageConfig('claude', fixture.cwd, plan.env).folder;
+  const book = new UsageBook([], undefined, { claude: folder });
+  const a = usageAccountKey('fixture-a', 'fixture-org');
+  const b = usageAccountKey('fixture-b', 'fixture-org');
+  book.setAccount('claude', a);
+  const states: import('./view/usage').UsageRefresh[] = [];
+  const reads = new UsageReadQueue((state) => states.push(state));
+  const liveResults: boolean[] = [];
+  const host = fakeHost(undefined, Date.now, {
+    readClaudeAccount: readClaudeAccountKey,
+    onEvent: ({ event, usageSource }) => {
+      if (event.kind === 'rateLimit') {
+        liveResults.push(
+          book.admit('claude', event.usageAccount, limitReading(event.limit, event.usageReadAt), usageSource),
+        );
+      }
+    },
+  });
+  try {
+    const opening = host.host.session('usage-session', plan);
+    await vi.waitFor(() => assert.equal(host.children.length, 1));
+    const child = host.children[0];
+    child.answerHandshake();
+    const session = await opening;
+    await session.usageIdentity();
+    const event = () =>
+      child.say(
+        JSON.stringify({
+          type: 'rate_limit_event',
+          rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1787924682, status: 'allowed' },
+        }) + '\n',
+      );
+    event();
+    assert.equal(usageBar(book.usages(), Date.now())?.groups[0].lines[0].percent, 42);
+    let idleResult: ReturnType<UsageBook['finishRead']> | undefined;
+    const idle = new FakeChild();
+    let idleStarted = false;
+    const answer = askIdle(
+      plan,
+      () => {
+        idleStarted = true;
+        return idle;
+      },
+      undefined,
+      (reading, failure, account) => {
+        idleResult = book.finishRead('claude', { account, reading }, 0, failure);
+      },
+    );
+    await vi.waitFor(() => assert.equal(idleStarted, true));
+    idle.answerHandshake();
+    await vi.waitFor(() =>
+      assert.ok(idle.sent().some((message) => (message.request as { subtype?: string })?.subtype === 'get_usage')),
+    );
+    fixture.switchLogin('fixture-b');
+    book.setAccount('claude', b);
+    event();
+    const afterLive = book.bar(Date.now());
+    const figures = {
+      subscription_type: 'max',
+      rate_limits_available: true,
+      rate_limits: { five_hour: { utilization: 42, resets_at: '2026-08-28T08:59:59.500Z' } },
+    };
+    const attempt = reads.begin(['claude'])!;
+    const direct = reads.run(
+      'claude',
+      true,
+      async (_force, operation) => {
+        reads.reading('claude', attempt, operation);
+        const value = await session.rateLimits(true);
+        const result = book.finishRead('claude', value, session.usageSource);
+        reads.result('claude', attempt, result.phase, result.detail, operation);
+      },
+      '',
+      attempt,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    child.answerControl('get_usage', figures);
+    idle.answerControl('get_usage', figures);
+    idle.answerControl('list_models', { models: [] });
+    await Promise.all([direct, answer]);
+    assert.deepEqual(
+      {
+        admissions: liveResults,
+        liveFigures: afterLive?.groups[0].lines.map(({ percent }) => percent) ?? [],
+        finalFigures: book.bar(Date.now())?.groups[0].lines.map(({ percent }) => percent) ?? [],
+        idle: idleResult?.phase,
+        refresh: states.at(-1)?.agents.claude,
+      },
+      {
+        admissions: [true, false],
+        liveFigures: [],
+        finalFigures: [],
+        idle: 'empty',
+        refresh: { phase: 'empty', detail: 'No usage figures were found for this login.' },
+      },
+    );
+    idle.exit(0);
+    child.exit(0);
+  } finally {
+    reads.dispose();
+    vi.useRealTimers();
+  }
+});
+
+const LOGIN_FIXTURE = {
+  account: { type: 'chatgpt' },
+  workspaceRouting: { chatgptAccountId: 'fixture-workspace' },
+  userId: 'fixture-person',
+};
+
+test('a Codex live rate limit waits for the opening login reply', async () => {
+  const child = new FakeChild();
+  const views: ReturnType<typeof usageBar>[] = [];
+  const key = usageAccountKey('fixture-workspace', 'fixture-person');
+  const env = { CODEX_HOME: tempDir('codex-usage-launch-') };
+  const plan = codexIdlePlan({ ...CODEX, env }, { cwd: WS, clientInfo: CODEX_CLIENT, discoverCommands: false });
+  const book = new UsageBook([], undefined, { codex: usageConfig('codex', WS, env).folder });
+  book.setAccount('codex', key);
+  const session = new AgentSession(
+    'codex',
+    plan,
+    () => child,
+    (event) => {
+      if (event.kind === 'rateLimit') {
+        book.admit('codex', event.usageAccount, limitReading(event.limit, event.usageReadAt));
+        views.push(book.bar(event.usageReadAt));
+      }
+    },
+    () => {},
+  );
+  const start = session.start();
+  child.reply({ userAgent: 'codex' });
+  await start;
+  child.say(
+    JSON.stringify({
+      method: 'account/rateLimits/updated',
+      params: { rateLimits: { primary: { usedPercent: 37, windowDurationMins: 300 } } },
+    }) + '\n',
+  );
+  assert.deepEqual(views, []);
+  child.replyTo('account/read', LOGIN_FIXTURE);
+  await session.usageIdentity();
+  assert.equal(views.length, 1);
+  assert.equal(views[0]?.groups[0].lines[0].percent, 37);
+  child.exit(0);
+});
+
+test('an opening Bedrock Codex child can rediscover support', async () => {
+  const child = new FakeChild();
+  const plan = codexIdlePlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT, discoverCommands: false });
+  const session = new AgentSession(
+    'codex',
+    plan,
+    () => child,
+    () => {},
+    () => {},
+  );
+  const opened = session.start();
+  child.reply({ userAgent: 'codex' });
+  await opened;
+  child.replyTo('account/read', { account: { type: 'amazonBedrock' } });
+  await session.usageIdentity();
+  const discover = session.usageSupported(true);
+  try {
+    await vi.waitFor(() => assert.equal(child.sent().filter((message) => message.method === 'account/read').length, 2));
+    child.replyTo('account/read', LOGIN_FIXTURE, 1);
+    assert.equal(await discover, true);
+  } finally {
+    child.exit(0);
+  }
+});
+
+test.each([false, true])(
+  'a child cannot publish later Codex events after contradictory identity, missing = %s',
+  async (missing) => {
+    const child = new FakeChild();
+    const plan = codexIdlePlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT, discoverCommands: false });
+    const folder = usageConfig('codex', WS, plan.env).folder;
+    const key = usageAccountKey('fixture-workspace', 'fixture-person');
+    const book = new UsageBook([], undefined, { codex: folder });
+    book.setAccount('codex', key);
+    const session = new AgentSession(
+      'codex',
+      plan,
+      () => child,
+      (event) => {
+        if (event.kind === 'rateLimit')
+          book.admit('codex', event.usageAccount, limitReading(event.limit, event.usageReadAt));
+      },
+      () => {},
+    );
+    const opened = session.start();
+    child.reply({ userAgent: 'codex' });
+    await opened;
+    child.replyTo('account/read', LOGIN_FIXTURE);
+    await session.usageIdentity();
+    try {
+      const read = session.rateLimits();
+      await vi.waitFor(() =>
+        assert.equal(child.sent().filter((message) => message.method === 'account/read').length, 2),
+      );
+      child.replyTo(
+        'account/read',
+        missing ? { account: { type: 'chatgpt' } } : { ...LOGIN_FIXTURE, userId: 'fixture-other' },
+        1,
+      );
+      assert.equal((await read).reading, null);
+      book.setAccount('codex', null);
+      book.setAccount('codex', key);
+      child.say(
+        JSON.stringify({
+          method: 'account/rateLimits/updated',
+          params: { rateLimits: { primary: { usedPercent: 37, windowDurationMins: 300 } } },
+        }) + '\n',
+      );
+      assert.deepEqual(book.usages(), []);
+    } finally {
+      child.exit(0);
+    }
+  },
+);
+
+test('a truncated Codex account reply leaves no identity in the session error', async () => {
+  const child = new FakeChild();
+  const plan = codexIdlePlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT, discoverCommands: false });
+  const errors: string[] = [];
+  const session = new AgentSession(
+    'codex',
+    plan,
+    () => child,
+    (event) => {
+      if (event.kind === 'error') errors.push(event.message);
+    },
+    () => {},
+  );
+  const opened = session.start();
+  child.reply({ userAgent: 'codex' });
+  await opened;
+  const request = child.sent().find((message) => message.method === 'account/read')!;
+  const email = ['fixture', 'example.invalid'].join('@');
+  try {
+    child.say('{"id":' + request.id + ',"result":{"account":{"email":' + JSON.stringify(email) + '\n');
+    assert.equal(JSON.stringify({ errors, error: session.state().lastError }).includes(email), false);
+    assert.ok(
+      errors.includes('The agent returned an unreadable response.') ||
+        session.state().lastError === 'The agent returned an unreadable response.',
+    );
+  } finally {
+    child.exit(0);
+  }
+});
+
+test('a Claude command-only child opens without sampling its profile', async () => {
+  const fixture = claudeUsageFixture();
+  const child = new FakeChild();
+  const sampled: string[] = [];
+  const answers = askIdle(
+    claudeIdlePlan(fixture.launch, fixture.cwd),
+    () => child,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    {
+      controls: false,
+      readClaudeAccount: (file) => {
+        sampled.push(file);
+        return null;
+      },
+    },
+  );
+  child.answerHandshake();
+  child.exit(0);
+  assert.equal((await answers).usage, null);
+  assert.deepEqual(sampled, []);
+});
+
+test.each(['identity', 'rate limit identity', 'another workspace'])(
+  'Codex usage with %s unavailable discards the unverified reading',
+  async (unverified) => {
+    const child = new FakeChild();
+    const env = { CODEX_HOME: tempDir('codex-usage-id-') };
+    const folder = usageConfig('codex', WS, env).folder;
+    const book = new UsageBook([], undefined, { codex: folder });
+    const key = usageAccountKey('fixture-workspace', 'fixture-person')!;
+    book.setAccount('codex', key);
+    const now = Date.now();
+    const old = limitReading(
+      { window: 'five_hour', utilization: 0.14, resetsAtSeconds: null, scope: '', group: '', status: '' },
+      now,
+    );
+    assert.equal(book.admit('codex', { folder, key }, old), true);
+    const answer = askIdle(
+      codexIdlePlan({ ...CODEX, env }, { cwd: WS, clientInfo: CODEX_CLIENT, discoverCommands: false }),
+      () => child,
+      undefined,
+      (reading, failure, account) => {
+        assert.equal(book.finishRead('codex', { account, reading }, 0, failure).phase, 'empty');
+      },
+      undefined,
+      (supported, _source, account) => {
+        if (supported) book.setAccount('codex', account.key);
+        return true;
+      },
+    );
+    child.reply({ userAgent: 'codex' });
+    await vi.waitFor(() => assert.ok(child.sent().some((message) => message.method === 'account/read')));
+    child.replyTo('account/read', unverified === 'identity' ? { account: { type: 'chatgpt' } } : LOGIN_FIXTURE);
+    await vi.waitFor(() => assert.equal(child.sent().filter((message) => message.method === 'account/read').length, 2));
+    child.replyTo('account/read', unverified === 'identity' ? { account: { type: 'chatgpt' } } : LOGIN_FIXTURE, 1);
+    if (unverified === 'identity') await tick();
+    else
+      await vi.waitFor(() => assert.ok(child.sent().some((message) => message.method === 'account/rateLimits/read')));
+    if (child.sent().some((message) => message.method === 'account/rateLimits/read')) {
+      child.replyTo('account/rateLimits/read', {
+        ...(unverified === 'another workspace' ? { accountId: 'fixture-other-workspace' } : {}),
+        rateLimits: { primary: { usedPercent: 38, windowDurationMins: 300 } },
+      });
+    }
+    child.replyTo('model/list', { data: [] });
+    assert.equal((await answer).usage, null);
+    assert.equal(book.accountKey('codex'), unverified === 'identity' ? null : key);
+    assert.equal(book.bar(now)?.groups[0].lines[0].percent, unverified === 'identity' ? undefined : 14);
+    assert.equal(book.snapshot().length, unverified === 'identity' ? 0 : 1);
+    child.exit(0);
+  },
+);
+
 test('one idle child answers both the figures and the model list', { timeout: 5000 }, async () => {
   const plan = claudeIdlePlan(CLAUDE, WS);
   // The one difference from a plan that will be prompted, and the reason a read costs
@@ -8345,7 +8739,7 @@ for (const hosted of [false, true]) {
         )
       : null;
     const answer = session
-      ? session.start().then(() => session.rateLimits(true))
+      ? session.start().then(async () => (await session.rateLimits(true)).reading)
       : askIdle(
           plan,
           spawner,
@@ -8614,10 +9008,13 @@ test('a Codex idle child answers both questions and still starts no thread', { t
   // The skills list, but no thread: autocomplete needs the first and the second would leave
   // a session on disk the reader never asked for.
   const methods = child.sent().map((m) => m.method);
-  assert.deepEqual(methods, ['initialize', 'initialized', 'skills/list', 'account/read', 'model/list']);
-  child.replyTo('account/read', { account: { type: 'chatgpt' } });
+  assert.deepEqual(methods, ['initialize', 'initialized', 'account/read', 'skills/list', 'model/list']);
+  child.replyTo('account/read', LOGIN_FIXTURE);
+  await vi.waitFor(() => assert.equal(child.sent().filter((m) => m.method === 'account/read').length, 2));
+  child.replyTo('account/read', LOGIN_FIXTURE, 1);
   await vi.waitFor(() => assert.ok(child.sent().some((m) => m.method === 'account/rateLimits/read')));
   child.replyTo('account/rateLimits/read', {
+    accountId: 'fixture-workspace',
     rateLimits: {
       planType: 'plus',
       primary: { usedPercent: 3, windowDurationMins: 300, resetsAt: 1787924682 },
@@ -8665,11 +9062,14 @@ test('a rejected Codex skill list leaves the idle usage and models available', {
   await tick();
   assert.deepEqual(
     child.sent().map((message) => message.method),
-    ['initialize', 'initialized', 'skills/list', 'account/read', 'model/list'],
+    ['initialize', 'initialized', 'account/read', 'skills/list', 'model/list'],
   );
-  child.replyTo('account/read', { account: { type: 'chatgpt' } });
+  child.replyTo('account/read', LOGIN_FIXTURE);
+  await vi.waitFor(() => assert.equal(child.sent().filter((m) => m.method === 'account/read').length, 2));
+  child.replyTo('account/read', LOGIN_FIXTURE, 1);
   await vi.waitFor(() => assert.ok(child.sent().some((m) => m.method === 'account/rateLimits/read')));
   child.replyTo('account/rateLimits/read', {
+    accountId: 'fixture-workspace',
     rateLimits: {
       planType: 'plus',
       primary: { usedPercent: 3, windowDurationMins: 300, resetsAt: 1787924682 },
@@ -9780,6 +10180,9 @@ function idleMcpDiscovery(
   const reads: string[] = [];
   const commandReads: unknown[][] = [];
   const models = new ModelBook();
+  const account = { folder: 'default', key: usageAccountKey('fixture-usage', 'fixture-person') };
+  const usage = new UsageBook([], undefined, { claude: account.folder, codex: account.folder });
+  usage.setAccount(agent, account.key);
   let releaseModels!: (models: ModelList) => void;
   const catalog = new Promise<ModelList>((resolve) => {
     releaseModels = resolve;
@@ -9792,11 +10195,19 @@ function idleMcpDiscovery(
     mcp,
     usageReads,
     models,
-    askIdle,
+    askIdle: (...[plan, spawner, deadline, publish, admit, discovery, force]: Parameters<typeof askIdle>) =>
+      askIdle(plan, spawner, deadline, publish, admit, discovery, force, { readClaudeAccount: () => account.key }),
     askIdleMcp: (...[plan, spawner, deadline, settle]: Parameters<typeof askIdleMcp>) =>
       askIdleMcp(plan, spawner, deadline, { ...settle, timer, now: () => clock.now }),
     liveMcpTarget,
-    usage: new UsageBook(),
+    usage,
+    usageGate: { refresh: async () => {} },
+    usageCwd: cwd,
+    process: { env: {} },
+    usageConfig: () => ({ folder: account.folder }),
+    usageConfigs: { claude: { folder: account.folder }, codex: { folder: account.folder } },
+    codexLoginRevision: 0,
+    finishUsageRead: () => publications.push('usage'),
     discoverCommands: async (...args: unknown[]) => {
       commandReads.push(args);
       publications.push('commands');
@@ -9820,7 +10231,11 @@ function idleMcpDiscovery(
         })),
       get: (key: string) => {
         const index = liveChildren.findIndex((child) => child.key === key);
-        return { usageSource: index + 1, policy: liveChildren[index]?.restricted ? { readOnly: true } : undefined };
+        return {
+          usageSource: index + 1,
+          usageAccount: account,
+          policy: liveChildren[index]?.restricted ? { readOnly: true } : undefined,
+        };
       },
       retireSession: () => Promise.resolve(),
     },
@@ -9847,9 +10262,12 @@ function idleMcpDiscovery(
         ...plan,
         agent,
         cwd: directory,
+        env: { CLAUDE_CONFIG_DIR: '', CODEX_HOME: '' },
         driver: (...args: Parameters<typeof driver>) => ({
           ...driver(...args),
           usageSupported: async () => true,
+          openingUsageKey: agent === 'codex' ? async () => account.key : undefined,
+          discoveredUsageKey: () => account.key,
           mcpStatus: () => serverAnswer,
         }),
       };
@@ -9872,6 +10290,7 @@ function idleMcpDiscovery(
   const statements = [
     'const noteMcp =',
     'const readIdleMcp =',
+    'const canReadUsage =',
     'const askAgent =',
     'panel.onSelectionChanged =',
     'panel.onDraftRemoved =',
