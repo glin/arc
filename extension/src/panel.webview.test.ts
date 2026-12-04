@@ -827,6 +827,50 @@ test('a hidden window stops its session reader when an opening save ends while a
   }
 });
 
+test.each(['completes', 'is cancelled'])(
+  'a keepalive read that %s lets a pending worktree list finish',
+  async (ending) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const fixture = scopeRouteFixture();
+    const { provider } = fixture;
+    try {
+      const cwd = tempDir('keepalive-scope-');
+      const file = path.join(cwd, 'session.jsonl');
+      fs.writeFileSync(file, '');
+      const session = { file, cwd, sessionId: 'keepalive', agent: 'claude', size: 0, mtimeMs: 0 };
+      provider.dispatchSource = () => session;
+      const controller = new AbortController();
+      const reading = provider.readKeepaliveFacts(session, controller.signal);
+      provider.repositoryScope.snapshot([SCOPE_FOLDER]);
+      assert.equal(fixture.worktreeLists().length, 1, 'the scope check sent no worktree list');
+      const [thread] = fixture.threads;
+      const read = thread.posted.find((message) => message.request?.kind === 'window');
+      assert.ok(read, 'the keepalive read reached no worker');
+      if (ending === 'is cancelled') controller.abort();
+      else {
+        thread.emit('message', {
+          id: read.id,
+          result: {
+            generation: read.generation,
+            revision: provider.revisionOf(session),
+            value: { kind: 'window', read: readSession(file, session.sessionId) },
+          },
+        });
+        assert.equal(await reading, null);
+      }
+      assert.equal(provider.progressiveWorker.currentThreadId, thread.threadId);
+      fixture.reply(0, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+      assert.equal(await reading, null);
+      await vi.advanceTimersByTimeAsync(0);
+      assert.deepEqual(provider.repositoryScope.snapshot([SCOPE_FOLDER]).roots, [SCOPE_FOLDER, SCOPE_WORKTREE]);
+      assert.equal(provider.progressiveWorker.currentThreadId, null, 'the hidden worker did not stop after the list');
+    } finally {
+      fixture.restore();
+      vi.useRealTimers();
+    }
+  },
+);
+
 test('a scope check with no running session reader starts Git on the host and starts no worker', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const fixture = scopeRouteFixture();
