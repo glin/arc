@@ -18,7 +18,10 @@ import type {
   CacheExpiryReturn,
   CompactionFact,
   ProjectUsageBucket,
+  RollingSpend,
   SpendFileIndex,
+  SpendHour,
+  SpendInterval,
   SpendLedger,
   UsageCounts,
 } from './projectspend';
@@ -1319,6 +1322,94 @@ function buckets(value: unknown): ProjectUsageBucket[] | null {
   return new Set(keys).size === keys.length ? parsed : null;
 }
 
+function integralTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime());
+}
+
+export function rollingSpend(rows: SpendHour[], uncertain: SpendInterval[]): RollingSpend {
+  return rows.length ? { rows, uncertain } : { uncertain };
+}
+
+export function parseRollingSpend(value: unknown): RollingSpend | undefined {
+  if (!record(value) || (value.rows !== undefined && !Array.isArray(value.rows)) || !Array.isArray(value.uncertain))
+    return undefined;
+  const rows: SpendHour[] = [];
+  const keys = new Set<string>();
+  for (const row of value.rows ?? []) {
+    if (!record(row) || !integralTime(row.last)) return undefined;
+    const parsed = bucket(row.bucket);
+    const date = new Date(row.last);
+    if (
+      !parsed ||
+      parsed.localDate !== date.toISOString().slice(0, 10) ||
+      parsed.compactionEstimate ||
+      parsed.waits ||
+      parsed.tools
+    )
+      return undefined;
+    const hour = date.setUTCMinutes(0, 0, 0);
+    const key = projectUsageKey(parsed, String(hour));
+    if (keys.has(key)) return undefined;
+    keys.add(key);
+    const parsedRow: SpendHour = { last: row.last, bucket: parsed };
+    if (row.timestamps !== undefined) {
+      if (!Array.isArray(row.timestamps) || !row.timestamps.length) return undefined;
+      const timestamps: NonNullable<typeof parsedRow.timestamps> = [];
+      const seen = new Set<number>();
+      for (const entry of row.timestamps) {
+        if (!Array.isArray(entry) || entry.length !== 2) return undefined;
+        const [at, count] = entry;
+        if (
+          !integralTime(at) ||
+          at < hour ||
+          at > row.last ||
+          !Number.isSafeInteger(count) ||
+          count <= 0 ||
+          seen.has(at)
+        )
+          return undefined;
+        timestamps.push([at, count]);
+        seen.add(at);
+      }
+      if (!seen.has(row.last)) return undefined;
+      parsedRow.timestamps = timestamps;
+    }
+    rows.push(parsedRow);
+  }
+  const uncertain: RollingSpend['uncertain'] = [];
+  let start = -Infinity;
+  for (const interval of value.uncertain) {
+    if (
+      !record(interval) ||
+      !integralTime(interval.start) ||
+      !integralTime(interval.end) ||
+      interval.start < start ||
+      interval.start >= interval.end ||
+      !nonEmptyText(interval.agent) ||
+      !(interval.linkedSessionId === null || nonEmptyText(interval.linkedSessionId))
+    )
+      return undefined;
+    start = interval.start;
+    uncertain.push({ start, end: interval.end, agent: interval.agent, linkedSessionId: interval.linkedSessionId });
+  }
+  return rollingSpend(rows, uncertain);
+}
+
+export function parseSpendBreakdown(
+  value: unknown,
+): Pick<SpendFileIndex, 'buckets' | 'lifetimeBuckets' | 'rolling'> | null {
+  if (!record(value)) return null;
+  const currentBuckets = buckets(value.buckets);
+  const lifetimeBuckets = value.lifetimeBuckets === undefined ? undefined : buckets(value.lifetimeBuckets);
+  if (!currentBuckets || lifetimeBuckets === null) return null;
+  const rolling = parseRollingSpend(value.rolling);
+  return {
+    buckets: currentBuckets,
+    ...(lifetimeBuckets === undefined ? {} : { lifetimeBuckets }),
+    ...(rolling === undefined ? {} : { rolling }),
+  };
+}
+
 function spendRecord(
   value: unknown,
   workspace: string,
@@ -1364,11 +1455,8 @@ function spendRecord(
   ) {
     return null;
   }
-  const currentBuckets = buckets(value.buckets);
-  const lifetimeBuckets = value.lifetimeBuckets === undefined ? undefined : buckets(value.lifetimeBuckets);
-  if (!currentBuckets || lifetimeBuckets === null) {
-    return null;
-  }
+  const breakdown = parseSpendBreakdown(value);
+  if (!breakdown) return null;
   if (
     value.costStateProgress !== undefined &&
     (!validClaudeCostProgress(value.costStateProgress) ||
@@ -1485,10 +1573,9 @@ function spendRecord(
     offset: value.offset,
     trailing: value.trailing,
     ...(value.trailingBytes === undefined ? {} : { trailingBytes: value.trailingBytes }),
-    buckets: currentBuckets,
+    ...breakdown,
     ...(value.costStateProgress === undefined ? {} : { costStateProgress: value.costStateProgress }),
     ...(parsedCostSupplement === undefined ? {} : { costStateSupplement: parsedCostSupplement }),
-    ...(lifetimeBuckets === undefined ? {} : { lifetimeBuckets }),
     ...(value.turnCount === undefined ? {} : { turnCount: value.turnCount }),
     ...(value.compactionCount === undefined ? {} : { compactionCount: value.compactionCount }),
     ...(value.firstTurnAt === undefined ? {} : { firstTurnAt: value.firstTurnAt }),

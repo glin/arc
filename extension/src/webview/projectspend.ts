@@ -253,12 +253,20 @@ function ProjectSpendDialog({ owner }: { owner: ProjectSpendRenderer }): Compone
   const categories = [claude, codex].filter((category): category is ProjectSpendCategory => !!category);
   const omitted = categories.filter((category) =>
     categoryWindows(category).some(
-      (period) => !!period.unpricedRequests && windows.some((column) => column.id === period.id),
+      (period) =>
+        period.id !== 'last24Hours' && !!period.unpricedRequests && windows.some((column) => column.id === period.id),
     ),
   );
   const bounded = categories
     .concat(spend ? [{ id: 'total', label: 'Total', windows }] : [])
-    .some((category) => categoryWindows(category).some((period) => period.status === 'atLeast'));
+    .some((category) =>
+      categoryWindows(category).some(
+        (period) =>
+          period.status === 'atLeast' &&
+          (period.id !== 'last24Hours' ||
+            (snapshot.period === period.id && windows.some((column) => column.id === period.id))),
+      ),
+    );
   const word = snapshot.indexingWord;
   const children: ComponentChildren[] = [];
   if (spend) {
@@ -407,7 +415,7 @@ export function createProjectSpendRenderer(options: ProjectSpendOptions): Projec
   let latest: ProjectSpend | null = null;
   let drawn: ProjectSpend | null = null;
   let open = false;
-  let period = 'today';
+  let period = 'last24Hours';
   let pricingOpen = false;
   let place: ProjectSpendPlace = 'rail';
   let railVisible = false;
@@ -521,6 +529,21 @@ export function createProjectSpendRenderer(options: ProjectSpendOptions): Projec
       acceptTiming(latest, Date.now());
       if (preserveSelection && withinSubject()) {
         repaintOwed = true;
+        if (drawn && !drawn.rollingExpired && latest?.rollingExpired) {
+          const expired = (windows?: readonly ProjectSpendWindow[]) =>
+            windows?.map((window) =>
+              window.id === 'last24Hours'
+                ? { ...window, display: 'Cost unknown', status: 'unknown', unpricedRequests: 0 }
+                : window,
+            );
+          drawn = {
+            ...drawn,
+            rollingExpired: true,
+            windows: expired(drawn.windows),
+            categories: drawn.categories?.map((category) => ({ ...category, windows: expired(category.windows) })),
+          };
+          notify();
+        }
         return;
       }
       applyLatest();

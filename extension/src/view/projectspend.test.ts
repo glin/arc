@@ -14,15 +14,15 @@ import type { ProjectSpendWindow } from './projectspend.ts';
 import { PROJECT_SPEND, PROJECT_SPEND_PEER_RATES, PROJECT_SPEND_UNDATED_RATES } from '../panelfixture.ts';
 import { projectSpendWindows } from '../projectspend.ts';
 
-const TODAY = PROJECT_SPEND.windows[0] as ProjectSpendWindow;
+const LAST_24_HOURS = PROJECT_SPEND.windows[0] as ProjectSpendWindow;
 const SEVEN_DAYS = PROJECT_SPEND.windows[1] as ProjectSpendWindow;
 const THIRTY_DAYS = PROJECT_SPEND.windows[2] as ProjectSpendWindow;
 
 test('the Project cost face names its period without ever breaking its label', () => {
-  assert.deepEqual(projectSpendFace(PROJECT_SPEND, TODAY, 'rail'), {
+  assert.deepEqual(projectSpendFace(PROJECT_SPEND, LAST_24_HOURS, 'rail'), {
     label: 'Project cost',
     value: '$4.82',
-    when: 'today',
+    when: '· 24h',
     quiet: false,
   });
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, SEVEN_DAYS, 'rail'), {
@@ -43,23 +43,23 @@ test('the Project cost face names its period without ever breaking its label', (
     when: '',
     quiet: true,
   });
-  assert.deepEqual(projectSpendFace({ ...PROJECT_SPEND, calculating: true }, TODAY, 'compact'), {
+  assert.deepEqual(projectSpendFace({ ...PROJECT_SPEND, calculating: true }, LAST_24_HOURS, 'compact'), {
     label: '',
     value: 'Calculating…',
     when: '',
     quiet: true,
   });
-  assert.equal(projectSpendFace(PROJECT_SPEND, TODAY, 'compact').label, '');
-  assert.equal(projectSpendFace(PROJECT_SPEND, TODAY, 'rail').label, 'Project cost');
+  assert.equal(projectSpendFace(PROJECT_SPEND, LAST_24_HOURS, 'compact').label, '');
+  assert.equal(projectSpendFace(PROJECT_SPEND, LAST_24_HOURS, 'rail').label, 'Project cost');
 
-  const unknown = { ...TODAY, display: 'Cost unknown', status: 'unknown' };
+  const unknown = { ...LAST_24_HOURS, display: 'Cost unknown', status: 'unknown' };
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, unknown, 'rail'), {
     label: 'Project cost',
     value: 'Cost unknown',
-    when: 'today',
+    when: '· 24h',
     quiet: true,
   });
-  assert.equal(projectSpendFace(PROJECT_SPEND, { ...TODAY, id: 'ninetyDays' }, 'rail').when, '');
+  assert.equal(projectSpendFace(PROJECT_SPEND, { ...LAST_24_HOURS, id: 'ninetyDays' }, 'rail').when, '');
   assert.deepEqual(
     Object.keys(PROJECT_SPEND_WHEN),
     projectSpendWindows().map((window) => window.id),

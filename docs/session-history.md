@@ -44,7 +44,7 @@ A new holder writes `epoch` above the kept value and every epoch in a file name,
 
 A holder reports an entry as durable only after its line is flushed, the check after the flush passes, and the segment still exists by name. Otherwise the entry stays queued.
 
-The holder appends each revision as one JSON line to its open segment and flushes before the next derivation. The segment, shard and manifest names are `segment-`, `shard-` and `manifest-<epoch>-<token>-<seq>`. Atomic writes name their temporary `<target>.<token>.<time>.tmp`. The open segment closes at 4 MiB, before a compaction and on abandonment. A record above 4 MiB gets its own segment file. An entry above 1 MiB drops its title entry and keeps a carried name and its cost.
+The holder appends each revision as one JSON line to its open segment and flushes before the next derivation. The segment, shard and manifest names are `segment-`, `shard-` and `manifest-<epoch>-<token>-<seq>`. Atomic writes name their temporary `<target>.<token>.<time>.tmp`. The open segment closes at 4 MiB, before a compaction and on abandonment. A record above 4 MiB gets its own segment file. An entry of at least 1 MiB drops its title entry and keeps a carried name and its cost. The title limit excludes optional 24-hour spend detail.
 
 Compaction runs only in the holder. A compaction starts at 32 closed segments of the current or an older fact version. Two timed paths also start one, at most once per 300 seconds: a holder whose appends stop for 20 seconds, before it releases the lease, and a holder that takes the lease. A timed path runs only when no shard exists or the closed segments hold at least as many bytes as the shards.
 

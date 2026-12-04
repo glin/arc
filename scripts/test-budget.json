@@ -43,9 +43,9 @@
       "margin": 2749
     },
     "distinct objects": {
-      "reason": "The objects that all provider fields reach together, each counted once. A rise means some field holds new objects for each session, such as copies of rows that another field holds.",
+      "reason": "Count each object reached by the provider fields once. The 24-hour figure retains the rolling container, its interval list and one historical interval per seeded session to qualify spend after a clock rollback.",
       "unit": "objects",
-      "budget": 87.01,
+      "budget": 90.01,
       "margin": 0.5
     },
     "compressedFacts": {

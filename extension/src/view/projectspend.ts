@@ -19,6 +19,7 @@ export interface ProjectSpendRateSource {
 }
 
 export interface ProjectSpend {
+  rollingExpired?: boolean;
   name: string;
   calculating?: boolean;
   windows?: readonly ProjectSpendWindow[];
@@ -40,7 +41,7 @@ export interface ProjectSpendFace {
 export const PROJECT_SPEND_INDEXING_SHOW_MS = 1500;
 export const PROJECT_SPEND_INDEXING_HOLD_MS = 4000;
 export const PROJECT_SPEND_WHEN: Record<string, string> = {
-  today: 'today',
+  last24Hours: '· 24h',
   sevenDays: '· 7d',
   thirtyDays: '· 30d',
 };

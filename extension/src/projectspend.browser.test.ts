@@ -9,7 +9,7 @@ import {
   PROJECT_SPEND_INDEXING_SHOW_MS as INDEXING_SHOW_MS,
 } from './view/projectspend.ts';
 import { RAIL_MIN_WIDTH, RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MIN } from './turnview.ts';
-import { formatProjectCost, prepareProjectSpendView, projectSpendWindows } from './projectspend.ts';
+import { formatProjectCost, prepareProjectSpendView, localDate } from './projectspend.ts';
 import type { ProjectUsageBucket } from './projectspend.ts';
 import {
   NOW,
@@ -46,7 +46,7 @@ async function layoutAt(page: Page, width: number): Promise<SpendLayout> {
 
 function projectSpendBucket(reportedCost: number | null): ProjectUsageBucket {
   return {
-    localDate: projectSpendWindows(NOW)[0].start,
+    localDate: localDate(NOW),
     agent: 'claude',
     provider: 'anthropic',
     model: 'claude-5',
@@ -73,6 +73,13 @@ function lowerBoundProjectSpend() {
         trailing: '',
         indexedAt: NOW,
         buckets: [projectSpendBucket(4.82), projectSpendBucket(null)],
+        rolling: {
+          rows: [4.82, null].map((cost) => ({
+            last: NOW,
+            bucket: { ...projectSpendBucket(cost), localDate: new Date(NOW).toISOString().slice(0, 10) },
+          })),
+          uncertain: [],
+        },
       },
     ],
     () => null,
@@ -166,17 +173,17 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.equal(rail.controls, 'projectspendpop', 'the rail trigger does not name the shared popover');
     assert.match(
       rail.name,
-      /Project cost.*Today.*\$4\.82.*Show cost details/,
+      /Project cost.*24 hours.*\$4\.82.*Show cost details/,
       'the rail name loses the value or action',
     );
     // The figure leads and the period follows it, so the label is one phrase that never breaks.
     assert.equal(rail.label, 'Project cost', 'the rail face no longer names what the figure is');
     assert.match(
       rail.text,
-      /Project cost\$4\.82 today/,
-      'the collapsed rail face does not show the supplied today value',
+      /Project cost\$4\.82 · 24h/,
+      'the collapsed rail face does not show the supplied 24-hour value',
     );
-    assert.equal(rail.when, 'today', 'the rail face does not say which period the figure covers');
+    assert.equal(rail.when, '· 24h', 'the rail face does not say which period the figure covers');
     // The Project cost face uses the prompt box picker caret in both states.
 
     assert.equal(rail.twist, DOWN_CARET, 'the collapsed Project cost face wears the rail fold twist');
@@ -266,7 +273,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.deepEqual(opened.rail, beforeOpen.rail, 'opening Project cost changes the rail geometry');
     assert.deepEqual(opened.list, beforeOpen.list, 'opening Project cost changes the list geometry');
     for (const text of [
-      'Today',
+      '24 hours',
       '7 days',
       '30 days',
       'Claude',
@@ -428,7 +435,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.match(
       period.face,
       /At least \$18\.24 · 7d/,
-      'the collapsed Project cost face stays on Today after selecting 7 days',
+      'the collapsed Project cost face stays on 24 hours after selecting 7 days',
     );
     assert.match(
       period.name,
@@ -466,6 +473,62 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       'the collapsed Project cost name loses the selected 30-day value',
     );
     await page.locator('.projectspendperiod').nth(1).click();
+
+    const rollingOnlyUnpriced = {
+      ...NOTHING_PRICED,
+      rateSources: [],
+      categories: NOTHING_PRICED.categories.map((category) => ({
+        ...category,
+        windows: category.windows.map((window) =>
+          window.id === 'last24Hours' ? window : { ...window, unpricedRequests: 0 },
+        ),
+      })),
+    };
+    for (const rateSources of [[], PROJECT_SPEND.rateSources]) {
+      await page.evaluate(
+        `window.postMessage(${JSON.stringify({
+          type: 'projectSpend',
+          projectSpend: { ...rollingOnlyUnpriced, rateSources },
+        })}, '*')`,
+      );
+      await page.evaluate(SETTLED);
+      assert.match(await page.locator('.projectspendperiod[aria-pressed="true"]').innerText(), /7 days/);
+      assert.equal(await page.locator('#projectspendpop .projectspendpricing').count(), rateSources.length ? 1 : 0);
+      assert.doesNotMatch((await page.locator('#projectspendpop').textContent())!, /usage has no rate/);
+    }
+
+    const boundedSpend = lowerBoundProjectSpend();
+    const exactCalendar = (windows: typeof boundedSpend.windows) =>
+      windows.map((window) =>
+        window.id === 'last24Hours'
+          ? window
+          : { ...window, status: 'exact', partial: false, display: formatProjectCost(window.dollars) },
+      );
+    const rollingOnlyBound = {
+      ...boundedSpend,
+      windows: exactCalendar(boundedSpend.windows),
+      categories: boundedSpend.categories.map((category) => ({
+        ...category,
+        windows: exactCalendar(category.windows),
+      })),
+    };
+    await page.evaluate(
+      `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: rollingOnlyBound })}, '*')`,
+    );
+    const rollingCell = page.locator('.projectspendtotal .projectspendcell').first();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.projectspendtotal .projectspendcell')?.getAttribute('aria-label') === 'At least $4.82',
+    );
+    const lowerBoundNote = page.getByText('Dotted figures are lower bounds.', { exact: true });
+    assert.equal(await rollingCell.getAttribute('aria-label'), 'At least $4.82');
+    assert.equal(await lowerBoundNote.count(), 0);
+    const rollingPeriod = page.getByRole('button', { name: '24 hours', exact: true });
+    const calendarPeriod = page.getByRole('button', { name: '7 days', exact: true });
+    await rollingPeriod.click();
+    await lowerBoundNote.waitFor();
+    await calendarPeriod.click();
+    await lowerBoundNote.waitFor({ state: 'hidden' });
 
     await page.evaluate(
       `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: NOTHING_PRICED })}, '*')`,
@@ -642,15 +705,18 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       { expanded: 'true', named: 'true' },
       'the open Project cost face says it is open in one attribute and shut in the other',
     );
-    await page.evaluate(`(() => {
-      const target = document.querySelector('#projectspendpop .projectspendpoptitle');
+    const selectCostTitle = () => {
+      const target = document.querySelector('#projectspendpop .projectspendpoptitle')!;
       const range = document.createRange();
       range.selectNodeContents(target);
-      const selection = getSelection();
+      const selection = getSelection()!;
       selection.removeAllRanges();
       selection.addRange(range);
-      window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: movedFace })}, '*');
-    })()`);
+    };
+    await page.evaluate(selectCostTitle);
+    await page.evaluate(
+      `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: movedFace })}, '*')`,
+    );
     await page.evaluate(SETTLED);
     const heldOpen = (await page.evaluate(FACE_OPEN)) as FaceOpen;
     assert.match(
@@ -658,6 +724,27 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       /At least \$18\.24/,
       `the face reads "${heldOpen.text}" while the reader holds a selection, so nothing here measures a held repaint`,
     );
+    const maskHours = (windows: typeof movedFace.windows) =>
+      windows.map((window) =>
+        window.id === 'last24Hours' ? { ...window, display: 'Cost unknown', status: 'unknown', dollars: null } : window,
+      );
+    const expired = {
+      ...movedFace,
+      rollingExpired: true,
+      windows: maskHours(movedFace.windows),
+      categories: movedFace.categories.map((category) => ({ ...category, windows: maskHours(category.windows) })),
+    };
+    await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: expired })}, '*')`);
+    await page.evaluate(SETTLED);
+    assert.equal((await page.evaluate<FaceOpen>(FACE_OPEN)).text, heldOpen.text);
+    assert.equal(await rollingCell.getAttribute('aria-label'), 'Cost unknown');
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), 'Project cost');
+    await page.evaluate(
+      `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: movedFace })}, '*')`,
+    );
+    await page.evaluate(SETTLED);
+    assert.equal((await page.evaluate<FaceOpen>(FACE_OPEN)).text, heldOpen.text);
+    assert.equal(await rollingCell.getAttribute('aria-label'), 'Cost unknown');
     await page.keyboard.press('Escape');
     const heldShut = (await page.evaluate(FACE_OPEN)) as FaceOpen;
     assert.deepEqual(
@@ -683,6 +770,23 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       { expanded: 'false', named: 'false' },
       'the released Project cost repaint leaves the face saying the box is open',
     );
+
+    await page.locator('.projectspendrailhost .projectspendbutton').click();
+    await rollingPeriod.click();
+    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, /· 24h/);
+    await page.evaluate(selectCostTitle);
+    await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: expired })}, '*')`);
+    await page.waitForFunction(() =>
+      document.querySelector('.projectspendrailhost .projectspendbutton')?.textContent?.includes('Cost unknown'),
+    );
+    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, /Cost unknown · 24h/);
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), 'Project cost');
+    await page.evaluate(() => {
+      getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await calendarPeriod.click();
+    await page.keyboard.press('Escape');
     // Restore the figures used by the following layout checks.
     await page.evaluate(
       `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: updatedSpend })}, '*')`,
@@ -778,7 +882,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       assert.match(
         compact.text,
         /At least \$18\.24 · 7d/,
-        `the compact button stays on today's value or drops the period at ${width}px`,
+        `the compact button stays on the 24-hour value or drops the period at ${width}px`,
       );
       assert.equal(compact.valueFits, true, `the selected Project cost amount is clipped at ${width}px`);
       assert.equal(compact.newControl, true, `the ${width}px panel has no compact New control beside Project cost`);
@@ -1125,7 +1229,7 @@ test(
       await page.locator('.projectspendperiod').nth(0).click();
       await page.keyboard.press('Escape');
       const opening = await faceAt(RAIL_WIDTH_DEFAULT);
-      assert.match(opening.value, /\$4\.82 today/, 'the face did not return to the period the panel opens on');
+      assert.match(opening.value, /\$4\.82 · 24h/, 'the face did not return to the period the panel opens on');
       assert.ok(
         Math.abs(opening.amount.top - opening.name.top) <= 1,
         `the opening value is drawn at ${Math.round(opening.amount.top)} with the label at ` +
@@ -1716,7 +1820,7 @@ test('the Project cost popover reads as one table of agents against periods', { 
       grid.heads,
       [
         { scope: null, tag: null, text: '', control: null, pressed: null },
-        { scope: 'col', tag: 'BUTTON', text: 'Today', control: 'projectspend:period:today', pressed: 'false' },
+        { scope: 'col', tag: 'BUTTON', text: '24 hours', control: 'projectspend:period:last24Hours', pressed: 'false' },
         { scope: 'col', tag: 'BUTTON', text: '7 days', control: 'projectspend:period:sevenDays', pressed: 'true' },
         { scope: 'col', tag: 'BUTTON', text: '30 days', control: 'projectspend:period:thirtyDays', pressed: 'false' },
       ],
@@ -2016,7 +2120,7 @@ test(
       removed: !window.__removedPeriod.isConnected,
       focused: document.activeElement && document.activeElement.dataset.control,
     })`),
-        { removed: true, focused: 'projectspend:period:today' },
+        { removed: true, focused: 'projectspend:period:last24Hours' },
         'removing the focused period does not move focus to the surviving selected period',
       );
 
@@ -2060,7 +2164,7 @@ test(
       removed: !window.__removedPricing.isConnected,
       focused: document.activeElement && document.activeElement.dataset.control,
     })`),
-        { removed: true, focused: 'projectspend:period:today' },
+        { removed: true, focused: 'projectspend:period:last24Hours' },
         'removing Pricing details does not move focus to the selected period',
       );
 
@@ -2125,7 +2229,7 @@ test(
       window.__responsiveSpend = {
         dialog: document.getElementById('projectspendpop'),
         grid: document.querySelector('#projectspendpop .projectspendgrid'),
-        period: document.querySelector('#projectspendpop [data-control="projectspend:period:today"]'),
+        period: document.querySelector('#projectspendpop [data-control="projectspend:period:last24Hours"]'),
       };
     })()`);
       await page.setViewportSize({ width: 1350, height: 900 });
@@ -2140,7 +2244,7 @@ test(
       return {
         dialog: document.getElementById('projectspendpop') === held.dialog,
         grid: document.querySelector('#projectspendpop .projectspendgrid') === held.grid,
-        period: document.querySelector('#projectspendpop [data-control="projectspend:period:today"]') === held.period,
+        period: document.querySelector('#projectspendpop [data-control="projectspend:period:last24Hours"]') === held.period,
         focused: document.activeElement === held.period,
         open: !held.dialog.hidden,
         anchored: box.top >= anchor.bottom - 1 && box.left >= -1 && box.right <= innerWidth + 1,
@@ -2344,11 +2448,11 @@ test('Project cost leaves focus with the reader when its popover is dismissed', 
         `${width > 1000 ? '.projectspendrailhost' : '.projectspendcompacthost'} .projectspendbutton`,
       );
       const pop = page.locator('#projectspendpop');
-      const selected = page.locator('[data-control="projectspend:period:today"]');
+      const selected = page.locator('[data-control="projectspend:period:last24Hours"]');
       const destination = page.locator('#prompt');
       await face.focus();
       await page.keyboard.press('Enter');
-      await page.waitForFunction(`document.activeElement?.dataset.control === 'projectspend:period:today'`);
+      await page.waitForFunction(`document.activeElement?.dataset.control === 'projectspend:period:last24Hours'`);
       assert.equal(await pop.getAttribute('aria-label'), 'Project cost');
       await page.keyboard.press('Tab');
       await page.waitForFunction(`document.activeElement?.dataset.control === 'projectspend:period:sevenDays'`);

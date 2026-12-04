@@ -230,6 +230,10 @@ import {
   prepareProjectSpendViewSteps,
   truncateProjectSpendView,
   projectSpendWindows,
+  localDate,
+  localMidnight,
+  spendHourStart,
+  SPEND_HOUR_MS,
   publicProjectSpendPrice,
   projectSpendHistoryCutoff,
   projectSpendOfferDecision,
@@ -262,6 +266,7 @@ import {
   SpendLedgerDuplicatePath,
   PROJECT_SPEND_HELD_LINE_BYTES,
   SPEND_LEDGER_SHUTDOWN_MS,
+  type ProjectSpendView,
   type SpendFileIndex,
   type SpendRecordView,
   type SessionSpendSource,
@@ -6111,6 +6116,10 @@ function completeDiscoveryHarness(
     compatibleDiscovery,
     discoveryCompatibility,
     projectSpendWindows,
+    localDate,
+    localMidnight,
+    spendHourStart,
+    SPEND_HOUR_MS,
     sessionCoverageMember,
     reconcileSessionCollisions,
     sessionCatalogMembership,
@@ -31138,7 +31147,7 @@ test.each(['stat', 'open', 'read'])(
       assert.equal(provider.projectSpendVisibleFiles[0], complete, 'partial cost replaced complete cost');
       assert.equal(provider.spendCoverageAt, 50, 'failure renewed or erased successful age');
       const published = provider.messages.filter((post: any) => post.type === 'projectSpend').at(-1).projectSpend;
-      assert.equal(published.windows[0].dollars, 10);
+      assert.equal(published.windows[1].dollars, 10);
       assert.equal(published.lastIndexedAt, 50);
       provider.postRail(true);
       assert.equal(provider.rails().at(-1).rail[0].costDollars, 10, 'the session list lost complete lifetime cost');
@@ -31420,7 +31429,7 @@ test('accounting-only pruning and normalized hydration retain revision-qualified
     mtimeMs: 20,
     sourceIdentity: '1:2',
     complete: true,
-    buckets: [{ localDate: '2000-01-01' }, { localDate: projectSpendWindows(at)[0].start }],
+    buckets: [{ localDate: '2000-01-01' }, { localDate: localDate(at) }],
   } as SpendFileIndex;
   const coverage = new SpendCoverage();
   coverage.discover(['source'], 100);
@@ -39907,6 +39916,20 @@ function snapshotSpendFile(dollars: number, date = '2026-10-21', requests = 1): 
     complete: true,
     indexedAt: at,
     buckets: Array.from({ length: requests }, () => ({ ...buckets[0] })),
+    rolling: {
+      rows: [
+        {
+          last: at,
+          bucket: {
+            ...buckets[0],
+            localDate: new Date(at).toISOString().slice(0, 10),
+            reportedCost: dollars,
+            requests,
+          },
+        },
+      ],
+      uncertain: [],
+    },
   };
 }
 
@@ -40164,12 +40187,12 @@ test('GPT-6.2 unchanged Project cost snapshots reprice at the Ultrafast boundary
     assert.equal(metadataPrice(), price());
     provider.invalidateProjectSpendSnapshot();
     await vi.runAllTimersAsync();
-    assert.ok(Math.abs(provider.projectSpendPayload().windows[0].dollars - 0.6) < 1e-12);
+    assert.ok(Math.abs(provider.projectSpendPayload().windows[1].dollars - 0.6) < 1e-12);
     provider.scheduleProjectSpendMidnight();
     await vi.advanceTimersByTimeAsync(boundary - Date.now());
     await vi.waitFor(() =>
       assert.equal(
-        provider.projectSpendPayload().windows[0].dollars,
+        provider.projectSpendPayload().windows[1].dollars,
         publicProjectSpendPrice(file.buckets[0])!.dollars,
       ),
     );
@@ -40177,7 +40200,7 @@ test('GPT-6.2 unchanged Project cost snapshots reprice at the Ultrafast boundary
     assert.equal(metadata.readOne('priced', file, price).priced, price());
     assert.equal(metadataPrice(), price(), 'retained metadata figures kept the promotional price');
     assert.equal(metadata.readOne('peer', file, price).peer, price());
-    assert.ok(Math.abs(provider.projectSpendPayload().windows[0].dollars - 1.2) < 1e-12);
+    assert.ok(Math.abs(provider.projectSpendPayload().windows[1].dollars - 1.2) < 1e-12);
     assert.equal(provider.projectSpendVisibleFiles[0], file);
     provider.cancelProjectSpendRebuild();
     clearTimeout(provider.projectSpendMidnight);
@@ -40336,10 +40359,17 @@ test('GPT-6.2 colliding source selections reprice Project cost and lifetime figu
       contextBand: 'short',
       usage: { input: 450000, output: 0, cacheWrite1h: 0, cacheWrite5m: 0, cacheRead: 0, thinking: 0 },
     };
+    const last = boundary - 2000;
+    const hourly = (bucket: SpendFileIndex['buckets'][number]) => ({
+      rows: [{ last, bucket: { ...bucket, localDate: new Date(last).toISOString().slice(0, 10) } }],
+      uncertain: [],
+    });
+    plain.rolling = hourly(plain.buckets[0]);
     const compressed = {
       ...plain,
       buckets: [{ ...plain.buckets[0], serviceTier: 'ultrafast', usage: { ...plain.buckets[0].usage, input: 100000 } }],
     };
+    compressed.rolling = hourly(compressed.buckets[0]);
     provider.projectSpendFiles = [plain];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
     provider.compressedFacts = new Map([
@@ -40384,24 +40414,43 @@ test('GPT-6.2 colliding source selections reprice Project cost and lifetime figu
   }
 });
 
-test('Project cost snapshot publishes the new calendar date inside the midnight callback', async () => {
+test.each([
+  ['UTC', Date.UTC(2026, 9, 22)],
+  ['Asia/Kathmandu', Date.UTC(2026, 9, 21, 18, 15)],
+])('Project cost publishes midnight once in %s', async (zone, midnight) => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = zone;
   vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-10-21T23:59:59'));
+  vi.setSystemTime(midnight - 1000);
   try {
-    const provider = projectSpendSnapshotHarness({}, ['scheduleProjectSpendMidnight']);
+    const provider = projectSpendSnapshotHarness(
+      { publicPricingValidUntil: (at: number) => (at < midnight ? midnight : Infinity) },
+      ['scheduleProjectSpendMidnight'],
+    );
+    const dispatched = vi.fn<(cause: string) => void>();
+    const refresh = vi.fn<(...args: unknown[]) => void>();
+    provider.postDispatchedCostsIfMoved = dispatched;
+    provider.refreshFrom = refresh;
     provider.invalidateProjectSpendSnapshot();
     await vi.runAllTimersAsync();
     assert.equal(provider.projectSpendPayload().windows[0].dollars, 5);
+    const count = provider.posts.length;
     provider.scheduleProjectSpendMidnight();
     vi.advanceTimersToNextTimer();
+    assert.equal(Date.now(), midnight);
+    assert.equal(provider.posts.length, count + 1);
+    assert.deepEqual(dispatched.mock.calls, [['historyCutoff']]);
+    assert.deepEqual(refresh.mock.calls, [['models', true, true, null, true, true]]);
     const published = provider.posts.at(-1).projectSpend;
-    assert.equal(published.windows[0].dollars, 0, 'midnight published yesterday as today');
+    assert.equal(published.windows[0].display, 'Cost unknown', 'midnight reused a stale rolling amount');
     assert.equal(published.windows[1].dollars, 5);
     assert.ok(provider.projectSpendRebuild, 'the next projection was never requested');
     provider.cancelProjectSpendRebuild();
     clearTimeout(provider.projectSpendMidnight);
   } finally {
     vi.useRealTimers();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
   }
 });
 
@@ -40419,7 +40468,7 @@ test('Project cost snapshot publishes current truncation when midnight arrives l
     vi.setSystemTime(new Date('2026-10-22T00:00:00.001'));
     callback();
     const published = provider.posts.at(-1).projectSpend;
-    assert.equal(published.windows[0].dollars, 0);
+    assert.equal(published.windows[0].display, 'Cost unknown');
     assert.equal(published.windows[1].dollars, 5);
     assert.equal(published.windows[1].status, 'atLeast');
     assert.equal(published.windows[1].partial, true);
@@ -40429,6 +40478,320 @@ test('Project cost snapshot publishes current truncation when midnight arrives l
     provider.cancelProjectSpendRebuild();
     clearTimeout(provider.projectSpendMidnight);
     timer.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([false, true])(
+  'Project cost publishes calendar amounts while compressed winners change (empty: %s)',
+  async (empty) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+    try {
+      const provider = projectSpendSnapshotHarness(
+        {
+          snapshotHistoryDays: () => 0,
+          prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
+            if (empty) for (let step = 0; step < 512; step++) yield;
+            return yield* prepareProjectSpendViewSteps(...args);
+          },
+        },
+        ['compressedFactsChanged'],
+      );
+      let winner = snapshotSpendFile(5, '2026-10-21', 2000);
+      provider.compressedFactsRevision = 1;
+      provider.compressedSpendPick = () => (empty && provider.compressedFactsRevision === 1 ? [] : [winner]);
+      provider.invalidateProjectSpendSnapshot();
+      vi.advanceTimersToNextTimer();
+      assert.ok(provider.projectSpendBuild);
+      for (const dollars of [8, 9]) {
+        winner = snapshotSpendFile(dollars);
+        provider.compressedFactsChanged(true);
+        vi.advanceTimersToNextTimer();
+      }
+      await vi.runAllTimersAsync();
+      const posts = provider.posts.filter((post: any) => post.type === 'projectSpend');
+      assert.deepEqual(
+        posts.map((post: any) => post.projectSpend.calculating),
+        [false, false],
+      );
+      assert.deepEqual(
+        posts.map((post: any) => post.projectSpend.windows.map((window: { display: string }) => window.display)),
+        [
+          ['Cost unknown', empty ? '$0.00' : '$5.00', empty ? '$0.00' : '$5.00'],
+          ['$9.00', '$9.00', '$9.00'],
+        ],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('Project cost ignores opening changes when no compressed selection reads them', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  try {
+    const provider = projectSpendSnapshotHarness({ snapshotHistoryDays: () => 0 });
+    provider.projectSpendVisibleFiles = [snapshotSpendFile(5, '2026-10-21', 2000)];
+    provider.codexMetas = { revision: 1 };
+    const pick = vi.fn<(files: readonly SpendFileIndex[]) => readonly SpendFileIndex[]>((files) => files);
+    provider.compressedSpendPick = pick;
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild);
+    provider.codexMetas.revision++;
+    await vi.runAllTimersAsync();
+    assert.equal(pick.mock.calls.length, 1);
+    assert.deepEqual(
+      provider.posts.at(-1).projectSpend.windows.map((window: any) => window.display),
+      ['$5.00', '$5.00', '$5.00'],
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an idle UTC hour keeps settled calendar zeros visible during a rebuild', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 0, 15, 9, 59));
+  try {
+    const provider = projectSpendSnapshotHarness({ snapshotHistoryDays: () => 0 }, ['scheduleProjectSpendMidnight']);
+    provider.projectSpendVisibleFiles = [];
+    provider.projectSpendFiles = [];
+    provider.invalidateProjectSpendSnapshot();
+    await vi.runAllTimersAsync();
+    provider.scheduleProjectSpendMidnight();
+    vi.advanceTimersToNextTimer();
+    const expired = provider.posts.at(-1).projectSpend;
+    assert.equal(expired.rollingExpired, true);
+    assert.equal(expired.calculating, false);
+    assert.equal(expired.indexing, false);
+    assert.deepEqual(
+      expired.windows.map((window: any) => window.display),
+      ['Cost unknown', '$0.00', '$0.00'],
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an idle UTC hour masks expired spend until its replacement publishes', async () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  vi.useFakeTimers();
+  const before = Date.UTC(2026, 0, 15, 9, 59);
+  vi.setSystemTime(before);
+  try {
+    const provider = projectSpendSnapshotHarness({}, ['scheduleProjectSpendMidnight']);
+    const file = snapshotSpendFile(5, '2026-01-14');
+    const last = Date.UTC(2026, 0, 14, 10, 35);
+    const rows = file.rolling!.rows!;
+    rows[0] = { ...rows[0], last };
+    provider.projectSpendFiles = [file];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    await vi.runAllTimersAsync();
+    assert.equal(provider.projectSpendPayload().windows[0].dollars, 5);
+    let dispatched = 0;
+    provider.postDispatchedCostsIfMoved = () => dispatched++;
+    provider.scheduleProjectSpendMidnight();
+    const scheduled = provider.projectSpendMidnight;
+    vi.setSystemTime(Date.UTC(2026, 0, 15, 10));
+    await provider.refresh(true, true, true);
+    const rendered = provider.messages.findLast((post: any) => post.type === 'render');
+    assert.equal(rendered?.projectSpend?.windows[0].display, 'Cost unknown');
+    assert.equal(provider.projectSpendMidnight, scheduled);
+    provider.cancelProjectSpendRebuild();
+    vi.advanceTimersToNextTimer();
+    const expired = provider.posts.at(-1).projectSpend;
+    for (const owner of [expired, expired.categories[0]]) {
+      assert.deepEqual(
+        [owner.windows[0].display, owner.windows[0].dollars, owner.windows[0].pricedRequests, owner.windows[1].dollars],
+        ['Cost unknown', null, 0, 5],
+      );
+    }
+    const nextHour = provider.projectSpendMidnight;
+    await vi.advanceTimersByTimeAsync(200);
+    assert.equal(provider.projectSpendPayload().windows[0].display, 'Cost unknown');
+    assert.equal(provider.projectSpendMidnight, nextHour, 'reading the figure rearmed its timer');
+    assert.equal(dispatched, 0, 'an hourly wake published dispatched cost');
+    assert.ok(provider.posts.every((post: any) => post.type === 'projectSpend'));
+    vi.advanceTimersToNextTimer();
+    await vi.advanceTimersByTimeAsync(200);
+    assert.equal(provider.posts.at(-1).projectSpend.windows[0].dollars, 0);
+  } finally {
+    vi.useRealTimers();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
+
+test('a rollback before evaluation reuses the settled legacy qualification in the same hour', async () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 0, 15, 10, 30));
+  try {
+    const provider = projectSpendSnapshotHarness({}, ['scheduleProjectSpendMidnight']);
+    const { rolling: _rolling, ...file } = snapshotSpendFile(5, '2025-12-01');
+    file.indexedAt = Date.now();
+    provider.projectSpendFiles = [file];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    await vi.runAllTimersAsync();
+    provider.scheduleProjectSpendMidnight();
+    const nextHour = provider.projectSpendMidnight;
+    vi.setSystemTime(Date.UTC(2026, 0, 14, 10, 10));
+    assert.equal(provider.projectSpendPayload().windows[0].dollars, null);
+    await vi.advanceTimersByTimeAsync(200);
+    assert.equal(provider.projectSpendBuild, null);
+    const unknown = () => {
+      const view = provider.projectSpendPayload();
+      assert.equal(view.windows[0].display, 'Cost unknown');
+      assert.equal(view.categories[0].windows[0].display, 'Cost unknown');
+    };
+    unknown();
+    vi.setSystemTime(Date.UTC(2026, 0, 14, 10, 40));
+    unknown();
+    assert.equal(provider.projectSpendMidnight, nextHour);
+    const posts = provider.posts.length;
+    await vi.advanceTimersToNextTimerAsync();
+    assert.equal(provider.posts.length, posts + 1);
+    assert.notEqual(provider.projectSpendMidnight, nextHour);
+  } finally {
+    vi.useRealTimers();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
+
+test('a cached Project cost figure qualifies a legacy request from the start of its UTC hour', async () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  vi.useFakeTimers();
+  const requestAt = Date.UTC(2026, 0, 14, 23, 35);
+  vi.setSystemTime(Date.UTC(2026, 0, 15, 0, 10));
+  try {
+    const provider = projectSpendSnapshotHarness();
+    const { rolling: _rolling, ...file } = snapshotSpendFile(5, '2026-02-15');
+    const legacy: SpendFileIndex = {
+      ...file,
+      parserKind: 'claude',
+      parserState: { requestEvents: { erased: { ...file.buckets[0], timestamp: requestAt } } },
+    };
+    provider.projectSpendFiles = [legacy];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    await vi.runAllTimersAsync();
+    assert.equal(provider.projectSpendPayload().windows[0].display, 'Cost unknown');
+
+    const rollback = Date.UTC(2026, 0, 14, 23, 10);
+    vi.setSystemTime(rollback);
+    assert.equal(provider.projectSpendPayload().rollingExpired, true);
+    await vi.runAllTimersAsync();
+    const evaluation = provider.projectSpendRollingEvaluation;
+    assert.ok(evaluation.at >= rollback && evaluation.at < requestAt);
+    const early = provider.projectSpendPayload();
+    vi.setSystemTime(Date.UTC(2026, 0, 14, 23, 40));
+    const reused = provider.projectSpendPayload();
+    assert.equal(reused.windows, early.windows);
+    assert.equal(provider.projectSpendRollingEvaluation, evaluation);
+    assert.equal(reused.windows[0].display, 'Cost unknown');
+  } finally {
+    vi.useRealTimers();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
+
+test('Project cost snapshot hydrates legacy display coverage with the ordinary source offer', async () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  vi.useFakeTimers();
+  const at = Date.UTC(2026, 0, 15, 12);
+  vi.setSystemTime(at);
+  try {
+    const storage = tempDir('legacy-spend-reopen');
+    const { rolling: _rolling, ...timed } = snapshotSpendFile(5, '2026-01-15');
+    const legacy = {
+      ...timed,
+      file: normalizeSpendFile(timed.file),
+      workspace: normalizeWorkspace('project'),
+      lifetimeBuckets: timed.buckets,
+    };
+    const display = { ...legacy, buckets: [] };
+    saveSpendLedger(storage, 'project', [legacy], [display]);
+    for (const now of [at, Date.UTC(2026, 0, 18, 13)]) {
+      vi.setSystemTime(now);
+      const provider = projectSpendSnapshotHarness({ loadSpendLedger, pruneSpendFilesWithResult }, [
+        'hydrateProjectSpend',
+      ]);
+      provider.projectSpendStorageDir = storage;
+      provider.scheduleProjectSpendMidnight = () => {};
+      provider.scheduleProjectSpendSave = () => {};
+      provider.postRail = () => {};
+      provider.projectSpendHydrated = false;
+      const offers =
+        vi.fn<
+          (
+            listedRevisions: ReadonlyMap<string, { size: number; mtimeMs: number }>,
+            onlyFiles: ReadonlySet<string> | null,
+          ) => void
+        >();
+      provider.scheduleProjectSpendIndex = offers;
+      provider.scheduleProjectSpendHydration(provider.refreshGeneration);
+      await vi.runAllTimersAsync();
+      const view = provider.projectSpendPayload();
+      assert.deepEqual(offers.mock.calls, [[new Map(), null]], 'missing hours added a source offer');
+      assert.equal(provider.projectSpendFiles[0].buckets.length, 1);
+      assert.equal(provider.projectSpendVisibleFiles[0].buckets.length, 0);
+      assert.equal(view.windows[0].display, now === at ? 'Cost unknown' : '$0.00');
+      assert.equal(view.categories[0].windows[0].display, view.windows[0].display);
+    }
+  } finally {
+    vi.useRealTimers();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
+
+test('Project cost keeps legacy uncertainty after hydration prunes the last saved date', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-15T12:00:00'));
+  try {
+    const storage = tempDir('pruned-legacy-spend-reopen');
+    const { rolling: _rolling, ...file } = snapshotSpendFile(5, '2025-11-02');
+    const legacy = {
+      ...file,
+      file: normalizeSpendFile(file.file),
+      workspace: normalizeWorkspace('project'),
+      indexedAt: Date.now(),
+    };
+    saveSpendLedger(storage, 'project', [legacy], [legacy]);
+    for (const reopening of [false, true]) {
+      const provider = projectSpendSnapshotHarness(
+        { loadSpendLedger, pruneSpendFilesWithResult, snapshotHistoryDays: () => 0 },
+        ['hydrateProjectSpend'],
+      );
+      provider.projectSpendStorageDir = storage;
+      provider.scheduleProjectSpendMidnight = () => {};
+      provider.scheduleProjectSpendSave = vi.fn<() => void>(() =>
+        saveSpendLedger(storage, 'project', provider.projectSpendFiles, provider.projectSpendVisibleFiles),
+      );
+      provider.postRail = () => {};
+      provider.projectSpendHydrated = false;
+      provider.scheduleProjectSpendIndex = () => {};
+      provider.scheduleProjectSpendHydration(provider.refreshGeneration);
+      await vi.runAllTimersAsync();
+      assert.deepEqual(provider.projectSpendVisibleFiles[0].buckets, []);
+      assert.deepEqual(
+        provider.posts.at(-1).projectSpend.windows.map((window: any) => window.display),
+        ['Cost unknown', '$0.00', '$0.00'],
+      );
+      assert.equal(provider.scheduleProjectSpendSave.mock.calls.length, reopening ? 0 : 1);
+    }
   } finally {
     vi.useRealTimers();
   }
@@ -41043,13 +41406,13 @@ test.each(['pricing', 'history', 'period truncation'])(
       provider.invalidateProjectSpendSnapshot();
       await vi.runAllTimersAsync();
       const view = provider.projectSpendPayload();
-      assert.ok(Math.abs(view.windows[0].dollars - (change === 'pricing' ? 10 : 5)) < 1e-8);
+      assert.ok(Math.abs(view.windows[1].dollars - (change === 'pricing' ? 10 : 5)) < 1e-8);
       assert.equal(view.windows[1].status, change === 'period truncation' ? 'atLeast' : 'exact');
       if (change === 'pricing') {
         assert.equal(view.rateSources[0].source, 'Configured rate');
         assert.ok(
           provider.posts.every(
-            (post: any) => post.type !== 'projectSpend' || Math.abs(post.projectSpend.windows[0].dollars - 10) < 1e-8,
+            (post: any) => post.type !== 'projectSpend' || Math.abs(post.projectSpend.windows[1].dollars - 10) < 1e-8,
           ),
           'the obsolete price published before the current price',
         );
@@ -42498,7 +42861,9 @@ test('GPT-6.2 nested source selections bind quotes across hidden clock crossings
       { compressedSpendDisplayFiles, compressedPairKey, sessionLifetimeDisplayFiles },
       ['compressedSpendPick', 'lifetimeDisplayFiles'],
     );
-    const plain = snapshotSpendFile(0, '2027-03-01');
+    const last = boundary - 30 * 60 * 1000;
+    const hourDate = new Date(last).toISOString().slice(0, 10);
+    const plain = snapshotSpendFile(0, localDate(last));
     plain.file = normalizeSpendFile(plain.file);
     plain.buckets[0] = {
       ...plain.buckets[0],
@@ -42510,9 +42875,16 @@ test('GPT-6.2 nested source selections bind quotes across hidden clock crossings
       contextBand: 'short',
       usage: { input: 450000, output: 0, cacheWrite1h: 0, cacheWrite5m: 0, cacheRead: 0, thinking: 0 },
     };
+    plain.rolling = { rows: [{ last, bucket: { ...plain.buckets[0], localDate: hourDate } }], uncertain: [] };
+    const compressedBucket = {
+      ...plain.buckets[0],
+      serviceTier: 'ultrafast',
+      usage: { ...plain.buckets[0].usage, input: 100000 },
+    };
     const compressed = {
       ...plain,
-      buckets: [{ ...plain.buckets[0], serviceTier: 'ultrafast', usage: { ...plain.buckets[0].usage, input: 100000 } }],
+      buckets: [compressedBucket],
+      rolling: { rows: [{ last, bucket: { ...compressedBucket, localDate: hourDate } }], uncertain: [] },
     };
     provider.projectSpendFiles = [plain];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
@@ -42578,11 +42950,12 @@ test('GPT-6.2 nested source selections bind quotes across hidden clock crossings
       crossing = false;
       provider.invalidateProjectSpendSnapshot();
       await vi.runAllTimersAsync();
-      assert.equal(
-        Math.round(provider.projectSpendPayload().windows[0].dollars * 100),
-        expected,
-        'Project cost picked a crossed quote',
-      );
+      const windows: ProjectSpendView['windows'] = provider.projectSpendPayload().windows;
+      for (const id of ['sevenDays', 'last24Hours']) {
+        const window = windows.find((candidate) => candidate.id === id);
+        assert.ok(window && window.dollars !== null, `Project cost has no amount for ${id}`);
+        assert.equal(Math.round(window.dollars * 100), expected, `Project cost picked a crossed quote for ${id}`);
+      }
       provider.compressedSpendPick = select;
     }
   } finally {

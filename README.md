@@ -79,9 +79,9 @@ Arc warns when a session reuses little of its cache.
 
 <a href="docs/images/readme-cache.webp"><img src="docs/images/readme-cache.webp" alt="Low cache reuse warning above a Main agent section with its cache write, output, and input costs" width="520"></a>
 
-Project cost shows Claude and Codex totals for today, 7 days, and 30 days. The usage bar shows each agent's plan limits and reset times.
+Project cost shows Claude and Codex totals for 24 hours, 7 days, and 30 days. The usage bar shows each agent's plan limits and reset times.
 
-<a href="docs/images/readme-project-cost.webp"><img src="docs/images/readme-project-cost.webp" alt="Project cost with estimated totals for Claude, Codex, and both agents over today, 7 days, and 30 days" width="340"></a> <a href="docs/images/readme-usage.webp"><img src="docs/images/readme-usage.webp" alt="Usage bar with Claude and Codex limits, open to each agent's plan, 5h and 7d use, and reset times" width="297"></a>
+<a href="docs/images/readme-project-cost.webp"><img src="docs/images/readme-project-cost.webp" alt="Project cost with three periods and estimated totals for Claude, Codex, and both agents" width="340"></a> <a href="docs/images/readme-usage.webp"><img src="docs/images/readme-usage.webp" alt="Usage bar with Claude and Codex limits, open to each agent's plan, 5h and 7d use, and reset times" width="297"></a>
 
 Costs are estimates from published list prices for Claude and GPT models, direct or on Amazon Bedrock. They are not a subscription bill. [`arc cost`](docs/cli.md#read-a-cost-report) gives the same estimates from saved transcripts.
 

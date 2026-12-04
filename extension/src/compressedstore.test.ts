@@ -31,7 +31,15 @@ import {
 } from './compressedstore.ts';
 import { CompressedBackfill } from './compressedbackfill.ts';
 import { hashCompressedRollout } from './compressedrollouts.ts';
-import { normalizeSpendFile, spendRecordTotal, type SpendFileIndex } from './projectspend.ts';
+import {
+  createSpendLineScan,
+  emptyUsage,
+  localDate,
+  normalizeSpendFile,
+  prepareProjectSpendView,
+  spendRecordTotal,
+  type SpendFileIndex,
+} from './projectspend.ts';
 import { tempDir } from './temproot.ts';
 
 const encode = (zlib as { zstdCompressSync?: (input: Buffer) => Buffer }).zstdCompressSync;
@@ -285,6 +293,17 @@ test('a failed adoption from a later window never outranks a good one at the sam
 
 test('an entry is current only when its stat and each version match this build', () => {
   const stat = { size: 100, mtimeMs: 1_000 };
+  const legacy = {
+    file: 'a',
+    pairKey: 'a',
+    size: 100,
+    mtimeMs: 1_000,
+    factsVersion: 1,
+    codexMetaVersion: 4,
+    metadataGeneration: 74,
+    spendGeneration: 70,
+  };
+  assert.equal(compressedEntryCurrent(legacy, stat), true);
   assert.equal(compressedEntryCurrent(entry('a'), stat), true);
   assert.equal(compressedEntryCurrent(entry('a'), { ...stat, mtimeMs: 2 }), false);
   for (const field of ['factsVersion', 'codexMetaVersion', 'metadataGeneration', 'spendGeneration'] as const) {
@@ -469,13 +488,221 @@ test('a takeover through a removed lock fences the old holder, and no entry is l
   first.dispose();
 });
 
+function timedCodexSpend(file: string, dollars: number, at: number, indexedAt = at): SpendFileIndex {
+  const bucket = {
+    localDate: localDate(at),
+    agent: 'codex',
+    provider: 'openai',
+    model: null,
+    contextWindow: null,
+    contextBand: null,
+    billingClass: 'metered' as const,
+    inferenceClass: null,
+    serviceTier: null,
+    reportedCost: dollars,
+    reportedCostBasis: 'list',
+    requests: 1,
+    usage: { ...emptyUsage(), requests: 1 },
+  };
+  return {
+    file,
+    workspace: 'w',
+    size: 1,
+    offset: 1,
+    mtimeMs: indexedAt,
+    indexedAt,
+    trailing: '',
+    parserKind: 'codex',
+    buckets: [bucket],
+    lifetimeBuckets: [bucket],
+    rolling: {
+      rows: [{ last: at, bucket: { ...bucket, localDate: new Date(at).toISOString().slice(0, 10) } }],
+      uncertain: [],
+    },
+  };
+}
+
+test('a compressed winner reopens hourly cost for a request with tool results', async () => {
+  const { directory, make } = storeFixture('hourly-winner-with-tools');
+  const at = Date.UTC(2026, 0, 10, 12);
+  const file = 'tool-usage.jsonl.zst';
+  const { usageOrigin: _usageOrigin, ...bucket } = timedCodexSpend(file, 4, at).buckets[0];
+  const charged = {
+    ...bucket,
+    timestamp: at,
+    requestKey: 'request',
+    toolResults: ['file read'],
+  };
+  const scan = createSpendLineScan(
+    file,
+    'w',
+    {
+      parserKind: 'codex',
+      pushLine: () => [charged],
+      snapshot: () => null,
+    },
+    () => at,
+  );
+  scan.pushLine('request', 8);
+  const spend = scan.finish({ size: 8, mtimeMs: at, sourceIdentity: 'tool-usage' });
+  const { rolling, ...calendar } = spend;
+  const invalid = 'invalid-hour.jsonl.zst';
+  const holder = make();
+  try {
+    await holder.append([
+      entry(file, { spend }),
+      entry(invalid, {
+        spend: {
+          ...calendar,
+          rolling: { rows: [{ ...rolling!.rows![0], timestamps: [[at + 1, 1]] }], uncertain: [] },
+        },
+      }),
+    ]);
+    const entries = readCompressedStore(directory).entries;
+    const winner = entries.get(file)!.spend!;
+    assert.ok(winner.buckets[0].tools);
+    assert.deepEqual(winner.rolling?.rows?.[0].timestamps, [[at, 1]]);
+    const displayed = compressedFactDisplay(entries.get(file)!).spend!;
+    assert.deepEqual(
+      displayed.rolling?.rows,
+      winner.rolling?.rows?.map(({ bucket, last }) => ({ bucket, last })),
+    );
+    const view = prepareProjectSpendView([displayed], () => null, { now: at });
+    assert.deepEqual(
+      view.windows.map((window) => window.dollars),
+      [4, 4, 4],
+    );
+    assert.equal(spendRecordTotal(winner).dollars, 4);
+    assert.deepEqual(entries.get(invalid)?.spend, calendar);
+  } finally {
+    holder.dispose();
+  }
+});
+
+test('optional hours cannot displace a stored title', async () => {
+  const { directory, make } = storeFixture('optional-hours-title');
+  const at = Date.UTC(2026, 0, 10, 12);
+  const spend = timedCodexSpend('small.jsonl', 4, at, STORE_CLOCK_START);
+  const { rolling, ...legacy } = spend;
+  const title = { label: 'Recent', fullLabel: 'Recent', size: 1, mtimeMs: 1 } as CompressedFactEntry['title'];
+  const titled = entry('small.jsonl.zst', { title, spend: legacy });
+  const limit = 1024 * 1024;
+  const below = limit - 1 - Buffer.byteLength(JSON.stringify(titled));
+  titled.title = { ...title!, fullLabel: title!.fullLabel + 'x'.repeat(below) };
+  assert.equal(Buffer.byteLength(JSON.stringify(titled)), limit - 1);
+  const withHours = { ...titled, spend };
+  const extraBytes = Buffer.byteLength(JSON.stringify(withHours)) - (limit - 1);
+  assert.equal(extraBytes, Buffer.byteLength(',"rolling":' + JSON.stringify(rolling)));
+  assert.ok(extraBytes > 1);
+  const holder = make();
+  try {
+    await holder.append([
+      withHours,
+      entry('large.jsonl.zst', {
+        title: { ...titled.title, fullLabel: titled.title.fullLabel + 'xx' },
+        spend,
+      }),
+    ]);
+    const entries = readCompressedStore(directory).entries;
+    const small = entries.get(withHours.file)!;
+    assert.equal(small.title?.fullLabel, titled.title.fullLabel);
+    assert.deepEqual(small.spend?.rolling, rolling);
+    assert.equal(entries.get('large.jsonl.zst')!.title, undefined);
+    assert.deepEqual(entries.get('large.jsonl.zst')!.spend?.rolling, rolling);
+    const view = prepareProjectSpendView([small.spend!], () => null, { now: at });
+    assert.equal(view.windows[0].dollars, 4);
+    assert.equal(view.categories.find(({ id }) => id === 'codex')?.windows[0].dollars, 4);
+  } finally {
+    holder.dispose();
+  }
+});
+
+test('a legacy compressed winner qualifies cost for a request missing from both saved date lists', async () => {
+  const { directory, make } = storeFixture('legacy-winner-erased-date');
+  const file = 'erased-date.jsonl.zst';
+  const requestAt = Date.UTC(2026, 0, 14, 23, 35);
+  const scanAt = Date.UTC(2026, 1, 15, 12);
+  const { rolling: _rolling, ...legacy } = timedCodexSpend(file, 4, Date.UTC(2026, 0, 9, 12), scanAt);
+  const spend: SpendFileIndex = {
+    ...legacy,
+    parserState: { recentRequestEvents: [{ ...legacy.buckets[0], timestamp: requestAt, requestKey: 'erased' }] },
+  };
+  const holder = make();
+  try {
+    await holder.append([entry(file, { spend })]);
+    const winner = readCompressedStore(directory).entries.get(file)!;
+    const displayed = compressedFactDisplay(winner).spend!;
+    const now = Date.UTC(2026, 0, 14, 23, 40);
+    const fullView = prepareProjectSpendView([winner.spend!], () => null, { now });
+    const displayView = prepareProjectSpendView([displayed], () => null, { now });
+    assert.deepEqual(
+      fullView.windows.map(({ display }) => display),
+      ['Cost unknown', '$4.00', '$4.00'],
+    );
+    assert.deepEqual(displayView.windows, fullView.windows);
+    assert.deepEqual(displayView.categories, fullView.categories);
+    assert.equal(spendRecordTotal(displayed).dollars, 4);
+    assert.equal('parserState' in displayed, false);
+  } finally {
+    holder.dispose();
+  }
+});
+
+test('a current same-mark legacy winner needs no decode', async () => {
+  const { directory, make } = storeFixture('legacy-same-mark');
+  const facts = make();
+  const openings = storeFixture('legacy-same-mark-openings').make();
+  const { rolling: _rolling, ...legacy } = timedCodexSpend('legacy.jsonl', 3, STORE_CLOCK_START);
+  const stored = entry('legacy.jsonl.zst', {
+    spend: legacy,
+    adopted: false,
+    hash: 'same',
+    decodedLength: 20,
+  });
+  const stat = { size: stored.size!, mtimeMs: stored.mtimeMs!, isFile: true, dev: 0, ino: 0 };
+  const decode = vi.fn<() => never>(() => {
+    throw new Error('legacy timing requested a decode');
+  });
+  await facts.append([stored, stored]);
+  const follower = new CompressedStoreFollower(directory);
+  const winner = readCompressedStore(directory).entries.get(stored.file)!;
+  const backfill = new CompressedBackfill({
+    facts,
+    openings,
+    workspace: 'w',
+    roots: [],
+    launch: 'legacy',
+    busy: () => false,
+    post: () => {},
+    known: () => new Map([[stored.file, compressedEntrySeed(winner)]]),
+    inFolders: () => () => true,
+    statOf: (file) => (file === stored.file ? stat : null),
+    readFirst: decode,
+    stream: decode,
+    schedule: () => () => {},
+  });
+  try {
+    assert.equal(spendRecordTotal(winner.spend!).dollars, 3);
+    assert.equal(winner.spend!.rolling, undefined);
+    const followed = await follower.poll();
+    assert.equal(followed.filter(({ entry }) => entry.file === stored.file).length, 1);
+    backfill.setNames([stored.file]);
+    await vi.waitFor(() => assert.equal((backfill as unknown as { running: boolean }).running, false));
+    assert.equal(decode.mock.calls.length, 0);
+  } finally {
+    backfill.dispose();
+    facts.dispose();
+    openings.dispose();
+  }
+});
+
 test('a record of 5 MiB gets a segment of its own and drops its title entry', async () => {
   const { directory, make, names } = storeFixture('store-large');
   const holder = make();
   await holder.append([entry('small.jsonl.zst')]);
   const large = entry('large.jsonl.zst', {
     title: { label: 'Big', fullLabel: 'Big', size: 1, mtimeMs: 1 } as CompressedFactEntry['title'],
-    spend: { file: 'large.jsonl', notes: 'x'.repeat(5 * 1024 * 1024) } as unknown as SpendFileIndex,
+    spend: { ...timedCodexSpend('large.jsonl', 1, STORE_CLOCK_START), parserState: 'x'.repeat(5 * 1024 * 1024) },
   });
   await holder.append([large]);
   const stored = readCompressedStore(directory).entries.get('large.jsonl.zst')!;
@@ -1623,13 +1850,10 @@ test('the posted bytes of an old entry with an empty spend value equal the JSON 
 
 test('a marked $8 derivation after a stored $10 fact leaves $10 and its reducer state in the store after a reopen', async () => {
   const { make, directory } = storeFixture('undercount-reopen-');
-  const spend = (dollars: number) =>
-    ({
-      file: 'x',
-      buckets: [{ requests: dollars, reportedCost: dollars, reportedCostBasis: 'list' }],
-      parserKind: 'codex',
-      parserState: { recentRequestEvents: [`total-${dollars}`] },
-    }) as unknown as SpendFileIndex;
+  const spend = (dollars: number) => ({
+    ...timedCodexSpend('x', dollars, STORE_CLOCK_START + dollars * 3_600_000),
+    parserState: { recentRequestEvents: [`total-${dollars}`] },
+  });
   const holder = make();
   const openings = storeFixture('undercount-reopen-openings-').make();
   const first = entry('x.jsonl.zst', { spend: spend(10), hash: 'first' });
@@ -1662,6 +1886,7 @@ test('a marked $8 derivation after a stored $10 fact leaves $10 and its reducer 
   assert.deepEqual([reopened.hash, reopened.undercount], ['second', true]);
   assert.equal(spendRecordTotal(reopened.spend!).dollars, 10, 'the store lost the higher total');
   assert.deepEqual(reopened.spend!.parserState, spend(10).parserState, 'the store lost the reducer state');
+  assert.deepEqual(reopened.spend!.rolling, spend(10).rolling, 'the lower candidate supplied timing');
 });
 
 const THREAD = '01a032c9-1a92-7931-845c-723117d24dbe';

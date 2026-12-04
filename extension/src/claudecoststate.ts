@@ -365,39 +365,38 @@ function allocations(
   }
   return result.filter((item) => FIELDS.some((field) => (item.usage[field] ?? 0) > 0));
 }
+export function materializeCostAllocation(item: Allocation): ProjectUsageBucket {
+  const date = new Date(item.at ?? 0);
+  const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return {
+    localDate,
+    agent: 'claude',
+    provider: null,
+    model: item.model,
+    contextWindow: null,
+    contextBand: null,
+    billingClass: 'unknown',
+    inferenceClass: null,
+    serviceTier: null,
+    reportedCost: null,
+    usageOrigin: 'claude-cost-state',
+    requestCountExact: false,
+    requests: 0,
+    incomplete: hasRequestContextPricing(item.model, null) || (item.tier === null && (item.usage.cacheWrite ?? 0) > 0),
+    usage: {
+      requests: 0,
+      input: item.usage.input ?? 0,
+      output: item.usage.output ?? 0,
+      thinking: 0,
+      cacheRead: item.usage.cacheRead ?? 0,
+      cacheWrite5m: item.tier !== '1h' ? (item.usage.cacheWrite ?? 0) : 0,
+      cacheWrite1h: item.tier === '1h' ? (item.usage.cacheWrite ?? 0) : 0,
+    },
+  };
+}
+
 function materialize(values: readonly Allocation[], dated: boolean): ProjectUsageBucket[] {
-  const buckets = values
-    .filter((item) => !dated || item.at !== null)
-    .map((item): ProjectUsageBucket => {
-      const date = new Date(item.at ?? 0);
-      const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-      return {
-        localDate,
-        agent: 'claude',
-        provider: null,
-        model: item.model,
-        contextWindow: null,
-        contextBand: null,
-        billingClass: 'unknown',
-        inferenceClass: null,
-        serviceTier: null,
-        reportedCost: null,
-        usageOrigin: 'claude-cost-state',
-        requestCountExact: false,
-        requests: 0,
-        incomplete:
-          hasRequestContextPricing(item.model, null) || (item.tier === null && (item.usage.cacheWrite ?? 0) > 0),
-        usage: {
-          requests: 0,
-          input: item.usage.input ?? 0,
-          output: item.usage.output ?? 0,
-          thinking: 0,
-          cacheRead: item.usage.cacheRead ?? 0,
-          cacheWrite5m: item.tier !== '1h' ? (item.usage.cacheWrite ?? 0) : 0,
-          cacheWrite1h: item.tier === '1h' ? (item.usage.cacheWrite ?? 0) : 0,
-        },
-      };
-    });
+  const buckets = values.filter((item) => !dated || item.at !== null).map(materializeCostAllocation);
   const grouped = new Map<string, ProjectUsageBucket>();
   for (const bucket of buckets) {
     const key = JSON.stringify([bucket.localDate, bucket.model, bucket.incomplete]);
