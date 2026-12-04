@@ -56,7 +56,6 @@ import {
   type RailHoverLines,
   railCountButtons,
   railNarrowToRow,
-  railCountPressed,
   railActiveWindowCaretName,
   railActiveWindowRows,
   railCounts,
@@ -105,7 +104,7 @@ import {
   pressRailLens,
   withRailActiveWindow,
   withRailLens,
-  railQueryHeldLens,
+  railQueryLenses,
   type RailLens,
   RAIL_ACTIVE_WINDOWS,
   railActiveWindow,
@@ -701,7 +700,7 @@ test('is:active beside a held Active lens at a wider window keeps the last hour'
     'active:6h is:active -is:archived -is:agentrun',
     'is:active active:6h -is:archived -is:agentrun',
   ]) {
-    assert.equal(railQueryHeldLens(query), 'active', query);
+    assert.deepEqual(railQueryLenses(query), ['active'], query);
     const rail = { query };
     assert.deepEqual(
       railShownCards(cards, rail, countsNow).map((card) => card.id),
@@ -726,7 +725,7 @@ test('the Active count before a press equals the list after it beside a typed Ac
   ] as const) {
     const before = railHeadCounts(cards, RAIL_SHOWN_BUCKETS, countsNow, { query }, window).active;
     const pressed = pressRailLens(query, 'active', window);
-    assert.equal(railQueryHeldLens(pressed), 'active', pressed);
+    assert.deepEqual(railQueryLenses(pressed), ['active'], pressed);
     assert.ok(pressed.split(' ').includes(query.split(' ')[0]), pressed);
     assert.equal(before, expected, query);
     assert.equal(railShownCards(cards, { query: pressed }, countsNow).length, before, pressed);
@@ -737,7 +736,7 @@ test('the Active count before a press equals the list after it beside a typed Ac
 test('an invalid active: word beside the lens exclusions holds no lens and keeps no session', () => {
   const cards = [testCard('recent', { status: 'done', at: countsNow })];
   for (const query of ['active:window -is:archived -is:agentrun', 'active:"window" -is:archived -is:agentrun']) {
-    assert.equal(railQueryHeldLens(query), null, query);
+    assert.deepEqual(railQueryLenses(query), [], query);
     assert.deepEqual(railShownCards(cards, { query }, countsNow), [], query);
     const counts = railHeadCounts(cards, RAIL_SHOWN_BUCKETS, countsNow, { query }, railActiveWindow('6h'));
     assert.equal(counts.active, 0, query);
@@ -1033,6 +1032,8 @@ const HEAD_WORDS = {
   unreadHint: CARD_ACTIONS.railCountUnreadHint,
   inputHint: CARD_ACTIONS.railCountInputHint,
   pressedHint: CARD_ACTIONS.railCountPressedHint,
+  addHint: CARD_ACTIONS.railCountAddHint,
+  removeHint: CARD_ACTIONS.railCountRemoveHint,
   activeWithin: CARD_ACTIONS.railActiveWithin,
   activeHour: CARD_ACTIONS.railActiveHour,
   activeHours: CARD_ACTIONS.railActiveHours,
@@ -1068,19 +1069,22 @@ test('startup shows only a selected configured quick filter, without a figure, u
 });
 
 test('a lens count is pressed while the query holds its words, whatever wrote them', () => {
+  const counts = { running: 1, active: 1, unread: 0, input: 0, warm: 0, expiring: 0 };
+  const pressed = (kind: RailLens, lens: { filterId: string; query: string }) =>
+    railCountButtons(counts, lens, HEAD_WORDS, RAIL_LENSES).find((button) => button.kind === kind)?.pressed;
   for (const lens of ['running', 'active'] as const) {
     const words = RAIL_LENS_WORDS[lens];
-    assert.equal(railCountPressed(lens, { ...ALL_LENS, query: words }), true);
+    assert.equal(pressed(lens, { ...ALL_LENS, query: words }), true);
     // A saved filter holding the words presses its count, and so do the words beside others,
     // in any order, typed by hand.
-    assert.equal(railCountPressed(lens, { filterId: 'f1', query: `label:ui ${words}` }), true);
-    assert.equal(railCountPressed(lens, { ...ALL_LENS, query: words.split(' ').reverse().join(' ') }), true);
-    assert.equal(railCountPressed(lens, ALL_LENS), false);
+    assert.equal(pressed(lens, { filterId: 'f1', query: `label:ui ${words}` }), true);
+    assert.equal(pressed(lens, { ...ALL_LENS, query: words.split(' ').reverse().join(' ') }), true);
+    assert.equal(pressed(lens, ALL_LENS), false);
     // Deleting one of the words unpresses it.
-    assert.equal(railCountPressed(lens, { ...ALL_LENS, query: words.replace(' -is:agentrun', '') }), false);
+    assert.equal(pressed(lens, { ...ALL_LENS, query: words.replace(' -is:agentrun', '') }), false);
   }
   // The Needs you query does not select the Active count.
-  assert.equal(railCountPressed('active', { ...ALL_LENS, query: 'is:needsyou -is:archived -is:agentrun' }), false);
+  assert.equal(pressed('active', { ...ALL_LENS, query: 'is:needsyou -is:archived -is:agentrun' }), false);
 });
 
 test('a selected configured zero-match lens keeps its live count and clearing action', () => {
@@ -1181,15 +1185,15 @@ test('the rail head draws the Unread or Needs input lens the rail is on pressed,
     );
     assert.equal(head(query)[1].pressed, pressed, query);
   }
-  // A query containing two complete lenses selects no count and checks All. Its typed query remains intact.
+  // A combination presses both buttons and checks no radio option.
   const old = 'is:input is:unread -is:archived -is:agentrun label:ui';
   const [first] = head(old);
   assert.deepEqual(
     head(old).map((count) => count.pressed),
-    [false, false, false, false],
+    [false, false, true, true],
   );
   const checked = railNarrowToRow(old, CARD_ACTIONS.railNarrowToValues).find((value) => value.checked);
-  assert.equal(checked?.value, 'all');
+  assert.equal(checked, undefined);
   assert.equal(pressRailLens(old, first.kind), `${RAIL_LENS_WORDS.running} label:ui`);
 });
 
@@ -1208,6 +1212,95 @@ test('each head figure equals what its own press draws under a typed bare is:inp
     const drawn = railShownCards(cards, { ...rail, query: pressRailLens(rail.query, lens) }, now);
     assert.equal(counts[lens], drawn.length, lens);
   }
+});
+
+test('combined quick filters draw only matching cards and retain those still inside Active', () => {
+  const now = countsNow;
+  const query = 'active:1h is:unread -is:archived -is:agentrun';
+  const rail = { query };
+  const nearEdge = testCard('active-unread', { at: now - ACTIVE_WINDOW_MS + 60_000, unread: true });
+  const cards = [
+    nearEdge,
+    testCard('active-read', { at: now }),
+    testCard('old-unread', { at: now - 2 * ACTIVE_WINDOW_MS, unread: true }),
+  ];
+  const ids = (rows: readonly RailSectionCard[]) => rows.map((card) => card.id);
+  const shown = railShownCards(cards, rail, now);
+  assert.deepEqual(ids(shown), ['active-unread']);
+  const kept = railKeptAfter(rail, shown);
+  const read = { ...nearEdge, unread: false };
+  assert.deepEqual(ids(railShownCards([read], rail, now, false, kept)), ['active-unread']);
+  assert.deepEqual(railShownCards([read], rail, now + 120_000, false, kept), []);
+  for (const changed of [{ archived: true }, { runByAgent: true }, { runByAgent: null }]) {
+    assert.deepEqual(railShownCards([{ ...read, ...changed }], rail, now, false, kept), []);
+  }
+  for (const changed of [withRailActiveWindow(query, railActiveWindow('3h')), pressRailLens(query, 'active')]) {
+    assert.deepEqual(railShownCards([read, cards[2]], { query: changed }, now, false, kept), [cards[2]]);
+  }
+});
+
+test('two keeping lenses require both matches and retain a session after reading and answering', () => {
+  const rail = { query: 'is:unread is:input -is:archived -is:agentrun' };
+  const both = testCard('both', { status: 'waiting', unread: true });
+  const cards = [
+    both,
+    testCard('unread', { status: 'done', unread: true }),
+    testCard('waiting', { status: 'waiting', unread: false }),
+  ];
+  const shown = railShownCards(cards, rail, countsNow);
+  assert.deepEqual(shown, [both]);
+  const answered = { ...both, status: 'done' as const, unread: false };
+  const kept = railKeptAfter(rail, shown);
+  assert.deepEqual(railShownCards([answered, ...cards.slice(1)], rail, countsNow, false, kept), [answered]);
+  for (const changed of [{ archived: true }, { runByAgent: true }, { runByAgent: null }]) {
+    assert.deepEqual(railShownCards([{ ...answered, ...changed }], rail, countsNow, false, kept), []);
+  }
+});
+
+test('combination retention keeps the meaning of a malformed session OR query', () => {
+  const cards = ['abcdefgh-one', 'ijklmnop-two'].map((id) => testCard(id, { status: 'waiting', unread: true }));
+  const queryContext = {
+    identities: cards.map((card) => ({ sessionId: card.id, agent: card.agent })),
+    coverage: 'complete' as const,
+    scope: 'test',
+    revision: '1',
+  };
+  const query = 'session:abcdefgh OR is:unread session:ijklmnop is:unread is:input -is:archived -is:agentrun';
+  const rail = { query, queryContext };
+  const valid = query.replace('OR is:unread', 'OR');
+  assert.deepEqual(railShownCards(cards, { query: valid, queryContext }, countsNow), cards);
+  assert.deepEqual(railShownCards(cards, rail, countsNow), []);
+  const kept = { query: rail.query, ids: new Set(cards.map((card) => card.id)) };
+  assert.deepEqual(railShownCards(cards, rail, countsNow, false, kept), []);
+});
+
+test('combined quick filter figures count each lens within the other typed words', () => {
+  const now = 8 * ACTIVE_WINDOW_MS;
+  const cards = [
+    testCard('recent-unread', { status: 'running', at: now, unread: true }),
+    testCard('recent-read', { status: 'done', at: now }),
+    testCard('earlier-unread', { status: 'done', at: now - 2 * ACTIVE_WINDOW_MS, unread: true }),
+    testCard('old-unread', { status: 'done', at: now - 7 * ACTIVE_WINDOW_MS, unread: true }),
+  ];
+  const head = (query: string) => {
+    const rail = { ...ALL_LENS, query };
+    const counts = railHeadCounts(cards, RAIL_SHOWN_BUCKETS, now, rail);
+    return railCountButtons(counts, rail, HEAD_WORDS, RAIL_LENSES);
+  };
+  const query = 'active:6h is:unread -is:archived -is:agentrun';
+  const [running, active, unread] = head(query);
+  assert.equal(running.figure, String(railShownCards(cards, { query: pressRailLens(query, 'running') }, now).length));
+  assert.deepEqual([active.figure, unread.figure], ['3', '3']);
+  assert.deepEqual([active.pressed, unread.pressed], [true, true]);
+  assert.equal(active.hint, 'Stop filtering by Active in the last 6 hours');
+  assert.equal(running.hintDescription, CARD_ACTIONS.railCountAddHint);
+  assert.ok(running.hint.endsWith(CARD_ACTIONS.railCountAddHint));
+  assert.equal(head('')[0].hintDescription, undefined);
+  const extraWindow = 'active:6h active:1h is:unread -is:archived -is:agentrun';
+  const [, scopedActive, scopedUnread] = head(extraWindow);
+  assert.deepEqual([scopedActive.figure, scopedUnread.figure], ['2', '1']);
+  assert.equal(railHeadCounts(cards, RAIL_SHOWN_BUCKETS, now, { query }).windows?.['3h'], 3);
+  assert.equal(railHeadCounts(cards, RAIL_SHOWN_BUCKETS, now, { query: extraWindow }).windows?.['3h'], 2);
 });
 
 test('the Quick filters boxes name each lens and tick the chosen lenses', () => {

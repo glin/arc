@@ -1,5 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
+import { normalizeSavedViews, viewQuery } from './views.ts';
 import {
   boundedRailFilterQuery,
   ALL_RAIL_FILTER_ID,
@@ -11,8 +12,8 @@ import {
   nextRailFilterId,
   RAIL_LENSES,
   RAIL_LENS_WORDS,
-  railQueryHeldLens,
   railQueryHoldsLens,
+  railQueryLenses,
   railQueryLens,
   withRailLens,
   withoutRailLenses,
@@ -150,10 +151,10 @@ test('the Running lens writes its words, replaces another lens, and a bare is:ru
   assert.equal(running, 'is:running -is:archived -is:agentrun');
   assert.equal(pressRailLens('', 'running'), running);
   assert.equal(pressRailLens(`${RAIL_LENS_WORDS.unread} label:ui`, 'running'), `${running} label:ui`);
-  assert.equal(railQueryHeldLens(pressRailLens('label:ui', 'running')), 'running');
+  assert.deepEqual(railQueryLenses(pressRailLens('label:ui', 'running')), ['running']);
   assert.equal(pressRailLens(`${running} label:ui`, 'running'), 'label:ui');
-  assert.equal(railQueryHeldLens('is:running'), null);
-  assert.equal(railQueryHeldLens('is:running label:ui'), null);
+  assert.deepEqual(railQueryLenses('is:running'), []);
+  assert.deepEqual(railQueryLenses('is:running label:ui'), []);
 });
 
 test('saved rail filters use the saved-view ceilings and safe field defaults', () => {
@@ -375,13 +376,12 @@ test('the Running, Unread and Needs input lenses write their status beside the A
   }
 });
 
-// The rail holds at most one lens. Setting one takes out every other lens the query holds whole,
-// shared filing words included, and keeps the reader's own words where they were.
+// A plain press on an unpressed lens replaces the held lenses.
 test('a lens press sets one lens in place of any other and keeps every other word', () => {
   const { active, unread, input } = RAIL_LENS_WORDS;
   assert.equal(withRailLens(`${active} label:ui`, 'unread'), `${unread} label:ui`);
   assert.equal(withRailLens(`label:ui ${unread}`, 'input'), `is:input label:ui -is:archived -is:agentrun`);
-  assert.equal(railQueryHeldLens(withRailLens(`label:ui ${unread}`, 'input')), 'input');
+  assert.deepEqual(railQueryLenses(withRailLens(`label:ui ${unread}`, 'input')), ['input']);
   // A count press on a lens the query does not hold follows the same rule, and a press on the
   // lens it holds clears it.
   assert.equal(pressRailLens(`${unread} label:ui`, 'active'), `${active} label:ui`);
@@ -392,31 +392,86 @@ test('a lens press sets one lens in place of any other and keeps every other wor
   for (const lens of RAIL_LENSES) {
     for (const typed of ['is:active', 'is:unread', 'is:input']) {
       const set = withRailLens(`${typed} label:ui`, lens);
-      assert.equal(railQueryHeldLens(set), lens, `${typed} then ${lens} wrote ${set}`);
+      assert.deepEqual(railQueryLenses(set), [lens], `${typed} then ${lens} wrote ${set}`);
       assert.equal(withoutRailLenses(set), 'label:ui', `${typed} then ${lens} wrote ${set}`);
-      assert.equal(railQueryHeldLens(pressRailLens(`${typed} label:ui`, lens)), lens);
+      assert.deepEqual(railQueryLenses(pressRailLens(`${typed} label:ui`, lens)), [lens]);
     }
   }
   assert.equal(withRailLens('is:unread label:ui', 'input'), `${input} label:ui`);
   // A typed word that completes no lens stays.
   assert.equal(withRailLens('is:done label:ui', 'input'), `${input} is:done label:ui`);
-  // A query that holds two lenses whole holds no lens. An older build's Needs you query stored
-  // both the Unread and the Needs input words, and it keeps them as typed until a press. A lens
-  // set on it replaces both.
+  // A stored query with both Unread and Needs input holds both lenses.
   const both = `is:input ${unread} label:ui`;
-  assert.deepEqual([railQueryHoldsLens(both, 'input'), railQueryHoldsLens(both, 'unread')], [true, true]);
-  assert.equal(railQueryHeldLens(both), null);
-  assert.equal(withoutRailLenses(both), both);
+  assert.deepEqual(railQueryLenses(both), ['unread', 'input']);
+  assert.equal(withoutRailLenses(both), 'label:ui');
   assert.equal(withRailLens(both, 'active'), `${active} label:ui`);
-  assert.equal(pressRailLens(both, 'unread'), `${unread} label:ui`);
+  assert.equal(pressRailLens(both, 'unread'), `${input} label:ui`);
   assert.equal(withRailLens(`is:active ${unread} label:ui`, 'input'), `${input} label:ui`);
+});
+
+test('a Shift press adds to held lenses and a press releases only its own lens', () => {
+  const window = railActiveWindow('6h');
+  const active = 'active:6h is:active -is:archived -is:agentrun label:ui';
+  const both = pressRailLens(active, 'unread', window, true);
+  assert.equal(both, 'is:unread active:6h is:active -is:archived -is:agentrun label:ui');
+  assert.deepEqual(railQueryLenses(both), ['active', 'unread']);
+  assert.equal(pressRailLens(both, 'running'), 'is:running -is:archived -is:agentrun label:ui');
+  for (const add of [false, true]) {
+    const released = pressRailLens(both, 'unread', window, add);
+    assert.equal(released, active);
+    assert.equal(pressRailLens(released, 'active', window, add), 'is:active label:ui');
+  }
+  for (const query of ['', 'is:unread label:ui']) {
+    assert.equal(pressRailLens(query, 'active', window, true), pressRailLens(query, 'active', window));
+  }
+});
+
+test('choosing Active alone keeps its held window and choosing a window keeps the combination', () => {
+  const query = 'active:4h is:unread -is:archived -is:agentrun';
+  const window = railActiveWindow('6h');
+  assert.deepEqual(railQueryActiveWindow(query), { unit: 'hour', count: 4 });
+  assert.equal(withRailLens(query, 'active', window), 'active:4h -is:archived -is:agentrun');
+  assert.equal(withRailActiveWindow(query, window), 'active:6h is:unread -is:archived -is:agentrun');
+});
+
+test('a word beside OR stays outside the held lenses and survives lens edits', () => {
+  const chain = 'session:abcdefgh OR is:unread session:ijklmnop';
+  assert.deepEqual(railQueryLenses(`${chain} ${RAIL_LENS_WORDS.input}`), ['input']);
+  const query = `${chain} is:unread ${RAIL_LENS_WORDS.input}`;
+  assert.deepEqual(railQueryLenses(query), ['unread', 'input']);
+  assert.equal(withoutRailLenses(query), chain);
+  assert.equal(pressRailLens(query, 'unread'), `${chain} ${RAIL_LENS_WORDS.input}`);
+  assert.equal(withRailLens(query, 'running'), `is:running ${chain} -is:archived -is:agentrun`);
+});
+
+test('two Unread presses restore a query with OR as title text', () => {
+  const query = 'OR label:ui';
+  const pressed = pressRailLens(query, 'unread');
+  assert.equal(pressed, 'is:unread -is:archived -is:agentrun OR label:ui');
+  assert.equal(pressRailLens(pressed, 'unread'), query);
+});
+
+test('a full legacy query keeps every typed word after adding all four lenses and saving a view', () => {
+  const tail = ' label:last';
+  const typed = 'x'.repeat(RAIL_FILTER_QUERY_LIMIT - tail.length) + tail;
+  const legacy = `is:needsyou -is:archived -is:agentrun ${typed}`;
+  const today = railActiveWindow('today');
+  const query = RAIL_LENSES.reduce((words, lens) => pressRailLens(words, lens, today, true), legacy);
+  assert.deepEqual(railQueryLenses(query), RAIL_LENSES);
+  assert.equal(query.length, RAIL_FILTER_STORED_QUERY_LIMIT);
+  assert.ok(query.endsWith(legacy));
+  assert.equal(boundedRailFilterQuery(query), query);
+  assert.equal(migrateStoredRailLens({ filterId: ALL_RAIL_FILTER_ID, query }).query, query);
+  const [filter] = normalizeSavedRailFilters([{ id: 'f1', name: 'Full', query }]);
+  assert.equal(filter.query, query);
+  const [view] = normalizeSavedViews([{ id: 'v1', name: 'Full', query: viewQuery(query) }]);
+  assert.equal(view.query, query);
 });
 
 test('All clears every lens a query holds whole, so the rail returns to all sessions', () => {
   const [active, unread, input] = (['active', 'unread', 'input'] as const).map((lens) => RAIL_LENS_WORDS[lens]);
-  // An older build's Needs you state stored both lenses' words, and the Filter row checks All.
   const stored = 'is:input is:unread -is:archived -is:agentrun';
-  assert.equal(railQueryHeldLens(stored), null);
+  assert.deepEqual(railQueryLenses(stored), ['unread', 'input']);
   assert.equal(withRailLens(stored, null), '');
   assert.equal(withRailLens(`label:ui ${stored} cost:>5`, null), 'label:ui cost:>5');
   assert.equal(withRailLens(`${active} ${unread} ${input} is:done`, null), 'is:done');
@@ -434,7 +489,7 @@ test('every Active window reads as the Active lens', () => {
     assert.equal(pressRailLens('label:ui', 'active', window), `${words} label:ui`, choice);
     assert.equal(railQueryLens(words), 'active', choice);
     assert.equal(railQueryLens(words.split(' ').reverse().join(' ')), 'active', choice);
-    assert.equal(railQueryHeldLens(`label:ui ${words}`), 'active', choice);
+    assert.deepEqual(railQueryLenses(`label:ui ${words}`), ['active'], choice);
     assert.deepEqual(railQueryActiveWindow(`label:ui ${words}`), window, choice);
     assert.equal(pressRailLens(`${words} label:ui`, 'active'), 'label:ui', choice);
     // Choosing another window moves a held lens and leaves any other query alone.
@@ -456,21 +511,21 @@ test('every Active window reads as the Active lens', () => {
   assert.deepEqual(railQueryActiveWindow('active:5h -is:archived -is:agentrun'), { unit: 'hour', count: 5 });
   assert.deepEqual(railQueryActiveWindow('is:active -is:archived -is:agentrun'), { unit: 'hour', count: 1 });
   // A negated window, an invalid window, and the words alone hold no lens.
-  assert.equal(railQueryHeldLens('-active:6h -is:archived -is:agentrun'), null);
-  assert.equal(railQueryHeldLens('active:6x -is:archived -is:agentrun'), null);
+  assert.deepEqual(railQueryLenses('-active:6h -is:archived -is:agentrun'), []);
+  assert.deepEqual(railQueryLenses('active:6x -is:archived -is:agentrun'), []);
   assert.equal(railQueryLens('active:6h'), null);
 });
 
 test('the funnel names each lens, and a typed synonym holds its lens', () => {
   for (const lens of RAIL_LENSES) {
     assert.equal(railQueryLens(RAIL_LENS_WORDS[lens]), lens);
-    assert.equal(railQueryHeldLens(`label:ui ${RAIL_LENS_WORDS[lens]}`), lens);
+    assert.deepEqual(railQueryLenses(`label:ui ${RAIL_LENS_WORDS[lens]}`), [lens]);
     assert.equal(railQueryLens(`label:ui ${RAIL_LENS_WORDS[lens]}`), null);
   }
   assert.equal(railQueryLens('-is:agentrun is:waiting -is:archived'), 'input');
-  assert.equal(railQueryHeldLens('is:unread label:ui'), null);
-  assert.equal(railQueryHeldLens(''), null);
-  assert.equal(railQueryHeldLens('is:input is:unread -is:archived -is:agentrun'), null);
+  assert.deepEqual(railQueryLenses('is:unread label:ui'), []);
+  assert.deepEqual(railQueryLenses(''), []);
+  assert.deepEqual(railQueryLenses('is:input is:unread -is:archived -is:agentrun'), ['unread', 'input']);
 });
 
 test('label and lens edits preserve complete session alternative chains', () => {

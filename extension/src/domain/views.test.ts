@@ -1,11 +1,11 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
+import { RAIL_FILTER_STORED_QUERY_LIMIT } from './rail-filters.ts';
 import {
   findView,
   nextViewId,
   normalizeSavedViews,
   VIEW_NAME_LIMIT,
-  VIEW_QUERY_LIMIT,
   viewCanSave,
   viewFiles,
   viewKey,
@@ -42,7 +42,7 @@ test('a view name follows one positive label in its stored query', () => {
     ['-label:composer', ''],
     ['is:running', ''],
     ['', ''],
-    [`is:running find:${'x'.repeat(VIEW_QUERY_LIMIT)} label:composer`, ''],
+    [`is:running find:${'x'.repeat(RAIL_FILTER_STORED_QUERY_LIMIT)} label:composer`, ''],
   ]) {
     assert.equal(viewNameForQuery(query, labels), name, query);
   }
@@ -125,7 +125,7 @@ test('a repeated id or a repeated name keeps the first view alone', () => {
 });
 
 test('a query past the ceiling is cut, and the cut decides what the view files', () => {
-  const room = VIEW_QUERY_LIMIT - 'label:kept '.length;
+  const room = RAIL_FILTER_STORED_QUERY_LIMIT - 'label:kept '.length;
   const [long] = normalizeSavedViews([
     {
       id: 'v1',
@@ -133,7 +133,7 @@ test('a query past the ceiling is cut, and the cut decides what the view files',
       query: `label:kept ${'x'.repeat(room + 5)}`,
     },
   ]);
-  assert.equal(long.query.length, VIEW_QUERY_LIMIT);
+  assert.equal(long.query.length, RAIL_FILTER_STORED_QUERY_LIMIT);
   // A query whose only term sits past the cut reaches storage with no term at all, so the view
   // it would make holds every session. It goes, the way the panel refuses to make one.
   assert.deepEqual(
@@ -141,7 +141,7 @@ test('a query past the ceiling is cut, and the cut decides what the view files',
       {
         id: 'v2',
         name: 'Cut',
-        query: `find:${'x'.repeat(VIEW_QUERY_LIMIT)} label:gone`,
+        query: `find:${'x'.repeat(RAIL_FILTER_STORED_QUERY_LIMIT)} label:gone`,
       },
     ]),
     [],
