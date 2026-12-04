@@ -32,7 +32,7 @@
   "scripts": {
     "build": "node build.mjs",
     "prepack": "npm run build",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ../scripts/check-types.mjs --noEmit -p tsconfig.json --types node",
     "test:unit": "vitest run --tags-filter=!subprocess --exclude \"test/smoke.bundled-*.test.mjs\"",
     "test:smoke": "node ../scripts/test-suite.mjs cli-smoke",
     "test": "node ../scripts/test-suite.mjs cli-test"
@@ -40,8 +40,9 @@
   "devDependencies": {
     "@types/node": "^20.0.0",
     "esbuild": "^0.28.2",
+    "tsrs": "7.1.0-beta.tsrs9",
     "tsx": "^4.0.0",
-    "typescript": "^5.4.0",
+    "typescript": "5.9.3",
     "vitest": "4.1.12"
   }
 }

@@ -41,6 +41,7 @@ function copyCollector(root) {
     'scripts/test-suite.mjs',
     'scripts/test-subprocess.mjs',
     'scripts/test-lanes.mjs',
+    'scripts/type-compiler.mjs',
     'scripts/typecheck-parallel.js',
     'extension/test/browserlock.mjs',
     'extension/test/browserchannels.mjs',

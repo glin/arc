@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runLanes } from './test-lanes.mjs';
 import { subprocessVitestArgs } from './test-subprocess.mjs';
+import { missingTypeCompiler } from './type-compiler.mjs';
 import { createTestObservation } from '../extension/test/observations.mjs';
 import {
   holdMachineLoad,
@@ -127,8 +128,13 @@ export function suiteLanes(cwd = root, mode = 'all') {
   const tool = (directory, name, entry) => join(cwd, directory, 'node_modules', name, entry);
   const vitest = (id, directory, args, extra) =>
     node(id, directory, [tool(directory, 'vitest', 'vitest.mjs'), 'run', ...args], { vitest: true, ...extra });
-  const compiler = (id, directory, config) =>
-    node(id, directory, [tool(directory, 'typescript', 'bin/tsc'), '--noEmit', '-p', config]);
+  const compiler = (id, directory, config, types) =>
+    node(
+      id,
+      directory,
+      [join(cwd, 'scripts/check-types.mjs'), '--noEmit', '-p', config, ...(types ? ['--types', types] : [])],
+      { compiler: true },
+    );
   const statics = [
     node('format', '', [
       tool('', 'oxfmt', 'bin/oxfmt'),
@@ -147,9 +153,9 @@ export function suiteLanes(cwd = root, mode = 'all') {
       'extension/src/webview/*.css',
     ]),
     node('webview-globals', 'extension', ['--import', 'tsx', 'scripts/check-webview-globals.ts']),
-    compiler('extension-tsc', 'extension', 'tsconfig.json'),
+    compiler('extension-tsc', 'extension', 'tsconfig.json', 'node,vscode'),
     compiler('webview-tsc', 'extension', 'src/webview/tsconfig.json'),
-    compiler('cli-tsc', 'cli', 'tsconfig.json'),
+    compiler('cli-tsc', 'cli', 'tsconfig.json', 'node'),
   ];
   const units = [
     vitest('root-units', '', ['--exclude', 'test/hooks-smoke.test.js', '--tags-filter=!subprocess']),
@@ -333,7 +339,13 @@ async function collectLanes({
       categories.push(category);
       writeFileSync(log, '');
       const setupFailed = process.env[`ARC_TEST_${lane.package.toUpperCase()}_SETUP_FAILED`] === '1';
-      const missingTool = lane.args[0] && !lane.args[0].startsWith('-') && !existsSync(lane.args[0]);
+      const executable = lane.args[0];
+      const missingTool =
+        executable && !executable.startsWith('-') && !existsSync(executable)
+          ? executable
+          : lane.compiler
+            ? missingTypeCompiler(lane.cwd)
+            : null;
       const blocked = setupFailed
         ? `${lane.package} dependency installation failed`
         : lane.browser && process.env.ARC_TEST_BROWSER_SETUP_FAILED === '1'
@@ -343,7 +355,7 @@ async function collectLanes({
             : lane.requiresBuild && categories.find((row) => row.id === 'cli-build')?.status !== 'passed'
               ? 'CLI build did not pass'
               : missingTool
-                ? `Executable is unavailable: ${lane.args[0]}`
+                ? `Executable is unavailable: ${missingTool}`
                 : null;
       let loadBlocked = false;
       let releaseLane = null;

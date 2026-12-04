@@ -10,6 +10,7 @@ const { runChecks } = require('./typecheck-parallel.js');
 
 const repositoryRoot = path.join(__dirname, '..');
 const ROOT_TEST_DIRECTORIES = ['plugins', 'scripts', 'test'];
+const nativeCompilerPackage = `@tsrs/${process.platform}-${process.arch}${process.platform === 'linux' ? '-gnu' : ''}`;
 // Files that reach child_process and carry no subprocess tag. Each entry names the reason.
 const UNTAGGED_PROCESS_FILES = {
   'test/hooks-smoke.test.js': 'The test:smoke lane runs it. Both root lanes exclude it.',
@@ -111,6 +112,8 @@ test('command entry points run through a linked checkout', { tags: ['subprocess'
       'scripts/test-subprocess.mjs',
       'scripts/test-default.mjs',
       'scripts/test-suite.mjs',
+      'scripts/check-types.mjs',
+      'scripts/type-compiler.mjs',
       'scripts/test-reporter.mjs',
       'scripts/test-lanes.mjs',
       'scripts/verify-landing.mjs',
@@ -135,11 +138,16 @@ test('command entry points run through a linked checkout', { tags: ['subprocess'
     write('extension/src/example.test.ts', '');
     write('extension/src/example.browser.test.ts', '');
     write('extension/node_modules/vitest/vitest.mjs', 'console.log("Node child selected");process.stdin.resume();');
+    write(
+      'extension/node_modules/tsrs/package.json',
+      JSON.stringify({ optionalDependencies: { [nativeCompilerPackage]: '1' } }),
+    );
+    write('cli/node_modules/tsrs/package.json', JSON.stringify({ optionalDependencies: {} }));
     for (const file of [
       'node_modules/oxfmt/bin/oxfmt',
       'node_modules/oxlint/bin/oxlint',
       'node_modules/stylelint/bin/stylelint.mjs',
-      'extension/node_modules/typescript/bin/tsc',
+      'extension/node_modules/tsrs/bin/tsrs',
       'cli/node_modules/typescript/bin/tsc',
       'cli/node_modules/vitest/vitest.mjs',
       'cli/build.mjs',
@@ -219,6 +227,10 @@ test('command entry points run through a linked checkout', { tags: ['subprocess'
         const report = JSON.parse(fs.readFileSync(path.join(env.ARC_TEST_REPORT_DIR, 'suite.json')));
         assert.equal(report.categories[0].status, 'failed');
         assert.equal(report.categories[1].status, 'passed');
+        const statusOf = (id) => report.categories.find((row) => row.id === id)?.status;
+        assert.equal(statusOf('extension-tsc'), 'passed');
+        assert.equal(statusOf('webview-tsc'), 'passed');
+        assert.equal(statusOf('cli-tsc'), 'passed');
         assert.equal(report.categories.at(-1).status, 'failed');
         assert.equal(report.exitCode, 1);
       }
@@ -754,6 +766,47 @@ function collectionFixture() {
 }
 
 // These cases exercise failure collection and admission boundaries without starting test workers.
+test('collection blocks compiler lanes whose npm installation is missing', async () => {
+  const { directory, options } = collectionFixture();
+  const wrapper = path.join(directory, 'scripts/check-types.mjs');
+  const extensionCompiler = path.join(directory, 'extension/node_modules/tsrs');
+  const cliManifest = path.join(directory, 'cli/node_modules/tsrs/package.json');
+  try {
+    fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+    fs.writeFileSync(wrapper, '');
+    fs.mkdirSync(extensionCompiler, { recursive: true });
+    fs.writeFileSync(
+      path.join(extensionCompiler, 'package.json'),
+      JSON.stringify({ optionalDependencies: { [nativeCompilerPackage]: '1' } }),
+    );
+    const lanes = suite.suiteLanes(directory, 'typecheck').filter((lane) => lane.id.endsWith('-tsc'));
+    const report = await suite.collectSuite({
+      ...options,
+      lanes,
+      runChecks: async ([entry], settings) => {
+        settings.onResult({ status: 1 });
+        return [entry.id];
+      },
+    });
+    assert.equal(report.exitCode, 1);
+    assert.deepEqual(
+      report.categories.map(({ id, status, reason, exitCode }) => ({ id, status, reason, exitCode })),
+      [
+        ['extension-tsc', path.join(extensionCompiler, 'bin/tsrs')],
+        ['webview-tsc', path.join(extensionCompiler, 'bin/tsrs')],
+        ['cli-tsc', cliManifest],
+      ].map(([id, missing]) => ({
+        id,
+        status: 'blocked',
+        reason: `Executable is unavailable: ${missing}`,
+        exitCode: null,
+      })),
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('collection reports independent failures, setup blocking, cancellation, and original output', async () => {
   const fixture = collectionFixture();
   const { directory, emitter, options, lanes } = fixture;
