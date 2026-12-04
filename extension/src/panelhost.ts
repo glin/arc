@@ -9343,17 +9343,81 @@ export class PanelProvider implements vscode.Disposable {
     return binding.refusal();
   }
 
-  // Cache facts for a keepalive loop, from the stored basis of the session's latest finished model request. The panel
-  // stores a basis for the sessions it reads in a refresh and for a session it reads for a handoff. A model or effort
-  // pick after that request makes the next request cold, as the prompt box shows it.
-  public keepaliveFacts(session: string): KeepaliveFactsResult {
+  public keepaliveFacts(session: string, signal: AbortSignal): KeepaliveFactsResult | Promise<KeepaliveFactsResult> {
     const state = this.stateFor(session);
-    const prospective = state ? prospectiveNextTurn(state) : null;
+    if (!state) return null;
+    const source = this.dispatchSource(state.agent, session);
+    if (!source || isCompressedRollout(source.file)) return null;
+    const revision = this.revisionOf(source);
+    if (revision.size < 0) return null;
+    const held = this.cache.get(source.file);
+    if (held && sameProgressiveRevision(held.revision, revision))
+      return this.keepaliveFactsFromRead(state, source, held.revision, held.read);
+    return this.readKeepaliveFacts(source, signal);
+  }
+
+  // Read the admitted transcript without selecting the session or publishing a panel refresh.
+  private async readKeepaliveFacts(source: SessionFile, signal: AbortSignal): Promise<KeepaliveFactsResult> {
+    const { sessionId, agent, file } = source;
+    try {
+      // A transcript append or a panel close can interrupt the first read.
+      for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+        const revision = this.revisionOf(source);
+        if (revision.size < 0) return null;
+        const result = await this.progressiveWorker.runKeepaliveWindow(
+          this.progressiveInput({ ...source, ...revision }),
+          attempt,
+          signal,
+        );
+        if (signal.aborted || this.disposed || this.dispatchSource(agent, sessionId)?.file !== file) return null;
+        const current = this.revisionOf(source);
+        if (result?.value.kind === 'window' && result.revision && acceptsProgressiveResult(result, attempt, current)) {
+          const state = this.stateFor(sessionId);
+          return state ? this.keepaliveFactsFromRead(state, source, result.revision, result.value.read) : null;
+        }
+      }
+      return null;
+    } finally {
+      this.progressiveWorker.stopAfterKeepaliveRead(() => !this.disposed && !this.anyVisible());
+    }
+  }
+
+  private keepaliveFactsFromRead(
+    state: ComposerState,
+    source: SessionFile,
+    revision: FileRevision,
+    read: SessionRead,
+  ): KeepaliveFactsResult {
+    const history = this.history.get(source.sessionId);
+    const cached = this.cache.get(source.file);
+    const pages =
+      history &&
+      !historyOfOtherPath(history, source.file) &&
+      history.size === revision.size &&
+      history.mtimeMs === revision.mtimeMs &&
+      cached &&
+      sameProgressiveRevision(cached.revision, revision)
+        ? history.pages
+        : [];
+    const older = historyRecordsOutside(pages, read);
+    const turns = [...read.turns, ...older.turns];
+    const compactions = [...read.compactions, ...older.compactions];
+    const runtime = composerRuntimeBySession(
+      turns,
+      currentRecordsBySession(turns, compactions).newestCompactions,
+      new Map([[source.sessionId, read.lastReportedModel ?? null]]),
+    ).get(state.sessionId);
+    const prospective = prospectiveNextTurn({
+      ...state,
+      nextTurn: runtime?.nextTurn ?? null,
+      settings: { ...state.settings, confirmedEffort: runtime?.confirmedEffort ?? null },
+    });
     if (prospective?.coldOnly)
       return {
+        lastRequestAt: prospective.basis.lastRequestAt,
         refusal: 'The model or effort changed after the last model request, so the next request has no warm cache.',
       };
-    return keepaliveFactsOf(prospective?.basis ?? this.composerRuntime.get(session)?.nextTurn ?? null);
+    return keepaliveFactsOf(prospective?.basis ?? null);
   }
 
   // The refusal for a session without an Arc child whose Claude transcript records background

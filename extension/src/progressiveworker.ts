@@ -875,6 +875,7 @@ export class ProgressiveWorker {
   private workerMemoryThreadId: number | null = null;
   private workerMemoryRequestId: number | null = null;
   private recentWindows: WindowReadObservation[] = [];
+  private readonly worktreeLists = new Set<Promise<WorktreeListOutcome>>();
   private pending = new Map<
     number,
     {
@@ -1064,7 +1065,7 @@ export class ProgressiveWorker {
     const controller = new AbortController();
     const env = { ...process.env };
     const deadlineAt = Date.now() + WORKTREE_LIST_DEADLINE_MS;
-    return new Promise((resolve) => {
+    const list = new Promise<WorktreeListOutcome>((resolve) => {
       const deadline = setTimeout(() => {
         resolve({ kind: 'expired' });
         controller.abort();
@@ -1087,6 +1088,44 @@ export class ProgressiveWorker {
         () => settle({ kind: 'transport' }),
       );
     });
+    this.worktreeLists.add(list);
+    const forget = () => this.worktreeLists.delete(list);
+    void list.then(forget, forget);
+    return list;
+  }
+
+  // The caller can stop waiting at once. Forward cancellation once the worktree lists on this thread settle.
+  runKeepaliveWindow(
+    input: ProgressiveInput,
+    generation: number,
+    signal: AbortSignal,
+  ): Promise<ProgressiveResult | null> {
+    if (signal.aborted) return Promise.resolve(null);
+    const read = new AbortController();
+    const result = this.run({ kind: 'window', input }, generation, read.signal);
+    const worker = this.worker;
+    let abort!: () => void;
+    const cancelled = new Promise<null>((resolve) => {
+      abort = () => {
+        resolve(null);
+        void this.afterWorktreeLists(worker, () => read.abort());
+      };
+    });
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    return Promise.race([result, cancelled]).finally(() => signal.removeEventListener('abort', abort));
+  }
+
+  stopAfterKeepaliveRead(canStop: () => boolean): void {
+    if (!this.worker || !canStop()) return;
+    void this.afterWorktreeLists(this.worker, () => {
+      if (this.idle && canStop()) this.stop();
+    });
+  }
+
+  private async afterWorktreeLists(worker: Worker | null, run: () => void): Promise<void> {
+    while (this.worker === worker && this.worktreeLists.size) await Promise.allSettled(this.worktreeLists);
+    if (this.worker === worker) run();
   }
 
   run(

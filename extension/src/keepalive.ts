@@ -25,10 +25,10 @@ export const KEEPALIVE_LEAD_MS = 5 * 60_000;
 const TICK_OUTPUT_TOKENS = 1_000;
 // The spending limit counts the tick text at about four characters a token.
 const TICK_TEXT_TOKENS = Math.ceil(KEEPALIVE_TEXT.length / 4);
-// The panel publishes a finished turn's facts after the child reports idle. A state change that finds no usable facts
-// waits this long for that publication before the loop refuses or stops. After an accepted tick, the wait for the
-// tick's request lasts at least this long.
-export const KEEPALIVE_FACTS_WAIT_MS = 60_000;
+const KEEPALIVE_FACTS_READS = 7;
+const KEEPALIVE_FACTS_RETRY_MS = 10_000;
+export const KEEPALIVE_FACTS_WAIT_MS = (KEEPALIVE_FACTS_READS - 1) * KEEPALIVE_FACTS_RETRY_MS;
+const KEEPALIVE_FACTS_READ_MS = 60_000;
 
 // The cache facts of one session, from its latest finished model request. Prices are raw dollars. Rates are dollars per
 // million tokens. `coldAt` is the instant the composer shows the cache as cold.
@@ -42,16 +42,19 @@ export interface KeepaliveFacts {
   outputRate: number;
 }
 
-export type KeepaliveFactsResult = KeepaliveFacts | { refusal: string } | null;
+export type KeepaliveFactsResult = KeepaliveFacts | { refusal: string; lastRequestAt: number } | null;
 
-// Derives the facts from the stored next-turn basis. The basis sets the model. The panel refuses a basis whose model or
-// effort no longer matches the session's settings. Null means the panel holds no basis for the session.
+// Derives facts from the next-turn basis. A refusal retains the request time so a loop can check its age.
 export function keepaliveFactsOf(basis: NextTurnBasis | null): KeepaliveFactsResult {
   if (!basis) return null;
+  const { lastRequestAt } = basis;
   if (basis.afterCompaction)
-    return { refusal: 'The session compacted after its last model request, so it has no warm cache to keep.' };
+    return {
+      lastRequestAt,
+      refusal: 'The session compacted after its last model request, so it has no warm cache to keep.',
+    };
   const tier = basis.tier ?? cacheLifetimeFor(basis.model, basis.provider);
-  if (!tier) return { refusal: 'Arc does not know the cache lifetime of this model.' };
+  if (!tier) return { lastRequestAt, refusal: 'Arc does not know the cache lifetime of this model.' };
   // A tick's request holds the cached context, the last reply, and the tick text. Input and output price at that size.
   const requestTokens = basis.tokens + basis.outputTokens + TICK_TEXT_TOKENS;
   const floor = nextTurnFloor({
@@ -82,10 +85,10 @@ export function keepaliveFactsOf(basis: NextTurnBasis | null): KeepaliveFactsRes
     requestTokens,
     { inferenceClass: basis.inferenceClass, serviceTier: basis.serviceTier },
   );
-  if (!floor || output === null) return { refusal: 'Arc has no price for this model.' };
+  if (!floor || output === null) return { lastRequestAt, refusal: 'Arc has no price for this model.' };
   const lifetimeMs = CACHE_LIFETIME_MS[tier];
   return {
-    lastRequestAt: basis.lastRequestAt,
+    lastRequestAt,
     coldAt: basis.lastRequestAt + lifetimeMs - CONSERVATIVE_CACHE_BOUNDARY_MS,
     lifetimeMs,
     warm: floor.warm,
@@ -109,7 +112,7 @@ export interface KeepalivePorts {
   now(): number;
   // Runs the work after the delay and returns a function that cancels it.
   schedule(delayMs: number, run: () => void): () => void;
-  facts(session: string): KeepaliveFactsResult;
+  facts(session: string, signal: AbortSignal): KeepaliveFactsResult | Promise<KeepaliveFactsResult>;
   // True while the child runs a turn, or while the panel holds queued input, a pending question, or a delivery.
   busy(session: string): boolean;
   // The reason the session cannot take a tick, or null when it can.
@@ -166,20 +169,21 @@ const STOP_TEXT: Record<KeepaliveStopReason, string> = {
     'Arc cannot tell whether the session received the last tick. Arc sends nothing more until the reader directs the session.',
   refused: 'The session refused the last tick.',
   lost: 'The session can no longer take a tick.',
-  unpaid: 'Arc holds no cache facts for the session. Show the session in Arc to read them.',
+  unpaid: 'Arc found no cache facts for this session.',
   unconfirmed: 'The transcript does not show the model request of the last tick.',
   disposed: 'The Arc window closed or reloaded.',
 };
 
 const RUNNING = 'Arc sends a tick five minutes before the cache goes cold.';
-const WAITING = 'The session is busy. Arc checks its cache when the session turns idle.';
+const WAITING = 'Arc waits for the session to turn idle and for fresh cache facts.';
+const NO_FRESH_FACTS = 'Arc found no cache facts from a request at or after the start.';
 const NONE = 'No keepalive loop runs for this session.';
 const FIVE_MINUTES =
   'The cache of this session lasts five minutes. A tick every few minutes costs more than one cache rewrite.';
 
 interface Loop {
   session: string;
-  // A loop started on a busy session waits for its first idle state before it checks the facts.
+  // A waiting loop needs an idle session and facts from a request at or after the start.
   phase: 'waiting' | 'running';
   startedAt: number;
   endsAt: number;
@@ -194,13 +198,26 @@ interface Loop {
   span: number | null;
   // The time of an accepted tick whose model request the facts do not show yet.
   tickAt: number | null;
-  // The deadline of a wait for usable facts after a state change found none.
-  factsBy: number | null;
+  idleAt: number | null;
+  factsWait: {
+    idleAt: number;
+    reads: number;
+    reason: KeepaliveStopReason;
+    detail?: string;
+  } | null;
+  reading: AbortController | null;
   delivering: boolean;
   cancel: (() => void) | null;
   stoppedAt: number | null;
   stopReason: KeepaliveStopReason | null;
   detail: string | null;
+}
+
+interface StartingRead {
+  loop: Loop;
+  reading: AbortController;
+  stateChanged: boolean;
+  reply: Promise<KeepaliveReply>;
 }
 
 // Keepalive loops of one window. State lives in memory, so a reload or a closed window ends every loop.
@@ -210,16 +227,18 @@ export class KeepaliveLoops {
   private readonly ended = new Map<string, Loop>();
   // The tick in flight for each session, including the tick of an ended loop. A start waits for its receipt.
   private readonly inflight = new Map<string, Promise<void>>();
+  private readonly starting = new Map<string, StartingRead>();
 
   constructor(private readonly ports: KeepalivePorts) {}
 
   start(session: string, durationMs: number): Promise<KeepaliveReply> {
     const pending = this.inflight.get(session);
     if (pending) return pending.then(() => this.start(session, durationMs));
-    return Promise.resolve(this.begin(session, durationMs));
+    return this.begin(session, durationMs);
   }
 
   stop(session: string): KeepaliveReply {
+    this.cancelStart(session);
     const loop = this.loops.get(session);
     if (loop) this.end(loop, 'stopped');
     return this.status(session);
@@ -265,28 +284,57 @@ export class KeepaliveLoops {
 
   // Directing reader input ends the loop. Input from another agent, a worker report, or a task notice does not reach here.
   onReaderInput(session: string): void {
+    this.cancelStart(session);
     const loop = this.loops.get(session);
     if (loop) this.end(loop, 'owner');
   }
 
   // A child state change can be the idle state a waiting loop needs. The check runs after the change settles.
   onStateChange(session: string): void {
-    const loop = this.loops.get(session);
+    const starting = this.starting.get(session);
+    const loop = starting?.loop ?? this.loops.get(session);
     if (!loop || loop.delivering) return;
-    loop.cancel?.();
-    loop.cancel = this.ports.schedule(0, () => this.evaluate(loop, false));
+    const now = this.ports.now();
+    const busy = this.ports.busy(session);
+    if (busy) loop.idleAt = null;
+    else if (!loop.factsWait) loop.idleAt ??= now;
+    if (starting) {
+      starting.stateChanged = true;
+      if (busy) starting.reading.abort();
+      return;
+    }
+    if (busy) {
+      loop.factsWait = null;
+      const reading = loop.reading;
+      loop.reading = null;
+      reading?.abort();
+    }
+    if (loop.reading) this.showPendingReadWake(loop);
+    else if (!loop.factsWait) this.wait(loop, now);
   }
 
-  // The panel published new cache facts. A loop that waits for usable facts checks them again.
+  // Published facts can wake a retry whose scheduled time has arrived.
   onFactsPublished(): void {
-    for (const loop of [...this.loops.values()]) if (loop.factsBy !== null) this.onStateChange(loop.session);
+    const now = this.ports.now();
+    for (const loop of this.loops.values()) {
+      if (loop.factsWait && !loop.reading && loop.nextAt !== null && loop.nextAt <= now) void this.evaluate(loop);
+    }
   }
 
   dispose(): void {
+    for (const session of this.starting.keys()) this.cancelStart(session);
     for (const loop of [...this.loops.values()]) this.end(loop, 'disposed');
   }
 
-  private begin(session: string, durationMs: number): KeepaliveReply {
+  private cancelStart(session: string): void {
+    const starting = this.starting.get(session);
+    if (!starting) return;
+    this.starting.delete(session);
+    this.cancelWake(starting.loop);
+    starting.reading.abort();
+  }
+
+  private async begin(session: string, durationMs: number): Promise<KeepaliveReply> {
     if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || durationMs > KEEPALIVE_LIMIT_MS)
       return this.refused(session, 'Choose a duration from one minute to 24 hours.');
     const admission = this.ports.admit(session);
@@ -296,8 +344,18 @@ export class KeepaliveLoops {
     if (existing) {
       // A new start keeps the count and spending, and schedules the next wake.
       existing.endsAt = now + durationMs;
-      this.evaluate(existing, false);
+      if (existing.reading) this.waitForRead(existing);
+      else if (existing.factsWait) this.waitForRetry(existing);
+      else if (existing.tickAt !== null && existing.idleAt === null)
+        this.wait(existing, Math.min(existing.endsAt, existing.coldAt ?? existing.endsAt));
+      else await this.evaluate(existing);
       return this.status(session);
+    }
+    const pending = this.starting.get(session);
+    if (pending) {
+      pending.loop.endsAt = now + durationMs;
+      this.wait(pending.loop, pending.loop.endsAt, () => pending.reading.abort());
+      return pending.reply;
     }
     const loop: Loop = {
       session,
@@ -312,27 +370,64 @@ export class KeepaliveLoops {
       coldPrice: null,
       span: null,
       tickAt: null,
-      factsBy: null,
+      idleAt: null,
+      factsWait: null,
+      reading: null,
       delivering: false,
       cancel: null,
       stoppedAt: null,
       stopReason: null,
       detail: null,
     };
-    const facts = this.ports.facts(session);
-    if (this.ports.busy(session)) {
-      // Busy work can hold a finished request. Its cold boundary still bounds the wait.
+    const busyAtStart = this.ports.busy(session);
+    const reading = new AbortController();
+    const result = this.readFacts(session, reading);
+    if (!(result instanceof Promise)) return this.finishStart(loop, result, busyAtStart, busyAtStart);
+    const reply = result.then((facts) => {
+      if (this.starting.get(session) !== starting) return this.refused(session, 'The keepalive start was interrupted.');
+      this.starting.delete(session);
+      this.cancelWake(loop);
+      if (this.ports.now() >= loop.endsAt) return this.refused(session, STOP_TEXT.end);
+      const currentAdmission = this.ports.admit(session);
+      if (currentAdmission) return this.refused(session, currentAdmission);
+      return this.finishStart(
+        loop,
+        reading.signal.aborted ? null : facts,
+        this.ports.busy(session),
+        busyAtStart || starting.stateChanged,
+      );
+    });
+    const starting: StartingRead = { loop, reading, stateChanged: false, reply };
+    this.starting.set(session, starting);
+    this.wait(loop, loop.endsAt, () => reading.abort());
+    return reply;
+  }
+
+  private finishStart(
+    loop: Loop,
+    facts: KeepaliveFactsResult,
+    busy: boolean,
+    needsFreshFacts: boolean,
+  ): KeepaliveReply {
+    const { session } = loop;
+    const checkedAt = this.ports.now();
+    if (checkedAt >= loop.endsAt) return this.refused(session, STOP_TEXT.end);
+    if (busy || needsFreshFacts) {
       loop.phase = 'waiting';
-      if (facts && !('refusal' in facts)) loop.coldAt = facts.coldAt;
+      if (facts && !('refusal' in facts) && facts.lastRequestAt >= loop.startedAt) loop.coldAt = facts.coldAt;
       this.admitted(loop);
-      this.wait(loop, Math.min(loop.endsAt, loop.coldAt ?? loop.endsAt));
+      if (busy) this.wait(loop, Math.min(loop.endsAt, loop.coldAt ?? loop.endsAt));
+      else {
+        loop.idleAt ??= checkedAt;
+        this.applyFacts(loop, checkedAt, facts);
+      }
       return this.status(session);
     }
     if (!facts || 'refusal' in facts) return this.refused(session, facts?.refusal ?? STOP_TEXT.unpaid);
-    const refusal = this.refusal(facts, now);
+    const refusal = this.refusal(facts, checkedAt);
     if (refusal) return this.refused(session, refusal);
     this.admitted(loop);
-    this.evaluate(loop, false);
+    this.applyFacts(loop, checkedAt, facts);
     return this.status(session);
   }
 
@@ -354,39 +449,105 @@ export class KeepaliveLoops {
     return null;
   }
 
-  // One check of a loop. A state change waits a bounded time for usable facts. A timer wake stops a loop without them.
-  private evaluate(loop: Loop, wake: boolean): void {
-    if (this.loops.get(loop.session) !== loop || loop.delivering) return;
-    loop.cancel?.();
-    loop.cancel = null;
-    const now = this.ports.now();
-    if (now >= loop.endsAt) return this.end(loop, 'end');
+  private ready(loop: Loop, now: number): boolean {
+    if (now >= loop.endsAt) {
+      this.end(loop, 'end');
+      return false;
+    }
     const admission = this.ports.admit(loop.session);
-    if (admission) return this.end(loop, loop.phase === 'waiting' ? 'refused' : 'lost', admission);
-    // A running turn has no finished request, so the facts wait for the idle state.
-    // After an accepted tick, the boundary moves by the tick's own request.
-    if (this.ports.busy(loop.session)) {
+    if (admission) this.end(loop, loop.phase === 'waiting' ? 'refused' : 'lost', admission);
+    else if (this.ports.busy(loop.session)) {
+      loop.idleAt = null;
+      loop.factsWait = null;
       const coldAt = loop.tickAt !== null && loop.span !== null ? loop.tickAt + loop.span : loop.coldAt;
-      if (coldAt !== null && now >= coldAt) return this.end(loop, 'expired');
-      return this.wait(loop, Math.min(loop.endsAt, coldAt ?? loop.endsAt));
+      if (coldAt !== null && now >= coldAt) this.end(loop, 'expired');
+      else this.wait(loop, Math.min(loop.endsAt, coldAt ?? loop.endsAt));
+    } else return true;
+    return false;
+  }
+
+  private readFacts(session: string, reading: AbortController): KeepaliveFactsResult | Promise<KeepaliveFactsResult> {
+    const { signal } = reading;
+    const cancel = this.ports.schedule(KEEPALIVE_FACTS_READ_MS, () => reading.abort());
+    let result: KeepaliveFactsResult | Promise<KeepaliveFactsResult>;
+    try {
+      result = this.ports.facts(session, signal);
+    } catch {
+      result = null;
     }
-    const facts = this.ports.facts(loop.session);
-    const stale = !!facts && !('refusal' in facts) && loop.tickAt !== null && facts.lastRequestAt < loop.tickAt;
-    if (!facts || 'refusal' in facts || stale) {
-      if (!wake) {
-        loop.factsBy ??= stale
-          ? Math.max(loop.coldAt ?? 0, now + KEEPALIVE_FACTS_WAIT_MS)
-          : now + KEEPALIVE_FACTS_WAIT_MS;
-        return this.wait(loop, Math.min(loop.endsAt, loop.factsBy));
+    if (!(result instanceof Promise)) {
+      cancel();
+      return result;
+    }
+    let abort!: () => void;
+    const interrupted = new Promise<null>((resolve) => {
+      abort = () => resolve(null);
+    });
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    return Promise.race([result.catch(() => null), interrupted]).then((facts) => {
+      cancel();
+      signal.removeEventListener('abort', abort);
+      return signal.aborted ? null : facts;
+    });
+  }
+
+  private async evaluate(loop: Loop): Promise<void> {
+    if (this.loops.get(loop.session) !== loop || loop.delivering) return;
+    const now = this.ports.now();
+    if (loop.reading) return;
+    this.cancelWake(loop);
+    if (!this.ready(loop, now)) return;
+    if (loop.factsWait) loop.factsWait.reads++;
+
+    const reading = new AbortController();
+    const result = this.readFacts(loop.session, reading);
+    let facts: KeepaliveFactsResult;
+    if (result instanceof Promise) {
+      loop.reading = reading;
+      this.waitForRead(loop);
+      facts = await result;
+      if (loop.reading !== reading) return;
+      loop.reading = null;
+      this.cancelWake(loop);
+    } else facts = result;
+    const checkedAt = this.ports.now();
+    if (!this.ready(loop, checkedAt)) return;
+    this.applyFacts(loop, checkedAt, facts);
+  }
+
+  private applyFacts(loop: Loop, now: number, facts: KeepaliveFactsResult): void {
+    const idleAt = loop.idleAt;
+    loop.idleAt = null;
+    const requestAt = facts?.lastRequestAt;
+    const staleTick = requestAt !== undefined && loop.tickAt !== null && requestAt < loop.tickAt;
+    const staleStart = requestAt !== undefined && loop.phase === 'waiting' && requestAt < loop.startedAt;
+    if (!facts || 'refusal' in facts || staleTick || staleStart) {
+      const previous = loop.factsWait;
+      const reason =
+        !facts && previous
+          ? previous.reason
+          : staleTick
+            ? 'unconfirmed'
+            : loop.phase === 'waiting'
+              ? 'refused'
+              : 'unpaid';
+      const detail =
+        reason !== 'unconfirmed' && facts && 'refusal' in facts
+          ? facts.refusal
+          : ((previous?.reason === reason ? previous.detail : undefined) ??
+            (reason === 'refused' ? NO_FRESH_FACTS : undefined));
+      if (previous) {
+        previous.reason = reason;
+        previous.detail = detail;
+        if (previous.reads < KEEPALIVE_FACTS_READS) return this.waitForRetry(loop);
+      } else if (idleAt !== null) {
+        loop.factsWait = { idleAt, reads: 1, reason, detail };
+        return this.waitForRetry(loop);
       }
-      if (stale) return this.end(loop, 'unconfirmed');
-      return this.end(
-        loop,
-        loop.phase === 'waiting' ? 'refused' : 'unpaid',
-        facts && 'refusal' in facts ? facts.refusal : undefined,
-      );
+      return this.end(loop, reason, detail);
     }
-    loop.factsBy = null;
+    loop.factsWait = null;
     if (loop.tickAt !== null) {
       loop.ticks += loop.unconfirmedTicks;
       loop.unconfirmedTicks = 0;
@@ -408,10 +569,44 @@ export class KeepaliveLoops {
     this.deliver(loop, now, cost);
   }
 
-  private wait(loop: Loop, at: number): void {
-    loop.cancel?.();
+  private nextFactsReadAt(loop: Loop): number | null {
+    const idleAt = loop.factsWait?.idleAt ?? loop.idleAt;
+    const reads = loop.factsWait?.reads ?? 1;
+    return idleAt === null || reads >= KEEPALIVE_FACTS_READS ? null : idleAt + reads * KEEPALIVE_FACTS_RETRY_MS;
+  }
+
+  private waitForRetry(loop: Loop): void {
+    const at = Math.min(loop.endsAt, this.nextFactsReadAt(loop) ?? loop.endsAt);
+    if (at <= this.ports.now()) void this.evaluate(loop);
+    else this.wait(loop, at);
+  }
+
+  private showPendingReadWake(loop: Loop): void {
+    const at = this.nextFactsReadAt(loop);
+    loop.nextAt = at !== null && at < loop.endsAt ? at : null;
+  }
+
+  private waitForRead(loop: Loop): void {
+    this.showPendingReadWake(loop);
+    this.scheduleWake(loop, loop.endsAt, () => this.end(loop, 'end'));
+  }
+
+  private wait(loop: Loop, at: number, run: () => void = () => void this.evaluate(loop)): void {
     loop.nextAt = at;
-    loop.cancel = this.ports.schedule(Math.max(0, at - this.ports.now()), () => this.evaluate(loop, true));
+    this.scheduleWake(loop, at, run);
+  }
+
+  private scheduleWake(loop: Loop, at: number, run: () => void): void {
+    this.cancelWake(loop);
+    loop.cancel = this.ports.schedule(Math.max(0, at - this.ports.now()), () => {
+      if (this.ports.now() < at) this.scheduleWake(loop, at, run);
+      else run();
+    });
+  }
+
+  private cancelWake(loop: Loop): void {
+    loop.cancel?.();
+    loop.cancel = null;
   }
 
   // The loop's own check at the input write. A stop, the end time, or the cold boundary leaves the tick unwritten.
@@ -441,8 +636,7 @@ export class KeepaliveLoops {
           loop.tickAt = at;
         }
         if (this.loops.get(loop.session) !== loop) return;
-        loop.cancel?.();
-        loop.cancel = null;
+        this.cancelWake(loop);
         if (outcome === 'unknown') return this.end(loop, 'unknown');
         if (outcome === 'refused') return this.end(loop, 'refused');
         // The tick turn and any busy work end with a state change, which checks the facts again.
@@ -453,10 +647,11 @@ export class KeepaliveLoops {
 
   private end(loop: Loop, reason: KeepaliveStopReason, detail?: string): void {
     if (this.loops.get(loop.session) !== loop) return;
-    loop.cancel?.();
-    loop.cancel = null;
+    this.cancelWake(loop);
+    loop.reading?.abort();
+    loop.reading = null;
     loop.nextAt = null;
-    loop.factsBy = null;
+    loop.factsWait = null;
     loop.stoppedAt = this.ports.now();
     loop.stopReason = reason;
     loop.detail = detail ?? null;
@@ -494,7 +689,7 @@ export interface KeepaliveHost<C> {
   panel: {
     keepaliveEligibility(session: string, binding: AgentMessageBinding): string | null;
     agentMessageWaiting(session: string, binding: AgentMessageBinding): string | null;
-    keepaliveFacts(session: string): KeepaliveFactsResult;
+    keepaliveFacts(session: string, signal: AbortSignal): KeepaliveFactsResult | Promise<KeepaliveFactsResult>;
     flushAgentQueue(session: string): void;
   };
   idleLimitMs(): number;
@@ -510,7 +705,7 @@ export function keepaliveHostPorts<C>(
   return {
     now: clock.now,
     schedule: clock.schedule,
-    facts: (session) => host.panel.keepaliveFacts(session),
+    facts: (session, signal) => host.panel.keepaliveFacts(session, signal),
     // Another delivery that waits for its receipt makes the session busy, not ineligible.
     busy: (session) => {
       const child = host.child(session);
