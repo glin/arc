@@ -2417,13 +2417,16 @@ import {
   freshHostKey,
   AgentSession,
   codexIdlePlan,
+  askIdle,
   claudePlan,
   codexPlan,
   AgentHost,
   renameAgentSession,
 } from './agenthost.ts';
 import { hostedPanelLink } from './hostedpanel.ts';
-import { USAGE_AGENT_ORDER, UsageBook, usageBar } from './usageview.ts';
+import { USAGE_AGENT_ORDER, UsageBook, usageBar, withClaudeProfile, limitReading } from './usageview.ts';
+import type { UsageReading } from './agentwire';
+import { usageAccountKey, type UsageAccount } from './usageaccount.ts';
 import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
@@ -18588,21 +18591,63 @@ test('an invalid live Codex permission pick changes no setting or session', asyn
   assert.deepEqual(sessionUpdates, [], 'an invalid value changed a live Codex session');
 });
 
+const catalogUsageKeys: Record<string, string> = {
+  claude: usageAccountKey('fixture-person', 'fixture-organization')!,
+  codex: usageAccountKey('fixture-workspace', 'fixture-person')!,
+};
+
+function catalogUsageBook() {
+  const book = new UsageBook([], undefined, { claude: 'default', codex: 'default' });
+  book.setAccount('claude', catalogUsageKeys.claude);
+  book.setAccount('codex', catalogUsageKeys.codex);
+  return book;
+}
+
+function usageWatcherSource(source: string) {
+  return source.slice(source.indexOf('const claudeLoginChanged ='), source.indexOf('const refreshUsage ='));
+}
+
+type UsageWatch = (current: { nlink: number }, previous: { nlink: number }) => void;
+
+function usageWatchers() {
+  const handlers = new Map<string, UsageWatch>();
+  return {
+    fileSystem: {
+      watchFile: (file: string, _options: unknown, observe: UsageWatch) => handlers.set(file, observe),
+      unwatchFile: (file: string) => handlers.delete(file),
+    },
+    change: (file: string, current = 1, previous = 1) => {
+      const observe = handlers.get(file);
+      assert.ok(observe, 'usage watcher was not registered');
+      observe({ nlink: current }, { nlink: previous });
+    },
+  };
+}
+
 function catalogRefreshFixture(
-  book?: UsageBook,
+  book = catalogUsageBook(),
   discoverCommands: (agent: string, cwd: string, force: boolean, owner: string) => Promise<void> = async () => {},
+  options: { realIdle?: typeof askIdle; spawner?: import('./agenthost').Spawner } = {},
 ) {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const statements = ['const publishPicks =', 'const readFrom =', 'const askAgent =', 'const refreshUsage ='].map(
-    (needle) => statementFrom(source, source.indexOf(needle)),
-  );
+  const statements = [
+    'const publishPicks =',
+    'const finishUsageRead =',
+    'const canReadUsage =',
+    'const readFrom =',
+    'const askAgent =',
+    'const refreshUsage =',
+  ].map((needle) => statementFrom(source, source.indexOf(needle)));
+  const watchers = usageWatchers();
   const models = new ModelBook();
   const mcp = new McpBook();
-  const settledUsage = new Set<string>();
   const publications: Array<{ catalogs: Record<string, unknown>; pending: string[] }> = [];
   const calls: string[] = [];
   const control = {
     failure: 'none',
+    accounts: new Map<string, UsageAccount>(),
+    limitsAccount: undefined as UsageAccount | undefined,
+    holdUsage: null as Promise<void> | null,
     live: false,
     agent: 'codex',
     busySibling: false,
@@ -18617,10 +18662,21 @@ function catalogRefreshFixture(
     answer: null as object | 'unavailable' | null,
     cwd: 'C:/workspace' as string | null,
   };
+  const accountFor = (agent: string, key: string) =>
+    control.accounts.get(key) ?? { folder: 'default', key: catalogUsageKeys[agent] ?? null };
+  const answer = (reading: object | 'unavailable' | null): UsageReading | 'unavailable' | null => {
+    if (!reading || reading === 'unavailable') return reading;
+    return { readAt: Date.now(), plan: '', complete: true, limits: [], spend: null, ...reading };
+  };
   const readingTimes = new Map([
     ['claude', 1],
     ['codex', 2],
   ]);
+  const note = book.note.bind(book);
+  book.note = (agent, reading, source) => {
+    readingTimes.set(agent, Date.now());
+    note(agent, reading, source);
+  };
   const usageResults: Array<{ agent: string; phase: string }> = [];
   const refreshStates: import('./view/usage').UsageRefresh[] = [];
   const projections: ReturnType<typeof usageBar>[] = [];
@@ -18654,16 +18710,12 @@ function catalogRefreshFixture(
     `${statementFrom(source, source.indexOf('const usageReads ='))}\nreturn usageReads;`,
     { loader: 'ts' },
   ).code;
-  const usageReads = new Function('UsageReadQueue', 'usage', 'panel', queueCode)(
-    UsageReadQueue,
-    book ?? { excluded: () => false },
-    {
-      setUsageRefresh: (state: import('./view/usage').UsageRefresh) => {
-        refreshStates.push(state);
-        publishUsage();
-      },
+  const usageReads = new Function('UsageReadQueue', 'usage', 'panel', queueCode)(UsageReadQueue, book, {
+    setUsageRefresh: (state: import('./view/usage').UsageRefresh) => {
+      refreshStates.push(state);
+      publishUsage();
     },
-  ) as UsageReadQueue;
+  }) as UsageReadQueue;
   const originalResult = usageReads.result?.bind(usageReads) ?? (() => {});
   usageReads.result = (agent, id, phase, detail, operation) => {
     usageResults.push({ agent, phase });
@@ -18689,21 +18741,19 @@ function catalogRefreshFixture(
     publishCommands() {},
     commandLists: { revision: () => 0 },
     discoverCommands,
-    usage: book ?? {
-      beginDiscovery: () => 1,
-      canDiscover: () => true,
-      resolveDiscovery: () => true,
-      accepts: () => true,
-      toAsk: (agents: string[]) => agents.filter((agent) => !settledUsage.has(agent)),
-      note: (agent: string) => {
-        settledUsage.add(agent);
-        readingTimes.set(agent, Date.now());
-      },
-      noteSilent: (agent: string) => settledUsage.add(agent),
+    usage: book,
+    usageCwd: 'C:/workspace',
+    usageConfig: () => ({ folder: 'default' }),
+    usageConfigs: {
+      claude: { folder: 'default', file: '/fixture/.claude.json' },
+      codex: { folder: 'default', file: '/fixture/auth.json' },
     },
+    context: { subscriptions: [] },
+    fs: watchers.fileSystem,
+    usageGate: { refresh: async () => {} },
     usageReads,
     host: {
-      get: (key: string) => ({ usageSource: sourceOf(key) }),
+      get: (key: string) => ({ usageSource: sourceOf(key), usageAccount: accountFor(control.agent, key) }),
       states: () =>
         control.states ??
         (control.live
@@ -18722,6 +18772,7 @@ function catalogRefreshFixture(
           agent: control.agent,
           cwd: 'C:/workspace',
           usageSource: sourceOf(key),
+          usageIdentity: async () => accountFor(control.agent, key),
           usageSupported: async () => {
             control.discoveryCount++;
             if (control.holdDiscovery) return await control.holdDiscovery;
@@ -18731,8 +18782,12 @@ function catalogRefreshFixture(
           state: () => ({ busy: false }),
           rateLimits: async () => {
             calls.push(`usage ${key}`);
+            if (control.holdUsage) await control.holdUsage;
             if (control.failure === 'refused') throw new Error('Account reading refused');
-            return control.failure === 'empty' ? null : control.answer;
+            return {
+              account: control.limitsAccount ?? accountFor(control.agent, key),
+              reading: control.failure === 'empty' ? null : answer(control.answer),
+            };
           },
           models: async () => {
             modelCalls.push(key);
@@ -18746,40 +18801,60 @@ function catalogRefreshFixture(
     mcpSurfaceGeneration: 0,
     workspaceCwd: () => control.cwd,
     cliPath: () => '',
-    idlePlanFor: () => (control.failure === 'plan' ? null : {}),
-    spawner() {},
-    askIdle: async (
-      _plan: unknown,
-      _spawner: unknown,
-      _deadline: unknown,
-      publish?: (reading: object | 'unavailable' | null, failure: string) => void,
-      admit: () => boolean = () => true,
-      onDiscovery: (supported: boolean | null, source: number) => boolean = () => true,
-    ) => {
-      calls.push('catalog');
-      if (!admit()) return { usage: null, models: null, commands: [] };
-      const eligible = onDiscovery(null, sourceOf('fresh')) && onDiscovery(control.supported, sourceOf('fresh'));
-      if (control.failure === 'throw') throw new Error('read failed');
-      if (eligible)
-        publish?.(
-          control.failure === 'empty' ? null : (control.answer ?? {}),
-          control.failure === 'refused' ? 'Account reading refused' : '',
-        );
-      return {
-        usage: {},
-        models: control.failure === 'empty' ? null : { readAt: Date.now(), models: [] },
-        commands: [],
-      };
+    idlePlanFor: (agent: string, cwd: string) => {
+      if (control.failure === 'plan') return null;
+      return options.realIdle
+        ? codexIdlePlan(
+            { command: 'codex', leadingArgs: [], env: { CODEX_HOME: '' } },
+            { cwd, clientInfo: { name: 'arc-test', title: 'Arc test', version: '1' }, discoverCommands: false },
+          )
+        : { agent };
     },
+    spawner: options.spawner,
+    askIdle:
+      options.realIdle ??
+      (async (
+        plan: { agent: string },
+        _spawner: unknown,
+        _deadline: unknown,
+        publish?: (
+          reading: UsageReading | 'unavailable' | null,
+          failure: string,
+          account: UsageAccount,
+        ) => Promise<void>,
+        admit: () => boolean = () => true,
+        onDiscovery: (supported: boolean | null, source: number, account: UsageAccount) => boolean = () => true,
+      ) => {
+        calls.push('catalog');
+        if (!admit()) return { usage: null, models: null, commands: [] };
+        const account = accountFor(plan.agent, 'fresh');
+        const eligible =
+          onDiscovery(null, sourceOf('fresh'), account) && onDiscovery(control.supported, sourceOf('fresh'), account);
+        if (control.failure === 'throw') throw new Error('read failed');
+        if (eligible)
+          await publish?.(
+            control.failure === 'empty' || control.failure === 'refused' ? null : answer(control.answer ?? {}),
+            control.failure === 'refused' ? 'Account reading refused' : '',
+            account,
+          );
+        return {
+          usage: {},
+          models: control.failure === 'empty' ? null : { readAt: Date.now(), models: [] },
+          commands: [],
+        };
+      }),
     readIdleMcp: async (_agent: string, cwd: string, owner: string) => {
       calls.push(`MCP ${cwd} ${owner}`);
       return true;
     },
     readMcpFrom: async () => {},
   };
-  const code = esbuild.transformSync(`${statements.join('\n')}\nreturn { askAgent, readFrom, refreshUsage };`, {
-    loader: 'ts',
-  }).code;
+  const code = esbuild.transformSync(
+    `let codexLoginRevision = 0;\n${statements.join('\n')}\n${usageWatcherSource(source)}\nreturn { askAgent, readFrom, refreshUsage };`,
+    {
+      loader: 'ts',
+    },
+  ).code;
   const compiled = new Function(...Object.keys(scope), code)(...Object.values(scope));
   const ask = compiled.askAgent as (
     agent: string,
@@ -18807,6 +18882,7 @@ function catalogRefreshFixture(
     readingTimes,
     refreshStates,
     projections,
+    watchers,
     modelCalls,
     sourceOf,
     readLive: compiled.readFrom as (key: string, force: boolean, attempt?: number, operation?: number) => Promise<void>,
@@ -18818,7 +18894,7 @@ for (const live of [false, true]) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const now = Date.parse('2026-10-10T09:00:00Z');
     vi.setSystemTime(now);
-    const book = new UsageBook();
+    const book = catalogUsageBook();
     const saved = {
       plan: 'max',
       complete: true,
@@ -18899,7 +18975,7 @@ for (const live of [false, true]) {
 }
 
 test('supported source selection survives newer-child retirement and a busy current source', async () => {
-  const book = new UsageBook();
+  const book = catalogUsageBook();
   const fixture = catalogRefreshFixture(book);
   const old = { agent: 'codex', key: 'live', sessionId: 'old', exited: false, busy: false };
   const newer = { ...old, key: 'idle-sibling', sessionId: 'new' };
@@ -18944,7 +19020,7 @@ test('supported source selection survives newer-child retirement and a busy curr
 test('deferred supported refresh selects a fresh source when an obsolete sibling becomes idle first', async () => {
   vi.useFakeTimers();
   try {
-    const book = new UsageBook();
+    const book = catalogUsageBook();
     const fixture = catalogRefreshFixture(book);
     const older = { agent: 'codex', key: 'live', sessionId: 'old', exited: false, busy: true };
     const newer = { ...older, key: 'idle-sibling', sessionId: 'new' };
@@ -18975,7 +19051,7 @@ test('deferred supported refresh selects a fresh source when an obsolete sibling
 });
 
 test('obsolete account source admission leaves the live model catalog independent', async () => {
-  const book = new UsageBook();
+  const book = catalogUsageBook();
   const fixture = catalogRefreshFixture(book);
   Object.assign(fixture.control, { live: true, idleSibling: true });
   const newer = fixture.sourceOf('idle-sibling');
@@ -18991,7 +19067,7 @@ test('obsolete account source admission leaves the live model catalog independen
 test('supported discovery after busy-wait expiry releases retry before held catalogs', async () => {
   vi.useFakeTimers();
   try {
-    const fixture = catalogRefreshFixture(new UsageBook());
+    const fixture = catalogRefreshFixture(catalogUsageBook());
     let discover = (_supported: boolean) => {};
     let finish = () => {};
     Object.assign(fixture.control, {
@@ -19036,7 +19112,7 @@ test('supported discovery after busy-wait expiry releases retry before held cata
 test('classified Bedrock busy timeout stays excluded and later explicit retry rediscovers support', async () => {
   vi.useFakeTimers();
   try {
-    const book = new UsageBook();
+    const book = catalogUsageBook();
     book.note('claude', {
       readAt: Date.now(),
       limits: [
@@ -19076,7 +19152,7 @@ test('classified Bedrock busy timeout stays excluded and later explicit retry re
 });
 
 test('Read again excludes Bedrock live usage, persists removal, and rediscovers a supported account', async () => {
-  const book = new UsageBook();
+  const book = catalogUsageBook();
   const reading = {
     plan: 'max',
     complete: true,
@@ -19138,18 +19214,19 @@ test('Read again excludes Bedrock live usage, persists removal, and rediscovers 
 });
 
 test('Bedrock removal publishes and persists only the retained Claude reading', async () => {
-  const book = new UsageBook();
+  const book = catalogUsageBook();
   const reading = { plan: 'max', complete: true, spend: null, readAt: 1, limits: [] };
   book.note('claude', reading);
   book.note('codex', { ...reading, plan: 'plus' });
   const revision = book.beginDiscovery('codex', 1);
   book.resolveDiscovery('codex', 1, revision, false);
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const statement = statementFrom(source, source.indexOf('const publishUsage ='));
+  const statements = ['const saveUsage =', 'const publishUsage ='].map((needle) =>
+    statementFrom(source, source.indexOf(needle)),
+  );
   const saved: unknown[] = [];
   const posted: unknown[] = [];
-  const code = esbuild.transformSync(statement + '\nreturn publishUsage;', { loader: 'ts' }).code;
-  let tierReads = 0;
+  const code = esbuild.transformSync(statements.join('\n') + '\nreturn publishUsage;', { loader: 'ts' }).code;
   const publish = new Function(
     'usage',
     'panel',
@@ -19157,8 +19234,7 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
     'usageWrites',
     'context',
     'USAGE_KEY',
-    'postUsage',
-    'refreshClaudeTier',
+    'usageGate',
     code,
   )(
     book,
@@ -19167,13 +19243,11 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
     { write: (write: () => unknown) => Promise.resolve(write()) },
     { workspaceState: { update: (_key: string, value: unknown) => saved.push(value) } },
     'usage',
-    () => posted.push(book.usages()),
-    () => tierReads++,
+    { publish: () => posted.push(book.usages()) },
   );
   publish();
-  assert.equal(tierReads, 1, 'a usage publication left the Claude plan name unread');
   assert.deepEqual(posted, [book.usages()]);
-  assert.deepEqual(saved, [book.usages()]);
+  assert.deepEqual(saved, [[{ ...book.usages()[0], accountKey: catalogUsageKeys.claude }]]);
   assert.deepEqual(
     book.usages().map((u) => u.agent),
     ['claude'],
@@ -19343,6 +19417,396 @@ test('manual usage terminal failures and empty answers retain previous reading t
   }
 });
 
+test('Read again keeps a keyless Bedrock child excluded', async () => {
+  const book = catalogUsageBook();
+  book.setAccount('codex', null);
+  const fixture = catalogRefreshFixture(book);
+  Object.assign(fixture.control, { live: true, supported: false });
+  fixture.control.accounts.set('live', { folder: 'default', key: null });
+  const source = fixture.sourceOf('live');
+  book.resolveDiscovery('codex', source, book.beginDiscovery('codex', source), false);
+  try {
+    const attempt = fixture.usageReads.begin(['codex'])!;
+    await fixture.ask('codex', true, undefined, undefined, attempt);
+    assert.equal(fixture.control.discoveryCount, 1);
+    assert.equal(fixture.refreshStates.at(-1)?.agents.codex.phase, 'excluded');
+    const bar = fixture.projections.at(-1);
+    assert.ok(!bar?.groups.some(({ agent }) => agent === 'codex'));
+    assert.doesNotMatch(bar?.refresh?.announcement ?? '', /Codex/);
+  } finally {
+    fixture.usageReads.dispose();
+  }
+});
+
+test('Read again skips an idle child from the previous Claude login', async () => {
+  const fixture = catalogRefreshFixture();
+  Object.assign(fixture.control, { agent: 'claude', live: true, idleSibling: true, answer: { readAt: 42 } });
+  fixture.control.accounts.set('idle-sibling', {
+    folder: 'default',
+    key: usageAccountKey('fixture-old', 'fixture-org'),
+  });
+  try {
+    const attempt = fixture.usageReads.begin(['claude'])!;
+    await fixture.ask('claude', true, undefined, undefined, attempt);
+    assert.deepEqual(fixture.calls, ['usage live']);
+    assert.equal(fixture.refreshStates.at(-1)?.agents.claude.phase, 'success');
+  } finally {
+    fixture.usageReads.dispose();
+  }
+});
+
+test('a rejected Codex login still reads the live model catalog', async () => {
+  const fixture = catalogRefreshFixture();
+  fixture.control.accounts.set('live', { folder: 'default', key: usageAccountKey('fixture-old', 'fixture-org') });
+  Object.assign(fixture.control, { live: true, answer: { readAt: 42 } });
+  try {
+    await fixture.readLive('live', false);
+    assert.deepEqual(fixture.calls, []);
+    assert.deepEqual(fixture.modelCalls, ['live']);
+    assert.deepEqual(fixture.usageResults, [{ agent: 'codex', phase: 'empty' }]);
+  } finally {
+    fixture.usageReads.dispose();
+  }
+});
+
+test('a late Claude failure on an old child keeps automatic usage available for the new login', async () => {
+  const book = catalogUsageBook();
+  const fixture = catalogRefreshFixture(book);
+  let release = () => {};
+  Object.assign(fixture.control, {
+    agent: 'claude',
+    live: true,
+    holdUsage: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  });
+  try {
+    const read = fixture.readLive('live', false);
+    await vi.waitFor(() => assert.deepEqual(fixture.calls, ['usage live']));
+    book.setAccount('claude', usageAccountKey('fixture-new', 'fixture-org'));
+    fixture.control.failure = 'refused';
+    release();
+    await read;
+    assert.equal(fixture.usageResults[0]?.phase, 'empty');
+    assert.deepEqual(book.toAsk(['claude'], Date.now(), false), ['claude']);
+  } finally {
+    release();
+    fixture.usageReads.dispose();
+  }
+});
+
+test('an empty turn-completion read keeps automatic usage available', async () => {
+  const book = catalogUsageBook();
+  const fixture = catalogRefreshFixture(book);
+  Object.assign(fixture.control, { agent: 'claude', live: true, failure: 'empty' });
+  try {
+    await fixture.readLive('live', false);
+    assert.equal(fixture.usageResults[0]?.phase, 'empty');
+    assert.deepEqual(book.toAsk(['claude'], Date.now(), false), ['claude']);
+  } finally {
+    fixture.usageReads.dispose();
+  }
+});
+
+test('a Codex limits reply without an account id leaves the window key and figures in place', async () => {
+  const book = catalogUsageBook();
+  book.note('codex', { plan: 'plus', readAt: 1, limits: [], spend: null, complete: true });
+  const snapshot = book.snapshot();
+  const fixture = catalogRefreshFixture(book);
+  Object.assign(fixture.control, { live: true, limitsAccount: { folder: 'default', key: null } });
+  try {
+    await fixture.readLive('live', false);
+    assert.equal(fixture.usageResults[0]?.phase, 'empty');
+    assert.equal(book.accountKey('codex'), catalogUsageKeys.codex);
+    assert.deepEqual(book.snapshot(), snapshot);
+  } finally {
+    fixture.usageReads.dispose();
+  }
+});
+
+test('the Codex auth watcher starts one idle child for held usage and preserves figures until the login check', async () => {
+  const starts: Array<() => void> = [];
+  const replies = [
+    {
+      account: { type: 'chatgpt' },
+      workspaceRouting: { chatgptAccountId: 'fixture-workspace' },
+      userId: 'fixture-person',
+    },
+    { account: { type: 'chatgpt' }, workspaceRouting: { chatgptAccountId: 'fixture-other' }, userId: 'fixture-person' },
+    { account: { type: 'chatgpt' } },
+  ];
+  const book = catalogUsageBook();
+  book.note('codex', { plan: 'plus', complete: true, readAt: 1, limits: [], spend: null });
+  book.noteSilent('codex');
+  const snapshot = book.snapshot();
+  const fixture = catalogRefreshFixture(book, undefined, {
+    realIdle: askIdle,
+    spawner: () => {
+      const result = replies[starts.length];
+      const child = new EventEmitter() as EventEmitter & ChildLike;
+      const output = Object.assign(new EventEmitter(), { setEncoding() {} });
+      const errors = Object.assign(new EventEmitter(), { setEncoding() {} });
+      child.stdout = output;
+      child.stderr = errors;
+      let release = () => {};
+      const allowed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      starts.push(release);
+      child.stdin = {
+        write(line) {
+          const request = JSON.parse(line);
+          if (request.id === undefined) return true;
+          const reply = (value: object) =>
+            output.emit('data', JSON.stringify({ id: request.id, result: value }) + '\n');
+          if (request.method === 'account/read') void allowed.then(() => reply(result));
+          else
+            queueMicrotask(() =>
+              reply(
+                request.method === 'initialize'
+                  ? { userAgent: 'codex' }
+                  : request.method === 'model/list'
+                    ? { data: [] }
+                    : { rateLimits: { primary: { usedPercent: 44, windowDurationMins: 300 } } },
+              ),
+            );
+          return true;
+        },
+        end: () => child.emit('exit', 0, null),
+      };
+      child.kill = () => child.emit('exit', 0, null);
+      return child;
+    },
+  });
+  const runs = vi.spyOn(fixture.usageReads, 'run');
+  const changed = (current = 1, previous = 1) => {
+    const before = runs.mock.results.length;
+    fixture.watchers.change('/fixture/auth.json', current, previous);
+    return runs.mock.results[before]?.value;
+  };
+  try {
+    assert.equal(changed(0, 0), undefined);
+    assert.equal(starts.length, 0);
+    for (const [index, key] of [
+      catalogUsageKeys.codex,
+      usageAccountKey('fixture-other', 'fixture-person'),
+      null,
+    ].entries()) {
+      const before = book.snapshot();
+      const read = changed();
+      await vi.waitFor(() => assert.equal(starts.length, index + 1));
+      assert.deepEqual(book.snapshot(), before);
+      assert.deepEqual(book.toAsk(['codex'], Date.now(), false), ['codex']);
+      starts[index]();
+      await read;
+      assert.equal(starts.length, index + 1);
+      assert.equal(book.accountKey('codex'), key);
+      assert.deepEqual(book.snapshot(), index === 0 ? snapshot : []);
+    }
+    const exclusion = book.beginDiscovery('codex', fixture.sourceOf('live'));
+    book.resolveDiscovery('codex', fixture.sourceOf('live'), exclusion, false);
+    book.noteSilent('codex');
+    assert.equal(changed(), undefined);
+    assert.equal(starts.length, 3);
+    assert.equal(book.excluded('codex'), false);
+    assert.deepEqual(book.toAsk(['codex'], Date.now(), false), ['codex']);
+  } finally {
+    for (const release of starts) release();
+    fixture.usageReads.dispose();
+  }
+});
+
+function claudeUsageActivation(files: ClaudeProfileFiles, usage: UsageBook) {
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const block = source.slice(
+    source.indexOf("let claudeTier = '';"),
+    source.indexOf('context.subscriptions.push(usageResetTimer);'),
+  );
+  const event = statementFrom(source, source.indexOf("if (agent && event.kind === 'rateLimit')"));
+  const watchers = usageWatchers();
+  const saved: ReturnType<UsageBook['snapshot']>[] = [];
+  const posted: ReturnType<typeof usageBar>[] = [];
+  const code = esbuild.transformSync(
+    block +
+      '\nlet codexLoginRevision = 0;\n' +
+      usageWatcherSource(source) +
+      '\nreturn { publishUsage, usageGate, rateLimit: (event) => { const agent = "claude"; const usageSource = 1; ' +
+      event +
+      '; return claudeUsageEvents; } };',
+    { loader: 'ts' },
+  ).code;
+  const scope = {
+    ClaudeProfileReader: class extends ClaudeProfileReader {
+      constructor() {
+        super(files);
+      }
+    },
+    gateUsageOnClaudeTier,
+    withClaudeProfile,
+    limitReading,
+    usage,
+    usageReads: { admitted() {} },
+    panel: { setUsage: (readings: ReturnType<UsageBook['usages']>) => posted.push(usageBar(readings, Date.now())) },
+    usageResetTimer: { schedule() {} },
+    usageWrites: { write: (write: () => unknown) => write() },
+    context: {
+      subscriptions: [],
+      workspaceState: { update: (_key: string, snapshot: ReturnType<UsageBook['snapshot']>) => saved.push(snapshot) },
+    },
+    USAGE_KEY: 'usage',
+    usageConfigs: { claude: { file: '/fixture/.claude.json' }, codex: { file: '/fixture/auth.json' } },
+    fs: watchers.fileSystem,
+  };
+  const activate = new Function(...Object.keys(scope), code)(...Object.values(scope)) as {
+    usageGate: ReturnType<typeof gateUsageOnClaudeTier>;
+    publishUsage: () => void;
+    rateLimit: (event: {
+      kind: 'rateLimit';
+      usageAccount: UsageAccount;
+      usageReadAt: number;
+      limit: import('./agentwire').RateLimit;
+    }) => Promise<void>;
+  };
+  return { ...activate, watchers, saved, posted };
+}
+
+const claudeProfileBytes = (switchTo?: 'first' | 'next') =>
+  Buffer.from(
+    JSON.stringify(
+      switchTo
+        ? {
+            oauthAccount: {
+              accountUuid: 'fixture-' + switchTo,
+              organizationUuid: 'fixture-org',
+              userRateLimitTier: switchTo === 'first' ? 'default_claude_max_5x' : 'default_claude_max_20x',
+            },
+          }
+        : {},
+    ).padEnd(512),
+  );
+
+test.each([false, true])(
+  'the Claude profile watcher publishes cleared figures and the new heading after sign-out = %s',
+  async (signOut) => {
+    const book = new UsageBook([], undefined, { claude: 'default' });
+    let bytes = claudeProfileBytes('first');
+    let refuse = false;
+    let reads = 0;
+    const fixture = claudeUsageActivation(
+      {
+        stat: async () => ({ mtimeMs: 1, size: bytes.length, isFile: () => true }),
+        read: async () => {
+          reads++;
+          if (refuse) throw new Error('Profile temporarily unavailable');
+          return bytes;
+        },
+      },
+      book,
+    );
+    const checks = vi.spyOn(fixture.usageGate, 'refresh');
+    const changed = (current = 1, previous = 1) => {
+      const before = checks.mock.results.length;
+      fixture.watchers.change('/fixture/.claude.json', current, previous);
+      return checks.mock.results[before]?.value;
+    };
+    try {
+      await fixture.usageGate.initial;
+      assert.equal(fixture.posted.at(-1), null);
+      const key = book.accountKey('claude');
+      book.note('claude', { plan: 'max', readAt: Date.now(), limits: [], spend: null, complete: true });
+      book.noteSilent('claude');
+      fixture.publishUsage();
+      const original = fixture.saved.at(-1);
+      const before = fixture.posted.length;
+      assert.equal(changed(0, 0), undefined);
+      assert.equal(reads, 1);
+      refuse = true;
+      await changed(0, 1);
+      assert.equal(reads, 2);
+      assert.equal(book.accountKey('claude'), key);
+      assert.deepEqual(fixture.saved.at(-1), original);
+      assert.equal(fixture.posted.length, before);
+      refuse = false;
+      if (signOut) {
+        bytes = claudeProfileBytes();
+        await changed();
+        assert.equal(book.accountKey('claude'), null);
+        assert.deepEqual(fixture.saved.at(-1), []);
+        assert.equal(fixture.posted.at(-1), null);
+      }
+      const afterSignOut = fixture.posted.length;
+      bytes = claudeProfileBytes('next');
+      await changed(1, 0);
+      assert.equal(book.accountKey('claude'), usageAccountKey('fixture-next', 'fixture-org'));
+      assert.deepEqual(fixture.saved.at(-1), []);
+      assert.deepEqual(
+        fixture.posted.slice(afterSignOut).map((bar) => bar?.groups.map(({ plan, lines }) => ({ plan, lines }))),
+        [[{ plan: 'Ultra plan', lines: [] }]],
+      );
+      assert.deepEqual(book.toAsk(['claude'], Date.now(), false), ['claude']);
+    } finally {
+      fixture.usageGate.dispose();
+    }
+  },
+);
+
+test('Claude live events keep their arrival order when profile checks finish in reverse', async () => {
+  const book = new UsageBook([], undefined, { claude: 'default' });
+  const bytes = claudeProfileBytes('first');
+  const pending: Array<(bytes: Uint8Array) => void> = [];
+  let revision = 0;
+  const fixture = claudeUsageActivation(
+    {
+      stat: async () => ({ mtimeMs: ++revision, size: bytes.length, isFile: () => true }),
+      read: () => new Promise((resolve) => pending.push(resolve)),
+    },
+    book,
+  );
+  try {
+    await vi.waitFor(() => assert.equal(pending.length, 1));
+    pending[0](bytes);
+    await fixture.usageGate.initial;
+    const now = Date.now();
+    const arrive = (utilization: number, readAt: number) =>
+      fixture.rateLimit({
+        kind: 'rateLimit',
+        usageAccount: { folder: 'default', key: book.accountKey('claude') },
+        usageReadAt: readAt,
+        limit: {
+          window: 'five_hour',
+          utilization,
+          resetsAtSeconds: Math.ceil(now / 1000) + 600,
+          scope: '',
+          group: '',
+          status: '',
+        },
+      });
+    const checks = vi.spyOn(fixture.usageGate, 'refresh');
+    const older = arrive(0.21, now - 1);
+    const newer = arrive(0.59, now);
+    await vi.waitFor(() => assert.equal(pending.length, 3));
+    pending[2](bytes);
+    await checks.mock.results[1].value;
+    pending[1](bytes);
+    await Promise.all([older, newer]);
+    assert.equal(fixture.posted.at(-1)?.groups[0].lines[0].percent, 59);
+    assert.equal(fixture.saved.at(-1)?.[0].windows[0].utilization, 0.59);
+
+    checks.mockResolvedValue(undefined);
+    const admission = vi.spyOn(book, 'admit').mockImplementationOnce(() => {
+      throw new Error('Usage admission failed');
+    });
+    const failed = arrive(0.71, now + 1);
+    const later = arrive(0.83, now + 2);
+    await Promise.allSettled([failed, later]);
+    assert.equal(fixture.posted.at(-1)?.groups[0].lines[0].percent, 83);
+    assert.equal(fixture.saved.at(-1)?.[0].windows[0].utilization, 0.83);
+    assert.equal(admission.mock.results[0]?.type, 'throw');
+  } finally {
+    fixture.usageGate.dispose();
+  }
+});
+
 test('the Claude profile tier reaches the usage heading the host posts, and saved usage keeps the reported plan', async () => {
   const home = tempDir('claude-profile-host-');
   fs.writeFileSync(
@@ -19378,13 +19842,11 @@ test('the Claude profile tier reaches the usage heading the host posts, and save
   const heading = () => posted.at(-1)!.usage.bar.groups.map((group) => `${group.label} ${group.plan}`);
   provider.setUsage(readings);
   assert.deepEqual(heading(), ['Claude Max plan']);
-  await new ClaudeProfileReader({ home }).refresh({}, (tier) => provider.setClaudeTier(tier));
+  const { tier } = (await new ClaudeProfileReader().read(path.join(home, '.claude.json')))!;
+  provider.setUsage(withClaudeProfile(readings, tier));
   assert.deepEqual(heading(), ['Claude Ultra plan'], 'the profile tier did not reach the posted heading');
   assert.equal(readings[0].plan, 'max', 'the tier changed the saved reading');
-  const count = posted.length;
-  provider.setClaudeTier('default_claude_max_20x');
-  assert.equal(posted.length, count, 'an unchanged tier posted the usage payload again');
-  provider.setUsage(readings);
+  provider.setUsage(withClaudeProfile(readings, tier));
   assert.deepEqual(heading(), ['Claude Ultra plan'], 'a new reading dropped the Ultra name');
 });
 
@@ -19440,7 +19902,7 @@ test('startup posts no Claude heading from the fallback plan name while the prof
         if (holdLaterStats && statCalls++ > 0) {
           await new Promise<void>((resolve) => held.stats.push(resolve));
         }
-        return { mtimeMs: 1, size: 10, isFile: () => true };
+        return { mtimeMs: 1, size: 512, isFile: () => true };
       },
       read: () => {
         held.reads++;
@@ -19451,15 +19913,19 @@ test('startup posts no Claude heading from the fallback plan name while the prof
   };
   // Runs the production activation block that wires usage publication, with a held profile read.
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const start = source.indexOf('const claudeProfile = new ClaudeProfileReader()');
+  const start = source.indexOf("let claudeTier = '';");
   const end = source.indexOf('context.subscriptions.push(usageResetTimer);');
   assert.ok(start > 0 && end > start, 'the activation usage block moved');
-  const code = esbuild.transformSync(source.slice(start, end) + '\nreturn publishUsage;', { loader: 'ts' }).code;
+  const code = esbuild.transformSync(source.slice(start, end) + '\nreturn { publishUsage, usageGate };', {
+    loader: 'ts',
+  }).code;
   const activate = (provider: PanelProviderType, files: ClaudeProfileFiles, usageBook: { usages: () => unknown[] }) => {
     let resetCallback = () => {};
     const publish = new Function(
       'ClaudeProfileReader',
       'gateUsageOnClaudeTier',
+      'withClaudeProfile',
+      'usageConfigs',
       'process',
       'panel',
       'usage',
@@ -19471,19 +19937,27 @@ test('startup posts no Claude heading from the fallback plan name while the prof
     )(
       class extends ClaudeProfileReader {
         constructor() {
-          super({ platform: 'linux', home: '/home/Ada', files });
+          super(files);
         }
       },
       gateUsageOnClaudeTier,
+      withClaudeProfile,
+      { claude: { file: '/fixture/.claude.json' } },
       { env: {} },
       provider,
-      { ...usageBook, nextReset: () => now + 1000 },
+      {
+        ...usageBook,
+        accountKey: () => null,
+        setAccount: () => true,
+        nextReset: () => now + 1000,
+        snapshot: () => [],
+      },
       { schedule: (_next: number, _now: number, callback: () => void) => (resetCallback = callback) },
       { write: () => Promise.resolve() },
       { subscriptions: [], workspaceState: { update: () => undefined } },
       'usage',
-    ) as () => void;
-    return { publish, reset: () => resetCallback() };
+    ) as { publishUsage: () => void; usageGate: ReturnType<typeof gateUsageOnClaudeTier> };
+    return { publish: publish.publishUsage, refresh: publish.usageGate.refresh, reset: () => resetCallback() };
   };
   let current = [reading('max', 0.31)];
   const { held, files } = profileFiles(true);
@@ -19496,8 +19970,13 @@ test('startup posts no Claude heading from the fallback plan name while the prof
   held.release(
     Buffer.from(
       JSON.stringify({
-        oauthAccount: { organizationRateLimitTier: 'default_claude_max_20x', userRateLimitTier: null },
-      }),
+        oauthAccount: {
+          accountUuid: 'fixture-person',
+          organizationUuid: 'fixture-org',
+          organizationRateLimitTier: 'default_claude_max_20x',
+          userRateLimitTier: null,
+        },
+      }).padEnd(512),
     ),
   );
   await vi.waitFor(() => assert.ok(posted.length > 0));
@@ -19522,21 +20001,25 @@ test('startup posts no Claude heading from the fallback plan name while the prof
   posted.length = 0;
   const waiting = profileFiles(true, true);
   const provider = newProvider([]);
-  const tiers: string[] = [];
-  const setTier = provider.setClaudeTier.bind(provider);
-  provider.setClaudeTier = (tier: string) => {
-    tiers.push(tier);
-    setTier(tier);
-  };
   const refreshing = activate(provider, waiting.files, { usages: () => current });
   await vi.waitFor(() => assert.equal(waiting.held.reads, 1));
-  refreshing.publish();
+  const refresh = refreshing.refresh();
   await vi.waitFor(() => assert.equal(waiting.held.stats.length, 1));
-  waiting.held.release(Buffer.from(JSON.stringify({ oauthAccount: { userRateLimitTier: 'default_claude_max_20x' } })));
+  waiting.held.release(
+    Buffer.from(
+      JSON.stringify({
+        oauthAccount: {
+          accountUuid: 'fixture-person',
+          organizationUuid: 'fixture-org',
+          userRateLimitTier: 'default_claude_max_20x',
+        },
+      }).padEnd(512),
+    ),
+  );
   await vi.waitFor(() => assert.ok(headings().some((heading) => heading.length > 0)));
   assert.deepEqual(new Set(headings().flat()), new Set(['Claude Ultra plan']), 'a heading named another plan');
   waiting.held.stats[0]();
-  await vi.waitFor(() => assert.equal(tiers.length, 2));
+  await refresh;
   refreshing.reset();
   assert.deepEqual(headings().at(-1), ['Claude Ultra plan']);
   assert.deepEqual(new Set(headings().flat()), new Set(['Claude Ultra plan']), 'the refresh changed the plan name');
@@ -37106,6 +37589,7 @@ function linkedAgentHost(panel: unknown, onPrompt: ((text: string, child: StopCh
             { cwd, resume: 'Sess', clientInfo: { name: 'arc-test', title: 'Arc test', version: '1' } },
           ),
     );
+    await vi.waitFor(() => assert.ok(children.at(-1)?.sent().length));
     const child = children.at(-1)!;
     if (agent === 'claude') {
       const request = child.sent()[0].request_id;

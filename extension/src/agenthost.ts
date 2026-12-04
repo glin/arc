@@ -18,6 +18,15 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join, type PlatformPath } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { readClaudeAccountKey, type ClaudeAccountReader } from './claudeprofile';
+import {
+  usageConfig,
+  usageHomeValue,
+  usageHomeVariable,
+  usageIdentityHash,
+  type AccountUsageRead,
+  type UsageAccount,
+} from './usageaccount';
 import { defaultsKey } from './configwatch';
 import { commandConfiguration, commandScope } from './commandcatalog';
 import { parseEnv } from 'node:util';
@@ -176,7 +185,7 @@ export function childEnv(
   agent?: AgentName,
   cwd?: string,
   cli?: ArcCliEnvironment,
-  platform = cli?.platform ?? process.platform,
+  platform = (cli?.platform ?? process.platform) as NodeJS.Platform,
 ): Record<string, string | undefined> {
   const windows = platform === 'win32';
   const environmentKeys = (source: Record<string, string | undefined>, name: string) =>
@@ -191,11 +200,11 @@ export function childEnv(
   }
   Object.assign(env, wanted);
   if (windows) {
-    const inheritedKey = environmentKeys(inherited, 'CLAUDE_CONFIG_DIR')[0];
-    const wantedKey = environmentKeys(wanted, 'CLAUDE_CONFIG_DIR')[0];
-    const value = wantedKey ? wanted[wantedKey] : inheritedKey ? inherited[inheritedKey] : undefined;
-    for (const key of environmentKeys(env, 'CLAUDE_CONFIG_DIR')) delete env[key];
-    if (value !== undefined) env.CLAUDE_CONFIG_DIR = value;
+    for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+      const value = usageHomeValue(wanted, name, platform) ?? usageHomeValue(inherited, name, platform);
+      for (const key of environmentKeys(env, name)) delete env[key];
+      if (value !== undefined) env[name] = value;
+    }
   }
   if (cli) {
     const windowKey = `${ARC_IDENTITY.environmentPrefix}WINDOW`;
@@ -253,6 +262,10 @@ export function cliSpawner(starts?: ProcessStartSite): Spawner {
       throw new Error(refusal);
     }
     const childEnvironment = childEnv(inherited ?? process.env, env, agent, cwd, cli);
+    if (agent) {
+      const config = usageConfig(agent, cwd, childEnvironment);
+      if (config.override) childEnvironment[usageHomeVariable(agent)] = config.override;
+    }
     const began = starts ? starts.recorder.processStartBegan() : 0;
     try {
       return nodeSpawn(command, args, {
@@ -284,6 +297,59 @@ export function arcCliSpawner(environment: () => ArcCliEnvironment, spawner: Spa
 
 export type AgentName = 'claude' | 'codex';
 
+function codexUsage(options: ConstructorParameters<typeof CodexWire>[0]) {
+  const wire = new CodexWire(options);
+  let discovery: ReturnType<typeof wire.usageAccount> | undefined;
+  let opening: ReturnType<typeof wire.usageAccount> | undefined;
+  let reportedKey: string | null = null;
+  const lookup = async (rediscover: boolean, refreshToken = false) => {
+    try {
+      const account = await wire.usageAccount(rediscover, refreshToken);
+      reportedKey = account.key;
+      return account;
+    } catch {
+      throw new Error('Codex did not report its login.');
+    }
+  };
+  const start = () => {
+    opening ??= lookup(false).catch(() => ({ key: null, workspace: null, supported: true }));
+    return opening;
+  };
+  const discover = (rediscover = false) =>
+    (discovery = start().then((initial) => (initial.supported || rediscover ? lookup(true) : initial)));
+  return {
+    wire,
+    receive: (line: string) => wire.receive(line),
+    start,
+    openingUsageKey: async () => (await start()).key,
+    discoveredUsageKey: () => reportedKey,
+    usageSupported: async (rediscover: boolean) => (await discover(rediscover)).supported,
+    async readCodexUsage(refreshAuthentication: boolean) {
+      const pending = discovery ?? discover();
+      try {
+        const discovered = await pending;
+        if (!discovered.supported) return { key: null, reading: null, identityRefused: true };
+        const current = refreshAuthentication ? await lookup(true, true) : discovered;
+        const initial = await start();
+        if (!current.supported || !initial.key || initial.key !== current.key)
+          return { key: null, reading: null, identityRefused: true };
+        const answer = await wire.rateLimits();
+        if (
+          current.key !== reportedKey ||
+          typeof answer.accountId !== 'string' ||
+          current.workspace !== usageIdentityHash(answer.accountId)
+        )
+          return { key: null, reading: null, identityRefused: true };
+        return { key: current.key, reading: readRateLimits(answer, Date.now()), identityRefused: false };
+      } catch {
+        throw new Error('Codex did not return usage figures.');
+      } finally {
+        if (discovery === pending) discovery = undefined;
+      }
+    },
+  };
+}
+
 // The running agent state displayed by the panel. Stop and running-state wording use `busy`.
 // The panel displays pending requests from `asks`.
 export interface SessionState {
@@ -309,10 +375,19 @@ export interface SessionState {
   wrapper?: boolean;
 }
 
+type RateLimitWireEvent = Extract<WireEvent, { kind: 'rateLimit' }>;
+
+type SessionWireEvent =
+  | Exclude<WireEvent, RateLimitWireEvent>
+  | (RateLimitWireEvent & {
+      usageAccount: UsageAccount;
+      usageReadAt: number;
+    });
+
 export interface SessionEvent {
   key: string;
   usageSource?: number;
-  event: WireEvent;
+  event: SessionWireEvent;
   // Names the accepted submission that owns this response or ending.
   turnId?: number;
   // Keeps a stopped dispatch ending separate from live response ownership.
@@ -326,7 +401,7 @@ export interface Driver {
   contextOverflow?(id: string): void;
   receive(line: string): void;
   // Completes initialization. Session plans also open a Codex thread after reading skills.
-  open(): Promise<PromptEntry[]>;
+  open(readUsageIdentity?: boolean): Promise<PromptEntry[]>;
   // A guarded prompt carries an attempt. The wire marks it written when it writes the input and settles it by its provider receipt.
   // `received` runs when the provider reports that it read the prompt. Claude reports it by its replay. Codex never reports it.
   // `modelAccepted` distinguishes acknowledged slash input that starts model work from a local command.
@@ -366,6 +441,11 @@ export interface Driver {
   // Normalized account usage. Both providers answer without a session or model request.
   rateLimits?(refreshAuthentication?: boolean): Promise<UsageReadResult>;
   usageSupported?(rediscover?: boolean): Promise<boolean>;
+  openingUsageKey?(): Promise<string | null>;
+  discoveredUsageKey?(): string | null;
+  readCodexUsage?(
+    refreshAuthentication: boolean,
+  ): Promise<{ key: string | null; reading: UsageReadResult; identityRefused: boolean }>;
   // The provider's model catalog. The control read uses no model tokens.
   models?(): Promise<ModelList | null>;
   appliedDefaults?(): Promise<AppliedDefaults>;
@@ -746,7 +826,7 @@ export function codexPlan(
     cwd: options.cwd,
     env: launch.env,
     driver(send, emit) {
-      const wire = new CodexWire({
+      const usage = codexUsage({
         send,
         emit,
         clientInfo: options.clientInfo,
@@ -759,10 +839,12 @@ export function codexPlan(
             }
           : undefined,
       });
+      const { wire } = usage;
       return {
-        receive: (line) => wire.receive(line),
-        async open() {
+        receive: usage.receive,
+        async open(readUsageIdentity = true) {
           await wire.initialize();
+          if (readUsageIdentity) void usage.start();
           const commands = await wire.commands();
           if (options.fork) {
             await wire.forkThread(options.fork, options, options.beforeForkWrite, options.forkWriteAttempted);
@@ -795,10 +877,10 @@ export function codexPlan(
         hasOpenTurns: () => wire.hasOpenTurns(),
         compactionUnresolved: () => wire.compactionUnresolved(),
         outlivesTurn: (id) => wire.outlivesTurn(id),
-        usageSupported: (rediscover) => wire.usageSupported(rediscover),
-        async rateLimits(refreshAuthentication) {
-          return readRateLimits(await wire.rateLimits(refreshAuthentication), Date.now());
-        },
+        usageSupported: usage.usageSupported,
+        openingUsageKey: usage.openingUsageKey,
+        discoveredUsageKey: usage.discoveredUsageKey,
+        readCodexUsage: usage.readCodexUsage,
         appliedDefaults: () => wire.appliedDefaults(options.cwd, 'model' in options ? (options.model ?? '') : ''),
         async models() {
           return readCodexModels(await wire.models(), Date.now());
@@ -912,18 +994,20 @@ export function codexIdlePlan(
     cwd: options.cwd,
     env: launch.env,
     driver(send, emit) {
-      const wire = new CodexWire({
+      const usage = codexUsage({
         send,
         emit,
         clientInfo: options.clientInfo,
         cwd: options.cwd,
       });
+      const { wire } = usage;
       return {
-        receive: (line) => wire.receive(line),
-        async open() {
+        receive: usage.receive,
+        async open(readUsageIdentity = true) {
           // No thread is started: this child will never be prompted, and opening one would
           // leave a session on disk the reader never asked for.
           await wire.initialize();
+          if (readUsageIdentity) void usage.start();
           return options.discoverCommands === false ? [] : await wire.commands();
         },
         prompt: () => Promise.reject(new Error('this child was started to be asked a question, not to run a turn')),
@@ -934,10 +1018,10 @@ export function codexIdlePlan(
         interrupt: () => Promise.resolve(),
         sessionId: () => null,
         close: (reason) => wire.close(reason),
-        usageSupported: (rediscover) => wire.usageSupported(rediscover),
-        async rateLimits(refreshAuthentication) {
-          return readRateLimits(await wire.rateLimits(refreshAuthentication), Date.now());
-        },
+        usageSupported: usage.usageSupported,
+        openingUsageKey: usage.openingUsageKey,
+        discoveredUsageKey: usage.discoveredUsageKey,
+        readCodexUsage: usage.readCodexUsage,
         appliedDefaults: () => wire.appliedDefaults(options.cwd, 'model' in options ? (options.model ?? '') : ''),
         async models() {
           return readCodexModels(await wire.models(), Date.now());
@@ -1033,6 +1117,7 @@ export interface HostOptions {
   recoverySource?: (agent: AgentName, session: string) => string | null;
   onRecoveryFailure?: () => void;
   spawner?: Spawner;
+  readClaudeAccount?: ClaudeAccountReader;
   idleDurationMs: number;
   timer?: AgentHostTimer;
   // How long shutdown waits before asking the operating system to terminate the child.
@@ -1276,6 +1361,19 @@ export class AgentSession {
   }
 
   readonly usageSource = ++nextUsageSource;
+  readonly usageFolder: string;
+  private readonly profileFile: string | undefined;
+  private spawnAccountKey: string | null = null;
+  private spawnChild?: () => void;
+  private openingSpawn?: Promise<void>;
+  private openingUsage: Promise<UsageAccount> | undefined;
+  private account: UsageAccount | undefined;
+  private usageIdentityRefused = false;
+
+  get usageAccount(): UsageAccount | undefined {
+    return this.usageIdentityRefused ? undefined : this.account;
+  }
+  private readonly heldUsage: { event: RateLimitWireEvent; readAt: number }[] = [];
   // A fresh secret for each spawned process. The Arc command line that the process runs sends it back.
   readonly token = randomBytes(16).toString('hex');
   readonly key: string;
@@ -1284,7 +1382,7 @@ export class AgentSession {
   readonly policy: LaunchPolicy | undefined;
   readonly driver: Driver;
 
-  private readonly child: ChildLike;
+  private child?: ChildLike;
   private readonly wrapper: boolean;
   private readonly asks = new Map<string, Ask>();
   private commands: PromptEntry[] = [];
@@ -1360,7 +1458,7 @@ export class AgentSession {
     key: string,
     plan: AgentPlan,
     spawner: Spawner,
-    private readonly report: (event: WireEvent, turnId?: number, dispatchTurnId?: number) => void,
+    private readonly report: (event: SessionWireEvent, turnId?: number, dispatchTurnId?: number) => void,
     private readonly changed: (backgroundReleased?: boolean) => void,
     private readonly openingDeadlineMs: number = OPENING_DEADLINE_MS,
     private readonly exitGraceMs: number = EXIT_GRACE_MS,
@@ -1368,6 +1466,7 @@ export class AgentSession {
     private readonly now: () => number = Date.now,
     retainedBackground?: ClaudeBackgroundWork,
     private readonly observeNative?: (event: NativeEvent) => void,
+    private readonly readClaudeAccount?: ClaudeAccountReader,
   ) {
     if (plan.sessionId && retainedBackground) this.background.set(plan.sessionId, retainedBackground);
     this.key = key;
@@ -1377,10 +1476,25 @@ export class AgentSession {
     this.commandScope = commandScope(plan.agent, plan.cwd, plan.commandConfiguration);
     this.policy = plan.policy;
     this.driver = plan.driver(
-      (line) => this.child.stdin.write(line),
+      (line) => this.child!.stdin.write(line),
       (event) => this.handle(event),
     );
-    this.child = spawner(
+    const inherited = plan.inheritedEnvironment ?? process.env;
+    const variable = usageHomeVariable(plan.agent);
+    const value =
+      usageHomeValue(plan.env, variable, process.platform) ?? usageHomeValue(inherited, variable, process.platform);
+    const config = usageConfig(plan.agent, plan.cwd, { [variable]: value });
+    this.usageFolder = config.folder;
+    if (plan.agent === 'claude' && this.driver.rateLimits && readClaudeAccount) {
+      this.profileFile = config.file;
+      this.spawnChild = () => this.spawn(plan, spawner);
+    } else {
+      this.spawn(plan, spawner);
+    }
+  }
+
+  private spawn(plan: AgentPlan, spawner: Spawner): void {
+    const child = (this.child = spawner(
       plan.command,
       plan.args,
       plan.cwd,
@@ -1389,7 +1503,7 @@ export class AgentSession {
       undefined,
       plan.inheritedEnvironment,
       this.token,
-    );
+    ));
 
     const out = new LineReader(
       (line) => this.driver.receive(line),
@@ -1400,16 +1514,16 @@ export class AgentSession {
           }
         : undefined,
     );
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdout.on('data', (chunk) => out.push(String(chunk)));
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => out.push(String(chunk)));
 
     // Keep the last 4000 stderr characters for startup and exit failures.
-    this.child.stderr.setEncoding('utf8');
-    this.child.stderr.on('data', (chunk) => {
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
       this.stderrTail = (this.stderrTail + String(chunk)).slice(-4000);
     });
 
-    this.child.on('error', (error) => {
+    child.on('error', (error) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         const name = plan.agent === 'claude' ? 'Claude Code' : 'Codex';
         this.finish(
@@ -1419,7 +1533,7 @@ export class AgentSession {
         this.finish(`the agent could not start: ${error.message}`);
       }
     });
-    this.child.on('exit', (code, signal) => {
+    child.on('exit', (code, signal) => {
       this.childTerminated = true;
       out.flush();
       const how = signal ? `signal ${signal}` : `code ${code}`;
@@ -1428,7 +1542,7 @@ export class AgentSession {
     });
     // A failed spawn emits `error` then `close`, without `exit`.
     // Error alone does not confirm termination. A running child retains its session until `exit` or `close`.
-    this.child.on('close', () => {
+    child.on('close', () => {
       this.childTerminated = true;
     });
   }
@@ -1458,23 +1572,38 @@ export class AgentSession {
       ready: this.ready,
       exited: this.exited,
       ...([...this.background.values()].some((work) => work.pending) ? { backgroundPending: true } : {}),
-      ...(this.wrapper ? { wrapper: true } : this.child.pid !== undefined ? { pid: this.child.pid } : {}),
+      ...(this.wrapper ? { wrapper: true } : this.child?.pid !== undefined ? { pid: this.child.pid } : {}),
     };
   }
 
   // Completes the opening exchange before prompts. Failure is retained in session state and closes the child.
   // `startOrThrow` exposes that failure as an exception. With `keepComponentRefusal`, a refusal of the session
   // plugins leaves the child running and unreported, so the caller can close it and start one without them.
-  async start(keepComponentRefusal = false): Promise<void> {
+  async start(keepComponentRefusal = false, readUsageIdentity = true): Promise<void> {
+    const spawn = this.spawnChild;
+    if (spawn) {
+      this.spawnChild = undefined;
+      const open = (key: string | null) => {
+        if (this.exited) return;
+        this.spawnAccountKey = key;
+        spawn();
+      };
+      const openingKey = readUsageIdentity && this.profileFile ? this.readClaudeAccount!(this.profileFile) : null;
+      if (openingKey instanceof Promise) this.openingSpawn = openingKey.then(open);
+      else open(openingKey);
+    }
+    if (this.openingSpawn) await this.openingSpawn;
+    if (this.exited) return;
     try {
       // Bound an opening that starts but never answers, including a CLI waiting for terminal authentication.
       const commandVersion = this.commandVersion;
       const name = this.agent === 'claude' ? 'Claude Code' : 'Codex';
       const commands = await withDeadline(
-        this.driver.open(),
+        this.driver.open(readUsageIdentity),
         this.openingDeadlineMs,
         `${name} did not open the session within ${Math.round(this.openingDeadlineMs / 1000)} seconds`,
       );
+      if (readUsageIdentity) void this.usageIdentity();
       if (this.commandVersion === commandVersion) {
         this.commands = commands;
         this.commandOutcome = 'success';
@@ -1925,13 +2054,46 @@ export class AgentSession {
     return this.driver.contextUsage ? this.driver.contextUsage() : null;
   }
 
+  usageIdentity(): Promise<UsageAccount> {
+    return (this.openingUsage ??= (async () => {
+      let key = null;
+      if (this.driver.openingUsageKey) key = await this.driver.openingUsageKey();
+      else if (this.profileFile) {
+        const sample = this.readClaudeAccount!(this.profileFile);
+        const confirmed = sample instanceof Promise ? await sample : sample;
+        if (confirmed === this.spawnAccountKey) key = confirmed;
+      }
+      const account = { folder: this.usageFolder, key };
+      this.account = account;
+      for (const { event, readAt } of this.heldUsage.splice(0)) {
+        if (!this.exited) this.report({ ...event, usageAccount: account, usageReadAt: readAt });
+      }
+      return account;
+    })());
+  }
+
   // Reads account usage without model tokens.
-  async rateLimits(refreshAuthentication = false): Promise<UsageReadResult> {
-    return this.driver.rateLimits ? await this.driver.rateLimits(refreshAuthentication) : null;
+  async rateLimits(refreshAuthentication = false): Promise<AccountUsageRead> {
+    const account = this.account ?? (await this.usageIdentity());
+    if (this.driver.readCodexUsage) {
+      const { key, reading, identityRefused } = await this.driver.readCodexUsage(refreshAuthentication);
+      if (identityRefused) this.usageIdentityRefused = true;
+      return { account: { folder: this.usageFolder, key }, reading };
+    }
+    return { account, reading: this.driver.rateLimits ? await this.driver.rateLimits(refreshAuthentication) : null };
   }
 
   async usageSupported(rediscover = false): Promise<boolean> {
-    return this.driver.usageSupported ? this.driver.usageSupported(rediscover) : true;
+    if (!this.driver.usageSupported) return true;
+    const supported = await this.driver.usageSupported(rediscover);
+    if (this.driver.discoveredUsageKey && this.account?.key !== this.driver.discoveredUsageKey()) {
+      this.usageIdentityRefused = true;
+    }
+    return supported;
+  }
+
+  usageDiscoveryAccount(): UsageAccount {
+    return { folder: this.usageFolder, key: this.driver.discoveredUsageKey?.() ?? null };
   }
 
   // Reads applied CLI settings or returns an unavailable result when the driver exposes no settings read.
@@ -2234,7 +2396,8 @@ export class AgentSession {
       return this.disposePromise;
     }
     this.finish(null);
-    if (this.childTerminated) {
+    const child = this.child;
+    if (!child || this.childTerminated) {
       this.disposePromise = Promise.resolve();
       return this.disposePromise;
     }
@@ -2244,7 +2407,7 @@ export class AgentSession {
     this.disposePromise = new Promise<void>((resolve) => {
       const stop = setTimeout(() => {
         try {
-          this.child.kill();
+          child.kill();
         } catch {
           // Wait for exit or close even when the termination request fails.
         }
@@ -2254,10 +2417,10 @@ export class AgentSession {
         clearTimeout(stop);
         resolve();
       };
-      this.child.on('exit', terminated);
-      this.child.on('close', terminated);
+      child.on('exit', terminated);
+      child.on('close', terminated);
       try {
-        this.child.stdin.end();
+        child.stdin.end();
       } catch {
         // The pipe cannot be closed. Keep the kill timer as the only remaining way to
         // guarantee that a child which is still alive does not outlive this session.
@@ -2274,6 +2437,17 @@ export class AgentSession {
 
   private handle(event: WireEvent, replay = false): void {
     if (this.exited) return;
+    if (event.kind === 'rateLimit') {
+      if (this.usageIdentityRefused) return;
+      const readAt = this.now();
+      if (this.usageAccount) this.report({ ...event, usageAccount: this.usageAccount, usageReadAt: readAt });
+      else {
+        // Keep the newest events while the child reports its opening login.
+        if (this.heldUsage.length === 64) this.heldUsage.shift();
+        this.heldUsage.push({ event, readAt });
+      }
+      return;
+    }
     if (!replay && event.kind === 'native') this.observeNative?.(event.event);
     if (
       !replay &&
@@ -2593,7 +2767,7 @@ export async function askIdleMcp(
     settle.now,
   );
   try {
-    await session.start();
+    await session.start(false, false);
     if (session.state().lastError) {
       return null;
     }
@@ -2642,7 +2816,7 @@ export async function askIdleMcpChange(
     settle.now,
   );
   try {
-    await session.start();
+    await session.start(false, false);
     const refusal = session.state().lastError;
     if (refusal) {
       return { servers: null, failures: [], refusal };
@@ -2688,14 +2862,20 @@ export async function askIdle(
   plan: AgentPlan,
   spawner: Spawner,
   openingDeadlineMs: number = OPENING_DEADLINE_MS,
-  onUsage?: (reading: UsageReadResult, failure: string) => void,
+  onUsage?: (reading: UsageReadResult, failure: string, account: UsageAccount) => unknown,
   admit: () => boolean = () => true,
-  onDiscovery: (supported: boolean | null, source: number) => boolean = () => true,
+  onDiscovery: (
+    supported: boolean | null,
+    source: number,
+    account: UsageAccount,
+    confirmed?: boolean,
+  ) => boolean = () => true,
   force = false,
   options: {
     onCommands?: (commands: PromptEntry[], outcome: import('./agentwire').CommandDiscoveryOutcome) => void;
     controls?: boolean;
     signal?: AbortSignal;
+    readClaudeAccount?: ClaudeAccountReader;
   } = {},
 ): Promise<IdleAnswers> {
   if (options.signal?.aborted) throw new Error('The command read was cancelled.');
@@ -2706,18 +2886,23 @@ export async function askIdle(
     () => {},
     () => {},
     openingDeadlineMs,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options.controls === false ? undefined : (options.readClaudeAccount ?? readClaudeAccountKey),
   );
   const cancel = () => {
     void session.dispose();
   };
   options.signal?.addEventListener('abort', cancel, { once: true });
   try {
-    await session.start();
+    await session.start(false, options.controls !== false);
     const failed = session.state().lastError;
     if (failed) {
       throw new Error(failed);
     }
-    if (!admit() || options.signal?.aborted)
+    if (!admit() || options.signal?.aborted || session.state().exited)
       return { usage: null, usageFailure: '', models: null, commands: [], commandOutcome: 'unanswered' };
     // The completed handshake has already supplied commands.
     const commands = session.state().commands;
@@ -2728,24 +2913,27 @@ export async function askIdle(
     // Account usage and model requests run independently through the same child.
     let usageFailure = '';
     let publishUsage = true;
-    const readUsage = () => {
-      if (!onDiscovery(null, session.usageSource)) {
+    let account: UsageAccount = { folder: session.usageFolder, key: null };
+    const readUsage = async () => {
+      account = session.usageAccount ?? (await session.usageIdentity());
+      if (!onDiscovery(null, session.usageSource, account)) {
         publishUsage = false;
-        return Promise.resolve(null);
+        return null;
       }
       if (session.agent !== 'codex') {
-        publishUsage = onDiscovery(true, session.usageSource);
-        return publishUsage ? session.rateLimits(force) : Promise.resolve(null);
+        publishUsage = onDiscovery(true, session.usageSource, account);
+        return publishUsage ? session.rateLimits(force) : null;
       }
       return (async () => {
         let supported: boolean;
         try {
-          supported = await session.usageSupported(force);
+          supported = await session.usageSupported();
         } catch (error) {
-          publishUsage = onDiscovery(true, session.usageSource);
+          publishUsage = onDiscovery(true, session.usageSource, account, false);
           throw error;
         }
-        publishUsage = onDiscovery(supported, session.usageSource) && supported;
+        const discovered = session.usageDiscoveryAccount();
+        publishUsage = onDiscovery(supported, session.usageSource, discovered) && supported;
         if (!publishUsage) return null;
         return await session.rateLimits(force);
       })();
@@ -2756,9 +2944,9 @@ export async function askIdle(
           usageFailure = error.message;
           return null;
         })
-        .then((reading) => {
-          if (publishUsage) onUsage?.(reading, usageFailure);
-          return reading;
+        .then(async (answer) => {
+          if (publishUsage) await onUsage?.(answer?.reading ?? null, usageFailure, answer?.account ?? account);
+          return answer?.reading ?? null;
         }),
       session.models().catch(() => null),
     ]);
@@ -3802,7 +3990,7 @@ export class AgentHost {
           this.options.onEvent({
             key,
             event,
-            ...(['ready', 'commands'].includes(event.kind) ? { usageSource: session.usageSource } : {}),
+            ...(['rateLimit', 'ready', 'commands'].includes(event.kind) ? { usageSource: session.usageSource } : {}),
             ...(turnId === undefined ? {} : { turnId }),
             ...(dispatchTurnId === undefined ? {} : { dispatchTurnId }),
           });
@@ -3818,12 +4006,21 @@ export class AgentHost {
         this.options.now,
         retainedBackground,
         (event) => this.options.onNativeObservation?.(key, event),
+        this.options.readClaudeAccount ?? readClaudeAccountKey,
       );
       return session;
     };
     let opened = open(plan);
-    this.sessions.set(key, opened);
-    await opened.start(Boolean(plan.withoutSessionComponents));
+    const start = async (session: AgentSession, keepComponentRefusal = false) => {
+      this.sessions.set(key, session);
+      try {
+        await session.start(keepComponentRefusal);
+      } catch (error) {
+        if (this.sessions.get(key) === session) this.sessions.delete(key);
+        throw error;
+      }
+    };
+    await start(opened, Boolean(plan.withoutSessionComponents));
     // A child that refused its session plugins while opening closes, and a child without them takes its key.
     // The first child's record of the refusal stays in the diagnostics log.
     if (opened.componentsRefused() && plan.withoutSessionComponents) {
@@ -3847,8 +4044,7 @@ export class AgentHost {
       } else {
         opened = open(plan.withoutSessionComponents());
         this.moveActivity(refused, opened);
-        this.sessions.set(key, opened);
-        await opened.start();
+        await start(opened);
       }
     }
     if (this.disposed) {
@@ -4913,7 +5109,7 @@ export async function askIdleDefaults(plan: AgentPlan, spawner: Spawner): Promis
       () => {},
       () => {},
     );
-    await session.start();
+    await session.start(false, false);
     if (session.state().lastError) return unavailableDefaults('The agent could not report its settings.');
     return await session.appliedDefaults();
   } catch {

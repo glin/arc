@@ -1,5 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
+import { usageAccountKey } from './usageaccount';
 import { UsageReadQueue } from './agenthost';
 import {
   AgentUsage,
@@ -19,6 +20,7 @@ import {
   resetWord,
   usageBar,
   windowWord,
+  withClaudeProfile,
 } from './usageview';
 import { CONTEXT_BANDS } from './turnview';
 import { RateLimit } from './agentwire';
@@ -241,8 +243,8 @@ test('Bedrock discovery removes saved Codex limits and rejects obsolete process 
   const current = book.beginDiscovery('codex', 2);
   assert.equal(book.resolveDiscovery('codex', 2, current, false), true);
   assert.equal(book.resolveDiscovery('codex', 1, old, true), false);
-  book.noteLimit('codex', limit(), NOW, null, 1);
-  book.noteLimit('codex', limit(), NOW, null, 2);
+  book.note('codex', limitReading(limit(), NOW), 1);
+  book.note('codex', limitReading(limit(), NOW), 2);
   assert.deepEqual(
     book.usages().map((u) => u.agent),
     ['claude'],
@@ -253,9 +255,9 @@ test('Bedrock discovery removes saved Codex limits and rejects obsolete process 
   assert.equal(book.beginDiscovery('codex', 1), 0);
   const supported = book.beginDiscovery('codex', 3);
   assert.equal(book.resolveDiscovery('codex', 3, supported, true), true);
-  book.noteLimit('codex', limit(), NOW, null, 2);
+  book.note('codex', limitReading(limit(), NOW), 2);
   assert.deepEqual(recorded, []);
-  book.noteLimit('codex', limit(), NOW, null, 3);
+  book.note('codex', limitReading(limit(), NOW), 3);
   assert.deepEqual(
     book.usages().map((u) => u.agent),
     ['claude', 'codex'],
@@ -378,19 +380,19 @@ test('an agent that named no plan says nothing where the plan goes', () => {
 });
 
 test('Claude Max on the 20x profile tier reads as Ultra plan, with no multiplier beside it', () => {
-  const bar = usageBar([usage({ plan: 'max' })], NOW, null, 'default_claude_max_20x');
+  const bar = usageBar([usage({ plan: 'max', profileTier: 'default_claude_max_20x' })], NOW);
   assert.equal(bar?.groups[0].plan, 'Ultra plan', 'the Ultra account heading named the old Max plan');
 });
 
 test('Claude Max reads as Max plan on the 5x tier, an unknown tier, or with no profile tier', () => {
   for (const tier of ['default_claude_max_5x', 'default_claude_pro', '', undefined]) {
-    const bar = usageBar([usage({ plan: 'max' })], NOW, null, tier);
+    const bar = usageBar([usage({ plan: 'max', profileTier: tier })], NOW);
     assert.equal(bar?.groups[0].plan, 'Max plan', `tier ${tier} renamed the Max plan`);
   }
 });
 
 test('a profile tier that names Ultra, or a reported ultra plan, reads as Ultra plan', () => {
-  const tier = usageBar([usage({ plan: 'max' })], NOW, null, 'default_claude_ULTRA');
+  const tier = usageBar([usage({ plan: 'max', profileTier: 'default_claude_ULTRA' })], NOW);
   const reported = usageBar([usage({ plan: 'ultra' })], NOW);
   assert.equal(tier?.groups[0].plan, 'Ultra plan');
   assert.equal(reported?.groups[0].plan, 'Ultra plan');
@@ -398,20 +400,20 @@ test('a profile tier that names Ultra, or a reported ultra plan, reads as Ultra 
 
 test('Claude Pro, Team, and Enterprise read capitalized, and a max profile tier leaves a Team seat alone', () => {
   const plans = ['pro', 'team', 'enterprise', 'custom', 'constructor'].map(
-    (plan) => usageBar([usage({ plan })], NOW, null, 'default_claude_max_20x')?.groups[0].plan,
+    (plan) => usageBar([usage({ plan, profileTier: 'default_claude_max_20x' })], NOW)?.groups[0].plan,
   );
   assert.deepEqual(plans, ['Pro plan', 'Team plan', 'Enterprise plan', 'custom plan', 'constructor plan']);
 });
 
 test('the Claude profile tier never renames a Codex plan', () => {
-  const bar = usageBar([usage({ agent: 'codex', plan: 'max' })], NOW, null, 'default_claude_max_20x');
+  const bar = usageBar([usage({ agent: 'codex', plan: 'max', profileTier: 'default_claude_max_20x' })], NOW);
   assert.equal(bar?.groups[0].plan, 'max plan');
 });
 
 test('a mid-turn reading after a complete Ultra reading keeps Ultra plan', () => {
   const complete = { plan: 'max', limits: [limit()], complete: true, spend: null, readAt: NOW };
   const partial = foldUsage(foldUsage(null, 'claude', complete), 'claude', limitReading(limit(), NOW + 1));
-  const bar = usageBar([partial], NOW + 1, null, 'default_claude_max_20x');
+  const bar = usageBar([{ ...partial, profileTier: 'default_claude_max_20x' }], NOW + 1);
   assert.equal(bar?.groups[0].plan, 'Ultra plan', 'a mid-turn event dropped the Ultra name');
 });
 
@@ -1383,7 +1385,7 @@ test('the book records complete and live readings before it folds them', () => {
   const recorded: { agent: string; complete: boolean }[] = [];
   const book = new UsageBook([], (agent, value) => recorded.push({ agent, complete: value.complete }));
   book.note('claude', { plan: 'max', limits: [limit()], complete: true, spend: null, readAt: NOW });
-  book.noteLimit('codex', limit(), NOW + 1);
+  book.note('codex', limitReading(limit(), NOW + 1));
   assert.deepEqual(recorded, [
     { agent: 'claude', complete: true },
     { agent: 'codex', complete: false },
@@ -1398,7 +1400,7 @@ test('recorder callback failures preserve current complete and live figures and 
   assert.doesNotThrow(() =>
     book.note('claude', { plan: 'max', limits: [limit()], complete: true, spend: null, readAt: NOW }),
   );
-  assert.doesNotThrow(() => book.noteLimit('codex', limit(), NOW + 1));
+  assert.doesNotThrow(() => book.note('codex', limitReading(limit(), NOW + 1)));
   assert.equal(book.usages().length, 2);
   assert.equal(book.usages()[0].checkedAt, NOW);
   assert.equal(book.bar(NOW)?.groups.length, 2);
@@ -1461,7 +1463,7 @@ test('a fresh live event does not hide that the complete account reading is stal
     spend: spendReading({ readAt: NOW - 600_000 }),
     readAt: NOW - 600_000,
   });
-  book.noteLimit('claude', limit({ utilization: 0.44, resetsAtSeconds: inHours(4) }), NOW);
+  book.note('claude', limitReading(limit({ utilization: 0.44, resetsAtSeconds: inHours(4) }), NOW));
   assert.deepEqual(book.toAsk(['claude'], NOW, false), ['claude']);
 });
 
@@ -1474,7 +1476,7 @@ test('the bar age describes the oldest figure it displays', () => {
     spend: spendReading({ readAt: NOW - 600_000 }),
     readAt: NOW - 600_000,
   });
-  book.noteLimit('claude', limit({ utilization: 0.44, resetsAtSeconds: inHours(4) }), NOW);
+  book.note('claude', limitReading(limit({ utilization: 0.44, resetsAtSeconds: inHours(4) }), NOW));
   assert.equal(book.bar(NOW)?.age, 'updated 10m ago');
 });
 
@@ -1647,4 +1649,72 @@ test('an agent that finished several turns is named once, in the offered order',
     { id: 'd', agent: 'codex', finished: true },
   ]);
   assert.deepEqual(agents, ['claude', 'codex']);
+});
+
+test('activation restores only the usage snapshot for the confirmed login', () => {
+  const current = usageAccountKey('fixture-current', 'fixture-org')!;
+  const other = usageAccountKey('fixture-other', 'fixture-org')!;
+  for (const saved of [current, other, undefined]) {
+    const book = new UsageBook([{ ...CLAUDE, accountKey: saved }], undefined, { claude: 'default' });
+    assert.equal(book.bar(NOW), null);
+    book.setAccount('claude', current);
+    assert.deepEqual(book.bar(NOW)?.groups.map(({ agent }) => agent) ?? [], saved === current ? ['claude'] : []);
+    assert.equal(book.snapshot()[0]?.accountKey, saved === current ? current : undefined);
+  }
+});
+
+test('a matching account in another configuration folder reaches the usage bar', () => {
+  const key = usageAccountKey('fixture-user', 'fixture-org');
+  const book = new UsageBook([], undefined, { claude: 'default' });
+  book.setAccount('claude', key);
+  assert.equal(book.admit('claude', { folder: '/fixture/.claude', key }, limitReading(limit(), NOW)), true);
+  assert.equal(book.bar(NOW)?.groups[0].agent, 'claude');
+});
+
+test('unidentified Claude readings stay in the window with the same configuration folder', () => {
+  const book = new UsageBook([], undefined, { claude: 'default' });
+  const reading = limitReading(limit(), NOW);
+  assert.equal(book.admit('claude', { folder: '/fixture/.claude', key: null }, reading), false);
+  assert.equal(book.admit('claude', { folder: 'default', key: null }, reading), true);
+  assert.ok(book.bar(NOW)?.groups[0].lines.length);
+  assert.deepEqual(book.snapshot(), []);
+});
+
+test('a partial Claude reading keeps the confirmed heading until a complete reading supplies its plan', () => {
+  const partial = foldUsage(null, 'claude', limitReading(limit(), NOW));
+  const tier = 'default_claude_max_20x';
+  assert.equal(usageBar(withClaudeProfile([partial], tier, true), NOW)?.groups[0].plan, 'Ultra plan');
+  assert.equal(
+    usageBar(withClaudeProfile([{ ...partial, plan: 'team' }], tier, true), NOW)?.groups[0].plan,
+    'Team plan',
+  );
+});
+
+test('an obsolete idle failure leaves automatic reads available for the new login', () => {
+  const old = usageAccountKey('fixture-old', 'fixture-org');
+  const current = usageAccountKey('fixture-current', 'fixture-org');
+  const book = new UsageBook([], undefined, { claude: 'default' });
+  book.setAccount('claude', old);
+  book.setAccount('claude', current);
+  const result = book.finishRead(
+    'claude',
+    { account: { folder: 'default', key: old }, reading: null },
+    1,
+    'Read failed',
+  );
+  assert.equal(result.phase, 'empty');
+  assert.deepEqual(book.toAsk(['claude'], NOW, false), ['claude']);
+});
+
+test('a refused source retains its refresh phase and leaves the current source eligible', () => {
+  const key = usageAccountKey('fixture-workspace', 'fixture-person');
+  const book = new UsageBook([], undefined, { codex: 'default' });
+  book.setAccount('codex', key);
+  const rev = book.beginDiscovery('codex', 2);
+  book.resolveDiscovery('codex', 2, rev, true);
+  const answer = { account: { folder: 'default', key }, reading: limitReading(limit(), NOW) };
+  assert.deepEqual(book.finishRead('codex', answer, 1), { phase: 'empty', detail: '' });
+  assert.deepEqual(book.toAsk(['codex'], NOW, false), ['codex']);
+  book.resolveDiscovery('codex', 2, rev, false);
+  assert.deepEqual(book.finishRead('codex', answer, 1), { phase: 'excluded', detail: '' });
 });
