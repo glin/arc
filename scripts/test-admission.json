@@ -340,14 +340,14 @@
     "matricesSha256": "d8f469b1be1e7ce2e1a3fa46468f1703be6c94abdb205d67bbfa9d4ce480dc4a"
   },
   "scripts/test-lanes.test.js": {
-    "reason": "Public commands must report independent failures, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers.",
-    "cases": 46,
-    "matricesSha256": "6bb0418e83d5857950b50347b6ba62955ce45d7e83e604be50cf70ca91e60b87"
+    "reason": "Public commands must report independent failures, block lanes with missing compilers, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers.",
+    "cases": 47,
+    "matricesSha256": "7afc1b6a31a2d0c539f84240b31221305dce1a6f23f2cc413d798b70757632c3"
   },
   "scripts/tool-scope.test.js": {
     "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content.",
     "cases": 13,
-    "matricesSha256": "6c77a6c8ee5b9b8598f7c4b8766caa1fcab824a4d62785b70c323f293c5a96dd"
+    "matricesSha256": "c486afb80a4107cc76be91135065e0331016c41ac102d4883c0d8b784f837bf6"
   },
   "scripts/typecheck-parallel.test.js": {
     "reason": "Concurrent check child processes must preserve exit status, spawn errors, and grouped output.",

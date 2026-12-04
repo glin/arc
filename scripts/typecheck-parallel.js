@@ -1,21 +1,14 @@
 // Runs checks concurrently, at most two at a time, and groups output unless streaming is requested.
 const { spawn } = require('node:child_process');
-const fs = require('node:fs');
+const { constants } = require('node:os');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const extensionDir = path.join(root, 'extension');
 const cliDir = path.join(root, 'cli');
 
-// Resolves the executable installed by the requested package in its project directory.
-function toolBin(packageName, binName, baseDir) {
-  const packageFile = require.resolve(`${packageName}/package.json`, { paths: [baseDir] });
-  const manifest = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
-  return path.join(path.dirname(packageFile), manifest.bin[binName]);
-}
-
-function tscArgs(baseDir, tsconfig) {
-  return [toolBin('typescript', 'tsc', baseDir), '--noEmit', '-p', tsconfig];
+function tscArgs(tsconfig, types) {
+  return [path.join(__dirname, 'check-types.mjs'), '--noEmit', '-p', tsconfig, ...(types ? ['--types', types] : [])];
 }
 
 function compilerChecks() {
@@ -27,17 +20,17 @@ function compilerChecks() {
     },
     {
       label: 'extension tsc',
-      args: tscArgs(extensionDir, 'tsconfig.json'),
+      args: tscArgs('tsconfig.json', 'node,vscode'),
       cwd: extensionDir,
     },
     {
       label: 'extension webview tsc',
-      args: tscArgs(extensionDir, 'src/webview/tsconfig.json'),
+      args: tscArgs('src/webview/tsconfig.json'),
       cwd: extensionDir,
     },
     {
       label: 'cli tsc',
-      args: tscArgs(cliDir, 'tsconfig.json'),
+      args: tscArgs('tsconfig.json', 'node'),
       cwd: cliDir,
     },
   ];
@@ -213,10 +206,21 @@ async function runChecks(
 }
 
 async function main() {
-  const failed = await runChecks(compilerChecks());
-  if (failed.length > 0) {
-    process.exitCode = 1;
+  const controller = new AbortController();
+  const cancel = (signal) => controller.abort(signal);
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const signal of signals) process.on(signal, cancel);
+  let failed;
+  try {
+    failed = await runChecks(compilerChecks(), { signal: controller.signal });
+  } finally {
+    for (const signal of signals) process.off(signal, cancel);
   }
+  if (controller.signal.aborted) {
+    const signal = controller.signal.reason;
+    process.exitCode = 128 + constants.signals[signal];
+    if (process.platform !== 'win32') process.kill(process.pid, signal);
+  } else if (failed.length > 0) process.exitCode = 1;
 }
 
 module.exports = {
