@@ -1,6 +1,7 @@
 {
   "config": {
     "model": null,
-    "model_reasoning_effort": null
+    "model_reasoning_effort": null,
+    "service_tier": null
   }
 }
