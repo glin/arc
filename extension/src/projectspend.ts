@@ -17,6 +17,7 @@ import {
 import {
   matchingCostSupplement,
   matchingCostSupplementSteps,
+  materializeCostAllocation,
   costStateDependency,
   costStateIdentity,
   type ClaudeCostProgress,
@@ -51,9 +52,11 @@ import {
   publicPricingValidUntil,
   BEDROCK_LIST_COST_BASIS,
 } from './pricing';
-import { parseSpendLedger, projectUsageKey } from './projectspendstate';
+import { parseSpendLedger, projectUsageKey, rollingSpend } from './projectspendstate';
+import type { CodexUsageReducerState } from './codex';
 import type {
   CacheLifetime,
+  ClaudeUsageReducerState,
   CompactionSignal,
   CompactionRetraction,
   ReducerCompaction,
@@ -162,6 +165,27 @@ export interface ProjectUsageBucket {
   requests: number;
 }
 
+export interface SpendScope {
+  agent: string;
+  linkedSessionId: string | null;
+}
+
+export interface SpendInterval extends SpendScope {
+  start: number;
+  end: number;
+}
+
+export interface SpendHour {
+  last: number;
+  bucket: ProjectUsageBucket;
+  timestamps?: [at: number, count: number][];
+}
+
+export interface RollingSpend {
+  rows?: SpendHour[];
+  uncertain: SpendInterval[];
+}
+
 export interface SpendFileIndex {
   sourceIdentity?: string;
   costStateSupplement?: ClaudeCostSupplement;
@@ -178,6 +202,7 @@ export interface SpendFileIndex {
   trailing: string;
   trailingBytes?: string;
   buckets: ProjectUsageBucket[];
+  rolling?: RollingSpend;
   // Lifetime buckets retain scanned usage for session figures.
   // Session figures read these buckets without reparsing the selected timeline.
   // Missing or invalid lifetime facts require a source rebuild.
@@ -267,14 +292,26 @@ function openingSessionIdOf(record: SpendRecordView): string | undefined {
   return typeof sessionId === 'string' ? sessionId : undefined;
 }
 
-// The display form of a record. It keeps every field but the reducer state, and the values of that state that a display
-// reader reads. A missing or malformed state gives no pending usage and no names.
+// The display form of a record omits resumable state and retains the reducer values that display readers use.
 export function spendDisplayRecord(record: SpendFileIndex): SpendDisplayRecord {
-  const { parserState: _state, display: _display, ...rest } = record;
+  const { parserState: _state, display: _display, rolling: savedRolling, ...rest } = record;
+  let rolling = savedRolling;
+  if (!rolling) {
+    const intervals = unplacedSpendIntervals(record);
+    if (intervals.length) rolling = rollingSpend([], intervals);
+  }
   const agentPath = agentPathOf(record);
   const openingSessionId = openingSessionIdOf(record);
   return {
     ...rest,
+    ...(rolling && {
+      rolling: rolling.rows
+        ? rollingSpend(
+            rolling.rows.map(({ bucket, last }) => ({ bucket, last })),
+            rolling.uncertain,
+          )
+        : rolling,
+    }),
     display: {
       pendingOwnership: pendingOwnershipOf(record),
       pendingRequests: pendingRequestsOf(record),
@@ -641,7 +678,13 @@ export function projectSpendSourceOfferDue(listingMoved: boolean, now: number, l
   return listingMoved || now - lastOfferAt >= PROJECT_SPEND_INTEGRITY_MILLISECONDS;
 }
 
-const DAY_MILLISECONDS = 86_400_000;
+export const SPEND_HOUR_MS = 3_600_000;
+const DAY_MILLISECONDS = 24 * SPEND_HOUR_MS;
+const HOURLY_DOLLAR_TOLERANCE = 1e-9;
+
+export function spendHourStart(at: number): number {
+  return Math.floor(at / SPEND_HOUR_MS) * SPEND_HOUR_MS;
+}
 
 // The oldest file modification time Project cost indexing reads. Null reads all history.
 export function projectSpendHistoryCutoff(historyDays: number, now: number): number | null {
@@ -784,7 +827,7 @@ export function spendRecordHasLifetimeFacts(record: SpendFileIndex): boolean {
 }
 
 export interface ProjectSpendWindow {
-  id: 'today' | 'sevenDays' | 'thirtyDays';
+  id: 'last24Hours' | 'sevenDays' | 'thirtyDays';
   label: string;
   dollars: number | null;
   display: string;
@@ -1001,7 +1044,7 @@ export function invalidateSpendFileNormalization(file: string): void {
   }
 }
 
-function localDate(at: number | Date): string {
+export function localDate(at: number | Date): string {
   const date = typeof at === 'number' ? new Date(at) : at;
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -1015,9 +1058,7 @@ export function localMidnight(at: number | Date = Date.now()): Date {
   return date;
 }
 
-export function projectSpendWindows(
-  at: number | Date = Date.now(),
-): { id: ProjectSpendWindow['id']; label: string; start: string }[] {
+export function projectSpendWindows(at: number | Date = Date.now()) {
   const midnight = localMidnight(at);
   const start = (daysBefore: number) => {
     const date = new Date(midnight);
@@ -1025,10 +1066,10 @@ export function projectSpendWindows(
     return localDate(date);
   };
   return [
-    { id: 'today', label: 'Today', start: start(0) },
-    { id: 'sevenDays', label: '7 days', start: start(6) },
-    { id: 'thirtyDays', label: '30 days', start: start(29) },
-  ];
+    { id: 'last24Hours', label: '24 hours', startMs: Number(at) - DAY_MILLISECONDS },
+    { id: 'sevenDays', label: '7 days', startDate: start(6) },
+    { id: 'thirtyDays', label: '30 days', startDate: start(29) },
+  ] as const;
 }
 
 // Band slices carry token volume. The final pass's band owns the response's one request.
@@ -2036,6 +2077,280 @@ export interface SpendIndexBudget {
 const DEFAULT_SCAN_BYTES = BACKGROUND_SCAN_BYTES;
 const DEFAULT_SCAN_MILLISECONDS = BACKGROUND_SCAN_MILLISECONDS;
 
+function spendScope(bucket: { agent: string; linkedSessionId?: string | null }): SpendScope {
+  return { agent: bucket.agent, linkedSessionId: bucket.linkedSessionId ?? null };
+}
+
+function scopeKey(scope: SpendScope, start?: number): string {
+  return JSON.stringify([scope.agent, scope.linkedSessionId, start]);
+}
+
+// An old writer saved civil dates without the zone it used. The widest modern zone
+// offsets place a date between 14 hours before UTC midnight and noon the next day.
+function* unplacedSpendSteps(file: SpendRecordView): Generator<SpendInterval | null> {
+  const utcPlus14 = 14 * SPEND_HOUR_MS;
+  const latestEnd = DAY_MILLISECONDS + 12 * SPEND_HOUR_MS;
+  const scopes = new Map<string, SpendScope>();
+  for (const buckets of [file.buckets, file.lifetimeBuckets ?? []]) {
+    if (!Array.isArray(buckets)) continue;
+    for (const bucket of buckets) {
+      if (typeof bucket?.localDate !== 'string' || typeof bucket.agent !== 'string' || bucket.compactionEstimate) {
+        yield null;
+        continue;
+      }
+      const midnight = Date.parse(`${bucket.localDate}T00:00:00Z`);
+      if (!Number.isFinite(midnight)) {
+        yield null;
+        continue;
+      }
+      const scope = spendScope(bucket);
+      scopes.set(scopeKey(scope), scope);
+      yield { ...scope, start: midnight - utcPlus14, end: midnight + latestEnd };
+    }
+  }
+  // A correction can remove a date from both saved lists. Allow for eligible spend
+  // around the original scan time for each ordinary scope that survives.
+  if (Number.isFinite(file.indexedAt)) {
+    const start = spendHourStart(file.indexedAt - DAY_MILLISECONDS);
+    const civilMidnight = Math.floor((file.indexedAt + utcPlus14) / DAY_MILLISECONDS) * DAY_MILLISECONDS;
+    for (const scope of scopes.values()) yield { ...scope, start, end: civilMidnight + latestEnd };
+  }
+  // Reducers can debit these requests even after a timezone change erased their saved dates.
+  const state = reducerState(file) as
+    | (Pick<ClaudeUsageReducerState, 'requestEvents'> &
+        Partial<Pick<CodexUsageReducerState, 'recentRequestEvents' | 'pendingClaudeResults'>>)
+    | null;
+  for (const events of [
+    Object.values(state?.requestEvents ?? {}),
+    Array.isArray(state?.recentRequestEvents) ? state.recentRequestEvents : [],
+    Object.values(state?.pendingClaudeResults ?? {}),
+  ]) {
+    for (const event of events) {
+      const at = event?.timestamp;
+      if (
+        typeof event?.agent !== 'string' ||
+        event.compactionEstimate ||
+        !Number.isSafeInteger(at) ||
+        !Number.isFinite(new Date(at + 1).getTime())
+      )
+        continue;
+      yield { ...spendScope(event), start: at, end: at + 1 };
+    }
+  }
+}
+
+function mergeSpendIntervals(intervals: SpendInterval[]): SpendInterval[] {
+  const merged: SpendInterval[] = [];
+  const byScope = new Map<string, SpendInterval>();
+  intervals.sort((left, right) => left.start - right.start);
+  for (const interval of intervals) {
+    const key = scopeKey(interval);
+    const previous = byScope.get(key);
+    if (previous && interval.start <= previous.end) previous.end = Math.max(previous.end, interval.end);
+    else {
+      const next = { ...interval };
+      merged.push(next);
+      byScope.set(key, next);
+    }
+  }
+  return merged;
+}
+
+function unplacedSpendIntervals(file: SpendRecordView): SpendInterval[] {
+  return mergeSpendIntervals([...unplacedSpendSteps(file)].filter((interval) => interval !== null));
+}
+
+function spendIntervalOverlapsWindow(interval: SpendInterval, now: number, cutoff: number): boolean {
+  // The panel reuses its figure within the UTC hour. Debit checks still use the exact interval.
+  return spendHourStart(interval.start) <= now && interval.end - 1 > cutoff;
+}
+
+function addHistoricalSpend(
+  historical: Map<string, SpendInterval>,
+  scope: SpendScope,
+  hour: number,
+  last: number,
+): void {
+  const key = scopeKey(scope, Math.floor(hour / DAY_MILLISECONDS));
+  const interval = historical.get(key);
+  if (interval) {
+    interval.start = Math.min(interval.start, hour);
+    interval.end = Math.max(interval.end, last + 1);
+  } else historical.set(key, { ...scope, start: hour, end: last + 1 });
+}
+
+function hasNegativeUsage(usage: TurnUsage): boolean {
+  const negative = (counts: UsageCounts) =>
+    Object.values(counts).some((value) => typeof value === 'number' && value < 0);
+  return negative(usage) || Object.values(usage.byContextBand ?? {}).some(negative);
+}
+
+function spendSliceContextBand(event: UsageEvent) {
+  return event.usage.byContextBand
+    ? (event.contextBand ?? null)
+    : (event.contextBand ?? contextBandForRequest(event.model, event.provider, requestInputTokens(event.usage)));
+}
+
+function applySpendSlice(bucket: ProjectUsageBucket, event: UsageEvent): void {
+  addPricedUsage(bucket.usage, event.usage);
+  bucket.unclassifiedCacheWrite = (bucket.unclassifiedCacheWrite ?? 0) + (event.unclassifiedCacheWrite ?? 0);
+  if (!bucket.unclassifiedCacheWrite) delete bucket.unclassifiedCacheWrite;
+  bucket.requests += event.usage.requests ?? 1;
+  if (event.reportedCost !== null) bucket.reportedCost = (bucket.reportedCost ?? 0) + event.reportedCost;
+}
+
+function rollingSpendAccumulator(
+  previous: SpendFileIndex | undefined,
+  now: number,
+  addSlice: (
+    target: Map<string, ProjectUsageBucket>,
+    event: UsageEvent,
+    hour: number,
+  ) => ProjectUsageBucket | undefined,
+) {
+  const cutoffHour = spendHourStart(now - DAY_MILLISECONDS);
+  const scopes = new Map<string, Map<string, ProjectUsageBucket>>();
+  const timingByBucket = new Map<ProjectUsageBucket, { last: number; counts?: Map<number, number> }>();
+  const uncertain = [...(previous?.rolling?.uncertain ?? [])];
+  if (previous && !previous.rolling) {
+    for (const interval of unplacedSpendSteps(previous)) if (interval) uncertain.push(interval);
+  }
+  const historical = new Map<string, SpendInterval>();
+  const corrections = new Map<string, SpendInterval>();
+  const scopeBuckets = (key: string) => {
+    let buckets = scopes.get(key);
+    if (!buckets) {
+      buckets = new Map();
+      scopes.set(key, buckets);
+    }
+    return buckets;
+  };
+  for (const row of previous?.rolling?.rows ?? []) {
+    const hour = spendHourStart(row.last);
+    const scope = spendScope(row.bucket);
+    if (hour < cutoffHour) addHistoricalSpend(historical, scope, hour, row.last);
+    else {
+      const bucket = { ...row.bucket, usage: structuredClone(row.bucket.usage) };
+      scopeBuckets(scopeKey(scope, hour)).set(projectUsageKey(bucket, String(hour)), bucket);
+      timingByBucket.set(bucket, {
+        last: row.last,
+        // Older rows retain only an upper bound.
+        counts: row.timestamps ? new Map(row.timestamps) : undefined,
+      });
+    }
+  }
+  const remove = (buckets: Map<string, ProjectUsageBucket>, event: UsageEvent, hour: number) => {
+    const at = event.timestamp;
+    const debits = [];
+    // Every price band must have retained evidence of the charge before any row changes.
+    for (const slice of usageBandEvents(event)) {
+      const contextBand = spendSliceContextBand(slice);
+      const key = projectUsageKey({ ...slice, contextBand }, String(hour));
+      const bucket = buckets.get(key);
+      if (!bucket) return false;
+      const timing = timingByBucket.get(bucket);
+      const count = timing?.counts?.get(at);
+      if (!timing?.counts || !count) return false;
+      const balance = { ...bucket, usage: structuredClone(bucket.usage) };
+      applySpendSlice(balance, slice);
+      if (balance.reportedCost !== null && Math.abs(balance.reportedCost) <= HOURLY_DOLLAR_TOLERANCE) {
+        balance.reportedCost = 0;
+      }
+      if (
+        balance.requests < 0 ||
+        (balance.reportedCost ?? 0) < 0 ||
+        (balance.unclassifiedCacheWrite ?? 0) < 0 ||
+        hasNegativeUsage(balance.usage) ||
+        (count === 1 && timing.counts.size === 1 && !bucketIsEmpty(balance))
+      )
+        return false;
+      debits.push({ key, bucket, balance, timing, counts: timing.counts, count });
+    }
+    for (const { key, bucket, balance, timing, counts, count } of debits) {
+      if (count > 1) counts.set(at, count - 1);
+      else counts.delete(at);
+      timingByBucket.delete(bucket);
+      if (!counts.size) {
+        buckets.delete(key);
+        continue;
+      }
+      if (count === 1 && at === timing.last) {
+        timing.last = hour;
+        for (const stamp of counts.keys()) timing.last = Math.max(timing.last, stamp);
+      }
+      buckets.set(key, balance);
+      timingByBucket.set(balance, timing);
+    }
+    return true;
+  };
+  return {
+    add(event: UsageEvent) {
+      const at = event.timestamp;
+      if (
+        !Number.isSafeInteger(at) ||
+        !Number.isFinite(new Date(at).getTime()) ||
+        (at === 0 && event.agent.toLowerCase() === 'claude')
+      )
+        return;
+      const hour = spendHourStart(at);
+      const scope = spendScope(event);
+      const key = scopeKey(scope, hour);
+      const removing =
+        (event.reportedCost ?? 0) < 0 || (event.unclassifiedCacheWrite ?? 0) < 0 || hasNegativeUsage(event.usage);
+      if (removing) {
+        const buckets = scopes.get(key);
+        // A retained timestamp can belong to another charge when the saved coverage has a gap.
+        if (
+          buckets &&
+          !corrections.has(key) &&
+          !uncertain.some(
+            (interval) =>
+              interval.start <= at &&
+              at < interval.end &&
+              interval.agent === scope.agent &&
+              interval.linkedSessionId === scope.linkedSessionId,
+          ) &&
+          remove(buckets, event, hour)
+        ) {
+          if (!buckets.size) scopes.delete(key);
+          return;
+        }
+        if (buckets) {
+          for (const bucket of buckets.values()) timingByBucket.delete(bucket);
+          scopes.delete(key);
+        }
+        if (!corrections.has(key)) corrections.set(key, { ...scope, start: hour, end: hour + SPEND_HOUR_MS });
+        return;
+      }
+      if (hour < cutoffHour) {
+        addHistoricalSpend(historical, scope, hour, at);
+        return;
+      }
+      const buckets = scopeBuckets(key);
+      for (const slice of usageBandEvents(event)) {
+        const bucket = addSlice(buckets, slice, hour);
+        if (!bucket) continue;
+        let timing = timingByBucket.get(bucket);
+        if (!timing) {
+          timing = { last: at, counts: new Map() };
+          timingByBucket.set(bucket, timing);
+        }
+        timing.last = Math.max(timing.last, at);
+        timing.counts?.set(at, (timing.counts.get(at) ?? 0) + 1);
+      }
+    },
+    snapshot: (): RollingSpend =>
+      rollingSpend(
+        [...timingByBucket].map(([bucket, { last, counts }]) => ({
+          last,
+          bucket,
+          ...(counts ? { timestamps: [...counts] } : {}),
+        })),
+        mergeSpendIntervals([...uncertain, ...historical.values(), ...corrections.values()]),
+      ),
+  };
+}
+
 interface IncrementalRead {
   offset: number;
   trailing: Buffer;
@@ -2043,6 +2358,7 @@ interface IncrementalRead {
   complete: boolean;
   buckets: ProjectUsageBucket[];
   lifetimeBuckets: ProjectUsageBucket[];
+  rolling: RollingSpend;
   turnCount: number | null;
   compactionCount: number | null;
   firstTurnAt: number | null;
@@ -2061,6 +2377,8 @@ function spendAccumulator(
   buckets: readonly ProjectUsageBucket[],
   lifetimeBuckets: readonly ProjectUsageBucket[],
   cacheExpiry: CacheExpiryLedger | null | undefined,
+  now: number,
+  previous?: SpendFileIndex,
 ) {
   const byKey = new Map(
     buckets.map((bucket) => [
@@ -2074,16 +2392,14 @@ function spendAccumulator(
       { ...bucket, usage: bucket.usage.byContextBand ? structuredClone(bucket.usage) : { ...bucket.usage } },
     ]),
   );
-  const addSliceTo = (target: Map<string, ProjectUsageBucket>, event: UsageEvent) => {
-    const date = localDate(event.timestamp);
-    const contextBand = event.usage.byContextBand
-      ? (event.contextBand ?? null)
-      : (event.contextBand ?? contextBandForRequest(event.model, event.provider, requestInputTokens(event.usage)));
+  const addSliceTo = (target: Map<string, ProjectUsageBucket>, event: UsageEvent, hour?: number) => {
+    const date = hour === undefined ? localDate(event.timestamp) : new Date(hour).toISOString().slice(0, 10);
+    const contextBand = spendSliceContextBand(event);
     const keyed = { ...event, contextBand };
-    const key = projectUsageKey(keyed, date);
+    const key = projectUsageKey(keyed, hour === undefined ? date : String(hour));
     let bucket = target.get(key);
     if (!bucket && Object.values(event.usage).some((value) => typeof value === 'number' && value < 0)) {
-      return;
+      return undefined;
     }
     if (!bucket) {
       bucket = {
@@ -2110,24 +2426,21 @@ function spendAccumulator(
       };
       target.set(key, bucket);
     }
-    addPricedUsage(bucket.usage, event.usage);
-    bucket.unclassifiedCacheWrite = (bucket.unclassifiedCacheWrite ?? 0) + (event.unclassifiedCacheWrite ?? 0);
-    if (!bucket.unclassifiedCacheWrite) {
-      delete bucket.unclassifiedCacheWrite;
+    applySpendSlice(bucket, event);
+    if (hour === undefined) {
+      addUsageWaits(bucket, event.waits);
+      addUsageTools(bucket, event);
     }
-    addUsageWaits(bucket, event.waits);
-    addUsageTools(bucket, event);
-    bucket.requests += event.usage.requests ?? 1;
-    if (event.reportedCost !== null) {
-      bucket.reportedCost = (bucket.reportedCost ?? 0) + event.reportedCost;
-    }
-    if (bucketIsEmpty(bucket)) {
+    if (bucketIsEmpty(bucket) && (hour === undefined || bucket.reportedCost === null)) {
       target.delete(key);
+      return undefined;
     }
+    return bucket;
   };
   const addTo = (target: Map<string, ProjectUsageBucket>, event: UsageEvent) => {
     for (const slice of usageBandEvents(event)) addSliceTo(target, slice);
   };
+  const rolling = rollingSpendAccumulator(previous, now, addSliceTo);
   // Track request order before bucket aggregation removes adjacency.
   const ordered = reducer.recentCompactions
     ? new CacheExpiryScan(cacheExpiry ?? undefined, () => reducer.nativeChildRequests?.() === true)
@@ -2136,6 +2449,7 @@ function spendAccumulator(
   const add = (event: UsageEvent) => {
     ordered?.push(event);
     if (!event.compactionEstimate) {
+      rolling.add(event);
       addTo(byKey, event);
     }
     addTo(lifetimeByKey, event);
@@ -2164,6 +2478,7 @@ function spendAccumulator(
     },
     buckets: () => sorted(byKey),
     lifetimeBuckets: () => sorted(lifetimeByKey),
+    rolling: rolling.snapshot,
     ledger: () => (ordered ? ordered.ledger(reducer.recentCompactions!()) : null),
   };
 }
@@ -2179,6 +2494,8 @@ function readIncremental(
   lifetimeBuckets: ProjectUsageBucket[],
   cacheExpiry: CacheExpiryLedger | null | undefined,
   budget: SpendIndexBudget,
+  now: number,
+  previous: SpendFileIndex | undefined,
   // The saved repeated-record detector for a Claude source, or null for a source without one.
   restoredRepeated: ClaudeRepeatedState | null = null,
 ): IncrementalRead {
@@ -2205,7 +2522,7 @@ function readIncremental(
     // stops the slice after that line.
     let stoppedBetweenLines = false;
     let classified = false;
-    const spend = spendAccumulator(reducer, buckets, lifetimeBuckets, cacheExpiry);
+    const spend = spendAccumulator(reducer, buckets, lifetimeBuckets, cacheExpiry, now, previous);
     const { add, signal } = spend;
     let position = scanOffset;
     // The bytes of an unfinished line, kept as separate pieces so that each byte is copied once
@@ -2337,6 +2654,7 @@ function readIncremental(
       complete,
       buckets: spend.buckets(),
       lifetimeBuckets: spend.lifetimeBuckets(),
+      rolling: spend.rolling(),
       turnCount: reducer.turnCount?.() ?? null,
       compactionCount: reducer.compactionCount?.() ?? null,
       firstTurnAt: reducer.firstTurnAt?.() ?? null,
@@ -2475,6 +2793,8 @@ export function indexSpendFile<State>(
     base?.lifetimeBuckets ?? [],
     base?.cacheExpiry,
     scanBudget,
+    now,
+    base,
     parserKind === 'claude' ? (base?.claudeRepeated ?? emptyClaudeRepeatedState()) : null,
   );
   if (scanned.repeatedRevisionLost) {
@@ -2509,6 +2829,7 @@ export function indexSpendFile<State>(
     ...(scanned.complete ? { trailingBytes: scanned.trailing.toString('base64') } : {}),
     buckets,
     lifetimeBuckets: scanned.lifetimeBuckets,
+    rolling: scanned.rolling,
     turnCount: scanned.turnCount,
     compactionCount: scanned.compactionCount,
     firstTurnAt: scanned.firstTurnAt,
@@ -2529,6 +2850,7 @@ export function indexSpendFile<State>(
     !reusable ||
     !sameBuckets(previous.buckets, buckets) ||
     !sameBuckets(previous.lifetimeBuckets ?? [], scanned.lifetimeBuckets) ||
+    JSON.stringify(previous.rolling) !== JSON.stringify(scanned.rolling) ||
     previous.turnCount !== scanned.turnCount ||
     previous.compactionCount !== scanned.compactionCount ||
     previous.firstTurnAt !== scanned.firstTurnAt ||
@@ -2566,7 +2888,7 @@ export function createSpendLineScan<State>(
   reducer: UsageLineReducer<State>,
   now: () => number = Date.now,
 ) {
-  const spend = spendAccumulator(reducer, [], [], null);
+  const spend = spendAccumulator(reducer, [], [], null, now());
   return {
     pushLine(text: string, end: number): void {
       const events = reducer.pushLine(text, end);
@@ -2586,6 +2908,7 @@ export function createSpendLineScan<State>(
         trailing: '',
         buckets: spend.buckets(),
         lifetimeBuckets: spend.lifetimeBuckets(),
+        rolling: spend.rolling(),
         turnCount: reducer.turnCount?.() ?? null,
         compactionCount: reducer.compactionCount?.() ?? null,
         firstTurnAt: reducer.firstTurnAt?.() ?? null,
@@ -2615,7 +2938,8 @@ function unreadSpendFile(file: string): boolean {
 }
 
 export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now = Date.now()): PruneSpendFilesResult {
-  const cutoff = projectSpendWindows(now)[2].start;
+  const cutoff = projectSpendWindows(now)[2].startDate;
+  const cutoffHour = spendHourStart(now - DAY_MILLISECONDS);
   let pruned = false;
   const retained = files
     .filter((record) => {
@@ -2627,11 +2951,22 @@ export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now 
     })
     .map((record) => {
       const buckets = record.buckets.filter((bucket) => bucket.localDate >= cutoff);
-      if (buckets.length === record.buckets.length) {
-        return record;
+      const datesPruned = buckets.length !== record.buckets.length;
+      let rolling = record.rolling;
+      if (rolling?.rows?.some((row) => row.last < cutoffHour)) {
+        const historical = new Map<string, SpendInterval>();
+        const rows = rolling.rows.filter(({ last, bucket }) => {
+          if (last >= cutoffHour) return true;
+          addHistoricalSpend(historical, spendScope(bucket), spendHourStart(last), last);
+          return false;
+        });
+        rolling = rollingSpend(rows, mergeSpendIntervals([...rolling.uncertain, ...historical.values()]));
+      } else if (!rolling && datesPruned) {
+        rolling = rollingSpend([], unplacedSpendIntervals(record));
       }
+      if (!datesPruned && rolling === record.rolling) return record;
       pruned = true;
-      return { ...record, buckets };
+      return { ...record, buckets, rolling };
     })
     .filter((record) => {
       const keep = !record.missingAt || record.buckets.length > 0;
@@ -3168,7 +3503,10 @@ function priceBucket(
   return pricer(bucket, undefined, quotedAt);
 }
 
-function* directClaudeSourceSteps(files: readonly SpendRecordView[]): Generator<
+function* directClaudeSourceSteps(
+  files: readonly SpendRecordView[],
+  rolling?: { now: number; cutoff: number; legacyScopes: Map<SpendRecordView, SpendScope[]> },
+): Generator<
   void,
   {
     usableSessions: Set<string>;
@@ -3182,6 +3520,28 @@ function* directClaudeSourceSteps(files: readonly SpendRecordView[]): Generator<
       yield;
       if (bucket.linkedSessionId) linked.add(bucket.linkedSessionId);
     }
+    if (rolling) {
+      for (const { bucket } of file.rolling?.rows ?? []) {
+        yield;
+        if (bucket.linkedSessionId) linked.add(bucket.linkedSessionId);
+      }
+      if (file.rolling) {
+        for (const interval of file.rolling.uncertain) {
+          yield;
+          if (interval.linkedSessionId) linked.add(interval.linkedSessionId);
+        }
+      } else {
+        const scopes = new Map<string, SpendScope>();
+        for (const interval of unplacedSpendSteps(file)) {
+          yield;
+          if (!interval) continue;
+          if (interval.linkedSessionId) linked.add(interval.linkedSessionId);
+          if (spendIntervalOverlapsWindow(interval, rolling.now, rolling.cutoff))
+            scopes.set(scopeKey(interval), spendScope(interval));
+        }
+        if (scopes.size) rolling.legacyScopes.set(file, [...scopes.values()]);
+      }
+    }
   }
   const usableSessions = new Set<string>();
   const ignoredFiles = new Set<string>();
@@ -3193,6 +3553,15 @@ function* directClaudeSourceSteps(files: readonly SpendRecordView[]): Generator<
     let usable = false;
     if (complete) {
       for (const bucket of file.buckets) {
+        yield;
+        if (!bucket.linkedSessionId && !bucket.incomplete && bucket.requests > 0) {
+          usable = true;
+          break;
+        }
+      }
+    }
+    if (rolling && complete && !usable) {
+      for (const { bucket } of file.rolling?.rows ?? []) {
         yield;
         if (!bucket.linkedSessionId && !bucket.incomplete && bucket.requests > 0) {
           usable = true;
@@ -3238,19 +3607,29 @@ function displayWindow(
     total.pricedActivity && (!unpriced || total.dollars > 0) ? total.dollars : hasKnownActivity ? null : 0;
   const status = dollars === null ? ('unknown' as const) : partial ? ('atLeast' as const) : ('exact' as const);
   return {
-    ...window,
+    id: window.id,
+    label: window.label,
     dollars,
     display:
       status === 'unknown'
         ? 'Cost unknown'
         : status === 'atLeast'
-          ? `At least ${formatProjectCost(dollars)}`
+          ? `At least ${formatProjectCost(window.id === 'last24Hours' && dollars !== null ? rollingLowerBound(dollars) : dollars)}`
           : formatProjectCost(dollars),
     status,
     partial,
     pricedRequests: total.priced,
     unpricedRequests: total.unpriced,
   };
+}
+
+function rollingLowerBound(dollars: number): number {
+  if (dollars >= 10) return Math.floor(dollars);
+  const cents = Math.floor(dollars * 100);
+  // Multiplication can round to either side of a whole cent.
+  if (cents / 100 > dollars) return (cents - 1) / 100;
+  const next = (cents + 1) / 100;
+  return next <= dollars ? next : cents / 100;
 }
 
 function spendAgent(agent: string): 'claude' | 'codex' | null {
@@ -3263,7 +3642,7 @@ export function truncateProjectSpendView(view: ProjectSpendView, now: number, cu
   if (cutoff === null) return view;
   const truncated = new Set(
     projectSpendWindows(now)
-      .filter((window) => new Date(`${window.start}T00:00:00`).getTime() < cutoff)
+      .filter((window) => 'startDate' in window && new Date(`${window.startDate}T00:00:00`).getTime() < cutoff)
       .map((window) => window.id),
   );
   const windows = (values: ProjectSpendWindow[]): ProjectSpendWindow[] =>
@@ -3288,10 +3667,19 @@ export function truncateProjectSpendView(view: ProjectSpendView, now: number, cu
   });
 }
 
+interface ProjectSpendViewOptions {
+  now?: number;
+  quotedAt?: number;
+  name?: string;
+  indexing?: boolean;
+  historyCutoff?: number | null;
+  calendarOnly?: boolean;
+}
+
 export function prepareProjectSpendView(
   files: readonly SpendRecordView[],
   pricer: ProjectSpendPricer,
-  options: { now?: number; quotedAt?: number; name?: string; indexing?: boolean; historyCutoff?: number | null } = {},
+  options: ProjectSpendViewOptions = {},
 ): ProjectSpendView {
   const steps = prepareProjectSpendViewSteps(files, pricer, options);
   let result = steps.next();
@@ -3302,14 +3690,20 @@ export function prepareProjectSpendView(
 export function* prepareProjectSpendViewSteps(
   files: readonly SpendRecordView[],
   pricer: ProjectSpendPricer,
-  options: { now?: number; quotedAt?: number; name?: string; indexing?: boolean; historyCutoff?: number | null } = {},
+  options: ProjectSpendViewOptions = {},
 ): Generator<void, ProjectSpendView> {
   const now = options.now ?? Date.now();
   const quotedAt = options.quotedAt ?? Date.now();
   const windows = projectSpendWindows(now);
+  const [rollingWindow, ...calendarWindows] = windows;
+  const today = localDate(now);
+  const oldestDate = windows[2].startDate;
   const cutoff = options.historyCutoff ?? null;
-  const truncated = new Map(
-    windows.map((window) => [window.id, cutoff !== null && new Date(`${window.start}T00:00:00`).getTime() < cutoff]),
+  const truncated = new Map<string, boolean>(
+    calendarWindows.map((window) => [
+      window.id,
+      cutoff !== null && new Date(`${window.startDate}T00:00:00`).getTime() < cutoff,
+    ]),
   );
   const totals = new Map(windows.map((window) => [window.id, accumulator()]));
   const agentTotals = new Map(
@@ -3324,7 +3718,29 @@ export function* prepareProjectSpendViewSteps(
     records.set(file.file, file);
   }
   const directClaude = yield* directClaudeSourceSteps(files);
+  const legacyScopes = new Map<SpendRecordView, SpendScope[]>();
+  const rollingClaude = options.calendarOnly
+    ? null
+    : yield* directClaudeSourceSteps(files, { now, cutoff: rollingWindow.startMs, legacyScopes });
   const incomplete = new Map(windows.map((window) => [window.id, { total: false, claude: false, codex: false }]));
+  const rollingIncomplete = incomplete.get(rollingWindow.id)!;
+  const qualifyRolling = (scope: SpendScope) => {
+    rollingIncomplete.total = true;
+    const agent = spendAgent(scope.agent);
+    if (agent) rollingIncomplete[agent] = true;
+  };
+  const addRolling = (bucket: ProjectUsageBucket, last: number) => {
+    const hour = spendHourStart(last);
+    if (hour > now || last <= rollingWindow.startMs) return;
+    if (hour <= rollingWindow.startMs || last > now) {
+      qualifyRolling(spendScope(bucket));
+      return;
+    }
+    const price = priceBucket(bucket, pricer, quotedAt);
+    addBucket(totals.get(rollingWindow.id)!, bucket, price);
+    const agent = spendAgent(bucket.agent);
+    if (agent) addBucket(agentTotals.get(agent)!.get(rollingWindow.id)!, bucket, price);
+  };
   let lastIndexedAt: number | null = null;
   for (const file of files) {
     yield;
@@ -3333,8 +3749,9 @@ export function* prepareProjectSpendViewSteps(
     if (unresolvedOwnership) evidencedAgents.add('codex');
     if (file.complete !== false && (file.trailingBytes || file.trailing || unresolvedOwnership)) {
       const modified = localDate(file.mtimeMs);
-      for (const window of windows) {
-        if (modified < window.start) {
+      const affectedWindows = rollingClaude && !rollingClaude.ignoredFiles.has(file.file) ? windows : calendarWindows;
+      for (const window of affectedWindows) {
+        if ('startDate' in window && modified < window.startDate) {
           continue;
         }
         const affected = incomplete.get(window.id)!;
@@ -3352,11 +3769,36 @@ export function* prepareProjectSpendViewSteps(
         evidencedAgents.add(agent);
       }
     }
-    if (directClaude.ignoredFiles.has(file.file)) {
-      continue;
-    }
     const supplement = file.costStateSupplement;
-    const supplemental = (yield* matchingCostSupplementSteps(supplement, records)) ? supplement!.dated : [];
+    const calendarAdmitted = !directClaude.ignoredFiles.has(file.file);
+    const rollingAdmitted = rollingClaude && !rollingClaude.ignoredFiles.has(file.file);
+    const matchingSupplement =
+      (calendarAdmitted || rollingAdmitted) && (yield* matchingCostSupplementSteps(supplement, records));
+    if (rollingAdmitted) {
+      const suppressed = (scope: { linkedSessionId?: string | null }) =>
+        scope.linkedSessionId && rollingClaude.usableSessions.has(scope.linkedSessionId);
+      for (const { bucket, last } of file.rolling?.rows ?? []) {
+        yield;
+        if (!suppressed(bucket)) addRolling(bucket, last);
+      }
+      for (const interval of file.rolling?.uncertain ?? []) {
+        yield;
+        if (!suppressed(interval) && spendIntervalOverlapsWindow(interval, now, rollingWindow.startMs))
+          qualifyRolling(interval);
+      }
+      for (const scope of legacyScopes.get(file) ?? []) {
+        yield;
+        if (!suppressed(scope)) qualifyRolling(scope);
+      }
+      if (matchingSupplement) {
+        for (const allocation of supplement!.datedAllocations) {
+          yield;
+          if (allocation.at !== null) addRolling(materializeCostAllocation(allocation), allocation.at);
+        }
+      }
+    }
+    if (!calendarAdmitted) continue;
+    const supplemental = matchingSupplement ? supplement!.dated : [];
     for (const buckets of [file.buckets, supplemental]) {
       for (const bucket of buckets) {
         yield;
@@ -3365,15 +3807,15 @@ export function* prepareProjectSpendViewSteps(
         }
         const agent = spendAgent(bucket.agent);
         if (agent) evidencedAgents.add(agent);
-        if (bucket.localDate > windows[0].start) {
+        if (bucket.localDate > today) {
           continue;
         }
-        if (bucket.localDate >= windows[2].start) {
+        if (bucket.localDate >= oldestDate) {
           if (earliestRecord === null || bucket.localDate < earliestRecord) earliestRecord = bucket.localDate;
         }
         const price = priceBucket(bucket, pricer, quotedAt);
-        for (const window of windows) {
-          if (bucket.localDate < window.start) {
+        for (const window of calendarWindows) {
+          if (bucket.localDate < window.startDate) {
             continue;
           }
           addBucket(totals.get(window.id)!, bucket, price);
@@ -3381,7 +3823,7 @@ export function* prepareProjectSpendViewSteps(
             addBucket(agentTotals.get(agent)!.get(window.id)!, bucket, price);
           }
         }
-        if (price && bucket.localDate >= windows[2].start) {
+        if (price && bucket.localDate >= oldestDate) {
           rateSources.set(`${price.source}\u0000${price.effectiveDate ?? ''}\u0000${price.provenance}`, {
             effectiveDate: price.effectiveDate,
             provenance: price.provenance,

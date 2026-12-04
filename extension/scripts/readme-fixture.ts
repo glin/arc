@@ -579,10 +579,11 @@ function spendBucket(
   daysBack: number,
   tokens: { input: number; cacheRead: number; output: number },
   requests: number,
-): ProjectUsageBucket {
+) {
+  const last = SPEND_NOW - (daysBack * 24 + 1) * 3_600_000;
   const provider = agent === 'codex' ? 'openai' : null;
   const model = agent === 'codex' ? 'gpt-6-astra' : 'claude-opus-5-5';
-  return {
+  const bucket: ProjectUsageBucket = {
     localDate: spendDate(daysBack),
     agent,
     provider,
@@ -596,9 +597,10 @@ function spendBucket(
     usage: { ...emptyUsage(), ...tokens, requests },
     requests,
   };
+  return { last, bucket };
 }
 
-function spendFile(agent: 'claude' | 'codex', buckets: ProjectUsageBucket[]): SpendFileIndex {
+function spendFile(agent: 'claude' | 'codex', charges: ReturnType<typeof spendBucket>[]): SpendFileIndex {
   return {
     file: `C:/sample/${agent}/${agent}-sessions.jsonl`,
     workspace: ROOT,
@@ -606,7 +608,14 @@ function spendFile(agent: 'claude' | 'codex', buckets: ProjectUsageBucket[]): Sp
     mtimeMs: CAPTURE_TIME - 60_000,
     offset: 0,
     trailing: '',
-    buckets,
+    buckets: charges.map(({ bucket }) => bucket),
+    rolling: {
+      rows: charges.map(({ last, bucket }) => ({
+        last,
+        bucket: { ...bucket, localDate: new Date(last).toISOString().slice(0, 10) },
+      })),
+      uncertain: [],
+    },
     parserKind: agent,
     indexedAt: CAPTURE_TIME - 60_000,
   };
@@ -1564,7 +1573,7 @@ const historyReturn = { ...historyCarry, requestKey: 'history-after-pause', time
 const historyVerdict = classifyCacheExpiry(historyCarry, historyReturn, historyRequest, true);
 if (historyVerdict.kind !== 'return') throw new Error('The demo history request must cross its cache lifetime');
 const historyBucket: ProjectUsageBucket = {
-  ...spendBucket('claude', 0, historyRequest, 1),
+  ...spendBucket('claude', 0, historyRequest, 1).bucket,
   contextWindow: 1_000_000,
   usage: historyRequest,
 };
@@ -1583,7 +1592,7 @@ DEMO_DEFAULT_EXPIRY.childSources = [
   {
     source: `${ROOT}/subagents/agent-unread-history.jsonl`,
     childId: 'unread-history',
-    revision: spendFile('claude', [historyBucket]),
+    revision: spendFile('claude', [{ last: historyReturn.timestamp, bucket: historyBucket }]),
     facts: historyFacts,
     endedAt: start + 12 * 60_000,
     outcome: null,

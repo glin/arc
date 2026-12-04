@@ -626,6 +626,10 @@ import {
   projectSpendHistoryCutoff,
   projectSpendOfferDecision,
   projectSpendWindows,
+  localDate,
+  localMidnight,
+  spendHourStart,
+  SPEND_HOUR_MS,
   type SpendSourceRevision,
   publicProjectSpendPrice,
   saveSpendLedger,
@@ -3001,11 +3005,13 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendEpoch = 0;
   private projectSpendSnapshot: ProjectSpendView | null = null;
   private projectSpendSnapshotDate: string | null = null;
+  private projectSpendRollingEvaluation: { at: number; historyDays: number } | null = null;
   private projectSpendSnapshotPrice = publicProjectSpendPrice;
   private projectSpendSnapshotPricingUntil = publicPricingValidUntil();
   private projectSpendTomorrow: { date: string; view: ProjectSpendView } | null = null;
   private projectSpendRebuild: ReturnType<typeof setTimeout> | null = null;
   private projectSpendBuild: Generator<void, ProjectSpendView> | null = null;
+  private projectSpendRollingRefresh = false;
   private lifetimeFigures = new SessionFiguresCache<SessionPricedFigures, LifetimeFigures, SessionHeldFigures>();
   private dispatchedCardPrints = new Map<string, string>();
   // The cache-expiry warning each drawn turn card shows, by card key.
@@ -15876,7 +15882,8 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendEpoch++;
     this.projectSpendWorkspace = workspace;
     this.projectSpendSnapshot = workspace ? this.unknownProjectSpendSnapshot() : null;
-    this.projectSpendSnapshotDate = projectSpendWindows(Date.now())[0].start;
+    this.projectSpendSnapshotDate = localDate(Date.now());
+    this.projectSpendRollingEvaluation = null;
     this.projectSpendTomorrow = null;
     this.projectSpendHydrated = !workspace || !this.projectSpendStorageDir;
     this.projectSpendHydrationReady = false;
@@ -16021,9 +16028,44 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendPayload(): unknown {
     const view = this.projectSpendSnapshot;
     if (!view) return null;
-    const busy = this.projectSpendBusy() || this.projectSpendBuild !== null || this.projectSpendRebuild !== null;
+    const now = Date.now();
+    const evaluation = this.projectSpendRollingEvaluation;
+    const rollingCurrent =
+      evaluation &&
+      now >= evaluation.at &&
+      spendHourStart(now) === spendHourStart(evaluation.at) &&
+      this.projectSpendSnapshotDate === localDate(now) &&
+      this.projectSpendSnapshotPrice === publicProjectSpendPrice &&
+      this.projectSpendSnapshotPricingUntil === publicPricingValidUntil(now) &&
+      evaluation.historyDays === readSetting('projectCost.historyDays');
+    const withoutRolling = (windows: ProjectSpendView['windows']): ProjectSpendView['windows'] =>
+      windows.map((window) =>
+        window.id === 'last24Hours'
+          ? {
+              ...window,
+              dollars: null,
+              display: 'Cost unknown',
+              status: 'unknown',
+              partial: true,
+              pricedRequests: 0,
+              unpricedRequests: 0,
+            }
+          : window,
+      );
+    if (!rollingCurrent && !this.projectSpendBuild && !this.projectSpendRebuild) {
+      this.invalidateProjectSpendSnapshot(!!evaluation);
+    }
+    const rebuilding = this.projectSpendBuild !== null || this.projectSpendRebuild !== null;
+    const busy = this.projectSpendBusy() || (rebuilding && !this.projectSpendRollingRefresh);
     return {
       ...view,
+      ...(rollingCurrent
+        ? {}
+        : {
+            rollingExpired: true,
+            windows: withoutRolling(view.windows),
+            categories: view.categories.map((category) => ({ ...category, windows: withoutRolling(category.windows) })),
+          }),
       lastIndexedAt: this.spendChecks ? this.spendCoverageAt : view.lastIndexedAt,
       indexing: busy,
       calculating: busy && view.lastIndexedAt === null,
@@ -16035,26 +16077,35 @@ export class PanelProvider implements vscode.Disposable {
     if (this.projectSpendRebuild) clearTimeout(this.projectSpendRebuild);
     this.projectSpendRebuild = null;
     this.projectSpendBuild = null;
+    this.projectSpendRollingRefresh = false;
   }
 
   // Each slice checks its four-millisecond deadline between steps and advances at most 128 steps.
-  private invalidateProjectSpendSnapshot(): void {
+  private invalidateProjectSpendSnapshot(rollingOnly = false): void {
     if (this.disposed || !this.projectSpendWorkspace || !this.projectSpendHydrated) return;
+    if (!rollingOnly) this.projectSpendRollingRefresh = false;
     if (this.projectSpendRebuild) return;
+    this.projectSpendRollingRefresh = rollingOnly;
     const epoch = this.projectSpendEpoch;
     const start = (): void => {
       if (this.disposed || epoch !== this.projectSpendEpoch) return;
       this.projectSpendRebuild = null;
       const revision = this.projectSpendRevision;
+      const compressedRevision = this.compressedFactsRevision;
+      const usedOpenings = !!this.compressedFacts?.size;
+      const openingsRevision = usedOpenings ? this.codexMetas.revision : undefined;
       const now = Date.now();
       const historyDays = readSetting('projectCost.historyDays');
       const price = publicProjectSpendPrice;
       const pricingUntil = publicPricingValidUntil(now);
-      const date = projectSpendWindows(now)[0].start;
+      const date = localDate(now);
+      const hour = spendHourStart(now);
       const truncation = (at: number): string => {
         const cutoff = projectSpendHistoryCutoff(historyDays, at);
+        if (cutoff === null) return '';
         return projectSpendWindows(at)
-          .map((window) => cutoff !== null && new Date(`${window.start}T00:00:00`).getTime() < cutoff)
+          .slice(1)
+          .map((window) => 'startDate' in window && new Date(`${window.startDate}T00:00:00`).getTime() < cutoff)
           .join(',');
       };
       const periodKey = truncation(now);
@@ -16072,21 +16123,29 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendBuild = build;
       let current: ProjectSpendView | null = null;
       let projection: Generator<void, ProjectSpendView> = build;
+      const accepts = (): boolean => {
+        const at = Date.now();
+        return (
+          !this.disposed &&
+          epoch === this.projectSpendEpoch &&
+          this.projectSpendBuild === build &&
+          files === this.projectSpendVisibleFiles &&
+          historyDays === readSetting('projectCost.historyDays') &&
+          price === publicProjectSpendPrice &&
+          pricingUntil === publicPricingValidUntil(at) &&
+          date === localDate(at) &&
+          periodKey === truncation(at)
+        );
+      };
+      const retry = (): void => {
+        if (epoch !== this.projectSpendEpoch || this.projectSpendBuild !== build) return;
+        this.projectSpendBuild = null;
+        this.invalidateProjectSpendSnapshot();
+      };
       const slice = (): void => {
         if (this.disposed || epoch !== this.projectSpendEpoch || this.projectSpendBuild !== build) return;
         this.projectSpendRebuild = null;
-        if (
-          files !== this.projectSpendVisibleFiles ||
-          historyDays !== readSetting('projectCost.historyDays') ||
-          price !== publicProjectSpendPrice ||
-          pricingUntil !== publicPricingValidUntil() ||
-          date !== projectSpendWindows(Date.now())[0].start ||
-          periodKey !== truncation(Date.now())
-        ) {
-          this.projectSpendBuild = null;
-          this.invalidateProjectSpendSnapshot();
-          return;
-        }
+        if (!accepts()) return retry();
         const deadline = performance.now() + 4;
         for (let work = 0; work < 128; work++) {
           const result = projection.next();
@@ -16098,22 +16157,32 @@ export class PanelProvider implements vscode.Disposable {
                 const next = yield* prepareProjectSpendViewSteps(files, price, {
                   now: tomorrow.getTime(),
                   quotedAt: now,
+                  calendarOnly: true,
                   historyCutoff: projectSpendHistoryCutoff(historyDays, tomorrow.getTime()),
                 });
                 if (checks) yield* checks.prepare(files);
                 return next;
               })();
             } else {
+              if (!accepts()) return retry();
               this.projectSpendSnapshot = Object.freeze(current);
               this.publishProjectSpendCoverage?.(false);
               this.projectSpendSnapshotDate = date;
               this.projectSpendSnapshotPrice = price;
               this.projectSpendSnapshotPricingUntil = pricingUntil;
+              const acceptedAt = Date.now();
+              const rollingCurrent =
+                acceptedAt >= now &&
+                hour === spendHourStart(acceptedAt) &&
+                compressedRevision === this.compressedFactsRevision &&
+                (!usedOpenings || openingsRevision === this.codexMetas.revision);
+              this.projectSpendRollingEvaluation = rollingCurrent ? { at: now, historyDays } : null;
               this.projectSpendTomorrow = {
-                date: projectSpendWindows(tomorrow.getTime())[0].start,
+                date: localDate(tomorrow),
                 view: Object.freeze(result.value),
               };
               this.projectSpendBuild = null;
+              if (!rollingCurrent) this.invalidateProjectSpendSnapshot(true);
               this.postProjectSpend();
               if (revision !== this.projectSpendRevision) this.invalidateProjectSpendSnapshot();
               return;
@@ -16129,11 +16198,6 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private postProjectSpend(): void {
-    if (
-      this.projectSpendSnapshotPrice !== publicProjectSpendPrice ||
-      this.projectSpendSnapshotPricingUntil !== publicPricingValidUntil()
-    )
-      this.invalidateProjectSpendSnapshot();
     void this.post({ type: 'projectSpend', projectSpend: this.projectSpendPayload() });
   }
 
@@ -16411,45 +16475,57 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     const now = Date.now();
-    const next = new Date(now);
-    next.setHours(0, 0, 0, 0);
-    next.setDate(next.getDate() + 1);
+    const midnight = localMidnight(now);
+    const tomorrow = new Date(midnight);
+    tomorrow.setDate(tomorrow.getDate() + 1);
     const pricingUntil = publicPricingValidUntil(now);
-    if (pricingUntil < next.getTime()) next.setTime(pricingUntil);
+    let baselineDeadline = Math.min(tomorrow.getTime(), pricingUntil);
     const cutoff = this.projectSpendHistoryCutoff(now);
     if (cutoff !== null) {
-      for (const window of projectSpendWindows(now)) {
-        const boundary = now + new Date(`${window.start}T00:00:00`).getTime() - cutoff + 1;
-        if (boundary > now && boundary < next.getTime()) next.setTime(boundary);
+      // The former Today cutoff also wakes dispatched cost when one elapsed day has passed.
+      const starts = [
+        midnight.getTime(),
+        ...projectSpendWindows(now).flatMap((window) =>
+          'startDate' in window ? [new Date(`${window.startDate}T00:00:00`).getTime()] : [],
+        ),
+      ];
+      for (const start of starts) {
+        const boundary = now + start - cutoff + 1;
+        if (boundary > now) baselineDeadline = Math.min(baselineDeadline, boundary);
       }
     }
+    const next = Math.min(baselineDeadline, spendHourStart(now) + SPEND_HOUR_MS);
     this.projectSpendMidnight = setTimeout(
       () => {
         this.projectSpendMidnight = null;
-        const date = projectSpendWindows(Date.now())[0].start;
-        if (this.projectSpendSnapshotDate !== date) {
+        const wokeAt = Date.now();
+        const date = localDate(wokeAt);
+        const dateMoved = this.projectSpendSnapshotDate !== date;
+        const baselineDue = dateMoved || date !== localDate(now) || wokeAt >= baselineDeadline;
+        if (dateMoved) {
           this.projectSpendSnapshot =
             this.projectSpendTomorrow?.date === date
               ? this.projectSpendTomorrow.view
               : this.unknownProjectSpendSnapshot();
           this.projectSpendSnapshotDate = date;
+          this.projectSpendRollingEvaluation = null;
           this.projectSpendTomorrow = null;
         }
-        if (this.projectSpendSnapshot) {
+        if (baselineDue && this.projectSpendSnapshot) {
           this.projectSpendSnapshot = truncateProjectSpendView(
             this.projectSpendSnapshot,
-            Date.now(),
-            this.projectSpendHistoryCutoff(),
+            wokeAt,
+            this.projectSpendHistoryCutoff(wokeAt),
           );
         }
-        this.invalidateProjectSpendSnapshot();
+        this.invalidateProjectSpendSnapshot(!baselineDue);
         this.postProjectSpend();
         // The moved cutoff can settle or hold a dispatched source without queueing it.
-        this.postDispatchedCostsIfMoved('historyCutoff');
-        if (pricingUntil !== publicPricingValidUntil()) this.refreshFrom('models', true, true, null, true, true);
+        if (baselineDue) this.postDispatchedCostsIfMoved('historyCutoff');
+        if (pricingUntil !== publicPricingValidUntil(wokeAt)) this.refreshFrom('models', true, true, null, true, true);
         this.scheduleProjectSpendMidnight();
       },
-      Math.max(1, next.getTime() - Date.now()),
+      Math.max(1, next - Date.now()),
     );
   }
 

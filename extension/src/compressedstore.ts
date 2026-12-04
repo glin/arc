@@ -16,8 +16,9 @@ import {
   type SpendDisplayRecord,
   type SpendFileIndex,
 } from './projectspend';
+import { parseRollingSpend } from './projectspendstate';
 
-// Versions the fields and the derivation of a stored entry. Bump it when a stored field or its derivation changes.
+// Versions the required fields and derivation of a stored entry. Optional rolling detail can be absent.
 export const COMPRESSED_FACTS_VERSION = 1;
 export const COMPRESSED_FACTS_STORE = 'compressed-rollout-facts-v1';
 export const COMPRESSED_OPENINGS_STORE = 'compressed-rollout-openings-v1';
@@ -282,9 +283,11 @@ export function compressedOpeningEntry(entry: CompressedFactEntry): CompressedFa
   };
 }
 
-// An entry above 1 MiB drops its title entry and keeps a carried name and its cost.
+// Optional rolling detail does not count against the title limit.
 export function boundedCompressedEntry(entry: CompressedFactEntry): CompressedFactEntry {
-  if (!entry.title || Buffer.byteLength(JSON.stringify(entry)) < COMPRESSED_ENTRY_TITLE_BYTES) return entry;
+  if (!entry.title) return entry;
+  const sized = entry.spend?.rolling ? { ...entry, spend: { ...entry.spend, rolling: undefined } } : entry;
+  if (Buffer.byteLength(JSON.stringify(sized)) < COMPRESSED_ENTRY_TITLE_BYTES) return entry;
   const { title, ...rest } = entry;
   return { ...rest, carriedName: { label: title.label, fullLabel: title.fullLabel } };
 }
@@ -686,8 +689,24 @@ function* storeReadSteps(
     yield;
   }
   const entries = new Map<string, CompressedFactEntry>();
-  for (const [file, { entry }] of best) entries.set(file, entry);
+  let cheap = 0;
+  for (const [file, { entry }] of best) {
+    best.delete(file);
+    entries.set(file, validateCompressedSpend(entry));
+    if (entry.spend || ++cheap === 128) {
+      yield;
+      cheap = 0;
+    }
+  }
   return { entries, names };
+}
+
+function validateCompressedSpend(entry: CompressedFactEntry): CompressedFactEntry {
+  if (entry.spend?.rolling === undefined) return entry;
+  const { spend, ...rest } = entry;
+  const { rolling: timing, ...saved } = spend;
+  const rolling = parseRollingSpend(timing);
+  return { ...rest, spend: rolling ? { ...saved, rolling } : saved };
 }
 
 // The line that starts at `offset`, or null when it has no line break. A file that cannot be read throws.
@@ -886,7 +905,7 @@ export class CompressedStoreFollower {
     let item: CompressedPollItem | null = null;
     if (held?.mark !== mark) {
       try {
-        item = compressedPollItem(entry, fullBytes, position);
+        item = compressedPollItem(validateCompressedSpend(entry), fullBytes, position);
       } catch (error) {
         // A line nested too deep to serialize counts as malformed. Any other error leaves the read.
         if (tooDeepToSerialize(error)) return false;
