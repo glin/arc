@@ -5820,12 +5820,15 @@ function withCompanionMethods(names: Iterable<string>): string[] {
     out.push('projectSpendSaveQueue', 'projectSpendSaveEntry', 'projectSpendSaveSettled');
   if (out.includes('claudeStructuralKey') || out.includes('claudeChildRevisions')) out.push('childParents');
   if (out.includes('pollCatalog')) out.push('quietPoll', 'quietPollMiss', 'owedWalkDue');
-  if (out.includes('outcomesFor')) out.push('applyStops', 'fileGone');
-  if (out.includes('observeHostedSessions')) out.push('clearReopenedStop', 'admittedRunSource');
+  if (out.includes('outcomesFor'))
+    out.push('applyStops', 'fileGone', 'currentAuthoritativeCatalog', 'completeAuthoritativeCatalog');
+  if (out.includes('observeHostedSessions'))
+    out.push('clearReopenedStop', 'admittedRunSource', 'currentAuthoritativeCatalog');
   if (out.includes('renderTurnCard')) out.push('stoppedTurnOf');
   if (['applyStops', 'clearReopenedStop', 'pollCatalog'].some((name) => out.includes(name)))
     out.push('stopStore', 'moveStops');
-  if (out.includes('refresh')) out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk');
+  if (out.includes('refresh'))
+    out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk', 'holdAuthoritativeCatalog');
   if (out.includes('runPendingWatch')) out.push('backstopOnlyEvidence', 'noteOwedWalk');
   if (out.includes('quietSnapshot') || out.includes('quietPollMiss')) out.push('hostSessionsKey', 'quietSpendInputs');
   if (['selectionScope', 'recordSelectionBasis', 'quietSnapshot', 'quietPollMiss'].some((name) => out.includes(name)))
