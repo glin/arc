@@ -4296,7 +4296,7 @@ export interface Launch {
   problem: string | null;
   // Environment values required by the launch, added to the child's environment.
   env: Record<string, string>;
-  // The command starts another process that writes the transcript.
+  // The command starts another process that writes the transcript, or Arc cannot tell which program it names.
   wrapper?: boolean;
 }
 
@@ -4361,6 +4361,23 @@ function packageScriptLaunch(machine: Machine, script: string): Launch {
 // Starts an executable at its own path.
 function directLaunch(machine: Machine, command: string): Launch {
   return { command, leadingArgs: [], problem: null, env: {}, ...codexLauncherMark(machine, command) };
+}
+
+// Starts the Codex program that the reader's setting names. On macOS and Linux the child resolves a relative path from
+// its own folder and a bare name through PATH, so the extension host classifies a bare name only at the first PATH
+// entry that holds it, never at its own folder. A relative path, a PATH entry relative to the child's folder, and a
+// name on no PATH entry name a program that Arc cannot classify, and such a launch counts as a wrapper.
+function configuredCodexLaunch(machine: Machine, set: string): Launch {
+  if (machine.platform === 'win32' || set.startsWith('/')) return directLaunch(machine, set);
+  const unclassified: Launch = { command: set, leadingArgs: [], problem: null, env: {}, wrapper: true };
+  if (set.includes('/')) return unclassified;
+  for (const entry of machine.pathEnv.split(':')) {
+    if (!entry.startsWith('/')) return unclassified;
+    const found = entry === '/' ? `/${set}` : join(machine.platform, [entry.replace(/\/+$/, ''), set]);
+    if (machine.canExecute(found))
+      return { command: set, leadingArgs: [], problem: null, env: {}, ...codexLauncherMark(machine, found) };
+  }
+  return unclassified;
 }
 
 // Resolve Windows batch shims to a package script launched under Node. Batch files cannot be spawned directly without a shell.
@@ -4580,7 +4597,7 @@ export function claudeLaunch(configured: string, machine: Machine): Launch {
 export function codexLaunch(configured: string, machine: Machine): Launch {
   const set = configured.trim();
   if (set) {
-    return throughNode(machine, set, CODEX_PACKAGE) ?? directLaunch(machine, set);
+    return throughNode(machine, set, CODEX_PACKAGE) ?? configuredCodexLaunch(machine, set);
   }
 
   const onPath = pathLaunch(machine, 'codex');

@@ -654,6 +654,26 @@ test('a Codex package script on macOS or Linux, named by the reader or linked fr
       direct('/usr/bin/codex', false),
       platform,
     );
+    // The child finds a bare name on PATH and a relative path from its own folder. Arc classifies a bare name at the PATH
+    // entry the child reaches first, and cannot classify a relative path or a relative PATH entry.
+    const npmLink = { '/opt/Npm/bin/codex': script };
+    assert.deepEqual(codexLaunch('codex', linked(platform, npmLink, '/opt/Npm/bin')), direct('codex', true), platform);
+    // A codex link to the package script in the extension host's own folder is not the program the child finds on PATH.
+    assert.deepEqual(
+      codexLaunch('codex', linked(platform, { '/usr/bin/codex': '/usr/bin/codex', codex: script }, '/usr/bin')),
+      direct('codex', false),
+      platform,
+    );
+    assert.deepEqual(
+      codexLaunch('codex', linked(platform, { '/usr/bin/codex': '/usr/bin/codex' }, 'bin:/usr/bin')),
+      direct('codex', true),
+      platform,
+    );
+    assert.deepEqual(
+      codexLaunch('./node_modules/.bin/codex', linked(platform, npmLink, '/opt/Npm/bin')),
+      direct('./node_modules/.bin/codex', true),
+      platform,
+    );
   }
   // macOS folds case in file names, and Linux names a different file.
   const mixed = '/opt/Npm/lib/node_modules/@OpenAI/Codex/bin/Codex.js';

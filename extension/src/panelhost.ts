@@ -2939,6 +2939,8 @@ export class PanelProvider implements vscode.Disposable {
   // The repository scope roots under which the published catalog was built from a complete discovery reply. A catalog reused after an
   // incomplete pass keeps the stamp it had, and a scope change clears it. The session list is complete when it equals the current roots.
   private completeCatalogScope?: string;
+  // The catalog object that a complete discovery reply answered. A catalog held after an incomplete pass is another object.
+  private answeredCatalog?: readonly SessionFile[];
   // Programmatic completeness belongs to the catalog membership accepted from complete discovery: each file with its device and
   // inode. Transcript appends leave it unchanged.
   private sessionReadDiscoveryRevision?: string;
@@ -8253,8 +8255,7 @@ export class PanelProvider implements vscode.Disposable {
   // the key name none.
   private admittedRunSource(key: string): SessionRunWitness['source'] {
     const scope = this.repositoryScope.snapshot(this.folders());
-    const catalog =
-      scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots) ? this.authoritativeCatalog : null;
+    const catalog = this.currentAuthoritativeCatalog(scope);
     const matches = (catalog ?? []).filter(
       (row) => runningKey(row.agent, row.sessionId) === key && (!row.cwd || isInside(row.cwd, scope.roots)),
     );
@@ -8264,11 +8265,19 @@ export class PanelProvider implements vscode.Disposable {
     return sessionSourceAdmitted(row, revision) ? { file: row.file, revision } : undefined;
   }
 
-  // The stop records of every window. The first call removes expired records and loads the rest.
+  // The authoritative catalog when it was listed under the current repository scope, or null.
+  private currentAuthoritativeCatalog(
+    scope = this.repositoryScope.snapshot(this.folders()),
+  ): readonly SessionFile[] | null {
+    return scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots)
+      ? this.authoritativeCatalog
+      : null;
+  }
+
+  // The stop records of every window. The first call loads them.
   private stopStore(): StoppedTurnStore {
     if (!this.stoppedTurns) {
       this.stoppedTurns = new StoppedTurnStore(path.join(arcHome(), 'stopped-turns'));
-      this.stoppedTurns.prune();
       this.stoppedTurns.reload();
     }
     return this.stoppedTurns;
@@ -8319,29 +8328,66 @@ export class PanelProvider implements vscode.Disposable {
     });
   }
 
+  // Holds the catalog of a refresh pass under its scope, and returns whether the discovery reply answers every listed file.
+  // Only a catalog that the reply answers can clear a stop record. Any later replacement of the catalog drops that authority.
+  private holdAuthoritativeCatalog(
+    all: SessionFile[],
+    scope: string,
+    answered: ReadonlySet<string> | undefined,
+  ): boolean {
+    this.authoritativeCatalog = all;
+    this.authoritativeCatalogScope = scope;
+    const complete = !!answered && all.every((session) => answered.has(session.file));
+    this.answeredCatalog = complete ? all : undefined;
+    if (complete) this.completeCatalogScope = scope;
+    return complete;
+  }
+
+  // The authoritative catalog held now when discovery completed it under the current repository scope, or null.
+  private completeAuthoritativeCatalog(): readonly SessionFile[] | null {
+    const scope = this.completeCatalogScope;
+    if (!this.authoritativeCatalog || this.answeredCatalog !== this.authoritativeCatalog) return null;
+    if (scope === undefined || scope !== this.authoritativeCatalogScope) return null;
+    return this.currentAuthoritativeCatalog();
+  }
+
   // Reads the newest unfinished turn of a session as stopped when Arc stopped its child. The record applies while the
-  // session has one listed transcript, that transcript keeps the recorded identity and revision, no child of this window
-  // owns the session, the child exited or its process is gone, and the turn started at or before the stop. A changed
-  // transcript clears the record, and so does a session whose recorded file is gone and whose one listed file is
-  // another. A failed stat keeps the record for the next read.
+  // session id has one transcript and no collision that discovery holds, that transcript keeps the recorded identity and
+  // revision, no child of this window owns the session, the child exited or its process is gone, and the turn started at
+  // or before the stop. A changed transcript clears the record. So does a session whose one transcript is another file,
+  // when the recorded file is gone or the complete catalog of the current scope lists that other file. A failed stat
+  // keeps the record for the next read.
   private applyStops(sessions: readonly SessionFile[], outcomes: Map<string, TurnOutcome | null>): void {
     const store = this.stopStore();
     this.appliedStops ??= new Map();
     this.stopsAwaitingExit ??= new Map();
     if (!store.records.size && !this.appliedStops.size) return;
-    const listed = new Map<string, number>();
+    // A read can cover part of the catalog, and outcomes are keyed by session id alone. So the transcripts of a stopped
+    // session id are counted across the read and the catalogs this window holds, under either agent. The same pass
+    // notes the files that the complete catalog of the current scope lists.
+    const stopped = new Set([...store.records.values()].map((record) => record.session));
+    const complete = stopped.size ? this.completeAuthoritativeCatalog() : null;
+    const files = new Map<string, Set<string>>();
+    const completeFiles = new Set<string>();
+    for (const list of [sessions, this.catalog?.sessions ?? [], this.authoritativeCatalog ?? []])
+      for (const source of list) {
+        if (!stopped.has(source.sessionId)) continue;
+        const held = files.get(source.sessionId) ?? new Set<string>();
+        files.set(source.sessionId, held.add(source.file));
+        if (list === complete) completeFiles.add(source.file);
+      }
     for (const source of sessions) {
       const key = runningKey(source.agent, source.sessionId);
-      listed.set(key, (listed.get(key) ?? 0) + 1);
-    }
-    for (const source of sessions) {
-      const key = runningKey(source.agent, source.sessionId);
-      this.appliedStops.delete(key);
-      this.stopsAwaitingExit.delete(key);
+      const ambiguous = files.get(source.sessionId)?.size !== 1 || !!this.enumeratedAmbiguousIds?.has(source.sessionId);
+      // The outcome of an ambiguous id reads from the transcript, so no card of that id under either agent keeps a stop.
+      for (const one of ambiguous ? ['claude', 'codex'] : [source.agent]) {
+        this.appliedStops.delete(runningKey(one, source.sessionId));
+        this.stopsAwaitingExit.delete(runningKey(one, source.sessionId));
+      }
       const record = store.records.get(key);
-      if (!record || listed.get(key) !== 1) continue;
+      if (!record || ambiguous) continue;
       if (record.file !== source.file) {
-        if (this.fileGone(record.file)) store.clear(record);
+        if (this.fileGone(record.file) || completeFiles.has(source.file)) store.clear(record);
         continue;
       }
       const revision = this.revisionOf(source);
@@ -13061,14 +13107,11 @@ export class PanelProvider implements vscode.Disposable {
           this.installCachedLinks(cachedFirst.catalog, catalogScope);
         const listedRows = new Set(all.map((session) => session.file));
         all = this.acceptSessionCoverage(all, catalogScope);
-        this.authoritativeCatalog = all;
         this.scopeSessionDirectories?.clear();
-        this.authoritativeCatalogScope = catalogScope;
         // A reply over the saved openings cannot complete the list. It waits for the refresh that lists the walk of the pass.
         const reply = this.discoveryComplete;
         const answered = !this.codexListingSeeded && reply?.scope === catalogScope ? reply.files : undefined;
-        if (answered && all.every((session) => answered.has(session.file))) {
-          this.completeCatalogScope = catalogScope;
+        if (this.holdAuthoritativeCatalog(all, catalogScope, answered)) {
           const revisions = this.discoveryComplete?.revisions;
           this.sessionReadProofCatalog = undefined;
           this.sessionReadDiscoveryRevision =
