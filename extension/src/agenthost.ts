@@ -371,7 +371,7 @@ export interface SessionState {
   backgroundPending?: boolean;
   // The process id of the child that writes the transcript. A wrapper launch reports none.
   pid?: number;
-  // The launched command starts another process that writes the transcript.
+  // The launched command starts another process that writes the transcript, or Arc cannot tell which program it names.
   wrapper?: boolean;
 }
 
@@ -483,7 +483,8 @@ export interface Driver {
 // What to start, and how to talk to it once it is running.
 export interface AgentPlan {
   commandConfiguration: string;
-  // The command starts another process that writes the transcript, so the child's process id is not the agent's.
+  // The command starts another process that writes the transcript, or Arc cannot tell which program it names. Either
+  // way the child's process id is not known to be the agent's.
   wrapper?: boolean;
   prepare?(): AgentPlan;
   // The same launch without Arc's session plugins, for a child that refused them while running.
@@ -514,7 +515,7 @@ export interface Launch {
   command: string;
   leadingArgs: string[];
   env: Record<string, string>;
-  // The command starts another process that writes the transcript.
+  // The command starts another process that writes the transcript, or Arc cannot tell which program it names.
   wrapper?: boolean;
 }
 

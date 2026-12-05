@@ -1,9 +1,16 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
-import { STOPPED_TURN_LIFETIME_MS, STOPPED_TURN_LIMIT, StoppedTurnStore, type StoppedTurnFacts } from './stoppedturns';
+import {
+  STOPPED_TURN_LIFETIME_MS,
+  STOPPED_TURN_LIMIT,
+  StoppedTurnStore,
+  type StoppedTurn,
+  type StoppedTurnFacts,
+} from './stoppedturns';
 import { tempDir } from './temproot';
 
 const NOW = Date.UTC(2026, 10, 1);
@@ -22,6 +29,31 @@ function facts(session: string, stoppedAt = NOW, file = path.join(tempDir('Stopp
 
 const names = (root: string) => fs.readdirSync(root).filter((name) => name.endsWith('.json'));
 
+// The token of the record that a new window reads for the session.
+function readToken(root: string, session: string): string | undefined {
+  const reader = new StoppedTurnStore(root, () => NOW);
+  reader.reload();
+  return reader.records.get(`claude:${session}`)?.token;
+}
+
+// Runs `between` once, inside the next call of the file operation and before the operation itself.
+function inside(name: 'unlinkSync' | 'renameSync', between: () => void): () => void {
+  const original = fs[name] as (...args: unknown[]) => unknown;
+  let pending = true;
+  const spy = vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => {
+    if (pending) {
+      pending = false;
+      between();
+    }
+    return original.apply(fs, args);
+  });
+  syncBuiltinESMExports();
+  return () => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  };
+}
+
 test('stop records reach a new window and keep mixed-case session ids apart', () => {
   const root = tempDir('Stopped-Turns-');
   const upper = new StoppedTurnStore(root, () => NOW).save(facts('Sess'))!;
@@ -39,7 +71,7 @@ test('a clear with a stale token leaves the newer record of another window', () 
   const first = new StoppedTurnStore(root, () => NOW);
   const stale = first.save(facts('Sess'))!;
   const other = new StoppedTurnStore(root, () => NOW);
-  const newer = other.save({ ...facts('Sess'), exitConfirmed: true })!;
+  const newer = other.save({ ...facts('Sess', NOW + 1), exitConfirmed: true })!;
   first.clear(stale);
   assert.equal(names(root).length, 1, 'the newer record stays');
   const reader = new StoppedTurnStore(root, () => NOW);
@@ -49,18 +81,16 @@ test('a clear with a stale token leaves the newer record of another window', () 
   assert.deepEqual(names(root), []);
 });
 
-test('prune removes expired records and the oldest past the limit, and reload skips malformed and oversized files', () => {
+test('a reload removes expired records and the oldest past the limit after each save, and skips malformed and oversized files', () => {
   const root = tempDir('Stopped-Turns-');
   const store = new StoppedTurnStore(root, () => NOW);
   store.save(facts('expired', NOW - STOPPED_TURN_LIFETIME_MS - 1));
   store.save(facts('kept', NOW - STOPPED_TURN_LIFETIME_MS));
-  fs.writeFileSync(path.join(root, `${'a'.repeat(64)}.json`), '{"version":1');
-  fs.writeFileSync(path.join(root, `${'b'.repeat(64)}.json`), ' '.repeat(9000));
+  fs.writeFileSync(path.join(root, `${'a'.repeat(64)}.${randomUUID()}.json`), '{"version":1');
+  fs.writeFileSync(path.join(root, `${'b'.repeat(64)}.${randomUUID()}.json`), ' '.repeat(9000));
   const reader = new StoppedTurnStore(root, () => NOW);
   reader.reload();
   assert.deepEqual([...reader.records.keys()], ['claude:kept'], 'a reload skips an expired record');
-  assert.equal(names(root).length, 4, 'a reload removes no file');
-  new StoppedTurnStore(root, () => NOW).prune();
   assert.equal(names(root).length, 3, 'only the expired record is removed');
 
   const full = tempDir('Stopped-Turns-Full-');
@@ -68,10 +98,19 @@ test('prune removes expired records and the oldest past the limit, and reload sk
   const file = facts('shared').file;
   for (let index = 0; index <= STOPPED_TURN_LIMIT; index++) writer.save(facts(`s${index}`, NOW - index, file));
   const capped = new StoppedTurnStore(full, () => NOW);
-  capped.prune();
   capped.reload();
   assert.equal(capped.records.size, STOPPED_TURN_LIMIT);
   assert.equal(capped.records.has(`claude:s${STOPPED_TURN_LIMIT}`), false, 'the oldest record goes first');
+  assert.equal(names(full).length, STOPPED_TURN_LIMIT);
+  // A later save past the limit removes the oldest record at the next reload of any window.
+  writer.save(facts('later', NOW + 1, file));
+  capped.reload();
+  assert.equal(capped.records.size, STOPPED_TURN_LIMIT);
+  assert.equal(
+    capped.records.has(`claude:s${STOPPED_TURN_LIMIT - 1}`),
+    false,
+    'the oldest record goes after a later save',
+  );
   assert.equal(names(full).length, STOPPED_TURN_LIMIT);
 });
 
@@ -127,7 +166,7 @@ test.each([
   },
 );
 
-test('a confirmation writes only while the file holds the saved token', () => {
+test('a confirmation brings back no removed record and leaves a newer record of another window', () => {
   const root = tempDir('Stopped-Turns-');
   const closing = new StoppedTurnStore(root, () => NOW);
   const other = new StoppedTurnStore(root, () => NOW);
@@ -137,8 +176,8 @@ test('a confirmation writes only while the file holds the saved token', () => {
   assert.equal(closing.confirm(removed, exit), false);
   assert.deepEqual(names(root), [], 'a removed record stays removed');
   const replaced = closing.save(facts('Replaced'))!;
-  const newer = other.save(facts('Replaced'))!;
-  assert.equal(closing.confirm(replaced, exit), false);
+  const newer = other.save(facts('Replaced', NOW + 1))!;
+  closing.confirm(replaced, exit);
   const kept = closing.save(facts('Kept'))!;
   assert.equal(closing.confirm(kept, exit), true);
   const reader = new StoppedTurnStore(root, () => NOW);
@@ -164,8 +203,8 @@ test('reload lists the folder again only after its modification time moves', () 
   fs.utimesSync(root, settled, settled);
   assert.equal(reader.reload(), false);
   assert.equal(reader.records.get('claude:Sess')?.token, saved.token);
-  const newer = new StoppedTurnStore(root, () => NOW).save(facts('Sess'))!;
-  assert.equal(reader.reload(), true, 'a save replaces a directory entry');
+  const newer = new StoppedTurnStore(root, () => NOW).save(facts('Sess', NOW + 1))!;
+  assert.equal(reader.reload(), true, 'a save adds a directory entry');
   assert.equal(reader.records.get('claude:Sess')?.token, newer.token);
 });
 
@@ -195,4 +234,42 @@ test('a failed listing leaves the folder to list again, and an unchanged folder 
   now = NOW + 1_001;
   assert.equal(reader.reload(), true, 'a record past its lifetime goes while the folder is unchanged');
   assert.equal(reader.records.size, 0);
+});
+
+// Each window writes and removes only the files of its own tokens, so no interleaving of two windows loses the newer
+// record or brings back a removed one.
+test('two windows that interleave a clear, a confirmation and a save keep the newer record', () => {
+  const root = tempDir('Stopped-Turns-');
+  const first = new StoppedTurnStore(root, () => NOW);
+  const other = new StoppedTurnStore(root, () => NOW);
+  const exit = { size: 11, mtimeMs: NOW, dev: '1', ino: '2' };
+  let newer: StoppedTurn | undefined;
+  const stale = first.save(facts('Cleared'))!;
+  let restore = inside('unlinkSync', () => (newer = other.save(facts('Cleared', NOW + 1))));
+  try {
+    first.clear(stale);
+  } finally {
+    restore();
+  }
+  assert.equal(readToken(root, 'Cleared'), newer!.token, 'a save during a clear stays');
+  const confirmed = first.save(facts('Confirmed'))!;
+  restore = inside('renameSync', () => (newer = other.save(facts('Confirmed', NOW + 1))));
+  try {
+    assert.equal(first.confirm(confirmed, exit), true);
+  } finally {
+    restore();
+  }
+  assert.equal(readToken(root, 'Confirmed'), newer!.token, 'a save during a confirmation stays');
+  const removed = first.save(facts('Removed'))!;
+  restore = inside('renameSync', () => other.clear(removed));
+  try {
+    first.confirm(removed, exit);
+  } finally {
+    restore();
+  }
+  assert.equal(
+    readToken(root, 'Removed'),
+    undefined,
+    'a confirmation brings back no record that another window removed',
+  );
 });

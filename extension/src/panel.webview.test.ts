@@ -37293,6 +37293,10 @@ test.each([
   ['claude', 'wrapper launch', 'running'],
   ['claude', 'source admitted after the last publication', 'stopped'],
   ['claude', 'copied session', 'running'],
+  ['claude', 'copy outside a partial read', 'running'],
+  ['claude', 'former path listed again after a move', 'running'],
+  ['claude', 'collision that discovery holds', 'running'],
+  ['claude', 'copy under the other agent after the stop appeared', 'running'],
   ['claude', 'failed transcript stat', 'running'],
   ['claude', 'retired child of the next window', 'stopped'],
   ['codex', 'process gone', 'stopped'],
@@ -37396,18 +37400,27 @@ test.each([
       // The closing child can publish once more before it exits. Its own publication keeps its stop.
       closing.setRunning([], [{ key, token: 1, busy: false, exited: false }]);
       const store = path.join(process.env.ARC_HOME, 'stopped-turns');
+      // The record files, without the confirmation files beside them.
       const records = () =>
-        fs.existsSync(store) ? fs.readdirSync(store).filter((name) => name.endsWith('.json')) : [];
+        fs.existsSync(store)
+          ? fs.readdirSync(store).filter((name) => name.endsWith('.json') && !name.endsWith('.exit.json'))
+          : [];
       const saved = records();
-      const held = () => JSON.parse(fs.readFileSync(path.join(store, saved[0]), 'utf8'));
+      // The record that a new window reads for the session.
+      const held = () => {
+        const reader = new StoppedTurnStore(store);
+        reader.reload();
+        return reader.records.get(key)!;
+      };
       const first = saved.length ? held() : undefined;
       let newer: { token: string } | undefined;
       if (variant === 'replacement before the exit') replace(start + 1_000);
-      if (variant === 'resume in another window before the exit') new StoppedTurnStore(store).clear(first);
+      if (variant === 'resume in another window before the exit') new StoppedTurnStore(store).clear(first!);
       if (variant === 'newer stop in another window before the exit') {
-        const { version: _version, token: _token, ...facts } = first;
+        const { version: _version, token: _token, ...facts } = first!;
         newer = new StoppedTurnStore(store).save({
           ...facts,
+          stoppedAt: facts.stoppedAt + 1,
           exitConfirmed: true,
         });
       }
@@ -37457,6 +37470,7 @@ test.each([
         ]),
         lifetimeRailFacts: () => ({}),
         catalog: { folders: '', sessions: [source] },
+        authoritativeCatalog: [source],
         claudeChildren: [],
         claudeChildReferences: [],
         claudeChildStatWrites: new Map(),
@@ -37479,8 +37493,44 @@ test.each([
         host.hostedObservations = new Map([[key, { key, token: 9, busy: false, exited: false }]]);
         host.setRunning([], []);
       }
+      // A partial read covers the original alone, while the catalog of the window also holds the copy.
+      if (variant === 'copy outside a partial read') Object.assign(provider, { authoritativeCatalog: [source, copy] });
+      if (variant === 'former path listed again after a move') {
+        // The complete catalog of the current scope lists the session at the copy alone, and the original file stays.
+        Object.assign(provider, {
+          folders: () => [directory],
+          repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
+          authoritativeCatalog: [copy],
+          authoritativeCatalogScope: JSON.stringify([directory]),
+          catalog: { folders: '', sessions: [copy] },
+        });
+        host.outcomesFor([copy]);
+        assert.equal(records().length, 1, 'a listing that discovery has not completed keeps the stop');
+        const hold = (listed: (typeof source)[], answered: string[]) =>
+          (provider as any).holdAuthoritativeCatalog(listed, JSON.stringify([directory]), new Set(answered));
+        // A complete pass lists the original, then a pass of the same scope that discovery has not answered lists the copy.
+        assert.equal(hold([source], [file]), true, 'the first pass completes the catalog');
+        assert.equal(hold([copy], [file]), false, 'the second pass leaves the copy unanswered');
+        host.outcomesFor([copy]);
+        assert.equal(records().length, 1, 'an earlier complete pass let an incomplete listing clear the stop');
+        assert.equal(hold([copy], [copy.file]), true, 'the third pass completes the catalog');
+        host.outcomesFor([copy]);
+        assert.deepEqual(records(), [], 'a move that the complete catalog confirms clears the stop');
+        Object.assign(provider, { authoritativeCatalog: [source], catalog: { folders: '', sessions: [source] } });
+      }
+      // Discovery holds a second transcript of the id that none of the lists of the window holds.
+      if (variant === 'collision that discovery holds')
+        Object.assign(provider, { enumeratedAmbiguousIds: new Set(['Sess']) });
       const now = start + 5_000;
       host.sessionOutcomes = host.outcomesFor(variant === 'copied session' ? [source, copy] : [source]);
+      if (variant === 'copy under the other agent after the stop appeared') {
+        assert.equal(host.railStatuses(now).statuses.get('Sess'), 'stopped', 'the stop appears before the copy');
+        const other = { ...copy, agent: agent === 'claude' ? 'codex' : 'claude' };
+        Object.assign(provider, { authoritativeCatalog: [source, other] });
+        // A partial update reads the copy alone and merges its outcome by session id.
+        for (const [id, one] of host.outcomesFor([other as typeof source]) as Map<string, unknown>)
+          (host.sessionOutcomes as Map<string, unknown>).set(id, one);
+      }
       const card = host.drawTurnCards([...read.turns], () => 'Session', now, []).at(-1)!;
       assert.equal(host.railStatuses(now).statuses.get('Sess'), expected, 'session row status');
       assert.equal(card.statusWord, expected === 'stopped' ? 'left unfinished' : 'running', 'newest card status');

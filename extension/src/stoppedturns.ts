@@ -14,7 +14,8 @@ export const STOPPED_TURN_LIMIT = 1000;
 const STOPPED_TURN_BYTES = 8192;
 // A directory modification time this recent can still move within its clock tick, so the next reload lists it again.
 const SETTLE_MS = 2000;
-const NAME = /^[0-9a-f]{64}\.json$/;
+// The session digest and the token of a record file, and the confirmation mark of its exit file.
+const NAME = /^[0-9a-f]{64}\.[0-9a-f-]{36}(\.exit)?\.json$/;
 
 // Arc stopped this busy child. `revision` is the transcript at the stop, or at the observed exit when
 // `exitConfirmed` is true.
@@ -67,11 +68,16 @@ function parsed(value: unknown): value is StoppedTurn {
   );
 }
 
-// The stops that Arc saved for its own children, shared by every window on the machine. Reads and writes are
-// synchronous and small. A failed read or write leaves the session to its transcript.
+// The stops that Arc saved for its own children, shared by every window on the machine. Each record is a file named by
+// its session and its token, and a confirmation is a second file under the same token. A window writes only the files
+// of a token it created, and removes only the files of a token it read or wrote. Another window's record for the same
+// session is another file, so no write or removal ever reaches it. A reader takes the newest record of each session.
+// Reads and writes are synchronous and small. A failed read or write leaves the session to its transcript.
 export class StoppedTurnStore {
+  // The newest record of each session, with its confirmation when one exists.
   readonly records = new Map<string, StoppedTurn>();
-  private prints = new Map<string, string>();
+  // Every record and confirmation file of the last listing, with the size, modification time and inode it was read at.
+  private loaded = new Map<string, { print: string; record: StoppedTurn }>();
   // The directory identity and modification time of the last successful listing. Every save and removal changes a
   // directory entry.
   private listed: string | undefined;
@@ -86,42 +92,49 @@ export class StoppedTurnStore {
     private readonly paths: path.PlatformPath = path,
   ) {}
 
-  private file(agent: string, session: string): string {
+  private file(record: StoppedTurn, exit = false): string {
     const digest = createHash('sha256')
-      .update(JSON.stringify([agent, session]))
+      .update(JSON.stringify([record.agent, record.session]))
       .digest('hex');
-    return path.join(this.root, `${digest}.json`);
+    return path.join(this.root, `${digest}.${record.token}${exit ? '.exit' : ''}.json`);
   }
 
+  // Saves a stop under a new token. The record of the session that this window held before is removed.
   save(facts: StoppedTurnFacts): StoppedTurn | undefined {
     const record: StoppedTurn = { version: 1, token: randomUUID(), ...facts };
-    return admissible(record, this.paths) && this.write(record) ? record : undefined;
+    if (!admissible(record, this.paths) || !this.write(this.file(record), record)) return undefined;
+    const key = runningKey(record.agent, record.session);
+    const before = this.records.get(key);
+    if (before) this.remove(before);
+    this.records.set(key, record);
+    this.nextExpiry = Math.min(this.nextExpiry, record.stoppedAt + STOPPED_TURN_LIFETIME_MS);
+    return record;
   }
 
-  // Saves the stop again with the revision at the child's exit. The write happens only while the file holds the saved
-  // token immediately before the replacement, so it never brings back a record that another window removed and never
-  // replaces a newer one.
+  // Confirms the stop with the revision at the child's exit, in a confirmation file of the saved token. The record file
+  // stays as it was saved. A record that another window removed stays removed, because a confirmation without its
+  // record names no stop. A newer record of the session is another file and stays.
   confirm(saved: StoppedTurn, revision: FileRevision): boolean {
     const record: StoppedTurn = { ...saved, revision, exitConfirmed: true };
-    const file = this.file(record.agent, record.session);
-    return admissible(record, this.paths) && this.write(record, () => this.tokenAt(file) === saved.token);
-  }
-
-  private write(record: StoppedTurn, check?: () => boolean): boolean {
-    try {
-      // The first write of a window removes leftover temporaries. Later writes skip that directory scan.
-      const file = this.file(record.agent, record.session);
-      writeFileAtomically(file, JSON.stringify(record), undefined, 0o600, !this.cleaned, undefined, false, check);
-      this.cleaned = true;
-    } catch {
-      return false;
-    }
-    this.records.set(runningKey(record.agent, record.session), record);
-    this.nextExpiry = Math.min(this.nextExpiry, record.stoppedAt + STOPPED_TURN_LIFETIME_MS);
+    if (!admissible(record, this.paths) || !fs.existsSync(this.file(saved))) return false;
+    if (!this.write(this.file(record, true), record)) return false;
+    const key = runningKey(record.agent, record.session);
+    if (this.records.get(key)?.token === saved.token) this.records.set(key, record);
     return true;
   }
 
-  // Deletes the saved record only while it still holds this token, so a newer save from another window stays.
+  private write(file: string, record: StoppedTurn): boolean {
+    try {
+      // The first write of a window removes leftover temporaries. Later writes skip that directory scan.
+      writeFileAtomically(file, JSON.stringify(record), undefined, 0o600, !this.cleaned, undefined, false);
+      this.cleaned = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Removes the files of this token. A newer save from another window has its own token and stays.
   clear(record: StoppedTurn): void {
     const key = runningKey(record.agent, record.session);
     if (this.records.get(key)?.token === record.token) this.records.delete(key);
@@ -129,59 +142,31 @@ export class StoppedTurnStore {
   }
 
   private remove(record: StoppedTurn): void {
-    const file = this.file(record.agent, record.session);
-    try {
-      if (this.tokenAt(file) === record.token) fs.unlinkSync(file);
-    } catch {
-      // A record that cannot be removed fails its revision check again on the next read.
+    for (const file of [this.file(record), this.file(record, true)]) {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // A record that cannot be removed fails its revision check again on the next read.
+      }
     }
   }
 
-  private tokenAt(file: string): string | undefined {
-    try {
-      return this.read(file)?.token;
-    } catch {
-      return undefined;
-    }
-  }
-
-  private read(file: string): StoppedTurn | undefined {
+  private read(file: string, exit: boolean): StoppedTurn | undefined {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > STOPPED_TURN_BYTES) return undefined;
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return parsed(value) && admissible(value, this.paths) && this.file(value.agent, value.session) === file
+    return parsed(value) &&
+      admissible(value, this.paths) &&
+      (!exit || value.exitConfirmed) &&
+      this.file(value, exit) === file
       ? value
       : undefined;
   }
 
-  // Removes records past their lifetime and the oldest records past the limit. Each removal reads the file again, so
-  // a record that another window saved since the scan stays.
-  prune(): void {
-    let names: string[];
-    try {
-      names = fs.readdirSync(this.root).filter((name) => NAME.test(name));
-    } catch {
-      return;
-    }
-    const now = this.now();
-    const live: StoppedTurn[] = [];
-    for (const name of names) {
-      try {
-        const record = this.read(path.join(this.root, name));
-        if (!record) continue;
-        if (now - record.stoppedAt > STOPPED_TURN_LIFETIME_MS) this.remove(record);
-        else live.push(record);
-      } catch {
-        // A file that vanished or cannot be parsed names no stop.
-      }
-    }
-    live.sort((a, b) => a.stoppedAt - b.stoppedAt);
-    for (const record of live.slice(0, Math.max(0, live.length - STOPPED_TURN_LIMIT))) this.remove(record);
-  }
-
   // Lists the directory again only when its identity or modification time moved, or when the last listing failed. A
-  // listing rereads only files whose size, modification time or inode changed and skips records past their lifetime.
-  // An unchanged directory drops the held records that expired. Reports whether the held records changed.
+  // listing rereads only files whose size, modification time or inode changed. It removes records past their lifetime,
+  // the oldest records past the limit, and confirmations whose record is gone. An unchanged directory drops the held
+  // records that expired. Reports whether the held records changed.
   reload(): boolean {
     let listed: string | undefined;
     let settled = false;
@@ -201,23 +186,44 @@ export class StoppedTurnStore {
       this.listed = undefined;
       names = [];
     }
-    const prints = new Map<string, string>();
-    const records = new Map<string, StoppedTurn>();
-    const held = new Map([...this.records.values()].map((record) => [this.file(record.agent, record.session), record]));
-    const now = this.now();
+    const loaded = new Map<string, { print: string; record: StoppedTurn }>();
+    const saved = new Map<string, StoppedTurn>();
+    const confirmed = new Map<string, StoppedTurn>();
     for (const name of names) {
       const file = path.join(this.root, name);
+      const exit = name.endsWith('.exit.json');
       try {
         const stat = fs.statSync(file, { bigint: true });
         const print = `${stat.size}:${stat.mtimeNs}:${stat.ino}`;
-        const record = this.prints.get(file) === print ? held.get(file) : this.read(file);
-        if (!record || now - record.stoppedAt > STOPPED_TURN_LIFETIME_MS) continue;
-        prints.set(file, print);
-        records.set(runningKey(record.agent, record.session), record);
+        const held = this.loaded.get(file);
+        const record = held?.print === print ? held.record : this.read(file, exit);
+        if (!record) continue;
+        loaded.set(file, { print, record });
+        (exit ? confirmed : saved).set(file, record);
       } catch {
         // A file that vanished or cannot be parsed names no stop.
       }
     }
+    const now = this.now();
+    const live: StoppedTurn[] = [];
+    for (const record of saved.values()) {
+      if (now - record.stoppedAt > STOPPED_TURN_LIFETIME_MS) this.remove(record);
+      else live.push(confirmed.get(this.file(record, true)) ?? record);
+    }
+    // A confirmation is written after its record, so a listed confirmation without a listed record lost its record.
+    for (const [file, record] of confirmed)
+      if (!saved.has(this.file(record))) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // The next listing tries again.
+        }
+      }
+    live.sort((a, b) => a.stoppedAt - b.stoppedAt || (a.token < b.token ? -1 : a.token > b.token ? 1 : 0));
+    for (const record of live.splice(0, Math.max(0, live.length - STOPPED_TURN_LIMIT))) this.remove(record);
+    // The newest record of a session is the last one in stop order.
+    const records = new Map<string, StoppedTurn>();
+    for (const record of live) records.set(runningKey(record.agent, record.session), record);
     // A confirmation keeps the token of the stop and sets `exitConfirmed`.
     const changed =
       records.size !== this.records.size ||
@@ -227,7 +233,7 @@ export class StoppedTurnStore {
       });
     this.records.clear();
     for (const [key, record] of records) this.records.set(key, record);
-    this.prints = prints;
+    this.loaded = loaded;
     this.nextExpiry = this.earliestExpiry();
     return changed;
   }
@@ -239,7 +245,6 @@ export class StoppedTurnStore {
     for (const [key, record] of this.records) {
       if (now - record.stoppedAt <= STOPPED_TURN_LIFETIME_MS) continue;
       this.records.delete(key);
-      this.prints.delete(this.file(record.agent, record.session));
       dropped = true;
     }
     this.nextExpiry = this.earliestExpiry();
