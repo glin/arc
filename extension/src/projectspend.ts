@@ -3696,6 +3696,7 @@ export function* prepareProjectSpendViewSteps(
   const quotedAt = options.quotedAt ?? Date.now();
   const windows = projectSpendWindows(now);
   const [rollingWindow, ...calendarWindows] = windows;
+  const cutoffHour = spendHourStart(rollingWindow.startMs);
   const today = localDate(now);
   const oldestDate = windows[2].startDate;
   const cutoff = options.historyCutoff ?? null;
@@ -3751,7 +3752,7 @@ export function* prepareProjectSpendViewSteps(
       const modified = localDate(file.mtimeMs);
       const affectedWindows = rollingClaude && !rollingClaude.ignoredFiles.has(file.file) ? windows : calendarWindows;
       for (const window of affectedWindows) {
-        if ('startDate' in window && modified < window.startDate) {
+        if ('startDate' in window ? modified < window.startDate : file.mtimeMs < cutoffHour) {
           continue;
         }
         const affected = incomplete.get(window.id)!;

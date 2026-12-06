@@ -40486,51 +40486,230 @@ test('Project cost snapshot publishes current truncation when midnight arrives l
   }
 });
 
-test.each([false, true])(
-  'Project cost publishes calendar amounts while compressed winners change (empty: %s)',
-  async (empty) => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-10-21T12:00:00'));
-    try {
-      const provider = projectSpendSnapshotHarness(
-        {
-          snapshotHistoryDays: () => 0,
-          prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
-            if (empty) for (let step = 0; step < 512; step++) yield;
-            return yield* prepareProjectSpendViewSteps(...args);
-          },
-        },
-        ['compressedFactsChanged'],
-      );
-      let winner = snapshotSpendFile(5, '2026-10-21', 2000);
-      provider.compressedFactsRevision = 1;
-      provider.compressedSpendPick = () => (empty && provider.compressedFactsRevision === 1 ? [] : [winner]);
-      provider.invalidateProjectSpendSnapshot();
+function compressedProjectSpendHarness() {
+  const provider = projectSpendSnapshotHarness(
+    {
+      snapshotHistoryDays: () => 0,
+      withKeptUndercount,
+      compressedEntrySame,
+      compressedSpendDisplayFiles,
+      compressedPairKey,
+      pruneSpendFilesWithResult,
+      prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
+        // Leave the build in progress so the next worker message arrives after its inputs were read.
+        for (let step = 0; step < 128; step++) yield;
+        return yield* prepareProjectSpendViewSteps(...args);
+      },
+    },
+    [
+      'takeCompressedLoadMessage',
+      'applyCompressedEntries',
+      'compressedFactsChanged',
+      'compressedSpendPick',
+      'projectSpendBusy',
+      'scheduleProjectSpendMidnight',
+      'finishProjectSpendIndex',
+    ],
+  );
+  provider.compressedFacts = new Map();
+  provider.compressedFactsRevision = 0;
+  provider.compressedSpendPicks = new WeakMap();
+  provider.codexMetas = { revision: 1, keys: () => [], peek: () => null };
+  provider.compressedLoadPending = true;
+  const deliver = (spend: SpendFileIndex) => {
+    const file = `${spend.file}.zst`;
+    const entry = compressedFactDisplay({
+      ...compressedEntryVersions(),
+      file,
+      pairKey: compressedPairKey(file),
+      complete: true,
+      spend: { ...spend, file },
+    });
+    assert.ok(provider.takeCompressedLoadMessage({ kind: 'compressed-load', entries: [entry] }, true));
+  };
+  const startBuild = () => {
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild, 'the build did not reach a yield');
+  };
+  const finishBuild = () => {
+    const before = provider.posts.length;
+    for (let slice = 0; provider.posts.length === before; slice++) {
+      assert.ok(slice < 128 && vi.getTimerCount() > 0, 'Project cost did not publish a completed build');
       vi.advanceTimersToNextTimer();
-      assert.ok(provider.projectSpendBuild);
-      for (const dollars of [8, 9]) {
-        winner = snapshotSpendFile(dollars);
-        provider.compressedFactsChanged(true);
-        vi.advanceTimersToNextTimer();
-      }
-      await vi.runAllTimersAsync();
-      const posts = provider.posts.filter((post: any) => post.type === 'projectSpend');
-      assert.deepEqual(
-        posts.map((post: any) => post.projectSpend.calculating),
-        [false, false],
-      );
-      assert.deepEqual(
-        posts.map((post: any) => post.projectSpend.windows.map((window: { display: string }) => window.display)),
-        [
-          ['Cost unknown', empty ? '$0.00' : '$5.00', empty ? '$0.00' : '$5.00'],
-          ['$9.00', '$9.00', '$9.00'],
-        ],
-      );
-    } finally {
-      vi.useRealTimers();
     }
-  },
-);
+    assert.equal(provider.posts.length, before + 1);
+    assert.equal(provider.posts.at(-1).type, 'projectSpend');
+    return provider.posts.at(-1).projectSpend;
+  };
+  return { provider, deliver, startBuild, finishBuild };
+}
+
+function snapshotCodexSpend(file: string, dollars: number, date = '2026-10-21'): SpendFileIndex {
+  const spend = snapshotSpendFile(dollars, date);
+  const codex = (bucket: SpendFileIndex['buckets'][number]): SpendFileIndex['buckets'][number] => ({
+    ...bucket,
+    agent: 'Codex',
+    provider: 'openai',
+  });
+  return {
+    ...spend,
+    file,
+    parserKind: 'codex',
+    buckets: spend.buckets.map(codex),
+    rolling: { rows: spend.rolling!.rows!.map((row) => ({ ...row, bucket: codex(row.bucket) })), uncertain: [] },
+  };
+}
+
+function checkProjectSpendPublication(
+  view: ProjectSpendView & { calculating: boolean; indexingStatus: string | null; rollingExpired?: boolean },
+  displays: [string, string, string],
+  indexing: boolean,
+  calculating = false,
+): void {
+  assert.deepEqual(
+    view.windows.map((window) => window.display),
+    displays,
+  );
+  assert.deepEqual(
+    view.windows.map((window) => window.status),
+    displays.map((display) => (display.startsWith('$') ? 'exact' : 'unknown')),
+  );
+  assert.equal(view.rollingExpired, displays[0] === 'Cost unknown' ? true : undefined);
+  assert.equal(view.indexing, indexing);
+  assert.equal(view.calculating, calculating);
+  assert.equal(view.indexingStatus, indexing ? 'Updating…' : null);
+}
+
+test('Project cost publishes its first build while compressed startup messages arrive', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:10:00'));
+  try {
+    const { provider, deliver, startBuild, finishBuild } = compressedProjectSpendHarness();
+    checkProjectSpendPublication(provider.projectSpendPayload(), ['Cost unknown', 'Unknown', 'Unknown'], true, true);
+    startBuild();
+    deliver(snapshotCodexSpend('three.jsonl', 3));
+    checkProjectSpendPublication(finishBuild(), ['$5.00', '$5.00', '$5.00'], true);
+    assert.ok(provider.projectSpendRebuild, 'the compressed message lost its follow-up build');
+    startBuild();
+    deliver(snapshotCodexSpend('four.jsonl', 4));
+    checkProjectSpendPublication(provider.projectSpendPayload(), ['$5.00', '$5.00', '$5.00'], true);
+    checkProjectSpendPublication(finishBuild(), ['$8.00', '$8.00', '$8.00'], true);
+    provider.compressedLoadPending = false;
+    checkProjectSpendPublication(finishBuild(), ['$12', '$12', '$12'], false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost publishes the first new UTC hour build during compressed startup loading', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:10:00'));
+  try {
+    const { provider, deliver, startBuild, finishBuild } = compressedProjectSpendHarness();
+    const boundary = spendHourStart(Date.now()) + SPEND_HOUR_MS;
+    deliver(snapshotCodexSpend('one.jsonl', 1));
+    checkProjectSpendPublication(finishBuild(), ['$6.00', '$6.00', '$6.00'], true);
+    provider.scheduleProjectSpendMidnight();
+    // The load changes the compressed inputs after the spend build starts at the hour boundary.
+    vi.advanceTimersToNextTimer();
+    assert.equal(Date.now(), boundary);
+    checkProjectSpendPublication(provider.posts.at(-1).projectSpend, ['Cost unknown', '$6.00', '$6.00'], true);
+    startBuild();
+    deliver(snapshotCodexSpend('three.jsonl', 3));
+    checkProjectSpendPublication(finishBuild(), ['$6.00', '$6.00', '$6.00'], true);
+    startBuild();
+    deliver(snapshotCodexSpend('four.jsonl', 4));
+    checkProjectSpendPublication(provider.projectSpendPayload(), ['$6.00', '$6.00', '$6.00'], true);
+    checkProjectSpendPublication(finishBuild(), ['$9.00', '$9.00', '$9.00'], true);
+    provider.compressedLoadPending = false;
+    checkProjectSpendPublication(finishBuild(), ['$13', '$13', '$13'], false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost publishes the compressed twin that wins while Codex openings change', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:10:00'));
+  try {
+    const { provider, deliver, startBuild, finishBuild } = compressedProjectSpendHarness();
+    const plain = snapshotCodexSpend('paired.jsonl', 8);
+    const recent = snapshotCodexSpend(plain.file, 2);
+    const older = snapshotCodexSpend(plain.file, 9, '2026-10-19');
+    const twin = { ...recent, buckets: [...older.buckets, ...recent.buckets] };
+    provider.projectSpendFiles = [plain];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    checkProjectSpendPublication(finishBuild(), ['$8.00', '$8.00', '$8.00'], true);
+    deliver(twin);
+    startBuild();
+    provider.codexMetas.revision++;
+    checkProjectSpendPublication(provider.projectSpendPayload(), ['$8.00', '$8.00', '$8.00'], true);
+    const published = finishBuild();
+    checkProjectSpendPublication(published, ['$2.00', '$11', '$11'], true);
+    assert.deepEqual(
+      published.windows.map((window: ProjectSpendView['windows'][number]) => window.dollars),
+      [2, 11, 11],
+    );
+    assert.deepEqual(published.categories[0].windows, published.windows);
+    assert.ok(provider.projectSpendRebuild, 'the opening revision lost its follow-up build');
+    provider.compressedLoadPending = false;
+    checkProjectSpendPublication(finishBuild(), ['$2.00', '$11', '$11'], false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost leaves settled calendar zeros visible during an idle openings retry', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:10:00'));
+  try {
+    const { provider, startBuild, finishBuild } = compressedProjectSpendHarness();
+    provider.projectSpendFiles = [];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.compressedFacts.set('opening.jsonl.zst', { complete: true });
+    provider.compressedLoadPending = false;
+    provider.invalidateProjectSpendSnapshot();
+    checkProjectSpendPublication(finishBuild(), ['$0.00', '$0.00', '$0.00'], false);
+    provider.invalidateProjectSpendSnapshot();
+    startBuild();
+    provider.codexMetas.revision++;
+    checkProjectSpendPublication(finishBuild(), ['$0.00', '$0.00', '$0.00'], false);
+    assert.ok(provider.projectSpendRebuild);
+    checkProjectSpendPublication(finishBuild(), ['$0.00', '$0.00', '$0.00'], false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost keeps all three figures in the post after index completion', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:10:00'));
+  try {
+    const { provider, deliver, startBuild, finishBuild } = compressedProjectSpendHarness();
+    provider.scheduleProjectSpendSave = () => {};
+    provider.postRail = () => {};
+    provider.postDispatchedCostsIfMoved = () => {};
+    provider.invalidateProjectSpendSnapshot();
+    checkProjectSpendPublication(finishBuild(), ['$5.00', '$5.00', '$5.00'], true);
+    provider.invalidateProjectSpendSnapshot();
+    startBuild();
+    deliver(snapshotCodexSpend('three.jsonl', 3));
+    checkProjectSpendPublication(finishBuild(), ['$5.00', '$5.00', '$5.00'], true);
+    startBuild();
+    provider.projectSpendFiles = [snapshotSpendFile(6)];
+    provider.projectSpendIndexing = true;
+    provider.compressedLoadPending = false;
+    const before = provider.posts.length;
+    provider.finishProjectSpendIndex();
+    assert.equal(provider.posts.length, before + 1);
+    const posted = provider.posts.at(-1).projectSpend;
+    checkProjectSpendPublication(posted, ['$5.00', '$5.00', '$5.00'], true);
+    checkProjectSpendPublication(finishBuild(), ['$9.00', '$9.00', '$9.00'], false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test('Project cost ignores opening changes when no compressed selection reads them', async () => {
   vi.useFakeTimers();
