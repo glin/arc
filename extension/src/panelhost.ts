@@ -632,6 +632,7 @@ import {
   SPEND_HOUR_MS,
   type SpendSourceRevision,
   publicProjectSpendPrice,
+  type ProjectSpendWindow,
   saveSpendLedger,
   sessionSpendPartsBySession,
   type SessionSpendCoverage,
@@ -16081,7 +16082,7 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendSnapshotPrice === publicProjectSpendPrice &&
       this.projectSpendSnapshotPricingUntil === publicPricingValidUntil(now) &&
       evaluation.historyDays === readSetting('projectCost.historyDays');
-    const withoutRolling = (windows: ProjectSpendView['windows']): ProjectSpendView['windows'] =>
+    const withoutRolling = (windows: ProjectSpendWindow[]): ProjectSpendWindow[] =>
       windows.map((window) =>
         window.id === 'last24Hours'
           ? {
@@ -16107,7 +16108,10 @@ export class PanelProvider implements vscode.Disposable {
         : {
             rollingExpired: true,
             windows: withoutRolling(view.windows),
-            categories: view.categories.map((category) => ({ ...category, windows: withoutRolling(category.windows) })),
+            categories: view.categories.map((category) => ({
+              ...category,
+              windows: withoutRolling(category.windows),
+            })),
           }),
       lastIndexedAt: this.spendChecks ? this.spendCoverageAt : view.lastIndexedAt,
       indexing: busy,
@@ -16208,24 +16212,24 @@ export class PanelProvider implements vscode.Disposable {
               })();
             } else {
               if (!accepts()) return retry();
+              const acceptedAt = Date.now();
+              const sameHour = acceptedAt >= now && hour === spendHourStart(acceptedAt);
+              const needsRollingRefresh =
+                !sameHour ||
+                compressedRevision !== this.compressedFactsRevision ||
+                (usedOpenings && openingsRevision !== this.codexMetas.revision);
               this.projectSpendSnapshot = Object.freeze(current);
               this.publishProjectSpendCoverage?.(false);
               this.projectSpendSnapshotDate = date;
               this.projectSpendSnapshotPrice = price;
               this.projectSpendSnapshotPricingUntil = pricingUntil;
-              const acceptedAt = Date.now();
-              const rollingCurrent =
-                acceptedAt >= now &&
-                hour === spendHourStart(acceptedAt) &&
-                compressedRevision === this.compressedFactsRevision &&
-                (!usedOpenings || openingsRevision === this.codexMetas.revision);
-              this.projectSpendRollingEvaluation = rollingCurrent ? { at: now, historyDays } : null;
+              this.projectSpendRollingEvaluation = sameHour ? { at: now, historyDays } : null;
               this.projectSpendTomorrow = {
                 date: localDate(tomorrow),
                 view: Object.freeze(result.value),
               };
               this.projectSpendBuild = null;
-              if (!rollingCurrent) this.invalidateProjectSpendSnapshot(true);
+              if (needsRollingRefresh) this.invalidateProjectSpendSnapshot(true);
               this.postProjectSpend();
               if (revision !== this.projectSpendRevision) this.invalidateProjectSpendSnapshot();
               return;

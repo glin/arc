@@ -7473,7 +7473,7 @@ test('an unfinished line stays unfinished and a bounded NUL scan waits for EOF',
 });
 
 test('unfinished tails affect only reachable windows and agent categories', () => {
-  const now = stamp('2026-09-29T12:00:00');
+  const now = stamp('2026-09-29T12:35:00');
   const older = stamp('2026-09-23T10:00:00');
   const oldBucket = aggregateUsageEvents([event(older, { reportedCost: 2 })]);
   const codexBucket = aggregateUsageEvents([event(now, { agent: 'codex', reportedCost: 4 })]);
@@ -7501,8 +7501,22 @@ test('unfinished tails affect only reachable windows and agent categories', () =
   const oldView = prepareProjectSpendView([old], publicProjectSpendPrice, { now });
   assert.deepEqual(
     oldView.windows.map((window) => window.display),
-    ['Cost unknown', 'At least $2.00', 'At least $2.00'],
+    ['$0.00', 'At least $2.00', 'At least $2.00'],
   );
+  const cutoff = new Date(now - 86_400_000);
+  const cutoffHour = cutoff.setUTCMinutes(0, 0, 0);
+  for (const [mtimeMs, rollingDisplay] of [
+    [cutoffHour - 1, '$0.00'],
+    [cutoffHour, 'Cost unknown'],
+  ] as const) {
+    const view = prepareProjectSpendView([unfinished('at-cutoff.jsonl', mtimeMs, 'claude')], publicProjectSpendPrice, {
+      now,
+    });
+    assert.deepEqual(
+      view.windows.map((window) => window.display),
+      [rollingDisplay, 'Cost unknown', 'Cost unknown'],
+    );
+  }
   const recent = { ...unfinished('recent.jsonl', now, 'claude', oldBucket), rolling: fixtureHours([]) };
   assert.equal(prepareProjectSpendView([recent], publicProjectSpendPrice, { now }).windows[0].display, 'Cost unknown');
   assert.equal(
@@ -7524,6 +7538,31 @@ test('unfinished tails affect only reachable windows and agent categories', () =
     );
     assert.equal(mixed.categories.find((category) => category.id === 'claude')?.windows[0].status, 'atLeast');
     assert.equal(mixed.categories.find((category) => category.id === 'codex')?.windows[0].status, 'atLeast');
+  }
+});
+
+test('unresolved Codex usage qualifies the 24-hour figure from the cutoff hour', () => {
+  const now = Date.UTC(2026, 8, 29, 12, 35);
+  const cutoffHour = Date.UTC(2026, 8, 28, 12);
+  const complete = rollingEvents([], now);
+  for (const parserState of [
+    { pendingOwnership: { unresolved: true } },
+    { pendingRequests: { unresolved: [event(cutoffHour, { agent: 'codex' })] } },
+  ]) {
+    for (const [mtimeMs, rollingDisplay] of [
+      [cutoffHour - 1, '$0.00'],
+      [cutoffHour, 'Cost unknown'],
+    ] as const) {
+      const record = { ...complete, mtimeMs, parserKind: 'codex' as const, parserState };
+      for (const source of [record, spendDisplayRecord(record)]) {
+        const view = prepareProjectSpendView([source], publicProjectSpendPrice, { now });
+        assert.deepEqual(
+          view.windows.map((window) => window.display),
+          [rollingDisplay, 'Cost unknown', 'Cost unknown'],
+        );
+        assert.equal(view.categories.find((category) => category.id === 'codex')?.windows[0].display, rollingDisplay);
+      }
+    }
   }
 });
 
