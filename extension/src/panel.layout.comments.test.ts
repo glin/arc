@@ -4,7 +4,7 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import { EventEmitter } from 'node:events';
-import type { Browser } from 'playwright-core';
+import type { Browser, Locator, Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { RAIL_MIN_WIDTH } from './turnview.ts';
 import { renderRichMarkdown } from './richtext.ts';
@@ -662,6 +662,120 @@ test('the bar waits for the reader to let go before it offers anything', { timeo
       'the bar never appears once the reader lets go, so a finished selection is offered nothing',
     );
     assert.deepEqual(failures, [], 'the panel threw while the selection was being made');
+  } finally {
+    await browser.close();
+  }
+});
+
+const COMMENT_TABLE = '| Name | Status |\n| --- | --- |\n| North | Pending |\n| South | Ready |';
+
+async function openTableResponse(page: Page, markdown: string): Promise<string> {
+  await page.setContent(themed(pageHtml()));
+  const payload = renderPayload() as { cards: Array<{ key: string; summaryHtml: string }>; comments: unknown[] };
+  const [card] = payload.cards;
+  card.summaryHtml = renderRichMarkdown(markdown);
+  payload.cards = [card];
+  payload.comments = [];
+  await page.evaluate((value) => window.postMessage(value, '*'), payload);
+  await page.locator('.turn .head').click();
+  return card.key;
+}
+
+async function assertTableStructure(table: Locator): Promise<void> {
+  const invalidChildren = await table
+    .locator(
+      [
+        ':scope > :not(caption, colgroup, thead, tbody, tfoot, tr)',
+        ':is(thead, tbody, tfoot) > :not(tr)',
+        'tr > :not(td, th)',
+        'colgroup > :not(col)',
+      ].join(', '),
+    )
+    .evaluateAll((nodes) =>
+      nodes.map((node) => `${node.parentElement!.localName} > ${node.localName}.${node.className}`),
+    );
+  assert.deepEqual(invalidChildren, [], 'The comment paint added unexpected children to the Markdown table.');
+}
+
+test(
+  'a selection across Markdown table cells keeps their structure while the comment box is open',
+  { timeout: 30_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no browser installed');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await openTableResponse(page, COMMENT_TABLE);
+      const table = page.locator('.turn .summary table');
+      await table.evaluate((node) => {
+        const start = node.querySelector('thead th')!.firstChild!;
+        const end = node.querySelector('tbody tr:last-child td:last-child')!.firstChild!;
+        const range = document.createRange();
+        range.setStart(start, 0);
+        range.setEnd(end, end.textContent!.length);
+        const selection = getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await page.locator('.quotebar .quoteact').first().click();
+      const editor = page.locator('.notearea');
+      await editor.waitFor({ state: 'visible' });
+      await assertTableStructure(table);
+      assert.deepEqual(await table.locator('.csel').allTextContents(), [
+        'Name',
+        'Status',
+        'North',
+        'Pending',
+        'South',
+        'Ready',
+      ]);
+      await editor.press('Escape');
+      await editor.waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('.csel').count(), 0);
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('a saved comment on text after a Markdown table keeps the table structure', { timeout: 30_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser installed');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const quote = 'Review the remaining results';
+    const markdown = [
+      '- Results by region.',
+      '',
+      ...COMMENT_TABLE.split('\n').map((line) => `  ${line}`),
+      '',
+      `  ${quote} today.`,
+    ].join('\n');
+    const key = await openTableResponse(page, markdown);
+    const comment = {
+      id: 'n1',
+      sessionId: key.split(':')[0],
+      turnKey: key,
+      part: 'summary',
+      quote,
+      note: 'Check the results.',
+      headline: '',
+      sessionTitle: '',
+      turnAt: 1,
+      at: 1,
+    };
+    await page.evaluate((value) => window.postMessage({ type: 'notes', comments: [value] }, '*'), comment);
+    const item = page.locator('.turn .summary li');
+    await item.locator(':scope > .linemark').waitFor({ state: 'visible' });
+    await assertTableStructure(item.locator('table'));
+    assert.ok((await item.locator('.cmark').count()) > 0);
   } finally {
     await browser.close();
   }

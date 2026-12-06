@@ -143,6 +143,11 @@ export function outsideCommentMarks(node: Element | null): boolean {
 
 const QUOTE_BLOCKS = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, summary, .row, .prompt';
 
+// Table whitespace counts toward offsets. A span around it creates anonymous table boxes.
+function hasTableStructureParent(node: Text): boolean {
+  return node.parentElement?.matches('table, thead, tbody, tfoot, tr, colgroup') ?? false;
+}
+
 const FENCE = '```';
 const MARK_LEAVE_MS = 260;
 const MENU_ARM_MS = 30_000;
@@ -778,6 +783,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     for (let index = wanted.length - 1; index >= 0; index -= 1) {
       const run = wanted[index];
+      if (hasTableStructureParent(run.node)) {
+        continue;
+      }
       let node = run.node;
       if (run.to < node.length) {
         node.splitText(run.to);
@@ -818,6 +826,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     for (let index = runs.length - 1; index >= 0; index -= 1) {
       const run = runs[index];
+      if (hasTableStructureParent(run.node)) {
+        continue;
+      }
       let node = run.node;
       if (run.to < node.length) {
         node.splitText(run.to);
