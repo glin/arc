@@ -3374,6 +3374,7 @@ import {
   codexSessionIndexPath,
   codexSessionFiles,
   CodexStatCache,
+  codexOutcomeIn,
   readCodexSession,
   readThreadNames,
   readCodexSessionMeta,
@@ -37284,7 +37285,7 @@ test.each([
   ['claude', 'process gone', 'stopped'],
   ['claude', 'exit observed', 'stopped'],
   ['claude', 'process alive', 'running'],
-  ['claude', 'write in the grace period', 'running'],
+  ['claude', 'write in the grace period', 'stopped'],
   ['claude', 'replacement', 'running'],
   ['claude', 'replacement with the same size and time', 'running'],
   ['claude', 'replacement before the exit', 'running'],
@@ -37302,6 +37303,11 @@ test.each([
   ['claude', 'failed transcript stat', 'running'],
   ['claude', 'retired child of the next window', 'stopped'],
   ['codex', 'process gone', 'stopped'],
+  ['codex', 'shutdown lines', 'stopped'],
+  ['codex', 'shutdown lines of a live process', 'stopped'],
+  ['codex', 'shutdown lines that grow during the read', 'running'],
+  ['codex', 'shutdown lines and a line after the grace period', 'running'],
+  ['codex', 'shutdown lines and a line without a time, with the process id in use', 'running'],
 ] as const)(
   'a %s turn that Arc stopped at window close reads in the next window: %s',
   async (agent, variant, expected) => {
@@ -37335,9 +37341,43 @@ test.each([
             { type: 'session_meta', timestamp: at(0), payload: { id: 'Sess', cwd: directory } },
             { type: 'event_msg', timestamp: at(0), payload: { type: 'task_started', turn_id: 'scan' } },
             { type: 'event_msg', timestamp: at(0), payload: { type: 'user_message', message: 'Run the long scan' } },
+            {
+              type: 'response_item',
+              timestamp: at(1),
+              payload: { type: 'custom_tool_call', call_id: 'call', name: 'exec', input: 'scan' },
+            },
           ];
     fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
     fs.utimesSync(file, new Date(start + 1_000), new Date(start + 1_000));
+    // The lines that Codex appends while it shuts down. It can end before it records the end of the turn.
+    const shutdown = [
+      {
+        timestamp: at(2.103),
+        type: 'response_item',
+        payload: { type: 'custom_tool_call_output', call_id: 'call', output: 'aborted by user after 1.1s' },
+      },
+      {
+        timestamp: at(2.109),
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1, total_tokens: 11 },
+            last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1, total_tokens: 11 },
+            model_context_window: 1000,
+          },
+        },
+      },
+      {
+        timestamp: at(2.119),
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'developer',
+          content: [{ type: 'input_text', text: '<turn_aborted>\nThe turn was interrupted.\n</turn_aborted>' }],
+        },
+      },
+    ];
     // Moves a copy of the transcript into its place, with the same bytes and the given modification time.
     const replace = (mtime: number) => {
       fs.renameSync(file, file + '.old');
@@ -37354,15 +37394,15 @@ test.each([
     };
     const key = agent + ':Sess';
     const pid = 424242;
+    let alive =
+      variant === 'process alive' ||
+      variant === 'exit observed' ||
+      variant === 'shutdown lines of a live process' ||
+      variant.endsWith('with the process id in use') ||
+      variant.includes('before the exit');
     const kill = vi.spyOn(process, 'kill').mockImplementation((target: number, signal?: string | number) => {
       assert.deepEqual([target, signal], [pid, 0], 'the liveness read names only the stopped child');
-      if (
-        variant === 'process alive' ||
-        variant === 'exit observed' ||
-        variant.startsWith('replacement before') ||
-        variant.includes('before the exit')
-      )
-        return true;
+      if (alive) return true;
       throw Object.assign(new Error('gone'), { code: 'ESRCH' });
     });
     vi.useFakeTimers();
@@ -37442,6 +37482,18 @@ test.each([
         fs.appendFileSync(file, JSON.stringify({ type: 'system', timestamp: at(2), content: 'still working' }) + '\n');
         fs.utimesSync(file, new Date(start + 2_000), new Date(start + 2_000));
       }
+      if (variant.startsWith('shutdown lines')) {
+        const late = { ...shutdown[1], timestamp: at(4.5) };
+        const { timestamp: _timestamp, ...untimed } = shutdown[1];
+        const appended = [
+          ...shutdown,
+          ...(variant.includes('after the grace period') ? [late] : []),
+          ...(variant.includes('without a time') ? [untimed] : []),
+        ];
+        fs.appendFileSync(file, appended.map((line) => JSON.stringify(line) + '\n').join(''));
+        // The modification time of an open rollout can stay behind its last lines.
+        fs.utimesSync(file, new Date(start + 1_000), new Date(start + 1_000));
+      }
       if (variant === 'replacement') replace(start + 500);
       if (variant === 'replacement with the same size and time') replace(start + 1_000);
       if (variant === 'resumed') {
@@ -37453,7 +37505,8 @@ test.each([
       const outcome =
         agent === 'claude'
           ? readSessionMeta(file, 256 * 1024, 'Sess').outcome
-          : { startedAt: newest.startedAt, endedAt: newest.endedAt, finished: false, error: false, interrupted: false };
+          : codexOutcomeIn(fs.readFileSync(file, 'utf8').split('\n'), null);
+      assert.equal(newest.finished, false, 'the transcript leaves the turn open');
       const { provider } = liveProviderFixture(livePress({ sessionId: 'Sess' }));
       // A copy of the session under the same id, in another folder.
       const copy = {
@@ -37480,11 +37533,17 @@ test.each([
         revisionOf:
           variant === 'failed transcript stat'
             ? () => ({ size: -1, mtimeMs: -1, dev: -1, ino: -1 })
-            : (PanelProvider.prototype as any).revisionOf,
+            : variant === 'shutdown lines that grow during the read'
+              ? () => {
+                  const revision = revisionOf(fs.statSync(file, { bigint: true }));
+                  return { ...revision, size: revision.size - 1 };
+                }
+              : (PanelProvider.prototype as any).revisionOf,
       });
       const host = provider as unknown as {
         sessionOutcomes: unknown;
         hostedObservations: Map<string, unknown>;
+        stopsAwaitingExit: Map<string, number>;
         outcomesFor(sessions: (typeof source)[]): unknown;
         setRunning(keys: string[], hosted: unknown[]): void;
         railStatuses(now: number): { statuses: Map<string, string> };
@@ -37533,6 +37592,14 @@ test.each([
         for (const [id, one] of host.outcomesFor([other as typeof source]) as Map<string, unknown>)
           (host.sessionOutcomes as Map<string, unknown>).set(id, one);
       }
+      if (variant === 'shutdown lines of a live process') {
+        assert.equal(host.railStatuses(now).statuses.get('Sess'), 'running', 'a live process keeps the turn running');
+        assert.deepEqual([...host.stopsAwaitingExit], [[key, pid]], 'the poll waits for the process to end');
+        alive = false;
+        const window = openReadWindow();
+        host.sessionOutcomes = host.outcomesFor([source]);
+        assert.equal(closeReadWindow(window).bytes, 0, 'an unchanged transcript is read once');
+      }
       const card = host.drawTurnCards([...read.turns], () => 'Session', now, []).at(-1)!;
       assert.equal(host.railStatuses(now).statuses.get('Sess'), expected, 'session row status');
       assert.equal(card.statusWord, expected === 'stopped' ? 'left unfinished' : 'running', 'newest card status');
@@ -37541,9 +37608,20 @@ test.each([
         variant === 'no record' || variant === 'wrapper launch' ? 0 : 1,
         'disposal of a busy child saves one record',
       );
-      if (variant.startsWith('replacement') || variant === 'write in the grace period')
+      if (variant.startsWith('replacement') || variant.startsWith('shutdown lines and'))
         assert.deepEqual(records(), [], 'a changed transcript clears the stop');
-      if (variant === 'failed transcript stat') assert.equal(records().length, 1, 'a failed stat keeps the stop');
+      if (variant === 'failed transcript stat' || variant === 'shutdown lines that grow during the read')
+        assert.equal(records().length, 1, 'a failed stat or read keeps the stop');
+      if (variant === 'shutdown lines') {
+        Object.assign(provider, {
+          folders: () => [directory],
+          repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
+        });
+        host.setRunning([key], [{ key, token: 9, busy: true, exited: false }]);
+        assert.deepEqual(records(), [], 'a resume in the next window clears the stop');
+        host.sessionOutcomes = host.outcomesFor([source]);
+        assert.equal(host.railStatuses(now).statuses.get('Sess'), 'running', 'a resumed session reads running');
+      }
     } finally {
       vi.useRealTimers();
       kill.mockRestore();

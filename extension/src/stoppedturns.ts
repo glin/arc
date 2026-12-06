@@ -1,17 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { AgentName } from './agenthost';
+import { EXIT_GRACE_MS, type AgentName } from './agenthost';
 import { writeFileAtomically } from './atomicfile';
 import { dead } from './compactstore';
 import { runningKey } from './composerview';
 import { fileIdentityValue, supportedFileIdentity } from './filerevision';
+import { readStableRange } from './history';
+import { sameFileRevision } from './sessionreads';
 import type { FileRevision } from './transcript';
 
-// A record lives for thirty days unless its transcript changes first.
+// A record lives for thirty days unless a window clears it first.
 export const STOPPED_TURN_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 export const STOPPED_TURN_LIMIT = 1000;
 const STOPPED_TURN_BYTES = 8192;
+// The most bytes that a stopped child's own last lines can add to its transcript.
+const SHUTDOWN_BYTES = 256 * 1024;
 // A directory modification time this recent can still move within its clock tick, so the next reload lists it again.
 const SETTLE_MS = 2000;
 // The session digest and the token of a record file, and the confirmation mark of its exit file.
@@ -68,6 +72,20 @@ function parsed(value: unknown): value is StoppedTurn {
   );
 }
 
+// Whether the bytes are whole JSON lines that each carry a time at or before `until`.
+function linesUntil(bytes: Buffer, until: number): boolean {
+  const lines = bytes.toString('utf8').split('\n');
+  if (lines.pop() !== '') return false;
+  try {
+    return lines.every((line) => {
+      const timestamp = (JSON.parse(line) as { timestamp?: unknown } | null)?.timestamp;
+      return typeof timestamp === 'string' && Date.parse(timestamp) <= until;
+    });
+  } catch {
+    return false;
+  }
+}
+
 // The stops that Arc saved for its own children, shared by every window on the machine. Each record is a file named by
 // its session and its token, and a confirmation is a second file under the same token. A window writes only the files
 // of a token it created, and removes only the files of a token it read or wrote. Another window's record for the same
@@ -84,6 +102,8 @@ export class StoppedTurnStore {
   // The earliest time past which a held record expires. An unchanged directory still drops a record at that time.
   private nextExpiry = Infinity;
   private cleaned = false;
+  // The grown transcript revision that `matches` accepted for an unconfirmed record, by token. It is never saved.
+  private accepted = new Map<string, FileRevision>();
 
   constructor(
     private readonly root: string,
@@ -123,6 +143,25 @@ export class StoppedTurnStore {
     return true;
   }
 
+  // Whether the transcript at `revision` still belongs to the stop. A confirmed record needs its exact revision. The
+  // window that saved an unconfirmed record can close before the child writes its last lines. So that record also
+  // matches the same file after it grew only by lines from before the end of the child's exit grace. Undefined means that
+  // the added lines could not be read at this revision.
+  matches(record: StoppedTurn, revision: FileRevision): boolean | undefined {
+    const saved = record.revision;
+    if (sameFileRevision(saved, revision)) return true;
+    const added = revision.size - saved.size;
+    if (record.exitConfirmed || saved.dev !== revision.dev || saved.ino !== revision.ino || added <= 0) return false;
+    const accepted = this.accepted.get(record.token);
+    if (accepted && sameFileRevision(accepted, revision)) return true;
+    if (added > SHUTDOWN_BYTES) return false;
+    const bytes = readStableRange(record.file, saved.size, added, revision);
+    if (!bytes) return undefined;
+    if (!linesUntil(bytes, record.stoppedAt + EXIT_GRACE_MS)) return false;
+    this.accepted.set(record.token, revision);
+    return true;
+  }
+
   private write(file: string, record: StoppedTurn): boolean {
     try {
       // The first write of a window removes leftover temporaries. Later writes skip that directory scan.
@@ -142,11 +181,12 @@ export class StoppedTurnStore {
   }
 
   private remove(record: StoppedTurn): void {
+    this.accepted.delete(record.token);
     for (const file of [this.file(record), this.file(record, true)]) {
       try {
         fs.unlinkSync(file);
       } catch {
-        // A record that cannot be removed fails its revision check again on the next read.
+        // A record that cannot be removed fails its transcript check again on the next read.
       }
     }
   }
@@ -233,6 +273,8 @@ export class StoppedTurnStore {
       });
     this.records.clear();
     for (const [key, record] of records) this.records.set(key, record);
+    const tokens = new Set(live.map((record) => record.token));
+    for (const token of this.accepted.keys()) if (!tokens.has(token)) this.accepted.delete(token);
     this.loaded = loaded;
     this.nextExpiry = this.earliestExpiry();
     return changed;

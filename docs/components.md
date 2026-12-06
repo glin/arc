@@ -184,7 +184,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `codexreply.ts` | Codex async-question ids and the reply envelope that answers them | no |
 | `questionrecovery.ts` | Durable captured questions, exclusive origin leases, local dispositions, admission, per-question attempt settlement, and contextual answer construction | no |
 | `questionrecords.ts` | Bounded exact-source reconciliation for captured question identities, with independent read cursors | no |
-| `stoppedturns.ts` | Shared stop records for busy agent children that Arc closed, with one file per stop token, exit confirmation in a second file, and retention cleanup | no |
+| `stoppedturns.ts` | Shared stop records for busy agent children that Arc closed, with one file per stop token, exit confirmation in a second file, the transcript check of each record, and retention cleanup | no |
 | `launchpolicystore.ts` | Shared authoritative session restrictions, bounded per-session reads, atomic policy writes, and exclusive durable clear admission | no |
 | `keepalive.ts` | Keepalive loops for hosted sessions: cache fact pricing, the tick schedule, the spending limit, stop reasons, the window ports that admit and deliver a tick, and the reader input chain that ends a loop | no |
 | `apierrorresume.ts` | Claude API error classification, transcript tail reads, bounded resume plans with backoff, and the in-memory check that resumes the same session | no |

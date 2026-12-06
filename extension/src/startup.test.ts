@@ -57,7 +57,6 @@ import {
   sessionExitMatches,
   observeSessionExit,
   observeSessionRun,
-  sameFileRevision,
   sessionSourceAdmitted,
 } from './sessionreads';
 import { listingQueryError } from './domain/session-query';
@@ -6148,7 +6147,6 @@ function completeDiscoveryHarness(
     outcomesFor,
     runningKey,
     StoppedTurnStore,
-    sameFileRevision,
     replacedCatalogFiles: async () => [],
     enumerateRolloutFilesAsync,
     enumerateClaudeChildSources,
