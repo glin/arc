@@ -94,7 +94,6 @@ import {
   observeSessionRun,
   observeSessionExit,
   sessionExitMatches,
-  sameFileRevision,
   sessionSourceAdmitted,
   type HostedSessionObservation,
   type SessionRunWitness,
@@ -8353,11 +8352,11 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Reads the newest unfinished turn of a session as stopped when Arc stopped its child. The record applies while the
-  // session id has one transcript and no collision that discovery holds, that transcript keeps the recorded identity and
-  // revision, no child of this window owns the session, the child exited or its process is gone, and the turn started at
-  // or before the stop. A changed transcript clears the record. So does a session whose one transcript is another file,
-  // when the recorded file is gone or the complete catalog of the current scope lists that other file. A failed stat
-  // keeps the record for the next read.
+  // session id has one transcript and no collision that discovery holds, the store matches that transcript to the record,
+  // no child of this window owns the session, the child exited or its process is gone, and the turn started at or before
+  // the stop. A transcript that does not match clears the record. So does a session whose one transcript is another file,
+  // when the recorded file is gone or the complete catalog of the current scope lists that other file. A failed stat or
+  // read keeps the record for the next read.
   private applyStops(sessions: readonly SessionFile[], outcomes: Map<string, TurnOutcome | null>): void {
     const store = this.stopStore();
     this.appliedStops ??= new Map();
@@ -8393,8 +8392,9 @@ export class PanelProvider implements vscode.Disposable {
       }
       const revision = this.revisionOf(source);
       if (revision.size < 0) continue;
-      if (!sameFileRevision(record.revision, revision)) {
-        store.clear(record);
+      const matches = store.matches(record, revision);
+      if (!matches) {
+        if (matches === false) store.clear(record);
         continue;
       }
       const outcome = outcomes.get(source.sessionId);
