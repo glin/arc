@@ -44,6 +44,8 @@ Context and prompt-cache information help the reader choose whether to continue,
 
 Arc uses VS Code for the file tree, editor, diff viewer, terminal, theme, and platform controls. It adds a graphical agent surface inside that editor. It has no account or hosted service. Each window opens a local channel for the reader's own agents, and the channel closes with the window. Panel usage metrics stay on the machine and are internal. They have no setting or command, and they are off unless their `panel-usage` folder exists.
 
+Arc's interfaces must stay local to the machine. This boundary covers direct remote connections, tunnels, relays, and inbound webhooks. Remote access and remote control use native Claude Code or Codex features where available.
+
 Arc has no code-hosting integration for pull requests, issues, reviews, or remotes. It adds no persistent VS Code status bar UI. The panel covers the open project and its registered worktrees, not every repository on the machine or several unrelated workspaces. It opens existing worktrees but creates and deletes none.
 
 The CLI reads sessions and starts agents through the selected local window. An explicit standalone launch runs without a window and keeps its result in local files. At the reader's request, the CLI acknowledges delivered, completed turns or delivers messages to live sessions. It queues messages when the reader requests it or delivery has a temporary blocker. It sends observed agent follow-ups to sessions the requester started. It changes labels, pins, and archive membership. It asks the selected window to save its performance diagnostics.
