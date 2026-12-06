@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PerformanceObserver } from 'node:perf_hooks';
 import { buildSync } from 'esbuild';
 import { afterAll, vi } from 'vitest';
 import { tempDir } from '../src/temproot.ts';
@@ -669,8 +670,25 @@ async function hostCoverage(
   fs.utimesSync(path.dirname(source.file), settledDirectory, settledDirectory);
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(modules.BUDGET_CLOCK);
+  // The fixed clock keeps the sampler's deadline in the future without running its interval.
   const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
-  const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(vi.fn());
+  // A canceled timer keeps a Node handle while the script drives polls and omits recurring diagnostic ticks.
+  const inactiveInterval = setTimeout(() => {}, 0);
+  clearTimeout(inactiveInterval);
+  const interval = vi.spyOn(globalThis, 'setInterval').mockReturnValue(inactiveInterval);
+  // Garbage collection callbacks depend on when V8 runs them, independent of the fixture clock.
+  const observe = PerformanceObserver.prototype.observe;
+  const observer = vi
+    .spyOn(PerformanceObserver.prototype, 'observe')
+    .mockImplementation(function (this: PerformanceObserver, options) {
+      if ('type' in options && options.type === 'gc') return;
+      if ('entryTypes' in options && options.entryTypes.includes('gc')) {
+        const entryTypes = options.entryTypes.filter((type) => type !== 'gc');
+        if (entryTypes.length > 0) observe.call(this, { ...options, entryTypes });
+        return;
+      }
+      observe.call(this, options);
+    });
   const active = activate({ stubReadPasses: false, coverage: true });
   const events: HostCoverage['events'] = {};
   try {
@@ -763,6 +781,7 @@ async function hostCoverage(
     clock.mockRestore();
     hash.mockRestore();
     interval.mockRestore();
+    observer.mockRestore();
     vi.useRealTimers();
     workspace = savedWorkspace;
     for (const [name, value] of savedEnvironment) vi.stubEnv(name, value);
