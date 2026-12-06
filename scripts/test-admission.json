@@ -100,9 +100,9 @@
     "matricesSha256": "756572f654581481a2932a6a8fd6bc82c9df52d3696ae5396b59f465a617b0b1"
   },
   "extension/src/panel.layout.comments.test.ts": {
-    "reason": "Comment controls must preserve native selection, focus, and saved comment interaction. A triple-click paragraph selection must reach comment actions across a card boundary. Saved comments must retain repeated response and subagent-row anchors across recorded speed changes. Speed-only comments must retain their row through elapsed-time, figure and completion updates.",
-    "cases": 36,
-    "matricesSha256": "941b7e3b5abbdec449c4414280deffe399b67e534575e9f83027a6efed577a0a"
+    "reason": "Comment controls must preserve native selection, focus, and saved comment interaction. Selection paint and saved comment tints must preserve Markdown table structure. A triple-click paragraph selection must reach comment actions across a card boundary. Saved comments must retain repeated response and subagent-row anchors across recorded speed changes. Speed-only comments must retain their row through elapsed-time, figure and completion updates.",
+    "cases": 38,
+    "matricesSha256": "8c99a5f2ef165d1b9ad26d39acd52bd592d359c313d7324d7bddc7a698974b48"
   },
   "extension/src/panel.layout.heading.test.ts": {
     "reason": "Session headings must retain accessible controls and browser interaction across responsive states.",
