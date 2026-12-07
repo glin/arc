@@ -12,7 +12,7 @@ When a launch specifies a Codex tier, Arc starts a temporary read-only app-serve
 
 | Value          | Claude                                                            | Codex                        |
 | -------------- | ----------------------------------------------------------------- | ---------------------------- |
-| `none`         | No user or project `CLAUDE.md`, as in a launch without the flag   | Refuses                      |
+| `none`         | No user or project `CLAUDE.md`                                    | Refuses                      |
 | `project`      | The repository's files from its root down to the launch directory | Refuses                      |
 | `user,project` | The `project` files, and the user's `CLAUDE.md`                   | The default loading of Codex |
 
