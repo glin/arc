@@ -3352,6 +3352,132 @@ test('standalone launch argv preserves platform executables and explicit permiss
   }
 });
 
+function instructionFixture() {
+  const { home, args } = fixture();
+  const repo = path.join(home, 'RePo (old)');
+  const cwd = path.join(repo, 'Sub');
+  const extra = path.join(home, 'Extra [1]');
+  const config = path.join(home, 'claude');
+  for (const dir of [cwd, extra, config]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git'), 'gitdir: elsewhere\n');
+  fs.writeFileSync(path.join(repo, 'CLAUDE.md'), 'Root rule.');
+  const user = path.join(config, 'CLAUDE.md');
+  fs.writeFileSync(user, 'User rule ✓.');
+  const env = {
+    CLAUDE_BIN: process.execPath,
+    CODEX_BIN: process.execPath,
+    CLAUDE_CONFIG_DIR: config,
+    ARC_PROJECTS_ROOT: path.join(home, 'projects'),
+    CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: 'inherited',
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  };
+  const base = args.map((value, index) => (index === args.indexOf('--cwd') + 1 ? cwd : value));
+  const claude = [...withProvider(base, 'claude'), '--add-dir', extra, '--read-only'];
+  return { home, repo, cwd, extra, user, env, claude, codex: [...base, '--read-only'] };
+}
+const valuesAfter = (args: string[], flag: string) =>
+  args.flatMap((value, index) => (args[index - 1] === flag ? [value] : []));
+
+test('instruction selection keeps Claude settings isolated in every mode', () => {
+  const { repo, cwd, extra, user, env, claude } = instructionFixture();
+  const loader = 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD';
+  for (const mode of ['none', 'project', 'user,project']) {
+    const { options, env: launched } = parseRun([...claude, '--instructions', mode], env);
+    assert.deepEqual(valuesAfter(options.args, '--setting-sources'), ['']);
+    assert.ok(options.args.includes('--strict-mcp-config'));
+    const settings = JSON.parse(valuesAfter(options.args, '--settings')[0]);
+    assert.equal(settings.disableAllHooks, true);
+    const none = mode === 'none';
+    assert.deepEqual(valuesAfter(options.args, '--add-dir'), none ? [extra] : [repo, cwd, extra]);
+    assert.deepEqual(valuesAfter(options.args, '--append-system-prompt-file'), mode === 'user,project' ? [user] : []);
+    assert.equal(launched[loader], none ? undefined : '1');
+    assert.equal(launched.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
+    if (none) assert.equal(settings.claudeMdExcludes, undefined);
+    else {
+      const slashed = extra.replaceAll('\\', '/').replace('[1]', '?1?');
+      assert.ok(settings.claudeMdExcludes.includes(user.replaceAll('\\', '/')), 'the user file is no project file');
+      for (const file of ['CLAUDE.md', '.claude/CLAUDE.md', '.claude/rules/**'])
+        assert.ok(settings.claudeMdExcludes.includes(`${slashed}/${file}`), file);
+      assert.ok(!settings.claudeMdExcludes.some((file: string) => file.includes('RePo')));
+    }
+  }
+});
+
+test('an omitted instruction selection leaves read-only launches unchanged', () => {
+  const { extra, env, claude, codex } = instructionFixture();
+  const parsed = parseRun(claude, env);
+  assert.equal(parsed.instructions, null);
+  assert.deepEqual(valuesAfter(parsed.options.args, '--settings'), ['{"disableAllHooks":true}']);
+  assert.deepEqual(valuesAfter(parsed.options.args, '--add-dir'), [extra]);
+  assert.equal(parsed.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, 'inherited');
+  assert.equal(parsed.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
+  assert.deepEqual(
+    parseRun([...codex, '--name', 'seat', '--instructions', 'user,project'], env).options,
+    parseRun([...codex, '--name', 'seat'], env).options,
+  );
+});
+
+test('instruction selection refuses unsupported launches', () => {
+  const { env, claude, codex } = instructionFixture();
+  const writable = claude.filter((value) => value !== '--read-only');
+  for (const [args, mode, message] of [
+    [claude, 'user', 'Choose --instructions none, project, or user,project.'],
+    [writable, 'project', '--instructions requires --read-only.'],
+    [codex, 'none', 'Codex launches support only --instructions user,project.'],
+    [codex, 'project', 'Codex launches support only --instructions user,project.'],
+  ] as const)
+    assert.throws(() => parseRun([...args, '--instructions', mode], env), { message });
+});
+
+test.each(['recorded', 'empty', 'unrecorded', 'ended', 'malformed', 'malformed none'] as const)(
+  'launch JSON reports the instruction files Claude loaded with a %s list',
+  async (state) => {
+    const { home, repo, user, env, claude } = instructionFixture();
+    const receipts = new DispatchReceipts(home);
+    const reserved = vi.spyOn(receipts, 'reserve');
+    const child = new ChildProcess();
+    vi.spyOn(child, 'unref').mockImplementation(() => {});
+    const loaded = path.join(repo, 'CLAUDE.md');
+    const memory = path.join(home, 'MEMORY.md');
+    vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      const launch = reserved.mock.results.at(-1)!.value;
+      const { cwd, sessionHint } = launch.standalone;
+      const file = path.join(env.ARC_PROJECTS_ROOT, projectSlug(cwd), `${sessionHint}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const files = [
+        { type: 'Project', path: loaded, content: 'Root rule ✓.' },
+        { type: 'AutoMem', path: memory, content: 'Memory.' },
+      ];
+      const rows = [
+        { type: 'user' },
+        ...(state === 'recorded' || state === 'ended' ? [{ attachment: { type: 'instructions', files } }] : []),
+        ...(state.startsWith('malformed') ? [{ attachment: { type: 'instructions' } }] : []),
+        ...(state === 'ended' ? [] : [{ attachment: { type: 'prompt_snapshot' } }]),
+      ];
+      fs.writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+      if (state === 'ended') publishAvailable(receipts, launch.launchId, 'failed', 'Stopped.');
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    });
+    const mode = state === 'empty' || state === 'malformed none' ? 'none' : 'user,project';
+    const result = JSON.parse(await runStandalone([...claude, '--instructions', mode], 'arc.cjs', { receipts, env }));
+    assert.equal(result.state, 'starting');
+    assert.deepEqual(result.instructions, {
+      mode,
+      files:
+        state === 'recorded'
+          ? [
+              { scope: 'user', path: user, bytes: Buffer.byteLength('User rule ✓.') },
+              { scope: 'project', path: loaded, bytes: Buffer.byteLength('Root rule ✓.') },
+              { scope: 'memory', path: memory, bytes: 7 },
+            ]
+          : state === 'empty'
+            ? []
+            : null,
+    });
+  },
+);
+
 test('standalone configured Codex npm shims retain native package environment', () => {
   const { home, args } = fixture();
   const bin = 'D:\\MiXeD Tools\\npm';

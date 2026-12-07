@@ -1797,6 +1797,7 @@ test('provider command help exposes only applicable options and preserves saved 
       assert.equal(flags.includes('--service-tier'), provider === 'codex');
       assert.equal(flags.includes('--cache-lifetime'), provider === 'claude');
       assert.equal(flags.includes('--read-tool'), provider === 'claude');
+      assert.equal(flags.includes('--instructions'), verb === 'run');
       assert.ok(!flags.includes('--provider'));
       assert.ok(!flags.includes('--setup'));
     }

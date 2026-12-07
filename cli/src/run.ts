@@ -22,6 +22,14 @@ import {
 import { claudeLaunch, codexLaunch, type Machine } from '../../extension/src/composerview.ts';
 import { DispatchReceipts, type StandaloneOptions } from '../../extension/src/dispatchreceipts.ts';
 import { LAUNCH_ENV_NAMES, checkCodexServiceTier, childEnv, unstartable } from '../../extension/src/agenthost.ts';
+import { projectSlug } from '../../extension/src/transcript.ts';
+import {
+  applyClaudeInstructionEnv,
+  claudeInstructions,
+  instructionRefusal,
+  loadedClaudeInstructions,
+  type InstructionMode,
+} from './instructions.ts';
 import {
   waitStandalone,
   waitStandaloneIdentity,
@@ -31,6 +39,9 @@ import {
   standaloneContext,
   standaloneEnvironment,
 } from './standalone.ts';
+
+// Claude records its instruction files within seconds of its start. A slower start reports no files.
+const INSTRUCTION_WAIT_MS = 30_000;
 
 export function parseRun(args: string[], env = process.env, platform = process.platform) {
   const [provider, ...remaining] = args;
@@ -56,6 +67,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     '--notify-thread',
     '--cache-lifetime',
     '--service-tier',
+    '--instructions',
   ];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -91,6 +103,10 @@ export function parseRun(args: string[], env = process.env, platform = process.p
   const cacheLifetime = values.get('--cache-lifetime') as RequestedCacheLifetime | undefined;
   const lifetimeRefusal = cacheLifetime === undefined ? null : cacheLifetimeRefusal(cacheLifetime, provider);
   if (lifetimeRefusal) throw new Error(lifetimeRefusal);
+  const instructionMode = values.get('--instructions') as InstructionMode | undefined;
+  const instructionProblem =
+    instructionMode === undefined ? null : instructionRefusal(instructionMode, provider, flags.has('--read-only'));
+  if (instructionProblem) throw new Error(instructionProblem);
   const cwd = path.resolve(required('--cwd'));
   const context = standaloneContext(env, cwd);
   const selectedEnv = { ...env };
@@ -122,6 +138,16 @@ export function parseRun(args: string[], env = process.env, platform = process.p
   const addDirs = dirs.map((dir) => path.resolve(cwd, dir));
   for (const dir of [cwd, ...addDirs])
     if (!fs.statSync(dir).isDirectory()) throw new Error(`The launch directory is unavailable: ${dir}`);
+  const instructions =
+    provider === 'claude' && instructionMode !== undefined
+      ? claudeInstructions(
+          instructionMode,
+          cwd,
+          addDirs,
+          context.CLAUDE_CONFIG_DIR ??
+            path.join(context[platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), '.claude'),
+        )
+      : null;
   const prompt = readPromptFile(required('--prompt-file'));
   if (!prompt.trim()) throw new Error('Supply a nonempty prompt.');
   const permission = values.get('--permissions') ?? '';
@@ -190,7 +216,13 @@ export function parseRun(args: string[], env = process.env, platform = process.p
               ]
             : [
                 '-p',
-                ...claudeReadOnlyArgs(policy!, model, claudeReadOnlyMcp(policy!, cwd, selectedEnv)),
+                ...claudeReadOnlyArgs(
+                  policy!,
+                  model,
+                  claudeReadOnlyMcp(policy!, cwd, selectedEnv),
+                  instructions?.excludes,
+                ),
+                ...(instructions?.userFile ? ['--append-system-prompt-file', instructions.userFile.path] : []),
                 '--output-format',
                 'json',
                 '--session-id',
@@ -221,7 +253,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
   const options: StandaloneOptions = {
     provider,
     command,
-    args: [...leading, ...argv, ...addDirs.flatMap((dir) => ['--add-dir', dir])],
+    args: [...leading, ...argv, ...[...(instructions?.dirs ?? []), ...addDirs].flatMap((dir) => ['--add-dir', dir])],
     cwd,
     model,
     effort,
@@ -254,6 +286,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     for (const key of Object.keys(launchEnv)) if (key.toUpperCase() === CACHE_TTL_ENV) delete launchEnv[key];
     launchEnv[CACHE_TTL_ENV] = lifetime;
   }
+  if (instructions) applyClaudeInstructionEnv(launchEnv, instructionMode!);
   options.env = standaloneContext(launchEnv, cwd);
   return {
     options,
@@ -271,6 +304,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     attach: flags.has('--attach'),
     arcDispatch: flags.has('--arc-dispatch'),
     env: launchEnv,
+    instructions: instructionMode === undefined ? null : { mode: instructionMode, claude: instructions },
   };
 }
 
@@ -375,12 +409,24 @@ export async function runStandalone(
     fs.closeSync(output);
   }
   const deadline = Date.now() + 110_000;
+  const { env: launchContext, sessionHint, cwd } = parsed.options;
+  const instructions = parsed.instructions && {
+    mode: parsed.instructions.mode,
+    files: parsed.instructions.claude
+      ? await loadedClaudeInstructions(
+          path.join(launchContext!.ARC_PROJECTS_ROOT!, projectSlug(cwd), `${sessionHint}.jsonl`),
+          parsed.instructions.claude,
+          () => receipts.latest(launch.launchId) !== null,
+          INSTRUCTION_WAIT_MS,
+        )
+      : null,
+  };
   const sessionId =
     parsed.arcDispatch && !(parsed.attach && parsed.options.provider === 'codex')
       ? await waitStandaloneIdentity(receipts, launch.launchId, deadline - Date.now())
       : null;
-  const json = JSON.stringify(
-    parsed.completion === 'wait'
+  const json = JSON.stringify({
+    ...(parsed.completion === 'wait'
       ? await waitStandalone(receipts, launch.launchId, Math.max(0, deadline - Date.now()))
       : {
           launchId: launch.launchId,
@@ -388,8 +434,9 @@ export async function runStandalone(
           state: 'starting',
           completion: launch.completion,
           origin: launch.origin,
-        },
-  );
+        }),
+    ...(instructions ? { instructions } : {}),
+  });
   if (!parsed.arcDispatch || !sessionId) return json;
   return `${json}\nARC_DISPATCH_SESSION=${JSON.stringify({
     agent: parsed.options.provider,
