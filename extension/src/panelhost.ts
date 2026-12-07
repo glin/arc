@@ -48,12 +48,7 @@ import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
 import { savedResponseRates, retainResponseRate, responseRateForTurn } from './outputrate';
 import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
 import { createPanelVisibility } from './panelvisibility';
-import {
-  SESSION_UNREAD_CALLER_UNAVAILABLE,
-  SESSION_UNREAD_REFUSAL,
-  type SessionUnreadSnapshot,
-  type WindowState,
-} from './sessionrequests';
+import { SESSION_UNREAD_CALLER_UNAVAILABLE, type SessionUnreadSnapshot, type WindowState } from './sessionrequests';
 import {
   archiveRefusal,
   guardedPromptRefusal,
@@ -3975,10 +3970,7 @@ export class PanelProvider implements vscode.Disposable {
   ): unknown {
     const caller =
       request.method === 'session-unread' && request.params.token && sessionForToken?.(request.params.token);
-    if (request.method === 'session-unread') {
-      if (!request.params.token) throw new Error(SESSION_UNREAD_REFUSAL);
-      if (!caller) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
-    }
+    if (request.method === 'session-unread' && !caller) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
     const scopeKey = (): string | null => this.readScopeKey();
     const before = scopeKey();
     if (before === null) throw new Error('The repository scope is still loading. Retry the command.');

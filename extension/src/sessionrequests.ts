@@ -1276,7 +1276,6 @@ export async function requestWindow(
   guardedStart = false,
 ): Promise<unknown> {
   if (method === 'read' && !requestId) throw new Error('Marking read requires an explicit request ID.');
-  if (method === 'session-unread' && !selector) throw new Error(SESSION_UNREAD_REFUSAL);
   if (!selector && (method.startsWith('compact-') || method === 'dispatch' || method === 'performance-capture'))
     throw new Error('Select an Arc window with --window.');
   const automatic = !selector && integratedTerminal();

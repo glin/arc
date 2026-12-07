@@ -63,8 +63,6 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
     if (!opened.isFile() || stat.dev !== source.dev || stat.ino !== source.ino)
       throw new Error('The session file was replaced. Retry after session discovery.');
     if (stat.size < 0) throw new Error('The session file is too large to read.');
-    if (!Number.isSafeInteger(source.size) || source.size < 0)
-      throw new Error('Update and reload this Arc window to read unread responses.');
     if (stat.size < source.size) throw new Error('The session file was truncated. Retry the command.');
 
     const options = { maxTurns: Number.MAX_SAFE_INTEGER };

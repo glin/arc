@@ -41,7 +41,7 @@ arc sessions --query 'label:Review -is:archived' --window WINDOW_ID --json
 arc session SESSION_ID --turns 5 --window WINDOW_ID --json
 ```
 
-An agent running in Arc can read unread responses with `arc session --unread`. See [unread responses](cli-reference.md#unread-responses) for scope, result fields, and source limits.
+An agent running in Arc can read unread responses with `arc session --unread` only through the window that launched the agent. See [unread responses](cli-reference.md#unread-responses) for scope, result fields, and source limits.
 
 `sessions` prints one page of readable rows by default. `session` prints delivered prompts and responses. Use `--json` for fields and receipts. Follow `next` with `--cursor`, retaining the window, query, and limit:
 

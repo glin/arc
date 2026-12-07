@@ -12,7 +12,7 @@ Use the following command when the reader names another session in the same wind
 arc session SESSION_ID --unread --json
 ```
 
-If Arc refuses because you are outside Arc, summarize the current conversation without calling it unread. If Arc asks you to omit `--window`, retry without it. If Arc cannot find your launch session, report the refusal.
+If Arc refuses because you are outside Arc, summarize the current conversation without calling it unread. If Arc asks you to omit `--window`, retry without it. For any other refusal, report it and do not answer from the current conversation.
 
 Compare the received turns and responses with `turnCount` and `responseCount`. If the harness cuts the output short, read byte ranges through a pipe. Both commands read to the end and keep UTF-8 characters intact.
 
@@ -20,7 +20,7 @@ In a POSIX shell or Git Bash:
 
 ```sh
 arc_range() {
-  arc session --unread --json |
+  arc session ${3:+"$3"} --unread --json |
     LC_ALL=C awk -v first="$1" -v after="$2" '
       function boundary(n) {
         while (substr(line, n, 1) ~ /[\200-\277]/) n++
@@ -35,14 +35,17 @@ arc_range() {
 }
 arc_range 0 16384
 arc_range 16384 32768
+arc_range 0 16384 SESSION_ID
 ```
 
 In Windows PowerShell 5.1:
 
 ```powershell
-function Read-ArcRange([int]$First, [int]$After) {
+function Read-ArcRange([int]$First, [int]$After, [string]$SessionId) {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    arc session --unread --json | ForEach-Object {
+    $sessionArgs = @()
+    if ($SessionId) { $sessionArgs += $SessionId }
+    arc session @sessionArgs --unread --json | ForEach-Object {
         $bytes = [Text.Encoding]::UTF8.GetBytes($_ + "`n")
         $start = [Math]::Min($First, $bytes.Length)
         $end = [Math]::Min($After, $bytes.Length)
@@ -53,6 +56,7 @@ function Read-ArcRange([int]$First, [int]$After) {
 }
 Read-ArcRange 0 16384
 Read-ArcRange 16384 32768
+Read-ArcRange 0 16384 SESSION_ID
 ```
 
 Keep the same session selection. Use the previous range's end as the next start. Continue until you reach the closing JSON and account for both counts. Repeat the first range at the end because each range reads the current marks again. Start again if either count changed.
