@@ -2291,8 +2291,8 @@ test(
       const group = page.locator('#list .turn .actrow.run');
       assert.equal(
         (await group.textContent())?.replace(/\s+/g, ' ').trim(),
-        '▸6 tool calls · 2 failed · 6 run',
-        'the rendered failure count lost its literal separator',
+        '▸6 tool calls, 2 failed 6 run',
+        'the rendered failure count lost its comma or the gap before the tool mix',
       );
       assert.equal(
         await group.locator('.actglyph').textContent(),
