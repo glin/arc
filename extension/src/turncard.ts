@@ -5359,6 +5359,10 @@ export function commitRowsOf(turn: Turn, now: number = Date.now(), folders: read
   return { commits, landings, rows: [...commits, ...landings].sort((a, b) => a.at - b.at) };
 }
 
+export function turnDelegationText(turn: Pick<Turn, 'delegation'>): string {
+  return turn.delegation?.text || '';
+}
+
 export function toCard(
   turn: Turn,
   isLatest: boolean,
@@ -5523,7 +5527,7 @@ export function toCard(
     headline,
     ...(headlineHtml ? { headlineHtml } : {}),
     prompt: turn.prompt,
-    delegation: turn.delegation?.text || '',
+    delegation: turnDelegationText(turn),
     promptHeading:
       turn.origin === 'scheduled'
         ? 'Scheduled wake'

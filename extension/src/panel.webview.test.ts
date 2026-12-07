@@ -3381,7 +3381,7 @@ import {
 } from './codex.ts';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert';
-import { parseSessionRequest } from './sessionrequests.ts';
+import { parseSessionRequest, SESSION_REQUEST_VERSION, type SessionRequest } from './sessionrequests.ts';
 import {
   ARCHIVE_COMPLETION_UNAVAILABLE,
   GUARDED_SEND_REASONS,
@@ -4476,15 +4476,25 @@ function hostReadReceiptFixture(agent: 'claude' | 'codex' = 'codex') {
 }
 
 const unreadToken = 'b'.repeat(32);
-const unreadRequest = { method: 'session-unread', requester: null, params: { token: unreadToken } };
-const unreadCaller = (token: string) => (token === unreadToken ? 'worker' : undefined);
+const unreadRequest: SessionRequest = {
+  id: 'unread',
+  version: SESSION_REQUEST_VERSION,
+  token: 'test-channel',
+  method: 'session-unread',
+  requester: null,
+  params: { token: unreadToken },
+};
+const unreadCaller = (token: string) => (token === unreadToken ? { provider: 'codex', sessionId: 'worker' } : null);
 
 test('unread window requests refuse missing, invented, ended, and replaced launch tokens', () => {
-  const { provider } = hostReadReceiptFixture();
+  const { provider, source } = hostReadReceiptFixture();
   let exited = false;
+  let agent: 'codex' | 'claude' = 'codex';
   const child: CompactChild = {
     key: 'worker',
-    agent: 'codex',
+    get agent() {
+      return agent;
+    },
     state: () => ({ sessionId: 'worker', exited, busy: false, ready: true, asks: [] }),
     compactionUnresolved: () => false,
     compact: async () => {},
@@ -4494,21 +4504,111 @@ test('unread window requests refuse missing, invented, ended, and replaced launc
     find: () => current,
     findToken: (token: string) => (token === unreadToken ? child : null),
   };
-  const read = (params: { token?: string; sessionId?: string }) =>
-    provider.readSessionRequest(
-      { ...unreadRequest, params },
-      (token: string) => currentTokenChild(children, token)?.sessionId,
-    );
+  let handler!: (request: SessionRequest) => { source: typeof source };
+  const channel = {
+    setUnreadHandler(read: typeof handler) {
+      handler = read;
+    },
+  };
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const registration = statementFrom(extensionSource, extensionSource.indexOf('channel.setUnreadHandler('));
+  new Function('channel', 'panel', 'children', 'currentTokenChild', registration)(
+    channel,
+    provider,
+    children,
+    currentTokenChild,
+  );
+  const read = (params: { token?: string; sessionId?: string }) => handler({ ...unreadRequest, params });
 
   assert.equal(read({ token: unreadToken }).source.sessionId, 'worker');
+  agent = 'claude';
+  assert.throws(() => read({ token: unreadToken }), /session ID is unknown/);
+  assert.equal(read({ token: unreadToken, sessionId: 'worker' }).source.agent, 'codex');
+  agent = 'codex';
   assert.throws(() => read({ token: unreadToken, sessionId: 'unknown' }), /session ID is unknown/);
   assert.throws(() => read({}), /only to an agent running in Arc/);
-  assert.throws(() => read({ token: 'e'.repeat(32) }), /only to an agent running in Arc/);
+  assert.throws(() => read({ token: 'e'.repeat(32) }), /cannot find the agent session/);
   exited = true;
-  assert.throws(() => read({ token: unreadToken }), /only to an agent running in Arc/);
+  assert.throws(() => read({ token: unreadToken }), /cannot find the agent session/);
   exited = false;
   current = { ...child };
-  assert.throws(() => read({ token: unreadToken }), /only to an agent running in Arc/);
+  assert.throws(() => read({ token: unreadToken }), /cannot find the agent session/);
+});
+
+test('unread window replies carry the watermark, applied stop, and admitted child source', async () => {
+  const f = hostReadReceiptFixture('claude');
+  const child = { childTranscript: true, parentSessionId: 'parent' };
+  Object.assign(f.source, child);
+  f.provider.appliedStops = new Map([[runningKey('claude', 'worker'), 30]]);
+  const read = () => f.provider.readSessionRequest(unreadRequest, () => ({ provider: 'claude', sessionId: 'worker' }));
+  const target = f.provider.cards[0];
+  const readerMark = (sequence: number, change: object, card = target) =>
+    f.provider.readerRead(
+      { id: `${f.pageId}:${sequence}`, observedRevision: sequence - 1, target: card, ...change },
+      f.host,
+    );
+  const initial = read();
+  assert.equal(initial.readTo, undefined);
+  assert.equal(initial.stoppedAt, 30);
+  assert.equal(initial.source.size, f.source.size);
+  assert.equal(initial.source.childTranscript, child.childTranscript);
+  assert.equal(initial.source.parentSessionId, child.parentSessionId);
+  await readerMark(1, { action: 'turn', read: true });
+  await readerMark(2, { action: 'session', newestAt: 10, read: true });
+  f.provider.cards.push({ ...target, startedAt: 20, key: 'worker:20' });
+  f.provider.windows.set('worker', { starts: [10, 20], whole: false });
+  await readerMark(3, { action: 'turn', read: true }, f.provider.cards[1]);
+  const marked = read();
+  assert.equal(marked.readTo, 10);
+  assert.deepEqual(marked.read, [20]);
+  await readerMark(4, { action: 'session', newestAt: 20, read: false });
+  const unread = read();
+  assert.equal(unread.readTo, 0);
+  assert.deepEqual(unread.read, []);
+});
+
+test('sending a prompt with the panel hidden preserves earlier unread turns', async () => {
+  const f = hostReadReceiptFixture();
+  const { provider, host } = f;
+  const { provider: promptFixture } = queueRecoveryProvider();
+  Object.assign(provider, { ...promptFixture, ...provider });
+  const session = f.source.sessionId;
+  const delivered: string[] = [];
+  Object.assign(host, { webview: {}, visible: () => false });
+  Object.assign(provider, {
+    panelVisibility: { current: () => ({ type: 'visibility', visible: false }) },
+    hostSessions: new Map([[host, session]]),
+    stateFor: () => ({ ...COMPOSER_STATE, sessionId: session, agent: f.source.agent }),
+    flushAgentQueue() {},
+    onSendPrompt: async (_agent: string, _target: string, _cwd: string, prompt: { text: string }) => {
+      delivered.push(prompt.text);
+      return { delivered: true, reason: '', session };
+    },
+  });
+  await provider.readerRead(
+    { id: `${f.pageId}:1`, observedRevision: 0, action: 'turn', target: provider.cards[0], read: true },
+    host,
+  );
+  const read = () => provider.readSessionRequest(unreadRequest, unreadCaller);
+  const before = read();
+  assert.deepEqual(before.read, [10]);
+  assert.equal(before.readTo, undefined);
+  const text = 'Continue with the next step.';
+  await provider.onMessage(
+    {
+      type: 'sendPrompt',
+      session,
+      text,
+      revision: 1,
+      attempt: { id: 'hidden-send-1', order: 1, source: session, revision: 1, text },
+    },
+    host,
+  );
+  await vi.waitFor(() => {
+    assert.deepEqual(delivered, [text]);
+    assert.equal(provider.readerDeliveries.size, 0);
+  });
+  assert.deepEqual(read(), before);
 });
 
 test('unread window replies use accepted reader marks across a rejected preference reset', async () => {

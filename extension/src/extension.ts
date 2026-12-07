@@ -824,7 +824,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       findToken: (token: string) => host.findByToken(token),
     };
     channel.setUnreadHandler((request) =>
-      panel.readSessionRequest(request, (token) => currentTokenChild(children, token)?.sessionId),
+      panel.readSessionRequest(request, (token) => currentTokenChild(children, token)),
     );
     const owner = new CompactHost<AgentSession>(
       activation,

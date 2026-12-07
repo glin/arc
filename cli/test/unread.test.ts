@@ -9,7 +9,7 @@ import * as requests from '../../extension/src/sessionrequests.ts';
 import { exactFileRevision } from '../../extension/src/sessionreads.ts';
 import { tempDir } from '../../extension/src/temproot.ts';
 import { revisionOf } from '../../extension/src/transcript.ts';
-import { TURN_QUIET_MS } from '../../extension/src/turncard.ts';
+import { toCard, TURN_QUIET_MS } from '../../extension/src/turncard.ts';
 import { claudeLoopWake } from '../../extension/src/turnfixtures.ts';
 import { runSessions } from '../src/sessions.ts';
 
@@ -113,9 +113,9 @@ function fixture(agent: 'claude' | 'codex', records: (cwd: string) => unknown[],
   const body = jsonl(records(cwd));
   fs.writeFileSync(file, compress ? compress(body) : body);
   const stat = fs.statSync(file, { bigint: true });
-  const { dev, ino } = revisionOf(stat);
+  const { dev, ino, size } = revisionOf(stat);
   const snapshot: requests.SessionUnreadSnapshot = {
-    source: { file, agent, sessionId, cwd, dev, ino },
+    source: { file, agent, sessionId, cwd, dev, ino, size },
     roots: [cwd],
     revision: exactFileRevision(stat),
     since: 0,
@@ -172,11 +172,21 @@ test.each(['claude', 'codex'] as const)(
       json.turns.flatMap((turn) => turn.responses),
     );
     assert.deepEqual(request.mock.calls, [
-      ['session-unread', { sessionId: undefined, token }, undefined],
+      ['session-unread', { sessionId: undefined, token }, windowId],
       ['session-unread', { sessionId, token }, windowId],
     ]);
   },
 );
+
+test('plain unread keeps the middle of an answer larger than 1 MiB', async () => {
+  const middle = 'Middle of the recorded answer';
+  const answer = 'x'.repeat(768 * 1024) + middle + 'y'.repeat(768 * 1024);
+  const { snapshot } = fixture('claude', (cwd) => [claudePrompt(cwd, 1), claudeAnswer(1, answer)]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  const [response] = (await output()).turns[0].responses;
+  assert.ok(response.includes(middle));
+  assert.equal(response.length, answer.length);
+});
 
 test.skipIf(!encode)('compressed unread reads 60 turns when the file name supplies the session ID', async () => {
   const { snapshot } = fixture(
@@ -273,16 +283,23 @@ test.each(['claude', 'codex'] as const)(
         ? [claudePrompt(cwd, 1), claudeAnswer(1, 'unfinished', 4, '')]
         : [codexOpening(cwd), ...codexPrompt(1), codexAnswer('unfinished', 4)],
     );
-    vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+    const request = vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
     const statuses = async () => (await output()).turns.map((turn) => turn.status);
     assert.deepEqual(await statuses(), []);
     snapshot.stoppedAt = Date.parse(at(5));
     assert.deepEqual(await statuses(), ['stopped']);
+    const initial = fs.readFileSync(file);
+    request.mockImplementationOnce(async () => {
+      const next = agent === 'claude' ? claudeAnswer(1, 'still running', 6, '') : codexAnswer('still running', 6);
+      fs.appendFileSync(file, jsonl([next]));
+      return snapshot;
+    });
+    assert.deepEqual(await statuses(), []);
+    fs.writeFileSync(file, initial);
     delete snapshot.stoppedAt;
     vi.setSystemTime(Date.parse(at(4)) + TURN_QUIET_MS + 1);
     assert.deepEqual(await statuses(), ['stopped']);
     vi.setSystemTime(clock + 5 * 60_000);
-    const initial = fs.readFileSync(file);
     const interrupted =
       agent === 'claude'
         ? {
@@ -331,12 +348,17 @@ async function afterOpen(change: () => void) {
   });
 }
 
-test('plain unread stops at the size at open and refuses a replacement before open', async () => {
+test('plain unread stops at the size at open and refuses truncation or replacement before open', async () => {
   const { file, cwd, snapshot } = fixture('claude', (root) => claudeTurn(root, 1));
-  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  const request = vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
   await afterOpen(() => fs.appendFileSync(file, jsonl(claudeTurn(cwd, 2))));
   assert.equal((await output()).turnCount, 1);
   assert.equal((await output()).turnCount, 2);
+  request.mockImplementationOnce(async () => {
+    fs.truncateSync(file, jsonl([claudePrompt(cwd, 1)]).length);
+    return snapshot;
+  });
+  await assert.rejects(output(), /session file was truncated/);
   fs.renameSync(file, file + '.previous');
   fs.writeFileSync(file, jsonl(claudeTurn(cwd, 3)));
   await assert.rejects(output(), /session file was replaced/);
@@ -351,6 +373,7 @@ test.skipIf(!encode)(
     await afterOpen(() => fs.appendFileSync(file, encode!(jsonl(codexTurn(2)))));
     await assert.rejects(output(), /compressed session file changed/);
     fs.writeFileSync(file, initial.subarray(0, initial.length - 1));
+    snapshot.source.size = initial.length - 1;
     await assert.rejects(output(), /compressed session file is incomplete or damaged/);
     fs.writeFileSync(file, initial);
     runtime.decoder = false;
@@ -376,47 +399,98 @@ test('Claude unread qualifies the child opening after unrelated records and reje
   );
   fs.writeFileSync(
     file,
-    jsonl(
-      claudeTurn(path.join(cwd, '..', 'other-root'), 1).map((row) => ({
+    jsonl([
+      { type: 'file-history-snapshot', timestamp: at(0) },
+      ...claudeTurn(cwd + '-foreign-repository', 1).map((row) => ({
         ...row,
         sessionId: parentSessionId,
         isSidechain: true,
       })),
-    ),
+    ]),
   );
   await assert.rejects(output(), /no longer matches this repository scope/);
 });
 
-test('unread Codex fork history matches the complete card history', async () => {
-  const { file, snapshot } = fixture('codex', (cwd) => [
-    codexOpening(cwd, { forked_from_id: 'parent' }, 150),
-    ...Array.from({ length: 50 }, (_, n) => codexTurn(n + 1, n * 3)),
-    ...codexTurn(51, 151),
-    ...codexTurn(52, 154),
+test('unread Codex fork history matches the cards after delayed copied-turn classification', async () => {
+  const { file, cwd, snapshot } = fixture('codex', (root) => [
+    codexOpening(root, { forked_from_id: 'parent' }, 10),
+    event('task_started', 1, { turn_id: 'prompt-0', started_at: clock + 1000 }),
+    ...codexTurn(0, 1).slice(1),
+    ...codexTurn(1, 11),
+    ...Array.from({ length: 50 }, (_, n) => codexTurn(n + 2, 15 + n * 3)).flat(),
   ]);
   vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
-  const panelTurns = readCodexSession(file, sessionId, {
-    tailBytes: fs.statSync(file).size,
-    maxTurns: Number.MAX_SAFE_INTEGER,
-  }).turns;
-  assert.deepEqual(
-    panelTurns.map((turn) => turn.prompt),
-    ['prompt 51', 'prompt 52'],
+  const cards = () =>
+    readCodexSession(file, sessionId, {
+      tailBytes: fs.statSync(file).size,
+      maxTurns: Number.MAX_SAFE_INTEGER,
+    }).turns.map((turn) => ({ prompt: turn.prompt, responses: [turn.summary] }));
+  assert.equal(cards()[0].prompt, 'prompt 1');
+  fs.appendFileSync(
+    file,
+    jsonl([
+      {
+        type: 'turn_context',
+        timestamp: at(165),
+        payload: { turn_id: 'prompt-1', cwd, model: 'gpt-6.2-sol', current_date: '2026-09-03' },
+      },
+    ]),
   );
+  const panelTurns = cards();
+  assert.equal(panelTurns.length, 50);
+  assert.equal(panelTurns[0].prompt, 'prompt 2');
   assert.deepEqual(
-    (await output()).turns.map((turn) => turn.prompt),
-    panelTurns.map((turn) => turn.prompt),
+    (await output()).turns.map(({ prompt, responses }) => ({ prompt, responses })),
+    panelTurns,
   );
 });
 
-test('unread reports access denial and rejects incompatible flags and missing tokens', async () => {
+test('unread Codex returns the assignment shown on a delegated turn card', async () => {
+  const task = '/root/review';
+  const assignment = 'Read the change and report the result.';
+  const { file, snapshot } = fixture('codex', (cwd) => [
+    codexOpening(cwd, { parent_thread_id: 'parent', thread_source: 'subagent', agent_path: task }),
+    event('task_started', 1, { turn_id: 'delegated' }),
+    {
+      type: 'response_item',
+      timestamp: at(2),
+      payload: {
+        type: 'agent_message',
+        author: '/root',
+        recipient: task,
+        content: [
+          {
+            type: 'input_text',
+            text: `Message Type: NEW_TASK\nTask name: ${task}\nSender: /root\nPayload:\n${assignment}`,
+          },
+        ],
+      },
+    },
+    event('task_complete', 3, { turn_id: 'delegated', last_agent_message: 'Review complete.' }),
+  ]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  const [turn] = readCodexSession(file, sessionId).turns;
+  const card = toCard(turn, true);
+  assert.equal(card.prompt, '');
+  assert.equal(card.delegation, assignment);
+  assert.deepEqual(
+    (await output()).turns.map((turn) => turn.prompt),
+    [card.delegation],
+  );
+});
+
+test('unread reports access denial and refuses requests outside the launch window before connecting', async () => {
   const { snapshot } = fixture('claude', (cwd) => claudeTurn(cwd, 1));
   const request = vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
   await assert.rejects(runSessions('session', ['--unread', '--turns', '1']), /Use --unread without --turns/);
   vi.stubEnv('ARC_SESSION_NONCE', undefined);
   await assert.rejects(output(), /only to an agent running in Arc/);
-  assert.equal(request.mock.calls.length, 0);
   vi.stubEnv('ARC_SESSION_NONCE', token);
+  vi.stubEnv('ARC_WINDOW', undefined);
+  await assert.rejects(runSessions('session', ['--unread', '--window', windowId]), /only to an agent running in Arc/);
+  vi.stubEnv('ARC_WINDOW', windowId);
+  await assert.rejects(runSessions('session', ['--unread', '--window', 'other-window']), /Omit --window/);
+  assert.equal(request.mock.calls.length, 0);
   vi.mocked(files.open).mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
   await assert.rejects(output(), /Cannot open the session file \(EACCES\)/);
 });

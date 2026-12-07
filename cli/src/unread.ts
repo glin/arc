@@ -1,5 +1,4 @@
 import { open } from 'node:fs/promises';
-import { createClaudeRepeatedFilter } from '../../extension/src/clauderepeated.ts';
 import { createCodexSessionReducer, openingRecordOf } from '../../extension/src/codex.ts';
 import {
   COMPRESSED_BODY_BYTES,
@@ -29,7 +28,7 @@ import {
   revisionOf,
   type Turn,
 } from '../../extension/src/transcript.ts';
-import { statusOf } from '../../extension/src/turncard.ts';
+import { statusOf, turnDelegationText } from '../../extension/src/turncard.ts';
 import { newestPerSession } from '../../extension/src/turnread.ts';
 
 interface UnreadTurn {
@@ -64,8 +63,10 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
     if (!opened.isFile() || stat.dev !== source.dev || stat.ino !== source.ino)
       throw new Error('The session file was replaced. Retry after session discovery.');
     if (stat.size < 0) throw new Error('The session file is too large to read.');
+    if (!Number.isSafeInteger(source.size) || source.size < 0)
+      throw new Error('Update and reload this Arc window to read unread responses.');
+    if (stat.size < source.size) throw new Error('The session file was truncated. Retry the command.');
 
-    const repeats = source.agent === 'claude' ? createClaudeRepeatedFilter() : null;
     const options = { maxTurns: Number.MAX_SAFE_INTEGER };
     let reducer: ForwardSessionReducer<unknown> | null =
       source.agent === 'claude'
@@ -78,7 +79,7 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
       retainedCharge: 0,
       retainedLimit: Infinity,
       recordLimit: COMPRESSED_RECORD_BYTES,
-      reduceAbove: COMPRESSED_REDUCE_ABOVE,
+      reduceAbove: compressed ? COMPRESSED_REDUCE_ABOVE : COMPRESSED_RECORD_BYTES,
       fragments: [],
       fragmentBytes: 0,
       accepts(line) {
@@ -100,14 +101,11 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
             }
           }
         }
-        return !repeats?.(line);
+        return true;
       },
     };
     const framed = {
       pushLine: (line: string | ParserLine) => reducer!.pushLine(line),
-      *acceptsLine(line: ParserLine) {
-        return reducer?.acceptsLine ? yield* reducer.acceptsLine(line) : true;
-      },
     };
     let offset = 0;
     const consume = (chunk: Buffer) => {
@@ -167,12 +165,12 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
     const readTo = new Map<string, number>();
     if (snapshot.readTo !== undefined) readTo.set(sessionId, snapshot.readTo);
     const agentRead = new Map<string, string>();
-    if (exactFileRevision(opened, stat) === snapshot.revision)
-      for (const [startedAt, promptId] of snapshot.agentRead) agentRead.set(key(startedAt), promptId);
+    const sameRevision = exactFileRevision(opened, stat) === snapshot.revision;
+    if (sameRevision) for (const [startedAt, promptId] of snapshot.agentRead) agentRead.set(key(startedAt), promptId);
     const turns: UnreadTurn[] = [];
     const now = Date.now();
     const newest = newestPerSession(parsed).get(sessionId);
-    const { stoppedAt } = snapshot;
+    const stoppedAt = sameRevision ? snapshot.stoppedAt : undefined;
     for (const turn of parsed) {
       const latest = turn.startedAt === newest;
       const status = statusOf(
@@ -194,7 +192,12 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
         )
       )
         continue;
-      turns.push({ startedAt: turn.startedAt, status, prompt: turn.prompt, responses: responsesOf(turn) });
+      turns.push({
+        startedAt,
+        status,
+        prompt: turn.prompt || turnDelegationText(turn),
+        responses: responsesOf(turn),
+      });
     }
     turns.sort((a, b) => a.startedAt - b.startedAt);
     return {

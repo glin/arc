@@ -3,6 +3,7 @@ import { listingQueryError, sessionQueryError } from '../../extension/src/domain
 import {
   requestWindow,
   SESSION_CURSOR,
+  SESSION_UNREAD_CALLER_UNAVAILABLE,
   SESSION_UNREAD_REFUSAL,
   type SessionUnreadSnapshot,
 } from '../../extension/src/sessionrequests.ts';
@@ -286,8 +287,16 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
   if (unread) {
     if (turnsSeen) throw new Error('Use --unread without --turns.');
     const token = process.env.ARC_SESSION_NONCE;
-    if (!token || !/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_REFUSAL);
-    const snapshot = (await requestWindow('session-unread', { sessionId, token }, window)) as SessionUnreadSnapshot;
+    const launchWindow = process.env.ARC_WINDOW;
+    if (!token || !launchWindow) throw new Error(SESSION_UNREAD_REFUSAL);
+    if (window !== undefined && window !== launchWindow)
+      throw new Error('Unread responses are available only in the window that launched this session. Omit --window.');
+    if (!/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
+    const snapshot = (await requestWindow(
+      'session-unread',
+      { sessionId, token },
+      launchWindow,
+    )) as SessionUnreadSnapshot;
     const result = await readUnread(snapshot);
     return jsonSeen ? JSON.stringify(result) : renderUnread(result);
   }

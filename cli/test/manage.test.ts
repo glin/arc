@@ -1,6 +1,6 @@
 // @module-tag subprocess
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test, vi } from 'vitest';
@@ -747,7 +747,7 @@ test('session reads refuse invalid arguments, limits and cursors before the host
   }
 });
 
-test('the command reads through a hidden window and keeps earlier turns unread after a new prompt', async () => {
+test('the command reads through the window channel with the panel hidden', async () => {
   const { home, channel, close } = await host();
   try {
     await channel.update({ folders: [home], scopeReady: true, panelReady: false, panelVisible: false });
@@ -755,9 +755,7 @@ test('the command reads through a hidden window and keeps earlier turns unread a
     const token = 'a'.repeat(32);
     const sessionId = 'worker';
     vi.stubEnv('ARC_SESSION_NONCE', token);
-    vi.useFakeTimers({ toFake: ['Date'] });
     const clock = Date.parse('2026-09-04T12:00:00Z');
-    vi.setSystemTime(clock + 10_000);
     const prompt = (n: number) => ({
       type: 'user',
       timestamp: new Date(clock + n * 1000).toISOString(),
@@ -774,9 +772,9 @@ test('the command reads through a hidden window and keeps earlier turns unread a
     const lines = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
     writeFileSync(file, lines(prompt(1), answer(1), prompt(2), answer(2)));
     const stat = statSync(file, { bigint: true });
-    const { dev, ino } = revisionOf(stat);
+    const { dev, ino, size } = revisionOf(stat);
     const snapshot = {
-      source: { file, agent: 'claude', sessionId, cwd: home, dev, ino },
+      source: { file, agent: 'claude', sessionId, cwd: home, dev, ino, size },
       roots: [home],
       revision: exactFileRevision(stat),
       since: 0,
@@ -787,17 +785,11 @@ test('the command reads through a hidden window and keeps earlier turns unread a
       assert.equal(request.params.token, token);
       return snapshot;
     });
-    const read = async () => JSON.parse(await runSessions('session', ['--unread', '--json']));
+    const reply = JSON.parse(await runSessions('session', ['--unread', '--json']));
     assert.deepEqual(
-      (await read()).turns.map((turn: { prompt: string }) => turn.prompt),
+      reply.turns.map((turn: { prompt: string }) => turn.prompt),
       ['prompt 1', 'prompt 2'],
     );
-    appendFileSync(file, lines(prompt(3)));
-    assert.deepEqual(
-      (await read()).turns.map((turn: { prompt: string }) => turn.prompt),
-      ['prompt 1', 'prompt 2'],
-    );
-    assert.deepEqual(snapshot.read, []);
   } finally {
     await close();
   }

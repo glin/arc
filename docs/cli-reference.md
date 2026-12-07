@@ -93,11 +93,13 @@ The default is five newest turns, with 1 through 20 permitted. Reads allow 512 K
 
 ### Unread responses
 
-`arc session [ID] --unread [--window ID] [--json]` reads the turns with unread cards. An agent in Arc can omit the ID to read its own session. A subagent inherits its parent session's identity. A named ID selects a unique accepted session in the same window. The command refuses terminals, standalone sessions, and use with `--turns`.
+`arc session [ID] --unread [--window ID] [--json]` reads the turns with unread cards. An agent in Arc can omit the ID to read its own session by provider and ID. A subagent inherits its parent session's identity. A named ID selects a unique accepted session in the launch window.
 
-Output starts with the turn and response counts. JSON supplies `turnCount`, `responseCount`, `sessionId`, and `turns`. Each turn supplies `startedAt` in epoch milliseconds, `status`, `prompt`, and `responses` in recorded order. Turns sort by start time, using file order when times match. Scheduled and running turns stay out. Stopped, interrupted, and failed turns keep their status.
+The command requires `ARC_WINDOW` and a launch token for a live agent session. It refuses a different `--window` before connecting and asks the caller to omit the option. A token without a live session in the launch window returns its own refusal. The command refuses use with `--turns`.
 
-Arc reads the entire admitted extent of a Claude transcript or a plain or compressed Codex rollout. An append during a plain read belongs to the next read. A compressed file that changes during the read or fails to decode returns an error. The command requires a runtime with a zstd decoder for compressed rollouts. It refuses decoded bodies above 512 MiB and individual records above 16 MiB after reduction. Damaged records are skipped. The command returns an error if it cannot read or qualify the source. Successful output leaves read state unchanged.
+Output starts with the turn and response counts. JSON supplies `turnCount`, `responseCount`, `sessionId`, and `turns`. Each turn supplies `startedAt` in epoch milliseconds, `status`, `prompt`, and `responses` in recorded order. The `prompt` field carries the opening shown on the card, which can be a delegated assignment. Turns sort by start time, using file order when times match. Scheduled and running turns stay out. Stopped, interrupted, and failed turns keep their status.
+
+Arc reads a Claude transcript or a plain or compressed Codex rollout through its size at open. A file that shrinks below its admitted size returns an error. An append during a plain read belongs to the next read. A compressed file that changes during the read or fails to decode returns an error. The command requires a runtime with a zstd decoder for compressed rollouts. It refuses decoded bodies above 512 MiB and individual records above 16 MiB after reduction. Reduction starts above 1 MiB for compressed records and above 16 MiB for plain records. Damaged records are skipped. The command returns an error if it cannot read or qualify the source. Successful output leaves read state unchanged.
 
 ## Collection
 
