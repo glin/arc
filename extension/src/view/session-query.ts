@@ -17,6 +17,7 @@ import {
   type QueryToken,
   type SearchWhere,
   WHERE_PREFIX,
+  withoutQueryTokens,
 } from '../domain/session-query.ts';
 import { labelKey } from '../domain/labels.ts';
 import { railHeldLensTerms, type RailLens } from '../domain/rail-filters.ts';
@@ -225,11 +226,7 @@ export function railQueryTerms(query: string, words: RailTermWords): RailQueryTe
 
 // The query without the words this term covers. Every other word keeps its place and its spelling.
 export function withoutRailQueryTerm(query: string, term: RailQueryTerm): string {
-  const covered = new Set(term.covers.map((token) => token.start));
-  return queryTokens(query)
-    .filter((token) => !covered.has(token.start))
-    .map((token) => query.slice(token.start, token.end))
-    .join(' ');
+  return withoutQueryTokens(query, term.covers);
 }
 
 export interface RailTermFold {

@@ -662,6 +662,14 @@ export function queryTokens(query: string): QueryToken[] {
   });
 }
 
+export function withoutQueryTokens(query: string, tokens: readonly QueryToken[]): string {
+  const starts = new Set(tokens.map((token) => token.start));
+  return queryTokens(query)
+    .filter((token) => !starts.has(token.start))
+    .map((token) => query.slice(token.start, token.end))
+    .join(' ');
+}
+
 export function replaceToken(
   query: string,
   start: number,

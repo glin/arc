@@ -3,7 +3,7 @@
 
 import { test } from 'vitest';
 import assert from 'node:assert';
-import type { Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { FIXTURE_CLOCK, pageHtml, themed } from './panelfixture.ts';
 import { CARD_ACTIONS } from './turncard.ts';
@@ -1395,6 +1395,13 @@ test(
         assert.deepEqual(await page.locator('.railcard .railname').allTextContents(), ['Active unread']);
       };
       const shiftHint = CARD_ACTIONS.railCountAddHint;
+      const description = (control: Locator) =>
+        control.evaluate((button) =>
+          (button.getAttribute('aria-describedby') ?? '')
+            .split(' ')
+            .map((id) => document.getElementById(id)?.textContent)
+            .join(' '),
+        );
 
       await unread.press('Enter');
       await active.focus();
@@ -1411,15 +1418,15 @@ test(
           .count(),
         1,
       );
-      const description = await active.evaluate((button) =>
-        (button.getAttribute('aria-describedby') ?? '')
-          .split(' ')
-          .map((id) => document.getElementById(id)?.textContent)
-          .join(' '),
-      );
-      assert.equal(description, shiftHint);
+      assert.equal(await description(active), shiftHint);
 
       await active.click();
+      await input.focus();
+      await page.locator('#hintpop').waitFor({ state: 'visible' });
+      assert.equal(await active.getAttribute('aria-pressed'), 'true');
+      assert.equal(await input.getAttribute('aria-pressed'), 'false');
+      assert.equal(await description(input), shiftHint);
+
       await unread.click({ modifiers: ['Shift'] });
       await both();
       await unread.press('Escape');
@@ -2378,7 +2385,20 @@ test(
       await page.keyboard.up('Enter');
       await page.keyboard.press('Enter');
       await page.locator('#railfilterpop').waitFor({ state: 'visible' });
+
+      await page.locator('[data-control="raillens:active"]').click();
+      await page.keyboard.press('Escape');
+      await active.focus();
+      await active.dispatchEvent('keydown', { key: ' ', code: 'Space', shiftKey: true });
+      await active.waitFor({ state: 'detached' });
+      await page.locator('[data-control="railfilters"]:focus').waitFor();
       const second = await browser.newPage();
+      // Headless pages keep emulated focus. Deliver blur and release Space on the other page.
+      await page.evaluate(() => window.dispatchEvent(new FocusEvent('blur')));
+      await second.keyboard.up('Space');
+      await page.keyboard.press('Space');
+      await page.locator('#railfilterpop').waitFor({ state: 'visible', timeout: 5_000 });
+
       second.on('pageerror', (error) => failures.push(String(error)));
       await openPage(second, activeWindowPayload([5, 6, 7]), FIXTURE_CLOCK, held);
       await second.locator('[data-control="railsearch"]').click();

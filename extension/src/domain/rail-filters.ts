@@ -15,9 +15,9 @@ import {
   quoteQueryValue,
   sameQueryTerms,
   sessionOrOperandStarts,
+  withoutQueryTokens,
   type ActiveWindow,
   type FilterTerm,
-  type QueryToken,
 } from './session-query.ts';
 import { cleanName } from './text.ts';
 
@@ -356,10 +356,9 @@ export function railHeldLensTerms(query: string) {
   const terms = held.map(({ lens, positive, keys }) => {
     const termKeys = held.length === 1 ? keys : [positive.key];
     const window = positive.window;
+    const windowValue = window && activeWindowValue(window);
     const covers = words.filter(
-      (word) =>
-        termKeys.includes(word.key) &&
-        (!word.window || (window && activeWindowValue(word.window) === activeWindowValue(window))),
+      (word) => termKeys.includes(word.key) && (!word.window || activeWindowValue(word.window) === windowValue),
     );
     return { lens, positive, covers, window };
   });
@@ -371,20 +370,10 @@ export function railHeldLensTerms(query: string) {
   return { terms, covered };
 }
 
-function withoutTokens(query: string, tokens: readonly QueryToken[]): string {
-  if (!tokens.length) {
-    return query;
-  }
-  const drop = new Set(tokens.map((token) => token.start));
-  return queryTokens(query)
-    .filter((token) => !drop.has(token.start))
-    .map((token) => query.slice(token.start, token.end))
-    .join(' ');
-}
-
 // The query without the words of its held lenses.
 export function withoutRailLenses(query: string): string {
-  return withoutTokens(query, railHeldLensTerms(query).covered);
+  const { covered } = railHeldLensTerms(query);
+  return covered.length ? withoutQueryTokens(query, covered) : query;
 }
 
 // The window of the query's first positive Active word, or null when it holds none.
@@ -426,27 +415,23 @@ export function withRailLens(query: string, lens: RailLens | null, window: Activ
   return drop.size ? withoutWords(written, drop) : written;
 }
 
-export function removeRailLens(query: string, lens: RailLens): string {
-  const term = railHeldLensTerms(query).terms.find((term) => term.lens === lens);
-  return term ? withoutTokens(query, term.covers) : query;
-}
-
 // A pressed button releases its lens. Shift adds to a held lens. A plain press selects one lens.
 export function pressRailLens(query: string, lens: RailLens, window: ActiveWindow = ACTIVE_HOUR, add = false): string {
-  const held = railQueryLenses(query);
-  if (held.includes(lens)) {
-    return removeRailLens(query, lens);
+  const { terms } = railHeldLensTerms(query);
+  const term = terms.find((term) => term.lens === lens);
+  if (term) {
+    return withoutQueryTokens(query, term.covers);
   }
-  return add && held.length ? withRailLensWords(query, lens, window) : withRailLens(query, lens, window);
+  return add && terms.length ? withRailLensWords(query, lens, window) : withRailLens(query, lens, window);
 }
 
 // Move the held Active lens while keeping the other lenses and any typed Active window.
 export function withRailActiveWindow(query: string, window: ActiveWindow): string {
-  const current = railQueryActiveWindow(query);
-  if (!current || activeWindowValue(current) === activeWindowValue(window)) {
+  const active = railHeldLensTerms(query).terms.find((term) => term.lens === 'active');
+  if (!active?.window || activeWindowValue(active.window) === activeWindowValue(window)) {
     return query;
   }
-  return withRailLensWords(removeRailLens(query, 'active'), 'active', window);
+  return withRailLensWords(withoutQueryTokens(query, active.covers), 'active', window);
 }
 
 // The Active window menu counts each window inside the words outside its held lenses.
@@ -483,11 +468,7 @@ export function toggleRailFilterTerm(query: string, field: 'labels', value: stri
     return parsed.some((term) => term.negated !== true && termNames(term, field, value));
   });
   if (remove.length) {
-    const starts = new Set(remove.map((token) => token.start));
-    return queryTokens(query)
-      .filter((token) => !starts.has(token.start))
-      .map((token) => query.slice(token.start, token.end))
-      .join(' ');
+    return withoutQueryTokens(query, remove);
   }
   const token = `label:${quoteQueryValue(value)}`;
   return [query.trim(), token].filter(Boolean).join(' ');
