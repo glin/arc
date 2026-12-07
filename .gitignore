@@ -9,6 +9,7 @@ extension/shots/
 .env.*
 !.env.example
 .claude/plans/
+/.claude/artifacts/
 
 # Stray logs left in the tree by whatever was run in it. The packaging ignore spells this
 # `**/*.log`, because vsce matches with minimatch, where `*` does not cross a `/`.
