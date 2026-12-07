@@ -203,6 +203,7 @@ test(
         cwd: home,
         dev: '1',
         ino: '1',
+        size: 5000,
       },
       roots: [home],
       revision: 'revision',

@@ -1,6 +1,6 @@
 ---
 name: arc-sessions
-description: 'Use when asked to manage Arc sessions, summarize unread responses, dispatch or message agents, change labels, pins, archives or filters, estimate costs, compact sessions, or transfer work. Includes standalone launches. Excludes automatic supervision.'
+description: 'Use when asked to manage Arc sessions, including unread responses, "catch me up since I last read", agent dispatch or messages, labels, pins, archives, filters, costs, compaction, or work transfer. Includes standalone launches. No automatic supervision.'
 ---
 
 # Arc sessions

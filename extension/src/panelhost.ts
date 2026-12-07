@@ -48,7 +48,12 @@ import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
 import { savedResponseRates, retainResponseRate, responseRateForTurn } from './outputrate';
 import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
 import { createPanelVisibility } from './panelvisibility';
-import { SESSION_UNREAD_REFUSAL, type SessionUnreadSnapshot, type WindowState } from './sessionrequests';
+import {
+  SESSION_UNREAD_CALLER_UNAVAILABLE,
+  SESSION_UNREAD_REFUSAL,
+  type SessionUnreadSnapshot,
+  type WindowState,
+} from './sessionrequests';
 import {
   archiveRefusal,
   guardedPromptRefusal,
@@ -3966,11 +3971,14 @@ export class PanelProvider implements vscode.Disposable {
 
   public readSessionRequest(
     request: import('./sessionrequests').SessionRequest,
-    sessionForToken?: (token: string) => string | undefined,
+    sessionForToken?: (token: string) => { provider: SessionFile['agent']; sessionId: string } | null,
   ): unknown {
     const caller =
       request.method === 'session-unread' && request.params.token && sessionForToken?.(request.params.token);
-    if (request.method === 'session-unread' && !caller) throw new Error(SESSION_UNREAD_REFUSAL);
+    if (request.method === 'session-unread') {
+      if (!request.params.token) throw new Error(SESSION_UNREAD_REFUSAL);
+      if (!caller) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
+    }
     const scopeKey = (): string | null => this.readScopeKey();
     const before = scopeKey();
     if (before === null) throw new Error('The repository scope is still loading. Retry the command.');
@@ -3981,8 +3989,13 @@ export class PanelProvider implements vscode.Disposable {
       if (before !== scopeKey()) throw new Error('The repository scope changed. Retry the command.');
       if (!accepted) throw new Error(SESSION_PAGE_ERRORS.catalog);
       const inScope = folderMatcher(scope.roots);
-      const target = request.params.sessionId ?? caller;
-      const matches = accepted.filter((source) => source.sessionId === target && (!source.cwd || inScope(source.cwd)));
+      const { sessionId } = request.params;
+      const matches = accepted.filter(
+        (source) =>
+          source.sessionId === (sessionId ?? caller.sessionId) &&
+          (sessionId !== undefined || source.agent === caller.provider) &&
+          (!source.cwd || inScope(source.cwd)),
+      );
       if (matches.length !== 1) throw new Error('The session ID is unknown or ambiguous in this window.');
       if (!this.sessionReadAdmitted(matches[0]))
         throw new Error('The session membership is unavailable or ambiguous. Retry after session discovery.');
@@ -4229,6 +4242,7 @@ export class PanelProvider implements vscode.Disposable {
         parentSessionId,
         dev: file.dev,
         ino: file.ino,
+        size: file.size,
       },
       roots,
       revision,

@@ -85,9 +85,10 @@ export const REQUESTER_PROVIDER_CAPABILITY = 'requesterProvider';
 export const SESSION_READ_CAPABILITY = 'sessionRead';
 export const SESSION_UNREAD_CAPABILITY = 'sessionUnread';
 export const SESSION_UNREAD_REFUSAL = 'Unread responses are available only to an agent running in Arc.';
+export const SESSION_UNREAD_CALLER_UNAVAILABLE = 'Arc cannot find the agent session that started this command.';
 
 export interface SessionUnreadSnapshot {
-  source: Pick<SessionFile, 'agent' | 'file' | 'sessionId' | 'cwd' | 'childTranscript'> &
+  source: Pick<SessionFile, 'agent' | 'file' | 'sessionId' | 'cwd' | 'childTranscript' | 'size'> &
     FileIdentity & { parentSessionId?: string };
   roots: string[];
   revision: string;
