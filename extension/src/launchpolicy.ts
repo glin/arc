@@ -194,6 +194,16 @@ const deniedGitVerbs = [
   'write-tree',
 ];
 
+/** Returns the nearest ancestor that holds `.git`, as a directory or a worktree file. */
+export function repositoryRoot(cwd: string): string | null {
+  let dir = resolve(cwd);
+  while (!existsSync(join(dir, '.git'))) {
+    if (dirname(dir) === dir) return null;
+    dir = dirname(dir);
+  }
+  return dir;
+}
+
 export function claudeReadOnlyMcp(policy: LaunchPolicy, cwd: string, env: NodeJS.ProcessEnv = process.env): string {
   const read = (file: string): Record<string, any> => {
     try {
@@ -204,9 +214,7 @@ export function claudeReadOnlyMcp(policy: LaunchPolicy, cwd: string, env: NodeJS
       throw new Error(`MCP server configuration is unreadable: ${file}`, { cause: error });
     }
   };
-  let project = resolve(cwd);
-  while (!existsSync(join(project, '.git')) && dirname(project) !== project) project = dirname(project);
-  if (!existsSync(join(project, '.git'))) project = resolve(cwd);
+  const project = repositoryRoot(cwd) ?? resolve(cwd);
   const config = read(
     env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json'),
   );
@@ -222,7 +230,12 @@ export function claudeReadOnlyMcp(policy: LaunchPolicy, cwd: string, env: NodeJS
   return JSON.stringify({ mcpServers: selected });
 }
 
-export function claudeReadOnlyArgs(policy: LaunchPolicy, model = '', mcpConfig?: string): string[] {
+export function claudeReadOnlyArgs(
+  policy: LaunchPolicy,
+  model = '',
+  mcpConfig?: string,
+  instructionExcludes: readonly string[] = [],
+): string[] {
   const mcp = policy.readTools.length > 0;
   const denied = mcp
     ? ['Bash', 'PowerShell', ...deniedTools]
@@ -247,7 +260,10 @@ export function claudeReadOnlyArgs(policy: LaunchPolicy, model = '', mcpConfig?:
     '',
     '--strict-mcp-config',
     '--settings',
-    '{"disableAllHooks":true}',
+    JSON.stringify({
+      disableAllHooks: true,
+      ...(instructionExcludes.length ? { claudeMdExcludes: instructionExcludes } : {}),
+    }),
     ...(mcp ? ['--mcp-config', mcpConfig ?? '{"mcpServers":{}}'] : []),
     '--allowedTools',
     'Read',

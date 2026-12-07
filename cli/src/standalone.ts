@@ -2742,7 +2742,7 @@ export async function waitStandaloneIdentity(
   }
 }
 
-export async function waitStandalone(receipts: DispatchReceipts, id: string, deadlineMs: number): Promise<unknown> {
+export async function waitStandalone(receipts: DispatchReceipts, id: string, deadlineMs: number): Promise<object> {
   const launch = receipts.launch(id);
   if (launch.transport !== 'standalone' && launch.completion !== 'wait')
     throw new Error('This dispatch launch did not select waited completion.');

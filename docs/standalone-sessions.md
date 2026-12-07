@@ -6,6 +6,24 @@
 
 When a launch specifies a Codex tier, Arc starts a temporary read-only app-server check before it reserves a receipt or launches the worker. It uses the worker executable, environment, working directory, and model. Opening has a 15-second deadline. Cleanup closes input, requests termination after the exit grace period, and awaits exit on every outcome. The check sends no model turn. A successful check establishes launch-time capability and accepted normalization, not future account access. Exec and attended launches receive the normalized `service_tier` configuration override. If the launch omits the tier, Arc skips this check.
 
+## Instruction files
+
+`--instructions` requires `--read-only`. Without it, the launch keeps the provider's default loading and reports no files.
+
+| Value          | Claude                                                            | Codex                        |
+| -------------- | ----------------------------------------------------------------- | ---------------------------- |
+| `none`         | No user or project `CLAUDE.md`, as in a launch without the flag   | Refuses                      |
+| `project`      | The repository's files from its root down to the launch directory | Refuses                      |
+| `user,project` | The `project` files, and the user's `CLAUDE.md`                   | The default loading of Codex |
+
+Every Claude value keeps the empty setting sources of a [read-only launch](agent-protocols.md#hosted-read-only-launches), because a settings allow rule skips its permission checks. Claude ties ordinary `CLAUDE.md` loading to the same setting sources. [`instructions.ts`](../cli/src/instructions.ts) therefore passes each directory from the repository root to the launch directory with `--add-dir`, and sets `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`. Claude then loads `CLAUDE.md`, `.claude/CLAUDE.md`, and the rules without `paths:` from those directories, and none of their settings or skills. The session can read every file under the repository root.
+
+This loader runs once at startup. Claude does not add the `CLAUDE.md` of a subdirectory or a rule with `paths:` when it reads a matching file. It skips an import outside the launch directory. The launch excludes the instruction files of directories that the caller adds with `--add-dir`. Outside a repository, `project` covers the launch directory only.
+
+The user's `CLAUDE.md` comes from `CLAUDE_CONFIG_DIR`, or `~/.claude`. Arc passes it with `--append-system-prompt-file`, so it enters the system prompt and Claude expands no imports in it.
+
+The launch JSON adds `instructions` with the `mode` and the loaded `files`. Each Claude file has a `scope`, a `path`, and its size in `bytes`. Arc reads the list from the transcript, where Claude records it before the first model request. The user file that Arc passes comes from the launch itself. Managed files and auto memory appear in the list when Claude loads them. `files` is null when Claude records no list within 30 seconds, and for every Codex launch, because Codex records the combined text without paths.
+
 ## Link a launched session
 
 Claude and Codex parents both support wrapper markers and fresh `codex exec --json` launches. A Claude parent supplies transcript evidence for shell launches only through its Bash tool. A Codex parent's direct `claude` launch supplies no transcript evidence for a link. [Dispatch evidence](session-discovery.md#dispatch-evidence) defines which launch output qualifies.

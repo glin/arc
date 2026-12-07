@@ -242,6 +242,10 @@ const definitions: readonly Command[] = [
           'Use shared provider restrictions. Claude auto mode does not guarantee filesystem immutability.',
         ],
         ['--read-tool TOOL', 'Allow one exact Claude MCP read tool. Repeat for more tools.'],
+        [
+          '--instructions none|project|user,project',
+          'Select the instruction files of a read-only launch and report them. Codex accepts user,project only. Omission keeps the provider default.',
+        ],
         ['--permissions MODE', 'Choose writable provider permissions. Refuses with --read-only.'],
         ['--add-dir DIR', 'Add an existing read directory. Repeat for more directories.'],
         ['--name NAME', 'Name the standalone launch and Claude background session.'],
