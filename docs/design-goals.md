@@ -40,6 +40,8 @@ Every turn shows what the record can establish about usage and cost. The breakdo
 
 Context and prompt-cache information help the reader choose whether to continue, compact, or hand off. Arc reports recorded facts and labels estimates. It does not turn an estimated list price into a subscription charge.
 
+Keep the last known figure visible while Arc loads or rebuilds. New records alone never hide it. Hide it only when its scope, reporting period, pricing, or settings change. A change that hides a known figure names each trigger and its measured time from disappearance to return on a large project, across repeated rebuilds.
+
 ## Boundaries
 
 Arc uses VS Code for the file tree, editor, diff viewer, terminal, theme, and platform controls. It adds a graphical agent surface inside that editor. It has no account or hosted service. Each window opens a local channel for the reader's own agents, and the channel closes with the window. Panel usage metrics stay on the machine and are internal. They have no setting or command, and they are off unless their `panel-usage` folder exists.
