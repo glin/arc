@@ -141,7 +141,7 @@ import {
   type WindowTransportSink,
 } from './windowpipe';
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
-import { CompactHost, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
+import { CompactHost, currentTokenChild, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
 import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
@@ -819,11 +819,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   panel.onDispatchEvidence = () => dispatch.reconcileAll();
   const activation = channel?.windowId;
   if (channel && activation) {
+    const children = {
+      find: (provider: 'claude' | 'codex', sessionId: string) => host.find(provider, sessionId),
+      findToken: (token: string) => host.findByToken(token),
+    };
+    channel.setUnreadHandler((request) =>
+      panel.readSessionRequest(request, (token) => currentTokenChild(children, token)?.sessionId),
+    );
     const owner = new CompactHost<AgentSession>(
       activation,
       {
-        find: (provider, sessionId) => host.find(provider, sessionId),
-        findToken: (token) => host.findByToken(token),
+        ...children,
         withActivity: (child, work) => host.withActivity(child.key, work),
         readerWork: (sessionId) => panel.readerWork(sessionId),
         continuationWork: (sessionId) => panel.continuationWork(sessionId),

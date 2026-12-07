@@ -1,6 +1,6 @@
 // @module-tag subprocess
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test, vi } from 'vitest';
@@ -8,6 +8,8 @@ import { WindowChannel, type SessionRequest } from '../../extension/src/sessionr
 import { COMPACT_CANCELLED, CompactHost, type CompactChild } from '../../extension/src/compactrequest.ts';
 import type { NativeEvent } from '../../extension/src/agentwire.ts';
 import * as sessionRequests from '../../extension/src/sessionrequests.ts';
+import { exactFileRevision } from '../../extension/src/sessionreads.ts';
+import { revisionOf } from '../../extension/src/transcript.ts';
 import { runManagement } from '../src/manage.ts';
 import { runCompact } from '../src/compact.ts';
 import { runDiagnostics } from '../src/diagnostics.ts';
@@ -742,6 +744,62 @@ test('session reads refuse invalid arguments, limits and cursors before the host
     assert.deepEqual(paged.params, { cursor: 'Page-2_x', limit: 5 });
   } finally {
     await fixture.close();
+  }
+});
+
+test('the command reads through a hidden window and keeps earlier turns unread after a new prompt', async () => {
+  const { home, channel, close } = await host();
+  try {
+    await channel.update({ folders: [home], scopeReady: true, panelReady: false, panelVisible: false });
+    const file = join(home, 'worker.jsonl');
+    const token = 'a'.repeat(32);
+    const sessionId = 'worker';
+    vi.stubEnv('ARC_SESSION_NONCE', token);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const clock = Date.parse('2026-09-04T12:00:00Z');
+    vi.setSystemTime(clock + 10_000);
+    const prompt = (n: number) => ({
+      type: 'user',
+      timestamp: new Date(clock + n * 1000).toISOString(),
+      sessionId,
+      cwd: home,
+      promptId: `prompt-${n}`,
+      message: { role: 'user', content: `prompt ${n}` },
+    });
+    const answer = (n: number) => ({
+      type: 'assistant',
+      timestamp: prompt(n).timestamp,
+      message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: `reply ${n}` }] },
+    });
+    const lines = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    writeFileSync(file, lines(prompt(1), answer(1), prompt(2), answer(2)));
+    const stat = statSync(file, { bigint: true });
+    const { dev, ino } = revisionOf(stat);
+    const snapshot = {
+      source: { file, agent: 'claude', sessionId, cwd: home, dev, ino },
+      roots: [home],
+      revision: exactFileRevision(stat),
+      since: 0,
+      read: [],
+      agentRead: [],
+    };
+    channel.setUnreadHandler((request) => {
+      assert.equal(request.params.token, token);
+      return snapshot;
+    });
+    const read = async () => JSON.parse(await runSessions('session', ['--unread', '--json']));
+    assert.deepEqual(
+      (await read()).turns.map((turn: { prompt: string }) => turn.prompt),
+      ['prompt 1', 'prompt 2'],
+    );
+    appendFileSync(file, lines(prompt(3)));
+    assert.deepEqual(
+      (await read()).turns.map((turn: { prompt: string }) => turn.prompt),
+      ['prompt 1', 'prompt 2'],
+    );
+    assert.deepEqual(snapshot.read, []);
+  } finally {
+    await close();
   }
 });
 

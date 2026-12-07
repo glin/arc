@@ -1,4 +1,11 @@
-import { canMarkRead, isTurnRead, READ_LIMIT, type ReadableTurn, type ReaderReadEvent } from '../domain/read.ts';
+import {
+  canMarkRead,
+  isTurnCardRead,
+  isTurnRead,
+  READ_LIMIT,
+  type ReadableTurn,
+  type ReaderReadEvent,
+} from '../domain/read.ts';
 
 const READER_PENDING_LIMIT = 256;
 
@@ -249,7 +256,7 @@ export function createReadState(options: ReadStateOptions): ReadStateOwner {
       };
     },
     isRead(card) {
-      return card.origin === 'scheduled' || isTurnRead(card, read, readTo, since, agentRead);
+      return isTurnCardRead(card, read, readTo, since, agentRead);
     },
     canMark(card) {
       return canMarkRead(card);

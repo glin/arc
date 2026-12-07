@@ -3588,6 +3588,7 @@ import { ClaudeWire } from './claudewire.ts';
 import {
   CompactHost,
   CompactRequests,
+  currentTokenChild,
   promptAsReader,
   readerCarry,
   readerPrompt,
@@ -3665,7 +3666,7 @@ vi.stubGlobal('PANEL_DEV_SERVER_URL', null);
 let PanelProvider: typeof import('./panelhost.ts').PanelProvider;
 import { SessionReadObservations } from './sessionwrites.ts';
 import { endKeepaliveOnReaderInput } from './keepalive.ts';
-import { AgentReadSources } from './sessionreads.ts';
+import { AGENT_SOURCE_LIMITS, AgentReadSources } from './sessionreads.ts';
 import { createReadState } from './webview/read-state.ts';
 let previousArcHome: string | undefined;
 beforeAll(async () => {
@@ -4473,6 +4474,104 @@ function hostReadReceiptFixture(agent: 'claude' | 'codex' = 'codex') {
   };
   return { ...f, source, file, alias, request };
 }
+
+const unreadToken = 'b'.repeat(32);
+const unreadRequest = { method: 'session-unread', requester: null, params: { token: unreadToken } };
+const unreadCaller = (token: string) => (token === unreadToken ? 'worker' : undefined);
+
+test('unread window requests refuse missing, invented, ended, and replaced launch tokens', () => {
+  const { provider } = hostReadReceiptFixture();
+  let exited = false;
+  const child: CompactChild = {
+    key: 'worker',
+    agent: 'codex',
+    state: () => ({ sessionId: 'worker', exited, busy: false, ready: true, asks: [] }),
+    compactionUnresolved: () => false,
+    compact: async () => {},
+  };
+  let current = child;
+  const children = {
+    find: () => current,
+    findToken: (token: string) => (token === unreadToken ? child : null),
+  };
+  const read = (params: { token?: string; sessionId?: string }) =>
+    provider.readSessionRequest(
+      { ...unreadRequest, params },
+      (token: string) => currentTokenChild(children, token)?.sessionId,
+    );
+
+  assert.equal(read({ token: unreadToken }).source.sessionId, 'worker');
+  assert.throws(() => read({ token: unreadToken, sessionId: 'unknown' }), /session ID is unknown/);
+  assert.throws(() => read({}), /only to an agent running in Arc/);
+  assert.throws(() => read({ token: 'e'.repeat(32) }), /only to an agent running in Arc/);
+  exited = true;
+  assert.throws(() => read({ token: unreadToken }), /only to an agent running in Arc/);
+  exited = false;
+  current = { ...child };
+  assert.throws(() => read({ token: unreadToken }), /only to an agent running in Arc/);
+});
+
+test('unread window replies use accepted reader marks across a rejected preference reset', async () => {
+  const f = hostReadReceiptFixture();
+  const read = () => f.provider.readSessionRequest(unreadRequest, unreadCaller);
+  const target = f.provider.cards[0];
+  const readerMark = (sequence: number, read: boolean) =>
+    f.provider.readerRead(
+      { id: `${f.pageId}:${sequence}`, observedRevision: sequence - 1, action: 'turn', target, read },
+      f.host,
+    );
+  await readerMark(1, true);
+  assert.deepEqual(read().read, [10]);
+  await readerMark(2, false);
+  assert.deepEqual(read().read, []);
+  await readerMark(3, true);
+  const accepted = f.provider.readOwner().operations.snapshot();
+  Object.assign(f.provider, {
+    queues: {},
+    draftCommentIds: {},
+    drafts: {},
+    sentPrompts: {},
+    assets: {},
+    startedHere: new Set(),
+    hostSessions: new Map(),
+    hostPreviousSessions: new Map(),
+  });
+  f.provider.memento.update = async () => {
+    throw new Error('Storage rejected the reset.');
+  };
+  const warning = (vscode.window as any).showWarningMessage;
+  (vscode.window as any).showWarningMessage = async () => 'Reset';
+  try {
+    await assert.rejects(f.provider.forgetState(), /Storage rejected the reset/);
+    assert.deepEqual(read().read, [10]);
+    assert.equal(read().since, accepted.since);
+    assert.deepEqual(f.provider.readOwner().operations.snapshot(), accepted);
+    assert.equal(f.writes.length, 3);
+  } finally {
+    (vscode.window as any).showWarningMessage = warning;
+  }
+});
+
+test('unread window replies expose only the acknowledgments that the panel shows', async () => {
+  const f = hostReadReceiptFixture();
+  const read = () => f.provider.readSessionRequest(unreadRequest, unreadCaller);
+  assert.equal((await f.provider.guardedReadRequest(f.request)).status, 'applied');
+  const accepted = f.provider.readOwner().operations.snapshot();
+  const [record] = accepted.agentRead;
+  const facts = f.provider.admittedReadSources.get('worker');
+  assert.deepEqual(read().agentRead, [[record.startedAt, record.promptId]]);
+  f.provider.admittedReadSources.set('worker', { ...facts, turns: [...facts.turns, facts.turns.at(-1)] });
+  assert.deepEqual(read().agentRead, []);
+  f.provider.admittedReadSources.set('worker', facts);
+  fs.appendFileSync(f.file, '{"type":"ignored"}\n');
+  assert.deepEqual(read().agentRead, []);
+  fs.truncateSync(f.file, AGENT_SOURCE_LIMITS.bytes + 1);
+  const large = f.provider.currentReadSource(record);
+  assert.equal(large.identitiesComplete, false);
+  assert.deepEqual(read().agentRead, []);
+  assert.deepEqual(f.provider.readOwner().operations.snapshot(), accepted);
+  assert.equal(f.writes.length, 1);
+});
 
 test.each(['claude', 'codex'] as const)(
   'session reads qualify appended %s turns without republishing the catalog',

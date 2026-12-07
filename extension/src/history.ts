@@ -100,7 +100,7 @@ export interface ForwardRecoveryControl {
 export class ForwardRecoveryLimit extends Error {}
 
 export function* frameRecovery<State>(
-  reducer: ForwardSessionReducer<State>,
+  reducer: Pick<ForwardSessionReducer<State>, 'pushLine' | 'acceptsLine' | 'retainedBytes' | 'retainedPayloadScan'>,
   body: Buffer,
   baseOffset: number,
   control: ForwardRecoveryControl,

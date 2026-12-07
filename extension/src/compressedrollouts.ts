@@ -1,5 +1,4 @@
-// Compressed Codex rollouts. Codex stores a finished rollout as one zstd stream named `.jsonl.zst`. This module alone
-// opens such a file.
+// Compressed Codex rollouts. Codex stores a finished rollout as one zstd stream named `.jsonl.zst`.
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { Transform } from 'node:stream';
@@ -391,13 +390,13 @@ export type CompressedStreamRead =
 export async function streamCompressedRollout(
   file: string,
   consume: (chunk: Buffer) => void | Promise<void>,
-  limits: { signal?: AbortSignal } = {},
+  limits: { signal?: AbortSignal; opened?: { handle: fs.promises.FileHandle; stat: FileRevision } } = {},
 ): Promise<CompressedStreamRead> {
   const decoder = await announcedZstdDecoder(DECODER_WINDOW_LOG);
   if (!decoder) return { kind: 'unsupported' };
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(file, 'r');
+    handle = limits.opened?.handle ?? (await fs.promises.open(file, 'r'));
   } catch {
     decoder.destroy();
     return { kind: 'missing' };
@@ -405,9 +404,10 @@ export async function streamCompressedRollout(
   const hash = createHash('sha256');
   const frames = zstdFrames();
   try {
-    const stat = revisionOf(await handle.stat({ bigint: true }));
+    const stat = limits.opened?.stat ?? revisionOf(await handle.stat({ bigint: true }));
+    const extent = limits.opened ? { start: 0, end: stat.size - 1 } : {};
     await pipeline(
-      handle.createReadStream({ highWaterMark: READ_CHUNK, autoClose: false }),
+      handle.createReadStream({ highWaterMark: READ_CHUNK, autoClose: false, ...extent }),
       async function* (chunks: AsyncIterable<Buffer>) {
         for await (const chunk of chunks) {
           hash.update(chunk);
@@ -430,7 +430,7 @@ export async function streamCompressedRollout(
     if (typeof code === 'string' && code.startsWith('ZSTD_')) return { kind: 'failed' };
     return { kind: 'missing' };
   } finally {
-    await handle.close().catch(() => undefined);
+    if (!limits.opened) await handle.close().catch(() => undefined);
   }
 }
 

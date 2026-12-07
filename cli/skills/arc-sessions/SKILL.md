@@ -1,6 +1,6 @@
 ---
 name: arc-sessions
-description: 'Use when asked to manage Arc sessions, dispatch or message agents, change labels, pins, archives or filters, estimate API costs, compact sessions, or transfer work. Includes standalone launches. Excludes automatic supervision.'
+description: 'Use when asked to manage Arc sessions, summarize unread responses, dispatch or message agents, change labels, pins, archives or filters, estimate costs, compact sessions, or transfer work. Includes standalone launches. Excludes automatic supervision.'
 ---
 
 # Arc sessions
@@ -69,6 +69,7 @@ Archive this session only at the reader's request, as your last tool call. Follo
 
 ## Reference files
 
+- Read [catch-up.md](catch-up.md) for unread responses or catch-up since the reader last read.
 - Read [read.md](read.md) before marking sessions read.
 - Read [collect.md](collect.md) before collecting scoped data for a report.
 - Read [compaction.md](compaction.md) before requesting compaction of this session, including same-session continuation.
