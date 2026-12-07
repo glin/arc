@@ -163,6 +163,10 @@ class FakeElement extends FakeNode {
     });
   }
 
+  closest(selector: string): FakeElement | null {
+    return this.matches(selector) ? this : (this.parentNode?.closest(selector) ?? null);
+  }
+
   querySelectorAll(selector: string): FakeElement[] {
     const found: FakeElement[] = [];
     const walk = (node: FakeElement) => {
@@ -1917,11 +1921,17 @@ function headCard(overrides: Partial<CardView> = {}): CardView {
 }
 
 // Draw cards through the interactive renderer the timeline uses. `everyOpen` says whether every shown turn is open.
-function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }, cardLayout: CardLayout = 'compact') {
+function drawHeads(
+  doc: FakeDocument,
+  everyOpen: { value: boolean },
+  cardLayout: CardLayout = 'compact',
+  expanded = false,
+) {
   const noop = () => {};
   const renderer = createCardRenderer({
     post: noop,
     layout: () => ({ cardLayout, promptPosition: 'above' }),
+    statDetails: { mount: () => noop, update: noop },
     read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
     comments: {
       subscribe: () => noop,
@@ -1936,7 +1946,7 @@ function drawHeads(doc: FakeDocument, everyOpen: { value: boolean }, cardLayout:
     const host = doc.createElement('div');
     await act(() =>
       renderer.draw(host as unknown as CardHost, card, {
-        isExpanded: () => false,
+        isExpanded: () => expanded,
         setExpanded: noop,
         expandedChanged: noop,
         toggleShown: noop,
@@ -2405,5 +2415,112 @@ test('a host update to the turn times rewrites the head hint, and later Shift li
     assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(false)].join('\n'));
     assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(false)].join('\n'));
     assert.equal(head.querySelector('.when')?.getAttribute('title'), null);
+  });
+});
+
+function runRow(id: string, figure: string, mix: string) {
+  return {
+    kind: 'run' as const,
+    id,
+    status: 'done' as const,
+    line: '6 tool calls',
+    code: '',
+    figure,
+    since: null,
+    title: '',
+    mix,
+    count: 6,
+    failed: figure ? 2 : 0,
+    earlier: 0,
+    steps: [
+      {
+        kind: 'step' as const,
+        id: `${id}:step`,
+        status: 'done' as const,
+        line: 'Read a.ts',
+        code: '',
+        figure: '',
+        since: null,
+        title: '',
+      },
+    ],
+    label: '6 tool calls',
+    hintDetail: '',
+  };
+}
+
+test('a run row joins its count and failure with a comma and sets the tool mix after a gap', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'compact', true);
+    const host = await draw(
+      headCard({
+        status: 'running',
+        activity: [
+          runRow('run:1', '2 failed', '5 run · 1 edit'),
+          runRow('run:2', '2 failed', ''),
+          runRow('run:3', '', '5 run · 1 edit'),
+          runRow('run:4', '', ''),
+        ],
+      }),
+    );
+    const runs = host.querySelectorAll('.actrow.run');
+    assert.deepEqual(
+      runs.map((row) => row.tagName),
+      ['button', 'button', 'button', 'button'],
+    );
+    const rows = runs.map((row) => fakeText(row).replace(/^\S+(?=6)/, ''));
+    assert.deepEqual(rows, [
+      '6 tool calls, 2 failed 5 run · 1 edit',
+      '6 tool calls, 2 failed',
+      '6 tool calls 5 run · 1 edit',
+      '6 tool calls',
+    ]);
+  });
+});
+
+test('the Activity summary ends a part on its separator, so a wrapped line never starts with a dot', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'compact', true);
+    const host = await draw(
+      headCard({
+        status: 'running',
+        activityCounts: ['3 messages', '2 replies'],
+        activityToolCategories: [
+          { key: 'reads', label: 'read', count: 61 },
+          { key: 'commands', label: 'run', count: 1 },
+        ],
+        activity: [runRow('run:1', '', '')],
+      }),
+    );
+    const summary = host.querySelector('.activitysec .acthead .actmix')!;
+    const parts = summary.children.filter((part) => part instanceof FakeElement);
+    assert.equal(parts.length, 4);
+    parts.forEach((part, index) => {
+      const separator = part.children.findIndex(
+        (child) => (child as FakeElement).getAttribute?.('class') === 'actsummarysep',
+      );
+      assert.equal(separator, index < parts.length - 1 ? part.children.length - 1 : -1, `part ${index}`);
+    });
+    assert.equal(fakeText(summary), '3 messages, 2 replies · 61 read · 1 run');
+  });
+});
+
+test('a turn head puts one space between each part it draws and no space at either end', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false });
+    const head = async (overrides: Partial<CardView>) =>
+      fakeText((await draw(headCard(overrides))).querySelector('.cardheading > .head')!);
+    const full = await head({ headingAgent: 'Claude', speed: 'fast' });
+    assert.match(full, /\S Claude opus high fast$/);
+    assert.equal(full.includes('  '), false);
+    assert.equal(full.endsWith(' '), false);
+    const bare = await head({ headingAgent: '', model: '', effort: '', speed: '' });
+    assert.equal(bare.includes('Claude'), false);
+    assert.equal(bare.includes('  '), false);
+    assert.equal(bare.endsWith(' '), false);
+    const modelOnly = await head({ headingAgent: '', effort: '', speed: '' });
+    assert.match(modelOnly, / opus$/);
+    const noModel = await head({ headingAgent: 'Claude', model: '', speed: '' });
+    assert.match(noModel, / Claude high$/);
   });
 });

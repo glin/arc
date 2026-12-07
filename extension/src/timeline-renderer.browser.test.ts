@@ -407,8 +407,8 @@ test('a failed activity run separates its failure from the tool mix', async (t) 
     const turn = page.locator(`[data-key=${JSON.stringify(card.key)}]`);
     await turn.locator('button.head').click();
     const run = turn.locator('.actrow.run');
-    assert.equal(await run.locator('.actverb').textContent(), '5 tool calls \u00b7 1 failed');
-    assert.equal(await run.locator('.actmix').evaluate((node) => node.previousSibling?.textContent), ' \u00b7 ');
+    assert.equal(await run.locator('.actverb').textContent(), '5 tool calls, 1 failed');
+    assert.equal(await run.locator('.actmix').evaluate((node) => node.previousSibling?.textContent), ' ');
   } finally {
     await browser.close();
   }
@@ -4970,7 +4970,7 @@ test('turn menus cover static and compaction headings while Codex retains comple
     }
     assert.equal(await page.locator('[data-key="s1:static"] .head').evaluate((node) => node.tagName), 'SPAN');
     assert.deepEqual(await page.locator('[data-key="s1:static"] .head > .sr-only').allTextContents(), [
-      'Recorded Codex ',
+      'Recorded Codex',
     ]);
     assert.equal(await page.locator('[data-key="s1:static"] .durationfact').count(), 0);
     assert.equal(
@@ -4990,7 +4990,7 @@ test('turn menus cover static and compaction headings while Codex retains comple
     await post(exported, payload);
     assert.equal(await exported.locator('.turnmenu').count(), 0);
     assert.deepEqual(await exported.locator('[data-key="s1:static"] .head > .sr-only').allTextContents(), [
-      'Recorded Codex ',
+      'Recorded Codex',
     ]);
     assert.equal(await exported.locator('[data-key="s1:static"]').getByRole('heading', { name: /Codex/ }).count(), 1);
   } finally {

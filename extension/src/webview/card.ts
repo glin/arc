@@ -1326,13 +1326,6 @@ function ActivitySection({
                 key: part.key,
               },
               [
-                index
-                  ? h(
-                      'span',
-                      { class: 'actsummarysep', key: 'separator' },
-                      part.kind === 'message' && activitySummary[index - 1].kind === 'message' ? ', ' : ' · ',
-                    )
-                  : null,
                 part.kind === 'message'
                   ? h(
                       'button',
@@ -1363,6 +1356,14 @@ function ActivitySection({
                         key: 'count',
                       })
                     : h(ActivitySkillCount, { card, detail: skillDetail(), options, key: 'count' }),
+                // The separator ends the part before it, so a wrapped line can end on a dot and never starts on one.
+                activitySummary[index + 1]
+                  ? h(
+                      'span',
+                      { class: 'actsummarysep', key: 'separator' },
+                      part.kind === 'message' && activitySummary[index + 1].kind === 'message' ? ', ' : ' · ',
+                    )
+                  : null,
               ],
             ),
           ),
@@ -1527,10 +1528,16 @@ function ActivitySection({
                 ),
                 h('span', { class: 'actverb' }, [
                   row.line,
-                  row.figure ? h(Fragment, {}, [' \u00b7 ', h('span', { class: 'actbad' }, row.figure)]) : null,
+                  row.figure ? h(Fragment, {}, [', ', h('span', { class: 'actbad' }, row.figure)]) : null,
                 ]),
+                // A figure qualifies the count before it, so a comma joins them. The mix is a different
+                // kind of fact and follows after a space. Each dot inside the mix keeps a no-break space
+                // before it, which keeps the dot beside the tool count it follows.
                 row.mix
-                  ? h(Fragment, {}, [row.figure ? ' \u00b7 ' : ' ', h('span', { class: 'actmix' }, row.mix)])
+                  ? h(Fragment, {}, [
+                      ' ',
+                      h('span', { class: 'actmix' }, row.mix.replace(/ \u00b7 /g, '\u00a0\u00b7 ')),
+                    ])
                   : null,
               ],
             ),
@@ -1908,26 +1915,30 @@ function Card({
 
   return h(Fragment, {}, [
     h('h3', { class: `cardheading${hasMenu ? ' has-turnmenu' : ''}`, id: cardHeadingId(card.key) }, [
-      h(expandable ? 'button' : 'span', headProps, [
-        !expandable && !card.headingAgent && card.agent ? h('span', { class: 'sr-only' }, `${card.agent} `) : null,
-        h('span', { class: 'glyph' }, glyph),
-        h('span', { class: 'timing' }, timing),
-        card.headingAgent ? h('span', { class: 'agent' }, card.headingAgent) : null,
-        card.model
-          ? h(
-              'span',
-              {
-                class: 'model',
-                title: expandable
-                  ? undefined
-                  : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
-              },
-              card.model,
-            )
-          : null,
-        card.effort ? h('span', { class: 'effort' }, card.effort) : null,
-        card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
-      ]),
+      h(
+        expandable ? 'button' : 'span',
+        headProps,
+        inlineText<ComponentChild>([
+          !expandable && !card.headingAgent && card.agent ? h('span', { class: 'sr-only' }, card.agent) : null,
+          h('span', { class: 'glyph' }, glyph),
+          h('span', { class: 'timing' }, timing),
+          card.headingAgent ? h('span', { class: 'agent' }, card.headingAgent) : null,
+          card.model
+            ? h(
+                'span',
+                {
+                  class: 'model',
+                  title: expandable
+                    ? undefined
+                    : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
+                },
+                card.model,
+              )
+            : null,
+          card.effort ? h('span', { class: 'effort' }, card.effort) : null,
+          card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
+        ]),
+      ),
       hasMenu
         ? h(
             'button',
