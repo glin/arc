@@ -499,7 +499,7 @@ const definitions: readonly Command[] = [
       refusals: [
         'A named session must have a unique ID in the window scope. File paths do not select a source.',
         'For --unread, omit --window or use the value of ARC_WINDOW.',
-        'Arc reports a missing launch separately from a token for a session it cannot find.',
+        '--unread requires an agent running in Arc.',
         'Use --unread without --turns.',
         windowRefusal,
       ],

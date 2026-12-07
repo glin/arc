@@ -4486,7 +4486,7 @@ const unreadRequest: SessionRequest = {
 };
 const unreadCaller = (token: string) => (token === unreadToken ? { provider: 'codex', sessionId: 'worker' } : null);
 
-test('unread window requests refuse missing, invented, ended, and replaced launch tokens', () => {
+test('unread window requests refuse invented, ended, and replaced launch tokens', () => {
   const { provider, source } = hostReadReceiptFixture();
   let exited = false;
   let agent: 'codex' | 'claude' = 'codex';
@@ -4526,7 +4526,6 @@ test('unread window requests refuse missing, invented, ended, and replaced launc
   assert.equal(read({ token: unreadToken, sessionId: 'worker' }).source.agent, 'codex');
   agent = 'codex';
   assert.throws(() => read({ token: unreadToken, sessionId: 'unknown' }), /session ID is unknown/);
-  assert.throws(() => read({}), /only to an agent running in Arc/);
   assert.throws(() => read({ token: 'e'.repeat(32) }), /cannot find the agent session/);
   exited = true;
   assert.throws(() => read({ token: unreadToken }), /cannot find the agent session/);
@@ -4574,6 +4573,9 @@ test('sending a prompt with the panel hidden preserves earlier unread turns', as
   Object.assign(provider, { ...promptFixture, ...provider });
   const session = f.source.sessionId;
   const delivered: string[] = [];
+  const later = { ...provider.cards[0], startedAt: 20, key: `${session}:20` };
+  provider.cards.push(later);
+  provider.windows.set(session, { starts: [10, 20], whole: false });
   Object.assign(host, { webview: {}, visible: () => false });
   Object.assign(provider, {
     panelVisibility: { current: () => ({ type: 'visibility', visible: false }) },
@@ -4586,12 +4588,12 @@ test('sending a prompt with the panel hidden preserves earlier unread turns', as
     },
   });
   await provider.readerRead(
-    { id: `${f.pageId}:1`, observedRevision: 0, action: 'turn', target: provider.cards[0], read: true },
+    { id: `${f.pageId}:1`, observedRevision: 0, action: 'turn', target: later, read: true },
     host,
   );
   const read = () => provider.readSessionRequest(unreadRequest, unreadCaller);
   const before = read();
-  assert.deepEqual(before.read, [10]);
+  assert.deepEqual(before.read, [20]);
   assert.equal(before.readTo, undefined);
   const text = 'Continue with the next step.';
   await provider.onMessage(
