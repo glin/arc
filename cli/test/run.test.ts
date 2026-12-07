@@ -3353,7 +3353,9 @@ test('standalone launch argv preserves platform executables and explicit permiss
 });
 
 function instructionFixture() {
-  const { home, args } = fixture();
+  const { home: created, args: input } = fixture();
+  const home = fs.realpathSync.native(created);
+  const args = input.map((value) => value.replace(created, home));
   const repo = path.join(home, 'RePo (old)');
   const cwd = path.join(repo, 'Sub');
   const extra = path.join(home, 'Extra [1]');
@@ -3391,7 +3393,7 @@ test('instruction selection keeps Claude settings isolated in every mode', () =>
     assert.deepEqual(valuesAfter(options.args, '--add-dir'), none ? [extra] : [repo, cwd, extra]);
     assert.deepEqual(valuesAfter(options.args, '--append-system-prompt-file'), mode === 'user,project' ? [user] : []);
     assert.equal(launched[loader], none ? undefined : '1');
-    assert.equal(launched.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined);
+    assert.equal(launched.CLAUDE_CODE_DISABLE_CLAUDE_MDS, none ? '1' : undefined);
     if (none) assert.equal(settings.claudeMdExcludes, undefined);
     else {
       const slashed = extra.replaceAll('\\', '/').replace('[1]', '?1?');
@@ -3401,6 +3403,31 @@ test('instruction selection keeps Claude settings isolated in every mode', () =>
       assert.ok(!settings.claudeMdExcludes.some((file: string) => file.includes('RePo')));
     }
   }
+});
+
+test('a linked launch directory selects the repository of its target', () => {
+  const { home, repo, cwd, env, claude } = instructionFixture();
+  const link = path.join(home, 'linked');
+  fs.symlinkSync(cwd, link, 'junction');
+  const args = claude.map((value) => (value === cwd ? link : value));
+  const { options } = parseRun([...args, '--instructions', 'project'], env);
+  assert.equal(options.cwd, link);
+  assert.deepEqual(valuesAfter(options.args, '--add-dir').slice(0, 2), [repo, cwd]);
+});
+
+test('an empty Claude configuration directory selects the user file of the home directory', () => {
+  const { home, cwd, env, claude } = instructionFixture();
+  fs.mkdirSync(path.join(home, '.claude'));
+  const user = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(user, 'Home rule.');
+  fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), 'Folder rule.');
+  const { options } = parseRun([...claude, '--instructions', 'user,project'], {
+    ...env,
+    CLAUDE_CONFIG_DIR: '',
+    HOME: home,
+    USERPROFILE: home,
+  });
+  assert.deepEqual(valuesAfter(options.args, '--append-system-prompt-file'), [user]);
 });
 
 test('an omitted instruction selection leaves read-only launches unchanged', () => {
@@ -3429,7 +3456,7 @@ test('instruction selection refuses unsupported launches', () => {
     assert.throws(() => parseRun([...args, '--instructions', mode], env), { message });
 });
 
-test.each(['recorded', 'empty', 'unrecorded', 'ended', 'malformed', 'malformed none'] as const)(
+test.each(['recorded', 'empty', 'unrecorded', 'ended', 'ended early', 'malformed', 'malformed none'] as const)(
   'launch JSON reports the instruction files Claude loaded with a %s list',
   async (state) => {
     const { home, repo, user, env, claude } = instructionFixture();
@@ -3452,10 +3479,10 @@ test.each(['recorded', 'empty', 'unrecorded', 'ended', 'malformed', 'malformed n
         { type: 'user' },
         ...(state === 'recorded' || state === 'ended' ? [{ attachment: { type: 'instructions', files } }] : []),
         ...(state.startsWith('malformed') ? [{ attachment: { type: 'instructions' } }] : []),
-        ...(state === 'ended' ? [] : [{ attachment: { type: 'prompt_snapshot' } }]),
+        ...(state.startsWith('ended') ? [] : [{ attachment: { type: 'prompt_snapshot' } }]),
       ];
       fs.writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
-      if (state === 'ended') publishAvailable(receipts, launch.launchId, 'failed', 'Stopped.');
+      if (state.startsWith('ended')) publishAvailable(receipts, launch.launchId, 'failed', 'Stopped.');
       queueMicrotask(() => child.emit('spawn'));
       return child;
     });
@@ -3465,7 +3492,7 @@ test.each(['recorded', 'empty', 'unrecorded', 'ended', 'malformed', 'malformed n
     assert.deepEqual(result.instructions, {
       mode,
       files:
-        state === 'recorded'
+        state === 'recorded' || state === 'ended'
           ? [
               { scope: 'user', path: user, bytes: Buffer.byteLength('User rule ✓.') },
               { scope: 'project', path: loaded, bytes: Buffer.byteLength('Root rule ✓.') },

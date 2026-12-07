@@ -22,7 +22,6 @@ import {
 import { claudeLaunch, codexLaunch, type Machine } from '../../extension/src/composerview.ts';
 import { DispatchReceipts, type StandaloneOptions } from '../../extension/src/dispatchreceipts.ts';
 import { LAUNCH_ENV_NAMES, checkCodexServiceTier, childEnv, unstartable } from '../../extension/src/agenthost.ts';
-import { projectSlug } from '../../extension/src/transcript.ts';
 import {
   applyClaudeInstructionEnv,
   claudeInstructions,
@@ -144,7 +143,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
           instructionMode,
           cwd,
           addDirs,
-          context.CLAUDE_CONFIG_DIR ??
+          context.CLAUDE_CONFIG_DIR ||
             path.join(context[platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), '.claude'),
         )
       : null;
@@ -414,7 +413,9 @@ export async function runStandalone(
     mode: parsed.instructions.mode,
     files: parsed.instructions.claude
       ? await loadedClaudeInstructions(
-          path.join(launchContext!.ARC_PROJECTS_ROOT!, projectSlug(cwd), `${sessionHint}.jsonl`),
+          launchContext!.ARC_PROJECTS_ROOT!,
+          cwd,
+          sessionHint!,
           parsed.instructions.claude,
           () => receipts.latest(launch.launchId) !== null,
           INSTRUCTION_WAIT_MS,

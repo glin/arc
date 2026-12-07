@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { repositoryRoot } from '../../extension/src/launchpolicy.ts';
+import { projectSlug } from '../../extension/src/transcript.ts';
 
 export const INSTRUCTION_MODES = ['none', 'project', 'user,project'] as const;
 export type InstructionMode = (typeof INSTRUCTION_MODES)[number];
@@ -39,8 +40,10 @@ export function claudeInstructions(
   configDir: string,
 ): ClaudeInstructions {
   if (mode === 'none') return { dirs: [], excludes: [], userFile: null };
-  const root = repositoryRoot(cwd) ?? cwd;
-  const dirs = [cwd];
+  // A linked launch directory belongs to the repository of its target.
+  const launch = fs.realpathSync.native(cwd);
+  const root = repositoryRoot(launch) ?? launch;
+  const dirs = [launch];
   while (path.relative(root, dirs[0]) !== '') dirs.unshift(path.dirname(dirs[0]));
   const user = path.join(configDir, 'CLAUDE.md');
   let userFile: InstructionFile | null = null;
@@ -56,7 +59,9 @@ export function claudeInstructions(
         cause: error,
       });
   }
-  const extra = extraDirs.filter((dir) => !dirs.some((loaded) => path.relative(loaded, dir) === ''));
+  const extra = extraDirs.filter(
+    (dir) => !dirs.some((loaded) => path.relative(loaded, fs.realpathSync.native(dir)) === ''),
+  );
   for (const dir of extra) excluded.push(path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude', 'CLAUDE.md'));
   const rules = extra.map((dir) => `${literalGlob(path.join(dir, '.claude', 'rules'))}/**`);
   return {
@@ -67,8 +72,8 @@ export function claudeInstructions(
 }
 
 export function applyClaudeInstructionEnv(env: NodeJS.ProcessEnv, mode: InstructionMode): void {
-  for (const key of Object.keys(env))
-    if ([DIRECTORY_LOADER_ENV, DISABLE_ENV].includes(key.toUpperCase())) delete env[key];
+  const replaced = mode === 'none' ? [DIRECTORY_LOADER_ENV] : [DIRECTORY_LOADER_ENV, DISABLE_ENV];
+  for (const key of Object.keys(env)) if (replaced.includes(key.toUpperCase())) delete env[key];
   if (mode !== 'none') env[DIRECTORY_LOADER_ENV] = '1';
 }
 
@@ -83,19 +88,20 @@ function recordedInstructions(file: string): Recorded {
   } catch {
     return 'pending';
   }
-  let files: InstructionFile[] | null = null;
   for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split('\n')) {
     if (!line) continue;
     try {
       const row = JSON.parse(line);
       if (row.isSidechain) continue;
       if (row.attachment?.type === 'instructions')
-        files = row.attachment.files.map((entry: { type: string; path: string; content: string }) => ({
-          scope: entry.type === 'AutoMem' ? 'memory' : entry.type.toLowerCase(),
-          path: entry.path,
-          bytes: Buffer.byteLength(entry.content),
-        }));
-      if (row.attachment?.type === 'prompt_snapshot' || row.type === 'assistant') return { files };
+        return {
+          files: row.attachment.files.map((entry: { type: string; path: string; content: string }) => ({
+            scope: entry.type === 'AutoMem' ? 'memory' : entry.type.toLowerCase(),
+            path: entry.path,
+            bytes: Buffer.byteLength(entry.content),
+          })),
+        };
+      if (row.attachment?.type === 'prompt_snapshot' || row.type === 'assistant') return { files: null };
     } catch {
       return 'unavailable';
     }
@@ -104,15 +110,20 @@ function recordedInstructions(file: string): Recorded {
 }
 
 export async function loadedClaudeInstructions(
-  transcript: string,
+  projectsRoot: string,
+  cwd: string,
+  sessionId: string,
   selected: ClaudeInstructions,
   ended: () => boolean,
   deadlineMs: number,
 ): Promise<InstructionFile[] | null> {
+  const transcripts = [cwd, fs.realpathSync.native(cwd)].map((dir) =>
+    path.join(projectsRoot, projectSlug(dir), `${sessionId}.jsonl`),
+  );
   const deadline = Date.now() + deadlineMs;
   while (true) {
     const last = ended() || Date.now() >= deadline;
-    const recorded = recordedInstructions(transcript);
+    const recorded = recordedInstructions(transcripts.find((file) => fs.existsSync(file)) ?? transcripts[0]);
     if (recorded === 'unavailable') return null;
     if (recorded !== 'pending') {
       // A missing list means an empty load only when no selected directory holds an instruction file.
