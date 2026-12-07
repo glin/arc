@@ -85,11 +85,19 @@ The `subagentContext` object estimates how much text from subagents is in the cu
 
 `partial` is `true` when the read cannot reach every result the estimate covers. `tokens` is `0` when the read shows no subagent result. The whole `subagentContext` field is `null` when the read returns no current turns.
 
-Each explicit read qualifies the selected accepted source's current opening without advancing discovery. Valid growth remains readable. Unknown membership, competing sources, replacement, changed opening identity or working directory, and unavailable qualification refuse the read. A source change during qualification or parsing returns no turns. Notes identify the failed condition. Qualification reads at most 128 KiB of a Codex opening, so the read refuses a session whose opening record is longer.
+Each bounded read qualifies the selected accepted source's current opening without advancing discovery. Valid growth remains readable. Unknown membership, competing sources, replacement, changed opening identity or working directory, and unavailable qualification refuse the read. A source change during qualification or parsing returns no turns. Notes identify the failed condition. Qualification reads at most 128 KiB of a Codex opening, so the read refuses a session whose opening record is longer.
 
 The default is five newest turns, with 1 through 20 permitted. Reads allow 512 KiB, including directory checks and Codex opening reads. Output stays below 48 KiB and names excluded turns. Oversized turns are excluded. Exceeding the window's full reply allowance fails explicitly.
 
 `partial` identifies bounded history. `state` is `current`, `stale`, or `unparsed`. Stale reads contain no turns. Unparsed reads do not establish empty history. Turn fields include `promptId`, `startedAt`, `endedAt`, `prompt`, `summary`, `model`, `effort`, `finished`, `interrupted`, and `error`.
+
+### Unread responses
+
+`arc session [ID] --unread [--window ID] [--json]` reads the turns with unread cards. An agent in Arc can omit the ID to read its own session. A subagent inherits its parent session's identity. A named ID selects a unique accepted session in the same window. The command refuses terminals, standalone sessions, and use with `--turns`.
+
+Output starts with the turn and response counts. JSON supplies `turnCount`, `responseCount`, `sessionId`, and `turns`. Each turn supplies `startedAt` in epoch milliseconds, `status`, `prompt`, and `responses` in recorded order. Turns sort by start time, using file order when times match. Scheduled and running turns stay out. Stopped, interrupted, and failed turns keep their status.
+
+Arc reads the entire admitted extent of a Claude transcript or a plain or compressed Codex rollout. An append during a plain read belongs to the next read. A compressed file that changes during the read or fails to decode returns an error. The command requires a runtime with a zstd decoder for compressed rollouts. It refuses decoded bodies above 512 MiB and individual records above 16 MiB after reduction. Damaged records are skipped. The command returns an error if it cannot read or qualify the source. Successful output leaves read state unchanged.
 
 ## Collection
 

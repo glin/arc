@@ -1,7 +1,13 @@
 import { RAIL_FILTER_QUERY_LIMIT } from '../../extension/src/domain/rail-filters.ts';
 import { listingQueryError, sessionQueryError } from '../../extension/src/domain/session-query.ts';
-import { requestWindow, SESSION_CURSOR } from '../../extension/src/sessionrequests.ts';
+import {
+  requestWindow,
+  SESSION_CURSOR,
+  SESSION_UNREAD_REFUSAL,
+  type SessionUnreadSnapshot,
+} from '../../extension/src/sessionrequests.ts';
 import type { SessionPage, SessionTurn } from '../../extension/src/sessionreads.ts';
+import { readUnread } from './unread.ts';
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -214,11 +220,29 @@ function renderSession(reply: unknown): string {
   return lines.join('\n');
 }
 
+function renderUnread(reply: Awaited<ReturnType<typeof readUnread>>): string {
+  const lines = [`Unread turns: ${reply.turnCount}. Responses: ${reply.responseCount}.`];
+  for (const [index, turn] of reply.turns.entries()) {
+    lines.push(
+      '',
+      `Turn ${index + 1} (${turn.status}, ${new Date(turn.startedAt).toUTCString()})`,
+      '',
+      'Prompt',
+      turn.prompt,
+    );
+    for (const [answer, response] of turn.responses.entries()) {
+      lines.push('', `Response ${answer + 1}`, response);
+    }
+  }
+  return lines.join('\n');
+}
+
 export async function runSessions(command: 'sessions' | 'session' | 'filter', args: string[]): Promise<string> {
   let window: string | undefined;
   let sessionId: string | undefined;
   let turns = 5;
   let turnsSeen = false;
+  let unread = false;
   let jsonSeen = false;
   let cursor: string | undefined;
   let limit: number | undefined;
@@ -234,6 +258,8 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
     } else if (arg === '--window' && window === undefined) {
       window = args[++index];
       if (!window || window.startsWith('--')) throw new Error('--window requires a window identifier.');
+    } else if (arg === '--unread' && command === 'session' && !unread) {
+      unread = true;
     } else if (arg === '--turns' && command === 'session' && !turnsSeen) {
       const raw = args[++index];
       if (!raw || !/^[0-9]+$/.test(raw)) throw new Error('Turns must be between 1 and 20.');
@@ -257,8 +283,16 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
       sessionId = arg;
     } else throw new Error(`Unknown or repeated argument: ${arg}`);
   }
+  if (unread) {
+    if (turnsSeen) throw new Error('Use --unread without --turns.');
+    const token = process.env.ARC_SESSION_NONCE;
+    if (!token || !/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_REFUSAL);
+    const snapshot = (await requestWindow('session-unread', { sessionId, token }, window)) as SessionUnreadSnapshot;
+    const result = await readUnread(snapshot);
+    return jsonSeen ? JSON.stringify(result) : renderUnread(result);
+  }
   if (command === 'session' && !sessionId)
-    throw new Error('Usage: arc session ID [--turns 1-20] [--window ID] [--json]');
+    throw new Error('Usage: arc session ID [--turns 1-20] or arc session [ID] --unread. Run arc session --help.');
   if (command === 'filter') {
     if ((clear && query !== undefined) || (!clear && !query?.trim()))
       throw new Error('Usage: arc filter QUERY | arc filter --query QUERY | arc filter --clear [--window ID] [--json]');

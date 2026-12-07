@@ -1152,6 +1152,18 @@ export interface CompactHostPort<C extends CompactChild> {
   ): ((outcome: { turnId: unknown } | { error: unknown }) => void) | null;
 }
 
+export function currentTokenChild<C extends CompactChild>(
+  port: Pick<CompactHostPort<C>, 'find' | 'findToken'>,
+  token: string,
+): { child: C; provider: 'claude' | 'codex'; sessionId: string; busy: boolean } | null {
+  const child = port.findToken?.(token);
+  const state = child?.state();
+  const provider = child?.agent;
+  if (!child || !state?.sessionId || state.exited || (provider !== 'claude' && provider !== 'codex')) return null;
+  const { sessionId, busy } = state;
+  return port.find(provider, sessionId) === child ? { child, provider, sessionId, busy } : null;
+}
+
 interface Submission {
   sessionId: string | null;
 }
@@ -1606,12 +1618,9 @@ export class CompactHost<C extends CompactChild> {
   // The request's own tool start, when Arc sees it, replaces that turn with the exact one. A request from
   // a background task of an idle session arrives after that turn's root ending, so its turn has already ended.
   private tokenBinding(token: string): { binding: CompactBinding; ended: boolean } | null {
-    const child = this.port.findToken?.(token) ?? null;
-    const provider = child?.agent;
-    const state = child?.state();
-    if (!child || !state?.sessionId || state.exited || (provider !== 'claude' && provider !== 'codex')) return null;
-    const sessionId = state.sessionId;
-    if (this.port.find(provider, sessionId) !== child) return null;
+    const current = currentTokenChild(this.port, token);
+    if (!current) return null;
+    const { child, provider, sessionId, busy } = current;
     const generation = this.generationOf(child);
     const known = this.latest.get(child);
     const own = known?.sessionId === sessionId ? known : undefined;
@@ -1631,7 +1640,7 @@ export class CompactHost<C extends CompactChild> {
       ...(authority === undefined ? {} : { authority }),
       ...(sourceIdentity === undefined ? {} : { sourceIdentity }),
     };
-    return { binding, ended: !!own?.ended && !state.busy };
+    return { binding, ended: !!own?.ended && !busy };
   }
 
   private binding(child: C, event: NativeEvent, turnId: number | undefined): CompactBinding | null {

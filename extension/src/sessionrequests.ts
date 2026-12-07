@@ -46,6 +46,8 @@ import {
   type terminalOwnership,
 } from './terminalownership.ts';
 import { leaseWindowsPipe } from './windowpipe.ts';
+import type { FileIdentity } from './history.ts';
+import type { SessionFile } from './transcript.ts';
 
 export const SESSION_REQUEST_VERSION = 1;
 export const SESSION_REQUEST_LIMITS = {
@@ -81,6 +83,20 @@ export { FILTER_LIMITS } from './sessionfilter.ts';
 
 export const REQUESTER_PROVIDER_CAPABILITY = 'requesterProvider';
 export const SESSION_READ_CAPABILITY = 'sessionRead';
+export const SESSION_UNREAD_CAPABILITY = 'sessionUnread';
+export const SESSION_UNREAD_REFUSAL = 'Unread responses are available only to an agent running in Arc.';
+
+export interface SessionUnreadSnapshot {
+  source: Pick<SessionFile, 'agent' | 'file' | 'sessionId' | 'cwd' | 'childTranscript'> &
+    FileIdentity & { parentSessionId?: string };
+  roots: string[];
+  revision: string;
+  read: number[];
+  readTo?: number;
+  since: number;
+  agentRead: [startedAt: number, promptId: string][];
+  stoppedAt?: number;
+}
 // The window saves its performance diagnostics on request. Each activation runs at most PERFORMANCE_CAPTURE_LIMIT.
 export const PERFORMANCE_CAPTURE_CAPABILITY = 'performanceCapture';
 export const PERFORMANCE_CAPTURE_LIMIT = 256;
@@ -118,6 +134,7 @@ export interface SessionRequest {
     | 'filter'
     | 'sessions'
     | 'session'
+    | 'session-unread'
     | 'setups'
     | 'start'
     | 'curate'
@@ -141,6 +158,7 @@ export interface SessionRequest {
     self?: true;
     afterTurn?: true;
     ancestry?: ProcessAncestry;
+    token?: string;
   };
   // The channel sets the payload allowance for sessions requests. The wire parser refuses this key.
   replyBytes?: number;
@@ -214,6 +232,7 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
         'compact-request',
         'compact-status',
         'compact-cancel',
+        'session-unread',
         'performance-capture',
       ].includes(value.method as string))
   )
@@ -244,6 +263,7 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       'sessions',
       'filter',
       'session',
+      'session-unread',
       'setups',
       'start',
       'curate',
@@ -316,6 +336,15 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       Object.keys(value.params).join(',') !== 'requestId' ||
       typeof value.params.requestId !== 'string' ||
       !/^[a-f0-9]{24}:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value.params.requestId)
+    )
+      return null;
+  } else if (value.method === 'session-unread') {
+    const { sessionId, token } = value.params;
+    if (
+      Object.keys(value.params).some((key) => key !== 'token' && key !== 'sessionId') ||
+      typeof token !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(token) ||
+      (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 256))
     )
       return null;
   } else if (value.method === 'session') {
@@ -511,6 +540,13 @@ export class WindowChannel {
     if (this.listening) this.publish();
   }
 
+  private unreadHandler: ((request: SessionRequest) => unknown) | null = null;
+
+  setUnreadHandler(handler: (request: SessionRequest) => unknown): void {
+    this.unreadHandler = handler;
+    if (this.listening) this.publish();
+  }
+
   setRequestHandler(handler: (request: SessionRequest) => unknown | Promise<unknown>): void {
     this.requestHandler = handler;
   }
@@ -597,6 +633,7 @@ export class WindowChannel {
         'launchPolicy',
         ...(this.dispatchHandler ? ['dispatchResults'] : []),
         ...(this.guardedReadHandler ? [SESSION_READ_CAPABILITY] : []),
+        ...(this.unreadHandler ? [SESSION_UNREAD_CAPABILITY] : []),
         ...(this.guardedSendHandler ? ['agentMessageQueue', 'agentMessageSend', 'agentQuestionAnswer'] : []),
         ...(this.performanceCaptureHandler ? [PERFORMANCE_CAPTURE_CAPABILITY] : []),
         ...(this.keepaliveHandler ? [KEEPALIVE_CAPABILITY] : []),
@@ -799,6 +836,13 @@ export class WindowChannel {
               });
             }
             if (request.method === 'performance-capture') return this.capturePerformance(request);
+            if (request.method === 'session-unread') {
+              if (!this.unreadHandler) throw new Error('Update and reload this Arc window to read unread responses.');
+              const result = { window: this.info(), data: this.unreadHandler(request) };
+              if (Buffer.byteLength(JSON.stringify({ id: request.id, result }) + '\n') > this.limits.lineBytes)
+                throw new Error('The unread response request exceeds the reply limit. Review unread responses in Arc.');
+              return result;
+            }
             if (request.method.startsWith('compact-')) {
               const data = this.compactHandler
                 ? this.compactHandler(request)
@@ -1231,6 +1275,7 @@ export async function requestWindow(
   guardedStart = false,
 ): Promise<unknown> {
   if (method === 'read' && !requestId) throw new Error('Marking read requires an explicit request ID.');
+  if (method === 'session-unread' && !selector) throw new Error(SESSION_UNREAD_REFUSAL);
   if (!selector && (method.startsWith('compact-') || method === 'dispatch' || method === 'performance-capture'))
     throw new Error('Select an Arc window with --window.');
   const automatic = !selector && integratedTerminal();
@@ -1355,6 +1400,8 @@ export async function requestWindow(
       );
     if (method === 'read' && (!providerCapable(entry) || !entry.capabilities?.includes(SESSION_READ_CAPABILITY)))
       throw new Error('The selected Arc window does not support marking sessions read.');
+    if (method === 'session-unread' && !entry.capabilities?.includes(SESSION_UNREAD_CAPABILITY))
+      throw new Error('Update and reload this Arc window to read unread responses.');
     if (
       (method === 'filter' || (method === 'sessions' && params.query !== undefined)) &&
       !entry.capabilities?.includes(SESSION_QUERY_CAPABILITY)

@@ -239,6 +239,10 @@ Arc reports context and prompt-cache evidence. The skill never automatically man
 
 A coordinator's handoff must retain the selected window, accepted session IDs, results, uncertain request IDs, and remaining reader decisions. Window reload changes the activation, so re-discover the window before new work. Saved session records and CLI reads do not restore a coordinator's own context.
 
+## Catch up on unread responses
+
+The [catch-up rules](../cli/skills/arc-sessions/catch-up.md) show how to summarize unread responses and recover output that the harness cuts short.
+
 ## Read acknowledgments
 
 The skill's [read rules](../cli/skills/arc-sessions/read.md) define the reader authority that marking a bounded set read requires. [CLI read acknowledgments](cli-reference.md#read-acknowledgments) define receipt, retry, source-change, and publication behavior.

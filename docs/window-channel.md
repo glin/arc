@@ -42,6 +42,14 @@ An unfinished turn without live running evidence or a process end reports unknow
 
 `sessionreads.ts` qualifies only the selected accepted source before parsing. Descriptor and pathname revisions must agree on its current opening. Matching physical identity permits nonshrinking growth. The opening must retain its session identity and recorded working directory within scope. A catalog can publish a child row from saved links. Until a complete discovery reply lists that row under its saved parent, the row qualifies without that parent. Its opening must then name its own agent ID. Unknown membership and retained same-ID competition refuse delivery and acknowledgment. Qualification reads at most one opening within the existing byte allowance and refuses completion past one second. Synchronous filesystem operations have no hard latency bound. The qualified revision binds parsing, observations, and acknowledgments. Scope and exact revision checks run before parsing and afterward. Qualification changes no catalog or discovery state. Its separate read windows never replace selected-session caches or update reader watermarks, selection, drafts, tab ownership, or runtime capabilities. The channel checks the complete serialized reply, including window metadata, and explicitly refuses responses exceeding its allowance. [CLI session output](cli-reference.md#sessions) owns limits and response fields.
 
+### Unread response requests
+
+The `sessionUnread` capability admits `session-unread` with the caller's launch token and an optional session ID. The token must identify the current live child. The token's session supplies the default ID. The target passes the same scope, uniqueness, and membership checks as a bounded session read.
+
+The window returns the admitted source path, provider, working directory, scope roots, child flag, parent ID when known, physical identity, and exact revision. It also returns the recorded stop time and accepted reader state for the target. That state contains explicit marked start times past any watermark, the watermark when present, the fallback read time, and projected acknowledgment keys. The command uses those keys only when its open file has the same exact revision.
+
+The request works with the panel hidden. It reads no transcript content in the window and retains no request state. The complete reply must fit the channel's 64 KiB line.
+
 ## Performance capture
 
 The `performance-capture` method asks the window to save its performance diagnostics. It admits only empty params and refuses a terminal origin. `extension.ts` sets its handler, and the window lists `performanceCapture` in its capabilities while a handler is set. The channel runs one capture at a time. These captures take no session write capacity. [Performance capture output](cli-reference.md#performance-capture) owns the reply fields, the refusals, and the allowance.

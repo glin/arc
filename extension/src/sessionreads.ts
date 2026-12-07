@@ -919,11 +919,13 @@ export function sessionQuestions<T extends object>(
   return result;
 }
 
+export function exactFileRevision(stat: fs.BigIntStats, snapshot = revisionOf(stat)): string {
+  return JSON.stringify([snapshot.dev, snapshot.ino, snapshot.size, snapshot.mtimeMs, stat.ctimeNs.toString()]);
+}
+
 function revision(file: string): string | null {
   try {
-    const stat = fs.statSync(file, { bigint: true });
-    const snapshot = revisionOf(stat);
-    return JSON.stringify([snapshot.dev, snapshot.ino, snapshot.size, snapshot.mtimeMs, stat.ctimeNs.toString()]);
+    return exactFileRevision(fs.statSync(file, { bigint: true }));
   } catch {
     return null;
   }
@@ -948,6 +950,39 @@ export function guardedSourceIdentity(source: Pick<SessionFile, 'file' | 'agent'
   }
 }
 
+export function claudeSessionReadOpening(line: string, source: Pick<SessionFile, 'sessionId' | 'childTranscript'>) {
+  try {
+    const record = JSON.parse(line);
+    if (typeof record.cwd !== 'string' || !record.cwd) return null;
+    return {
+      cwd: record.cwd as string,
+      sessionId: source.childTranscript
+        ? (record.agentId ??
+          ('parentSessionId' in source && record.sessionId === source.parentSessionId ? source.sessionId : null))
+        : record.sessionId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sessionReadOpeningError(
+  source: Pick<SessionFile, 'sessionId' | 'cwd'>,
+  opening: { sessionId?: unknown; cwd?: string | null },
+  roots: readonly string[],
+): string | null {
+  if (typeof opening.sessionId !== 'string' || !opening.sessionId)
+    return 'The session opening identity is unavailable. Retry the command.';
+  if (opening.sessionId !== source.sessionId)
+    return 'The session opening identifies a different session. Retry after session discovery.';
+  if (!opening.cwd) return 'The session working directory is unavailable. Retry the command.';
+  if (!isInside(opening.cwd, [...roots]))
+    return 'The session source no longer matches this repository scope. Retry the command.';
+  if (source.cwd && normalizeFsPath(source.cwd) !== normalizeFsPath(opening.cwd))
+    return 'The session working directory changed. Retry after session discovery.';
+  return null;
+}
+
 // Qualify one accepted candidate without changing catalog membership or its retained revision.
 function qualifySessionReadSource(source: SessionFile, roots: readonly string[]): SessionFile | string {
   const deadline = performance.now() + SESSION_READ_LIMITS.qualificationMs;
@@ -958,21 +993,8 @@ function qualifySessionReadSource(source: SessionFile, roots: readonly string[])
           const buffer = Buffer.allocUnsafe(64 * 1024);
           const bytes = meterRead(source.file, fs.readSync(fd, buffer, 0, buffer.length, 0));
           for (const line of buffer.subarray(0, bytes).toString('utf8').split('\n')) {
-            try {
-              const record = JSON.parse(line);
-              if (typeof record.cwd !== 'string' || !record.cwd) continue;
-              return {
-                cwd: record.cwd as string,
-                sessionId: source.childTranscript
-                  ? (record.agentId ??
-                    ('parentSessionId' in source && record.sessionId === source.parentSessionId
-                      ? source.sessionId
-                      : null))
-                  : record.sessionId,
-              };
-            } catch {
-              /* An incomplete line supplies no opening metadata. */
-            }
+            const opening = claudeSessionReadOpening(line, source);
+            if (opening) return opening;
           }
           return null;
         });
@@ -987,17 +1009,13 @@ function qualifySessionReadSource(source: SessionFile, roots: readonly string[])
     return 'The session source revision does not match supported growth. Retry after session discovery.';
   if (opening.value === OPENING_PAST_BOUND)
     return `The session opening exceeds the ${CODEX_OPENING_BYTES / 1024} KiB read limit. This command cannot read this session.`;
-  if (typeof opening.value.sessionId !== 'string' || !opening.value.sessionId)
-    return 'The session opening identity is unavailable. Retry the command.';
-  if (opening.value.sessionId !== source.sessionId)
-    return 'The session opening identifies a different session. Retry after session discovery.';
-  const cwd = opening.value.cwd;
-  if (!cwd) return 'The session working directory is unavailable. Retry the command.';
-  if (!isInside(cwd, [...roots]))
-    return 'The session source no longer matches this repository scope. Retry the command.';
-  if (source.cwd && normalizeFsPath(source.cwd) !== normalizeFsPath(cwd))
-    return 'The session working directory changed. Retry after session discovery.';
-  return { ...source, ...opening.revision, cwd };
+  return (
+    sessionReadOpeningError(source, opening.value, roots) ?? {
+      ...source,
+      ...opening.revision,
+      cwd: opening.value.cwd!,
+    }
+  );
 }
 
 export const AGENT_SOURCE_LIMITS = {

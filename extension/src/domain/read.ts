@@ -34,6 +34,16 @@ export function canMarkRead(card: { kind: string; live?: boolean; origin?: 'sche
   return card.kind === 'turn' && !card.live && card.origin !== 'scheduled';
 }
 
+export function isTurnCardRead(
+  card: ReadableTurn,
+  read: ReadonlySet<string>,
+  readTo: ReadonlyMap<string, number>,
+  since: number,
+  agentRead: ReadonlyMap<string, string>,
+): boolean {
+  return card.origin === 'scheduled' || isTurnRead(card, read, readTo, since, agentRead);
+}
+
 // Counts unread turns newer than the latest read turn in each session.
 // Compaction boundaries do not count. A parsed session with no new turns has an explicit zero.
 export function newBySession(

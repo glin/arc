@@ -48,7 +48,7 @@ import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
 import { savedResponseRates, retainResponseRate, responseRateForTurn } from './outputrate';
 import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
 import { createPanelVisibility } from './panelvisibility';
-import type { WindowState } from './sessionrequests';
+import { SESSION_UNREAD_REFUSAL, type SessionUnreadSnapshot, type WindowState } from './sessionrequests';
 import {
   archiveRefusal,
   guardedPromptRefusal,
@@ -73,6 +73,7 @@ import {
   sessionQuestions,
   AgentReadSources,
   guardedSourceRevision,
+  exactFileRevision,
   guardedSourceIdentity,
   readSessionCursor,
   sessionCatalogMembership,
@@ -3963,13 +3964,30 @@ export class PanelProvider implements vscode.Disposable {
     return matches.length === 1 ? matches[0] : null;
   }
 
-  public readSessionRequest(request: import('./sessionrequests').SessionRequest): unknown {
+  public readSessionRequest(
+    request: import('./sessionrequests').SessionRequest,
+    sessionForToken?: (token: string) => string | undefined,
+  ): unknown {
+    const caller =
+      request.method === 'session-unread' && request.params.token && sessionForToken?.(request.params.token);
+    if (request.method === 'session-unread' && !caller) throw new Error(SESSION_UNREAD_REFUSAL);
     const scopeKey = (): string | null => this.readScopeKey();
     const before = scopeKey();
     if (before === null) throw new Error('The repository scope is still loading. Retry the command.');
     const scope = this.repositoryScope.snapshot(this.folders());
     const roots = JSON.stringify(scope.roots);
     const accepted = this.authoritativeCatalogScope === roots ? this.authoritativeCatalog : null;
+    if (caller) {
+      if (before !== scopeKey()) throw new Error('The repository scope changed. Retry the command.');
+      if (!accepted) throw new Error(SESSION_PAGE_ERRORS.catalog);
+      const inScope = folderMatcher(scope.roots);
+      const target = request.params.sessionId ?? caller;
+      const matches = accepted.filter((source) => source.sessionId === target && (!source.cwd || inScope(source.cwd)));
+      if (matches.length !== 1) throw new Error('The session ID is unknown or ambiguous in this window.');
+      if (!this.sessionReadAdmitted(matches[0]))
+        throw new Error('The session membership is unavailable or ambiguous. Retry after session discovery.');
+      return this.unreadSnapshot(this.readSource(matches[0]), scope.roots);
+    }
     const index = accepted ? this.sessionPageIndexFor(accepted, roots, scope.roots) : null;
     if (before !== scopeKey()) throw new Error('The repository scope changed. Retry the command.');
     if (request.method === 'session') {
@@ -4174,6 +4192,55 @@ export class PanelProvider implements vscode.Disposable {
       requester: request.requester,
       project,
     });
+  }
+
+  private unreadSnapshot(source: SessionFile, roots: string[]): SessionUnreadSnapshot {
+    let stat: fs.BigIntStats;
+    try {
+      stat = fs.statSync(source.file, { bigint: true });
+    } catch {
+      throw new Error('The session file is unavailable. Check file access and retry.');
+    }
+    const file = fileRevisionOf(stat);
+    if (!stat.isFile() || !supportedFileIdentity(file) || !sessionSourceAdmitted(source, file))
+      throw new Error('The session file no longer matches this Arc window. Retry after session discovery.');
+    const revision = exactFileRevision(stat, file);
+    const { agent, sessionId, cwd, childTranscript } = source;
+    const parentSessionId = (source as Partial<ClaudeChildSessionFile>).parentSessionId;
+    const state = this.readOwner().operations.snapshot();
+    const readTo = Object.hasOwn(state.readTo, sessionId) ? state.readTo[sessionId] : undefined;
+    const prefix = sessionId + ':';
+    const starts = (key: string) => Number(key.slice(prefix.length));
+    const facts = this.readFacts(false);
+    const projected = projectAgentRead(
+      state.agentRead.filter((record) => record.sessionId === sessionId),
+      (record) => {
+        const current = facts(record);
+        return current?.sourceRevision === revision ? current : null;
+      },
+    );
+    return {
+      source: {
+        agent,
+        sessionId,
+        file: source.file,
+        cwd,
+        childTranscript: childTranscript === true,
+        parentSessionId,
+        dev: file.dev,
+        ino: file.ino,
+      },
+      roots,
+      revision,
+      read: state.read
+        .filter((key) => key.startsWith(prefix))
+        .map(starts)
+        .filter((at) => Number.isFinite(at) && (!readTo || at > readTo)),
+      readTo,
+      since: state.since,
+      agentRead: [...projected].map(([key, promptId]) => [starts(key), promptId]),
+      stoppedAt: this.appliedStops?.get(runningKey(agent, sessionId)),
+    };
   }
 
   // Keyed by catalog array identity and scope roots. A refresh publishes a new catalog array. When each row of the new array

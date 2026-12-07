@@ -482,14 +482,25 @@ const definitions: readonly Command[] = [
     section: 'Reading',
     route: 'sessions',
     help: {
-      summary: 'Read bounded recent turns without marking them read.',
-      synopsis: 'arc session ID [--turns 1-20] [--window ID] [--json]',
-      flags: [['--turns 1-20', 'Read this many newest turns. Default: 5.'], windowFlag, readJsonFlag],
+      summary: 'Read recent turns or unread responses without marking them read.',
+      synopsis:
+        'arc session ID [--turns 1-20] [--window ID] [--json]\narc session [ID] --unread [--window ID] [--json]',
+      flags: [
+        ['--turns 1-20', 'Read this many newest turns. Default: 5.'],
+        ['--unread', 'Read all unread responses from a session in Arc. Omit ID for the current session.'],
+        windowFlag,
+        readJsonFlag,
+      ],
       output: [
         'Text shows delivered prompts, responses, and current questions. JSON includes question IDs, text, options, and availability.',
         'An eligible owning requester receives observation for send. Eligible current replies include readObservation for delivered completed turns. Stale reads return no turns.',
+        'Unread output starts with turn and response counts and lists turns from oldest to newest.',
       ],
-      refusals: ['One unique scoped session ID is required. File paths do not select a source.', windowRefusal],
+      refusals: [
+        'A named session must have a unique ID in the window scope. File paths do not select a source.',
+        '--unread requires an agent running in Arc and cannot be combined with --turns.',
+        windowRefusal,
+      ],
       example: 'arc session SESSION_ID --turns 5 --window WINDOW_ID --json',
     },
   },

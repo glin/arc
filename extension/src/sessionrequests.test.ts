@@ -26,6 +26,7 @@ import {
   PERFORMANCE_CAPTURE_CAPABILITY,
   pingWindow,
   SESSION_REQUEST_LIMITS,
+  SESSION_UNREAD_CAPABILITY,
   WindowChannel,
   type HostRegistration,
   type WindowInfo,
@@ -170,6 +171,12 @@ test('request schema rejects unsupported versions, methods, identifiers, and par
   assert.deepEqual(parseSessionRequest(capture), capture);
   const origin = { platform: 'linux', caller: { pid: 30, birth: '300' }, root: { pid: 20, birth: '200' } };
   assert.ok(parseSessionRequest({ ...valid, method: 'sessions', terminalOrigin: origin }));
+  const unread = { ...valid, method: 'session-unread', params: { token: 'a'.repeat(32) } };
+  assert.deepEqual(parseSessionRequest(unread), unread);
+  assert.ok(parseSessionRequest({ ...unread, params: { ...unread.params, sessionId: 'known' } }));
+  for (const params of [{}, { token: 'invented' }, { ...unread.params, sessionId: '' }, { ...unread.params, turns: 1 }])
+    assert.equal(parseSessionRequest({ ...unread, params }), null);
+  assert.equal(parseSessionRequest({ ...unread, terminalOrigin: origin }), null);
   for (const invalid of [
     { ...capture, params: { file: '/tmp/capture.json' } },
     { ...capture, params: { directory: 'out' } },
@@ -180,6 +187,38 @@ test('request schema rejects unsupported versions, methods, identifiers, and par
   ])
     assert.equal(parseSessionRequest(invalid), null);
 });
+
+test(
+  'unread requires window support and fits two thousand marks within the channel allowance',
+  { tags: ['subprocess'] },
+  async () => {
+    const { home, channel, entry } = await fixture();
+    const query = () => requestWindow('session-unread', { token: 'b'.repeat(32) }, channel.hostId, home);
+    await assert.rejects(query(), /Update and reload this Arc window/);
+    const data = {
+      source: {
+        agent: 'codex',
+        file: path.join(home, 'session.jsonl'),
+        sessionId: 'worker',
+        cwd: home,
+        dev: '1',
+        ino: '1',
+      },
+      roots: [home],
+      revision: 'revision',
+      since: 0,
+      read: Array.from({ length: 2000 }, (_, index) => 1790000000000 + index),
+      agentRead: [] as [number, string][],
+    };
+    channel.setUnreadHandler(() => data);
+    assert.ok((await pingWindow(entry))?.capabilities?.includes(SESSION_UNREAD_CAPABILITY));
+    assert.deepEqual(await query(), data);
+    data.agentRead.push(...data.read.map((time): [number, string] => [time, 'p'.repeat(64)]));
+    await assert.rejects(query(), /exceeds the reply limit/);
+    data.agentRead.length = 0;
+    assert.deepEqual(await query(), data);
+  },
+);
 
 test(
   'session requests reject paths, extra parameters, and invalid turn counts before dispatch',
