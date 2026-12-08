@@ -2930,7 +2930,13 @@ function receiptsFixture() {
   const launch = admit(receipts, options);
   return { receipts, launch, options };
 }
-function workerFixture(extra = '', deadlineMs = 10_000, delayedMarker = false, explicitLog = false) {
+function workerFixture(
+  extra = '',
+  deadlineMs = 10_000,
+  delayedMarker = false,
+  explicitLog = false,
+  { ownedCodexRoot = false }: { ownedCodexRoot?: boolean } = {},
+) {
   const { receipts, options } = receiptsFixture();
   const script = path.join(options.cwd, 'fake-worker.cjs');
   const started = path.join(options.cwd, 'started');
@@ -2955,6 +2961,7 @@ const watcher=fs.watch(path.dirname(release),finish);finish();});`,
     command: process.execPath,
     args: [script],
     deadlineMs,
+    ...(ownedCodexRoot ? { env: { ...options.env, ARC_CODEX_ROOT: path.join(options.cwd, 'sessions') } } : {}),
     ...(explicitLog ? { logAlias: path.join(options.cwd, 'worker-output.log') } : {}),
   });
   return { receipts, launch, options, script, started, release, markerRelease };
@@ -4119,7 +4126,9 @@ test(
   'transient post-start publication retains one original worker, live logs and its final report',
   { tags: ['subprocess'] },
   async () => {
-    const { receipts, launch, script, started, release } = workerFixture('', PROCESS_WAIT.timeout, false, true);
+    const { receipts, launch, script, started, release } = workerFixture('', 20_000, false, true, {
+      ownedCodexRoot: true,
+    });
     withoutSourceWitness(receipts, launch.launchId, launch.standalone!.cwd);
     const originalScript = fs.readFileSync(script, 'utf8');
     fs.writeFileSync(
@@ -4156,21 +4165,25 @@ test(
           throw new Error('The worker ended without the staged publication failure.');
         }),
       ]);
-      await vi.waitFor(
-        () => assert.match(fs.readFileSync(launch.standalone!.logAlias!, 'utf8'), /Still running/),
-        PROCESS_WAIT,
-      );
+      await vi.waitFor(() => assert.match(fs.readFileSync(launch.standalone!.logAlias!, 'utf8'), /Still running/), {
+        timeout: 15_000,
+      });
       fs.writeFileSync(release, 'finish');
       await supervised;
       const observation = receipts.observation(launch.launchId)!;
-      assert.deepEqual(observation.worker ?? observation.launcher, identity);
-      assert.match((observation.worker ?? observation.launcher)!.startedAt, /\S/);
+      const worker = observation.worker ?? observation.launcher;
+      assert.ok(worker);
+      assert.deepEqual(worker, identity);
+      const marker = fs.readFileSync(started, 'utf8');
+      assert.match(marker, /^[0-9]+\n$/);
+      const workerPid = Number(marker);
+      assert.equal(worker.pid, workerPid);
+      assert.equal(worker.startedAt, `worker-${workerPid}`);
       assert.equal(observation.exitCode, 0);
       assert.equal(observation.monitor, 'finished');
       assert.equal(receipts.latest(launch.launchId)!.outcome, 'succeeded');
       assert.equal((receipts.result(launch.launchId, receipts.latest(launch.launchId)!.eventId) as any).text, 'Report');
       assert.match(fs.readFileSync(launch.standalone!.logAlias!, 'utf8'), /Final stderr/);
-      assert.match(fs.readFileSync(started, 'utf8'), /^[0-9]+\n$/);
       assert.equal(vi.mocked(childProcess.spawn).mock.calls.filter((call) => call[1]?.[0] === script).length, 1);
       assert.ok(observingPublications >= 2);
     } finally {
