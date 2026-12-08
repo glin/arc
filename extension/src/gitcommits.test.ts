@@ -5,7 +5,9 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { writeFileSync, mkdirSync, renameSync, rmdirSync, appendFileSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import {
   CommitIntent,
@@ -1534,6 +1536,30 @@ function observedRepository() {
   };
 }
 
+function cacheRepositoryPaths({ root, common, command }: ReturnType<typeof observedRepository>) {
+  const resolve = fs.realpathSync;
+  const paths = new Map<string, string>();
+  for (const directory of [root, common, command]) {
+    const physical = resolve(directory);
+    paths.set(normalizeFsPath(directory), physical);
+    paths.set(normalizeFsPath(physical), physical);
+  }
+  // The fixture directories never change their canonical paths. File and directory stats still read current identities.
+  const spy = vi.spyOn(fs, 'realpathSync').mockImplementation((file, options) => {
+    if (typeof file === 'string' && options === undefined) {
+      const physical = paths.get(normalizeFsPath(file));
+      if (physical !== undefined) return physical;
+    }
+    return resolve(file, options);
+  });
+  fs.realpathSync.native = resolve.native;
+  syncBuiltinESMExports();
+  return () => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  };
+}
+
 test('an accepted source append refreshes proof and preserves a live foreign commit', async () => {
   const f = observedRepository();
   const proofs = new CommitRepositories(f.runner, () => {});
@@ -1692,8 +1718,9 @@ test('capture exhaustion refuses repeated work until a newly accepted source rev
   });
 });
 
-test('global failed checks release admission after source revision and removal', async () => {
+test('global failed checks release admission after source revision and removal', async ({ onTestFinished }) => {
   const f = observedRepository();
+  onTestFinished(cacheRepositoryPaths(f));
   f.remove();
   let completed = 0;
   const proofs = new CommitRepositories(
@@ -1709,12 +1736,13 @@ test('global failed checks release admission after source revision and removal',
     writeFileSync(file, '{}\n');
     return file;
   });
+  const base = f.fresh();
   const failed = files.flatMap((file) => {
     const source = { file, stamp: commitSourceStamp(file)! };
     return Array.from({ length: MAX_SOURCE_COMMIT_REPOSITORIES }, (_, i) => ({
-      ...f.fresh(),
+      ...base,
       source,
-      at: f.fresh().at + i,
+      at: base.at + i,
     }));
   });
   for (const commit of failed) proofs.apply(commit, commit.source.file, []);
@@ -1761,8 +1789,11 @@ test('global failed checks release admission after source revision and removal',
   await vi.waitFor(() => assert.equal(proofs.snapshot().length, 2));
 });
 
-test('byte-evicted validation checks share admission with saved and pending occurrences', async () => {
+test('byte-evicted validation checks share admission with saved and pending occurrences', async ({
+  onTestFinished,
+}) => {
   const f = observedRepository();
+  onTestFinished(cacheRepositoryPaths(f));
   const initial = new CommitRepositories(f.runner, () => {});
   initial.apply(f.fresh(), f.file, []);
   await vi.waitFor(() => assert.equal(initial.snapshot().length, 1));
@@ -1827,13 +1858,11 @@ test('byte-evicted validation checks share admission with saved and pending occu
     writeFileSync(file, '{}\n');
     return file;
   });
-  const failed = files.flatMap((file) =>
-    Array.from({ length: MAX_SOURCE_COMMIT_REPOSITORIES }, (_, i) => ({
-      ...f.fresh(),
-      at: f.fresh().at + i,
-      source: { file, stamp: commitSourceStamp(file)! },
-    })),
-  );
+  const base = f.fresh();
+  const failed = files.flatMap((file) => {
+    const source = { file, stamp: commitSourceStamp(file)! };
+    return Array.from({ length: MAX_SOURCE_COMMIT_REPOSITORIES }, (_, i) => ({ ...base, at: base.at + i, source }));
+  });
   for (const commit of failed.slice(0, -1)) proofs.apply(commit, commit.source.file, []);
   // One round of checks redraws once.
   await vi.waitFor(() => assert.equal(completed, 3));
@@ -2228,8 +2257,7 @@ const checksOf = (proofs: CommitRepositories) => (proofs as unknown as { work: P
 
 // Two sources of 32 proven rows each in one repository, checked 15 s apart with no cost. After the costless rounds, each
 // Git call moves the controlled clock by `cost`. The redraw at the end of a round draws the shown rows without a check.
-function staggeredSources(cost: number) {
-  const f = observedRepository();
+function staggeredSources(cost: number, f = observedRepository()) {
   let now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   const second = join(f.root, '..', 'second.jsonl');
@@ -2315,8 +2343,12 @@ async function staggeredStart(s: ReturnType<typeof staggeredSources>) {
   assert.ok(s.commits.every((commit) => commit.dir === s.root));
 }
 
-test('two sources with staggered rounds of checks come to rest, and a round checks each row once', async () => {
-  const s = staggeredSources(500);
+test('two sources with staggered rounds of checks come to rest, and a round checks each row once', async ({
+  onTestFinished,
+}) => {
+  const f = observedRepository();
+  onTestFinished(cacheRepositoryPaths(f));
+  const s = staggeredSources(500, f);
   try {
     await staggeredStart(s);
     // A checking draw follows each Git call while the round runs. The cap ends a round that never drains.
