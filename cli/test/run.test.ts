@@ -412,6 +412,16 @@ function smallBounds() {
 function frozenRuntime() {
   return { now: () => 0, identity: async () => null, yield: () => Promise.resolve() };
 }
+function withoutSourceWitness(receipts: DispatchReceipts, id: string, home: string) {
+  const stat = fs.statSync(home, { bigint: true });
+  receipts.sourceBaseline(id, {
+    root: path.join(home, 'sessions'),
+    ancestor: home,
+    directory: `${stat.dev}:${stat.ino}`,
+    cwd: fs.realpathSync.native(home),
+    state: 'unavailable',
+  });
+}
 function claudePrintFixture(ownedConfig = false, prompt?: string) {
   const { home, args } = fixture();
   if (prompt) fs.writeFileSync(path.join(home, 'prompt.txt'), prompt);
@@ -4109,7 +4119,8 @@ test(
   'transient post-start publication retains one original worker, live logs and its final report',
   { tags: ['subprocess'] },
   async () => {
-    const { receipts, launch, script, started, release } = workerFixture('', 10_000, false, true);
+    const { receipts, launch, script, started, release } = workerFixture('', PROCESS_WAIT.timeout, false, true);
+    withoutSourceWitness(receipts, launch.launchId, launch.standalone!.cwd);
     const originalScript = fs.readFileSync(script, 'utf8');
     fs.writeFileSync(
       script,
@@ -4133,7 +4144,11 @@ test(
       }
       return save(id, value);
     });
-    const supervised = superviseStandalone(receipts, launch.launchId, false);
+    const supervised = superviseStandalone(receipts, launch.launchId, false, undefined, {
+      now: Date.now,
+      identity: async (pid) => ({ command: process.execPath, startedAt: `worker-${pid}`, commandLine: script }),
+      yield: () => new Promise((resolve) => setImmediate(resolve)),
+    });
     try {
       await Promise.race([
         failedPublication,
@@ -4141,7 +4156,10 @@ test(
           throw new Error('The worker ended without the staged publication failure.');
         }),
       ]);
-      await vi.waitFor(() => assert.match(fs.readFileSync(launch.standalone!.logAlias!, 'utf8'), /Still running/));
+      await vi.waitFor(
+        () => assert.match(fs.readFileSync(launch.standalone!.logAlias!, 'utf8'), /Still running/),
+        PROCESS_WAIT,
+      );
       fs.writeFileSync(release, 'finish');
       await supervised;
       const observation = receipts.observation(launch.launchId)!;
@@ -4204,15 +4222,15 @@ test.each([
   'held reader $exhausted with long storage $longStorage preserves one worker and settles the outcome',
   async ({ exhausted, longStorage }) => {
     if (exhausted) vi.useFakeTimers({ toFake: ['setTimeout'] });
-    const fixture = workerFixture('', 10_000, false, true);
-    let id = fixture.launch.launchId;
+    const { home, args } = fixture();
+    const options = parseRun(args, {
+      CODEX_BIN: process.execPath,
+      ARC_CODEX_ROOT: path.join(home, 'sessions'),
+    }).options;
     let now = 0;
     let held = true;
     const pauses: number[] = [];
-    const home = fixture.launch.standalone!.cwd;
-    const storage = longStorage
-      ? path.join(home, ...Array(41).fill('MiXeD-'.repeat(37)))
-      : path.dirname(fixture.receipts.root);
+    const storage = longStorage ? path.join(home, ...Array(41).fill('MiXeD-'.repeat(37))) : home;
     const receipts = new DispatchReceipts(storage, process.platform, {
       now: () => now,
       pause: (milliseconds: number) => {
@@ -4277,13 +4295,10 @@ test.each([
       vi.spyOn(fs.realpathSync, 'native').mockImplementation((value, ...args) =>
         Reflect.apply(realpath, originalFs.realpathSync, [mapped(value), ...args]),
       );
-      id = admit(receipts, {
-        ...fixture.launch.standalone!,
-        env: { ...fixture.launch.standalone!.env, ARC_CODEX_ROOT: path.join(home, 'sessions') },
-      }).launchId;
       assert.ok(receipts.root.length > 9000);
       if (process.platform === 'win32') assert.ok(path.win32.isAbsolute(receipts.root));
     }
+    const { launchId: id } = admit(receipts, { ...options, deadlineMs: 10_000 });
     const target = path.join(receipts.root, id, 'state.json');
     let attempts = 0;
     let failure: NodeJS.ErrnoException | undefined;
@@ -4309,6 +4324,7 @@ test.each([
     };
     vi.spyOn(fs, 'renameSync').mockImplementation(replace);
     vi.spyOn(originalFs, 'renameSync').mockImplementation(replace);
+    withoutSourceWitness(receipts, id, home);
     const saveObservation = receipts.observation.bind(receipts);
     let unavailableWrites = 0;
     let signalBusy!: () => void;
