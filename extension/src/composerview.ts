@@ -1575,6 +1575,7 @@ export function sessionLauncherView(
       effortLabel: 'Effort',
       permissionLabel: 'Permissions',
       createLabel: 'Create draft',
+      savePinLabel: 'Save pin',
     },
   };
 }

@@ -31,7 +31,7 @@ import { mergeSubmittedPrompts, type SubmittedPrompt } from './state.ts';
 import type { LauncherRequest } from '../view/launcher.ts';
 import type { PinSetupRequest } from '../view/launcher.ts';
 import type { SessionLauncherView } from '../view/launcher.ts';
-import { normalizeSetupValues, SETUP_ID_LIMIT } from '../domain/session-setups.ts';
+import { normalizeSetupValues, SETUP_ID_LIMIT, type CompleteSetupValues } from '../domain/session-setups.ts';
 import type { SavedView } from '../domain/views.ts';
 import { isStoredRailLens, type SavedRailFilter } from '../domain/rail-filters.ts';
 import type { TurnComment } from '../view/comments.ts';
@@ -304,6 +304,7 @@ export type HostToPanel =
   | { type: 'contextDetail'; detail: ContextDetail }
   | { type: 'focusProjectSpend' }
   | { type: 'openLauncher'; custom: boolean }
+  | { type: 'savePinnedSetupResult'; attempt: string; saved: boolean }
   | { type: 'labelEditor'; session: string; heading: string; rows: LabelEditorRow[] }
   | { type: 'labelsChanged'; session: string }
   | { type: 'openLabelEditor'; session: string }
@@ -367,6 +368,7 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   contextDetail: true,
   focusProjectSpend: true,
   openLauncher: true,
+  savePinnedSetupResult: true,
   labelEditor: true,
   labelsChanged: true,
   openLabelEditor: true,
@@ -432,7 +434,15 @@ export type PanelToHost =
   | { type: 'goForward' }
   | { type: 'newSession'; request?: LauncherRequest; owner?: string }
   | { type: 'pinSetup'; request: PinSetupRequest; owner?: string }
-  | { type: 'unpinSetup'; id: string; owner?: string }
+  | { type: 'unpinSetup'; id: string; values: CompleteSetupValues; owner?: string }
+  | {
+      type: 'savePinnedSetup';
+      id: string;
+      original: CompleteSetupValues;
+      values: CompleteSetupValues;
+      attempt: string;
+      owner?: string;
+    }
   | { type: 'refreshUsage'; agent: string | null; force: boolean }
   | { type: 'openControl'; control: string; session: string }
   | { type: 'requestDefaults'; agent: 'claude' | 'codex'; model: string }
@@ -677,6 +687,14 @@ function dropPayload(m: Record<string, unknown>): {
   return { types, values };
 }
 
+function setupId(value: unknown): value is string {
+  return isString(value) && value.trim().length > 0 && value.length <= SETUP_ID_LIMIT;
+}
+
+function savePinAttempt(value: unknown): value is string {
+  return isString(value) && /^[a-f0-9]{32}$/.test(value);
+}
+
 // The launcher request names a row the host offered or a setup made of values the host
 // offered. The host checks the choice against its current view.
 function launcherRequest(raw: unknown): LauncherRequest | null {
@@ -786,6 +804,10 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return { type: 'focusProjectSpend' };
     case 'openLauncher':
       return { type: 'openLauncher', custom: m.custom === true };
+    case 'savePinnedSetupResult':
+      return savePinAttempt(m.attempt) && typeof m.saved === 'boolean'
+        ? { type: 'savePinnedSetupResult', attempt: m.attempt, saved: m.saved }
+        : null;
     case 'labelEditor':
       return isString(m.session) && isString(m.heading) && Array.isArray(m.rows) && m.rows.every(labelEditorRow)
         ? {
@@ -1168,7 +1190,13 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         return { type: 'newSession', ...ownership };
       }
       const request = launcherRequest(m.request);
-      return request ? { type: 'newSession', request, ...ownership } : null;
+      if (!request) return null;
+      if (request.kind === 'row' && request.key.startsWith('pin:')) {
+        const values = normalizeSetupValues(record(m.request)?.values);
+        if (!values || !setupId(request.key.slice(4))) return null;
+        return { type: 'newSession', request: { ...request, values }, ...ownership };
+      }
+      return { type: 'newSession', request, ...ownership };
     }
     case 'pinSetup': {
       if (m.owner !== undefined && !isString(m.owner)) return null;
@@ -1180,12 +1208,17 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return values ? { type: 'pinSetup', request: { ...request, values }, ...ownership } : null;
     }
     case 'unpinSetup':
-      return (m.owner === undefined || isString(m.owner)) &&
-        isString(m.id) &&
-        m.id.trim().length > 0 &&
-        m.id.length <= SETUP_ID_LIMIT
-        ? { type: 'unpinSetup', id: m.id, ...(m.owner === undefined ? {} : { owner: m.owner }) }
+    case 'savePinnedSetup': {
+      if ((m.owner !== undefined && !isString(m.owner)) || !setupId(m.id)) return null;
+      const values = normalizeSetupValues(m.values);
+      if (!values) return null;
+      const ownership = m.owner === undefined ? {} : { owner: m.owner };
+      if (m.type === 'unpinSetup') return { type: 'unpinSetup', id: m.id, values, ...ownership };
+      const original = normalizeSetupValues(m.original);
+      return original && savePinAttempt(m.attempt)
+        ? { type: 'savePinnedSetup', id: m.id, original, values, attempt: m.attempt, ...ownership }
         : null;
+    }
     case 'refreshUsage':
       return {
         type: 'refreshUsage',
@@ -1509,6 +1542,8 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.focusProjectSpend(message);
     case 'openLauncher':
       return handlers.openLauncher(message);
+    case 'savePinnedSetupResult':
+      return handlers.savePinnedSetupResult(message);
     case 'labelEditor':
       return handlers.labelEditor(message);
     case 'labelsChanged':
@@ -1628,6 +1663,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.pinSetup(message);
     case 'unpinSetup':
       return handlers.unpinSetup(message);
+    case 'savePinnedSetup':
+      return handlers.savePinnedSetup(message);
     case 'refreshUsage':
       return handlers.refreshUsage(message);
     case 'requestDefaults':

@@ -33,6 +33,7 @@ import type { RailSort } from '../domain/rail-sort.ts';
 import { PENCIL_GLYPH, PIN_GLYPH, sortRailCards } from '../view/rail.ts';
 import {
   missingSetupValues,
+  normalizeSetupValues,
   sameValues,
   type CompleteSetupValues,
   type SetupValueName,
@@ -102,16 +103,25 @@ function setupValues(row: LauncherProfileRow): CompleteSetupValues {
   };
 }
 
+interface PinnedSetupEdit {
+  id: string;
+  owner?: string;
+  original: CompleteSetupValues;
+  attempt?: string;
+}
+
 interface LauncherState {
   open: boolean;
   anchor: HTMLElement | null;
   action: LauncherAction;
+  edit: PinnedSetupEdit | null;
   // The values the custom fields hold. Each draw shows them normalized against the catalog.
   choice: LauncherChoice | null;
 }
 
 export interface ChromeRenderer {
   updateLauncher(view: SessionLauncherView | null): void;
+  finishPinnedSave(attempt: string, saved: boolean): void;
   updateCompact(state: CompactState): void;
   updateResponsive(
     sessions: readonly CompactSession[],
@@ -323,6 +333,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     open: false,
     anchor: null,
     action: null,
+    edit: null,
     choice: null,
   };
   let setLauncherState: ((state: LauncherState) => void) | null = null;
@@ -478,6 +489,8 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     launcherSnapshot = state;
 
     const view = launcherView;
+    const { edit } = state;
+    const saving = !!edit?.attempt;
     const held = state.choice ?? (view ? defaultLauncherChoice(view) : NO_CHOICE);
     const shown = view ? normalizedChoice(view, held) : NO_CHOICE;
     const agent = view ? (view.agents.find((one) => one.value === shown.agent) ?? null) : null;
@@ -534,7 +547,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     const updateChoice = (next: LauncherChoice) => {
       commitLauncher({ ...state, choice: next });
     };
-    const post = (request: LauncherRequest) => {
+    const post = (request: LauncherRequest, returnFocus = false) => {
       if (state.action) {
         state.action(request);
       } else {
@@ -544,13 +557,15 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           ...(view?.owner === undefined ? {} : { owner: view.owner }),
         });
       }
-      controller.closeLauncher(false);
+      controller.closeLauncher(returnFocus);
     };
     // Edit loads the row's stored values into the fields, then puts focus on the Agent field.
-    const pressEdit = (row: LauncherProfileRow) => {
+    const pressEdit = (row: LauncherProfileRow, pinned: LauncherPinnedRow | null) => {
       pinMove = null;
       focusRequest = FIELD_CONTROLS[0];
-      commitLauncher({ ...state, choice: setupValues(row) });
+      const choice = setupValues(row);
+      const edit = pinned ? { id: pinned.id, owner: view?.owner, original: choice } : null;
+      commitLauncher({ ...state, choice, edit });
       options.sendToHost({ type: 'requestDefaults', agent: row.profile.agent, model: row.profile.model });
     };
     // Up and Down wrap across rows, retaining the button kind or falling back to the pin.
@@ -630,6 +645,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         options.sendToHost({
           type: 'unpinSetup',
           id: pinned.id,
+          values: setupValues(pinned),
           ...(view.owner === undefined ? {} : { owner: view.owner }),
         });
       } else {
@@ -678,7 +694,8 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
               'aria-label': row.name,
               disabled: !usable,
               tabIndex: stop === apply ? 0 : -1,
-              onClick: () => post({ kind: 'row', key: row.key }),
+              onClick: () =>
+                post({ kind: 'row', key: row.key, ...(pinned ? { values: setupValues(pinned) } : {}) }, !!pinned),
             },
             [
               h('span', { class: 'launchname', title: row.detail }, row.label),
@@ -697,7 +714,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
               'data-hint': view.words.editHint,
               'data-hint-detail': view.words.editDetail,
               tabIndex: stop === edit ? 0 : -1,
-              onClick: () => pressEdit(row),
+              onClick: () => pressEdit(row, pinned),
             },
             glyph(PENCIL_GLYPH),
           ),
@@ -741,15 +758,9 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
 
       // The custom fields and the action row, below the list on the same page.
       const request = launcherCustomRequest(view, shown);
-      const match = request
-        ? view.pinned.find(
-            (row) =>
-              row.profile.agent === request.agent &&
-              row.profile.model === request.model &&
-              row.profile.effort === request.effort &&
-              row.profile.permissionMode === request.permissionMode,
-          )
-        : undefined;
+      const chosenValues = normalizeSetupValues(request);
+      const match =
+        !edit && chosenValues ? view.pinned.find((row) => sameValues(row.profile, chosenValues)) : undefined;
       rows.push(h('div', { class: 'launchhead', key: 'custom-heading' }, view.words.customHeading));
       const field = (
         key: string,
@@ -783,7 +794,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
                   : key === 'agent'
                     ? shown.agent
                     : shown.permissionMode,
-            disabled: !values.length,
+            disabled: saving || !values.length,
             open: state.open && openField === key,
             setOpen: (open: boolean) => setOpenField(open ? key : null),
             commit: changed,
@@ -872,48 +883,79 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       }
       rows.push(
         h('div', { class: 'launchactions', key: 'actions' }, [
-          // The custom-field pin reads its pressed state from matching pinned values in the host view.
-          h(
-            'button',
-            {
-              class: match ? 'launchpin is-pinned' : 'launchpin',
-              key: 'fieldpin',
-              type: 'button',
-              'data-control': 'launch-fieldpin',
-              disabled: !request,
-              'aria-pressed': match ? 'true' : 'false',
-              'aria-label': request ? `${view.words.pinName}. ${customValuesName(view, request)}` : view.words.pinName,
-              'data-hint': match ? view.words.unpinHint : view.words.pinHint,
-              'data-hint-detail': match ? view.words.unpinDetail : view.words.pinDetail,
-              onClick: () => {
-                if (!request) {
-                  return;
-                }
-                pinMove = null;
-                if (match) {
-                  options.sendToHost({
-                    type: 'unpinSetup',
-                    id: match.id,
-                    ...(view.owner === undefined ? {} : { owner: view.owner }),
-                  });
-                } else {
-                  options.sendToHost({
-                    type: 'pinSetup',
-                    request,
-                    ...(view.owner === undefined ? {} : { owner: view.owner }),
-                  });
-                }
-              },
-            },
-            glyph(PIN_GLYPH),
-          ),
+          edit
+            ? h(
+                'button',
+                {
+                  class: 'launchsave',
+                  key: 'save',
+                  type: 'button',
+                  'data-control': 'launch-save',
+                  disabled: saving || !chosenValues || sameValues(edit.original, chosenValues),
+                  onClick: () => {
+                    if (!chosenValues || launcherSnapshot.edit?.attempt) return;
+                    const attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+                      byte.toString(16).padStart(2, '0'),
+                    ).join('');
+                    const { id, original, owner } = edit;
+                    pendingFocus = `launchedit:pin:${id}`;
+                    commitLauncher({ ...state, edit: { ...edit, attempt } });
+                    options.sendToHost({
+                      type: 'savePinnedSetup',
+                      id,
+                      original,
+                      values: chosenValues,
+                      attempt,
+                      ...(owner === undefined ? {} : { owner }),
+                    });
+                  },
+                },
+                view.words.savePinLabel,
+              )
+            : h(
+                'button',
+                {
+                  class: match ? 'launchpin is-pinned' : 'launchpin',
+                  key: 'fieldpin',
+                  type: 'button',
+                  'data-control': 'launch-fieldpin',
+                  disabled: !request,
+                  'aria-pressed': match ? 'true' : 'false',
+                  'aria-label': request
+                    ? `${view.words.pinName}. ${customValuesName(view, request)}`
+                    : view.words.pinName,
+                  'data-hint': match ? view.words.unpinHint : view.words.pinHint,
+                  'data-hint-detail': match ? view.words.unpinDetail : view.words.pinDetail,
+                  onClick: () => {
+                    if (!request) {
+                      return;
+                    }
+                    pinMove = null;
+                    if (match) {
+                      options.sendToHost({
+                        type: 'unpinSetup',
+                        id: match.id,
+                        values: setupValues(match),
+                        ...(view.owner === undefined ? {} : { owner: view.owner }),
+                      });
+                    } else {
+                      options.sendToHost({
+                        type: 'pinSetup',
+                        request,
+                        ...(view.owner === undefined ? {} : { owner: view.owner }),
+                      });
+                    }
+                  },
+                },
+                glyph(PIN_GLYPH),
+              ),
           h(
             'button',
             {
               class: 'launchcreate',
               key: 'create',
               'data-control': 'launch-create',
-              disabled: !request,
+              disabled: saving || !request,
               'aria-label': request ? customProfileName(view, request) : view.words.createLabel,
               onClick: () => {
                 if (request) {
@@ -947,10 +989,19 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
   const launcherRender = () => render(h(Launcher, {}), launcherMount);
 
   const controller: ChromeRenderer = {
+    finishPinnedSave(attempt, saved) {
+      const edit = launcherSnapshot.edit;
+      if (!edit || edit.attempt !== attempt) return;
+      if (saved) {
+        controller.closeLauncher(true);
+      } else {
+        if (options.document.activeElement === options.document.body) pendingFocus = FIELD_CONTROLS[0];
+        commitLauncher({ ...launcherSnapshot, edit: { ...edit, attempt: undefined } });
+      }
+    },
     updateLauncher(view) {
       if (view?.owner !== launcherView?.owner) {
         controller.closeLauncher(false);
-        pendingFocus = null;
         listStop = null;
       }
       const active = options.document.activeElement as HTMLElement | null;
@@ -1001,7 +1052,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       pinMove = null;
       focusRequest = custom ? FIELD_CONTROLS[0] : null;
       pendingFocus = custom ? null : 'launch-open';
-      commitLauncher({ open: true, anchor, action, choice });
+      commitLauncher({ open: true, anchor, action, choice, edit: null });
     },
     closeLauncher(returnFocus = true) {
       const back = launcherSnapshot.anchor;
@@ -1009,7 +1060,8 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       const wasInside = !!(active && launcherNode?.contains(active));
       pinMove = null;
       focusRequest = null;
-      commitLauncher({ open: false, anchor: null, action: null, choice: null });
+      pendingFocus = null;
+      commitLauncher({ open: false, anchor: null, action: null, choice: null, edit: null });
       if (returnFocus && back?.focus) {
         back.focus();
       } else if (wasInside) {

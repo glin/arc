@@ -91,6 +91,7 @@ export interface SessionLauncherView {
     effortLabel: string;
     permissionLabel: string;
     createLabel: string;
+    savePinLabel: string;
   };
 }
 
@@ -155,7 +156,7 @@ export function setupListing(view: SessionLauncherView, project: string): SetupL
 }
 
 export type LauncherRequest =
-  | { kind: 'row'; key: string }
+  | { kind: 'row'; key: string; values?: CompleteSetupValues }
   | { kind: 'custom'; agent: string; model: string; effort: string; permissionMode: string };
 
 export type PinSetupRequest =

@@ -38,6 +38,7 @@ export const EXPORT_HOST_POLICY = {
   newSession: 'blocked',
   pinSetup: 'blocked',
   unpinSetup: 'blocked',
+  savePinnedSetup: 'blocked',
   refreshUsage: 'blocked',
   openControl: 'blocked',
   requestDefaults: 'blocked',

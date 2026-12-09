@@ -973,6 +973,18 @@ describe('read-only web demo', () => {
       expect(await page.locator('#demo-notice').count()).toBe(0);
       await page.locator('.compactnewmenu').click();
       await page.locator('#launcher').waitFor({ state: 'visible' });
+      const editPin = page.locator('[data-control="launchedit:pin:claude-opus-high"]');
+      const permissions = page.locator('[data-control="launch-permissions"]');
+      const savePin = page.getByRole('button', { name: 'Save pin', exact: true });
+      await editPin.click();
+      expect(await permissions.getAttribute('data-value')).toBe('auto');
+      await permissions.click();
+      await page.locator('[data-control="launch-permissions:plan"]').click();
+      await savePin.click();
+      await expect.poll(() => savePin.isEnabled(), { timeout: 5_000 }).toBe(true);
+      expect(await permissions.getAttribute('data-value')).toBe('plan');
+      await editPin.click();
+      expect(await permissions.getAttribute('data-value')).toBe('auto');
       await page.locator('[data-control="launch-agent"]').click();
       await page.locator('[data-control="launch-agent:claude"]').click();
       await page.locator('[data-control="launch-create"]').click();

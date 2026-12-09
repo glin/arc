@@ -126,6 +126,17 @@ const LIVE_FILE: Extract<HostToPanel, { type: 'live' }>['live'][number]['files']
   sizeLabel: '1 KB',
 };
 
+const PIN_VALUES = { agent: 'claude', model: 'sonnet', effort: '', permissionMode: '' } as const;
+const PIN_SAVE_ATTEMPT = 'a'.repeat(32);
+const PIN_SAVE = {
+  type: 'savePinnedSetup',
+  id: 'migrated-id',
+  original: PIN_VALUES,
+  values: { ...PIN_VALUES, permissionMode: 'plan' },
+  attempt: PIN_SAVE_ATTEMPT,
+} as const;
+const UNPIN = { type: 'unpinSetup', id: PIN_SAVE.id, values: PIN_VALUES } as const;
+
 test('setup actions preserve displayed project ownership across parsing', () => {
   for (const message of [
     { type: 'newSession', request: { kind: 'row', key: 'recent:0' }, owner: 'A' },
@@ -134,7 +145,9 @@ test('setup actions preserve displayed project ownership across parsing', () => 
       request: { kind: 'custom', agent: 'claude', model: '', effort: '', permissionMode: '' },
       owner: 'A',
     },
-    { type: 'unpinSetup', id: 'migrated-id', owner: 'A' },
+    { type: 'newSession', request: { kind: 'row', key: 'pin:migrated-id', values: PIN_VALUES }, owner: 'A' },
+    { ...UNPIN, owner: 'A' },
+    { ...PIN_SAVE, owner: 'A' },
   ]) {
     assert.deepEqual(parsePanelToHost(message), message);
     assert.equal(parsePanelToHost({ ...message, owner: 7 }), null);
@@ -317,6 +330,10 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
   { raw: { type: 'contextDetail', detail: CONTEXT_DETAIL }, parsed: { type: 'contextDetail', detail: CONTEXT_DETAIL } },
   { raw: { type: 'focusProjectSpend' }, parsed: { type: 'focusProjectSpend' } },
   { raw: { type: 'openLauncher', custom: true }, parsed: { type: 'openLauncher', custom: true } },
+  {
+    raw: { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: false },
+    parsed: { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: false },
+  },
   {
     raw: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below' } },
     parsed: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below' } },
@@ -536,7 +553,8 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
       },
     },
   },
-  { raw: { type: 'unpinSetup', id: 'pin-1' }, parsed: { type: 'unpinSetup', id: 'pin-1' } },
+  { raw: UNPIN, parsed: UNPIN },
+  { raw: PIN_SAVE, parsed: PIN_SAVE },
   {
     raw: { type: 'refreshUsage', agent: null, force: true },
     parsed: { type: 'refreshUsage', agent: null, force: true },
@@ -763,6 +781,7 @@ function hostRecorder(seen: string[]): HostToPanelHandlers {
     contextDetail: take('contextDetail'),
     focusProjectSpend: take('focusProjectSpend'),
     openLauncher: take('openLauncher'),
+    savePinnedSetupResult: take('savePinnedSetupResult'),
     labelEditor: take('labelEditor'),
     labelsChanged: take('labelsChanged'),
     openLabelEditor: take('openLabelEditor'),
@@ -828,6 +847,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     newSession: take('newSession'),
     pinSetup: take('pinSetup'),
     unpinSetup: take('unpinSetup'),
+    savePinnedSetup: take('savePinnedSetup'),
     refreshUsage: take('refreshUsage'),
     requestDefaults: take('requestDefaults'),
     openControl: take('openControl'),
@@ -919,7 +939,7 @@ test('an Activity card list parses and reaches the existing handler', () => {
   assert.deepEqual(seen, ['activity']);
 });
 
-test('pin messages require a complete launcher request or a nonempty id', () => {
+test('pin actions require the displayed setup and saves require an attempt to answer', () => {
   for (const raw of [
     { type: 'pinSetup' },
     { type: 'pinSetup', request: null },
@@ -936,13 +956,23 @@ test('pin messages require a complete launcher request or a nonempty id', () => 
     },
     { type: 'pinSetup', request: { kind: 'custom', agent: 'claude' } },
     { type: 'unpinSetup' },
-    { type: 'unpinSetup', id: '' },
-    { type: 'unpinSetup', id: '   ' },
-    { type: 'unpinSetup', id: 'x'.repeat(65) },
-    { type: 'unpinSetup', id: 7 },
+    { ...UNPIN, id: '' },
+    { ...UNPIN, id: '   ' },
+    { ...UNPIN, id: 'x'.repeat(65) },
+    { ...UNPIN, id: 7 },
+    { ...UNPIN, values: undefined },
+    { ...PIN_SAVE, id: '' },
+    { ...PIN_SAVE, attempt: 7 },
+    { ...PIN_SAVE, original: {} },
+    { ...PIN_SAVE, values: { ...PIN_VALUES, permissionMode: 'x'.repeat(201) } },
+    { type: 'newSession', request: { kind: 'row', key: 'pin:migrated-id' } },
+    { type: 'newSession', request: { kind: 'row', key: 'pin:', values: PIN_VALUES } },
   ]) {
     assert.equal(parsePanelToHost(raw), null);
   }
+  const result = { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: true };
+  assert.equal(parseHostToPanel({ ...result, attempt: '' }), null);
+  assert.equal(parseHostToPanel({ ...result, saved: 'true' }), null);
 });
 
 test('the inventory covers every variant both dispatchers name', () => {

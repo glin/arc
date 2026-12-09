@@ -5241,6 +5241,7 @@ button.sbread:hover {
   padding: 8px 10px 10px;
 }
 .launchback,
+.launchsave,
 .launchcreate {
   padding: 4px 9px;
   border: 1px solid var(--edge);
@@ -5248,7 +5249,8 @@ button.sbread:hover {
   font: inherit;
   font-size: var(--t-body);
 }
-.launchback {
+.launchback,
+.launchsave {
   background: var(--vscode-button-secondaryBackground, transparent);
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
 }
@@ -5256,11 +5258,13 @@ button.sbread:hover {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
 }
+.launchsave[disabled],
 .launchcreate[disabled] {
   cursor: default;
   opacity: 0.5;
 }
 .launchback:focus-visible,
+.launchsave:focus-visible,
 .launchcreate:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
