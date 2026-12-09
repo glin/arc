@@ -23,6 +23,7 @@ export interface HintService {
 }
 
 export const HINT_DELAY_MS = 300;
+export const CONTEXT_HOVER_DELAY_MS = 200;
 // Hover cards wait 500 ms on Windows and Linux, or 1500 ms on macOS.
 // Each row waits separately so pointer movement does not open every card it crosses.
 export const HINT_BODY_DELAY_MS = 500;

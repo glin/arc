@@ -56,6 +56,8 @@ Claude persists some MCP changes only during orderly shutdown. Close child input
 
 [`webview/context-detail.ts`](../extension/src/webview/context-detail.ts) renders detail. [`webview/composer-controls.ts`](../extension/src/webview/composer-controls.ts) owns its disclosure and focus.
 
+The Context popover opens after a short hover. Focusing or pressing the context figure opens a closed popover immediately.
+
 Arc draws category meters when the category totals equal the occupied tokens. Otherwise it shows only the percentage table. Free space supplies Remaining, separately from compaction reserve.
 
 Inspection starts no child or model turn. Invalidation affects only that session and rejects obsolete replies. An open Context popover keeps its last measured detail until a reply replaces it. A Codex reply that waits on pending tool calls or a new measurement never replaces a measured detail. [Context evidence](accounting.md#context-evidence) owns provider estimates and unavailable states.

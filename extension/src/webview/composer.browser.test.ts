@@ -11,7 +11,7 @@ import { codexContextRecords } from '../turnfixtures.ts';
 import { tempDir } from '../temproot.ts';
 import * as vscode from 'vscode';
 import type { Locator, Page } from 'playwright-core';
-import { browserOrNone, SETTLED } from '../../test/browser.ts';
+import { browserOrNone, pauseClock, SETTLED } from '../../test/browser.ts';
 import {
   COMPOSER,
   LIVE_PRESS,
@@ -85,6 +85,7 @@ test(
       await post(page, { type: 'contextDetail', detail });
       const disclosure = pop.locator('.context-messages');
       const summary = disclosure.locator('summary');
+      assert.doesNotMatch(await summary.ariaSnapshot(), /[\u25B8\u25BE]/u);
       assert.equal(await disclosure.evaluate((node) => (node as HTMLDetailsElement).open), false);
       await page.keyboard.press('Tab');
       assert.equal(await summary.evaluate((node) => node === document.activeElement), true);
@@ -562,13 +563,59 @@ test(
     }
     try {
       const page = await browser.newPage();
-      await page.clock.install();
       await page.setContent(themed(pageHtml()));
       await post(page, renderPayload());
       const anchor = page.locator('.cctx');
       const detail = page.locator('#composer-context-detail');
+      const prompt = page.locator('#prompt');
+      const contextState = async () => ({
+        visible: await detail.isVisible(),
+        requests: await page.evaluate('window.__posted.filter(m => m.type === "contextDetail").length'),
+      });
+      const closed = { visible: false, requests: 0 };
+      await pauseClock(page);
       await anchor.hover();
-      await page.waitForFunction(() => !document.querySelector<HTMLElement>('#composer-context-detail')?.hidden);
+      await page.clock.runFor(199);
+      assert.deepEqual(await contextState(), closed, 'a brief pointer pass opened or requested context detail');
+      await prompt.hover();
+      await anchor.hover();
+      await page.clock.runFor(1);
+      assert.deepEqual(await contextState(), closed, 'returning to the figure reused the previous hover delay');
+      await prompt.hover();
+      await page.clock.runFor(200);
+      assert.deepEqual(await contextState(), closed, 'leaving the figure did not cancel the hover');
+
+      await anchor.hover();
+      await page.keyboard.press('Escape');
+      await page.clock.runFor(200);
+      assert.deepEqual(await contextState(), closed, 'Escape did not cancel the hover');
+      await prompt.hover();
+
+      const slashMenu = page.locator('#slashpop');
+      await prompt.fill('/');
+      await slashMenu.waitFor({ state: 'visible' });
+      await anchor.hover();
+      await page.keyboard.press('Escape');
+      await slashMenu.waitFor({ state: 'hidden' });
+      await page.clock.runFor(200);
+      assert.deepEqual(await contextState(), closed, 'Escape in slash completion did not cancel the Context hover');
+      await prompt.fill('');
+      await prompt.hover();
+
+      await anchor.hover();
+      await anchor.dispatchEvent('pointercancel', { pointerType: 'mouse' });
+      await page.clock.runFor(200);
+      assert.deepEqual(await contextState(), closed, 'pointer cancellation did not cancel the hover');
+      await prompt.hover();
+
+      await anchor.hover();
+      await page.clock.runFor(200);
+      assert.deepEqual(
+        await contextState(),
+        { visible: true, requests: 1 },
+        'a held hover did not open context detail',
+      );
+      await page.clock.resume();
       await page.clock.fastForward(500);
       assert.equal(await page.locator('#hintpop').isHidden(), true, 'context hover opened a second popover');
       assert.equal(await anchor.getAttribute('title'), null, 'context hover retained a native tooltip');
@@ -582,9 +629,11 @@ test(
       await detail.locator('button').click();
       assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "compact").length'), 1);
       await page.locator('#prompt').focus();
+      await pauseClock(page);
       await anchor.focus();
-      assert.equal(await detail.isVisible(), true);
+      assert.equal(await detail.isVisible(), true, 'focus waited for the hover delay');
       assert.equal(await page.locator('#hintpop').isHidden(), true, 'context focus opened a second popover');
+      await page.clock.resume();
       await page.keyboard.press('Tab');
       assert.equal(await detail.locator('button').evaluate((node) => node === document.activeElement), true);
       await page.locator('#prompt').hover();
@@ -876,9 +925,19 @@ test(
       await page.keyboard.press('Tab');
       assert.equal(await detail.isHidden(), true);
       await anchor.hover();
+      await page.clock.runFor(200);
       await detail.locator('button').hover();
       await page.locator('#prompt').click();
       assert.equal(await detail.isHidden(), true);
+      await pauseClock(page);
+      await anchor.hover();
+      await anchor.dispatchEvent('click');
+      assert.equal(await detail.isVisible(), true, 'a press during the hover delay did not open context detail');
+      await prompt.hover();
+      await page.clock.runFor(200);
+      assert.equal(await detail.isVisible(), true, 'a press during the hover delay did not pin context detail');
+      await page.keyboard.press('Escape');
+      await page.clock.resume();
       for (const activate of [
         () => anchor.click(),
         () => page.keyboard.press('Enter'),

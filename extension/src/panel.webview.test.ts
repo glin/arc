@@ -27236,6 +27236,9 @@ test('two status tones a reader tells apart never converge', () => {
   }
 });
 
+// The Messages arrow is decorative and must fit in the popover's padding.
+const MESSAGES_MARKER = '.context-messages summary::marker';
+
 test('panel.css sizes every word in a unit the editor can move', () => {
   // Text sizing must follow the editor's font-size setting.
   // Check font, font-size, and line-height values after resolving custom properties and excluding comments.
@@ -27269,6 +27272,7 @@ test('panel.css sizes every word in a unit the editor can move', () => {
       .slice(encloses + 1, opens)
       .replace(/\s+/g, ' ')
       .trim();
+    if (selector === MESSAGES_MARKER && found[1] === 'font-size') continue;
     const line = before.split('\n').length;
     offenders.push(`panel.css:${line} ${selector} { ${found[1]}: ${found[2].trim()} }`);
   }
@@ -27410,6 +27414,7 @@ test('every figure on a card draws at one size', () => {
     const scoped = [...rule.conditions, rule.selector].join(' ');
     if (!namesClassWord(scoped, figureClasses) && !cssSelectors(rule.selector).some(bareSubject)) continue;
     for (const declaration of rule.declarations.filter(sizing)) {
+      if (rule.selector === MESSAGES_MARKER && declaration.startsWith('font-size:')) continue;
       const home = written(rule, declaration);
       sizes.push(home);
       if (rule.conditions.some((condition) => condition.startsWith('@'))) {
@@ -30435,7 +30440,7 @@ test('late browser attachment notices follow an adopted session', () => {
   );
 });
 
-test('Context detail keeps the percentage, window and used count together', () => {
+test('Context detail keeps the figure together and the Messages row aligned', () => {
   const source = fs.readFileSync(path.join(__dirname, 'webview', 'context-detail.ts'), 'utf8');
   sourceMatch(source, /const used = native\?\.used \?\? value\.used;/, 'the figure loses the reported used count');
   sourceMatch(
@@ -30448,6 +30453,9 @@ test('Context detail keeps the percentage, window and used count together', () =
     /el\(\s*'span',\s*'chippopvalue',\s*`\$\{wholePercent\(used \/ capacity\)\}% of \$\{formatTokens\(capacity\)\} \(\$\{formatTokens\(used\)\}\)`,?\s*\)/,
     'the visible Context figure omits its percentage, window or used count',
   );
+  const compensation =
+    /\.context-messages\s+(?:summary|\.context-category-row)\s*\{[^{}]*?(?:margin-left:\s*-|\bwidth:\s*calc\(\s*100%\s*-)/;
+  assert.equal(styleSource.match(compensation)?.[0], undefined, 'the Messages marker shifts its row');
 });
 
 test('Messages detail omits exact-zero children and retains small positive shares', () => {
