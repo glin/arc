@@ -3510,14 +3510,7 @@ import { outsideCommentMarks } from './webview/comments.ts';
 import { detailRowsFor } from './webview/card-rows.ts';
 import type { CardView } from './webview/payload-contracts.ts';
 import { parsePanelToHost } from './webview/protocol.ts';
-import {
-  normalizePinnedSetups,
-  normalizeSetupValues,
-  pinValues,
-  sameValues,
-  unpinId,
-  type PinnedSetup,
-} from './domain/session-setups.ts';
+import { normalizeSetupValues, type PinnedSetup } from './domain/session-setups.ts';
 import { railSessions, sessionStatusOf, syntheticDraftRows, openChildrenKey } from './turnrail.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
 import { hasImageReference, renderRichMarkdown } from './richtext.ts';
@@ -10196,7 +10189,7 @@ test('the host sends every launcher through one validated draft operation', () =
     'a setup posted by the browser is used without checking that the view offered it',
   );
   sourceMatch(body, /this\.createDraft\(id, cwd, source, Date\.now\(\), profile\)/);
-  sourceMatch(hostHandler('newSession'), /this\.newSession\(msg\.request, host, msg, newObservation\)/);
+  sourceMatch(hostHandler('newSession'), /this\.newSession\(request, host, msg, newObservation\)/);
   sourceMatch(hostHandler('pinSetup'), /this\.pinSetup\(msg\.request, host\)/);
   sourceMatch(
     panelHostSource,
@@ -10393,197 +10386,234 @@ test.each(['identity', 'storage'])(
   },
 );
 
-test('pin changes read stored setups in order and adopt the result after each write', async () => {
-  const compiled = esbuild.transformSync(
-    `export function changePinnedSetups(change: unknown) {${methodBody('private changePinnedSetups(')}}`,
-    { loader: 'ts', format: 'cjs', target: 'esnext' },
-  ).code;
-  const module = {
-    exports: {} as { changePinnedSetups: (this: Record<string, any>, change: unknown) => Promise<boolean> },
-  };
-  const errors: string[] = [];
-  let nextId = 0;
-  new Function(
-    'module',
-    'exports',
-    'normalizePinnedSetups',
-    'normalizeSetupValues',
-    'sameValues',
-    'pinValues',
-    'unpinId',
-    'sessionLauncherView',
-    'launcherProfile',
-    'crypto',
-    'vscode',
-    compiled,
-  )(
-    module,
-    module.exports,
-    normalizePinnedSetups,
-    normalizeSetupValues,
-    sameValues,
-    pinValues,
-    unpinId,
-    () => ({}),
-    (_view: unknown, request: { key: string }) => {
-      if (request.key.startsWith('recent:')) return host.recentProfiles[Number(request.key.slice(7))] ?? null;
-      return request.key === 'one' || request.key === 'two'
-        ? { agent: 'claude', model: request.key, effort: '', permissionMode: '', source: 'recent' }
-        : null;
-    },
-    { randomUUID: () => `id-${++nextId}` },
-    { window: { showErrorMessage: (message: string) => errors.push(message) } },
-  );
-  const change = module.exports.changePinnedSetups;
-  let stored: PinnedSetup[] = [];
+function projectPinFixture(pins: PinnedSetup[] = [], recents: SessionProfile[] = []) {
+  const { provider, owner: panel, created } = pendingModelLauncher();
+  const other = { webview: {}, active: () => false };
+  const target = { stored: pins };
+  const broadcasts: unknown[] = [];
+  const replies: unknown[][] = [];
   const writes: PinnedSetup[][] = [];
-  const posts: unknown[] = [];
-  let releaseFirst: (() => void) | undefined;
-  const firstWrite = new Promise<void>((resolve) => {
-    releaseFirst = resolve;
-  });
-  const host: Record<string, any> = {
-    hosts: [],
-    showing: null,
-    recentProfiles: [],
-    pinnedSetups: [],
+  Object.assign(provider, {
+    setupProject: 'project',
+    setupOwner: 'project:1',
+    pendingModels: [],
+    pinnedSetups: pins,
     pinnedSetupWrites: Promise.resolve(),
-    models: {},
-    composerState: () => null,
-    launcherFor: () => ({ view: {}, owner: null, state: null }),
-    readPinnedSetups: () => stored,
-    persistPinnedSetups: async (list: PinnedSetup[]) => {
-      if (writes.length === 0) await firstWrite;
-      writes.push(list);
-      stored = list;
+    recentProfiles: recents,
+    composerStateFor: () => null,
+    readyHosts: new Set([panel, other]),
+    hosts: [panel, other],
+    repositoryScope: { snapshot: () => ({ ready: true, roots: ['C:/workspace'] }) },
+    memento: {},
+    readPinnedSetups: () => target.stored,
+    persistPinnedSetups: async (next: PinnedSetup[]) => {
+      writes.push(next);
+      target.stored = next;
     },
-    usagePayload: () => ({ pinned: host.pinnedSetups }),
-    post: (message: unknown) => {
-      posts.push(message);
-      return Promise.resolve();
+    usagePayload: () => ({ launcher: provider.launcherFor().view }),
+    post: async (message: unknown) => {
+      broadcasts.push(message);
     },
-  };
-  const pinRequest = (key: string) => ({
-    kind: 'row',
-    key,
-    values: { agent: 'claude', model: key, effort: '', permissionMode: '' },
+    sendToHost: async (host: unknown, message: unknown) => {
+      replies.push([host, message]);
+      return true;
+    },
   });
-  const first = change.call(host, { kind: 'pin', request: pinRequest('one') });
-  const second = change.call(host, { kind: 'pin', request: pinRequest('two') });
-  await vi.waitFor(() => assert.equal(nextId, 1));
-  assert.deepEqual(writes, []);
-  releaseFirst!();
-  assert.deepEqual(await Promise.all([first, second]), [true, true]);
-  assert.deepEqual(
-    stored.map((one) => one.model),
-    ['one', 'two'],
-  );
-  assert.deepEqual(host.pinnedSetups, stored);
+  return { provider, panel, other, created, target, writes, broadcasts, replies };
+}
 
-  stored = [...stored, { id: 'external', agent: 'claude', model: 'retired', effort: '', permissionMode: '' }];
-  assert.equal(await change.call(host, { kind: 'unpin', id: 'absent' }), true);
-  assert.deepEqual(host.pinnedSetups, stored);
-  assert.deepEqual(posts.at(-1), { type: 'usage', usage: { pinned: stored } });
-  assert.equal(await change.call(host, { kind: 'pin', request: pinRequest('one') }), true);
-  assert.equal(stored.length, 3);
-  assert.equal(await change.call(host, { kind: 'pin', request: pinRequest('unoffered') }), false);
-  assert.equal(stored.length, 3);
-
-  host.persistPinnedSetups = async () => {
-    throw new Error('storage refused');
+test('pin changes read stored setups in order and adopt the result after each write', async () => {
+  const { provider, target, writes } = projectPinFixture();
+  const firstValues = { agent: 'claude' as const, model: 'opus', effort: 'high', permissionMode: '' };
+  const secondValues = { ...firstValues, permissionMode: 'plan' };
+  const persist = provider.persistPinnedSetups;
+  let release!: () => void;
+  const firstWrite = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered = 0;
+  provider.persistPinnedSetups = async (list: PinnedSetup[]) => {
+    if (++entered === 1) await firstWrite;
+    await persist(list);
   };
-  assert.equal(await change.call(host, { kind: 'unpin', id: 'id-1' }), false);
-  assert.deepEqual(host.pinnedSetups, stored);
-  assert.deepEqual(errors, ['Arc: pinned setups did not change. storage refused']);
 
-  host.readPinnedSetups = () => [
-    { id: 'from-another-window', agent: 'claude', model: 'external', effort: '', permissionMode: '' },
-  ];
-  const postsBeforeFailure = posts.length;
-  assert.equal(await change.call(host, { kind: 'unpin', id: 'id-2' }), false);
-  assert.deepEqual(host.pinnedSetups, host.readPinnedSetups());
-  assert.equal(posts.length, postsBeforeFailure + 1);
-  assert.deepEqual(
-    stored.map((one) => one.model),
-    ['one', 'two', 'retired'],
-  );
+  const first = provider.pinSetup({ kind: 'custom', ...firstValues });
+  const second = provider.pinSetup({ kind: 'custom', ...secondValues });
+  await vi.waitFor(() => assert.equal(entered, 1));
+  assert.deepEqual(writes, []);
+  release();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  const [one, two] = target.stored;
+  assert.deepEqual(normalizeSetupValues(one), firstValues);
+  assert.deepEqual(normalizeSetupValues(two), secondValues);
+  assert.notEqual(one.id, two.id);
 
-  host.persistPinnedSetups = null;
-  assert.equal(await change.call(host, { kind: 'unpin', id: 'id-2' }), false);
-  assert.equal(errors.at(-1), 'Arc: pinned setups did not change. Saving is unavailable.');
+  const external = { ...firstValues, id: 'external', model: 'retired' };
+  target.stored = [...target.stored, external];
+  assert.equal(await provider.unpinSetup(one.id, firstValues), true);
+  assert.deepEqual(provider.pinnedSetups, [two, external]);
+  assert.deepEqual(target.stored, [two, external]);
+  assert.equal(await provider.pinSetup({ kind: 'custom', ...secondValues }), true);
+  assert.deepEqual(target.stored, [two, external]);
 });
 
 test('pinning a recent row refuses a history position that now names another setup', async () => {
-  const body = methodBody('private changePinnedSetups(');
-  const compiled = esbuild.transformSync(`export function changePinnedSetups(change: unknown) {${body}}`, {
-    loader: 'ts',
-    format: 'cjs',
-    target: 'esnext',
-  }).code;
-  const module = {
-    exports: {} as { changePinnedSetups: (this: Record<string, any>, change: unknown) => Promise<boolean> },
+  const original = {
+    agent: 'claude' as const,
+    model: 'opus',
+    effort: 'high',
+    permissionMode: '',
+    source: 'recent' as const,
   };
-  const original = { agent: 'claude' as const, model: 'seen', effort: '', permissionMode: '' };
-  const newer = { ...original, model: 'newer' };
-  const posts: unknown[] = [];
-  const writes: PinnedSetup[][] = [];
-  const host: Record<string, any> = {
-    hosts: [],
-    showing: null,
-    recentProfiles: [{ ...original, source: 'recent' }],
-    pinnedSetups: [],
-    pinnedSetupWrites: Promise.resolve(),
-    models: {},
-    composerState: () => null,
-    launcherFor: () => ({ view: {}, owner: null, state: null }),
-    readPinnedSetups: () => [],
-    persistPinnedSetups: async (list: PinnedSetup[]) => {
-      writes.push(list);
-    },
-    usagePayload: () => ({ pinned: host.pinnedSetups }),
-    post: (message: unknown) => {
-      posts.push(message);
-      return Promise.resolve();
-    },
-  };
-  new Function(
-    'module',
-    'exports',
-    'normalizePinnedSetups',
-    'normalizeSetupValues',
-    'sameValues',
-    'pinValues',
-    'unpinId',
-    'sessionLauncherView',
-    'launcherProfile',
-    'crypto',
-    'vscode',
-    compiled,
-  )(
-    module,
-    module.exports,
-    normalizePinnedSetups,
-    normalizeSetupValues,
-    sameValues,
-    pinValues,
-    unpinId,
-    () => ({}),
-    (_view: unknown, request: { key: string }) => host.recentProfiles[Number(request.key.slice(7))] ?? null,
-    { randomUUID: () => 'new-id' },
-    { window: { showErrorMessage: () => undefined } },
-  );
-  const request = { kind: 'row', key: 'recent:0', values: original };
-  let releasePrevious: (() => void) | undefined;
-  host.pinnedSetupWrites = new Promise<void>((resolve) => {
-    releasePrevious = resolve;
+  const { provider, writes, broadcasts } = projectPinFixture([], [original]);
+  let release!: () => void;
+  provider.pinnedSetupWrites = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  const pin = module.exports.changePinnedSetups.call(host, { kind: 'pin', request });
-  host.recentProfiles.unshift({ ...newer, source: 'recent' });
-  releasePrevious!();
+  const pin = provider.pinSetup({ kind: 'row', key: 'recent:0', values: original });
+  provider.recentProfiles.unshift({ ...original, permissionMode: 'plan' });
+  release();
   assert.equal(await pin, false);
   assert.deepEqual(writes, []);
-  assert.deepEqual(host.pinnedSetups, []);
-  assert.deepEqual(posts.at(-1), { type: 'usage', usage: { pinned: [] } });
+  assert.deepEqual(provider.pinnedSetups, []);
+  assert.deepEqual(broadcasts, [{ type: 'usage', usage: provider.usagePayload() }]);
+});
+
+test('saving a pin keeps its order and key across the panel and window launch routes', async () => {
+  const original = { agent: 'claude' as const, model: 'opus', effort: 'high', permissionMode: '' };
+  const values = { ...original, model: '', effort: '', permissionMode: 'plan' };
+  const peer = { ...original, permissionMode: 'auto' };
+  const first = { id: 'first', ...peer };
+  const id = 'kept';
+  const prior = [{ ...first }, { id, ...original }, { id: 'last', ...original, model: 'retired' }];
+  const next = [first, { id, ...values }, prior[2]];
+  const recent = [original, values].map((one): SessionProfile => ({ ...one, source: 'recent' }));
+  const { provider, panel, other, created, target, writes, broadcasts, replies } = projectPinFixture(prior, recent);
+  assert.deepEqual(
+    provider.launcherFor().view.recent.map((row: { key: string }) => row.key),
+    ['recent:1'],
+  );
+
+  const owner = provider.setupOwner;
+  const attempt = 'a'.repeat(32);
+  const save = { type: 'savePinnedSetup', owner, id, original, values, attempt };
+  const errors: string[] = [];
+  const window = vscode.window as Record<string, unknown>;
+  window.showErrorMessage = (text: string) => {
+    errors.push(text);
+    return Promise.resolve();
+  };
+  try {
+    await provider.onMessage(save, panel);
+    assert.deepEqual(writes, [next]);
+    assert.deepEqual(target.stored, next);
+    assert.deepEqual(replies, [[panel, { type: 'savePinnedSetupResult', attempt, saved: true }]]);
+    assert.deepEqual(broadcasts, [{ type: 'usage', usage: provider.usagePayload() }]);
+    assert.deepEqual(
+      provider.launcherFor().view.recent.map((row: { key: string }) => row.key),
+      ['recent:0'],
+    );
+
+    const key = `pin:${id}`;
+    const listing = await provider.handleSessionRequest({ method: 'setups', params: {}, requester: null });
+    assert.equal(listing.primary, 'recent:0');
+    assert.deepEqual(
+      listing.setups.find((row: { key: string }) => row.key === key),
+      {
+        key,
+        provider: 'claude',
+        permissions: 'plan',
+      },
+    );
+    const delivered: SessionProfile[] = [];
+    provider.onSendDraftPrompt = async (draft: NewSessionDraft) => {
+      delivered.push(draft.profile);
+      return { delivered: false, reason: 'delivery stopped by fixture' };
+    };
+    await provider.handleSessionRequest({
+      method: 'start',
+      requester: null,
+      params: { prompt: 'check', setup: { kind: 'row', key } },
+    });
+    assert.deepEqual(delivered, [recent[1]]);
+    await provider.onMessage({ type: 'newSession', owner }, panel);
+    assert.deepEqual(
+      created.map((draft) => draft[4]),
+      [recent[0]],
+    );
+
+    provider.pinnedSetups = prior;
+    await provider.onMessage({ type: 'newSession', owner, request: { kind: 'row', key, values: original } }, other);
+    assert.equal(created.length, 1);
+    assert.deepEqual(provider.pinnedSetups, next);
+    assert.match(errors.at(-1)!, /setup changed/);
+    await provider.onMessage({ type: 'unpinSetup', owner, id, values: original }, other);
+    await provider.pinnedSetupWrites;
+    assert.deepEqual(writes, [next]);
+    assert.match(errors.at(-1)!, /setup changed/);
+    await provider.onMessage({ type: 'newSession', owner, request: { kind: 'row', key, values } }, other);
+    assert.deepEqual(
+      created.map((draft) => draft[4]),
+      recent,
+    );
+
+    const refuseSave = async (fields: Partial<typeof save>, reason: RegExp) => {
+      const before = errors.length;
+      await provider.onMessage({ ...save, ...fields }, other);
+      assert.deepEqual(replies.at(-1), [other, { type: 'savePinnedSetupResult', attempt, saved: false }]);
+      assert.equal(errors.length, before + 1, 'a refused save must give one explanation');
+      assert.match(errors.at(-1)!, reason);
+    };
+    await refuseSave({}, /setup changed.*Edit the current row/);
+    await refuseSave({ original: values, values: peer }, /already pinned/);
+    await refuseSave({ original: values, values: { ...values, model: 'retired' } }, /available settings/);
+    const refreshed = /project setups refreshed.*Open the New session menu and edit the pin again/;
+    await refuseSave({ owner: 'old-project', original: values, values: original }, refreshed);
+    assert.deepEqual(writes, [next]);
+    const persist = provider.persistPinnedSetups;
+    provider.persistPinnedSetups = null;
+    await refuseSave({ original: values, values: original }, /Saving is unavailable/);
+    provider.persistPinnedSetups = async () => {
+      throw new Error('storage refused');
+    };
+    await refuseSave({ original: values, values: original }, /storage refused/);
+    assert.deepEqual(provider.pinnedSetups, next);
+    assert.deepEqual(target.stored, next);
+
+    provider.persistPinnedSetups = persist;
+    await provider.onMessage({ type: 'unpinSetup', owner, id, values }, other);
+    await provider.pinnedSetupWrites;
+    const remaining = [first, prior[2]];
+    assert.deepEqual(target.stored, remaining);
+    await refuseSave({ original: values, values: original }, /setup was removed/);
+    assert.deepEqual(writes, [next, remaining]);
+
+    let enterRead!: () => void;
+    let releaseRead!: (pins: PinnedSetup[]) => void;
+    const reading = new Promise<void>((resolve) => {
+      enterRead = resolve;
+    });
+    const heldRead = new Promise<PinnedSetup[]>((resolve) => {
+      releaseRead = resolve;
+    });
+    provider.readPinnedSetups = () => {
+      enterRead();
+      return heldRead;
+    };
+    const before = errors.length;
+    const duringRefresh = provider.onMessage({ ...save, id: first.id, original: peer }, other);
+    await reading;
+    provider.setSetupProject('other-project', 'project:2', { pins: [], recents: [] });
+    releaseRead(remaining);
+    await duringRefresh;
+    assert.deepEqual(replies.at(-1), [other, { type: 'savePinnedSetupResult', attempt, saved: false }]);
+    assert.deepEqual(writes, [next, remaining]);
+    assert.deepEqual(provider.pinnedSetups, []);
+    assert.equal(errors.length, before + 1, 'a refreshed project must give one explanation');
+    assert.match(errors.at(-1)!, refreshed);
+  } finally {
+    delete window.showErrorMessage;
+  }
 });
 
 test('stale setup messages cannot resolve another project recent row, migrated pin or custom fields', () => {
@@ -10627,12 +10657,13 @@ test('a pin write finishing after a project switch stays durable in its captured
     release = resolve;
   });
   let writtenProject: string | null = null;
+  const original = { id: 'legacy-id', agent: 'claude' as const, model: 'A', effort: '', permissionMode: '' };
   Object.assign(provider, {
     setupProject: 'A',
     setupOwner: 'A:1',
     pinnedSetups: [],
     pinnedSetupWrites: Promise.resolve(),
-    readPinnedSetups: async () => [],
+    readPinnedSetups: async () => [original],
     persistPinnedSetups: async (_pins: unknown, project: string) => {
       writtenProject = project;
       await pending;
@@ -10640,7 +10671,7 @@ test('a pin write finishing after a project switch stays durable in its captured
     post: () => Promise.resolve(),
     usagePayload: () => ({}),
   });
-  const changing = provider.unpinSetup('legacy-id');
+  const changing = provider.unpinSetup(original.id, original);
   await vi.waitFor(() => assert.equal(writtenProject, 'A'));
   const b = [{ id: 'legacy-id', agent: 'claude', model: 'B', effort: '', permissionMode: '' }];
   provider.setupProject = 'B';
@@ -10806,7 +10837,7 @@ test('rail and launcher controls use the panel body typography', () => {
     'launcher descriptions no longer inherit the preset row typography',
   );
   assert.match(
-    styleRule('.launchback, .launchcreate'),
+    styleRule('.launchback, .launchsave, .launchcreate'),
     /font: inherit; font-size: var\(--t-body\);/,
     'launcher actions no longer inherit the panel font at the body size',
   );

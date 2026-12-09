@@ -20,6 +20,8 @@ Pins and recents belong to the launch project, using the first folder in a multi
 
 The Model control keeps its visible model name. Its existing detail distinguishes recorded speed from an explicit selection for the next turn. Unknown or interrupted-model evidence never borrows another model's speed. The live card carries speed separately and displays it only for its confirmed model. [Context evidence](accounting.md#context-evidence) owns the prospective pricing basis. A recorded model outside the menu rows uses the [compact model name](turn-cards.md#card-sources).
 
+Edit on a pinned setup loads its fields. Save pin updates the pin in place and keeps its order. Closing the menu before saving discards the field changes. Create draft uses the fields to open a draft.
+
 Setup fields use the shared [combobox contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Choosing the already selected row preserves saved launch values. Choosing a different default Model omits model and effort overrides. Choosing a different default Effort omits only effort.
 
 Catalogs belong to agents. Selected and pending choices belong to sessions. Recorded turns settle pending choices. Claude effort commands that start turns wait for running work to finish.
@@ -58,7 +60,11 @@ Inspection starts no child or model turn. Invalidation affects only that session
 
 ## Project setup storage
 
-[`projectsetups.ts`](../extension/src/projectsetups.ts) serializes each host's project pins and recents together. Simultaneous windows can lose one same-project change. Other-window pins appear on the next pin change or refresh. Actions carry displayed project ownership. Recent-row pinning carries displayed values so shifted history cannot pin another setup.
+[`projectsetups.ts`](../extension/src/projectsetups.ts) serializes each host's project pins and recents together. Simultaneous windows can lose one same-project change. Arc reads other-window pins before a panel launch from a pin, a pin change, or a project refresh. Actions carry displayed project ownership. Recent-row pinning carries displayed values so shifted history cannot pin another setup.
+
+Saving, launching, and unpinning from the panel check the displayed pin against the project's saved values. Arc refreshes the list if the pin changed or disappeared before the action. A save that matches another pin fails. Saving keeps the pin's key. An Arc CLI launch by key uses the setup the window offers when it receives the request.
+
+If a project refresh interrupts Save pin, Arc asks the reader to open the New session menu and edit the pin again.
 
 Project identity uses the canonical common Git directory across checkouts, registered worktrees, and opened subdirectories. Non-Git folders use canonical folder paths. Failed identity reads retain successful identities or leave storage unavailable. Folderless windows have no reusable setup.
 

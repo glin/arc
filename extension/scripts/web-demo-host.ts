@@ -22,6 +22,7 @@ export const DEMO_HOST_POLICY = {
   newSession: 'noop',
   pinSetup: 'noop',
   unpinSetup: 'noop',
+  savePinnedSetup: 'handled',
   refreshUsage: 'noop',
   openControl: 'noop',
   requestDefaults: 'noop',

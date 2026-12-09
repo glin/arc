@@ -130,7 +130,7 @@ async function pickField(page: Page, field: string, value: string): Promise<void
 }
 const posted = (page: Page) =>
   page.evaluate<Record<string, unknown>[]>(
-    `window.__posted.filter((m) => ['newSession', 'pinSetup', 'unpinSetup'].includes(m.type))`,
+    `window.__posted.filter((m) => ['newSession', 'pinSetup', 'unpinSetup', 'savePinnedSetup'].includes(m.type))`,
   );
 
 test('a setup pin posts only its pin request, and focus follows the result', { timeout: 60_000 }, async (t) => {
@@ -199,13 +199,32 @@ test('a setup pin posts only its pin request, and focus follows the result', { t
 
     await page.focus('#launcher [data-control="launchpin:pin:x"]');
     await page.keyboard.press('Enter');
-    assert.deepEqual((await posted(page)).at(-1), { type: 'unpinSetup', id: 'x' });
+    assert.deepEqual((await posted(page)).at(-1), { type: 'unpinSetup', id: 'x', values: setups[21] });
     await postUsage(page, launcherPinsUsage(recents, [first, second, { id: 'y', ...recents[0] }]));
     assert.equal(await focused(page), 'launchpin:pin:y', 'an unpin did not move focus to the next pin');
 
     assert.equal((await posted(page)).filter((m) => m.type === 'newSession').length, 0, 'a pin press created a draft');
     await page.click('#launcher [data-control="launch:recent:2"]');
     assert.equal((await posted(page)).filter((m) => m.type === 'newSession').length, 1, 'a row press created no draft');
+
+    await page.click('.controls .compactnewmenu');
+    await page.locator('#launcher [data-control="launchedit:recent:2"]').click();
+    const fieldPin = page.locator('#launcher [data-control="launch-fieldpin"]');
+    assert.equal(await page.locator('#launcher [data-control="launch-save"]').count(), 0);
+    await fieldPin.click();
+    assert.deepEqual((await posted(page)).at(-1), { type: 'pinSetup', request: { kind: 'custom', ...recents[2] } });
+    const made = { id: 'field', ...recents[2] };
+    await postUsage(page, launcherPinsUsage(recents, [first, made]));
+    assert.equal(await fieldPin.getAttribute('aria-pressed'), 'true');
+    assert.equal(await focused(page), 'launch-fieldpin');
+
+    await fieldPin.click();
+    assert.deepEqual((await posted(page)).at(-1), { type: 'unpinSetup', id: made.id, values: recents[2] });
+    await postUsage(page, launcherPinsUsage(recents, [first, made]));
+    assert.equal(await fieldPin.getAttribute('aria-pressed'), 'true');
+    await postUsage(page, launcherPinsUsage(recents, [first]));
+    assert.equal(await fieldPin.getAttribute('aria-pressed'), 'false');
+    assert.equal(await focused(page), 'launch-fieldpin');
   } finally {
     await browser.close();
   }
@@ -268,7 +287,13 @@ test('the setup list is one Tab stop that reaches every pin', { timeout: 60_000 
 
     await page.evaluate(`document.querySelector('#launcher [data-control="launch:pin:pin-retired"]').click()`);
     await page.click('#launcher [data-control="launchpin:pin:pin-retired"]');
-    assert.deepEqual(await posted(page), [{ type: 'unpinSetup', id: 'pin-retired' }]);
+    assert.deepEqual(await posted(page), [
+      {
+        type: 'unpinSetup',
+        id: 'pin-retired',
+        values: { agent: 'claude', model: 'opus-4-retired', effort: 'high', permissionMode: '' },
+      },
+    ]);
 
     page = await openPins(browser, launcherPinsPayload(0, { recents: 0 }).usage as Record<string, unknown>);
     await page.keyboard.press('Tab');
@@ -299,6 +324,20 @@ test('the setup list is one Tab stop that reaches every pin', { timeout: 60_000 
       ),
     );
     assert.equal(await focused(page), 'launchpin:pin:pin-1', 'a refresh left focus on an apply button it disabled');
+
+    const trigger = page.locator('.controls .compactnewmenu');
+    await page.locator('#launcher [data-control="launch:pin:pin-0"]').press('Enter');
+    const { id, ...values } = stored[0];
+    assert.deepEqual(await posted(page), [{ type: 'newSession', request: { kind: 'row', key: `pin:${id}`, values } }]);
+    await postUsage(page, launcherPinsUsage([], stored.slice(1)));
+    assert.equal(await page.locator('#launcher').isVisible(), false);
+    assert.equal(
+      await trigger.evaluate((node) => node === document.activeElement),
+      true,
+      'a refused launch lost focus',
+    );
+    await page.evaluate(() => window.postMessage({ type: 'focusComposer', session: 's1' }, '*'));
+    await page.waitForFunction(() => document.activeElement?.id === 'prompt');
   } finally {
     await browser.close();
   }
@@ -314,12 +353,12 @@ const fields = (page: Page) =>
       effort: value('effort'),
       permissionMode: value('permissions'),
       caution: document.querySelector('#launcher .launchcaution')?.textContent ?? '',
-      pinned: document.querySelector('#launcher [data-control="launch-fieldpin"]')!.getAttribute('aria-pressed'),
+      pinned: document.querySelector('#launcher [data-control="launch-fieldpin"]')?.getAttribute('aria-pressed'),
     };
   });
 
 test(
-  'Edit loads a pinned setup into the fields, and the field pin follows each reply',
+  'Edit saves the updated setup under its existing pin and waits for the matching result',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -442,51 +481,100 @@ test(
       await postUsage(page, usage);
       await page.locator('#launcher [data-control="launchedit:pin:pin-retired"]').click();
 
-      await pickField(page, 'model', 'sonnet');
-      await pickField(page, 'effort', 'high');
-      await pickField(page, 'permissions', '');
+      const chooseAvailableFields = async () => {
+        await pickField(page, 'model', 'sonnet');
+        await pickField(page, 'effort', 'high');
+        await pickField(page, 'permissions', '');
+      };
+      const trigger = page.locator('.controls .compactnewmenu');
+      const menu = page.locator('#launcher');
+      const rowEdit = menu.locator('[data-control="launchedit:pin:pin-retired"]');
+      await chooseAvailableFields();
       const chosen = await fields(page);
+      await trigger.click();
+      assert.deepEqual(await posted(page), [], 'closing without saving posted a request');
+      await trigger.click();
+      await rowEdit.click();
+      assert.deepEqual(await fields(page), shown, 'closing without saving retained the edited values');
+      await chooseAvailableFields();
       const values = {
         agent: 'claude' as const,
         model: chosen.model ?? '',
         effort: chosen.effort ?? '',
         permissionMode: chosen.permissionMode ?? '',
       };
-      await page.focus('#launcher [data-control="launch-fieldpin"]');
-      await page.keyboard.press('Enter');
-      assert.deepEqual(await posted(page), [{ type: 'pinSetup', request: { kind: 'custom', ...values } }]);
-      const made = launcherPinsUsage(recents, [retired, { id: 'made', ...values }]);
-      await postUsage(page, made);
-      assert.equal(await focused(page), 'launch-fieldpin', 'a pin reply moved focus off the field pin');
-      assert.equal((await fields(page)).pinned, 'true', 'the field pin does not read pressed after its pin');
-      assert.equal(
-        await page.evaluate(
-          `document.querySelector('#launcher [data-control="launchpin:pin:pin-retired"]')?.getAttribute('aria-pressed')`,
-        ),
-        'true',
-        'pinning the edited values removed the unavailable pin',
+      const save = page.getByRole('button', { name: 'Save pin', exact: true });
+      await save.click();
+      const { id, ...original } = retired;
+      const fieldsAndActions = menu.locator(
+        '[role="combobox"], [data-control="launch-save"], [data-control="launch-create"]',
       );
+      const assertPending = async () => {
+        assert.deepEqual(
+          await fieldsAndActions.evaluateAll((nodes) => nodes.map((node) => (node as HTMLButtonElement).disabled)),
+          [true, true, true, true, true, true],
+        );
+        assert.equal(await menu.isVisible(), true);
+      };
+      const sendResult = async (attempt: unknown, saved: boolean) => {
+        await page.evaluate((result) => window.postMessage(result, '*'), {
+          type: 'savePinnedSetupResult',
+          attempt,
+          saved,
+        });
+        await page.evaluate(SETTLED);
+      };
+      const [first] = await posted(page);
+      assert.match(String(first.attempt), /^[a-f0-9]{32}$/);
+      const request = { type: 'savePinnedSetup', id, original, values };
+      assert.deepEqual(await posted(page), [{ ...request, attempt: first.attempt }]);
+      await assertPending();
+      assert.equal(await focused(page), 'launchedit:pin:pin-retired');
 
-      // A failed unpin answers with the record still stored, so the pin stays pressed.
-      await page.keyboard.press('Enter');
-      assert.deepEqual((await posted(page)).at(-1), { type: 'unpinSetup', id: 'made' });
-      await postUsage(page, made);
-      assert.equal(await focused(page), 'launch-fieldpin');
-      assert.equal((await fields(page)).pinned, 'true', 'a failed unpin shows the field pin unpressed');
-      // A refused pin answers with no matching record, so the pin stays unpressed.
-      await postUsage(page, launcherPinsUsage(recents, [retired]));
-      assert.equal((await fields(page)).pinned, 'false');
-      await page.keyboard.press('Enter');
-      const count = (await posted(page)).length;
-      await postUsage(page, launcherPinsUsage(recents, [retired]));
-      assert.equal(await focused(page), 'launch-fieldpin', 'a refusal moved focus off the field pin');
-      assert.deepEqual(await fields(page), { ...chosen, pinned: 'false' }, 'a refusal changed the fields');
-      assert.equal((await posted(page)).length, count, 'a reply made the launcher post again');
-      assert.equal(
-        (await posted(page)).filter((m) => m.type === 'newSession').length,
-        0,
-        'a pin press created a draft',
-      );
+      await postUsage(page, launcherPinsUsage([], [], false));
+      await assertPending();
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+      await sendResult(first.attempt, false);
+      assert.equal(await save.isEnabled(), true);
+      assert.deepEqual(await fields(page), chosen, 'a failed save changed the edited fields');
+      assert.equal(await focused(page), 'launch-agent', 'a failed save left focus outside the menu');
+
+      await save.click();
+      const outside = (await posted(page)).at(-1)!;
+      await page.locator('#prompt').focus();
+      await sendResult(outside.attempt, false);
+      assert.equal(await page.locator('#prompt').evaluate((node) => node === document.activeElement), true);
+      await postUsage(page, usage);
+
+      await save.click();
+      const second = (await posted(page)).at(-1)!;
+      assert.deepEqual(second, { ...request, attempt: second.attempt });
+      assert.notEqual(second.attempt, first.attempt);
+      await trigger.click();
+      assert.equal(await menu.isVisible(), false);
+      await trigger.click();
+      assert.equal(await save.count(), 0, 'reopening kept the pinned edit');
+      await rowEdit.click();
+      assert.deepEqual(await fields(page), shown, 'dismissing the menu kept the edited fields');
+      await chooseAvailableFields();
+      await save.click();
+      const third = (await posted(page)).at(-1)!;
+      assert.deepEqual(third, { ...request, attempt: third.attempt });
+      assert.notEqual(third.attempt, second.attempt);
+      await sendResult(second.attempt, true);
+      await assertPending();
+
+      await postUsage(page, launcherPinsUsage(recents, [{ id, ...values }]));
+      await assertPending();
+      await sendResult(third.attempt, true);
+      assert.equal(await menu.isVisible(), false);
+      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+      await trigger.click();
+      await menu.locator('[data-control="launch:pin:pin-retired"]').click();
+      assert.deepEqual((await posted(page)).at(-1), {
+        type: 'newSession',
+        request: { kind: 'row', key: `pin:${id}`, values },
+      });
     } finally {
       await browser.close();
     }
@@ -583,6 +671,7 @@ test('accepting the selected option keeps the values Edit loaded', { timeout: 60
     await page.keyboard.press('Enter');
     await page.evaluate(SETTLED);
     assert.equal(await focused(page), 'launch-agent', 'Edit did not move focus to the Agent field');
+    assert.equal(await page.locator('[data-control="launch-save"]').isDisabled(), true);
     const loaded = await fields(page);
     const { agent, model, effort, permissionMode } = loaded;
     assert.deepEqual({ agent, model, effort, permissionMode }, setup, 'Edit did not load the row values');

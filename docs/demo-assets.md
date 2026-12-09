@@ -80,6 +80,8 @@ Refresh stale snapshots with `--refresh`, then review their model and default ch
 
 Classify every `PanelToHost` message in `extension/scripts/web-demo-host.ts`. Add an adapter branch for each handled message. Keep agent launch, file, and terminal actions as silent no-ops.
 
+Save pin refuses changes to the sample pins and re-enables the form.
+
 Publish only a commit that `main` on the `arc` remote holds. Push `main` to the `arc` remote before the checks.
 
 Run the fixture and interaction checks with screenshots from `extension/`, then [build the site](#static-web-demo) at the same HEAD:

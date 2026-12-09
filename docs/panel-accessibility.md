@@ -72,6 +72,8 @@ Up and Down wrap between rows, retaining button kind or falling back to the pin.
 
 Opening focuses Same setup as current, then the list stop, then Agent. Edit and custom openings focus Agent. A confirmed pin moves focus to the new pinned row's pin. A confirmed unpin selects the next pin, then the previous pin. Before confirmation, focus stays on the pressed pin or its nearest surviving neighbor. Leaving that pin cancels pending focus movement. The field pin retains focus and follows refreshed pressed state. A hint on Edit or a pin consumes the first Escape. The next closes the menu.
 
+While Save pin is pending, the fields and both form actions are disabled. Focus moves to the edited row. If the edit stays open after a refused save, Arc returns focus to Agent when the focused row disappears and no other control holds focus. A successful save closes the menu and focuses its trigger. Launching a pinned setup returns focus to the trigger. A new draft focuses the prompt box.
+
 Agent, Model, Effort, and Permissions use shared select-only comboboxes. Each field retains DOM focus and one Tab stop. Arrows open options and move tentative selection without wrapping. Home and End reach boundaries. Page Up and Page Down move ten choices. Printable keys search names. Enter, Space, Alt+Up, Tab, or leaving accepts. Tab retains native movement. Escape or pressing the expanded trigger cancels. Hover never selects. Pressing an option accepts it. Disabling the focused field transfers focus forward to an enabled visible control, then backward if none follows.
 
 ### Active window menu

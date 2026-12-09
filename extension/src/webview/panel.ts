@@ -1274,6 +1274,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       openLauncher: function (msg) {
         chrome.openLauncher(railRenderer.visible() ? railRenderer.newMenu() : chrome.compactMenu(), null, msg.custom);
       },
+      savePinnedSetupResult: function (msg) {
+        chrome.finishPinnedSave(msg.attempt, msg.saved);
+      },
       labelEditor: function (msg) {
         railRenderer.receiveLabelEditor(msg.session, msg.heading, msg.rows);
       },

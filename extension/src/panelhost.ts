@@ -569,7 +569,7 @@ import {
   validatePromptAssetBatch,
 } from './promptassets';
 import { fillPanelText, panelValues } from './paneltext';
-import { dispatchPanelToHost, parsePanelToHost } from './webview/protocol.ts';
+import { dispatchPanelToHost, parsePanelToHost, type HostToPanel, type PanelToHost } from './webview/protocol.ts';
 import type { PanelUsageMetrics } from './panelusage.ts';
 import {
   HostReadPersistence,
@@ -7617,41 +7617,96 @@ export class PanelProvider implements vscode.Disposable {
     return this.changePinnedSetups({ kind: 'pin', request, host });
   }
 
-  public unpinSetup(id: string): Promise<boolean> {
-    return this.changePinnedSetups({ kind: 'unpin', id });
+  public unpinSetup(id: string, values: CompleteSetupValues): Promise<boolean> {
+    return this.changePinnedSetups({ kind: 'unpin', target: { id, ...values } });
+  }
+
+  private async savePinnedSetup(
+    message: Extract<PanelToHost, { type: 'savePinnedSetup' }>,
+    host: PanelHost,
+  ): Promise<void> {
+    const { owner, id, original, values, attempt } = message;
+    const saved = await this.changePinnedSetups({ kind: 'save', target: { id, ...original }, values, host, owner });
+    const result: HostToPanel = { type: 'savePinnedSetupResult', attempt, saved };
+    await this.sendToHost(host, result);
+  }
+
+  private async latestPinnedSetups(project: string | null): Promise<PinnedSetup[]> {
+    return this.readPinnedSetups ? normalizePinnedSetups(await this.readPinnedSetups(project)) : this.pinnedSetups;
+  }
+
+  private checkPinnedSetup(latest: PinnedSetup[], id: string, original: CompleteSetupValues, saving = false): boolean {
+    const found = latest.find((pin) => pin.id === id);
+    if (found && sameValues(found, original)) return true;
+    this.setPinnedSetups(latest);
+    const retry = saving ? 'Edit the current row to try again.' : 'Use the current row to try again.';
+    void vscode.window.showErrorMessage(
+      found ? `Arc: this pinned setup changed. ${retry}` : 'Arc: this pinned setup was removed.',
+    );
+    return false;
   }
 
   private changePinnedSetups(
-    change: { kind: 'pin'; request: PinSetupRequest; host?: PanelHost } | { kind: 'unpin'; id: string },
+    change:
+      | { kind: 'pin'; request: PinSetupRequest; host?: PanelHost }
+      | { kind: 'unpin'; target: PinnedSetup }
+      | { kind: 'save'; target: PinnedSetup; values: CompleteSetupValues; host: PanelHost; owner?: string },
   ): Promise<boolean> {
     const project = this.setupProject;
-    const owner = this.setupOwner;
+    const owner = change.kind === 'save' ? change.owner : this.setupOwner;
+    const ownsSetupProject = () => {
+      if (owner === this.setupOwner) return true;
+      if (change.kind === 'save') {
+        void vscode.window.showErrorMessage(
+          'Arc: project setups refreshed before the pin was saved. Open the New session menu and edit the pin again.',
+        );
+      }
+      return false;
+    };
+    if (!ownsSetupProject()) return Promise.resolve(false);
     const run = async (): Promise<boolean> => {
-      if (owner !== this.setupOwner) return false;
+      if (!ownsSetupProject()) return false;
       let latest: PinnedSetup[];
       try {
-        latest = this.readPinnedSetups
-          ? normalizePinnedSetups(await this.readPinnedSetups(project))
-          : this.pinnedSetups;
+        latest = await this.latestPinnedSetups(project);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         void vscode.window.showErrorMessage(`Arc: pinned setups did not change. ${reason}`);
         return false;
       }
-      if (owner !== this.setupOwner) return false;
-      let values: CompleteSetupValues | null = null;
-      if (change.kind === 'pin') {
+      if (!ownsSetupProject()) return false;
+      if (
+        change.kind !== 'pin' &&
+        !this.checkPinnedSetup(latest, change.target.id, change.target, change.kind === 'save')
+      ) {
+        return false;
+      }
+      let next: PinnedSetup[];
+      if (change.kind === 'unpin') {
+        next = unpinId(latest, change.target.id);
+      } else {
         const { view } = this.launcherFor(change.host, undefined, latest);
-        const profile = launcherProfile(view, change.request);
-        const normalized = normalizeSetupValues(profile);
-        if (!normalized || (change.request.kind === 'row' && !sameValues(normalized, change.request.values))) {
-          this.pinnedSetups = latest;
-          void this.post({ type: 'usage', usage: this.usagePayload() });
+        const request = change.kind === 'pin' ? change.request : { kind: 'custom' as const, ...change.values };
+        const values = normalizeSetupValues(launcherProfile(view, request));
+        if (!values || (request.kind === 'row' && !sameValues(values, request.values))) {
+          this.setPinnedSetups(latest);
+          if (change.kind === 'save') {
+            void vscode.window.showErrorMessage('Arc: choose available settings before saving this pin.');
+          }
           return false;
         }
-        values = normalized;
+        if (change.kind === 'pin') {
+          next = pinValues(latest, values, crypto.randomUUID());
+        } else {
+          const { id } = change.target;
+          if (latest.some((pin) => pin.id !== id && sameValues(pin, values))) {
+            this.setPinnedSetups(latest);
+            void vscode.window.showErrorMessage('Arc: these settings are already pinned.');
+            return false;
+          }
+          next = latest.map((pin) => (pin.id === id ? { id, ...values } : pin));
+        }
       }
-      const next = change.kind === 'pin' ? pinValues(latest, values!, crypto.randomUUID()) : unpinId(latest, change.id);
       if (!this.persistPinnedSetups) {
         this.pinnedSetups = latest;
         void this.post({ type: 'usage', usage: this.usagePayload() });
@@ -7720,6 +7775,48 @@ export class PanelProvider implements vscode.Disposable {
             this.setupOwner,
           );
     return { owner, state, view };
+  }
+
+  private launchPinnedSetup(
+    key: string,
+    values: CompleteSetupValues,
+    host: PanelHost,
+    ownership: { owner?: string },
+  ): Promise<boolean> {
+    const project = this.setupProject;
+    const session = this.hostSessions.get(host) ?? this.showing;
+    const document = this.readerPages?.get(host)?.documentId;
+    const current = () =>
+      ownership.owner === this.setupOwner &&
+      this.readyHosts.has(host) &&
+      (this.hostSessions.get(host) ?? this.showing) === session &&
+      this.readerPages?.get(host)?.documentId === document;
+    const run = async () => {
+      if (!current()) return false;
+      let latest: PinnedSetup[];
+      try {
+        latest = await this.latestPinnedSetups(project);
+      } catch (error) {
+        if (current()) {
+          const reason = error instanceof Error ? error.message : String(error);
+          void vscode.window.showErrorMessage(`Arc: could not read the pinned setup. ${reason}`);
+        }
+        return false;
+      }
+      if (!current() || !this.checkPinnedSetup(latest, key.slice(4), values)) return false;
+      if (
+        latest.length !== this.pinnedSetups.length ||
+        latest.some(
+          (pin, index) => pin.id !== this.pinnedSetups[index].id || !sameValues(pin, this.pinnedSetups[index]),
+        )
+      ) {
+        this.setPinnedSetups(latest);
+      }
+      return this.newSession({ kind: 'row', key }, host, ownership);
+    };
+    const next = this.pinnedSetupWrites.then(run, run);
+    this.pinnedSetupWrites = next;
+    return next;
   }
 
   // A chosen setup creates a local draft and focuses the prompt box. Without a usable setup, open the setup menu.
@@ -22522,7 +22619,14 @@ export class PanelProvider implements vscode.Disposable {
           }
         },
         newSession: (msg) => {
-          outcome = this.newSession(msg.request, host, msg, newObservation) ? 'returned' : 'rejected';
+          const request = msg.request;
+          if (request?.kind === 'row' && request.values) {
+            return this.launchPinnedSetup(request.key, request.values, host, msg).then((launched) => {
+              outcome = launched ? 'returned' : 'rejected';
+            });
+          }
+          outcome = this.newSession(request, host, msg, newObservation) ? 'returned' : 'rejected';
+          return undefined;
         },
         pinSetup: (msg) => {
           if (msg.owner !== this.setupOwner) return;
@@ -22530,8 +22634,9 @@ export class PanelProvider implements vscode.Disposable {
         },
         unpinSetup: (msg) => {
           if (msg.owner !== this.setupOwner) return;
-          void this.unpinSetup(msg.id);
+          void this.unpinSetup(msg.id, msg.values);
         },
+        savePinnedSetup: (msg) => this.savePinnedSetup(msg, host),
         // Forward account-refresh requests to the callback that owns agent processes.
         refreshUsage: (msg) => {
           const selected = this.showing ? this.sessionRows.find((row) => row.id === this.showing) : undefined;

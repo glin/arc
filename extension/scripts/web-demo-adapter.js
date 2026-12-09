@@ -235,6 +235,9 @@
         case 'pathCompletion':
           deliver({ ...message, rows: [] });
           break;
+        case 'savePinnedSetup':
+          deliver({ type: 'savePinnedSetupResult', attempt: message.attempt, saved: false });
+          break;
         case 'importPromptRecovery':
           deliver({ type: 'promptRecovery', submittedPrompts: [] });
           break;

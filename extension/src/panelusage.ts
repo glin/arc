@@ -30,6 +30,7 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   newSession: true,
   pinSetup: true,
   unpinSetup: true,
+  savePinnedSetup: true,
   refreshUsage: true,
   openControl: true,
   pick: true,
