@@ -1668,27 +1668,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // connectors load, so a settling request asks a newly started child again while its list is empty.
   // A turn-end request joins a settling read in flight, so it neither ends that read nor keeps its empty
   // answer, and otherwise asks once. Keep automatic failures silent and retain the previous server list.
-  const readMcpFrom = async (key: string, owner?: string, settle = false): Promise<void> => {
+  const readMcpFrom = async (
+    key: string,
+    owner?: string,
+    settle = false,
+    initialRevision?: number,
+  ): Promise<boolean> => {
     const generation = mcpSurfaceGeneration;
     const state = host.get(key)?.state();
     const identity = owner ?? state?.sessionId;
     if (!identity || !state) {
-      return;
+      return false;
     }
-    const revision = mcp.change(identity);
+    const revision = initialRevision ?? mcp.change(identity);
     const current = () => generation === mcpSurfaceGeneration && revision === mcp.revision(identity);
-    await host.withActivity(key, async (session) => {
+    const accepted = await host.withActivity(key, async (session) => {
+      const codex = session.agent === 'codex';
+      // A Codex child can open a different session while an earlier status request is pending.
+      if (codex && (!current() || session.state().sessionId !== identity)) return false;
+      // A returning selection needs a new request after leaving canceled its previous read.
+      const fresh = codex && initialRevision !== undefined;
       try {
-        const servers = await (settle || session.mcpSettlingInFlight()
-          ? host.settledMcpStatus(session, current)
+        const servers = await (codex || settle || session.mcpSettlingInFlight()
+          ? host.settledMcpStatus(session, current, fresh)
           : session.mcpStatus());
-        if (servers && noteMcp(identity, servers, revision, generation)) {
-          publishMcp();
-        }
+        if (!servers || !noteMcp(identity, servers, revision, generation)) return false;
+        publishMcp();
+        return true;
       } catch {
         // Retain the previous server list on failure.
+        return false;
       }
     });
+    return accepted ?? false;
   };
 
   // Read idle MCP status in a separate child so slow servers cannot delay usage, model catalogs, or commands.
@@ -1774,6 +1786,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void discoverCommands(agent, commandCwd, false, mcpOwner ?? `workspace:${agent}`);
     const requestedMcpRevision = mcpOwner ? mcp.revision(mcpOwner) : 0;
     const requestedMcpGeneration = mcpSurfaceGeneration;
+    if (agent === 'codex' && (loginRead === undefined || loginRead === codexLoginRevision)) {
+      // An attached Codex child can answer during a turn or while an account read waits.
+      const live = host.states().filter((state) => state.agent === 'codex' && !state.exited);
+      const target = liveMcpTarget(live, mcpOwner, draftMcpKeys);
+      if (target) {
+        const revision = mcp.beginInitialRead(target.owner, mcpOwner ? requestedMcpRevision : undefined, true);
+        if (revision !== null) {
+          void readMcpFrom(target.state.key, target.owner, true, revision).then((answered) =>
+            mcp.finishInitialRead(target.owner, revision, answered),
+          );
+        }
+      }
+    }
     const requestOwner =
       loginRead === undefined ? (mcpOwner ? `${mcpOwner}:${requestedMcpRevision}` : '') : `login:${loginRead}`;
     return usageReads.run(
@@ -1798,7 +1823,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const mcpTarget = liveMcpTarget(live, mcpOwner, draftMcpKeys);
         const mcpLive = mcpTarget?.state;
         const resolvedMcpOwner = mcpOwner ?? mcpTarget?.owner;
-        const wantMcp = Boolean(resolvedMcpOwner && mcp.needsInitialRead(resolvedMcpOwner));
+        const attachedCodex = agent === 'codex' && Boolean(mcpLive);
+        const wantMcp = Boolean(resolvedMcpOwner && !attachedCodex && mcp.needsInitialRead(resolvedMcpOwner));
         if (loginRead === undefined && !wantUsage && !wantModels && !wantMcp) {
           return;
         }
@@ -1883,7 +1909,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               'The agent could not start to read usage. Check its executable setting.',
               operation,
             );
-            if (resolvedMcpOwner) {
+            if (resolvedMcpOwner && !attachedCodex) {
               const revision = mcp.beginInitialRead(resolvedMcpOwner, requestedMcpRevision);
               if (revision !== null) {
                 mcp.noteSilent(resolvedMcpOwner, revision);
@@ -2353,9 +2379,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (draft) {
         return;
       }
-      const live = host
+      const candidates = host
         .states()
-        .find((state) => state.agent === which && !state.exited && !state.busy && state.sessionId === owner);
+        .filter((state) => state.agent === which && !state.exited && (which === 'codex' || !state.busy));
+      const live = liveMcpTarget(candidates, owner, draftMcpKeys)?.state;
       if (live) {
         await readMcpFrom(live.key, owner, true);
         return;

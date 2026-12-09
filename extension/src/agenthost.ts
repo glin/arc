@@ -1447,7 +1447,11 @@ export class AgentSession {
   // When the opening exchange completed, on the session clock.
   private readyAt: number | null = null;
   // The settling MCP status read in flight and the checks of the callers that share it.
-  private mcpSettling: { promise: Promise<McpServer[] | null>; callers: (() => boolean)[] } | null = null;
+  private mcpSettling: {
+    threadId: string | null;
+    promise: Promise<McpServer[] | null>;
+    callers: (() => boolean)[];
+  } | null = null;
   private exited = false;
   private childTerminated = false;
   private disposePromise: Promise<void> | null = null;
@@ -2325,21 +2329,23 @@ export class AgentSession {
   // opening exchange. While the list is empty, this read asks a Claude child again every
   // MCP_SETTLE_DELAY_MS until MCP_SETTLE_WINDOW_MS after that exchange. It returns the first
   // nonempty list, or the last list once the window closes. A failed retry keeps the last list.
-  // An older child and a Codex child get one request. Concurrent callers share one read. A
-  // `fresh` caller starts its own read instead, so its answer comes from a request sent after the
-  // call, and later callers share that read. The read stops when the child exits or when no
-  // caller's `current` check still holds, and a stopped read returns null.
+  // An older child and a Codex child get one request. Concurrent callers share one read on
+  // the same Codex thread or Claude child. A `fresh` caller sends a new request that later
+  // callers can share. The read returns null if the child exits or no caller still wants it
+  // during settling.
   settledMcpStatus(
     timer: AgentHostTimer,
     current: () => boolean = () => true,
     fresh = false,
   ): Promise<McpServer[] | null> {
-    if (this.mcpSettling && !fresh) {
+    const threadId = this.agent === 'codex' ? this.driver.sessionId() : null;
+    if (!fresh && this.mcpSettling?.threadId === threadId) {
       this.mcpSettling.callers.push(current);
       return this.mcpSettling.promise;
     }
     const callers = [current];
     const settling = {
+      threadId,
       callers,
       promise: this.settleMcpStatus(timer, () => callers.some((caller) => caller())),
     };
@@ -3450,7 +3456,7 @@ export class McpBook {
   private readonly byAgent = new Map<string, McpServer[]>();
   private readonly revisions = new Map<string, number>();
   private readonly initialReads = new Set<string>();
-  private readonly initialReadsInFlight = new Map<string, number>();
+  private readonly initialReadsInFlight = new Map<string, { revision: number; attached: boolean }>();
 
   revision(agent: string): number {
     return this.revisions.get(agent) ?? 0;
@@ -3466,17 +3472,17 @@ export class McpBook {
     return !this.initialReads.has(agent) && !this.initialReadsInFlight.has(agent);
   }
 
-  beginInitialRead(agent: string, expectedRevision = this.revision(agent)): number | null {
+  beginInitialRead(agent: string, expectedRevision = this.revision(agent), attached = false): number | null {
     if (expectedRevision !== this.revision(agent) || !this.needsInitialRead(agent)) {
       return null;
     }
     const revision = this.change(agent);
-    this.initialReadsInFlight.set(agent, revision);
+    this.initialReadsInFlight.set(agent, { revision, attached });
     return revision;
   }
 
   finishInitialRead(agent: string, revision: number, answered: boolean): void {
-    if (this.initialReadsInFlight.get(agent) !== revision) {
+    if (this.initialReadsInFlight.get(agent)?.revision !== revision) {
       return;
     }
     this.initialReadsInFlight.delete(agent);
@@ -3489,11 +3495,13 @@ export class McpBook {
     this.initialReadsInFlight.clear();
   }
 
-  // Ends the initial read in flight for every owner except `kept`, and leaves each ended owner eligible
-  // for another initial read.
+  // Reject replies for owners the reader left. An attached read can restart on return.
+  // Keep a detached read registered until it ends to avoid starting another child.
   leaveInitialReads(kept: string | null): void {
-    for (const owner of [...this.initialReadsInFlight.keys()]) {
-      if (owner !== kept) this.change(owner);
+    for (const [owner, read] of this.initialReadsInFlight) {
+      if (owner === kept) continue;
+      this.change(owner);
+      if (read.attached) this.initialReadsInFlight.delete(owner);
     }
   }
 
@@ -3507,7 +3515,7 @@ export class McpBook {
     }
     this.byAgent.set(agent, servers);
     this.initialReads.add(agent);
-    if (this.initialReadsInFlight.get(agent) === revision) {
+    if (this.initialReadsInFlight.get(agent)?.revision === revision) {
       this.initialReadsInFlight.delete(agent);
     }
     return true;

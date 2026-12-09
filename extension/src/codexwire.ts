@@ -1502,11 +1502,13 @@ export class CodexWire {
 
   // Reads paginated MCP tool and authentication status without resources.
   async mcpStatus(): Promise<McpServer[]> {
+    const threadId = this.threadId();
     const data: Json[] = [];
     let cursor: string | null = null;
     do {
       const result = await this.request('mcpServerStatus/list', {
         detail: 'toolsAndAuthOnly',
+        ...(threadId ? { threadId } : {}),
         ...(cursor ? { cursor } : {}),
       });
       for (const entry of arr(result.data)) {

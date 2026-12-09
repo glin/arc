@@ -18528,7 +18528,7 @@ test('live process operations hold an AgentHost activity lease', () => {
   // Claude answers an empty MCP list until its claude.ai connectors load. These reads ask a young child again.
   sourceMatch(
     mcp,
-    /settle \|\| session\.mcpSettlingInFlight\(\)\s*\? host\.settledMcpStatus\(session, current\)\s*: session\.mcpStatus\(\)/,
+    /settle \|\| session\.mcpSettlingInFlight\(\)\s*\? host\.settledMcpStatus\(session, current, fresh\)\s*: session\.mcpStatus\(\)/,
     'a settling MCP read keeps the empty answer Claude gives before its connectors load',
   );
   for (const call of [
@@ -19241,13 +19241,7 @@ test('supported source selection survives newer-child retirement and a busy curr
   book.resolveDiscovery('codex', fixture.sourceOf('idle-sibling'), current, true);
   const busyRetry = fixture.usageReads.begin(['codex'])!;
   await fixture.ask('codex', true, undefined, undefined, busyRetry);
-  assert.deepEqual(fixture.calls, [
-    'usage idle-sibling',
-    'usage live',
-    'usage live',
-    'catalog',
-    'MCP C:/workspace old',
-  ]);
+  assert.deepEqual(fixture.calls, ['usage idle-sibling', 'usage live', 'usage live', 'catalog']);
   assert.equal(book.accepts('codex', fixture.sourceOf('fresh')), true);
   fixture.usageReads.dispose();
 });
@@ -19274,7 +19268,7 @@ test('deferred supported refresh selects a fresh source when an obsolete sibling
       fixture.readLive('live', true, attempt, operation),
     );
     await vi.advanceTimersByTimeAsync(0);
-    assert.deepEqual(fixture.calls, ['catalog', 'MCP C:/workspace old']);
+    assert.deepEqual(fixture.calls, ['catalog']);
     await Promise.all([first, resumed]);
     assert.equal(fixture.refreshStates.at(-1)?.agents.codex.phase, 'success');
     assert.equal(book.accepts('codex', fixture.sourceOf('fresh')), true);
@@ -50293,6 +50287,8 @@ function draftDiscoveryFixture() {
       commandLists.publish(commandSources(live, scope.childPolicy), update, revision),
     usageReads: { begin: () => 1, run: () => new Promise<void>(() => {}) },
     USAGE_AGENT_ORDER,
+    liveMcpTarget,
+    draftMcpKeys: new Map(),
     mcp: { revision: () => 0 },
     mcpSurfaceGeneration: 0,
   };
