@@ -2902,15 +2902,36 @@ test('Codex MCP inventory joins tool names to startup status and stays read-only
   ]);
 });
 
-test('Codex MCP inventory follows pagination and uses ready when server info arrived', async () => {
+test('Codex MCP inventory keeps its session across pages when the wire starts another session', async () => {
   const h = harness();
+  const opening = h.wire.startThread({ cwd: 'C:\\ws' });
+  reply(h, { thread: { id: THREAD } });
+  await opening;
   const listing = h.wire.mcpStatus();
-  reply(h, {
-    data: [{ name: 'one', serverInfo: { name: 'first' }, tools: {}, authStatus: 'unsupported' }],
-    nextCursor: 'next-page',
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.parsed()[1].params.cursor, 'next-page');
+  const first = h.parsed().at(-1);
+  const successor = h.wire.startThread({ cwd: 'C:\\ws' });
+  reply(h, { thread: { id: 'successor' } });
+  assert.equal(await successor, 'successor');
+  h.wire.receive(
+    JSON.stringify({
+      id: first.id,
+      result: {
+        data: [{ name: 'one', serverInfo: { name: 'first' }, tools: {}, authStatus: 'unsupported' }],
+        nextCursor: 'next-page',
+      },
+    }),
+  );
+  await vi.waitFor(() => assert.equal(h.parsed().at(-1).params.cursor, 'next-page'));
+  assert.deepEqual(
+    h
+      .parsed()
+      .filter((message) => message.method === 'mcpServerStatus/list')
+      .map((message) => message.params),
+    [
+      { detail: 'toolsAndAuthOnly', threadId: THREAD },
+      { detail: 'toolsAndAuthOnly', threadId: THREAD, cursor: 'next-page' },
+    ],
+  );
   reply(h, {
     data: [{ name: 'two', serverInfo: { title: 'Second' }, tools: {}, authStatus: 'oAuth' }],
     nextCursor: null,

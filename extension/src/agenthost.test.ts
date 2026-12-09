@@ -10169,7 +10169,8 @@ const SOME_SERVERS: McpServer[] = [
 function idleMcpDiscovery(
   agent: 'claude' | 'codex',
   cwd: string,
-  liveChildren: Array<{ key: string; sessionId: string; restricted?: boolean }> = [],
+  liveChildren: Array<{ key: string; sessionId: string; restricted?: boolean; busy?: boolean }> = [],
+  attachedHost?: AgentHost,
 ) {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const mcp = new McpBook();
@@ -10220,14 +10221,15 @@ function idleMcpDiscovery(
     publishPicks: () => publications.push('models'),
     publishCommands: () => publications.push('commands'),
     publishMcp: () => publications.push('MCP'),
-    host: {
+    reportFailures: (work: () => Promise<void>) => work(),
+    host: attachedHost ?? {
       states: () =>
         liveChildren.map((child) => ({
           agent,
           key: child.key,
           sessionId: child.sessionId,
           exited: false,
-          busy: false,
+          busy: child.busy ?? false,
         })),
       get: (key: string) => {
         const index = liveChildren.findIndex((child) => child.key === key);
@@ -10285,13 +10287,22 @@ function idleMcpDiscovery(
       reads.push(`usage ${key}`);
     },
     refreshUsage: vi.fn<(agent: string, force: boolean, owner: string, ownerAgent: string, cwd: string) => void>(),
-    panel: { noteDraftRemoteControlsOff() {} } as Record<string, (...args: unknown[]) => void>,
+    panel: {
+      noteDraftRemoteControlsOff() {},
+      onPanelCommand: async (_owner: string, _agent: string, _control: string): Promise<void> => {
+        assert.fail('Servers handler is missing');
+      },
+    } as Record<string, (...args: unknown[]) => void> & {
+      onPanelCommand(owner: string, agent: string, control: string): Promise<void>;
+    },
   };
   const statements = [
     'const noteMcp =',
     'const readIdleMcp =',
     'const canReadUsage =',
     'const askAgent =',
+    ...(attachedHost ? ['const readMcpFrom =', 'const refreshUsage ='] : []),
+    'panel.onPanelCommand =',
     'panel.onSelectionChanged =',
     'panel.onDraftRemoved =',
     'panel.onDraftProfileChanged =',
@@ -10301,11 +10312,12 @@ function idleMcpDiscovery(
   const code = esbuild.transformSync(
     `let mcpSurfaceGeneration = 0; let activeMcpOwner = 'owner-a';
     ${statements.join('\n')}
-    return { askAgent, readIdleMcp };`,
+    return { askAgent, readIdleMcp, refreshUsage };`,
     { loader: 'ts' },
   ).code;
   const compiled = runInNewContext(`(() => { ${code} })()`, scope) as {
     askAgent(agent: string, force: boolean, owner: string, cwd: string): Promise<void>;
+    refreshUsage: typeof scope.refreshUsage;
     readIdleMcp(agent: string, cwd: string, owner: string, revision: number, generation: number): Promise<boolean>;
   };
   onTestFinished(() => {
@@ -10375,6 +10387,100 @@ test('an ordinary session that is the only live child still reads everything its
   await fixture.askAgent('claude', false, 'owner-a', 'D:/Work/Owner-A');
   assert.deepEqual(fixture.reads, ['MCP ordinary for owner-a', 'usage ordinary']);
   assert.deepEqual(fixture.directories, []);
+});
+
+test('opening Servers for a busy Codex session reads that session despite an idle sibling', async () => {
+  const fixture = idleMcpDiscovery('codex', WS, [
+    { key: 'idle', sessionId: 'other' },
+    { key: 'running', sessionId: 'owner-a', busy: true },
+  ]);
+  await fixture.panel.onPanelCommand('owner-a', 'codex', 'mcp');
+  assert.deepEqual(fixture.reads, ['MCP running for owner-a']);
+  assert.deepEqual(fixture.directories, []);
+});
+
+test.each([true, false])(
+  'selection reads a busy Codex session while account identity is known: %s',
+  async (knownAccount) => {
+    const fixture = idleMcpDiscovery('codex', WS, [{ key: 'running', sessionId: 'owner-a', busy: true }]);
+    if (!knownAccount) fixture.usage.setAccount('codex', null);
+    fixture.releaseModels();
+    await fixture.askAgent('codex', false, 'owner-a', WS);
+    assert.deepEqual(fixture.reads, ['MCP running for owner-a']);
+    assert.deepEqual(fixture.directories, knownAccount ? [] : [WS]);
+  },
+);
+
+function attachedCodexMcpDiscovery() {
+  const { host, children } = fakeHost();
+  const fixture = idleMcpDiscovery('codex', WS, [], host);
+  const open = async (owner: string, busy = false) => {
+    const opening = host.session(owner, codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
+    const child = children.at(-1)!;
+    onTestFinished(() => child.exit(0));
+    await answerCodexHandshake(child);
+    child.replyTo('thread/start', { thread: { id: owner } });
+    const session = await opening;
+    child.replyTo('account/read', LOGIN_FIXTURE);
+    const account = await session.usageIdentity();
+    assert.ok(account.key);
+    fixture.usage.setAccount('codex', account.key);
+    if (busy) {
+      const delivery = session.prompt('keep working');
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/start'));
+      child.replyTo('turn/start', { turn: { id: 'working' } });
+      await delivery;
+      assert.equal(session.state().busy, true);
+    }
+    return { session, child };
+  };
+  return { ...fixture, open };
+}
+
+test('returning to a busy Codex session replaces its pending initial Servers read', async () => {
+  const fixture = attachedCodexMcpDiscovery();
+  const { child } = await fixture.open('owner-a', true);
+  fixture.panel.onSelectionChanged('owner-a', 'codex', WS);
+  await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'mcpServerStatus/list'));
+
+  fixture.panel.onSelectionChanged('owner-b', 'codex', WS);
+  fixture.panel.onSelectionChanged('owner-a', 'codex', WS);
+  await vi.waitFor(() =>
+    assert.equal(child.sent().filter((request) => request.method === 'mcpServerStatus/list').length, 2),
+  );
+
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'obsolete', tools: {} }], nextCursor: null });
+  await tick();
+  assert.equal(fixture.mcp.get('owner-a'), null);
+  assert.equal(fixture.mcp.needsInitialRead('owner-a'), false);
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'current', tools: {} }], nextCursor: null }, 1);
+  await vi.waitFor(() =>
+    assert.deepEqual(
+      fixture.mcp.get('owner-a')?.map((server) => server.name),
+      ['current'],
+    ),
+  );
+});
+
+test('a busy Codex selection loads Servers while an explicit account refresh is waiting', async () => {
+  const fixture = attachedCodexMcpDiscovery();
+  await fixture.open('owner-a', true);
+  const { child } = await fixture.open('owner-b', true);
+  fixture.mcp.note('owner-a', []);
+  const waiting = vi.spyOn(fixture.usageReads, 'waitUntilIdle');
+  fixture.refreshUsage('codex', true, 'owner-a', 'codex', WS);
+  await vi.waitFor(() => assert.equal(waiting.mock.calls.length, 1));
+
+  fixture.panel.onSelectionChanged('owner-b', 'codex', WS);
+  await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'mcpServerStatus/list'));
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'second-project', tools: {} }], nextCursor: null });
+  await vi.waitFor(() =>
+    assert.deepEqual(
+      fixture.mcp.get('owner-b')?.map((server) => server.name),
+      ['second-project'],
+    ),
+  );
+  assert.deepEqual(fixture.reads, []);
 });
 
 for (const agent of ['claude', 'codex'] as const) {
@@ -10826,6 +10932,48 @@ test('callers of a newly ready Claude child share one settling read that ends wi
     );
   }
   assert.equal(statusRequests(children[0]).length, 2);
+});
+
+test('reopening Servers on the same Codex thread keeps the first request and publishes its answer', async () => {
+  const fixture = attachedCodexMcpDiscovery();
+  const { child } = await fixture.open('original');
+  fixture.mcp.note('original', []);
+  const first = fixture.panel.onPanelCommand('original', 'codex', 'mcp');
+  const second = fixture.panel.onPanelCommand('original', 'codex', 'mcp');
+  const requests = child.sent().filter((request) => request.method === 'mcpServerStatus/list');
+  assert.ok(requests.length > 0);
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'project', tools: {} }], nextCursor: null });
+  if (requests.length > 1) child.replyError(-32603, 'status unavailable');
+  await Promise.all([first, second]);
+  assert.deepEqual(
+    fixture.mcp.get('original')?.map((server) => server.name),
+    ['project'],
+  );
+  assert.equal(requests.length, 1);
+});
+
+test('Servers shows the new Codex session after clearing with an earlier status read pending', async () => {
+  const { panel, mcp, open } = attachedCodexMcpDiscovery();
+  const { child, session } = await open('original');
+  const originalRead = panel.onPanelCommand('original', 'codex', 'mcp');
+  const clearing = session.clear();
+  assert.equal(child.sent().at(-1)?.method, 'thread/start');
+  child.replyTo('thread/start', { thread: { id: 'successor' } }, 1);
+  await clearing;
+  const successorRead = panel.onPanelCommand('successor', 'codex', 'mcp');
+  assert.equal(child.sent().filter((request) => request.method === 'mcpServerStatus/list').length, 2);
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'successor-server', tools: {} }], nextCursor: null }, 1);
+  await successorRead;
+  child.replyTo('mcpServerStatus/list', { data: [{ name: 'original-server', tools: {} }], nextCursor: null });
+  await Promise.all([originalRead, successorRead]);
+  assert.deepEqual(
+    mcp.get('original')?.map((server) => server.name),
+    ['original-server'],
+  );
+  assert.deepEqual(
+    mcp.get('successor')?.map((server) => server.name),
+    ['successor-server'],
+  );
 });
 
 test('a Claude server change on a fresh idle child that first answers no servers returns the servers', async () => {
