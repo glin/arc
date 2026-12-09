@@ -64,6 +64,7 @@ import {
   type GuardedSendResult,
   type GuardedStartContext,
   type GuardedTargetFacts,
+  type SessionWriteParams,
 } from './sessionwrites';
 import { resolveResponseSession, pendingResponseSessionAdmitted, parseSessionLink } from './domain/session-link';
 import { nativeCitationPath } from './domain/file-citation';
@@ -177,6 +178,7 @@ import {
   type WalkSteps,
   type ListingPart,
   type ListingTimer,
+  readInitialCustomTitle,
   readSession,
   scanSessionCwd,
   readQualifiedSessionCwd,
@@ -2492,7 +2494,14 @@ export class PanelProvider implements vscode.Disposable {
   public onCompact: ((agent: string, session: string, cwd: string | null) => Promise<PromptDelivery>) | null = null;
   // Renames through the session's agent. Resolution confirms the saved name, while rejection supplies the failure reason.
   public onRenameSession:
-    | ((agent: AgentKind, session: string, cwd: string | null, title: string, file: string) => Promise<void>)
+    | ((
+        agent: AgentKind,
+        session: string,
+        cwd: string | null,
+        title: string,
+        file: string,
+        beforeRename?: (live: boolean) => void,
+      ) => Promise<void>)
     | null = null;
   public onRenameStartedSession:
     | ((agent: AgentKind, session: string, cwd: string, title: string, current?: () => boolean) => Promise<void>)
@@ -3444,7 +3453,10 @@ export class PanelProvider implements vscode.Disposable {
     if (request.method === 'filter') return this.applySessionFilter(request);
     if (!['start', 'setups', 'curate'].includes(request.method)) return this.readSessionRequest(request);
     if (request.method === 'curate') {
-      const run = () => this.curateSessionRequest(request);
+      const { action } = request.params;
+      if (!action) throw new Error('Supply a session action.');
+      if (action === 'rename') return this.renameSessionRequest(request);
+      const run = () => this.curateSessionRequest(request, action);
       const pending = (this.sessionWriteQueue ?? Promise.resolve()).then(run, run);
       this.sessionWriteQueue = pending;
       return pending;
@@ -3650,20 +3662,61 @@ export class PanelProvider implements vscode.Disposable {
     return out;
   }
 
-  private async curateSessionRequest(request: import('./sessionrequests').SessionRequest): Promise<unknown> {
-    const { sessionId: session, action, labels, dryRun, force } = request.params;
+  private curationTarget(session: string | undefined): SessionFile | string {
     const scope = this.repositoryScope.snapshot(this.folders());
     if (this.disposed || !scope.ready || !this.readyHosts.size || !this.memento)
-      throw new Error('This Arc window is not ready to change sessions.');
+      return 'This Arc window is not ready to change sessions.';
     const sources = this.authoritativeCatalogScope === JSON.stringify(scope.roots) ? this.authoritativeCatalog : null;
-    if (!sources) throw new Error("Arc has not finished listing this window's sessions. Run arc sessions and retry.");
+    if (!sources) return "Arc has not finished listing this window's sessions. Run arc sessions and retry.";
     const matches = sources.filter(
       (source) => source.sessionId === session && (!source.cwd || isInside(source.cwd, scope.roots)),
     );
-    if (matches.length !== 1)
-      throw new Error(
-        'This window lists no single session with that ID. Copy a complete ID from arc sessions and retry.',
-      );
+    return matches.length === 1
+      ? matches[0]
+      : 'This window lists no single session with that ID. Copy a complete ID from arc sessions and retry.';
+  }
+
+  private async renameSessionRequest(request: import('./sessionrequests').SessionRequest): Promise<unknown> {
+    const { sessionId, name } = request.params;
+    const result = { version: 1, sessionId, action: 'rename', requester: request.requester };
+    const refuse = (reason: string) => ({ ...result, status: 'refused', reason });
+    if (!name || name !== sessionRenameTitle(name)) return refuse('Supply a valid session name.');
+    const source = this.curationTarget(sessionId);
+    if (typeof source === 'string') return refuse(source);
+    if (!this.sessionReadAdmitted(source))
+      return refuse('The session membership is unavailable or ambiguous. Retry after session discovery.');
+    if (source.childTranscript) return refuse('Arc cannot rename a subagent transcript.');
+    if (!this.onRenameSession) return refuse('Arc cannot rename this session.');
+    let refusal: string | undefined;
+    const renamed = await this.renameSession(source.sessionId, name, {
+      source,
+      beforeRename: (live) => {
+        if (!live && source.agent === 'claude' && request.requester === source.sessionId) {
+          let current = readInitialCustomTitle(source.file, source.sessionId);
+          if (current === null) {
+            const held = this.claudeName(source);
+            if (held?.source === 'custom') current = held.fullLabel;
+          }
+          if (current?.trim() && current !== name) {
+            refusal = `This session runs outside this Arc window, and Claude Code can restore its earlier name. In that session, type: /rename ${name}`;
+            throw new Error(refusal);
+          }
+        }
+        this.cancelInitialName(source.sessionId);
+      },
+    });
+    if (refusal) return refuse(refusal);
+    if (renamed.error) return { ...result, status: 'failed', reason: renamed.error };
+    return { ...result, status: 'applied', name: renamed.title };
+  }
+
+  private async curateSessionRequest(
+    request: import('./sessionrequests').SessionRequest,
+    action: Exclude<SessionWriteParams['action'], 'rename' | undefined>,
+  ): Promise<unknown> {
+    const { sessionId: session, labels, dryRun, force } = request.params;
+    const source = this.curationTarget(session);
+    if (typeof source === 'string') throw new Error(source);
     let reason: string | null = null;
     let evaluatedRunStatus: SessionListingRow['runStatus'] | undefined;
     if (action === 'archive') {
@@ -3674,7 +3727,7 @@ export class PanelProvider implements vscode.Disposable {
         params: { sessionId: session },
         replyBytes: undefined,
       }) as { sessions: SessionListingRow[] };
-      const key = sessionSourceKey(matches[0].agent, matches[0].sessionId, matches[0].file);
+      const key = sessionSourceKey(source.agent, source.sessionId, source.file);
       const row = listing.sessions.find((row) => row.source === key);
       if (force) evaluatedRunStatus = row?.runStatus;
       reason = row
@@ -3699,7 +3752,7 @@ export class PanelProvider implements vscode.Disposable {
         action === 'label-add' ? [...held, ...labels!] : held.filter((name) => !keys.has(labelKey(name))),
       );
     } else {
-      await this.updateSessionMembership(action!, session!);
+      await this.updateSessionMembership(action, session!);
     }
     return {
       ...result,
@@ -11776,19 +11829,24 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Publish a renamed session only after the agent confirms success. Its ID remains unchanged.
-  private async renameSession(sessionId: string, rawTitle: string): Promise<SessionRenameResult> {
-    this.cancelInitialName(sessionId);
-    const session = this.catalog?.sessions.find((candidate) => candidate.sessionId === sessionId) ?? null;
-    const result = await requestSessionRename(rawTitle, session !== null, async (title) => {
+  private async renameSession(
+    sessionId: string,
+    rawTitle: string,
+    admitted?: { source: SessionFile; beforeRename: (live: boolean) => void },
+  ): Promise<SessionRenameResult> {
+    if (!admitted) this.cancelInitialName(sessionId);
+    const session = admitted?.source ?? this.catalog?.sessions.find((candidate) => candidate.sessionId === sessionId);
+    const result = await requestSessionRename(rawTitle, !!session, async (title) => {
       if (!session || !this.onRenameSession) {
         throw new Error('Arc cannot rename this session.');
       }
       await this.onRenameSession(
         session.agent,
         session.sessionId,
-        this.ownCwdForSession(session.agent, session.sessionId),
+        admitted ? (session.cwd ?? null) : this.ownCwdForSession(session.agent, session.sessionId),
         title,
         session.file,
+        admitted?.beforeRename,
       );
     });
     if (!result.error && session) {

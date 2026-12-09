@@ -1,6 +1,6 @@
 ---
 name: arc-sessions
-description: 'Use when asked to manage Arc sessions, including unread responses, "catch me up since I last read", agent dispatch or messages, labels, pins, archives, filters, costs, compaction, or work transfer. Includes standalone launches. No automatic supervision.'
+description: 'Use when asked to manage Arc sessions, including unread responses, "catch me up since I last read", agent dispatch or messages, renames, labels, pins, archives, filters, costs, compaction, or work transfer. Includes standalone launches. No automatic supervision.'
 ---
 
 # Arc sessions
@@ -18,6 +18,7 @@ For window commands, run `arc windows --json` and select by folders and `hostId`
 - Use `arc start` for a window session. Read [start.md](start.md) first.
 - Use `arc run` without a window. Read the service-tier guidance in [start.md](start.md). Run `arc run claude --help` or `arc run codex --help` first. Retrieve results with `arc dispatch status` and `arc dispatch result`.
 - Use `arc filter QUERY` only when asked to change the visible Session list query. `arc filter --clear` restores All sessions. Listing with `arc sessions --query` leaves the panel unchanged.
+- Use `arc rename ID --name NAME` to name a session. Follow the [rename rules](archive.md#rename-a-session).
 - Use `arc keepalive ID --until DURATION` to keep an idle window session's cache warm while it waits. Run it only at the reader's request, or on your own session when a skill tells you to. Reader input ends the loop. `--status` reports why a loop ended.
 - Use `arc cost` for saved session estimates, without a window. Read [costs.md](costs.md) before reporting costs.
 
@@ -55,10 +56,10 @@ Run `arc sessions --window WINDOW_ID --json`. Follow each `next` unchanged with 
 
 ## Manage a bounded set
 
-Use complete, nonnull IDs from the scoped listing. Resolve incomplete or ambiguous identities before acting. Read [archive.md](archive.md) before changing labels, pins, or archive state.
+Use complete, nonnull IDs from the scoped listing. Resolve incomplete or ambiguous identities before acting. Follow the [curation checklist](archive.md#change-labels-pins-and-archive-state) before changing labels, pins, or archive state.
 
 - Apply only requested labels and pins. Archive only authorized sessions.
-- Run each curation with `--dry-run` first, except archiving this session. Give the real action a fresh request ID.
+- Use `--dry-run` before label, pin, and archive changes, except when archiving this session. Give the real action a fresh request ID.
 - Pass `--force` only with reader authority, including the completed-set grant in archive.md.
 - Arc refuses to archive a session listed as `subagents` or `background`, even with `--force`.
 - End with sessions that need the reader, accepted session identities, and any uncertain outcomes. Do not start ongoing monitoring.

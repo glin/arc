@@ -26,9 +26,11 @@ import {
   PERFORMANCE_CAPTURE_CAPABILITY,
   pingWindow,
   SESSION_REQUEST_LIMITS,
+  SESSION_RENAME_CAPABILITY,
   SESSION_UNREAD_CAPABILITY,
   WindowChannel,
   type HostRegistration,
+  type SessionRequest,
   type WindowInfo,
 } from './sessionrequests.ts';
 
@@ -1915,6 +1917,45 @@ test.each(['transfer', 'caller-reuse', 'root-reuse', 'disposed'] as const)(
     else await assert.rejects(result, /terminal no longer belongs/);
     assert.equal(first.mock.calls.length, 0);
     assert.equal(second.mock.calls.length, 0);
+  },
+);
+
+test(
+  'the CLI checks window support before sending a rename and binds one name to the request ID',
+  { tags: ['subprocess'] },
+  async () => {
+    const { channel, home, entry } = await fixture();
+    const params = { sessionId: 'worker', action: 'rename' as const, name: 'Review', dryRun: false, force: false };
+    const wire = request(entry, { method: 'curate', params });
+    assert.deepEqual(parseSessionRequest(wire), wire);
+    assert.equal(parseSessionRequest({ ...wire, params: { ...params, action: 'pin' } }), null);
+    const windowsConnect = vi.spyOn(WindowsPipeServer, 'connect');
+    const unixConnect = vi.spyOn(network, 'createConnection');
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        requestWindow('curate', params, channel.hostId, home),
+        /must reload before it can rename sessions\. Nothing changed/,
+      );
+      assert.equal(windowsConnect.mock.calls.length + unixConnect.mock.calls.length, 0);
+    } finally {
+      windowsConnect.mockRestore();
+      unixConnect.mockRestore();
+      syncBuiltinESMExports();
+    }
+    const rename = vi.fn<(incoming: SessionRequest) => { status: string; name?: string }>((incoming) => ({
+      status: 'applied',
+      name: incoming.params.name,
+    }));
+    channel.setRequestHandler(rename);
+    assert.ok((await pingWindow(entry))?.capabilities?.includes(SESSION_RENAME_CAPABILITY));
+    const id = `${channel.hostId}:rename`;
+    const call = (name: string) => requestWindow('curate', { ...params, name }, channel.hostId, home, id);
+    const result = await call('Review');
+    assert.deepEqual(result, { status: 'applied', name: 'Review', requestId: id });
+    assert.deepEqual(await call('Review'), result);
+    await assert.rejects(call('Other title'), /already names a different request/);
+    assert.equal(rename.mock.calls.length, 1);
   },
 );
 

@@ -3,6 +3,7 @@ import type { LauncherRequest } from './view/launcher';
 import type { SessionListingRow } from './sessionreads';
 import type { GuardedAttempt, GuardedReceipt, PromptEntry } from './agentwire';
 import type { QuestionReply } from './codexreply';
+import { SESSION_NAME_LIMIT } from './sessionrename';
 import {
   canonicalServiceTier,
   isServiceTier,
@@ -41,7 +42,7 @@ export interface SessionWriteParams {
   launchId?: string;
   eventId?: string;
   deadlineMs?: number;
-  action?: 'label-add' | 'label-remove' | 'pin' | 'unpin' | 'archive' | 'unarchive';
+  action?: 'label-add' | 'label-remove' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'rename';
   dispatchAction?: 'result' | 'status' | 'wait' | 'refresh';
   dryRun?: boolean;
   force?: boolean;
@@ -166,10 +167,17 @@ export function validSessionWrite(method: string, params: Record<string, unknown
     );
   }
   if (method !== 'curate') return false;
+  if (!text(params.sessionId, 256) || !params.sessionId) return false;
+  if (params.action === 'rename')
+    return (
+      Object.keys(params).sort().join(',') === 'action,dryRun,force,name,sessionId' &&
+      params.dryRun === false &&
+      params.force === false &&
+      text(params.name, SESSION_NAME_LIMIT) &&
+      !!params.name
+    );
   return (
     Object.keys(params).every((key) => ['sessionId', 'action', 'labels', 'dryRun', 'force'].includes(key)) &&
-    text(params.sessionId, 256) &&
-    !!params.sessionId &&
     ['label-add', 'label-remove', 'pin', 'unpin', 'archive', 'unarchive'].includes(params.action as string) &&
     typeof params.dryRun === 'boolean' &&
     typeof params.force === 'boolean' &&

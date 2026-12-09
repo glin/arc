@@ -734,6 +734,24 @@ const definitions: readonly Command[] = [
   },
   label('add'),
   label('remove'),
+  {
+    name: 'rename',
+    section: 'Curating',
+    route: 'management',
+    action: 'rename',
+    help: {
+      summary: 'Rename one session.',
+      synopsis: 'arc rename ID --name NAME [--window ID] [--request-id ID] [--json]',
+      flags: [['--name NAME', 'Supply the new session name.'], windowFlag, requestFlag, readJsonFlag],
+      output: [
+        'Prints the confirmed name or the reason. An unknown outcome also prints the request ID.',
+        'JSON status is applied, refused, failed, or unknown. Applied includes name. Other replies include reason.',
+        'After unknown, retry only the same request ID in the same window.',
+      ],
+      refusals: ['A unique scoped session ID and a visible name within the length limit are required.', windowRefusal],
+      example: 'arc rename SESSION_ID --name "Review" --window WINDOW_ID --json',
+    },
+  },
   curation('pin', 'Pin one session.', 'Archived sessions refuse pin. Unarchive the session first.'),
   curation('unpin', 'Unpin one session.', 'Unavailable session metadata or saving refuses the change.'),
   curation(

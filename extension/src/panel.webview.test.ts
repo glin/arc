@@ -1,5 +1,6 @@
 import { linkBrowserKind, parseLinkDestination } from './domain/link-path';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { CommandCatalogs, CommandDiscovery, commandScope, commandSources } from './commandcatalog';
 import { isCompressedRollout } from './compressedrollouts.ts';
 import { claudeChildFileFor, commitSourceStamp, recordCommits as recordTranscriptCommits } from './transcript';
@@ -2419,6 +2420,7 @@ import {
   codexIdlePlan,
   askIdle,
   claudePlan,
+  claudeRenamePlan,
   codexPlan,
   AgentHost,
   renameAgentSession,
@@ -3381,7 +3383,7 @@ import {
 } from './codex.ts';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert';
-import { parseSessionRequest, SESSION_REQUEST_VERSION, type SessionRequest } from './sessionrequests.ts';
+import { parseSessionRequest, SESSION_REQUEST_VERSION, WindowChannel, type SessionRequest } from './sessionrequests.ts';
 import {
   ARCHIVE_COMPLETION_UNAVAILABLE,
   GUARDED_SEND_REASONS,
@@ -43366,6 +43368,318 @@ test.each([false, true])(
     }
   },
 );
+
+function channelRenameFixture(agent: 'claude' | 'codex' = 'claude') {
+  const directory = tempDir('arc-channel-rename-');
+  const sessionId = 'session-1';
+  const file = path.join(directory, `${sessionId}.jsonl`);
+  fs.writeFileSync(file, '');
+  const source = { agent, sessionId, cwd: directory, file, ...revisionOf(fs.statSync(file, { bigint: true })) };
+  const scope = JSON.stringify([directory]);
+  const provider: any = liveProviderFixture(livePress({ sessionId, agent })).provider;
+  const published = vi.fn<(session: typeof source, name: string) => void>();
+  const rename = vi.fn<NonNullable<PanelProviderType['onRenameSession']>>(async () => {});
+  Object.assign(provider, {
+    authoritativeCatalog: [source],
+    authoritativeCatalogScope: scope,
+    catalog: { sessions: [source] },
+    coverageRevision: 1,
+    repositoryScopeRoots: [directory],
+    repositoryScope: { snapshot: () => ({ ready: true, roots: [directory] }) },
+    membershipCoverage: {
+      domain: 'admitted',
+      scope,
+      revision: '1',
+      status: 'complete',
+      files: [file],
+      uncertain: [],
+      members: new Set([sessionCoverageMember(source)]),
+    },
+    folders: () => [directory],
+    metaFor: () => undefined,
+    hidden: new Set(),
+    pinnedTop: new Set(),
+    sessionRenamed: published,
+    onRenameSession: rename,
+  });
+  const request = (name = 'Complete name', requester: string | null = null) =>
+    provider.handleSessionRequest({
+      method: 'curate',
+      requester,
+      params: { sessionId, action: 'rename', name, dryRun: false, force: false },
+    }) as Promise<{ status: string; name?: string; reason?: string }>;
+  return { provider, source, directory, request, rename, published };
+}
+
+test.each(['claude', 'codex'] as const)(
+  'a CLI rename uses the admitted %s source and preserves its archive state',
+  async (agent) => {
+    const { provider, source, request, rename, published } = channelRenameFixture(agent);
+    const other = { ...source, file: path.join(source.cwd, 'other.jsonl'), cwd: path.join(source.cwd, 'other') };
+    provider.catalog.sessions = [other];
+    provider.hidden.add(source.sessionId);
+    const result = await request();
+    assert.equal(result.status, 'applied');
+    assert.equal(result.name, 'Complete name');
+    assert.deepEqual(rename.mock.calls[0]?.slice(0, 5), [
+      agent,
+      source.sessionId,
+      source.cwd,
+      'Complete name',
+      source.file,
+    ]);
+    assert.deepEqual(published.mock.calls, [[source, 'Complete name']]);
+    assert.deepEqual([...provider.hidden], [source.sessionId]);
+  },
+);
+
+test.each([
+  ['disposed', /window is not ready/],
+  ['unready', /window is not ready/],
+  ['scope loading', /window is not ready/],
+  ['no saved state', /window is not ready/],
+  ['no catalog', /has not finished listing/],
+  ['missing', /no single session/],
+  ['multiple', /no single session/],
+  ['outside scope', /no single session/],
+  ['unadmitted', /membership is unavailable/],
+  ['ambiguous', /membership is unavailable/],
+  ['child transcript', /subagent transcript/],
+  ['unclean name', /valid session name/],
+  ['no rename callback', /cannot rename/],
+] as const)('a CLI rename refuses %s before calling the agent', async (condition, reason) => {
+  const { provider, source, directory, request, rename, published } = channelRenameFixture();
+  if (condition === 'disposed') provider.disposed = true;
+  if (condition === 'unready') provider.readyHosts.clear();
+  if (condition === 'scope loading') provider.repositoryScope.snapshot = () => ({ ready: false, roots: [directory] });
+  if (condition === 'no saved state') provider.memento = null;
+  if (condition === 'no catalog') provider.authoritativeCatalogScope = '';
+  if (condition === 'missing') provider.authoritativeCatalog = [];
+  if (condition === 'multiple') provider.authoritativeCatalog.push({ ...source, file: path.join(directory, 'copy') });
+  if (condition === 'outside scope') source.cwd = path.join(directory, '..');
+  if (condition === 'unadmitted') provider.membershipCoverage.members.clear();
+  if (condition === 'ambiguous') provider.enumeratedAmbiguousIds = new Set([source.sessionId]);
+  if (condition === 'child transcript') provider.authoritativeCatalog[0] = { ...source, childTranscript: true };
+  if (condition === 'no rename callback') provider.onRenameSession = null;
+  const result = await request(condition === 'unclean name' ? ' Review\n branch ' : 'Review');
+  assert.equal(result.status, 'refused');
+  assert.match(result.reason ?? '', reason);
+  assert.deepEqual(rename.mock.calls, []);
+  assert.deepEqual(published.mock.calls, []);
+});
+
+test('a CLI label change finishes while rename waits, and failed confirmation publishes no name', async () => {
+  const { provider, source, request, rename, published } = channelRenameFixture();
+  let finish!: () => void;
+  const confirmation = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  rename.mockImplementation(async () => {
+    await confirmation;
+    throw new Error('The agent did not confirm the name.');
+  });
+  provider.persistHostState = async () => {};
+  const pending = request();
+  let result: { status: string; labels: string[] } | undefined;
+  const label = provider
+    .handleSessionRequest({
+      method: 'curate',
+      requester: null,
+      params: { sessionId: source.sessionId, action: 'label-add', labels: ['Review'], dryRun: false, force: false },
+    })
+    .then((reply: typeof result) => {
+      result = reply;
+    });
+  try {
+    await vi.waitFor(() => assert.deepEqual([result?.status, result?.labels], ['applied', ['Review']]));
+    assert.equal(rename.mock.calls.length, 1);
+  } finally {
+    finish();
+    await Promise.allSettled([pending, label]);
+  }
+  const renamed = await pending;
+  assert.deepEqual([renamed.status, renamed.reason], ['failed', 'The agent did not confirm the name.']);
+  assert.deepEqual(published.mock.calls, []);
+});
+
+test('the CLI and window channel deliver a rename to the panel host', { tags: ['subprocess'] }, async () => {
+  const { provider, source, directory, published } = channelRenameFixture();
+  const channel = new WindowChannel(directory);
+  const handle = vi.fn<(request: SessionRequest) => Promise<unknown>>((request) =>
+    provider.handleSessionRequest(request),
+  );
+  channel.setRequestHandler(handle);
+  try {
+    await channel.update({ folders: [directory], scopeReady: true, panelReady: true, panelVisible: true });
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'src/main.ts',
+        'rename',
+        source.sessionId,
+        '--name',
+        '  Review\n branch  ',
+        '--window',
+        channel.hostId,
+        '--json',
+      ],
+      {
+        cwd: path.join(__dirname, '..', '..', 'cli'),
+        env: { ...process.env, ARC_HOME: directory, CLAUDE_CODE_SESSION_ID: source.sessionId, CODEX_THREAD_ID: '' },
+        timeout: 15_000,
+      },
+    );
+    const result = JSON.parse(stdout);
+    assert.equal(result.status, 'applied');
+    assert.equal(result.name, 'Review branch');
+    assert.equal(result.requester, source.sessionId);
+    assert.match(result.requestId, new RegExp(`^${channel.hostId}:`));
+    assert.equal(handle.mock.calls[0]?.[0].params.action, 'rename');
+    assert.deepEqual(published.mock.calls, [[source, 'Review branch']]);
+  } finally {
+    await channel.dispose();
+  }
+});
+
+function claudeChannelRenameHost(fixture: ReturnType<typeof channelRenameFixture>) {
+  const { provider, source } = fixture;
+  const children: StopChild[] = [];
+  const host = new AgentHost({
+    idleDurationMs: 60 * 60_000,
+    spawner: () => {
+      const child = new StopChild();
+      children.push(child);
+      return child;
+    },
+    onEvent() {},
+    onStateChange() {},
+  });
+  const launch = { command: 'claude', leadingArgs: [], env: {} };
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const statement = statementFrom(extensionSource, extensionSource.indexOf('panel.onRenameSession ='));
+  const scope = {
+    panel: provider,
+    host,
+    renameAgentSession,
+    claudeRenamePlan,
+    launchFor: () => launch,
+    askModeFor: () => null,
+    modelFor: () => undefined,
+    effortFor: () => undefined,
+    policies: { read: () => undefined },
+  };
+  new Function(...Object.keys(scope), esbuild.transformSync(statement, { loader: 'ts' }).code)(...Object.values(scope));
+  const answer = (child: StopChild, requestId: string) =>
+    child.say({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: {} } });
+  const openLive = async () => {
+    const opening = host.session('live', claudePlan(launch, { cwd: source.cwd, resume: source.sessionId }));
+    await vi.waitFor(() => assert.ok(children[0]?.sent().length));
+    answer(children[0], children[0].sent()[0].request_id);
+    await opening;
+    return children[0];
+  };
+  const confirm = async (child: StopChild, name: string) => {
+    const control = await vi.waitFor(() => {
+      const found = child.sent().find((message) => message.request?.subtype === 'rename_session');
+      assert.equal(found?.request.title, name);
+      return found!;
+    });
+    const dir = path.join(source.cwd, source.sessionId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'custom-title.json'), JSON.stringify({ customTitle: name }));
+    answer(child, control.request_id);
+  };
+  return { host, children, openLive, confirm };
+}
+
+test.each([
+  { scenario: 'fresh transcript title', saved: 'Older name', tail: 'Current name', requester: 'self', refused: true },
+  { scenario: 'panel custom name', saved: 'Older name', tail: null, requester: 'self', refused: true },
+  { scenario: 'cleared transcript title', saved: 'Older name', tail: ' \t ', requester: 'self', refused: false },
+  { scenario: 'unnamed session', saved: null, tail: null, requester: 'self', refused: false },
+  { scenario: 'same transcript name', saved: 'Older name', tail: 'Complete name', requester: 'self', refused: false },
+  { scenario: 'different requester', saved: 'Older name', tail: 'Current name', requester: 'other', refused: false },
+  { scenario: 'live child', saved: 'Older name', tail: 'Current name', requester: 'self', refused: false },
+])(
+  'a Claude CLI rename checks $scenario when selecting a child',
+  async ({ scenario, saved, tail, requester, refused }) => {
+    const fixture = channelRenameFixture();
+    const { source, provider, request, published } = fixture;
+    const { host, children, openLive, confirm } = claudeChannelRenameHost(fixture);
+    const cancel = vi.fn<() => void>();
+    provider.initialNameOperations = new Map([[source.sessionId, { cancel }]]);
+    if (saved)
+      provider.sessionNames.observe(source.sessionId, { label: saved, fullLabel: saved, source: 'custom' }, {});
+    if (tail)
+      fs.appendFileSync(
+        source.file,
+        JSON.stringify({ type: 'custom-title', sessionId: source.sessionId, customTitle: tail }) + '\n',
+      );
+    try {
+      const live = scenario === 'live child' ? await openLive() : null;
+      const pending = request('Complete name', requester === 'self' ? source.sessionId : requester);
+      if (refused) {
+        assert.deepEqual(children, []);
+        const result = await pending;
+        assert.equal(result.status, 'refused');
+        assert.match(
+          result.reason ?? '',
+          /Claude Code can restore its earlier name\. In that session, type: \/rename Complete name$/,
+        );
+        assert.deepEqual(published.mock.calls, []);
+        assert.deepEqual(cancel.mock.calls, []);
+      } else {
+        await vi.waitFor(() => assert.equal(children.length, 1));
+        if (!live) {
+          const child = children[0];
+          await vi.waitFor(() => assert.ok(child.sent().length));
+          child.say({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: child.sent()[0].request_id, response: {} },
+          });
+        }
+        await confirm(children[0], 'Complete name');
+        assert.equal((await pending).status, 'applied');
+        assert.deepEqual(published.mock.calls, [[source, 'Complete name']]);
+        assert.equal(cancel.mock.calls.length, 1);
+      }
+    } finally {
+      host.dispose();
+    }
+  },
+);
+
+test('a Claude self-rename checks for an earlier name after its live child exits while it waits', async () => {
+  const fixture = channelRenameFixture();
+  const { provider, source, request, published } = fixture;
+  const { host, children, openLive } = claudeChannelRenameHost(fixture);
+  provider.sessionNames.observe(
+    source.sessionId,
+    { label: 'Earlier name', fullLabel: 'Earlier name', source: 'custom' },
+    {},
+  );
+  try {
+    const child = await openLive();
+    const earlier = request('First rename');
+    await vi.waitFor(() => assert.ok(child.sent().some((message) => message.request?.subtype === 'rename_session')));
+    let result: Awaited<ReturnType<typeof request>> | undefined;
+    const pending = request('Complete name', source.sessionId).then((reply: typeof result) => {
+      result = reply;
+    });
+    child.kill();
+    assert.equal((await earlier).status, 'failed');
+    await vi.waitFor(() => assert.ok(result || children.length > 1));
+    assert.equal(children.length, 1);
+    await pending;
+    assert.equal(result?.status, 'refused');
+    assert.match(result?.reason ?? '', /\/rename Complete name$/);
+    assert.deepEqual(published.mock.calls, []);
+  } finally {
+    host.dispose();
+  }
+});
 
 function initialRenameCallback(
   host: unknown,

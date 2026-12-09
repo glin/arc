@@ -1076,7 +1076,7 @@ export function codexRenamePlan(
   };
 }
 
-// One session rename, from the panel. The host picks the running child or a rename-only
+// One session rename. The host picks the running child or a rename-only
 // child. Claude Code can report success after failing to save, so a Claude rename
 // counts only once the saved title file holds the name.
 export interface SessionRenameRequest {

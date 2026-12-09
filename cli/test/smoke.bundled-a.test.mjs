@@ -69,6 +69,9 @@ process.stdin[Symbol.asyncIterator] = deny;
     const result = await run(process.execPath, ['--require', preload, cli, 'dispatch', 'rm', '--help'], options);
     assert.equal(result.stderr, '');
     assert.equal(result.stdout, renderCommandHelp(command) + '\n');
+    const rename = await run(process.execPath, ['--require', preload, cli, 'rename', '--help'], options);
+    assert.match(rename.stdout, /arc rename ID --name NAME \[--window ID\] \[--request-id ID\] \[--json\]/);
+    assert.equal(rename.stderr, '');
     // A command group prints its own help, and a bare group refuses alike for every group.
     for (const group of ['label', 'compact', 'diagnostics']) {
       const result = await run(process.execPath, ['--require', preload, cli, group, '--help'], options);
@@ -98,6 +101,7 @@ process.stdin[Symbol.asyncIterator] = deny;
         renderOverviewHelp() + '\n',
       );
     }
+    assert.match(renderOverviewHelp(), /^Curating:\n[^\n]*(?:\n  [^\n]*)*\n  rename  /m);
     assert.equal(
       (await run(process.execPath, ['--require', preload, cli, 'start', '--help', '--version'], options)).stdout.trim(),
       bundledVersion,

@@ -92,6 +92,8 @@ Persist requested and confirmed initial-name states separately, outside browser 
 
 Without a live child, Claude resumes in the recorded directory and sends only the rename control. Codex handshakes and sends only `thread/name/set`, without opening the thread. Both rename-only children close afterward, including on failure.
 
+If a Claude session asks the CLI to change its own custom name, Arc refuses when the window has no live child for it. The refusal ends with the exact `/rename NAME` command. Arc reads the newest custom title in the last 16 KiB of the transcript. A blank title clears the name. If the tail supplies no title, Arc uses the panel's last known custom name. A stale requester environment can trigger this refusal for a stopped session. Arc cannot tell whether another Claude session is live in a terminal. A terminal session can restore its earlier name after Arc confirms a rename. This also applies when the requesting session's earlier title lies outside the transcript tail and the panel still holds older name state.
+
 ## Child ownership and shutdown
 
 [`AgentHost`](../extension/src/agenthost.ts) serializes openings by host key and provider session ID. Replacement and rename-only writers wait for confirmed prior exit, including IDs adopted under fresh keys. Termination requests do not release that barrier. Disposal refuses pending and later openings.

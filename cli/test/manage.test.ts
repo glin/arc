@@ -1100,6 +1100,57 @@ test('named question sends preserve reader text and identity and refuse conflict
   }
 });
 
+test('rename sends a cleaned name and prints each result as text and JSON', async () => {
+  const window = 'c'.repeat(24);
+  const id = `${window}:rename`;
+  const args = ['session-1', '--name', '  Re\u0301view \u0001\n branch ', '--window', window, '--request-id', id];
+  const send = vi.spyOn(sessionRequests, 'requestWindow');
+  const refusal =
+    'This session runs outside this Arc window, and Claude Code can restore its earlier name. In that session, type: /rename Réview branch';
+  for (const [result, line] of [
+    [{ status: 'applied', name: 'Réview branch' }, 'Réview branch'],
+    [{ status: 'refused', reason: refusal }, refusal],
+    [{ status: 'failed', reason: 'The agent stopped.\nNo name confirmed.' }, 'The agent stopped. No name confirmed.'],
+    [{ status: 'unknown', reason: 'Delivery is unknown.' }, `Delivery is unknown. Request ID ${id}.`],
+  ] as const) {
+    const reply = { version: 1, requestId: id, ...result };
+    send.mockResolvedValue(reply);
+    assert.equal(await runManagement('rename', args), line);
+    assert.deepEqual(JSON.parse(await runManagement('rename', [...args, '--json'])), reply);
+  }
+  assert.deepEqual(
+    send.mock.calls,
+    Array.from({ length: 8 }, () => [
+      'curate',
+      { sessionId: 'session-1', action: 'rename', name: 'Réview branch', dryRun: false, force: false },
+      window,
+      undefined,
+      id,
+    ]),
+  );
+  const prefix = 'x'.repeat(198);
+  const name = prefix + ' y';
+  send.mockResolvedValue({ status: 'applied', name });
+  assert.equal(await runManagement('rename', ['session-1', '--name', prefix + ' \u0001 y', '--window', window]), name);
+  assert.equal(send.mock.calls.at(-1)?.[1].name, name);
+});
+
+test('rename rejects invalid names, a missing ID, and other curation flags before selecting a window', async () => {
+  const send = vi.spyOn(sessionRequests, 'requestWindow').mockRejectedValue(new Error('Contacted the window'));
+  for (const [args, reason] of [
+    [['session-1'], /visible session name/],
+    [['session-1', '--name', '\u200b \uFEFF'], /visible session name/],
+    [['session-1', '--name', 'a'.repeat(199) + '🎵'], /within 200/],
+    [['--name', 'Review'], /requires one session ID/],
+    [['session-1', '--name', 'Review', '--label', 'Review'], /--label is unavailable/],
+    [['session-1', '--name', 'Review', '--force'], /--force is unavailable/],
+    [['session-1', '--name', 'Review', '--dry-run'], /--dry-run is unavailable/],
+  ] as const) {
+    await assert.rejects(runManagement('rename', [...args]), reason);
+  }
+  assert.equal(send.mock.calls.length, 0);
+});
+
 test('keepalive starts, stops, and reports a loop as text and JSON, and refuses a duration past 24 hours', async () => {
   const fixture = await host();
   try {

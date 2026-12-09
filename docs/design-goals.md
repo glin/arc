@@ -50,7 +50,7 @@ Arc's interfaces must stay local to the machine. This boundary covers direct rem
 
 Arc has no code-hosting integration for pull requests, issues, reviews, or remotes. It adds no persistent VS Code status bar UI. The panel covers the open project and its registered worktrees, not every repository on the machine or several unrelated workspaces. It opens existing worktrees but creates and deletes none.
 
-The CLI reads sessions and starts agents through the selected local window. An explicit standalone launch runs without a window and keeps its result in local files. At the reader's request, the CLI acknowledges delivered, completed turns or delivers messages to live sessions. It queues messages when the reader requests it or delivery has a temporary blocker. It sends observed agent follow-ups to sessions the requester started. It changes labels, pins, and archive membership. It asks the selected window to save its performance diagnostics.
+The CLI reads sessions and starts agents through the selected local window. An explicit standalone launch runs without a window and keeps its result in local files. At the reader's request, the CLI acknowledges delivered, completed turns or delivers messages to live sessions. It queues messages when the reader requests it or delivery has a temporary blocker. It sends observed agent follow-ups to sessions the requester started. It changes session names, labels, pins, and archive membership. It asks the selected window to save its performance diagnostics.
 
 A hosted agent can request repeated self-compaction after its turn, with one explicit saved continuation per request. Arc never chooses that continuation or renews execution limits. Arc has no standalone desktop or web application.
 

@@ -83,6 +83,7 @@ export { FILTER_LIMITS } from './sessionfilter.ts';
 
 export const REQUESTER_PROVIDER_CAPABILITY = 'requesterProvider';
 export const SESSION_READ_CAPABILITY = 'sessionRead';
+export const SESSION_RENAME_CAPABILITY = 'sessionRename';
 export const SESSION_UNREAD_CAPABILITY = 'sessionUnread';
 export const SESSION_UNREAD_REFUSAL = 'Unread responses are available only to an agent running in Arc.';
 export const SESSION_UNREAD_CALLER_UNAVAILABLE = 'Arc cannot find the agent session that started this command.';
@@ -550,6 +551,7 @@ export class WindowChannel {
 
   setRequestHandler(handler: (request: SessionRequest) => unknown | Promise<unknown>): void {
     this.requestHandler = handler;
+    if (this.listening) this.publish();
   }
 
   setCompactRequestHandler(handler: (request: SessionRequest) => unknown | Promise<unknown>): void {
@@ -632,6 +634,7 @@ export class WindowChannel {
         SESSION_QUERY_CAPABILITY,
         SESSION_QUERY_SHORTHAND_CAPABILITY,
         'launchPolicy',
+        ...(this.requestHandler ? [SESSION_RENAME_CAPABILITY] : []),
         ...(this.dispatchHandler ? ['dispatchResults'] : []),
         ...(this.guardedReadHandler ? [SESSION_READ_CAPABILITY] : []),
         ...(this.unreadHandler ? [SESSION_UNREAD_CAPABILITY] : []),
@@ -1394,6 +1397,8 @@ export async function requestWindow(
       throw new Error('The selected Arc window must reload before it can accept dispatch results. No prompt was sent.');
     if (method === 'keepalive' && !entry.capabilities?.includes(KEEPALIVE_CAPABILITY))
       throw new Error('The selected Arc window must reload before it can keep a session cache warm. Nothing changed.');
+    if (method === 'curate' && params.action === 'rename' && !entry.capabilities?.includes(SESSION_RENAME_CAPABILITY))
+      throw new Error('The selected Arc window must reload before it can rename sessions. Nothing changed.');
     if (method === 'performance-capture' && !entry.capabilities?.includes(PERFORMANCE_CAPTURE_CAPABILITY))
       throw new Error(
         'The selected Arc window must reload after an update before it can save performance diagnostics. Nothing was saved.',

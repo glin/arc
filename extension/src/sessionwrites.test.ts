@@ -1361,6 +1361,7 @@ test(
         'sessionQuery',
         'sessionQueryShorthandV1',
         'launchPolicy',
+        'sessionRename',
       ]);
       delete listed.capabilities;
       fs.writeFileSync(registration, JSON.stringify(listed));
@@ -1486,6 +1487,22 @@ test('service tier schema and request binding reject changed speed while accepti
   assert.deepEqual(bind('fast'), bind('priority'));
   assert.notDeepEqual(bind('priority'), bind('default'));
   assert.notDeepEqual(bind('default'), bind());
+});
+
+test('curation requires a name only for rename and refuses rename with other write options', () => {
+  const base = { sessionId: 'worker', dryRun: false, force: false };
+  const rename = { ...base, action: 'rename', name: 'Review' };
+  assert.equal(validSessionWrite('curate', rename), true);
+  for (const params of [
+    { ...base, action: 'rename' },
+    { ...rename, name: '' },
+    { ...rename, name: 'a'.repeat(201) },
+    { ...rename, labels: [] },
+    { ...rename, force: true },
+    { ...rename, dryRun: true },
+    { ...rename, action: 'pin' },
+  ])
+    assert.equal(validSessionWrite('curate', params), false, JSON.stringify(params));
 });
 
 test('named question writes require a sole explicit answer mode and bind retries to the named identity', async () => {

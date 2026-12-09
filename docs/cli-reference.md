@@ -194,6 +194,21 @@ Forced archive replies include `evaluatedRunStatus` before membership changes, o
 
 Each activation retains at most 4,096 shared write results for starts, curation, read acknowledgments, and queued, accepted, or unknown sends. Guarded sends separately admit at most 256 distinct IDs, including refused outcomes. Capacity never returns. Refused guarded sends preserve shared-result capacity. Exact retained retries precede capacity checks. Starts and curation consume no guarded units. Curation dry runs consume neither allowance. At the shared limit, Arc refuses a new ID for every request except a curation dry run. At the guarded limit, Arc refuses a new send ID. Each refusal lasts until the window reloads.
 
+### Rename
+
+`arc rename ID --name NAME [--window ID] [--request-id ID] [--json]` requires one complete scoped session ID. Arc normalizes whitespace and requires visible text within 200 UTF-16 code units after cleaning. The command has no dry run.
+
+Text prints the confirmed name or the reason on one line. An unknown outcome also prints the request ID. JSON includes `version`, `requestId`, and `status`. Window replies include `sessionId`, `action`, and `requester`. An unknown delivery includes `window` instead of those session details.
+
+| Status | Meaning |
+| --- | --- |
+| `applied` | The agent confirms the name. The reply includes `name`. |
+| `refused` | Arc sends no rename to the agent. The reply includes `reason`. |
+| `failed` | Arc lacks confirmation from the agent. The reply includes `reason`. The new name can still be present. |
+| `unknown` | Delivery is uncertain. The reply includes `reason`. Retry only the same payload and request ID in the original activation. |
+
+The command exits 0 when it prints a result. Invalid arguments, window selection errors, and a missing capability exit 1. Use a fresh request ID for a new attempt after `refused` or `failed`. See [session rename](agent-protocols.md#session-rename) for Claude's external-session limits.
+
 ## Follow-ups
 
 `send` requires exactly one native requester identity, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without `--observation` or `--answer-question`, ordinary delivery requires `agentMessageSend` capability and transmits `delivery: "auto"`. Older windows refuse before transmission. Explicit `--queue` or `-q` requires `agentMessageQueue` and omits `delivery`. Upgraded hosts preserve queue-only behavior for legacy requests that omit both `delivery` and `observation`.
