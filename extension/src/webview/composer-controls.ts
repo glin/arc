@@ -10,6 +10,7 @@ import type { ComposerView, Menu, PanelToHost } from './protocol.ts';
 import { found } from './dom.ts';
 import { WarningSign } from './stat-chip.ts';
 import { inlineText } from './inline-text.ts';
+import { CONTEXT_HOVER_DELAY_MS } from './hints.ts';
 
 const CHOSEN = '\u2713';
 const TWIST = { open: '\u25BE', shut: '\u25B8' };
@@ -323,6 +324,7 @@ function ControlsView(props: {
   useLayoutEffect(() => {
     const slot = extras.current;
     if (!slot || !props.view) {
+      if (contextOwner.current) props.options.releaseContext?.();
       contextOwner.current = null;
       actionOwner.current = null;
       sendOver.current = null;
@@ -648,6 +650,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
     id: 'composer-context-detail',
     events: options.events,
     actionAnchor: true,
+    hoverOpenDelayMs: CONTEXT_HOVER_DELAY_MS,
     selectionWithin: options.selectionWithin,
     placeFloat(pop, anchor, bottom) {
       placeFloat(options.document.defaultView!, pop, anchor, bottom, 6);

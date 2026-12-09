@@ -168,6 +168,7 @@ interface ResolvedDetailValue {
 
 export interface StatDetailRendererOptions {
   actionAnchor?: boolean;
+  hoverOpenDelayMs?: number;
   onOpen?(node: HTMLElement): void;
   onClose?(): void;
   document: Document;
@@ -231,7 +232,7 @@ function current<T>(value: CurrentDetail<T>): T {
 }
 
 // Shared anchor checks, served by one body MutationObserver per document.
-// Checks dismiss popovers whose anchors leave the page or gain a hidden ancestor.
+// Checks cancel pending hovers and dismiss popovers whose anchors leave the page or gain a hidden ancestor.
 const anchorWatches = new WeakMap<Document, Set<() => void>>();
 
 function watchAnchors(document: Document, check: () => void): void {
@@ -290,12 +291,14 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   const cleanups = new WeakMap<HTMLElement, () => void>();
   const pointerAnchors = new WeakMap<PointerEvent, HTMLElement>();
   let anchor: HTMLElement | null = null;
+  const hoverOpenDelayMs = options.hoverOpenDelayMs;
+  let hoverOpen: { node: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
   let pinned = false;
   // The cost tab the reader chose. It holds while the popover stays pinned. Empty selects the first tab.
   let costTab = '';
   // Whether the reader opened the rows behind the View more expander. It holds as the cost tab does.
   let moreOpen = false;
-  let pointerOnAnchor = false;
+  let hoveredAnchor: HTMLElement | null = null;
   let pointerOnDetail = false;
   let rowsHost: HTMLElement | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -344,6 +347,13 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     clearTimeout(graceTimer);
     graceTimer = null;
   };
+  const cancelHoverOpen = (node: HTMLElement | null = null): boolean => {
+    if (!hoverOpen || (node && hoverOpen.node !== node)) return false;
+    clearTimeout(hoverOpen.timer);
+    hoverOpen = null;
+    return true;
+  };
+  const anchorVisible = (node: HTMLElement) => node.isConnected && !node.closest('[hidden]');
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
     const node = document.createElement(tag);
     if (cls) {
@@ -1040,6 +1050,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     options.placeFloat(pop, node, bottom);
   };
   const show = (node: HTMLElement, requested?: ResolvedDetailValue) => {
+    cancelHoverOpen();
     cancelGrace();
     const source = details.get(node);
     if (!source) {
@@ -1077,6 +1088,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     place(node);
   };
   const hide = (node: HTMLElement | null, force = false, refocus = false) => {
+    cancelHoverOpen(node);
     if (node && anchor !== node) {
       return;
     }
@@ -1084,7 +1096,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       !force &&
       (pinned ||
         (options.actionAnchor &&
-          (pointerOnAnchor ||
+          (hoveredAnchor ||
             pointerOnDetail ||
             pop.contains(document.activeElement) ||
             anchor?.contains(document.activeElement))))
@@ -1177,16 +1189,29 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     node.classList.toggle('statdetail', !ownStop);
     if (options.actionAnchor) node.removeAttribute('aria-pressed');
     else node.setAttribute('aria-pressed', String(pinned && anchor === node));
-    const enter = () => {
-      pointerOnAnchor = true;
-      if (dismissedAnchor === node) return;
-      if (!pinned) {
+    const enter = (event: PointerEvent) => {
+      if (hoverOpenDelayMs && event.pointerType === 'touch') return;
+      hoveredAnchor = node;
+      if (dismissedAnchor === node || pinned) return;
+      if (!hoverOpenDelayMs || !pop.hidden) {
         show(node);
+        return;
       }
+      pointerPoint = { x: event.clientX, y: event.clientY };
+      if (hoverOpen?.node === node) return;
+      cancelGrace();
+      cancelHoverOpen();
+      const timer = setTimeout(() => {
+        hoverOpen = null;
+        if (hoveredAnchor === node && anchorVisible(node) && pointerHits(node)) show(node);
+      }, hoverOpenDelayMs);
+      hoverOpen = { node, timer };
     };
-    // Leaving the chip starts the grace period. Entering the popover cancels it.
+    // Leaving cancels a pending hover. The grace period gives the pointer time to reach an open popover.
     const leave = (event: PointerEvent) => {
-      pointerOnAnchor = false;
+      if (hoverOpenDelayMs && event.pointerType === 'touch') return;
+      if (hoveredAnchor === node) hoveredAnchor = null;
+      if (cancelHoverOpen(node)) return;
       if (
         dismissedAnchor === node &&
         (options.actionAnchor || !pointerHits(node, { x: event.clientX, y: event.clientY }))
@@ -1196,6 +1221,11 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       hideAfterGrace(node);
     };
     const away = (event: Event) => {
+      if (hoverOpenDelayMs && event.type === 'pointercancel') {
+        if ((event as PointerEvent).pointerType === 'touch') return;
+        cancelHoverOpen(node);
+        if (hoveredAnchor === node) hoveredAnchor = null;
+      }
       const next = (event as FocusEvent).relatedTarget as Node | null;
       if (next && pop.contains(next)) return;
       if (options.actionAnchor && !next) return;
@@ -1245,6 +1275,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     node.addEventListener('blur', away);
     node.addEventListener('click', click);
     const cleanup = () => {
+      cancelHoverOpen(node);
+      if (hoveredAnchor === node) hoveredAnchor = null;
       node.removeEventListener('keydown', keydown);
       node.removeEventListener('pointerenter', enter);
       node.removeEventListener('pointerleave', leave);
@@ -1255,7 +1287,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       cleanups.delete(node);
       details.delete(node);
       if (anchor === node) {
-        pointerOnAnchor = false;
         hide(node, true);
       }
     };
@@ -1355,11 +1386,13 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       // Exclude this popover and its nested instance from the outgoing Tab route.
       (stop) => pop.contains(stop) || inNested(stop),
     );
-  pop.addEventListener('pointerenter', () => {
+  pop.addEventListener('pointerenter', (event) => {
+    if (hoverOpenDelayMs && event.pointerType === 'touch') return;
     pointerOnDetail = true;
     cancelGrace();
   });
   pop.addEventListener('pointerleave', (event) => {
+    if (hoverOpenDelayMs && event.pointerType === 'touch') return;
     pointerOnDetail = false;
     // Entering the nested popover keeps the outer instance open.
     if (inNested(event.relatedTarget as Node | null)) {
@@ -1420,7 +1453,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (
       redrawing ||
       (!pinned && !options.actionAnchor) ||
-      (options.actionAnchor && (pinned || !next || pointerOnAnchor || pointerOnDetail)) ||
+      (options.actionAnchor && (pinned || !next || hoveredAnchor || pointerOnDetail)) ||
       (next && (pop.contains(next) || anchor?.contains(next) || inNested(next)))
     ) {
       return;
@@ -1430,12 +1463,14 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
 
   if (!options.nested) {
     const trackPointer = (event: PointerEvent) => {
+      if (hoverOpenDelayMs && event.pointerType === 'touch') return;
       pointerPoint = event.pointerType === 'touch' ? null : { x: event.clientX, y: event.clientY };
       if (dismissedAnchor && !options.actionAnchor && !pointerHits(dismissedAnchor)) dismissedAnchor = null;
     };
     options.events.document('pointermove', (raw) => trackPointer(raw as PointerEvent));
     options.events.document('pointerdown', (raw) => {
       const event = raw as PointerEvent;
+      cancelHoverOpen();
       trackPointer(event);
       const pointed = pointerAnchors.get(event);
       if (
@@ -1449,6 +1484,15 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       }
       hide(null, true);
     });
+    if (hoverOpenDelayMs) {
+      options.events.document(
+        'keydown',
+        (raw) => {
+          if ((raw as KeyboardEvent).key === 'Escape') cancelHoverOpen();
+        },
+        { capture: true },
+      );
+    }
     options.events.document('keydown', (raw) => {
       const event = raw as KeyboardEvent;
       if (event.key !== 'Escape' || (!pinned && pop.hidden)) {
@@ -1476,7 +1520,11 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
   });
   watchAnchors(document, () => {
-    if (anchor && (!anchor.isConnected || anchor.closest('[hidden]'))) {
+    if (hoverOpen && !anchorVisible(hoverOpen.node)) {
+      if (hoveredAnchor === hoverOpen.node) hoveredAnchor = null;
+      cancelHoverOpen();
+    }
+    if (anchor && !anchorVisible(anchor)) {
       hide(null, true);
     }
   });
@@ -1484,6 +1532,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   return {
     element: pop,
     dismissWithin(within) {
+      if (hoverOpen && within.contains(hoverOpen.node)) cancelHoverOpen();
       if (!anchor || !within.contains(anchor)) return false;
       hide(null, true);
       return true;
@@ -1519,6 +1568,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       }
     },
     dismiss() {
+      cancelHoverOpen();
       if (!pinned && pop.hidden) {
         return false;
       }

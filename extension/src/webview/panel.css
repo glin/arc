@@ -6600,16 +6600,13 @@ button.railfilterlabel:focus-visible {
 }
 .context-messages summary {
   cursor: pointer;
-  list-style-position: inside;
-  margin-left: -0.85em;
-}
-.context-messages .context-category-row {
-  display: inline-grid;
-  width: calc(100% - 0.85em);
-  vertical-align: top;
+  list-style-position: outside;
 }
 .context-messages summary::marker {
   content: '\25B8';
+  /* Keep the arrow inside the popover's 12px padding. */
+  font-family: system-ui, sans-serif;
+  font-size: min(1em, 10px);
 }
 .context-messages[open] summary::marker {
   content: '\25BE';
