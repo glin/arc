@@ -15,7 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
-import { GuardedAttempt, type AgentPrompt } from './agentwire';
+import { CompactionFailed, GuardedAttempt, type AgentPrompt } from './agentwire';
 import { QuestionEvidenceReader } from './questionrecords';
 import {
   arcHome,
@@ -590,6 +590,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (where) {
           panel.noteReply(where, event.text, turnId);
         }
+        return;
+      }
+      if (event.kind === 'turnEnd' && event.readerCompaction) {
         return;
       }
       if (event.kind === 'turnEnd') {
@@ -2196,18 +2199,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
   // Claude sends its compact command through the prompt transport. Codex uses a native control request.
-  // Neither action attaches prompt box text or reader comments.
-  panel.onCompact = async (agent, session, cwd) => {
+  // Claude's command carries its instructions. Both providers keep comments and files separate.
+  panel.onCompact = async (agent, session, cwd, reader, text) => {
     try {
-      const turnId = await withExistingSessionActivity(agent as AgentName, session, cwd, (session) =>
-        session.compact(),
+      const outcome = await withExistingSessionActivity(agent as AgentName, session, cwd, (child) =>
+        child.compactForReader(reader, text),
       );
-      if (turnId === null) {
+      if (outcome === null) {
+        if (reader.signal.aborted) return { delivered: false, reason: '', outcome: 'canceled' };
         return { delivered: false, reason: 'No agent session could be opened for compaction.' };
       }
-      panel.refreshFrom('compact');
-      return { delivered: true, reason: '', turnId };
+      return { delivered: outcome === 'completed', reason: '', outcome };
     } catch (error) {
+      if (reader.signal.aborted && !(error instanceof CompactionFailed))
+        return { delivered: false, reason: '', outcome: 'unknown' };
       // Use the same delivery reason in the retained card and the editor error notice.
       const delivery = failedCompactionDelivery(agent, error);
       void vscode.window.showErrorMessage(`Arc: ${delivery.reason}`);

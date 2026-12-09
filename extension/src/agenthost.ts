@@ -64,6 +64,8 @@ import {
   UsageReadResult,
   AgentPromptInput,
   GuardedAttempt,
+  type CompactionOutcome,
+  type ReaderCompaction,
 } from './agentwire';
 import {
   AskMode,
@@ -417,6 +419,8 @@ export interface Driver {
   steerable?(): boolean;
   steer?(text: string, attempt: GuardedAttempt): Promise<void>;
   compact(beforeWrite?: () => void): Promise<void>;
+  compactForReader?(reader: ReaderCompaction, written: () => void, text?: string): Promise<CompactionOutcome>;
+  cancelCompaction?(reader: ReaderCompaction): void;
   clear(name?: string, beforeWrite?: () => void, writeAttempted?: () => void): Promise<void>;
   answer(id: string, answer: AskAnswer): boolean;
   interrupt(): Promise<void>;
@@ -699,6 +703,8 @@ export function claudePlan(
           wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written),
         idleEvidence: () => wire.idleEvidence(),
         compact: async (beforeWrite) => wire.prompt(compactCommand('claude'), undefined, beforeWrite),
+        compactForReader: (reader, written, text) => wire.compactForReader(reader, written, text),
+        cancelCompaction: (reader) => wire.cancelCompaction(reader),
         clear: async (_name, beforeWrite, writeAttempted) =>
           wire.prompt(clearCommand('claude'), undefined, beforeWrite, writeAttempted),
         answer: (id, answer) => wire.answer(id, answer),
@@ -867,7 +873,11 @@ export function codexPlan(
         steerable: () => wire.steerable(),
         steer: (text, attempt) => wire.steer(text, attempt),
         idleEvidence: () => wire.idleEvidence(),
-        compact: (beforeWrite) => wire.compact(beforeWrite),
+        compact: async (beforeWrite) => {
+          await wire.compact(beforeWrite);
+        },
+        compactForReader: async (reader) => (await wire.compact(undefined, reader)) ?? 'completed',
+        cancelCompaction: (reader) => wire.cancelCompaction(reader),
         clear: async (name, beforeWrite, writeAttempted) => {
           await wire.startThread(options, name, beforeWrite, writeAttempted);
         },
@@ -1407,6 +1417,7 @@ export class AgentSession {
   private readonly preparingTurns = new Set<{ id: number }>();
   private readonly openTurns = new Set<{ id: number }>();
   private readonly commandTurns = new WeakSet<{ id: number }>();
+  private readonly readerCompactionTurns = new WeakSet<{ id: number }>();
   // A slash input is only a command candidate until Claude names it in a local result.
   private readonly commandNames = new WeakMap<{ id: number }, string>();
   // The owner of a turn Claude starts by itself, such as one a background task notice wakes.
@@ -1874,21 +1885,49 @@ export class AgentSession {
   }
 
   async compact(beforeWrite?: () => void): Promise<number> {
-    return this.commandTurn(() => this.driver.compact(beforeWrite), {
-      command: 'compact',
-      gone: 'the agent is no longer running, so the session was not compacted',
-      lost: 'the compaction was stopped before it reached the agent',
-      refused: 'compact the session',
-    });
+    return this.commandTurn(() => this.driver.compact(beforeWrite), this.compactionWords);
+  }
+
+  private readonly compactionWords = {
+    command: 'compact',
+    gone: 'the agent is no longer running, so the session was not compacted',
+    lost: 'the compaction was stopped before it reached the agent',
+    refused: 'compact the session',
+  };
+
+  async compactForReader(reader: ReaderCompaction, text?: string): Promise<CompactionOutcome> {
+    if (reader.signal.aborted) return 'canceled';
+    const cancel = () => this.cancelCompaction(reader);
+    reader.signal.addEventListener('abort', cancel, { once: true });
+    try {
+      let outcome: CompactionOutcome = 'completed';
+      await this.commandTurn(
+        async (written) => {
+          if (this.driver.compactForReader) outcome = await this.driver.compactForReader(reader, written, text);
+          else await this.driver.compact();
+        },
+        this.compactionWords,
+        true,
+        true,
+      );
+      return outcome;
+    } finally {
+      reader.signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  cancelCompaction(reader: ReaderCompaction): void {
+    this.driver.cancelCompaction?.(reader);
   }
 
   // Shares prompt running-state and refusal handling with operations that start a command turn.
   // Book the command's turn so its result cannot close a prompt's turn.
   // Reader commands clear the diagnostic. A successful held effort change retains the refusal that left the session idle.
   private async commandTurn(
-    run: () => Promise<void>,
+    run: (written: () => void) => Promise<void>,
     words: { command: string; gone: string; lost: string; refused: string },
     clearsDiagnostic = true,
+    waitsForResult = false,
   ): Promise<number> {
     if (this.exited) {
       this.lastError = this.lastError ?? words.gone;
@@ -1901,16 +1940,25 @@ export class AgentSession {
     const submitted = { id: ++sessionTurnSequence };
     this.commandTurns.add(submitted);
     this.commandNames.set(submitted, words.command);
+    if (waitsForResult) this.readerCompactionTurns.add(submitted);
     if (!this.driver.hasOpenTurns) {
       this.preparingTurns.add(submitted);
     }
     this.busy = true;
     this.changed();
     try {
-      await run();
+      await run(() => {
+        if (this.preparingTurns.delete(submitted)) this.openTurn(submitted);
+      });
       if (this.driver.hasOpenTurns) {
         this.busy = this.driver.hasOpenTurns();
         this.changed();
+      } else if (waitsForResult) {
+        this.preparingTurns.delete(submitted);
+        this.openTurns.delete(submitted);
+        this.busy = this.countedBusy();
+        this.changed();
+        this.drainHeldEffort();
       } else {
         if (!this.preparingTurns.delete(submitted)) {
           throw new Error(words.lost);
@@ -1925,6 +1973,7 @@ export class AgentSession {
         this.busy = this.driver.hasOpenTurns();
       } else {
         this.preparingTurns.delete(submitted);
+        if (waitsForResult) this.openTurns.delete(submitted);
         this.busy = this.countedBusy();
       }
       // Session state names the failed operation. The thrown error retains the provider's cause for the panel's operation-specific message.
@@ -2251,7 +2300,9 @@ export class AgentSession {
   // Joined model submissions share the first live owner. Pending local inputs wait behind confirmed model work.
   private liveClaudeTurn(): { id: number } | undefined {
     const live = [...this.openTurns].filter(
-      (turn) => (this.openedAtEnding.get(turn) ?? this.turnEndings) >= this.turnEndings,
+      (turn) =>
+        !this.readerCompactionTurns.has(turn) &&
+        (this.openedAtEnding.get(turn) ?? this.turnEndings) >= this.turnEndings,
     );
     return (
       live.find((turn) => !this.commandNames.has(turn) || this.commandTurns.has(turn) || this.modelInputs.has(turn)) ??
@@ -2307,6 +2358,7 @@ export class AgentSession {
   private settleIdle(): number[] {
     const settled: number[] = [];
     for (const turn of this.openTurns) {
+      if (this.readerCompactionTurns.has(turn)) continue;
       if ((this.openedAtEnding.get(turn) ?? this.turnEndings) >= this.turnEndings) continue;
       this.openTurns.delete(turn);
       settled.push(turn.id);
@@ -2687,8 +2739,12 @@ export class AgentSession {
           this.stoppedSubmission = null;
         }
         const first = event.localCommand
-          ? [...this.openTurns].find((turn) => this.commandNames.get(turn) === event.localCommand)
-          : (this.liveClaudeTurn() ?? this.openTurns.values().next().value);
+          ? [...this.openTurns].find(
+              (turn) =>
+                this.commandNames.get(turn) === event.localCommand &&
+                this.readerCompactionTurns.has(turn) === Boolean(event.readerCompaction),
+            )
+          : (this.liveClaudeTurn() ?? [...this.openTurns].find((turn) => !this.readerCompactionTurns.has(turn)));
         if (!event.localCommand && (this.agentTurn || !first || !this.commandTurns.has(first))) this.turnEndings += 1;
         if (!event.localCommand) this.resultSeen = true;
         if (this.agentTurn && !event.localCommand) {

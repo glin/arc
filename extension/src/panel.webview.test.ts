@@ -22,7 +22,7 @@ import { discoveryCompatibility } from './progressiveworker';
 import { sessionPageSources } from './sessionreads';
 import { sessionCoverageMember, reconcileSessionCollisions } from './sessioncoverage';
 import { runningKey } from './composerview';
-import { HostReadPersistence, preserveHostRead } from './domain/read.ts';
+import { HostReadPersistence, preserveHostRead, ReadPublicationError } from './domain/read.ts';
 import { launchPolicy } from './launchpolicy';
 import { LaunchPolicyStore } from './launchpolicystore';
 import { SessionFilterRequests, FILTER_LIMITS } from './sessionfilter.ts';
@@ -3456,6 +3456,7 @@ import {
   rememberSessionAlias,
   resolveSessionAlias,
   agentPromptToSend,
+  queueAfter,
   queueSubmissionAfter,
   queuedSubmission,
   queueWithout,
@@ -3473,6 +3474,7 @@ import {
   clearRequest,
   clearSubmission,
   compactSubmission,
+  readerCompactSubmission,
   renameRequest,
   fastRequest,
   remoteControlRequest,
@@ -15528,7 +15530,7 @@ test('a queued handoff rechecks repository scope after its save completes', () =
   const drain = memberFrom(panelHostSource, drainAt);
   sourceMatch(
     drain,
-    /this\.writeDrafts\(\)\.then\(\(\) => \{[\s\S]*if \(!this\.stateFor\(state\.sessionId\)\)[\s\S]*queueHandoffs\.delete\(next\.id\)[\s\S]*pendingQueueDrains\.add\(state\.sessionId\)[\s\S]*phase: 'queued'[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
+    /void this\.writeDrafts\(\)[\s\S]*\.then\(\(\) => \{[\s\S]*if \(!this\.stateFor\(state\.sessionId\)\)[\s\S]*queueHandoffs\.delete\(next\.id\)[\s\S]*pendingQueueDrains\.add\(state\.sessionId\)[\s\S]*phase: 'queued'[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
     'a queued handoff saved before a workspace change can still reach the departed workspace',
   );
 });
@@ -18549,7 +18551,7 @@ test('live process operations hold an AgentHost activity lease', () => {
   const compact = extensionSource.slice(compactAt, extensionSource.indexOf('panel.onSendDraftPrompt', compactAt));
   sourceMatch(
     compact,
-    /withExistingSessionActivity\([\s\S]*session\.compact\(\)/,
+    /withExistingSessionActivity\([\s\S]*child\.compactForReader\(reader, text\)/,
     'opening compaction does not reserve the child through its activity lease',
   );
 });
@@ -24383,6 +24385,7 @@ ${methodBody('public flushQueue(')}
     'exports',
     'commentsForQueuedSubmission',
     'compactSubmission',
+    'readerCompactSubmission',
     'clearSubmission',
     'clearRequest',
     'queueAfterAcceptedRecovery',
@@ -24400,6 +24403,7 @@ ${methodBody('public flushQueue(')}
     module.exports,
     commentsForQueuedSubmission,
     compactSubmission,
+    readerCompactSubmission,
     clearSubmission,
     clearRequest,
     queueAfterAcceptedRecovery,
@@ -24958,7 +24962,7 @@ test('provider acceptance adopts overlapping drafts without losing either setup'
 
 test('a failed fresh-session launch keeps its reader parent for a successful retry', async () => {
   const send = new Function(
-    'compactSubmission',
+    'readerCompactSubmission',
     'clearSubmission',
     'sentAfter',
     'commentsForActiveSubmission',
@@ -30141,9 +30145,9 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     'a prompt sent through the Panel bypasses the session activity owner',
   );
   sourceMatch(
-    panelHostSource,
-    /recordDeliveredPromptTurn\(state\.sessionId, delivery\.turnId\)/,
-    'a compaction is absent from turn ownership',
+    extensionSource,
+    /if \(event\.kind === 'turnEnd' && event\.readerCompaction\) \{[^}]*return;\s*\}[\s\S]*panel\.releaseDeliveredPromptAssets\(ended/,
+    'a reader compaction ending releases another prompt’s files',
   );
   const stopAt = extensionSource.indexOf('panel.onStopTurn =');
   const stopBody = extensionSource.slice(stopAt, extensionSource.indexOf('panel.setRefreshUsageHandler', stopAt));
@@ -30605,7 +30609,7 @@ test('compacting asks for a compaction, and never travels the prompt path', () =
   );
   sourceMatch(body, /this\.startCompaction\(state\)/, 'the meter does not reach the shared compaction path');
 
-  const startAt = panelHostSource.indexOf('private startCompaction(state: ComposerState,');
+  const startAt = panelHostSource.indexOf('private startCompaction(');
   const start = memberFrom(panelHostSource, startAt);
   sourceDoesNotMatch(
     start,
@@ -30614,7 +30618,7 @@ test('compacting asks for a compaction, and never travels the prompt path', () =
   );
   sourceMatch(
     start,
-    /this\.onCompact\?\.\([\s\S]*state\.agent, state\.sessionId, this\.cwdForSession\(state\.agent, state\.sessionId\)\s*\)/,
+    /this\.onCompact\?\.\(state\.agent, session, this\.cwdForSession\(state\.agent, session\), reader, text\)/,
     'the panel writes a command instead of asking the session to compact',
   );
 
@@ -30624,7 +30628,7 @@ test('compacting asks for a compaction, and never travels the prompt path', () =
   const callback = memberFrom(extensionSource, callbackAt);
   sourceMatch(
     callback,
-    /withExistingSessionActivity\([\s\S]*\(session\) => session\.compact\(\)/,
+    /withExistingSessionActivity\([\s\S]*\(child\) =>\s*child\.compactForReader\(reader, text\)/,
     'the extension does not reach the live session compaction operation',
   );
   sourceDoesNotMatch(callback, /session\.prompt\(/, 'Codex compaction is still submitted as literal prompt text');
@@ -30665,7 +30669,7 @@ test('an exact typed compact command is intercepted before prompt assembly', () 
   const at = panelHostSource.indexOf('private send(');
   assert.notEqual(at, -1, 'queued submissions have no common dispatch path');
   const body = memberFrom(panelHostSource, at);
-  const classified = body.indexOf('compactSubmission(state.agent, text)');
+  const classified = body.indexOf('readerCompactSubmission(state.agent, text)');
   const assembled = body.indexOf('agentPromptToSend(');
   assert.ok(
     classified !== -1 && assembled !== -1 && classified < assembled,
@@ -30673,7 +30677,7 @@ test('an exact typed compact command is intercepted before prompt assembly', () 
   );
   sourceMatch(
     body.slice(classified, assembled),
-    /this\.startCompaction\(state, queued, true\)/,
+    /this\.startCompaction\(state, queued, true, text\)/,
     'the recognized command is still handed to the prompt path',
   );
 });
@@ -32247,16 +32251,16 @@ test('queued comments and prompts drain only after compaction ends', () => {
   );
   sourceMatch(body, /!queueCanDrain\(next\)/, 'a restored in-flight handoff is automatically submitted again');
   const attemptedAt = body.indexOf("phase: 'delivery'");
-  const persistedAt = body.indexOf('this.writeDrafts().then');
+  const persistedAt = body.indexOf('void this.writeDrafts()', attemptedAt);
   const handedOffAt = body.indexOf('this.send(ready, text, attempted)');
-  const compactedAt = body.indexOf('this.startCompaction(ready, attempted)');
+  const compactedAt = body.indexOf('this.startCompaction(ready, attempted, false, text)');
   assert.ok(
     attemptedAt !== -1 && persistedAt > attemptedAt && handedOffAt > persistedAt && compactedAt > persistedAt,
     'the queue crosses the agent boundary before its durable attempt marker is stored',
   );
   sourceMatch(
     body,
-    /compactSubmission\(state\.agent, text\) && !carried\.length && !assets\.length/,
+    /readerCompactSubmission\(state\.agent, text\) && !carried\.length && !assets\.length/,
     'a queued compact command discards comments or attachments that its record owns',
   );
 
@@ -32301,11 +32305,11 @@ test('queued comments and prompts drain only after compaction ends', () => {
     'the accepted or refused queue handoff is not persisted before another reload',
   );
 
-  const compactAt = panelHostSource.indexOf('private startCompaction(state: ComposerState,');
+  const compactAt = panelHostSource.indexOf('private async settleQueuedCompaction(');
   const compact = memberFrom(panelHostSource, compactAt);
   sourceMatch(
     compact,
-    /delivery\.delivered[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*reason:[\s\S]*this\.writeDrafts\(\)/,
+    /delivery\.delivered \|\| delivery\.outcome === 'canceled'[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*recover\(held, reason\)[\s\S]*await this\.writeDrafts\(\)/,
     'a queued compaction is not removed or retained by its exact durable record after delivery',
   );
 
@@ -32679,7 +32683,7 @@ test('the panel records the press before the handoff, and says so when the promp
 
 test('a compaction records its own press, and still never travels the prompt path', () => {
   // Record compaction as its own live press.
-  const at = panelHostSource.indexOf('private startCompaction(state: ComposerState,');
+  const at = panelHostSource.indexOf('private startCompaction(');
   assert.notEqual(at, -1, 'the panel has no compaction of its own');
   const body = memberFrom(panelHostSource, at);
   sourceMatch(
@@ -32701,7 +32705,7 @@ test('a compaction records its own press, and still never travels the prompt pat
   );
   sourceMatch(
     body,
-    /this\.livePressAnswered\(state\.sessionId, pressed, delivery\)/,
+    /this\.livePressAnswered\(session, pressed, delivery\)/,
     'a compaction that reached no child is drawn as one in progress',
   );
 });
@@ -42883,7 +42887,7 @@ test('submitted recovery waits behind compaction started during storage', async 
 // A Claude child behind the production panel queue. Events reach the panel the way
 // extension.ts forwards them: every event republishes the running set, and an ending or an
 // idle report drains the queue.
-async function claudeBehindPanel() {
+async function claudeBehindPanel(readerCompaction = false) {
   const { provider } = queueRecoveryProvider();
   const host = { webview: {} };
   Object.assign(provider, {
@@ -42927,7 +42931,17 @@ async function claudeBehindPanel() {
     await session.prompt(prompt.text);
     return delivered();
   };
-  provider.onCompact = async () => {
+  provider.onCompact = async (
+    _agent: string,
+    _session: string,
+    _cwd: string,
+    reader: import('./agentwire').ReaderCompaction,
+    text: string,
+  ) => {
+    if (readerCompaction) {
+      const outcome = await session.compactForReader(reader, text);
+      return { delivered: outcome === 'completed', reason: '', outcome };
+    }
     await session.compact();
     return delivered();
   };
@@ -42938,8 +42952,410 @@ async function claudeBehindPanel() {
     await provider.onMessage({ type: 'sendPrompt', session: 'source', text, revision, attempt }, host);
   };
   const sentTexts = () => written.filter((line) => line.type === 'user').map((line) => line.message.content[0].text);
-  return { provider, say, type, sentTexts };
+  return { provider, say, type, sentTexts, host, written, session };
 }
+
+test('legacy Codex compaction keeps ordinary Stop and drains the queue after completion', async () => {
+  const { provider } = queueRecoveryProvider();
+  const host = { webview: {} };
+  Object.assign(provider, { hosts: [host], hostSessions: new Map([[host, 'source']]), readyHosts: new Set([host]) });
+  const child = new StopChild();
+  const cwd = provider.cwdForSession();
+  const publish = () => provider.setRunning(session.state().busy ? ['codex:source'] : []);
+  const session = new AgentSession(
+    'source',
+    codexPlan(
+      { command: 'codex', leadingArgs: [], env: {} },
+      { cwd, resume: 'source', clientInfo: { name: 'arc', title: 'Arc', version: '1' } },
+    ),
+    () => child,
+    publish,
+    publish,
+  );
+  try {
+    const opening = session.start(false, false);
+    child.reply({ userAgent: 'arc/0.159.2' });
+    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'skills/list'));
+    child.reply({ data: [{ cwd, skills: [] }] });
+    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/resume'));
+    child.reply({ thread: { id: 'source' } });
+    await opening;
+
+    provider.onCompact = async (
+      _agent: string,
+      _session: string,
+      _cwd: string,
+      reader: import('./agentwire').ReaderCompaction,
+    ) => {
+      const outcome = await session.compactForReader(reader);
+      return { delivered: outcome === 'completed', reason: '', outcome };
+    };
+    const sent = vi.fn<() => Promise<PromptDelivery>>(async () => ({ delivered: true, reason: '', session: 'source' }));
+    provider.onSendPrompt = sent;
+    provider.onStopTurn = vi.fn<(agent: string, session: string) => void>();
+    const queueOptions = { owner: 'source', agent: 'codex' as const };
+    provider.queues.source = queueAfter(
+      queueAfter([], 'compact', '/compact', 1, false, queueOptions),
+      'next',
+      'next',
+      2,
+      false,
+      queueOptions,
+    );
+    provider.flushQueue('source');
+    await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/compact/start'));
+    child.reply({});
+    const turn = { id: 'compact-turn', items: [] };
+    child.say({ method: 'turn/started', params: { threadId: 'source', turn: { ...turn, status: 'inProgress' } } });
+
+    const state = provider.stateFor('source');
+    const drafting = composerView({ ...state, onScreen: 'keep editing' });
+    assert.deepEqual(
+      [drafting?.live[0].cancelCompaction, drafting?.box.actionControl, drafting?.box.cancelCompactionAt],
+      [undefined, 'send', undefined],
+    );
+    assert.equal(composerView(state)?.box.actionControl, 'stop');
+    await provider.onMessage({ type: 'cancelCompaction', session: 'source', at: state.live[0].at }, host);
+    await provider.onMessage({ type: 'stopTurn', session: 'source' }, host);
+    assert.deepEqual(provider.onStopTurn.mock.calls, [['codex', 'source']]);
+    assert.equal(sent.mock.calls.length, 0);
+
+    child.say({ method: 'turn/completed', params: { threadId: 'source', turn: { ...turn, status: 'completed' } } });
+    await vi.waitFor(() => assert.equal(sent.mock.calls.length, 1));
+    await vi.waitFor(() => assert.equal(provider.queues.source, undefined));
+  } finally {
+    void session.dispose();
+  }
+});
+
+test('Claude compaction settled by idle invalidates Context before refresh', async () => {
+  const { provider, say, type, sentTexts, session } = await claudeBehindPanel(true);
+  provider.contextSource = () => null;
+  const refreshed: number[] = [];
+  provider.refreshFrom = (reason: string) => {
+    if (reason === 'compact') refreshed.push(provider.contextGenerations.get('source'));
+  };
+  try {
+    await type('/compact');
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+    const generation = provider.contextGenerations.get('source');
+    const contextRead = new AbortController();
+    provider.contextReadControllers = new Map([['source', new Set([contextRead])]]);
+    say({ type: 'system', subtype: 'status', status: 'compacting', session_id: 'source' });
+    say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, session_id: 'source' });
+    say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+    await vi.waitFor(() => assert.equal(provider.readerCompactions.has('source'), false));
+    assert.deepEqual([contextRead.signal.aborted, refreshed], [true, [generation + 1]]);
+  } finally {
+    void session.dispose();
+  }
+});
+
+test('a stale or duplicate compaction cancel leaves newer reader work alone', async () => {
+  const { provider, say, type, sentTexts, host, written } = await claudeBehindPanel(true);
+  await type('/compact');
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+  const at = provider.live.source[0].at;
+  say({ type: 'system', subtype: 'status', status: 'compacting', session_id: 'source' });
+  const action = vi.fn<() => void>();
+  provider.onReaderAction = action;
+  const press = (at: number) => provider.onMessage({ type: 'cancelCompaction', session: 'source', at }, host);
+  await press(at - 1);
+  assert.equal(action.mock.calls.length, 0);
+  assert.equal(
+    written.some((entry) => entry.request?.subtype === 'interrupt'),
+    false,
+  );
+  await press(at);
+  await press(at);
+  assert.equal(action.mock.calls.length, 1);
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+  const interrupt = written.find((entry) => entry.request?.subtype === 'interrupt');
+  say({ type: 'control_response', response: { subtype: 'success', request_id: interrupt?.request_id } });
+  await vi.waitFor(() => assert.equal(provider.readerCompactions.has('source'), false));
+  await press(at);
+  assert.equal(action.mock.calls.length, 1);
+});
+
+test('a compaction cancel reaches Claude before the panel renders', async () => {
+  const { provider, say, type, sentTexts, host, written, session } = await claudeBehindPanel(true);
+  await type('/compact');
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+  say({ type: 'system', subtype: 'status', status: 'compacting', session_id: 'source' });
+  const at = provider.live.source[0].at;
+  const interruptsAtRender: number[] = [];
+  provider.usagePayload = () => {
+    interruptsAtRender.push(written.filter((entry) => entry.request?.subtype === 'interrupt').length);
+    return {};
+  };
+  await provider.onMessage({ type: 'cancelCompaction', session: 'source', at }, host);
+  assert.equal(interruptsAtRender[0], 1);
+  void session.dispose();
+});
+
+test('Cancel withdraws a waiting compaction while the queue save is held', async () => {
+  const { provider, say, type, sentTexts, host } = await claudeBehindPanel(true);
+  await type('first');
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first']));
+  say({ type: 'system', subtype: 'session_state_changed', state: 'running', session_id: 'source' });
+  await type('/compact');
+  await type('next');
+  const id = provider.queues.source[0].id;
+  await provider.writeDrafts();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let saving = false;
+  const save = provider.memento.update;
+  provider.memento.update = async (...args: unknown[]) => {
+    provider.memento.update = save;
+    saving = true;
+    await held;
+    return save(...args);
+  };
+  say({ type: 'result', is_error: false, terminal_reason: 'completed', result: 'first', session_id: 'source' });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+  try {
+    await vi.waitFor(() => assert.equal(saving, true));
+    assert.equal(provider.queueHandoffs.has(id), true);
+    await provider.onMessage({ type: 'dequeue', session: 'source', value: id }, host);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', 'next']));
+});
+
+test.each(['legacy result', 'idle with boundary', 'idle without result', 'cancel deadline', 'failure'] as const)(
+  'Claude reader compaction releases the queue reservation after %s',
+  async (ending) => {
+    const { provider, say, type, sentTexts, host, written, session } = await claudeBehindPanel(true);
+    const frame = (data: object) => say({ session_id: 'source', ...data });
+    await type('first');
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first']));
+    frame({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+    await type('/compact');
+    await type('next');
+    const id = provider.queues.source[0].id;
+    frame({ type: 'result', is_error: false, terminal_reason: 'completed', result: 'first' });
+    frame({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', '/compact']));
+    frame({ type: 'system', subtype: 'status', status: 'compacting' });
+    const completed = ending === 'legacy result' || ending === 'idle with boundary';
+    if (completed) frame({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } });
+    const failure = 'The summary request failed.';
+    if (ending === 'failure')
+      frame({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: failure });
+    if (ending === 'cancel deadline') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      if (ending === 'cancel deadline' || ending === 'idle without result') {
+        const at = provider.live.source.find((press: LivePress) => press.kind === 'compact').at;
+        await provider.onMessage({ type: 'cancelCompaction', session: 'source', at }, host);
+        assert.equal(written.at(-1)?.request?.subtype, 'interrupt');
+      }
+      if (ending === 'cancel deadline') {
+        await vi.advanceTimersToNextTimerAsync();
+      } else if (ending === 'idle with boundary' || ending === 'idle without result') {
+        frame({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+      } else {
+        frame(
+          ending === 'failure'
+            ? { type: 'result', subtype: 'success', local_command: 'compact', num_turns: 0 }
+            : { type: 'result', is_error: false, terminal_reason: 'completed', result: '' },
+        );
+      }
+      if (ending === 'cancel deadline') vi.useRealTimers();
+      await vi.waitFor(() => assert.equal(provider.queueHandoffs.has(id), false));
+      if (completed) await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', '/compact', 'next']));
+      else {
+        assert.deepEqual(sentTexts(), ['first', '/compact']);
+        assert.equal(
+          provider.queues.source[0].reason,
+          ending === 'failure' ? failure : 'The compaction outcome is unknown.',
+        );
+        assert.equal(provider.queues.source[0].delivery.phase, 'recovery');
+        assert.equal(session.state().busy, false);
+      }
+    } finally {
+      vi.useRealTimers();
+      void session.dispose();
+    }
+  },
+);
+
+test.each(['canceled', 'unknown'] as const)(
+  'a recovered compaction keeps the right reset route when %s',
+  async (outcome) => {
+    const { provider } = queueRecoveryProvider();
+    const restored = (id: string, text: string, delivery: QueuedSubmission['delivery']): QueuedSubmission => ({
+      id,
+      text,
+      at: 1,
+      commentIds: [],
+      assets: [],
+      delivery,
+    });
+    provider.queues.source = [
+      restored('reset', '/compact', { phase: 'source-owned', owner: 'source', source: 'source', resetId: 'reset' }),
+      restored('next', 'next', { phase: 'queued', owner: 'source', barrier: 'reset' }),
+    ];
+    provider.onCompact = async () => ({ delivered: false, reason: '', outcome });
+    const send = vi.fn<() => Promise<PromptDelivery>>(async () => ({ delivered: true, reason: '', session: 'source' }));
+    provider.onSendPrompt = send;
+    provider.flushQueue('source');
+    await vi.waitFor(() => assert.equal(provider.queueHandoffs.has('reset'), false));
+    if (outcome === 'canceled') {
+      await vi.waitFor(() => assert.equal(send.mock.calls.length, 1));
+    } else {
+      assert.equal(send.mock.calls.length, 0);
+      assert.equal(provider.saved.queues.source[0].delivery.phase, 'source-recovery');
+      assert.equal(provider.saved.queues.source[0].delivery.resetId, 'reset');
+      assert.equal(provider.saved.queues.source[1].delivery.barrier, 'reset');
+    }
+  },
+);
+
+test('a peer publication failure keeps the saved compaction removal', async () => {
+  const { provider } = queueRecoveryProvider();
+  const { sessionId } = provider.stateFor('source');
+  provider.queues.source = queueAfter([], 'compact', '/compact', 1, false, { owner: sessionId, agent: 'codex' });
+  provider.queues.source = queueAfter(provider.queues.source, 'next', 'next', 2, false, {
+    owner: sessionId,
+    agent: 'codex',
+  });
+  const save = provider.writeDrafts.bind(provider);
+  let rejected = false;
+  provider.writeDrafts = async () => {
+    await save();
+    if (!rejected && provider.saved.queues.source?.[0]?.id === 'next') {
+      rejected = true;
+      throw new ReadPublicationError();
+    }
+  };
+  provider.onCompact = async () => ({ delivered: false, reason: '', outcome: 'canceled' });
+  const send = vi.fn<() => Promise<PromptDelivery>>(async () => ({ delivered: true, reason: '', session: 'source' }));
+  provider.onSendPrompt = send;
+  provider.flushQueue('source');
+  await vi.waitFor(() => assert.equal(send.mock.calls.length, 1));
+  assert.equal(rejected, true);
+  assert.equal(provider.queues.source?.some((entry: QueuedSubmission) => entry.id === 'compact') ?? false, false);
+});
+
+test('typed Claude compaction keeps its instructions and holds the following prompt', async () => {
+  const { provider, say, type, sentTexts } = await claudeBehindPanel(true);
+  const command = '/compact Preserve the handoff.';
+  await type(command);
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), [command]));
+  say({ type: 'system', subtype: 'status', status: 'compacting', session_id: 'source' });
+  await type('next');
+  assert.equal(provider.live.source[0].kind, 'compact');
+  assert.deepEqual(
+    provider.queues.source.map((entry: QueuedSubmission) => entry.text),
+    ['next'],
+  );
+  assert.deepEqual(sentTexts(), [command]);
+  say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, session_id: 'source' });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), [command, 'next']));
+});
+
+test('reader compaction turn endings bypass prompt settlement', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const ending = statementFrom(source, source.indexOf("if (event.kind === 'turnEnd' && event.readerCompaction)"));
+  assert.match(ending, /return;/);
+  assert.doesNotMatch(ending, /noteResponseEnded|releaseCompletedAttachments/);
+});
+
+test('the cost guide accounts for prompts held during reader compaction', () => {
+  const guide = fs.readFileSync(path.join(__dirname, '../../docs/cost-figures.md'), 'utf8');
+  const source = guide.slice(
+    guide.indexOf('## Arc message delivery'),
+    guide.indexOf('## Check cost outside the panel'),
+  );
+  assert.doesNotMatch(source, /writes each message to Claude Code immediately/);
+  assert.match(
+    source,
+    /holds prompts in its own queue during a reader compaction[^\n]*prompt-delivery\.md#compaction-and-reset/,
+  );
+});
+
+test.each(['canceled', 'completed'] as const)(
+  'queued Claude compaction settles as %s and releases the next waiting prompt',
+  async (outcome) => {
+    const { provider, say, type, sentTexts, host, written } = await claudeBehindPanel(true);
+    let notices: string[] = [];
+    provider.post = async () => {
+      notices = notices.concat(
+        (provider.live.source ?? [])
+          .filter((press: LivePress) => press.kind === 'compact' && press.completed)
+          .map((press: LivePress) => press.compaction),
+      );
+    };
+    const peer = { webview: {} };
+    provider.hosts.push(peer);
+    provider.hostSessions.set(peer, 'source');
+    provider.readyHosts.add(peer);
+    await type('first');
+    say({ type: 'system', subtype: 'session_state_changed', state: 'running', session_id: 'source' });
+    await type('/compact');
+    await type('after compaction');
+    const waiting = provider.queues.source[1].id;
+    say({ type: 'result', is_error: false, terminal_reason: 'completed', result: 'first', session_id: 'source' });
+    say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', '/compact']));
+    await provider.onMessage(
+      { type: 'draft', session: 'source', text: 'keep drafting', keep: 'keep drafting', revision: 20 },
+      host,
+    );
+    const at = provider.live.source.find((press: LivePress) => press.kind === 'compact').at;
+    const compactFrame = (frame: object) => say({ session_id: 'source', ...frame });
+    compactFrame({ type: 'system', subtype: 'status', status: 'compacting' });
+    const cancel = { type: 'cancelCompaction', session: 'source', at };
+    if (outcome === 'completed') {
+      compactFrame({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
+      compactFrame({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } });
+      provider.newestCompactionBySession.set(
+        'source',
+        compaction({ sessionId: 'source', at, summary: 'Retained history' }),
+      );
+    }
+    await Promise.all([provider.onMessage(cancel, host), provider.onMessage(cancel, peer)]);
+    const interrupts = written.filter((frame) => frame.request?.subtype === 'interrupt');
+    assert.equal(interrupts.length, outcome === 'canceled' ? 1 : 0);
+    if (outcome === 'canceled') {
+      compactFrame({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: interrupts[0].request_id, response: {} },
+      });
+      compactFrame({
+        type: 'system',
+        subtype: 'status',
+        status: null,
+        compact_result: 'failed',
+        compact_error: 'API Error: Request was aborted.',
+      });
+    }
+    compactFrame({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 0,
+      local_command: 'compact',
+      uuid: 'compact-result',
+      result_index: 1,
+    });
+    compactFrame({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', '/compact', 'after compaction']));
+    await vi.waitFor(() => assert.equal(provider.queues.source, undefined));
+    assert.equal(provider.queueHandoffs.has(waiting), false);
+    assert.equal(provider.drafts.source, 'keep drafting');
+    assert.deepEqual([...new Set(notices)], outcome === 'canceled' ? ['canceled'] : []);
+    assert.equal(
+      provider.live.source.some((press: LivePress) => press.kind === 'compact' && !press.completed),
+      false,
+    );
+  },
+);
 
 test('a long prompt reaches the Claude child through host submission and retains exact recovery text', async () => {
   const { provider, type, sentTexts } = await claudeBehindPanel();
@@ -45937,6 +46353,7 @@ test('each directing reader entry point makes older observations stale and repor
     // An answer is accepted only when its callback says so, so it reports right after the callback.
     assert.equal(seen[0].delivered, ran + Number(name === 'answer'), `${name} reached the agent before it reported`);
     assert.deepEqual(seen[0].queue, queue, `${name} changed the queue before it reported the input`);
+    if (name === 'compaction') await vi.waitFor(() => assert.equal(provider.readerCompactions?.has('worker'), false));
   }
 });
 

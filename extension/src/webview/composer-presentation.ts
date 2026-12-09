@@ -95,7 +95,9 @@ export function createComposerAction(
     }
     node.classList.toggle('stop', view.box.actionKind === 'stop');
     // Read the live prompt text field for the staging decision. The host's `view.draft` does not track each edit.
-    const waits = sendWaitsForStaging(view.agent, composer.prompt.value, attachments.isStaging(view.sessionId));
+    const waits =
+      view.box.cancelCompactionAt === undefined &&
+      sendWaitsForStaging(view.agent, composer.prompt.value, attachments.isStaging(view.sessionId));
     node.disabled = !view.box.actionEnabled || waits;
     const sends = !waits && view.box.actionKind !== 'stop' && view.box.actionEnabled;
     const actionName = waits ? view.filePendingName : view.box.actionName;

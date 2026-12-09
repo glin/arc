@@ -156,9 +156,11 @@ export function LiveCard(props: {
   sendToHost(message: PanelToHost): void;
 }) {
   const { live } = props;
+  const glyph = props.glyphs[live.tone === 'unknown' ? 'compaction' : live.tone];
+  const terminalCompaction = live.kind === 'compact' && (live.tone === 'interrupted' || live.tone === 'unknown');
   const bodyId = `live-response:${encodeURIComponent(liveIdentity(props.session, live))}`;
   const heading = [
-    h('span', { class: 'glyph', 'aria-hidden': 'true' }, props.glyphs[live.tone]),
+    h('span', { class: 'glyph', 'aria-hidden': 'true' }, glyph),
     // A head that opens has a panel hint, which carries the sent time, so the time has no native title.
     h(
       'span',
@@ -197,6 +199,20 @@ export function LiveCard(props: {
           },
           heading,
         ),
+        live.cancelCompaction
+          ? h(
+              'button',
+              {
+                class: 'cliveact',
+                type: 'button',
+                'data-control': `cancelCompaction:${live.at}`,
+                onClick() {
+                  props.sendToHost({ type: 'cancelCompaction', session: props.session, at: live.at });
+                },
+              },
+              'Cancel compaction',
+            )
+          : null,
         live.restoreControl
           ? h(
               'button',
@@ -240,7 +256,7 @@ export function LiveCard(props: {
         : null,
       live.status
         ? h('div', { class: 'doing', role: 'status' }, [
-            h('span', { class: 'actglyph', 'aria-hidden': 'true' }, props.glyphs[live.tone]),
+            h('span', { class: terminalCompaction ? 'glyph' : 'actglyph', 'aria-hidden': 'true' }, glyph),
             h('span', { class: 'actverb' }, live.status),
             live.since === null
               ? null

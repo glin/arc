@@ -40,6 +40,7 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   removeFile: true,
   sendPrompt: true,
   compact: true,
+  cancelCompaction: true,
   dismissLive: true,
   restoreLive: true,
   stopTurn: true,

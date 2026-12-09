@@ -445,6 +445,7 @@ import {
   clearSubmission,
   compactCommand,
   compactSubmission,
+  readerCompactSubmission,
   compactAction,
   queueAfter,
   queueSubmissionAfter,
@@ -458,6 +459,7 @@ import {
   queueAfterClearRecovery,
   queueAfterAcceptedRecovery,
   queueCanDrain,
+  UNKNOWN_COMPACTION_OUTCOME,
   queueEdit,
   queueRecoverySubmission,
   queueResetInFlight,
@@ -543,6 +545,8 @@ import {
   ModelChoice,
   PromptEntry,
   WireActivity,
+  type CompactionOutcome,
+  type ReaderCompaction,
 } from './agentwire';
 import { readerCarry } from './compactrequest';
 import {
@@ -961,6 +965,7 @@ function carryServiceTier<T extends { serviceTier?: ServiceTier }>(value: T, tie
 
 // Turns and compactions share the timeline. Both render their summary as Markdown.
 type RenderCard = (TurnCard | CompactionCard) & { summaryHtml: string };
+type CompactionDelivery = PromptDelivery & { outcome?: CompactionOutcome };
 
 // The host code that asked to publish dispatched turn card costs, named in the performance counters.
 type DispatchedCostsCaller =
@@ -1652,7 +1657,6 @@ const ACTIVE_RAIL_STATUSES: ReadonlySet<string> = new Set(['running', 'waiting',
 const READER_INSTRUCTIONS: ReadonlySet<string> = new Set([
   'sendPrompt',
   'compact',
-  'stopTurn',
   'pick',
   'dequeue',
   'acceptQueuedEdit',
@@ -2491,7 +2495,15 @@ export class PanelProvider implements vscode.Disposable {
       detail: validContextDetail(reply) ? reply : unavailableContext({ ...identity, model: '', source: '' }),
     });
   }
-  public onCompact: ((agent: string, session: string, cwd: string | null) => Promise<PromptDelivery>) | null = null;
+  public onCompact:
+    | ((
+        agent: string,
+        session: string,
+        cwd: string | null,
+        reader: ReaderCompaction,
+        text: string,
+      ) => Promise<CompactionDelivery>)
+    | null = null;
   // Renames through the session's agent. Resolution confirms the saved name, while rejection supplies the failure reason.
   public onRenameSession:
     | ((
@@ -2649,6 +2661,7 @@ export class PanelProvider implements vscode.Disposable {
   private queues: Record<string, QueuedSubmission[]> = {};
   private draftCommentIds: Record<string, string[]> = {};
   private queueHandoffs = new Set<string>();
+  private waitingCompactionHandoffs?: Map<string, { session: string; canceled: boolean }>;
   private agentMessages = new Map<string, AgentMessageBinding>();
   private hostSaveGeneration = 0;
   // Queues restored from storage or paused while their session is outside repository
@@ -2664,6 +2677,11 @@ export class PanelProvider implements vscode.Disposable {
   private fastToggles = new Map<string, number>();
   // Pending prompt and compaction activity by session, ordered oldest first. `pressesAfter` reconciles it with recorded turns.
   private live: Record<string, LivePress[]> = {};
+  private readerCompactions?: Map<
+    string,
+    { at: number; controller: AbortController; cancelable: boolean; ending: boolean }
+  >;
+  private lastReaderCompactionAt = 0;
   // Compactions a live child runs on its own, by session, with their start time and active items. A Claude
   // compaction holds one empty item. This display state stays outside `live`, so no press rule reads it.
   private automaticCompactions?: Map<string, { agent: AgentKind; at: number; items: Set<string> }>;
@@ -8755,7 +8773,7 @@ export class PanelProvider implements vscode.Disposable {
       const left = held.filter((press) => {
         // A compaction is not a turn, so the two are matched against different records.
         const seen =
-          press.kind === 'compact'
+          press.kind === 'compact' && press.compactionEndedAt === undefined
             ? (this.newestCompactionBySession.get(session)?.at ?? null)
             : (this.newestBySession.get(session)?.startedAt ?? null);
         const running = sessionRunning(keys, press.agent, session);
@@ -8764,7 +8782,10 @@ export class PanelProvider implements vscode.Disposable {
           press,
           this.newestBySession.get(session) ?? null,
         );
-        const over = livePressOver(press, seen, running, now, acceptedRecordedTurn);
+        const replacedNotice =
+          press.compactionEndedAt !== undefined &&
+          held.some((next) => next.at >= press.compactionEndedAt! && next.kind === 'prompt' && next.started);
+        const over = replacedNotice || livePressOver(press, seen, running, now, acceptedRecordedTurn);
         if (
           over &&
           acceptedRecordedTurn &&
@@ -8959,7 +8980,13 @@ export class PanelProvider implements vscode.Disposable {
   ): number {
     // Classify the new prompt against existing activity before replacing it.
     const inFlight = this.live[state.sessionId] ?? [];
-    const at = Math.max(Date.now(), ...inFlight.map((press) => press.at + 1));
+    const readerCompaction = kind === 'compact' && !byAgent;
+    const at = Math.max(
+      Date.now(),
+      readerCompaction ? (this.lastReaderCompactionAt ?? 0) + 1 : 0,
+      ...inFlight.map((press) => press.at + 1),
+    );
+    if (readerCompaction) this.lastReaderCompactionAt = at;
     const recorded = this.newestBySession.get(state.sessionId);
     const activity = (this.liveActivity[state.sessionId] ?? []).filter(
       (one) => at - one.seenAt < LIVE_ACTIVITY_STALE_MS,
@@ -9402,7 +9429,10 @@ export class PanelProvider implements vscode.Disposable {
   // acceptance. The child has not necessarily reported a running turn during that interval,
   // but a control request must still wait behind the record already crossing the boundary.
   private queueHandoffInProgress(state: ComposerState): boolean {
-    return state.queued.some((entry) => this.queueHandoffs.has(entry.id));
+    return (
+      Boolean(this.readerCompactions?.has(state.sessionId)) ||
+      state.queued.some((entry) => this.queueHandoffs.has(entry.id))
+    );
   }
 
   // Unknown membership does not hold compaction. Reader retention, delivery, queued prompts and a clear remain pending.
@@ -9918,6 +9948,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   public flushQueue(session: string): void {
+    if (this.readerCompactions?.has(session)) return;
     // Drain the caller's session, independent of the session displayed in the prompt box.
     if (!this.repositoryScopeReady) {
       if (this.queues[session]?.length) {
@@ -10034,9 +10065,21 @@ export class PanelProvider implements vscode.Disposable {
       );
     }
     const attempted = this.queues[state.sessionId].find((entry) => entry.id === next.id) ?? next;
+    const compaction = readerCompactSubmission(state.agent, text) && !carried.length && !assets.length;
+    const waitingCompaction = compaction && compactSubmission(state.agent, text) ? { session, canceled: false } : null;
+    if (waitingCompaction) (this.waitingCompactionHandoffs ??= new Map()).set(next.id, waitingCompaction);
     this.queueHandoffs.add(next.id);
+    const withdraw = async () => {
+      await this.settleQueuedCompaction(session, attempted, { delivered: false, reason: '', outcome: 'canceled' });
+      this.queueHandoffs.delete(next.id);
+      this.onReaderUnsent?.(session);
+      void this.post({ type: 'usage', usage: this.usagePayload() });
+      this.flushQueue(session);
+    };
     void this.writeDrafts()
       .then(() => {
+        this.waitingCompactionHandoffs?.delete(next.id);
+        if (waitingCompaction?.canceled) return withdraw();
         if (!this.stateFor(state.sessionId)) {
           this.queueHandoffs.delete(next.id);
           this.pendingQueueDrains.add(state.sessionId);
@@ -10045,8 +10088,8 @@ export class PanelProvider implements vscode.Disposable {
           );
           return this.writeDrafts().then(() => this.flushQueue(state.sessionId));
         }
-        if (compactSubmission(state.agent, text) && !carried.length && !assets.length) {
-          this.startCompaction(ready, attempted);
+        if (compaction) {
+          this.startCompaction(ready, attempted, false, text);
         } else if (clearSubmission(state.agent, text)) {
           this.startClear(ready, attempted, text);
         } else {
@@ -10055,6 +10098,8 @@ export class PanelProvider implements vscode.Disposable {
         return undefined;
       })
       .catch((error) => {
+        this.waitingCompactionHandoffs?.delete(next.id);
+        if (waitingCompaction?.canceled && this.queueHandoffs.has(next.id)) return withdraw();
         this.queueHandoffs.delete(next.id);
         this.queues[state.sessionId] = (this.queues[state.sessionId] ?? []).map((entry) =>
           entry.id === next.id
@@ -10072,6 +10117,7 @@ export class PanelProvider implements vscode.Disposable {
             : entry,
         );
         void this.post({ type: 'usage', usage: this.usagePayload() });
+        return undefined;
       });
   }
 
@@ -10939,7 +10985,7 @@ export class PanelProvider implements vscode.Disposable {
               });
         if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
           void vscode.window.showInformationMessage(
-            'Arc: the waiting queue cannot retain this prompt. Drop a waiting prompt or shorten this one.',
+            'Arc: the queue cannot keep this compaction. Cancel a waiting compaction or drop a waiting prompt.',
           );
           void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
           return;
@@ -10963,7 +11009,7 @@ export class PanelProvider implements vscode.Disposable {
       } else {
         this.holdDraft(state.sessionId, '');
         this.answerOpenAsks(state.sessionId, compaction);
-        this.startCompaction(state, null, true);
+        this.startCompaction(state, null, true, text);
       }
       return;
     }
@@ -11095,8 +11141,8 @@ export class PanelProvider implements vscode.Disposable {
   ): void {
     if (this.contextSource) this.invalidateContext(state.sessionId);
     // Recognize control commands before assembling ordinary prompt text and comments.
-    if (compactSubmission(state.agent, text) && !queued) {
-      this.startCompaction(state, queued, true);
+    if (readerCompactSubmission(state.agent, text) && !queued) {
+      this.startCompaction(state, queued, true, text);
       return;
     }
     if (clearSubmission(state.agent, text) && !queued) {
@@ -11381,7 +11427,7 @@ export class PanelProvider implements vscode.Disposable {
       });
       if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue cannot retain this compaction request. Drop a waiting prompt and try again.',
+          'Arc: the queue cannot keep this compaction. Cancel a waiting compaction or drop a waiting prompt.',
         );
         return;
       }
@@ -11436,42 +11482,100 @@ export class PanelProvider implements vscode.Disposable {
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  // `prompted` marks a compaction the reader typed in the Prompt box. It is recorded once the agent accepts it.
-  private startCompaction(state: ComposerState, queued: QueuedSubmission | null = null, prompted = false): void {
-    this.onReaderDirected?.(state.sessionId);
-    if (this.contextSource) this.invalidateContext(state.sessionId);
-    // Create an empty live compaction card before agent delivery.
-    const pressed = this.noteLive(state, 'compact', '');
-    // Settle the compaction card from delivery status, retaining failures for the reader.
-    const settle = (delivery: PromptDelivery): void => {
-      if (queued) {
-        const held = this.queues[state.sessionId] ?? [];
-        this.queues[state.sessionId] = delivery.delivered
-          ? queueWithout(held, queued.id)
-          : held.map((entry) =>
+  private async settleQueuedCompaction(
+    session: string,
+    queued: QueuedSubmission,
+    delivery: CompactionDelivery,
+  ): Promise<void> {
+    const held = this.queues[session] ?? [];
+    const reason =
+      delivery.outcome === 'unknown'
+        ? UNKNOWN_COMPACTION_OUTCOME
+        : delivery.reason || 'The agent did not accept this compaction request.';
+    const recover = (entries: readonly QueuedSubmission[], reason: string) =>
+      queued.delivery.phase === 'source-delivery'
+        ? queueSourceFailed(entries, queued.id, reason)
+        : queued.delivery.phase === 'successor-delivery'
+          ? queueSuccessorFailed(entries, queued.id, reason)
+          : entries.map((entry) =>
               entry.id === queued.id
-                ? { ...entry, reason: delivery.reason || 'The agent did not accept this compaction request.' }
+                ? { ...entry, reason, delivery: { phase: 'recovery' as const, owner: session, reason } }
                 : entry,
             );
-        if (!this.queues[state.sessionId].length) {
-          delete this.queues[state.sessionId];
-        }
-        void this.writeDrafts();
-      }
-      if (delivery.delivered && delivery.turnId !== undefined) {
-        this.recordDeliveredPromptTurn(state.sessionId, delivery.turnId);
-      }
-      if (prompted && delivery.delivered) this.notePrompted(state.sessionId);
-      if (queued && !delivery.delivered) {
-        this.forgetLivePress(state.sessionId, pressed);
-        this.queueHandoffs.delete(queued.id);
+    const next =
+      delivery.delivered || delivery.outcome === 'canceled'
+        ? queueAfterAcceptedRecovery(queueWithout(held, queued.id), queued)
+        : recover(held, reason);
+    if (next.length) this.queues[session] = next;
+    else delete this.queues[session];
+    try {
+      await this.writeDrafts();
+    } catch (error) {
+      if (error instanceof ReadPublicationError) return;
+      const before = new Map(held.map((entry) => [entry.id, entry]));
+      const after = new Set(next);
+      const remaining = queueWithout(this.queues[session] ?? [], queued.id).map((entry) =>
+        after.has(entry) ? (before.get(entry.id) ?? entry) : entry,
+      );
+      this.queues[session] = recover([queued, ...remaining], 'Arc did not save the waiting queue.');
+    }
+  }
+
+  // `prompted` marks a compaction the reader typed in the Prompt box. It is recorded once the agent accepts it.
+  private startCompaction(
+    state: ComposerState,
+    queued: QueuedSubmission | null = null,
+    prompted = false,
+    text = compactCommand(state.agent),
+  ): void {
+    const session = state.sessionId;
+    this.onReaderDirected?.(session);
+    if (this.contextSource) this.invalidateContext(session);
+    // Create an empty live compaction card before agent delivery.
+    const pressed = this.noteLive(state, 'compact', '');
+    const controller = new AbortController();
+    const active = { at: pressed, controller, cancelable: state.agent === 'claude', ending: false };
+    (this.readerCompactions ??= new Map()).set(session, active);
+    this.updateReaderCompaction(session, pressed, active.cancelable ? 'running' : undefined);
+    const reader: ReaderCompaction = {
+      signal: controller.signal,
+      enableCancel: () => {
+        if (active.cancelable || this.readerCompactions?.get(session) !== active) return;
+        active.cancelable = true;
+        this.updateReaderCompaction(session, pressed, 'running');
+      },
+      ending: () => {
+        if (active.ending || this.readerCompactions?.get(session) !== active) return;
+        active.ending = true;
+        if (!controller.signal.aborted) this.updateReaderCompaction(session, pressed, 'ending');
+      },
+      unknown: () => {
+        if (this.readerCompactions?.get(session)?.at === pressed)
+          this.updateReaderCompaction(session, pressed, 'unknown');
+      },
+    };
+    // Settle the compaction card from delivery status, retaining failures for the reader.
+    const settle = async (delivery: CompactionDelivery): Promise<void> => {
+      this.invalidateContext(session);
+      this.refreshFrom('compact');
+      if (queued) await this.settleQueuedCompaction(session, queued, delivery);
+      if (prompted && delivery.delivered) this.notePrompted(session);
+      if (delivery.outcome === 'canceled' || delivery.outcome === 'unknown') {
+        this.updateReaderCompaction(session, pressed, delivery.outcome, Date.now());
+      } else if (delivery.outcome === 'completed' || (queued && !delivery.delivered)) {
+        this.forgetLivePress(session, pressed);
         void this.post({ type: 'usage', usage: this.usagePayload() });
       } else {
-        this.livePressAnswered(state.sessionId, pressed, delivery);
+        this.updateReaderCompaction(session, pressed, undefined);
+        this.livePressAnswered(session, pressed, delivery);
       }
     };
     void Promise.resolve()
-      .then(() => this.onCompact?.(state.agent, state.sessionId, this.cwdForSession(state.agent, state.sessionId)))
+      .then(() =>
+        reader.signal.aborted
+          ? { delivered: false, reason: '', outcome: 'canceled' as const }
+          : this.onCompact?.(state.agent, session, this.cwdForSession(state.agent, session), reader, text),
+      )
       .then(
         (answer) =>
           settle(
@@ -11487,11 +11591,41 @@ export class PanelProvider implements vscode.Disposable {
           }),
       )
       .finally(() => {
-        if (queued) {
-          this.queueHandoffs.delete(queued.id);
-        }
-      });
+        this.readerCompactions?.delete(session);
+        if (queued) this.queueHandoffs.delete(queued.id);
+        this.flushQueue(session);
+      })
+      .catch(() => {});
+  }
+
+  private updateReaderCompaction(
+    session: string,
+    at: number,
+    compaction: LivePress['compaction'],
+    compactionEndedAt?: number,
+  ): void {
+    if (!this.live[session]) return;
+    this.live[session] = this.live[session].map((press) =>
+      press.at === at
+        ? { ...press, compaction, compactionEndedAt, ...(compactionEndedAt === undefined ? {} : { completed: true }) }
+        : press,
+    );
     void this.post({ type: 'usage', usage: this.usagePayload() });
+  }
+
+  private cancelCompaction(session: string, at?: number): boolean {
+    const active = this.readerCompactions?.get(session);
+    if (!active?.cancelable || (at !== undefined && active.at !== at)) return false;
+    if (
+      !active.ending &&
+      !active.controller.signal.aborted &&
+      (this.newestCompactionBySession?.get(session)?.at ?? 0) < active.at
+    ) {
+      active.controller.abort();
+      this.onReaderAction?.(session, false, null);
+      this.updateReaderCompaction(session, active.at, 'canceling');
+    }
+    return true;
   }
 
   private finishClearSettlement(settlement: ClearSettlement): void {
@@ -11626,6 +11760,11 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private dequeue(id: string, session: string): void {
+    const handoff = this.waitingCompactionHandoffs?.get(id);
+    if (handoff?.session === session) {
+      handoff.canceled = true;
+      return;
+    }
     const state = this.composerStateFor(session);
     if (!state) {
       return;
@@ -22807,6 +22946,9 @@ export class PanelProvider implements vscode.Disposable {
         compact: (msg) => {
           this.compact(msg.session);
         },
+        cancelCompaction: (msg) => {
+          this.cancelCompaction(msg.session, msg.at);
+        },
         dismissLive: (msg) => {
           this.dismissLive(msg.session, msg.kind);
         },
@@ -22814,6 +22956,8 @@ export class PanelProvider implements vscode.Disposable {
           this.restoreLive(msg.session, msg.kind);
         },
         stopTurn: (msg) => {
+          if (this.cancelCompaction(msg.session)) return;
+          this.onReaderAction?.(msg.session, false, null);
           // Stop the session named by the message, independent of the current panel selection.
           const aimed = this.stateFor(msg.session) ?? this.composerStateFor(msg.session, host.webview);
           if (aimed) {

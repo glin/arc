@@ -29,6 +29,49 @@ import { SUBMITTED_PROMPT_CHARS } from './state.ts';
 import { usageBar } from '../usageview.ts';
 import { normalizeContext } from '../domain/context-detail.ts';
 
+test('Stop, Escape and the live card cancel the same compaction without editing the draft', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser installed');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml(), 'dark'));
+    const payload = renderPayload();
+    const at = Date.now() - 1000;
+    const view = composerView(
+      {
+        ...COMPOSER,
+        draft: 'Keep this draft',
+        onScreen: 'Keep this draft',
+        live: [{ ...LIVE_PRESS, kind: 'compact', text: '', at, compaction: 'running' }],
+      },
+      Date.now(),
+    );
+    assert.ok(view);
+    payload.usage = usageWith(payload, view);
+    await post(page, payload);
+    const prompt = page.locator('#prompt');
+    const readActions = () =>
+      page.evaluate('window.__posted.filter(m => m.type === "cancelCompaction" || m.type === "stopTurn")');
+    const cancel = { type: 'cancelCompaction', session: 's1', at };
+    await prompt.press('Escape');
+    assert.deepEqual(await readActions(), [cancel]);
+    await page.locator('[data-control="stop"]').click();
+    await page.locator(`[data-control="cancelCompaction:${at}"]`).press('Enter');
+    assert.deepEqual(await readActions(), [cancel, cancel, cancel]);
+    assert.equal(await prompt.inputValue(), 'Keep this draft');
+    await prompt.press('Enter');
+    await page.waitForFunction(() =>
+      (window as any).__posted.some((message: { type: string }) => message.type === 'sendPrompt'),
+    );
+    assert.deepEqual(await readActions(), [cancel, cancel, cancel]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test(
   'Messages disclosure keeps native keyboard behavior, focus and expansion through context updates',
   { timeout: 60_000 },

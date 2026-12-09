@@ -14,7 +14,9 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 ## Compaction and reset
 
-Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. A queued `/compact` with comment claims or files uses ordinary prompt delivery to retain that payload. Codex rejects `turn/start` during native compaction, so new prompts wait locally too.
+Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Codex also rejects `turn/start` during other native compactions.
+
+A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Drop. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Drop. A compaction with uncertain delivery stays in the queue for recovery and offers Drop. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
 
 Clear starts no turn and draws no temporary card on success. Codex `/new` uses the same transition and passes its optional name to the successor. Before resetting, the queue owns the command's files and comment claims. Arc captures unclaimed comments from the source session immediately before it sends the control request. These commands never become model input.
 
@@ -24,7 +26,7 @@ If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source
 
 Reload converts an in-flight reset to unknown and starts no work. A recorded successor retains ownership through refusal, failure, Edit, Drop, and reload. Stale panel submissions follow that successor until the panel paints it. Afterward the source is independently selectable.
 
-To queue a submission during Codex compaction, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
+To queue a submission, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
 
 Persist an attempt before crossing the agent boundary. Reload converts active attempts to recovery and never resubmits them automatically because the agent can already have received them. Edit explicitly retries. Reset-recovery edits retain a hidden durable barrier until the edited draft is accepted. [Attachments](prompt-attachments.md#storage-and-acceptance) owns staged-file lifetime.
 
@@ -38,7 +40,7 @@ Deferred agent messages share the queue but carry no comments or files and chang
 
 Prompt cards leave only when an accepted selected window contains their recorded turn or the CLI answers a command without a turn. Stale, aborted, and superseded reads must retain streamed responses. Unknown-delivery explanations must not suggest retrying because receipt remains uncertain.
 
-Manual compaction is running work. Only prompts accepted behind it say they are waiting for earlier work. Failed compaction retains its cause until Dismiss. Unfailed compaction cards expire after five minutes only while idle. Running controls retain their cards past that limit.
+Failed compaction retains its cause until Dismiss. Running controls retain their cards past the idle expiry. [Canceling a reader compaction](session-compaction.md#canceling-a-reader-compaction) describes the canceled card.
 
 Accepting Codex writer-lock recovery moves the continuation prompt to the server's forked session. Declining retains the source failure.
 

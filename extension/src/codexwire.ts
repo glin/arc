@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { readTailLines } from './apierrorresume';
 import { canonicalServiceTier, isServiceTier, type RequestedServiceTier, type ServiceTier } from './launchpolicy';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
 import type { ListedModel } from './domain/model-catalog';
@@ -46,6 +48,9 @@ import {
   CodexEffectiveMode,
   GuardedAttempt,
   normalizeAgentPrompt,
+  CompactionFailed,
+  type CompactionOutcome,
+  type ReaderCompaction,
 } from './agentwire';
 import {
   QuestionReply,
@@ -172,6 +177,8 @@ interface ActiveTurn {
 // compaction drops an unbound reader receipt and is still written. Lost identity withholds attribution
 // until the thread changes. Deferred and already-bound receipts stay retained.
 const UNANSWERED_COMPACTIONS = 8;
+const COMPACTION_TRACE_BYTES = 64 * 1024;
+const COMPACTION_TRACE_RETRIES = [25, 100, 400];
 
 interface PendingCompaction {
   requestId: number | null;
@@ -182,9 +189,17 @@ interface PendingCompaction {
   started: Promise<string>;
   resolveStarted(turnId: string): void;
   rejectStarted(error: Error): void;
-  finished: Promise<void>;
-  resolveFinished(): void;
+  finished: Promise<CompactionOutcome>;
+  resolveFinished(outcome: CompactionOutcome): void;
   rejectFinished(error: Error): void;
+  reader?: ReaderCompaction;
+  traceId?: string;
+  traceRetry?: ReturnType<typeof setTimeout>;
+  traceReads?: number;
+  startRefused?: true;
+  replacementInstalled: boolean;
+  interrupt?: Promise<boolean>;
+  cancelDeadline?: ReturnType<typeof setTimeout>;
 }
 
 interface McpStartup {
@@ -383,6 +398,7 @@ export class CodexWire {
   private nextId = 0;
   private closed = false;
   private thread: string | null = null;
+  private rolloutPath: string | null = null;
   // The mode Codex resolved from command-line flags, project configuration, user
   // configuration, and folder trust. This is separate from `approval`, which exists only
   // after the reader picks an override that must ride a later turn.
@@ -405,6 +421,7 @@ export class CodexWire {
     threadId: string;
     turnId: string | null;
     deferred: boolean;
+    traceId?: string;
   }[] = [];
   private compactions = 0;
   private lostCompactionIdentity = false;
@@ -518,6 +535,7 @@ export class CodexWire {
   // Limits applied-default reads to server versions that pass `codexDefaultsQualified`.
   private defaultsQualified = false;
   private tierReadingQualified = false;
+  private compactionCancelQualified = false;
 
   async initialize(): Promise<Json> {
     const result = await this.request('initialize', {
@@ -537,6 +555,7 @@ export class CodexWire {
       CODEX_DEFAULTS_REFUSED,
       CODEX_TIER_READING_FLOOR,
     );
+    this.compactionCancelQualified = codexDefaultsQualified(str(result.userAgent), [], CODEX_COMPACTION_CANCEL_FLOOR);
     this.notify('initialized', {});
     return result;
   }
@@ -1030,8 +1049,17 @@ export class CodexWire {
   // Its response acknowledges startup. Turn notifications settle completion and report failures.
   // The pending operation keeps the session busy until completion.
   // Only deferred delivery passes beforeWrite, so its presence marks the request's receipt as deferred.
-  async compact(beforeWrite?: () => void): Promise<void> {
-    if (this.sessionSkills) await this.skillWorkReady();
+  async compact(beforeWrite?: () => void, reader?: ReaderCompaction): Promise<CompactionOutcome | void> {
+    if (!this.compactionCancelQualified) reader = undefined;
+    reader?.enableCancel?.();
+    if (reader?.signal.aborted) return 'canceled';
+    try {
+      if (this.sessionSkills) await this.skillWorkReady();
+    } catch (error) {
+      if (reader?.signal.aborted) return 'canceled';
+      throw error;
+    }
+    if (reader?.signal.aborted) return 'canceled';
     if (!this.thread) {
       throw new Error('no Codex session has been started yet');
     }
@@ -1047,6 +1075,8 @@ export class CodexWire {
       this.lostCompactionIdentity = true;
     }
     const pending = this.pendingCompaction(this.thread);
+    pending.reader = reader;
+    if (reader) pending.traceId = randomBytes(16).toString('hex');
     this.compaction = pending;
     try {
       beforeWrite?.();
@@ -1062,42 +1092,74 @@ export class CodexWire {
           text: '/compact',
         },
       });
-      await this.request('thread/compact/start', { threadId: this.thread }, (id) => {
-        pending.requestId = id;
-      }).catch((error: unknown) => {
-        if (error instanceof RequestRefused)
+      if (reader?.signal.aborted) {
+        this.compaction = null;
+        return 'canceled';
+      }
+      const accepted = this.request(
+        'thread/compact/start',
+        { threadId: this.thread },
+        (id) => {
+          pending.requestId = id;
+        },
+        undefined,
+        undefined,
+        false,
+        pending.traceId ? `00-${pending.traceId}-${randomBytes(8).toString('hex')}-00` : undefined,
+      ).then(
+        () => {
+          if (reader && this.compaction !== pending) return;
           this.emit({
             kind: 'native',
             event: {
               kind: 'compact',
               provider: 'codex',
               sessionId: pending.threadId,
-              turnId: null,
+              turnId: pending.turnId,
               generation: pending.generation,
-              evidence: { error: error.message },
-              stage: 'refused',
+              evidence: {},
+              stage: 'accepted',
             },
           });
-        throw error;
-      });
-      this.emit({
-        kind: 'native',
-        event: {
-          kind: 'compact',
-          provider: 'codex',
-          sessionId: pending.threadId,
-          turnId: pending.turnId,
-          generation: pending.generation,
-          evidence: {},
-          stage: 'accepted',
         },
-      });
+        (error: unknown) => {
+          if (error instanceof RequestRefused) {
+            this.emit({
+              kind: 'native',
+              event: {
+                kind: 'compact',
+                provider: 'codex',
+                sessionId: pending.threadId,
+                turnId: pending.turnId,
+                generation: pending.generation,
+                evidence: { error: error.message },
+                stage: 'refused',
+              },
+            });
+            if (reader && pending.turnId !== null) {
+              reader.unknown();
+              return;
+            }
+            if (reader) throw new CompactionFailed(error.message);
+          }
+          if (reader && error instanceof NoAnswer) {
+            this.bindReaderCompaction();
+            if (pending.turnId !== null) return;
+          }
+          throw error;
+        },
+      );
+      if (reader) {
+        const outcome = await Promise.race([accepted.then(() => null), pending.finished]);
+        if (outcome) return outcome;
+      } else await accepted;
       const timer = setTimeout(() => {
         if (pending.turnId === null) pending.rejectFinished(new NoAnswer('the agent did not finish compaction'));
       }, this.deadlineMs);
       if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
       try {
-        await pending.finished;
+        const outcome = await pending.finished;
+        if (reader) return outcome;
       } finally {
         clearTimeout(timer);
       }
@@ -1111,12 +1173,14 @@ export class CodexWire {
             threadId: pending.threadId,
             turnId: pending.turnId,
             deferred,
+            traceId: pending.traceId,
           });
         else this.lostCompactionIdentity = true;
       }
       if (this.compaction === pending) {
         this.failCompaction(pending, error as Error);
       }
+      if (reader && error instanceof NoAnswer) return 'unknown';
       throw error;
     }
   }
@@ -1401,6 +1465,35 @@ export class CodexWire {
     await this.request('turn/interrupt', { threadId: pending.threadId, turnId });
   }
 
+  cancelCompaction(reader: ReaderCompaction): void {
+    const pending = this.compaction;
+    if (pending?.reader !== reader || pending.replacementInstalled || pending.interrupt) return;
+    if (pending.turnId) this.interruptCompaction(pending);
+    // startCompactionTurn sends the interrupt when a turn ID is still pending.
+  }
+
+  private interruptCompaction(pending: PendingCompaction): void {
+    if (
+      this.compaction !== pending ||
+      !pending.turnId ||
+      pending.startRefused ||
+      pending.replacementInstalled ||
+      pending.interrupt
+    )
+      return;
+    pending.interrupt = this.request('turn/interrupt', { threadId: pending.threadId, turnId: pending.turnId }).then(
+      () => true,
+      () => {
+        if (!pending.replacementInstalled) pending.reader?.unknown();
+        return false;
+      },
+    );
+    pending.cancelDeadline = setTimeout(() => {
+      if (!pending.replacementInstalled) pending.reader?.unknown();
+    }, this.deadlineMs);
+    pending.cancelDeadline.unref?.();
+  }
+
   private usageDiscovery: Promise<CodexUsageAccount> | null = null;
 
   usageAccount(rediscover = false, refreshToken = false): Promise<CodexUsageAccount> {
@@ -1676,6 +1769,7 @@ export class CodexWire {
         : null;
     const previous = this.thread;
     this.thread = id;
+    this.rolloutPath = str(thread?.path) ?? (previous === id ? this.rolloutPath : null);
     // The wire ignores another thread's turns, so that thread's receipts can never end.
     this.unanswered = this.unanswered.filter((receipt) => receipt.threadId === id);
     if (previous !== id) {
@@ -1956,6 +2050,8 @@ export class CodexWire {
           this.seeTurn(turnId);
           this.runningRootTurns.add(turnId);
         }
+        this.bindReaderCompaction();
+        this.retryReaderCompactionTrace();
         this.startCompactionTurn(params);
         return;
       }
@@ -2027,14 +2123,17 @@ export class CodexWire {
       }
       case 'turn/completed':
         {
+          this.bindReaderCompaction(this.rootTurn(params));
           this.nativeEnding(params);
           this.endRootTurn(params);
           this.endAsyncAskTurn(params);
           const outcome = turnOutcome(obj(params.turn));
-          if (this.finishCompaction(params, outcome)) {
+          const compaction = this.finishCompaction(params, outcome);
+          if (compaction) {
             this.emit({
               kind: 'turnEnd',
               outcome,
+              ...(compaction.reader ? { readerCompaction: true as const } : {}),
               nativeTurnId: str(obj(params.turn)?.id) ?? str(params.turnId) ?? undefined,
             });
             return;
@@ -2050,6 +2149,7 @@ export class CodexWire {
         return;
       case 'turn/failed':
         {
+          this.bindReaderCompaction(this.rootTurn(params));
           this.nativeEnding(params, true);
           this.endRootTurn(params);
           this.endAsyncAskTurn(params);
@@ -2060,10 +2160,12 @@ export class CodexWire {
             turns: null,
             deniedTools: [],
           };
-          if (this.finishCompaction(params, outcome)) {
+          const compaction = this.finishCompaction(params, outcome);
+          if (compaction) {
             this.emit({
               kind: 'turnEnd',
               outcome,
+              ...(compaction.reader ? { readerCompaction: true as const } : {}),
               nativeTurnId: str(obj(params.turn)?.id) ?? str(params.turnId) ?? undefined,
             });
             return;
@@ -2101,13 +2203,13 @@ export class CodexWire {
   private pendingCompaction(threadId: string): PendingCompaction {
     let resolveStarted!: (turnId: string) => void;
     let rejectStarted!: (error: Error) => void;
-    let resolveFinished!: () => void;
+    let resolveFinished!: (outcome: CompactionOutcome) => void;
     let rejectFinished!: (error: Error) => void;
     const started = new Promise<string>((resolve, reject) => {
       resolveStarted = resolve;
       rejectStarted = reject;
     });
-    const finished = new Promise<void>((resolve, reject) => {
+    const finished = new Promise<CompactionOutcome>((resolve, reject) => {
       resolveFinished = resolve;
       rejectFinished = reject;
     });
@@ -2125,6 +2227,7 @@ export class CodexWire {
       finished,
       resolveFinished,
       rejectFinished,
+      replacementInstalled: false,
     };
   }
 
@@ -2164,6 +2267,11 @@ export class CodexWire {
         else items.add(toolId);
         if (items.size) this.activeCompactionItems.set(turnId, items);
         else this.activeCompactionItems.delete(turnId);
+      }
+      this.bindReaderCompaction(completed ? turnId : null);
+      if (completed && this.compaction?.turnId === turnId && this.compaction.threadId === sessionId) {
+        this.compaction.replacementInstalled = true;
+        this.compaction.reader?.ending();
       }
       const generation = this.compactionTurn(turnId);
       this.emit({
@@ -2216,7 +2324,7 @@ export class CodexWire {
     if (candidates > 1 || (candidates > 0 && this.runningRootTurns.size > 1)) this.ambiguousCompaction = true;
     if (this.lostCompactionIdentity || this.ambiguousCompaction || this.turns.length > 0) return;
     const late = unbound[0];
-    if (late && candidates === 1) {
+    if (late && !late.traceId && candidates === 1) {
       const turnId = str(obj(params.turn)?.id) ?? str(params.turnId);
       if (str(params.threadId) !== late.threadId || !turnId) return;
       late.turnId = turnId;
@@ -2235,7 +2343,7 @@ export class CodexWire {
       });
       return;
     }
-    if (!pending || pending.turnId) {
+    if (!pending || pending.reader || pending.turnId) {
       return;
     }
     const threadId = str(params.threadId);
@@ -2260,30 +2368,112 @@ export class CodexWire {
     pending.resolveStarted(turnId);
   }
 
-  private finishCompaction(params: Json, outcome: TurnOutcome): boolean {
-    if (str(params.threadId) !== this.thread) return false;
+  // The start reply contains no turn ID. Codex saves the request's trace ID on its task start.
+  private bindReaderCompaction(ending: string | null = null): void {
+    const pending = this.compaction;
+    const active = pending?.requestId != null && pending.turnId === null ? pending.traceId : undefined;
+    const late = this.unanswered.filter((receipt) => receipt.traceId && receipt.turnId === null);
+    if ((!active && !late.length) || !this.rolloutPath || !this.runningRootTurns.size) return;
+    let lines: string[];
+    try {
+      lines = readTailLines(this.rolloutPath, COMPACTION_TRACE_BYTES).lines;
+    } catch {
+      return;
+    }
+    for (const line of lines) {
+      if (!line.includes('"trace_id"') || !(line.includes('task_started') || line.includes('turn_started'))) continue;
+      let record: Json | null;
+      try {
+        record = obj(JSON.parse(line));
+      } catch {
+        continue;
+      }
+      if (record?.type !== 'event_msg') continue;
+      const evidence = obj(record.payload);
+      if (evidence?.type !== 'task_started' && evidence?.type !== 'turn_started') continue;
+      const trace = str(evidence.trace_id);
+      const turnId = str(evidence.turn_id);
+      if (!trace || !turnId || !this.runningRootTurns.has(turnId) || this.compactionTurn(turnId) !== null) continue;
+      const owner = trace === active ? pending : late.find((receipt) => receipt.traceId === trace);
+      if (!owner || owner.threadId !== this.thread || owner.turnId !== null) continue;
+      owner.turnId = turnId;
+      if (pending && owner === pending) {
+        clearTimeout(pending.traceRetry);
+        pending.replacementInstalled =
+          this.runningCompactionTurns.has(turnId) && !this.activeCompactionItems.has(turnId);
+        pending.resolveStarted(turnId);
+        if (pending.replacementInstalled || turnId === ending) pending.reader?.ending();
+      }
+      this.runningCompactionTurns.add(turnId);
+      this.emit({
+        kind: 'native',
+        event: {
+          kind: 'compact',
+          provider: 'codex',
+          sessionId: owner.threadId,
+          turnId,
+          generation: owner.generation,
+          evidence,
+          stage: 'turnStart',
+        },
+      });
+      if (pending && owner === pending && turnId !== ending && pending.reader?.signal.aborted)
+        this.interruptCompaction(pending);
+    }
+  }
+
+  private retryReaderCompactionTrace(): void {
+    const pending = this.compaction;
+    if (!pending?.traceId || pending.turnId || pending.traceRetry || !this.rolloutPath) return;
+    const reads = pending.traceReads ?? 0;
+    const delay = COMPACTION_TRACE_RETRIES[reads];
+    if (delay === undefined) return;
+    pending.traceReads = reads + 1;
+    pending.traceRetry = setTimeout(() => {
+      pending.traceRetry = undefined;
+      this.bindReaderCompaction();
+      this.retryReaderCompactionTrace();
+    }, delay);
+    pending.traceRetry.unref?.();
+  }
+
+  private finishCompaction(params: Json, outcome: TurnOutcome): PendingCompaction | null {
+    if (str(params.threadId) !== this.thread) return null;
     // The late turn of an unanswered compaction ends its receipt and never settles a later compaction.
     const ended = str(obj(params.turn)?.id) ?? str(params.turnId);
     if (ended && this.unanswered.some((receipt) => receipt.turnId === ended)) {
       this.unanswered = this.unanswered.filter((receipt) => receipt.turnId !== ended);
       if (!this.unanswered.length && !this.compaction && !this.runningRootTurns.size) this.ambiguousCompaction = false;
-      return false;
+      return null;
     }
     const pending = this.compaction;
     if (!pending) {
-      return false;
+      return null;
     }
     const threadId = str(params.threadId);
     if (threadId && threadId !== pending.threadId) {
-      return false;
+      return null;
     }
     const turnId = str(obj(params.turn)?.id) ?? str(params.turnId);
     if (!turnId || pending.turnId !== turnId) {
-      return false;
+      return null;
     }
     this.compaction = null;
-    if (outcome.status === 'ok') {
-      pending.resolveFinished();
+    pending.reader?.ending();
+    clearTimeout(pending.cancelDeadline);
+    clearTimeout(pending.traceRetry);
+    if (pending.startRefused) {
+      pending.resolveFinished('unknown');
+    } else if (outcome.status === 'ok' || (pending.reader && pending.replacementInstalled)) {
+      pending.resolveFinished('completed');
+    } else if (pending.interrupt) {
+      void pending.interrupt.then((accepted) =>
+        pending.resolveFinished(
+          accepted && !pending.startRefused && outcome.status === 'interrupted' ? 'canceled' : 'unknown',
+        ),
+      );
+    } else if (pending.reader?.signal.aborted) {
+      pending.resolveFinished('unknown');
     } else {
       // Use the server's reason when present. An interrupted compaction has a fallback message.
       // Other failures keep an empty reason so the panel can report that none was supplied.
@@ -2293,10 +2483,12 @@ export class CodexWire {
         pending.rejectFinished(new Error(outcome.text));
       }
     }
-    return true;
+    return pending;
   }
 
   private failCompaction(pending: PendingCompaction, error: Error): void {
+    clearTimeout(pending.cancelDeadline);
+    clearTimeout(pending.traceRetry);
     if (this.compaction === pending) {
       this.compaction = null;
     }
@@ -2527,10 +2719,15 @@ export class CodexWire {
   }
 
   private settle(id: number, message: Json): void {
+    const failure = obj(message.error);
+    const pending = this.compaction;
+    const refusedCompaction = failure && pending?.requestId === id && pending.reader ? pending : null;
+    // A native turn ending can follow the refusal in the same stdout chunk.
+    if (refusedCompaction) refusedCompaction.startRefused = true;
     const waiting = this.take(id);
     if (!waiting) {
       const receipt = this.unanswered.find((entry) => entry.requestId === id);
-      const failure = obj(message.error);
+      if (refusedCompaction?.turnId) refusedCompaction.reader?.unknown();
       if (receipt && failure) {
         // A refusal cannot remove a turn the server already reported as running.
         if (receipt.turnId === null) this.unanswered = this.unanswered.filter((entry) => entry !== receipt);
@@ -2551,7 +2748,6 @@ export class CodexWire {
       }
       return;
     }
-    const failure = obj(message.error);
     if (failure) {
       waiting.reject(
         new RequestRefused(str(failure.message) ?? 'the agent refused the request', failure.code, failure.data),
@@ -2568,6 +2764,7 @@ export class CodexWire {
     writeAttempted?: () => void,
     deadlineMs = this.deadlineMs,
     strictResult = false,
+    traceparent?: string,
   ): Promise<Json> {
     if (this.closed) {
       return Promise.reject(new Error('the agent is no longer running'));
@@ -2590,7 +2787,7 @@ export class CodexWire {
         if (this.closed) throw new Error('the agent is no longer running');
         writeAttempted?.();
         if (this.closed) throw new Error('the agent is no longer running');
-        this.write({ id, method, params });
+        this.write({ id, method, params, ...(traceparent ? { trace: { traceparent } } : {}) });
       } catch (error) {
         this.take(id)?.reject(error as Error);
       }
@@ -2801,6 +2998,10 @@ const CODEX_DEFAULTS_FLOOR = parseVersion('0.159.2')!;
 // From this Codex version, Arc reads thread replies and the `service_tier` and `models.newThread.serviceTier` settings
 // as the speed a new thread applies.
 const CODEX_TIER_READING_FLOOR = parseVersion('0.167.0')!;
+
+// Codex 0.166.0 first propagates request trace IDs to the rollout with trace export disabled.
+// https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/otel_reloader.rs#L19-L43
+const CODEX_COMPACTION_CANCEL_FLOOR = parseVersion('0.166.0')!;
 
 // Codex versions at or above the floor whose replies misdescribe the applied defaults.
 // `last` is the last refused version. A range without `last` refuses every later release,

@@ -951,7 +951,7 @@ export interface ComposerLive {
   // The operation's state. Card wording and response tone are supplied separately.
   state: LiveState;
   // The response state supplies the card's tone and glyph.
-  tone: 'running' | 'failed' | 'done' | 'interrupted';
+  tone: 'running' | 'failed' | 'done' | 'interrupted' | 'unknown';
   // The header uses the turn card's time, elapsed duration, agent, and model fields
   // so its recorded replacement keeps the same presentation.
   relative: string;
@@ -985,6 +985,7 @@ export interface ComposerLive {
   restoreLabel: string;
   restoreName: string;
   restoreControl: string;
+  cancelCompaction?: true;
   // Why the handoff failed, in stable reader-facing words. The extension maps protocol
   // errors before they reach this card, so a server's JSON-RPC vocabulary is not UI text.
   reason: string;
@@ -1002,7 +1003,7 @@ export interface ComposerBox {
   heightHint: string;
   heightHintDetail: string;
   // Send submits available prompt content. During active work with no prompt text
-  // or files, the same control becomes Stop.
+  // or files, the same control becomes Stop. A reader compaction also shows Stop with a draft.
   actionLabel: string;
   actionName: string;
   actionControl: string;
@@ -1011,6 +1012,7 @@ export interface ComposerBox {
   // False when there is nothing to send or the current operation cannot accept it. A Stop
   // remains enabled because stopping a turn needs no draft.
   actionEnabled: boolean;
+  cancelCompactionAt?: number;
 }
 
 // The prompt box item shown while the session's Remote Control is connected. It is not a pick: it
@@ -1225,9 +1227,14 @@ export function compactSubmission(agent: string, text: string): boolean {
   return Boolean(command) && text.trim().toLowerCase() === command.toLowerCase();
 }
 
-// Queue an exact compaction command while the session runs. Otherwise, compact immediately.
+// Claude also accepts instructions after the command.
+export function readerCompactSubmission(agent: string, text: string): boolean {
+  return compactSubmission(agent, text) || (agent === 'claude' && /^\/compact\s+\S/i.test(text.trim()));
+}
+
+// Queue a compaction command while the session runs. Otherwise, compact immediately.
 export function compactAction(agent: string, text: string, running: boolean): 'compact' | 'queue' | null {
-  if (!compactSubmission(agent, text)) {
+  if (!readerCompactSubmission(agent, text)) {
     return null;
   }
   return running ? 'queue' : 'compact';
@@ -2759,25 +2766,28 @@ export function turnEndCompletesEveryPrompt(agent: string): boolean {
 // A submission sends immediately, enters the queue, or does nothing.
 export type SendMeaning = 'send' | 'queue' | 'nothing';
 
+function codexControlRunning(state: ComposerState): boolean {
+  return state.agent === 'codex' && state.live.some(controlRunning);
+}
+
 export function sendAction(state: ComposerState): SendMeaning {
   const typed = state.onScreen.trim();
   // The host runs Remote Control and Fast toggles at once, beside running work and the queue.
   if (remoteControlRequest(state.agent, typed) !== null || fastRequest(state.agent, typed) !== null) return 'send';
-  // Codex compaction and clear controls hold new submissions in the panel queue.
-  const compacting =
-    state.agent === 'codex' &&
-    state.live.some((press) => (press.kind === 'compact' || press.kind === 'clear') && !press.failed);
+  // Both providers hold new submissions during reader compaction.
+  const manual = readerCompactionPress(state.live);
+  // Codex also holds input during other compactions and clear.
+  const compacting = codexControlRunning(state);
   // A running agent takes a prompt mid-turn only when the local queue is empty, so the queue stays first in, first out.
   // A Claude answer to an open request joins the running turn, which comes before any queued record.
   const answersOpenRequest =
     state.agent === 'claude' && Boolean(state.asks?.some((ask) => ask.kind !== 'question' || !ask.recovery));
   const takesNow =
     !state.clearing &&
+    !manual &&
+    !compacting &&
     ((!state.running && !state.queued.length) ||
-      (state.running &&
-        takesMidTurnPrompt(state.agent) &&
-        !compacting &&
-        (!state.queued.length || answersOpenRequest)));
+      (state.running && takesMidTurnPrompt(state.agent) && (!state.queued.length || answersOpenRequest)));
   // Comments or files permit a submission without typed text. Queued comments retain their attachments until delivery.
   const files = state.assets?.length ?? 0;
   if (!typed) {
@@ -3152,6 +3162,7 @@ export function attachmentFailureNotice(error: unknown, name: string = ''): stri
 const QUEUE_EDIT = 'Edit';
 const QUEUE_COPY = 'Copy';
 const QUEUE_DROP = 'Drop';
+export const UNKNOWN_COMPACTION_OUTCOME = 'The compaction outcome is unknown.';
 
 // Queue a bounded submission and claim comments not already owned by earlier entries. Empty submissions with no comments or files add nothing.
 export function queueSubmissionAfter(
@@ -3260,12 +3271,28 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
     entry.delivery.phase === 'recovery' ||
     entry.delivery.phase === 'source-recovery' ||
     entry.delivery.phase === 'successor-recovery';
-  const status = entry.reason ? 'Send failed' : uncertain ? 'Delivery uncertain' : 'Waiting to send';
-  const statusName = entry.reason
-    ? `Send to ${name} failed. This prompt is still waiting.`
-    : uncertain
-      ? `Delivery status is unknown after reload. ${name} might have received this prompt, so it will not be sent again automatically.`
-      : `Waiting to send to ${name}.`;
+  const command = readerCompactSubmission(state.agent, entry.text);
+  const uncertainCompaction = command && uncertain && entry.reason === UNKNOWN_COMPACTION_OUTCOME;
+  const status =
+    uncertainCompaction || (uncertain && !entry.reason)
+      ? 'Delivery uncertain'
+      : entry.reason
+        ? 'Send failed'
+        : 'Waiting to send';
+  const statusName = uncertainCompaction
+    ? 'Delivery status is unknown.'
+    : entry.reason
+      ? `Send to ${name} failed. This prompt is still waiting.`
+      : uncertain
+        ? `Delivery status is unknown after reload. ${name} might have received this prompt, so it will not be sent again automatically.`
+        : `Waiting to send to ${name}.`;
+  const compaction =
+    entry.origin !== 'agent' &&
+    !entry.reason &&
+    !uncertain &&
+    !entry.commentIds.length &&
+    !entry.assets.length &&
+    compactSubmission(state.agent, entry.text);
   return {
     id: entry.id,
     label,
@@ -3274,12 +3301,12 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
     openName: long ? `Waiting to be sent: ${label}. Press to read the whole prompt.` : '',
     shutName: long ? `Waiting to be sent: ${label}. Press to shut it again.` : '',
     control: long ? `queued:${entry.id}` : '',
-    dropName: `Take this prompt out of the queue: ${label}.`,
+    dropName: compaction ? 'Cancel this compaction' : `Take this prompt out of the queue: ${label}.`,
     dropControl: `drop:${entry.id}`,
     editName: `Put this prompt back in the box to change it: ${label}.`,
     editControl: `edit:${entry.id}`,
     editLabel: QUEUE_EDIT,
-    dropLabel: QUEUE_DROP,
+    dropLabel: compaction ? 'Cancel' : QUEUE_DROP,
     copyText: copyText || display,
     copyName: `Copy this prompt: ${label}.`,
     copyControl: `copy:${entry.id}`,
@@ -3659,25 +3686,35 @@ export interface LivePress extends PendingAskPosition {
   reason: string;
   // Whether the agent requested this session control for its own session.
   byAgent?: true;
+  compaction?: 'running' | 'ending' | 'canceling' | 'canceled' | 'unknown';
+  compactionEndedAt?: number;
+}
+
+export function readerCompactionPress(held: readonly LivePress[]): LivePress | undefined {
+  return held.find((press) => press.compaction && !press.completed && !press.failed);
 }
 
 // The submitted prompt or session control.
 export type LiveKind = 'prompt' | 'compact' | 'clear';
 
 // The response state before its recorded turn replaces the temporary card.
-export type LiveState = 'sent' | 'running' | 'failed' | 'done' | 'interrupted';
+export type LiveState = 'sent' | 'running' | 'failed' | 'done' | 'interrupted' | 'unknown';
+
+function controlRunning(press: Pick<LivePress, 'kind' | 'failed' | 'completed'>): boolean {
+  return (press.kind === 'compact' || press.kind === 'clear') && !press.failed && !press.completed;
+}
 
 // Only prompts submitted during a running turn qualify. An unfinished compaction or clear prevents classification as a mid-turn prompt.
 export function pressIsMidTurn(
   kind: LiveKind,
   running: boolean,
-  inFlight: readonly Pick<LivePress, 'kind' | 'failed'>[],
+  inFlight: readonly Pick<LivePress, 'kind' | 'failed' | 'completed'>[],
 ): boolean {
   if (kind !== 'prompt' || !running) {
     return false;
   }
   // Failed session controls do not block classification. Their notices remain until the reader dismisses them.
-  return !inFlight.some((held) => (held.kind === 'compact' || held.kind === 'clear') && !held.failed);
+  return !inFlight.some(controlRunning);
 }
 
 // Replace unfinished submissions of the same kind. Retain completed responses until their recorded turns replace them.
@@ -3702,7 +3739,7 @@ export function pressesAfterRunning(held: readonly LivePress[], running: boolean
 
 // Remove the unfinished submission the CLI answered locally. The answer's turn names it, even after it started, because a command the CLI answers by itself never becomes a recorded turn. Without a match, remove the oldest submission that has not started and belongs to no other turn. Other started submissions retain their recorded-turn replacement requirement.
 export function pressesAfterLocalAnswer(held: readonly LivePress[], turnId?: number): LivePress[] {
-  const unfinished = held.filter((press) => !press.failed && !press.completed);
+  const unfinished = held.filter((press) => !press.failed && !press.completed && !press.compaction);
   const ended =
     (turnId === undefined ? undefined : unfinished.find((press) => press.turnId === turnId)) ??
     unfinished.find(
@@ -3759,7 +3796,7 @@ export function pressOfKind(held: readonly LivePress[], kind: LiveKind): LivePre
 // The newest submission that has neither failed nor completed receives the reply.
 export function pressForReply(held: readonly LivePress[]): LivePress | null {
   for (let i = held.length - 1; i >= 0; i--) {
-    if (!held[i].failed && !held[i].completed) {
+    if (!held[i].failed && !held[i].completed && !held[i].compaction) {
       return held[i];
     }
   }
@@ -3803,6 +3840,13 @@ export function livePressOver(
   if (press.kind === 'prompt') {
     return acceptedRecordedTurn;
   }
+  if (press.compaction) {
+    const ended = press.compactionEndedAt;
+    return (
+      ended !== undefined &&
+      ((transcriptAt !== null && transcriptAt > ended) || (!running && now - ended >= LIVE_PRESS_LIMIT_MS))
+    );
+  }
   if (transcriptAt !== null && transcriptAt >= press.at) {
     return true;
   }
@@ -3838,6 +3882,8 @@ export function liveState(press: LivePress, running: boolean): LiveState {
   if (press.failed) {
     return 'failed';
   }
+  if (press.compaction === 'canceled') return 'interrupted';
+  if (press.compaction === 'unknown') return 'unknown';
   if (press.completed)
     return press.outcome === 'error' ? 'failed' : press.outcome === 'interrupted' ? 'interrupted' : 'done';
   return running || press.reply !== '' ? 'running' : 'sent';
@@ -3895,7 +3941,15 @@ function liveCard(
   // A prompt waits when the session runs but it has neither started nor received reply text.
   const waiting = press.kind === 'prompt' && which === 'running' && !press.started && press.reply === '';
   const said =
-    press.outcome === 'error' ? `${name} did not finish this response` : liveStatus(press.kind, which, name, waiting);
+    press.compaction === 'canceling'
+      ? 'Canceling compaction'
+      : press.compaction === 'canceled'
+        ? 'Compaction canceled'
+        : press.compaction === 'unknown'
+          ? 'Compaction outcome unknown'
+          : press.outcome === 'error'
+            ? `${name} did not finish this response`
+            : liveStatus(press.kind, which, name, waiting);
   const failed = press.failed;
   const tone = which === 'sent' ? 'running' : which;
   // Prefer the selected model, then the confirmed model. Without either, leave the model label empty.
@@ -3930,7 +3984,7 @@ function liveCard(
     label: headLabel(
       'Turn',
       [
-        STATUS_WORDS[tone],
+        tone === 'unknown' || press.compaction === 'canceled' ? null : STATUS_WORDS[tone],
         relative,
         [name, model, compactSpeed ? `${compactSpeed} recorded speed setting` : null].filter(Boolean).join(' ') || null,
       ],
@@ -3940,7 +3994,7 @@ function liveCard(
     headline: compaction ? '' : firstLine(press.text),
     reply: press.reply,
     // Terminal responses and failed deliveries have no running duration.
-    since: failed || press.completed ? null : press.at,
+    since: failed || press.completed || which === 'unknown' ? null : press.at,
     dismissLabel: failed ? LIVE_DISMISS : '',
     dismissName: failed
       ? `${compaction ? 'Take this notice away' : 'Discard this prompt and take this notice away'}. ${said}.`
@@ -3953,6 +4007,7 @@ function liveCard(
         ? `Restore this prompt to the prompt box. ${said}.${press.reason ? ` ${press.reason}` : ''}`
         : '',
     restoreControl: failed && !compaction ? `restoreLive:${press.kind}` : '',
+    ...(press.compaction === 'running' && { cancelCompaction: true }),
     reason: failed ? press.reason : '',
     files: (press.assets ?? []).map((asset) => {
       const {
@@ -3997,13 +4052,12 @@ function liveCards(state: ComposerState, name: string, now: number, labels: Mode
 
 // The Send control names queued prompts when a Codex session control delays submission. A Remote Control command names the toggle. Otherwise, the control identifies comments and attached files when the prompt text field is empty.
 function sendName(state: ComposerState, name: string, enabled: boolean): string {
-  const compacting =
-    state.agent === 'codex' &&
-    state.live.some((press) => (press.kind === 'compact' || press.kind === 'clear') && !press.failed);
+  const compacting = codexControlRunning(state);
   // A Codex `/rename` runs at once beside the session control, so it waits in no queue.
   if (
     compacting &&
     enabled &&
+    sendAction(state) === 'queue' &&
     renameRequest(state.agent, state.onScreen) === null &&
     fastRequest(state.agent, state.onScreen) === null
   ) {
@@ -4031,11 +4085,13 @@ function sendName(state: ComposerState, name: string, enabled: boolean): string 
 }
 
 // Share the Send or Stop decision between the control and its request-answer explanation.
-function sendState(state: ComposerState): { stopping: boolean; enabled: boolean } {
-  // Stop requires a running session, an empty prompt text field, and no attachments. Comments alone retain Stop.
-  const stopping = state.running && !state.onScreen.trim() && !(state.assets?.length ?? 0);
+function sendState(state: ComposerState): { stopping: boolean; enabled: boolean; cancelCompactionAt?: number } {
+  const cancelCompactionAt = readerCompactionPress(state.live)?.at;
+  // Ordinary Stop requires running work, no prompt text, and no attachments. Comments alone retain Stop.
+  const stopping =
+    cancelCompactionAt !== undefined || (state.running && !state.onScreen.trim() && !(state.assets?.length ?? 0));
   // Stop stays enabled. Send is enabled when sendAction accepts the submission.
-  return { stopping, enabled: stopping || sendAction(state) !== 'nothing' };
+  return { stopping, enabled: stopping || sendAction(state) !== 'nothing', cancelCompactionAt };
 }
 
 // Explain how Send answers pending requests. Stop and disabled Send provide no request-answer explanation.
@@ -4059,7 +4115,7 @@ function sendOverAskLine(state: ComposerState): string {
   }
   const subject = waiting === 1 ? 'the request above' : `the ${waiting} requests above`;
   // Compaction answers pending requests without sending a prompt.
-  if (compactSubmission(state.agent, state.onScreen)) {
+  if (readerCompactSubmission(state.agent, state.onScreen)) {
     return `Send answers ${subject} before it compacts.`;
   }
   if (clearSubmission(state.agent, state.onScreen)) {
@@ -4071,7 +4127,7 @@ function sendOverAskLine(state: ComposerState): string {
 // Build the prompt box's labels and Send or Stop control.
 function composerBox(state: ComposerState, name: string): ComposerBox {
   const running = state.running;
-  const { stopping, enabled } = sendState(state);
+  const { stopping, enabled, cancelCompactionAt } = sendState(state);
   // Include the request-answer explanation in the Send control's accessible name.
   const overAsk = sendOverAskLine(state);
   return {
@@ -4089,11 +4145,14 @@ function composerBox(state: ComposerState, name: string): ComposerBox {
     heightHintDetail: 'Drag, or press Up and Down. Home and End go to the smallest and the largest.',
     actionLabel: stopping ? STOP_LABEL : SEND_LABEL,
     actionName: stopping
-      ? `Stop the turn ${name} is running.`
+      ? cancelCompactionAt === undefined
+        ? `Stop the turn ${name} is running.`
+        : 'Cancel the compaction'
       : `${sendName(state, name, enabled)}${overAsk ? ` ${overAsk}` : ''}`,
     actionControl: stopping ? 'stop' : 'send',
     actionKind: stopping ? 'stop' : 'send',
     actionEnabled: enabled,
+    ...(cancelCompactionAt !== undefined && { cancelCompactionAt }),
   };
 }
 
