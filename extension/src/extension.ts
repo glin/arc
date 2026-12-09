@@ -2540,13 +2540,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return session;
   };
   // Rename through a live child when available. Otherwise start a control-only child. Claude needs the original working directory to locate its transcript.
-  panel.onRenameSession = (agent, session, cwd, title, file) =>
+  panel.onRenameSession = (agent, session, cwd, title, file, beforeRename) =>
     renameAgentSession(host, {
       agent,
       sessionId: session,
       title,
       file,
+      // Supersede the initial name only on the route that sends this rename.
+      current:
+        beforeRename &&
+        (() => {
+          if (host.find(agent, session)) beforeRename(true);
+          return true;
+        }),
       idlePlan: () => {
+        beforeRename?.(false);
         const launch = launchFor(agent);
         if (launch.problem) {
           throw new Error(launch.problem);

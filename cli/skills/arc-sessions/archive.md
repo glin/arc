@@ -1,6 +1,6 @@
-# Curate a bounded set
+# Rename and curate sessions
 
-Read this before changing labels, pins, or archive state.
+## Change labels, pins, and archive state
 
 1. Start with `arc sessions --window WINDOW_ID --json`. List every page as [List sessions](SKILL.md#list-sessions) describes. When Arc refuses the cursor, discard the rows from that listing and restart once without `--cursor`. Listing changes no state, so retry the same cursor once after a timeout or an unavailable catalog. Then rank known Needs input and unread work before idle sessions. Preserve unknown, stale, and incomplete facts.
 2. Bounded reads leave reader attention unchanged.
@@ -10,6 +10,23 @@ Read this before changing labels, pins, or archive state.
 6. Arc cannot list background work in a session whose state is unavailable. If completion remains unavailable, ask the reader to show Arc and list the session again. A row that still reads `unknown` with Arc shown can hide a resumed subagent or a long background command. Before you force it, ask the reader whether the session still runs a subagent or a long background command. Arc's session list shows a resumed subagent, so the reader can check the list for one. The list stops counting a background command one hour after the command starts, so it cannot show a long command.
 
 Commands curate one session at a time. Archive removes the pin and keeps the current turn and any open question. Unarchive preserves labels and reader state and leaves the session unpinned.
+
+## Rename a session
+
+Rename your own session when the reader or a skill asks. Get its ID from `CLAUDE_CODE_SESSION_ID` in Claude or `CODEX_THREAD_ID` in Codex. Rename another session only at the reader's request. Find its complete ID in the selected window's scoped listing.
+
+Pass the ready window's `hostId` as `WINDOW_ID`. Use a fresh lowercase UUID for the first request.
+
+```text
+arc rename SESSION_ID --name NAME --window WINDOW_ID --request-id WINDOW_ID:UUID --json
+```
+
+- `applied` confirms the new `name`.
+- `refused` means Arc sends no rename. Report `reason`. If it ends with a `/rename` command, give the reader that exact command on its own line.
+- `failed` means Arc has no confirmation. Report `reason`. The new name can still be present.
+- `unknown` leaves delivery uncertain. Preserve the selected window, name, and request ID. Retry only the identical request with that ID, and only when directed.
+
+Use a fresh ID for a new attempt after `refused` or `failed`. Rename has no dry run.
 
 ## Archive a completed set
 

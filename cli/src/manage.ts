@@ -14,7 +14,8 @@ import * as fs from 'node:fs';
 import { requestWindow, requesterIdentity } from '../../extension/src/sessionrequests.ts';
 import { ARC_IDENTITY } from '../../extension/src/domain/identity.ts';
 import { formatNamedSessionLink } from '../../extension/src/domain/session-link.ts';
-import { NAME_STATES_WITHOUT_NAME, sessionRenameTitle } from '../../extension/src/sessionrename.ts';
+import { cleanName } from '../../extension/src/domain/text.ts';
+import { NAME_STATES_WITHOUT_NAME, SESSION_NAME_LIMIT, sessionRenameTitle } from '../../extension/src/sessionrename.ts';
 import {
   SESSION_OBSERVATION,
   READ_OBSERVATION,
@@ -189,37 +190,39 @@ export async function runManagement(command: string, args: string[]): Promise<st
           ? ['--window', '--request-id', '--observation', '--dry-run', '--json']
           : command === 'keepalive'
             ? ['--window', '--request-id', '--until', '--stop', '--status', '--json']
-            : command === 'start'
-              ? [
-                  '--window',
-                  '--request-id',
-                  '--setup',
-                  '--model',
-                  '--effort',
-                  '--permissions',
-                  '--cwd',
-                  '--read-only',
-                  '--read-tool',
-                  '--prompt-file',
-                  '--name',
-                  '--label',
-                  '--json',
-                  '--agent-run',
-                  '--pinned',
-                  '--arc-dispatch',
-                  '--completion',
-                  '--report-file',
-                  '--cache-lifetime',
-                  '--service-tier',
-                ]
-              : [
-                  '--window',
-                  '--request-id',
-                  '--label',
-                  '--json',
-                  '--dry-run',
-                  ...(command === 'archive' ? ['--force'] : []),
-                ];
+            : command === 'rename'
+              ? ['--name', '--window', '--request-id', '--json']
+              : command === 'start'
+                ? [
+                    '--window',
+                    '--request-id',
+                    '--setup',
+                    '--model',
+                    '--effort',
+                    '--permissions',
+                    '--cwd',
+                    '--read-only',
+                    '--read-tool',
+                    '--prompt-file',
+                    '--name',
+                    '--label',
+                    '--json',
+                    '--agent-run',
+                    '--pinned',
+                    '--arc-dispatch',
+                    '--completion',
+                    '--report-file',
+                    '--cache-lifetime',
+                    '--service-tier',
+                  ]
+                : [
+                    '--window',
+                    '--request-id',
+                    '--label',
+                    '--json',
+                    '--dry-run',
+                    ...(command === 'archive' ? ['--force'] : []),
+                  ];
   for (const arg of [
     ...options.keys(),
     ...flags,
@@ -376,6 +379,29 @@ export async function runManagement(command: string, args: string[]): Promise<st
     return `${json}\nARC_DISPATCH_SESSION=${JSON.stringify({ agent: result.provider, session_id: result.sessionId, ...(options.has('--name') ? { name: options.get('--name') } : {}), ...(params.agentRun ? {} : { owned: true }) })}`;
   }
   if (sessions.length !== 1) throw new Error(`${command} requires one session ID.`);
+  if (command === 'rename') {
+    const sessionId = sessions[0];
+    if (!sessionId || sessionId.length > 256) throw new Error('Supply one complete session ID from arc sessions.');
+    let name = cleanName(options.get('--name'), Infinity);
+    // Removing controls can leave adjacent spaces. The name sent must pass the same check in the window.
+    for (let next = cleanName(name, Infinity); next !== name; next = cleanName(name, Infinity)) name = next;
+    if (!name) throw new Error('Supply a visible session name with --name.');
+    if (name.length > SESSION_NAME_LIMIT)
+      throw new Error(`A cleaned session name must fit within ${SESSION_NAME_LIMIT} characters.`);
+    const result = (await requestWindow(
+      'curate',
+      { sessionId, action: 'rename', name, dryRun: false, force: false },
+      window,
+      undefined,
+      requestId,
+    )) as
+      | { status: 'applied'; name: string }
+      | { status: 'refused' | 'failed' | 'unknown'; reason: string; requestId: string };
+    if (flags.has('--json')) return JSON.stringify(result);
+    if (result.status === 'applied') return result.name;
+    const reason = result.reason.replace(/[\r\n\u2028\u2029]+/g, ' ');
+    return result.status === 'unknown' ? `${reason} Request ID ${result.requestId}.` : reason;
+  }
   const action = command as SessionWriteParams['action'];
   if ((action === 'label-add' || action === 'label-remove') && !labels.length)
     throw new Error('Label changes require --label NAME.');

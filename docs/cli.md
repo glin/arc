@@ -113,6 +113,14 @@ For a Claude coordinator waiting on workers, `--cache-lifetime 1h` selects a 1 h
 
 Read [hosted read-only launches](agent-protocols.md#hosted-read-only-launches) before using `--read-only`. Codex denies filesystem writes. Claude restricts tools and git commands but can approve shell writes.
 
+Use the complete session ID to rename a Claude or Codex session.
+
+```sh
+arc rename SESSION_ID --name 'Review branch' --window WINDOW_ID
+```
+
+Use `CLAUDE_CODE_SESSION_ID` in Claude or `CODEX_THREAD_ID` in Codex to name the current session. An archived session keeps its archive state. See [rename results](cli-reference.md#rename) for automation and retry rules.
+
 Apply labels, pins, or archive changes with `--dry-run` first:
 
 ```sh
