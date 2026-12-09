@@ -62,6 +62,9 @@ import {
   AgentPromptInput,
   GuardedAttempt,
   normalizeAgentPrompt,
+  type CompactionOutcome,
+  CompactionFailed,
+  type ReaderCompaction,
 } from './agentwire';
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
 import { ClaudeResponseClock } from './outputrate';
@@ -578,6 +581,21 @@ function claudeToolActivity(block: Json): WireActivity | null {
   };
 }
 
+interface PendingCompaction {
+  reader: ReaderCompaction;
+  generation: number | null;
+  session: string | null;
+  phase: 'writing' | 'submitted' | 'compacting' | 'ending';
+  completed: boolean;
+  aborted: boolean;
+  failure?: string;
+  terminal?: true;
+  interrupt?: Promise<boolean>;
+  deadline?: ReturnType<typeof setTimeout>;
+  finish(outcome: CompactionOutcome): void;
+  fail(error: Error): void;
+}
+
 export class ClaudeWire {
   private readonly responseClock = new ClaudeResponseClock();
   private responseTimingBlocked = false;
@@ -595,6 +613,7 @@ export class ClaudeWire {
   private counter = 0;
   private promptGeneration = 0;
   private nativeGeneration = 0;
+  private readerCompaction: PendingCompaction | null = null;
   private readonly backgroundCommands = new Map<string, { generation: number; taskId?: string }>();
   private closed = false;
   private readonly sessionSkills: WireOptions['sessionSkills'];
@@ -1007,6 +1026,151 @@ export class ClaudeWire {
     );
   }
 
+  async compactForReader(reader: ReaderCompaction, written: () => void, text = '/compact'): Promise<CompactionOutcome> {
+    if (reader.signal.aborted) return 'canceled';
+    if (this.readerCompaction) throw new Error('the session already has a compaction running');
+    let finish!: PendingCompaction['finish'];
+    let fail!: PendingCompaction['fail'];
+    const finished = new Promise<CompactionOutcome>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    // A child can report failure while the write is still unwinding.
+    void finished.catch(() => {});
+    const pending: PendingCompaction = {
+      reader,
+      finish,
+      fail,
+      generation: null,
+      session: this.session,
+      phase: 'writing',
+      completed: false,
+      aborted: false,
+    };
+    this.readerCompaction = pending;
+    try {
+      await this.prompt(
+        text.trimStart().replace(/^\/compact(?=\s|$)/i, '/compact'),
+        undefined,
+        () => reader.signal.throwIfAborted(),
+        () => {
+          reader.signal.throwIfAborted();
+          pending.phase = 'submitted';
+          written();
+        },
+        undefined,
+        undefined,
+        (generation) => {
+          pending.generation = generation;
+        },
+      );
+      return await finished;
+    } catch (error) {
+      if (pending.phase === 'writing' && reader.signal.aborted) return 'canceled';
+      throw error;
+    } finally {
+      clearTimeout(pending.deadline);
+      this.readerCompaction = null;
+    }
+  }
+
+  cancelCompaction(reader: ReaderCompaction): void {
+    const pending = this.readerCompaction;
+    if (pending?.reader !== reader || pending.phase === 'writing' || pending.phase === 'ending' || pending.interrupt)
+      return;
+    if (!pending.deadline) {
+      pending.deadline = setTimeout(() => {
+        if (pending.terminal) return;
+        pending.terminal = true;
+        reader.ending();
+        pending.finish('unknown');
+      }, this.deadlineMs);
+      pending.deadline.unref?.();
+    }
+    if (pending.phase !== 'compacting') return;
+    // This interrupt leaves the prompt queue, replay receipts, and response timing intact.
+    pending.interrupt = this.request({ subtype: 'interrupt' }).then(
+      () => true,
+      () => {
+        reader.unknown();
+        return false;
+      },
+    );
+  }
+
+  private compactionFrame(message: Json): PendingCompaction | null {
+    const pending = this.readerCompaction;
+    const session = str(message.session_id) ?? this.session;
+    if (
+      !pending ||
+      pending.phase === 'writing' ||
+      pending.terminal ||
+      !session ||
+      (pending.session && pending.session !== session) ||
+      (message.parent_tool_use_id !== undefined && message.parent_tool_use_id !== null)
+    )
+      return null;
+    if (message.type === 'system' && message.subtype === 'status') {
+      if (message.status !== 'compacting' && typeof message.compact_result !== 'string') return null;
+      if (message.status === 'compacting' && pending.phase === 'submitted') {
+        pending.session = session;
+        pending.phase = 'compacting';
+        if (pending.reader.signal.aborted) this.cancelCompaction(pending.reader);
+      } else if (typeof message.compact_result === 'string') {
+        pending.phase = 'ending';
+        pending.completed ||= message.compact_result === 'success';
+        pending.reader.ending();
+        pending.aborted =
+          message.compact_result === 'failed' && message.compact_error === 'API Error: Request was aborted.';
+        if (message.compact_result === 'failed') pending.failure = str(message.compact_error) ?? '';
+      }
+      return pending;
+    }
+    if (message.type === 'system' && message.subtype === 'compact_boundary') {
+      if (obj(message.compact_metadata)?.trigger === 'auto') return null;
+      pending.completed = true;
+      pending.phase = 'ending';
+      pending.reader.ending();
+      return pending;
+    }
+    if (message.type === 'assistant' && message.local_command_source !== undefined && pending.aborted) return pending;
+    if (message.type === 'system' && message.subtype === 'session_state_changed' && message.state === 'idle') {
+      this.finishReaderCompaction(pending);
+      return pending;
+    }
+    if (message.type !== 'result') return null;
+    const unnamedCommand =
+      message.local_command === undefined &&
+      pending.phase === 'ending' &&
+      pending.generation === this.nativeGeneration &&
+      message.user_message_uuid === undefined &&
+      arr(message.user_message_uuids).length === 0 &&
+      (message.num_turns === 0 ||
+        (message.num_turns === undefined && message.terminal_reason === 'completed' && message.result === ''));
+    if (message.local_command !== 'compact' && !unnamedCommand) return null;
+    this.finishReaderCompaction(pending, message);
+    return pending;
+  }
+
+  private finishReaderCompaction(pending: PendingCompaction, result?: Json): void {
+    pending.terminal = true;
+    pending.phase = 'ending';
+    pending.reader.ending();
+    clearTimeout(pending.deadline);
+    if (pending.completed) pending.finish('completed');
+    else if ((pending.failure !== undefined || result?.is_error === true) && !(pending.interrupt && pending.aborted)) {
+      pending.fail(new CompactionFailed(pending.failure || str(result?.result) || ''));
+    } else if (pending.interrupt && result) {
+      void pending.interrupt.then((accepted) => {
+        pending.finish(
+          accepted && pending.aborted && result?.subtype === 'success' && result.num_turns === 0
+            ? 'canceled'
+            : 'unknown',
+        );
+      });
+    } else pending.finish('unknown');
+  }
+
   // Stops the active turn. `cancelQueued` also cancels queued prompts and prevents pending attachments from reaching the child.
   async interrupt(cancelQueued = false): Promise<void> {
     this.responseClock.reset();
@@ -1249,8 +1413,9 @@ export class ClaudeWire {
       this.emit({ kind: 'session', sessionId: session, previous });
     }
 
+    const compaction = this.compactionFrame(m);
     const inputGenerations = this.classifyModelInput(m);
-    this.nativeMessage(m);
+    this.nativeMessage(m, compaction?.generation);
     switch (str(m.type)) {
       case 'control_response':
         this.settle(obj(m.response));
@@ -1259,7 +1424,7 @@ export class ClaudeWire {
         this.incoming(m);
         return;
       case 'assistant':
-        this.assistant(obj(m.message));
+        if (!compaction) this.assistant(obj(m.message));
         return;
       case 'stream_event':
         {
@@ -1272,7 +1437,7 @@ export class ClaudeWire {
         return;
       case 'result':
         {
-          const localCommand = str(m.local_command);
+          const localCommand = compaction ? 'compact' : str(m.local_command);
           if (!localCommand && !inputGenerations) {
             this.endReplayWait('The agent finished a turn without confirming the prompt.', true);
             this.responseClock.reset();
@@ -1282,6 +1447,7 @@ export class ClaudeWire {
             kind: 'turnEnd',
             outcome: readOutcome(m),
             ...(localCommand ? { localCommand } : {}),
+            ...(compaction ? { readerCompaction: true as const } : {}),
             ...(inputGenerations ? { inputGenerations } : {}),
             ...(m.num_turns === 0 && str(m.subtype) === 'success' ? { commandOnly: true as const } : {}),
           });
@@ -1372,13 +1538,13 @@ export class ClaudeWire {
     });
   }
 
-  private nativeMessage(message: Json): void {
+  private nativeMessage(message: Json, generation?: number | null): void {
     const sessionId = str(message.session_id);
     if (this.closed || !sessionId || sessionId !== this.session) return;
     const base = {
       provider: 'claude' as const,
       sessionId,
-      generation: this.nativeGeneration,
+      generation: generation ?? this.nativeGeneration,
       turnId: null,
       evidence: message,
     };
@@ -1472,7 +1638,7 @@ export class ClaudeWire {
       str(message.uuid) &&
       Number.isSafeInteger(message.result_index)
     ) {
-      if (message.local_command === 'compact')
+      if (generation != null || message.local_command === 'compact')
         this.emit({ kind: 'native', event: { ...base, kind: 'compact', stage: 'turnEnd' } });
       else if (message.local_command === undefined && typeof message.num_turns === 'number' && message.num_turns > 0)
         this.emit({
@@ -1529,6 +1695,7 @@ export class ClaudeWire {
 
   // Rejects pending control requests and clears asks when the child exits.
   close(reason: string): void {
+    this.readerCompaction?.finish('unknown');
     this.responseClock.reset();
     this.backgroundCommands.clear();
     this.contextRequests.clear();

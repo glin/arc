@@ -427,6 +427,114 @@ test('Claude native evidence retains root envelopes, successful tool settlement 
   wire.close('finished');
 });
 
+test.each(['before write', 'before status', 'compacting', 'after end'] as const)(
+  'Claude handles a compaction cancel pressed %s',
+  async (when) => {
+    const events: WireEvent[] = [];
+    const writes: any[] = [];
+    let now = 1000;
+    const controller = new AbortController();
+    const reader = { signal: controller.signal, ending() {}, unknown() {} };
+    const wire = new ClaudeWire({
+      send: (line) => writes.push(JSON.parse(line)),
+      emit: (event) => {
+        events.push(event);
+        if (when === 'before write' && event.kind === 'native' && event.event.kind === 'submission') cancel();
+      },
+      sessionId: SESSION,
+      now: () => now,
+    });
+    const say = (frame: object) => wire.receive(JSON.stringify({ session_id: SESSION, ...frame }));
+    const cancel = () => {
+      controller.abort();
+      wire.cancelCompaction(reader);
+    };
+    if (when === 'before write') {
+      assert.equal(await wire.compactForReader(reader, () => assert.fail('compaction was written')), 'canceled');
+      assert.deepEqual(writes, []);
+      return;
+    }
+    let received = false;
+    const compacting = wire.compactForReader(reader, () => {});
+    if (when === 'before status') cancel();
+    assert.deepEqual(
+      writes.map((frame) => frame.type),
+      ['user'],
+    );
+    say({ type: 'system', subtype: 'status', status: 'compacting' });
+    await wire.prompt('waiting', undefined, undefined, undefined, () => {
+      received = true;
+    });
+    const nextPrompt = writes.find((frame) => frame.uuid);
+    if (when === 'compacting') cancel();
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 0,
+      local_command: 'compact',
+      uuid: 'compact-result',
+      result_index: 1,
+    };
+    if (when === 'after end') {
+      say({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
+      cancel();
+      say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } });
+      say(result);
+      assert.equal(await compacting, 'completed');
+      assert.equal(writes.filter((frame) => frame.type === 'control_request').length, 0);
+    } else {
+      const controls = writes.filter((frame) => frame.type === 'control_request');
+      assert.deepEqual(
+        controls.map((frame) => frame.request),
+        [{ subtype: 'interrupt' }],
+      );
+      say({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: controls[0].request_id, response: {} },
+      });
+      say({
+        type: 'system',
+        subtype: 'status',
+        status: null,
+        compact_result: 'failed',
+        compact_error: 'API Error: Request was aborted.',
+      });
+      say({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        uuid: 'compact-local-answer',
+        local_command_source: '<local-command-stdout>Compaction canceled.</local-command-stdout>',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Compaction canceled.' }] },
+      });
+      say(result);
+      assert.equal(await compacting, 'canceled');
+    }
+    const ending = events.find(
+      (event) => event.kind === 'native' && event.event.kind === 'compact' && event.event.stage === 'turnEnd',
+    );
+    assert.equal(
+      ending?.kind === 'native' && ending.event.generation,
+      1,
+      'the later input took ownership of the compaction ending',
+    );
+    say({ ...nextPrompt, isReplay: true });
+    assert.equal(received, true, 'the waiting prompt lost its receipt');
+    const stream = (event: object) => say({ type: 'stream_event', parent_tool_use_id: null, event });
+    stream({ type: 'message_start', message: { id: 'next', model: 'claude-opus-5' } });
+    now += 1000;
+    stream({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 90 } });
+    stream({ type: 'message_stop' });
+    assert.equal(
+      events.some((event) => event.kind === 'responseRate'),
+      true,
+      'the next response lost its timing',
+    );
+    say({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    wire.close('finished');
+  },
+);
+
 test('Claude results retain native local command identity while slash skills and older results end model work', async () => {
   const events: WireEvent[] = [];
   const wire = new ClaudeWire({

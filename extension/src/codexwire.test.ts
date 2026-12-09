@@ -1,6 +1,7 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { CompactRequests, compactCommandPayload, type CompactBinding } from './compactrequest.ts';
 import {
   CodexWire,
@@ -21,6 +22,7 @@ import { SessionNameUncertain } from './sessionrename.ts';
 import * as path from 'node:path';
 import { sessionComponentsDiagnostics, type SessionComponentsWithheld } from './sessionskills';
 import { CODEX_COMMANDS } from './domain/codex-commands';
+import { tempDir } from './temproot';
 
 // App-server fixtures retain protocol fields, including request ID 0. A truthiness check must not discard that ID.
 
@@ -1964,6 +1966,179 @@ test('a native compaction can be interrupted after its turn is named', async () 
   );
   await assert.rejects(compacting, /compaction was interrupted/);
   assert.equal(h.wire.hasOpenTurns(), false);
+});
+
+async function readerCodexCompaction(h: ReturnType<typeof harness>) {
+  const rollout = path.join(tempDir('arc-codex-compact-'), 'rollout.jsonl');
+  const initializing = h.wire.initialize();
+  reply(h, { userAgent: 'arc/0.166.0' });
+  await initializing;
+  const opening = h.wire.startThread({ cwd: 'C:/ws' });
+  reply(h, { thread: { id: THREAD, path: rollout } });
+  await opening;
+  const say = (method: string, params: object) =>
+    h.wire.receive(JSON.stringify({ method, params: { threadId: THREAD, ...params } }));
+  const recordStart = (turnId: string, traceId: string) =>
+    appendFileSync(
+      rollout,
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'task_started', turn_id: turnId, trace_id: traceId },
+      }) + '\n',
+    );
+  const start = () => {
+    const controller = new AbortController();
+    const reader = { signal: controller.signal, ending() {}, unknown() {} };
+    const compacting = h.wire.compact(undefined, reader);
+    void compacting.catch(() => {});
+    const request = h.parsed().at(-1);
+    const cancel = () => {
+      controller.abort();
+      h.wire.cancelCompaction(reader);
+    };
+    return { compacting, request, cancel, trace: request.trace?.traceparent.split('-')[1] ?? 'missing' };
+  };
+  const begin = (id: string) => say('turn/started', { turn: { id, status: 'inProgress', items: [] } });
+  const end = (id: string, status: string) => say('turn/completed', { turn: { id, status, items: [] } });
+  const interrupts = () => h.parsed().filter((message) => message.method === 'turn/interrupt');
+  return { start, recordStart, say, begin, end, interrupts };
+}
+
+test.each([
+  ['early press', 'canceled'],
+  ['late press', 'completed'],
+  ['replacement wins', 'completed'],
+  ['interrupt refused', 'unknown'],
+] as const)('a reader cancel binds to the exact Codex compaction when %s', async (order, outcome) => {
+  const h = harness();
+  const { start, recordStart, say, begin, end, interrupts } = await readerCodexCompaction(h);
+  const { request, trace, compacting, cancel } = start();
+  if (order !== 'late press') cancel();
+  assert.deepEqual(interrupts(), []);
+  recordStart(TURN, trace);
+  begin(TURN);
+  if (order === 'late press') {
+    say('item/completed', { turnId: TURN, item: { id: 'compaction', type: 'contextCompaction' } });
+    cancel();
+    assert.deepEqual(interrupts(), []);
+  } else {
+    assert.deepEqual(
+      interrupts().map((request) => request.params),
+      [{ threadId: THREAD, turnId: TURN }],
+    );
+  }
+  if (order === 'replacement wins')
+    say('item/completed', { turnId: TURN, item: { id: 'compaction', type: 'contextCompaction' } });
+  end(TURN, 'aborted');
+  if (interrupts().length && outcome !== 'unknown') reply(h, {});
+  if (outcome === 'unknown') {
+    h.wire.receive(JSON.stringify({ id: interrupts()[0].id, error: { code: -32603, message: 'refused' } }));
+  }
+  assert.equal(await compacting, outcome);
+  assert.equal(h.wire.hasOpenTurns(), false);
+  h.wire.receive(JSON.stringify({ id: request.id, result: {} }));
+});
+
+test.each(['automatic compaction', 'timed-out prompt'] as const)(
+  'Codex keeps a reader cancel away from an earlier %s',
+  async (competing) => {
+    vi.useFakeTimers();
+    const h = harness(1000);
+    try {
+      const { start, recordStart, say, begin, end, interrupts } = await readerCodexCompaction(h);
+      if (competing === 'timed-out prompt') {
+        const earlier = assert.rejects(h.wire.prompt('Earlier prompt'), /did not answer/);
+        await vi.advanceTimersByTimeAsync(1000);
+        await earlier;
+      }
+      const { request, trace, compacting, cancel } = start();
+      cancel();
+      h.wire.receive(JSON.stringify({ id: request.id, result: {} }));
+      recordStart('competing-root', 'unrelated-trace');
+      begin('competing-root');
+      if (competing === 'automatic compaction') {
+        say('item/started', { turnId: 'competing-root', item: { id: 'auto', type: 'contextCompaction' } });
+      }
+      assert.deepEqual(interrupts(), []);
+      begin(TURN);
+      assert.deepEqual(interrupts(), [], 'a second root still leaves the request unbound');
+      recordStart(TURN, trace);
+      await vi.advanceTimersByTimeAsync(25);
+      assert.deepEqual(
+        interrupts().map((entry) => entry.params),
+        [{ threadId: THREAD, turnId: TURN }],
+      );
+      reply(h, {});
+      end('competing-root', 'completed');
+      end(TURN, 'aborted');
+      assert.equal(await compacting, 'canceled');
+    } finally {
+      h.wire.close('finished');
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['interrupt reply', 'installed history'] as const)(
+  'Codex start timeout leaves attributed compaction waiting for %s',
+  async (evidence) => {
+    vi.useFakeTimers();
+    const h = harness(1000);
+    try {
+      const { start, recordStart, say, begin, end, interrupts } = await readerCodexCompaction(h);
+      const { trace, compacting, cancel } = start();
+      recordStart(TURN, trace);
+      let outcome: unknown;
+      void compacting.then(
+        (value) => {
+          outcome = value;
+        },
+        (error) => {
+          outcome = error;
+        },
+      );
+      begin(TURN);
+      await vi.advanceTimersByTimeAsync(500);
+      cancel();
+      const interrupt = interrupts()[0];
+      if (evidence === 'installed history') {
+        say('item/completed', { turnId: TURN, item: { id: 'compact', type: 'contextCompaction' } });
+      } else end(TURN, 'aborted');
+      await vi.advanceTimersByTimeAsync(500);
+      assert.equal(outcome, undefined, 'the start deadline settled a turn with native ownership');
+      if (evidence === 'installed history') end(TURN, 'aborted');
+      h.wire.receive(JSON.stringify({ id: interrupt.id, result: {} }));
+      assert.equal(await compacting, evidence === 'installed history' ? 'completed' : 'canceled');
+    } finally {
+      h.wire.close('finished');
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a Codex compaction start refusal conflicts with an attributed native ending', async () => {
+  const h = harness();
+  const { start, recordStart, begin, end } = await readerCodexCompaction(h);
+  const { compacting, trace } = start();
+  recordStart(TURN, trace);
+  begin(TURN);
+  refuseLast(h, 'Compaction request refused');
+  await Promise.resolve();
+  end(TURN, 'completed');
+  assert.equal(await compacting, 'unknown');
+  assert.equal(h.wire.hasOpenTurns(), false);
+});
+
+test('a Codex compaction start refusal wins over completion in the same stdout batch', async () => {
+  const h = harness();
+  const { start, recordStart, begin, end } = await readerCodexCompaction(h);
+  const { compacting, trace } = start();
+  recordStart(TURN, trace);
+  begin(TURN);
+  // The stdout reader forwards each line of a chunk before yielding to promise callbacks.
+  refuseLast(h, 'Compaction request refused');
+  end(TURN, 'completed');
+  assert.equal(await compacting, 'unknown');
 });
 
 test('compaction without a session is refused before anything reaches the server', async () => {

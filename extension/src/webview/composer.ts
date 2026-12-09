@@ -1385,6 +1385,14 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     if (editableTarget(event.target) && event.target !== prompt) {
       return;
     }
+    const at = current?.box.cancelCompactionAt;
+    if (at !== undefined) {
+      if (!options.commentEditorOpen()) {
+        event.preventDefault();
+        options.sendToHost({ type: 'cancelCompaction', session: aim, at });
+      }
+      return;
+    }
     if (current?.box.actionControl !== 'stop' || prompt.value.trim()) {
       return;
     }
@@ -1600,6 +1608,10 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       const view = current;
       const box = view?.box;
       if (!view || !box) {
+        return false;
+      }
+      if (!fromKey && aim !== null && box.cancelCompactionAt !== undefined) {
+        options.sendToHost({ type: 'cancelCompaction', session: aim, at: box.cancelCompactionAt });
         return false;
       }
       if (sendWaitsForStaging(view.agent, prompt.value, options.isFileStaging(aim))) {

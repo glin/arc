@@ -646,6 +646,10 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
   },
   { raw: { type: 'compact', session: 's1' }, parsed: { type: 'compact', session: 's1' } },
   {
+    raw: { type: 'cancelCompaction', session: 's1', at: 123 },
+    parsed: { type: 'cancelCompaction', session: 's1', at: 123 },
+  },
+  {
     raw: { type: 'dismissLive', session: 's1', kind: 'reply' },
     parsed: { type: 'dismissLive', session: 's1', kind: 'reply' },
   },
@@ -864,6 +868,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     importPromptRecovery: take('importPromptRecovery'),
     sendPrompt: take('sendPrompt'),
     compact: take('compact'),
+    cancelCompaction: take('cancelCompaction'),
     dismissLive: take('dismissLive'),
     restoreLive: take('restoreLive'),
     stopTurn: take('stopTurn'),

@@ -39,6 +39,7 @@ export const DEMO_HOST_POLICY = {
   sendPrompt: 'noop',
   importPromptRecovery: 'handled',
   compact: 'noop',
+  cancelCompaction: 'noop',
   dismissLive: 'noop',
   restoreLive: 'noop',
   stopTurn: 'noop',

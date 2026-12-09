@@ -166,11 +166,11 @@ When a parent waits longer than the prompt cache lifetime, the next-turn startin
 
 ## Arc message delivery
 
-Arc forwards each busy-time message to the selected agent's protocol. It preserves separate submissions and does not combine a rapid burst. For Claude, it writes each message to Claude Code immediately. Claude Code queues the message, then chooses a same-turn tool boundary or a later turn. Arc's Stop action differs from Claude Code's Escape key because Stop clears messages that Claude Code still holds.
+Arc preserves separate submissions during a running turn. It holds prompts in its own queue during a reader compaction. Outside this hold, Arc writes busy-time prompts to Claude Code as they arrive. Claude Code queues each prompt for a tool boundary in the same turn or for a later turn. Stop outside a reader compaction clears messages that Claude Code still holds. [Prompt delivery](prompt-delivery.md#compaction-and-reset) describes the queue and cancel rules.
 
 For Codex, Arc sends ordinary prompts through `turn/start`, which can steer an active steerable turn. Guarded live input uses `turn/steer` and requires exactly one eligible running root turn. Arc also uses `turn/steer` to answer an async question in its originating turn.
 
-Arc uses its local queue during Codex compaction or when an agent cannot accept input. Waiting consumes no model tokens. Delivery can create a normal model request with the retained context.
+Waiting in Arc's local queue consumes no model tokens. Delivery can create a normal model request with the retained context.
 
 ## Check cost outside the panel
 

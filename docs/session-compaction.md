@@ -4,11 +4,23 @@
 
 ## Provider operations
 
-Claude uses its initialized `/compact` command. Reserve a local command turn before sending the command. Attach no comments or prompt text. [Prompt delivery](prompt-delivery.md#compaction-and-reset) owns queued submissions with comments or files. `/effort` also owns a local result. A command result must not close unrelated model work.
+Claude uses its initialized `/compact` command and accepts instructions after the command name. Reserve a local command turn before sending it. [Prompt delivery](prompt-delivery.md#compaction-and-reset) owns queued submissions with comments or files. `/effort` also owns a local result. A command result must not close unrelated model work.
 
 Codex uses `thread/compact/start` on the established thread. Literal `/compact` through `turn/start` reaches the model or a similarly named skill. The empty RPC response acknowledges acceptance alone. Arc keeps the session busy until the native turn completes or fails. Prompts and further compaction wait until the turn ends.
 
 Track active compaction items separately from roots containing them. Completed automatic compaction preserves ordinary root-ending attribution and permits live input in that root. Manual and unresolved compaction block live input.
+
+## Canceling a reader compaction
+
+Arc offers running compaction cancellation on Claude and on Codex 0.166.0 and later. Earlier Codex versions retain ordinary Stop and Escape behavior. When cancellation is available, Stop, Escape, and Cancel compaction on the running card target the same reader compaction. Escape lets an open editor or popover handle the key first. The draft, waiting prompts, and their files stay in place. Enter still submits the draft to the queue.
+
+Cancel before the provider write withdraws the command. After the write, Claude waits for the matching `compacting` status. It stops accepting cancels at the first matching end status, result, or boundary. Claude confirms cancellation through the interrupt reply, abort status, and local command result. A matching result or idle report after a successful status or boundary confirms completion. An unconfirmed cancel settles as unknown at idle or at the cancel deadline.
+
+Codex matches the reader request's trace ID to the native turn's start in the rollout before sending `turn/interrupt`. Without that match, Arc withholds the interrupt. An attributed turn settles from its native ending even if the start reply times out. A start refusal with an attributed turn leaves the outcome unknown. If Codex reports installed replacement history, the compaction stands and the context meter refreshes. Otherwise an accepted interrupt and an interrupted ending settle the compaction as canceled.
+
+The canceled card stays until the next turn or five idle minutes. A refused or unanswered interrupt shows an unknown outcome on the card. Arc sends the interrupt once.
+
+## Recorded Codex compactions
 
 Codex rollout compaction usage comes only from `latest_token_usage_record.usage`, with optional model and billing route from the following `thread_settings_applied`. Never derive it from cumulative counters. Codex records no trigger. Non-replayed ordinary work before the boundary indicates automatic compaction. A completed dedicated turn without ordinary work indicates manual compaction. Work recorded only after the boundary leaves the trigger unknown. Open turns and missing starts stay unknown. Billing records and context size supply no trigger evidence.
 
@@ -42,7 +54,7 @@ Admit one pending request per exact turn within active capacity. A request witho
 
 Arc delivers the request after the requesting turn ends, even if the turn failed. Delivery can start before the final response reaches the panel. Admission needs only the live child. Delivery waits until the session is idle and ready, with no open ask, no pending reader work, and no unresolved earlier compaction. Claude background acknowledgments bind task IDs without settling commands. Only matching terminal notices settle them. Parse user-form notices with the shared strict task-tag parser. System notices use structured fields. Retain root tool owners across later turns. Synchronous endings follow the current shared response owner. Retain direct Bash starts because results can establish background execution.
 
-Agent-requested delivery shows the live compaction card that a reader-started compaction shows. That card does not hold the request's continuation or queued agent messages. An automatic compaction in a live child that Arc drives shows the same card in its running state, below the live prompt cards, without controls. That card holds no prompt, continuation, or queued message. It ends when the provider ends the compaction, when the session records the compaction, or when the session stops running.
+Agent-requested delivery shows a live compaction card without a cancel action. That card does not hold the request's continuation or queued agent messages. A live automatic compaction appears below the live prompt cards without controls. Its card holds no prompt, continuation, or queued message. It ends when the provider ends the compaction, when the session records the compaction, or when the session stops running.
 
 ### Reader actions and delivery
 

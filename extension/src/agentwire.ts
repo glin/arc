@@ -260,6 +260,7 @@ export type WireEvent =
       outcome: TurnOutcome;
       nativeTurnId?: string;
       localCommand?: string;
+      readerCompaction?: true;
       inputGenerations?: number[];
       // The result succeeded with zero model turns, as a slash command that the harness handled does.
       commandOnly?: true;
@@ -272,6 +273,17 @@ export type WireEvent =
   // Claude Remote Control state on one child. The event carries no session link.
   | { kind: 'remoteControl'; state: 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain' }
   | { kind: 'error'; message: string };
+
+export type CompactionOutcome = 'completed' | 'canceled' | 'unknown';
+
+export class CompactionFailed extends Error {}
+
+export interface ReaderCompaction {
+  signal: AbortSignal;
+  enableCancel?(): void;
+  ending(): void;
+  unknown(): void;
+}
 
 // Unknown JSON objects read one field at a time by both wire adapters.
 export type Json = Record<string, unknown>;

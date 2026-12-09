@@ -459,6 +459,7 @@ export type PanelToHost =
   | { type: 'sendPrompt'; text: string; session: string; revision: number; attempt?: SubmittedPrompt }
   | { type: 'importPromptRecovery'; submittedPrompts: unknown; request?: string }
   | { type: 'compact'; session: string }
+  | { type: 'cancelCompaction'; session: string; at: number }
   | { type: 'dismissLive'; session: string; kind: string }
   | { type: 'restoreLive'; session: string; kind: string }
   | { type: 'stopTurn'; session: string }
@@ -625,8 +626,13 @@ function composerLive(value: unknown): value is ComposerLive {
       live.state === 'running' ||
       live.state === 'failed' ||
       live.state === 'done' ||
-      live.state === 'interrupted') &&
-    (live.tone === 'running' || live.tone === 'failed' || live.tone === 'done' || live.tone === 'interrupted') &&
+      live.state === 'interrupted' ||
+      live.state === 'unknown') &&
+    (live.tone === 'running' ||
+      live.tone === 'failed' ||
+      live.tone === 'done' ||
+      live.tone === 'interrupted' ||
+      live.tone === 'unknown') &&
     isString(live.relative) &&
     isString(live.absolute) &&
     isString(live.agent) &&
@@ -644,6 +650,7 @@ function composerLive(value: unknown): value is ComposerLive {
     isString(live.restoreLabel) &&
     isString(live.restoreName) &&
     isString(live.restoreControl) &&
+    (live.cancelCompaction === undefined || (live.kind === 'compact' && live.cancelCompaction === true)) &&
     isString(live.reason) &&
     Array.isArray(live.files) &&
     live.files.every(composerFile)
@@ -1328,6 +1335,10 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         : null;
     case 'compact':
       return isString(m.session) ? { type: 'compact', session: m.session } : null;
+    case 'cancelCompaction':
+      return isString(m.session) && isFiniteNumber(m.at)
+        ? { type: 'cancelCompaction', session: m.session, at: m.at }
+        : null;
     case 'dismissLive':
       return isString(m.session) ? { type: 'dismissLive', session: m.session, kind: textOr(m.kind, '') } : null;
     case 'restoreLive':
@@ -1699,6 +1710,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.sendPrompt(message);
     case 'compact':
       return handlers.compact(message);
+    case 'cancelCompaction':
+      return handlers.cancelCompaction(message);
     case 'dismissLive':
       return handlers.dismissLive(message);
     case 'restoreLive':

@@ -19,8 +19,11 @@ test('the send button gates on sendWaitsForStaging, not on isStaging alone', () 
     'export function createComposerAction',
     'export function createComposerPresentation',
   );
-  const waitsAt = body.indexOf('const waits = sendWaitsForStaging(');
-  assert.ok(waitsAt >= 0, 'the button no longer computes its wait state from sendWaitsForStaging');
+  assert.match(
+    body,
+    /const waits =\s*view\.box\.cancelCompactionAt === undefined\s*&&\s*sendWaitsForStaging\(/,
+    'staging blocks compaction cancellation or bypasses the Send staging decision',
+  );
   assert.equal(
     (body.match(/isStaging\(/g) ?? []).length,
     1,

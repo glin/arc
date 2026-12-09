@@ -26,6 +26,8 @@ Classify completed assistant messages, not partial deltas. [`claudewire.ts`](../
 
 Local command results carry `num_turns: 0` and null `stop_reason`. Model work reports positive turns. Keep local command settlement separate from model completion. [Timeline parsing](timeline.md#shared-turn-model) owns whether recorded command scaffolding opens or withdraws a turn.
 
+Claude uses `interrupt` with `cancel_queued: true` for ordinary Stop. Canceling a reader compaction sends a plain `interrupt`. It preserves queued inputs, prompt receipts, and response timing.
+
 ### Clear identity
 
 `/clear` keeps the child and switches to a new transcript. The old transcript stays resumable. The CLI emits `conversation_reset`, followed by `system/init`. Read successor identity from that init. The reset's `new_conversation_id` does not name the transcript. `system/init` repeats for local commands, so only a changed session ID establishes a successor.

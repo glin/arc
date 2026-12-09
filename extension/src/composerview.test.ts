@@ -4575,6 +4575,66 @@ test('a compaction gets the same card, worded for a compaction', () => {
   assert.ok(refused && refused.status !== asking.status, 'a compaction that reached no child reads as one on its way');
 });
 
+test('Stop remains available with a draft and Claude holds new prompts during reader compaction', () => {
+  const manual = press({ kind: 'compact', text: '', compaction: 'running' });
+  const state = composerState({ running: true, draft: 'keep this draft', live: [manual] });
+  assert.equal(composerView(state)?.box.actionControl, 'stop');
+  assert.equal(composerView(state)?.box.cancelCompactionAt, manual.at);
+  assert.equal(sendAction(state), 'queue');
+  assert.equal(sendAction({ ...state, running: false }), 'queue', 'handoff must hold the prompt before the child runs');
+  const agent = composerState({
+    running: true,
+    draft: 'keep this draft',
+    live: [press({ kind: 'compact', byAgent: true })],
+  });
+  assert.equal(composerView(agent)?.box.actionControl, 'send');
+  assert.equal(sendAction(agent), 'send');
+});
+
+test('settled compaction cards describe cancellation and uncertainty', () => {
+  for (const [outcome, tone, status] of [
+    ['canceled', 'interrupted', 'Compaction canceled'],
+    ['unknown', 'unknown', 'Compaction outcome unknown'],
+  ] as const) {
+    const card = liveOf({
+      live: [press({ kind: 'compact', compaction: outcome, completed: true, compactionEndedAt: PRESS_AT })],
+    });
+    assert.equal(card?.tone, tone);
+    assert.equal(card?.status, status);
+    assert.match(card?.label ?? '', new RegExp(status));
+    assert.doesNotMatch(card?.label ?? '', /finished/i);
+  }
+});
+
+test('Send names immediate Codex delivery after a canceled compaction', () => {
+  const live = [
+    press({ agent: 'codex', kind: 'compact', compaction: 'canceled', completed: true, compactionEndedAt: PRESS_AT }),
+  ];
+  const options = { agent: 'codex' as const, live, draft: 'Next prompt' };
+  assert.equal(sendAction(composerState(options)), 'send');
+  assert.match(drawn(options).box.actionName, /^Send this prompt/);
+});
+
+test('waiting compaction offers Cancel and uncertain delivery offers Drop', () => {
+  const reason = 'The compaction outcome is unknown.';
+  const view = drawn({
+    queued: [
+      queued('/compact'),
+      queued('/compact Preserve the handoff.'),
+      queued('/compact', {
+        reason,
+        delivery: { phase: 'source-recovery', owner: 'session-1', source: 'session-1', resetId: 'reset', reason },
+      }),
+    ],
+  });
+  assert.deepEqual(
+    view.queue.map((entry) => entry.dropLabel),
+    ['Cancel', 'Drop', 'Drop'],
+  );
+  assert.equal(view.queue[2].status, 'Delivery uncertain');
+  assert.equal(view.queue[2].reason, reason);
+});
+
 // Expired authentication supplies the failed compaction's cause.
 
 test('a failed compaction says why once, and never says twice that it failed', () => {

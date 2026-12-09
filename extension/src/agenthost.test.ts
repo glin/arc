@@ -2668,6 +2668,73 @@ test('Claude compaction sends only its command and stays busy until the command 
   assert.equal(events.filter((entry) => entry.event.kind === 'turnEnd').at(-1)?.turnId, turnId);
 });
 
+test('a canceled reader compaction ends its Claude command turn without stopping another prompt', async () => {
+  const { host, children, events } = fakeHost();
+  const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
+  const child = children[0];
+  child.answerHandshake();
+  const session = await starting;
+  const say = (frame: object) => child.say(JSON.stringify({ session_id: 'one', ...frame }) + '\n');
+  const controller = new AbortController();
+  const compacting = session.compactForReader({ signal: controller.signal, ending() {}, unknown() {} });
+  say({ type: 'system', subtype: 'status', status: 'compacting' });
+  const waiting = await session.prompt('Already accepted behind compaction');
+  controller.abort();
+  const interrupt = child.sent().at(-1);
+  say({ type: 'control_response', response: { subtype: 'success', request_id: interrupt?.request_id, response: {} } });
+  say({
+    type: 'system',
+    subtype: 'status',
+    status: null,
+    compact_result: 'failed',
+    compact_error: 'API Error: Request was aborted.',
+  });
+  say({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    num_turns: 0,
+    local_command: 'compact',
+    uuid: 'compact-result',
+    result_index: 0,
+  });
+  assert.equal(await compacting, 'canceled');
+  assert.equal(session.state().lastError, null);
+  assert.equal(session.state().busy, true);
+  const canceled = events.filter((entry) => entry.event.kind === 'turnEnd').at(-1);
+  assert.ok(canceled?.turnId !== undefined && canceled.turnId !== waiting);
+  say({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, terminal_reason: 'completed' });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+  assert.equal(events.filter((entry) => entry.event.kind === 'turnEnd').at(-1)?.turnId, waiting);
+  assert.equal(session.state().busy, false);
+});
+
+test('Claude reader compaction leaves another prompt result with its own turn', async () => {
+  const { host, children, events } = fakeHost();
+  const opening = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
+  const child = children[0];
+  child.answerHandshake();
+  const session = await opening;
+  const say = (frame: object) => child.say(JSON.stringify({ session_id: 'one', ...frame }) + '\n');
+  const controller = new AbortController();
+  const compacting = session.compactForReader({ signal: controller.signal, ending() {}, unknown() {} });
+  say({ type: 'system', subtype: 'status', status: 'compacting' });
+  const waiting = await session.prompt('Another prompt');
+  say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } });
+  say({ type: 'result', is_error: false, num_turns: 1, terminal_reason: 'completed', result: 'Prompt response' });
+  const result = events.filter((entry) => entry.event.kind === 'turnEnd').at(-1);
+  assert.equal(result?.turnId, waiting);
+  assert.equal(result?.event.kind === 'turnEnd' && result.event.readerCompaction, undefined);
+  say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+  let outcome: unknown;
+  void compacting.then((value) => {
+    outcome = value;
+  });
+  await vi.waitFor(() => assert.equal(outcome, 'completed'));
+  assert.equal(session.state().busy, false);
+});
+
 test('Claude clear sends only its command and stays busy until the command ends', async () => {
   const { host, children } = fakeHost();
   const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));

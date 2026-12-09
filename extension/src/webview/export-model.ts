@@ -55,6 +55,7 @@ export const EXPORT_HOST_POLICY = {
   sendPrompt: 'blocked',
   importPromptRecovery: 'blocked',
   compact: 'blocked',
+  cancelCompaction: 'blocked',
   dismissLive: 'blocked',
   restoreLive: 'blocked',
   stopTurn: 'blocked',
