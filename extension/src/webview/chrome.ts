@@ -105,8 +105,10 @@ function setupValues(row: LauncherProfileRow): CompleteSetupValues {
 
 interface PinnedSetupEdit {
   id: string;
+  key: string;
   owner?: string;
   original: CompleteSetupValues;
+  choice: LauncherChoice;
   attempt?: string;
 }
 
@@ -115,7 +117,7 @@ interface LauncherState {
   anchor: HTMLElement | null;
   action: LauncherAction;
   edit: PinnedSetupEdit | null;
-  // The values the custom fields hold. Each draw shows them normalized against the catalog.
+  // The main view's choices, retained while a pinned setup is open.
   choice: LauncherChoice | null;
 }
 
@@ -342,7 +344,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
   let listStop: string | null = null;
   let listOrder: string[] = [];
   let pinMove: PinFocusMove | null = null;
-  // An explicit field-control target from Edit or custom opening takes priority over `pendingFocus`.
+  // Focus requested by a view change takes priority over restoring the previous control.
   let focusRequest: string | null = null;
 
   const placeLauncher = () => {
@@ -482,6 +484,13 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     return true;
   };
 
+  const returnFromEdit = (edit: PinnedSetupEdit, kind: 'edit' | 'apply') => {
+    listStop = kind === 'edit' ? `launchedit:${edit.key}` : `launch:${edit.key}`;
+    focusRequest = launcherNode?.contains(options.document.activeElement) ? listStop : null;
+    pendingFocus = null;
+    commitLauncher({ ...launcherSnapshot, edit: null });
+  };
+
   function Launcher(): ComponentChildren {
     const [state, setState] = useState(launcherSnapshot);
     const [openField, setOpenField] = useState<string | null>(null);
@@ -491,7 +500,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     const view = launcherView;
     const { edit } = state;
     const saving = !!edit?.attempt;
-    const held = state.choice ?? (view ? defaultLauncherChoice(view) : NO_CHOICE);
+    const held = edit?.choice ?? state.choice ?? (view ? defaultLauncherChoice(view) : NO_CHOICE);
     const shown = view ? normalizedChoice(view, held) : NO_CHOICE;
     const agent = view ? (view.agents.find((one) => one.value === shown.agent) ?? null) : null;
     const selected = agent ? selectedModelPick(agent.catalog ?? [], shown.model, agent.defaults) : null;
@@ -509,43 +518,35 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         pinMove = null;
         return;
       }
-      const controls = focusableControls();
-      const groupTarget = (control: string) => controls.get(control);
-      // An explicit request, from Edit or a custom opening, wins over a passive restore.
-      if (focusRequest) {
-        const prefix = focusRequest;
-        focusRequest = null;
-        pendingFocus = null;
-        groupTarget(prefix)?.focus();
-        return;
-      }
-      if (pinMove && settlePinMove(view, launcherNode)) {
+      const requested = focusRequest;
+      focusRequest = null;
+      if (!requested && pinMove && settlePinMove(view, launcherNode)) {
         pendingFocus = null;
         return;
       }
-      if (!pendingFocus) {
+      const target = requested ?? pendingFocus;
+      pendingFocus = null;
+      if (!target) {
         return;
       }
       const active = options.document.activeElement as HTMLButtonElement | null;
-      if (active && !active.disabled && launcherNode.contains(active)) {
-        pendingFocus = null;
+      if (!requested && active && !active.disabled && launcherNode.contains(active)) {
         return;
       }
-      const target = pendingFocus;
-      pendingFocus = null;
-      // A field keeps its focus. A removed setup row hands focus to the nearest remaining row.
-      const group = FIELD_CONTROLS.find((control) => control === target);
-      const fallback = group ? groupTarget(group) : listRowKey(target) && listStop ? controls.get(listStop) : undefined;
+      const controls = focusableControls();
+      const fallback = listRowKey(target) && listStop ? controls.get(listStop) : undefined;
       const first =
         controls.get('launch:current') ??
         (listStop ? controls.get(listStop) : undefined) ??
-        groupTarget(FIELD_CONTROLS[0]);
+        controls.get(FIELD_CONTROLS[0]) ??
+        controls.get('launch-cancel');
       (controls.get(target) ?? fallback ?? first)?.focus();
     }, [state, view]);
 
     // A reader's change replaces what the fields hold with what they show plus that change.
     const updateChoice = (next: LauncherChoice) => {
-      commitLauncher({ ...state, choice: next });
+      if (!launcherSnapshot.open) return;
+      commitLauncher(edit ? { ...state, edit: { ...edit, choice: next } } : { ...state, choice: next });
     };
     const post = (request: LauncherRequest, returnFocus = false) => {
       if (state.action) {
@@ -564,8 +565,14 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       pinMove = null;
       focusRequest = FIELD_CONTROLS[0];
       const choice = setupValues(row);
-      const edit = pinned ? { id: pinned.id, owner: view?.owner, original: choice } : null;
-      commitLauncher({ ...state, choice, edit });
+      if (pinned) {
+        commitLauncher({
+          ...state,
+          edit: { id: pinned.id, key: pinned.key, owner: view?.owner, original: choice, choice },
+        });
+      } else {
+        commitLauncher({ ...state, choice });
+      }
       options.sendToHost({ type: 'requestDefaults', agent: row.profile.agent, model: row.profile.model });
     };
     // Up and Down wrap across rows, retaining the button kind or falling back to the pin.
@@ -658,8 +665,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     };
 
     const glyph = (path: string) => h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: path }));
-    let body: ComponentChildren = null;
-    if (view) {
+    const mainRows = (view: SessionLauncherView): ComponentChildren[] => {
       const rows: ComponentChildren[] = [h('div', { class: 'launchhead', key: 'heading' }, view.words.menuHeading)];
       if (view.inherited) {
         const row = view.inherited;
@@ -712,7 +718,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
               'data-control': edit,
               'aria-label': `${view.words.editName}. ${row.name}`,
               'data-hint': view.words.editHint,
-              'data-hint-detail': view.words.editDetail,
+              'data-hint-detail': pinned ? undefined : view.words.editDetail,
               tabIndex: stop === edit ? 0 : -1,
               onClick: () => pressEdit(row, pinned),
             },
@@ -756,12 +762,25 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         ),
       );
 
-      // The custom fields and the action row, below the list on the same page.
+      rows.push(h('div', { class: 'launchhead', key: 'custom-heading' }, view.words.customHeading));
+      return rows;
+    };
+
+    let body: ComponentChildren = null;
+    if (view) {
+      const rows = edit
+        ? [
+            h(
+              'div',
+              { class: 'launchhead', id: 'launcher-edit-heading', key: 'edit-heading' },
+              view.words.editPinnedHeading,
+            ),
+          ]
+        : mainRows(view);
       const request = launcherCustomRequest(view, shown);
       const chosenValues = normalizeSetupValues(request);
       const match =
         !edit && chosenValues ? view.pinned.find((row) => sameValues(row.profile, chosenValues)) : undefined;
-      rows.push(h('div', { class: 'launchhead', key: 'custom-heading' }, view.words.customHeading));
       const field = (
         key: string,
         name: string,
@@ -881,92 +900,105 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           ),
         );
       }
-      rows.push(
-        h('div', { class: 'launchactions', key: 'actions' }, [
-          edit
-            ? h(
-                'button',
-                {
-                  class: 'launchsave',
-                  key: 'save',
-                  type: 'button',
-                  'data-control': 'launch-save',
-                  disabled: saving || !chosenValues || sameValues(edit.original, chosenValues),
-                  onClick: () => {
-                    if (!chosenValues || launcherSnapshot.edit?.attempt) return;
-                    const attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-                      byte.toString(16).padStart(2, '0'),
-                    ).join('');
-                    const { id, original, owner } = edit;
-                    pendingFocus = `launchedit:pin:${id}`;
-                    commitLauncher({ ...state, edit: { ...edit, attempt } });
-                    options.sendToHost({
-                      type: 'savePinnedSetup',
-                      id,
-                      original,
-                      values: chosenValues,
-                      attempt,
-                      ...(owner === undefined ? {} : { owner }),
-                    });
-                  },
-                },
-                view.words.savePinLabel,
-              )
-            : h(
-                'button',
-                {
-                  class: match ? 'launchpin is-pinned' : 'launchpin',
-                  key: 'fieldpin',
-                  type: 'button',
-                  'data-control': 'launch-fieldpin',
-                  disabled: !request,
-                  'aria-pressed': match ? 'true' : 'false',
-                  'aria-label': request
-                    ? `${view.words.pinName}. ${customValuesName(view, request)}`
-                    : view.words.pinName,
-                  'data-hint': match ? view.words.unpinHint : view.words.pinHint,
-                  'data-hint-detail': match ? view.words.unpinDetail : view.words.pinDetail,
-                  onClick: () => {
-                    if (!request) {
-                      return;
-                    }
-                    pinMove = null;
-                    if (match) {
-                      options.sendToHost({
-                        type: 'unpinSetup',
-                        id: match.id,
-                        values: setupValues(match),
-                        ...(view.owner === undefined ? {} : { owner: view.owner }),
-                      });
-                    } else {
-                      options.sendToHost({
-                        type: 'pinSetup',
-                        request,
-                        ...(view.owner === undefined ? {} : { owner: view.owner }),
-                      });
-                    }
-                  },
-                },
-                glyph(PIN_GLYPH),
-              ),
-          h(
-            'button',
-            {
-              class: 'launchcreate',
-              key: 'create',
-              'data-control': 'launch-create',
-              disabled: saving || !request,
-              'aria-label': request ? customProfileName(view, request) : view.words.createLabel,
-              onClick: () => {
-                if (request) {
-                  post(request);
-                }
+      const actions = edit
+        ? [
+            h(
+              'button',
+              {
+                class: 'launchback',
+                key: 'cancel',
+                type: 'button',
+                'data-control': 'launch-cancel',
+                disabled: saving,
+                onClick: () => returnFromEdit(edit, 'edit'),
               },
-            },
-            view.words.createLabel,
-          ),
-        ]),
-      );
+              view.words.cancelLabel,
+            ),
+            h(
+              'button',
+              {
+                class: 'launchsave',
+                key: 'save',
+                type: 'button',
+                'data-control': 'launch-save',
+                disabled: saving || !chosenValues || sameValues(edit.original, chosenValues),
+                onClick: () => {
+                  if (!chosenValues || launcherSnapshot.edit?.attempt) return;
+                  const attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+                    byte.toString(16).padStart(2, '0'),
+                  ).join('');
+                  const { id, original, owner } = edit;
+                  if (launcherNode?.contains(options.document.activeElement)) launcherNode.focus();
+                  commitLauncher({ ...state, edit: { ...edit, attempt } });
+                  options.sendToHost({
+                    type: 'savePinnedSetup',
+                    id,
+                    original,
+                    values: chosenValues,
+                    attempt,
+                    ...(owner === undefined ? {} : { owner }),
+                  });
+                },
+              },
+              view.words.savePinLabel,
+            ),
+          ]
+        : [
+            h(
+              'button',
+              {
+                class: match ? 'launchpin is-pinned' : 'launchpin',
+                key: 'fieldpin',
+                type: 'button',
+                'data-control': 'launch-fieldpin',
+                disabled: !request,
+                'aria-pressed': match ? 'true' : 'false',
+                'aria-label': request
+                  ? `${view.words.pinName}. ${customValuesName(view, request)}`
+                  : view.words.pinName,
+                'data-hint': match ? view.words.unpinHint : view.words.pinHint,
+                'data-hint-detail': match ? view.words.unpinDetail : view.words.pinDetail,
+                onClick: () => {
+                  if (!request) {
+                    return;
+                  }
+                  pinMove = null;
+                  if (match) {
+                    options.sendToHost({
+                      type: 'unpinSetup',
+                      id: match.id,
+                      values: setupValues(match),
+                      ...(view.owner === undefined ? {} : { owner: view.owner }),
+                    });
+                  } else {
+                    options.sendToHost({
+                      type: 'pinSetup',
+                      request,
+                      ...(view.owner === undefined ? {} : { owner: view.owner }),
+                    });
+                  }
+                },
+              },
+              glyph(PIN_GLYPH),
+            ),
+            h(
+              'button',
+              {
+                class: 'launchcreate',
+                key: 'create',
+                'data-control': 'launch-create',
+                disabled: !request,
+                'aria-label': request ? customProfileName(view, request) : view.words.createLabel,
+                onClick: () => {
+                  if (request) {
+                    post(request);
+                  }
+                },
+              },
+              view.words.createLabel,
+            ),
+          ];
+      rows.push(h('div', { class: 'launchactions', key: 'actions' }, actions));
       body = rows;
     }
 
@@ -977,7 +1009,9 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         class: 'pop',
         hidden: !state.open || !view,
         role: 'dialog',
-        'aria-label': view ? view.words.menuName : undefined,
+        'aria-label': edit || !view ? undefined : view.words.menuName,
+        'aria-labelledby': edit ? 'launcher-edit-heading' : undefined,
+        tabIndex: edit ? -1 : undefined,
         ref: (node: HTMLElement | null) => {
           launcherNode = node;
         },
@@ -993,9 +1027,9 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       const edit = launcherSnapshot.edit;
       if (!edit || edit.attempt !== attempt) return;
       if (saved) {
-        controller.closeLauncher(true);
+        returnFromEdit(edit, 'apply');
       } else {
-        if (options.document.activeElement === options.document.body) pendingFocus = FIELD_CONTROLS[0];
+        if (options.document.activeElement === launcherNode) focusRequest = FIELD_CONTROLS[0];
         commitLauncher({ ...launcherSnapshot, edit: { ...edit, attempt: undefined } });
       }
     },

@@ -976,6 +976,8 @@ describe('read-only web demo', () => {
       const editPin = page.locator('[data-control="launchedit:pin:claude-opus-high"]');
       const permissions = page.locator('[data-control="launch-permissions"]');
       const savePin = page.getByRole('button', { name: 'Save pin', exact: true });
+      const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+      const mainPermission = await permissions.getAttribute('data-value');
       await editPin.click();
       expect(await permissions.getAttribute('data-value')).toBe('auto');
       await permissions.click();
@@ -983,8 +985,11 @@ describe('read-only web demo', () => {
       await savePin.click();
       await expect.poll(() => savePin.isEnabled(), { timeout: 5_000 }).toBe(true);
       expect(await permissions.getAttribute('data-value')).toBe('plan');
+      await cancel.click();
+      expect(await permissions.getAttribute('data-value')).toBe(mainPermission);
       await editPin.click();
       expect(await permissions.getAttribute('data-value')).toBe('auto');
+      await cancel.click();
       await page.locator('[data-control="launch-agent"]').click();
       await page.locator('[data-control="launch-agent:claude"]').click();
       await page.locator('[data-control="launch-create"]').click();

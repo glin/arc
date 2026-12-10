@@ -5249,15 +5249,16 @@ button.sbread:hover {
   font: inherit;
   font-size: var(--t-body);
 }
-.launchback,
-.launchsave {
+.launchback {
   background: var(--vscode-button-secondaryBackground, transparent);
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
 }
-.launchcreate {
+.launchcreate,
+#launcher .launchsave {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
 }
+#launcher .launchback[disabled],
 .launchsave[disabled],
 .launchcreate[disabled] {
   cursor: default;
