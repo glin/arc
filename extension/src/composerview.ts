@@ -1582,6 +1582,8 @@ export function sessionLauncherView(
       effortLabel: 'Effort',
       permissionLabel: 'Permissions',
       createLabel: 'Create draft',
+      editPinnedHeading: 'Edit pinned setup',
+      cancelLabel: 'Cancel',
       savePinLabel: 'Save pin',
     },
   };

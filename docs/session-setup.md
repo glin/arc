@@ -20,7 +20,7 @@ Pins and recents belong to the launch project, using the first folder in a multi
 
 The Model control keeps its visible model name. Its existing detail distinguishes recorded speed from an explicit selection for the next turn. Unknown or interrupted-model evidence never borrows another model's speed. The live card carries speed separately and displays it only for its confirmed model. [Context evidence](accounting.md#context-evidence) owns the prospective pricing basis. A recorded model outside the menu rows uses the [compact model name](turn-cards.md#card-sources).
 
-Edit on a pinned setup loads its fields. Save pin updates the pin in place and keeps its order. Closing the menu before saving discards the field changes. Create draft uses the fields to open a draft.
+Edit on a pinned setup opens Edit pinned setup inside the New session menu. Save pin updates the setup and keeps its order. Arc restores the main view and its previous choices after a successful save or Cancel. Closing the menu before submitting a save discards the edit. Edit on a recent setup loads its values into the main view. Create draft uses those choices to open a draft.
 
 Setup fields use the shared [combobox contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Choosing the already selected row preserves saved launch values. Choosing a different default Model omits model and effort overrides. Choosing a different default Effort omits only effort.
 

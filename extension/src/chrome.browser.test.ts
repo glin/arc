@@ -376,11 +376,23 @@ test(
         permissionMode: 'retired-permission',
       };
       const page = await openPins(browser, launcherPinsUsage(recents, [retired]));
-      await page.keyboard.press('Tab');
-      assert.equal(await focused(page), 'launchedit:pin:pin-retired');
-      await page.keyboard.press('Enter');
+      const menu = page.locator('#launcher');
+      const trigger = page.locator('.controls .compactnewmenu');
+      const rowEdit = menu.locator('[data-control="launchedit:pin:pin-retired"]');
+      const rowApply = menu.locator('[data-control="launch:pin:pin-retired"]');
+      const cancel = menu.getByRole('button', { name: 'Cancel', exact: true });
+      const save = menu.getByRole('button', { name: 'Save pin', exact: true });
+      await pickField(page, 'agent', 'codex');
+      const mainChoice = await fields(page);
+      assert.equal(mainChoice.agent, 'codex');
+      await rowEdit.press('Enter');
       await page.evaluate(SETTLED);
       const shown = await fields(page);
+      assert.equal(await menu.locator('[data-control="launch-create"]').count(), 0, 'the edit offers draft creation');
+      assert.equal(await menu.locator('[data-control="launch-fieldpin"]').count(), 0, 'the edit offers pin creation');
+      assert.equal(await rowApply.count(), 0, 'the edit offers a launch from the list');
+      assert.equal(await page.getByRole('dialog', { name: 'Edit pinned setup', exact: true }).count(), 1);
+      assert.equal(await save.isDisabled(), true, 'the unavailable setup can be saved');
       assert.equal(shown.agent, 'claude', 'Edit did not load the row agent');
       assert.equal(shown.model, 'opus-4-retired', 'Edit discarded the stored unavailable model');
       assert.equal(shown.effort, 'high', 'Edit discarded the stored effort');
@@ -441,6 +453,12 @@ test(
         'catalog removal rewrote the stored permission',
       );
       await permissions.press('Escape');
+      assert.equal(await save.isDisabled(), true, 'unavailable choices can be saved');
+      await cancel.click();
+      assert.equal(await menu.isVisible(), true, 'Cancel closed the New session menu');
+      assert.deepEqual(await fields(page), mainChoice, 'Cancel changed the main form');
+      assert.equal(await focused(page), 'launchedit:pin:pin-retired');
+      assert.deepEqual(await posted(page), [], 'Cancel posted a setup request');
 
       const unavailableEffort = { ...retired, model: 'sonnet', effort: 'retired-effort' };
       const effortUsage = launcherPinsUsage(recents, [unavailableEffort]) as any;
@@ -478,22 +496,25 @@ test(
       assert.equal(await active('effort'), `launch-effort:${efforts[0].value}`, 'removed effort stayed active');
       assert.equal((await fields(page)).effort, efforts[1].value, 'catalog removal rewrote the stored effort');
       await effort.press('Escape');
+      await postUsage(page, launcherPinsUsage(recents, []));
+      await cancel.click();
+      const recentEdit = menu.locator('[data-control^="launchedit:recent:"]').first();
+      assert.equal(await focused(page), await recentEdit.getAttribute('data-control'), 'Cancel lost the next row');
       await postUsage(page, usage);
-      await page.locator('#launcher [data-control="launchedit:pin:pin-retired"]').click();
+      await rowEdit.click();
 
       const chooseAvailableFields = async () => {
         await pickField(page, 'model', 'sonnet');
         await pickField(page, 'effort', 'high');
         await pickField(page, 'permissions', '');
       };
-      const trigger = page.locator('.controls .compactnewmenu');
-      const menu = page.locator('#launcher');
-      const rowEdit = menu.locator('[data-control="launchedit:pin:pin-retired"]');
       await chooseAvailableFields();
       const chosen = await fields(page);
-      await trigger.click();
+      await page.keyboard.press('Escape');
+      assert.equal(await menu.isVisible(), false, 'Escape left the edit open');
       assert.deepEqual(await posted(page), [], 'closing without saving posted a request');
       await trigger.click();
+      await pickField(page, 'agent', 'codex');
       await rowEdit.click();
       assert.deepEqual(await fields(page), shown, 'closing without saving retained the edited values');
       await chooseAvailableFields();
@@ -503,11 +524,10 @@ test(
         effort: chosen.effort ?? '',
         permissionMode: chosen.permissionMode ?? '',
       };
-      const save = page.getByRole('button', { name: 'Save pin', exact: true });
       await save.click();
       const { id, ...original } = retired;
       const fieldsAndActions = menu.locator(
-        '[role="combobox"], [data-control="launch-save"], [data-control="launch-create"]',
+        '[role="combobox"], [data-control="launch-save"], [data-control="launch-cancel"]',
       );
       const assertPending = async () => {
         assert.deepEqual(
@@ -529,11 +549,11 @@ test(
       const request = { type: 'savePinnedSetup', id, original, values };
       assert.deepEqual(await posted(page), [{ ...request, attempt: first.attempt }]);
       await assertPending();
-      assert.equal(await focused(page), 'launchedit:pin:pin-retired');
+      assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
 
       await postUsage(page, launcherPinsUsage([], [], false));
       await assertPending();
-      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+      assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
       await sendResult(first.attempt, false);
       assert.equal(await save.isEnabled(), true);
       assert.deepEqual(await fields(page), chosen, 'a failed save changed the edited fields');
@@ -554,6 +574,8 @@ test(
       assert.equal(await menu.isVisible(), false);
       await trigger.click();
       assert.equal(await save.count(), 0, 'reopening kept the pinned edit');
+      await pickField(page, 'agent', 'codex');
+      const beforeSave = await fields(page);
       await rowEdit.click();
       assert.deepEqual(await fields(page), shown, 'dismissing the menu kept the edited fields');
       await chooseAvailableFields();
@@ -567,10 +589,10 @@ test(
       await postUsage(page, launcherPinsUsage(recents, [{ id, ...values }]));
       await assertPending();
       await sendResult(third.attempt, true);
-      assert.equal(await menu.isVisible(), false);
-      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
-      await trigger.click();
-      await menu.locator('[data-control="launch:pin:pin-retired"]').click();
+      assert.equal(await menu.isVisible(), true);
+      assert.deepEqual(await fields(page), beforeSave, 'Save pin changed the main form');
+      assert.equal(await focused(page), 'launch:pin:pin-retired');
+      await rowApply.press('Enter');
       assert.deepEqual((await posted(page)).at(-1), {
         type: 'newSession',
         request: { kind: 'row', key: `pin:${id}`, values },
@@ -685,8 +707,12 @@ test('accepting the selected option keeps the values Edit loaded', { timeout: 60
       await trigger.click();
       assert.deepEqual(await fields(page), loaded, `accepting the selected ${field} changed the setup`);
     }
-    await page.click('#launcher [data-control="launch-create"]');
-    assert.deepEqual(await posted(page), [{ type: 'newSession', request: { kind: 'custom', ...setup } }]);
+    assert.equal(await page.locator('[data-control="launch-save"]').isDisabled(), true);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('[data-control="launch:pin:pin-edit"]').click();
+    assert.deepEqual(await posted(page), [
+      { type: 'newSession', request: { kind: 'row', key: 'pin:pin-edit', values: setup } },
+    ]);
     for (const omitted of [false, true]) {
       const kept = { agent: 'claude' as const, model: omitted ? '' : 'sonnet-alias', effort: '', permissionMode: '' };
       const usage = launcherPinsUsage([], [{ id: 'pin-alias', ...kept }]) as any;
@@ -717,8 +743,9 @@ test('accepting the selected option keeps the values Edit loaded', { timeout: 60
         await trigger.press('Enter');
         assert.deepEqual(await fields(aliasPage), loadedAlias, `accepting ${field} rewrote alias or omitted values`);
       }
-      await aliasPage.locator('#launcher [data-control="launch-create"]').click();
-      assert.deepEqual(await posted(aliasPage), [{ type: 'newSession', request: { kind: 'custom', ...kept } }]);
+      assert.equal(await aliasPage.locator('[data-control="launch-save"]').isDisabled(), true);
+      await aliasPage.getByRole('button', { name: 'Cancel', exact: true }).click();
+      assert.deepEqual(await posted(aliasPage), []);
       await aliasPage.close();
     }
   } finally {

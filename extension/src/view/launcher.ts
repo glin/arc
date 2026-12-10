@@ -91,6 +91,8 @@ export interface SessionLauncherView {
     effortLabel: string;
     permissionLabel: string;
     createLabel: string;
+    editPinnedHeading: string;
+    cancelLabel: string;
     savePinLabel: string;
   };
 }
