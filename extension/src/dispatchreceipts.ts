@@ -66,6 +66,9 @@ export interface DispatchLaunch {
   alias: string | null;
   aliasParent?: FileIdentity;
   standalone?: StandaloneOptions;
+  // Epoch milliseconds when `reserve` wrote the receipt. A relationship read of a receipt without it takes the receipt's
+  // birth time instead.
+  reservedAt?: number;
 }
 export interface StandaloneOptions {
   provider: 'claude' | 'codex';
@@ -364,6 +367,15 @@ export function joinedStoreRevision({ root, cache }: DispatchStoreRevisions): st
 // A write inside this margin of a stat can keep the directory's modification time on a filesystem with coarse times, so a
 // directory this young proves nothing about the next write.
 const STORE_REVISION_MARGIN_MS = 2_000;
+// The time a receipt reserved its launch: the `reservedAt` it records, or else the birth time of the identity-checked
+// receipt file. `reserve` writes the receipt once and never replaces it, so its birth time is the reservation time. A
+// birth time of zero is unrecorded, as on a Linux file system without one. A birth time later than the modification time
+// belongs to a copied or restored receipt that kept its modification time. Neither gives a time.
+function reservationTime(launch: DispatchLaunch, receipt: fs.BigIntStats): { reservedAt?: number } {
+  if (Number.isSafeInteger(launch.reservedAt) && launch.reservedAt! > 0) return { reservedAt: launch.reservedAt };
+  const born = Number(receipt.birthtimeMs);
+  return Number.isSafeInteger(born) && born > 0 && receipt.birthtimeMs <= receipt.mtimeMs ? { reservedAt: born } : {};
+}
 function relationshipRevision(stat: fs.BigIntStats | null): string | null {
   if (!stat) return null;
   return stat.isDirectory()
@@ -552,6 +564,8 @@ export class DispatchReceipts {
     readonly platform = process.platform,
     replacement: ReplacementPolicy = {},
     private readonly newLaunchId: () => string = randomUUID,
+    // The clock `reserve` records as the reservation time. Null records none.
+    private readonly reservationClock: (() => number) | null = Date.now,
   ) {
     const paths = platform === 'win32' ? path.win32 : path.posix;
     this.root = paths.join(paths.resolve(home), 'dispatch');
@@ -1077,10 +1091,11 @@ export class DispatchReceipts {
       toolUseIds: [],
       name: options.name,
       owned: !options.agentRun,
+      ...reservationTime(launch, receipt),
     };
   }
   reserve(
-    input: Omit<DispatchLaunch, 'launchId' | 'transport'> & { transport?: DispatchLaunch['transport'] },
+    input: Omit<DispatchLaunch, 'launchId' | 'transport' | 'reservedAt'> & { transport?: DispatchLaunch['transport'] },
   ): DispatchLaunch {
     if (
       !/^[a-f0-9]{24}$/.test(input.origin) ||
@@ -1136,6 +1151,7 @@ export class DispatchReceipts {
       ...(input.alias ? { aliasParent: identity(fs.realpathSync.native(path.dirname(input.alias))) } : {}),
       launchId,
       transport: input.transport ?? 'hosted',
+      ...(this.reservationClock ? { reservedAt: this.reservationClock() } : {}),
     };
     const receipt = JSON.stringify(launch);
     if (Buffer.byteLength(receipt) > JSON_BYTES)

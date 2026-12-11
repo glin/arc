@@ -805,15 +805,30 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
     await writePlanned(entry, text, randomFrom((seed + (index + 1) * 0x9e3779b1) >>> 0), requests);
 
   // Seeded launch identifiers and a constant file identity keep the receipt bytes off the disk. The runner binds the
-  // receipts to its own copies with rebindDispatch.
+  // receipts to its own copies with rebindDispatch. Reservation times come from the plan, so the receipt bytes do not
+  // depend on the time the generator runs. A workspace launch reserves one second into the last planned turn of its
+  // requester, plus one millisecond for each launch before it, so the card of that turn lists it.
   let launch = 0;
-  const receipts = new DispatchReceipts(plan.store, process.platform, {}, () => sessionId(8, launch++));
+  let reservedAt = 0;
+  const receipts = new DispatchReceipts(
+    plan.store,
+    process.platform,
+    {},
+    () => sessionId(8, launch++),
+    () => reservedAt,
+  );
   const roots = { projects: plan.projects, codex: plan.codex };
-  for (const [index, dispatch] of plan.dispatches.entries()) writeDispatchReceipt(receipts, dispatch, index, roots);
+  for (const [index, dispatch] of plan.dispatches.entries()) {
+    reservedAt = (dispatch.requester.at - TURN_SECONDS) * 1000 + 1000 + index;
+    writeDispatchReceipt(receipts, dispatch, index, roots);
+  }
   // The launches of other repositories come after the workspace launches, so the workspace launches keep their IDs.
+  // Their requesters have no transcript, so each reserves at the planned modification time of its target.
   writeRepositories(plan.repositories);
-  for (const [index, launch] of plan.foreign.entries())
+  for (const [index, launch] of plan.foreign.entries()) {
+    reservedAt = launch.target.at * 1000;
     writeDispatchReceipt(receipts, launch, plan.dispatches.length + index, roots);
+  }
   // The last worktree of each repository loses its folder. Its Git directory stays, and its launches keep the key of
   // the main checkout.
   for (const { worktrees } of plan.repositories) {

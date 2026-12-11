@@ -3566,6 +3566,8 @@ import {
   composerRuntimeBySession,
   countedDispatchedCosts,
   dispatchedCostPrint,
+  dispatchedRowReferences,
+  priceDispatchedParts,
   turnCost,
   dispatchedAgentCard,
   dispatchedChip,
@@ -12287,6 +12289,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     'sameCommitSha',
     'countedDispatchedCosts',
     'dispatchedCostPrint',
+    'dispatchedRowReferences',
     `${compiled}\nreturn renderTurnCard;`,
   )(
     toCard,
@@ -12299,6 +12302,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     sameCommitSha,
     countedDispatchedCosts,
     dispatchedCostPrint,
+    dispatchedRowReferences,
   ) as Function;
   const parent = turn({ sessionId: 'parent', files: [], commits: [], agents: [], dispatchToolUseIds: ['launch'] });
   const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
@@ -12470,6 +12474,171 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
   );
   assert.equal(corrected.dispatched[0].commits[0].dir, 'C:/repo');
 });
+test('collected turns place receipt-only dispatched sessions on the card that reserved them', () => {
+  const hour = 3_600_000;
+  const base = Date.parse('2026-11-15T09:00:00Z');
+  const parentTurn = (at: number) =>
+    turn({
+      sessionId: 'parent',
+      promptId: `parent-${at}`,
+      startedAt: base + at * hour,
+      endedAt: base + at * hour + 600_000,
+      agents: [],
+    });
+  const [first, dropped, third] = [1, 2, 3].map(parentTurn);
+  // The newest turn never finished, and a confirmed stop ended its process.
+  const fourth = { ...parentTurn(4), finished: false };
+  const stoppedAt = fourth.startedAt + 300_000;
+  const other = turn({
+    sessionId: 'other',
+    promptId: 'other',
+    startedAt: base + 1.5 * hour,
+    endedAt: base + 1.6 * hour,
+    agents: [],
+  });
+  // The tail window is full. The retained page keeps the first turn, and the oversized second turn was left out. The
+  // page records that the second turn directly followed the first.
+  const windows: Record<string, ReturnType<typeof turn>[]> = { parent: [third, fourth], other: [other] };
+  const pages = [
+    {
+      turns: [first],
+      compactions: [],
+      bytes: 0,
+      fromWindow: true as const,
+      following: new Map([[turnKey(first), dropped.startedAt]]),
+    },
+  ];
+  const receipt = (parentSessionId: string, sessionId: string, reservedAt: number) => ({
+    kind: 'dispatch' as const,
+    agent: 'claude' as const,
+    parentSessionId,
+    sessionId,
+    file: `${sessionId}.jsonl`,
+    toolUseIds: [],
+    name: sessionId,
+    owned: false,
+    reservedAt,
+  });
+  const references = [
+    receipt('parent', 'in-retained', first.startedAt + 300_000),
+    // Reserved after the retained turn's last reply and before the next turn's prompt.
+    receipt('parent', 'after-retained', first.startedAt + 660_000),
+    receipt('parent', 'in-dropped', dropped.startedAt + 300_000),
+    receipt('parent', 'in-window', third.startedAt + 300_000),
+    receipt('parent', 'before-stop', stoppedAt - 1),
+    receipt('parent', 'after-stop', stoppedAt + 1),
+    receipt('other', 'in-other', other.startedAt + 300_000),
+  ];
+  const child = (sessionId: string) => ({
+    costs: priceDispatchedParts([
+      {
+        model: 'claude-haiku-4-5',
+        provider: null,
+        contextWindow: null,
+        own: true,
+        usage: {
+          requests: 1,
+          input: 2_000_000,
+          cacheWrite1h: 0,
+          cacheWrite5m: 0,
+          cacheWrite30m: 0,
+          cacheRead: 0,
+          output: 0,
+          thinking: 0,
+        },
+      },
+    ]),
+    short: false,
+    ownSettledAt: null,
+    sessionId,
+  });
+  const costs = {
+    parent: Object.fromEntries(
+      ['in-retained', 'after-retained', 'in-dropped', 'in-window', 'before-stop', 'after-stop'].map((id) => [
+        id,
+        child(id),
+      ]),
+    ),
+    other: { 'in-other': child('in-other') },
+  };
+  const provider: any = Object.create(PanelProvider.prototype);
+  const saved = normalizePanelState(null);
+  Object.assign(provider, {
+    saved,
+    readPersistence: new HostReadPersistence(
+      saved,
+      async () => {},
+      () => {},
+    ),
+    sentPrompts: {},
+    drafts: {},
+    assets: {},
+    queues: {},
+    draftCommentIds: {},
+    showing: null,
+    readWindows: new Map(),
+    turnsByKey: new Map(),
+    history: new Map([['parent', { pages }]]),
+    newestBySession: new Map(),
+    promptsBySession: new Map(),
+    membershipOf: () => 'present',
+    trimOlderHistory() {},
+    readFor: (session: { sessionId: string }) => ({
+      read: {
+        turns: windows[session.sessionId],
+        compactions: [],
+        readBytes: 0,
+        turnLimitReached: true,
+        lastReportedModel: null,
+      },
+      revision: { mtimeMs: 1, size: 1 },
+      maxTurns: 2,
+    }),
+    observeParsedNames() {},
+    headingTitle: () => '',
+    folders: () => [],
+    drawTurnCards: () => [],
+    live: {},
+    cardCacheExpiryWarning: () => null,
+    projectSpendHydrated: true,
+    authoritativeCatalog: [],
+    claudeChildReferences: references,
+    dispatchFacts: new Map(),
+    appliedStops: new Map([[runningKey('claude', 'parent'), stoppedAt]]),
+  });
+  provider.collect([
+    { sessionId: 'parent', agent: 'claude', file: 'parent.jsonl' },
+    { sessionId: 'other', agent: 'claude', file: 'other.jsonl' },
+  ]);
+  const cardOf = (recorded: ReturnType<typeof turn>) => {
+    const card = provider.renderTurnCard(
+      recorded,
+      false,
+      'Card',
+      NOW,
+      [],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => costs,
+    );
+    const own = turnCost(recorded).dollars ?? 0;
+    const rows = (card.dispatched ?? []).map((row: { description: string }) => row.description);
+    const label = card.chips.find((chip: { metric?: string }) => chip.metric === 'cost')?.label;
+    return { rows, extra: label === undefined ? 0 : Math.round((Number(label.slice(1)) - own) * 100) / 100 };
+  };
+  assert.deepEqual(
+    [first, third, fourth, other].map(cardOf),
+    [
+      { rows: ['in-retained', 'after-retained'], extra: 4 },
+      { rows: ['in-window'], extra: 2 },
+      { rows: ['before-stop'], extra: 2 },
+      { rows: ['in-other'], extra: 2 },
+    ],
+    'a receipt reserved during a turn that was not read, or after a confirmed stop, reached a card',
+  );
+});
+
 const transcriptSource = fs.readFileSync(path.join(__dirname, 'transcript.ts'), 'utf8');
 const panelDevelopmentSource = fs.readFileSync(path.join(__dirname, 'paneldevelopment.ts'), 'utf8');
 const payloadSource = fs.readFileSync(path.join(__dirname, 'payload.ts'), 'utf8');

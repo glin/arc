@@ -353,6 +353,7 @@ import {
   type SessionFile,
   type SessionStatFacts,
   enumerateSessionFiles,
+  readTurns,
 } from './transcript';
 import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCount } from './turnread';
 import {
@@ -365,6 +366,7 @@ import {
   historyPageReads,
   historyRequestContinues,
   historyRecordsOutside,
+  followingStart,
   historyStateAfterRevision,
   retainDisplacedWindow,
   staleCursorIsStuck,
@@ -390,7 +392,15 @@ import {
   pressOfKind,
   runningSessions,
 } from './composerview';
-import { countedDispatchedCosts, pendingAskPosition, toCard, TURN_QUIET_MS } from './turncard';
+import {
+  countedDispatchedCosts,
+  dispatchedRowReferences,
+  type ChildSessionReference,
+  pendingAskPosition,
+  receiptSpans,
+  toCard,
+  TURN_QUIET_MS,
+} from './turncard';
 import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
 import { RepositoryCommits, intentKey, nodeGitRunner } from './gitcommits';
 import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
@@ -5118,7 +5128,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'));
     // The selected transcript holds the root in its records, so its size depends on the root.
     const { selected, ...expected } = manifest.generated.expected;
-    assert.equal(fixture.identity, 'f0f83a6442a79a53a44394e370dfbcbdd170aacb4cd8c79b2d0e82f130689d0a');
+    assert.equal(fixture.identity, '72c4bdce55768a0feabef319f0a66f517d0be031a6af895d4cded7fe9b7bab51');
     assert.deepEqual(Object.keys(manifest.generated.shape), [
       'foreignLaunches',
       'foreignRepositories',
@@ -5477,6 +5487,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
       ...revisionOf(fs.statSync(file, { bigint: true })),
     }));
   const links: string[] = [];
+  const references: ChildSessionReference[] = [];
   const keyed = new Map<string, unknown>();
   const scan = receipts.relationships(catalog);
   let done = false;
@@ -5484,7 +5495,10 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     const next = scan.next({ bytes: 1 << 20, entries: 1, checks: 1 });
     done = !!next.done;
     const reference = next.done ? undefined : next.value.reference;
-    if (reference) links.push([reference.parentSessionId, reference.agent, reference.sessionId].join(' '));
+    if (reference) {
+      links.push([reference.parentSessionId, reference.agent, reference.sessionId].join(' '));
+      references.push(reference);
+    }
     if (!next.done && next.value.launchId && next.value.keyed) keyed.set(next.value.launchId, next.value.keyed);
   }
   assert.ok(done, 'The receipt scan did not finish.');
@@ -5493,6 +5507,21 @@ test.skipIf(!rolloutCompression.zstdCompressSync)('a generated fixture holds wha
     plan.dispatches
       .map(({ requester, target }) => [requester.sessionId, target.agent, target.sessionId].join(' '))
       .sort(),
+  );
+  // Each workspace launch reserves inside the last turn of its requester, so the newest card of the selected session
+  // lists the launches it requested, as the measured startup draws it.
+  const selectedTurns = readTurns(plan.selected.file, plan.selected.sessionId);
+  const newestTurn = selectedTurns.reduce((newest, each) => (each.startedAt > newest.startedAt ? each : newest));
+  const requested = plan.dispatches
+    .filter(({ requester }) => requester.sessionId === plan.selected.sessionId)
+    .map(({ target }) => target.sessionId)
+    .sort();
+  assert.ok(requested.length > 0);
+  assert.deepEqual(
+    dispatchedRowReferences(references, newestTurn, new Set(), receiptSpans(selectedTurns, []))
+      .map((reference) => reference.sessionId)
+      .sort(),
+    requested,
   );
   const requesters = new Map(
     launches.map((entry) => [receipts.launch(entry.name).requester?.id, keyed.get(entry.name)] as const),
@@ -5824,7 +5853,7 @@ function withCompanionMethods(names: Iterable<string>): string[] {
     out.push('applyStops', 'fileGone', 'currentAuthoritativeCatalog', 'completeAuthoritativeCatalog');
   if (out.includes('observeHostedSessions'))
     out.push('clearReopenedStop', 'admittedRunSource', 'currentAuthoritativeCatalog');
-  if (out.includes('renderTurnCard')) out.push('stoppedTurnOf');
+  if (out.includes('renderTurnCard') || out.includes('collect')) out.push('stoppedTurnOf');
   if (['applyStops', 'clearReopenedStop', 'pollCatalog'].some((name) => out.includes(name)))
     out.push('stopStore', 'moveStops');
   if (out.includes('refresh'))
@@ -6491,6 +6520,9 @@ function completeDiscoveryHarness(
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'historyRecordsOutside',
+    'receiptSpans',
+    'followingStart',
+    'dispatchedRowReferences',
     'startSessionHistory',
     'onlyGrew',
     'mergeRefreshRequests',
@@ -6563,6 +6595,9 @@ function completeDiscoveryHarness(
     historyStateAfterRevision,
     retainDisplacedWindow,
     historyRecordsOutside,
+    receiptSpans,
+    followingStart,
+    dispatchedRowReferences,
     startSessionHistory,
     onlyGrew,
     mergeRefreshRequests,
@@ -7028,6 +7063,9 @@ function selectedWindowHarness(
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'historyRecordsOutside',
+    'receiptSpans',
+    'followingStart',
+    'dispatchedRowReferences',
     'startSessionHistory',
     'historyOfOtherPath',
     'onlyGrew',
@@ -7080,6 +7118,9 @@ function selectedWindowHarness(
     historyStateAfterRevision,
     retainDisplacedWindow,
     historyRecordsOutside,
+    receiptSpans,
+    followingStart,
+    dispatchedRowReferences,
     startSessionHistory,
     historyOfOtherPath,
     onlyGrew,

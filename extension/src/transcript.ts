@@ -973,6 +973,9 @@ export interface ClaudeDispatchSessionReference {
   // opted-in wrapper's receipt can say. A native background line or JSON result says nothing
   // of who asked, so it is false there.
   owned: boolean;
+  // Epoch milliseconds when the dispatch receipt reserved the launch. Only a receipt link carries it. It comes from the
+  // time the receipt records, or else from the birth time of the receipt file.
+  reservedAt?: number;
 }
 
 export type ClaudeChildSessionReference = ClaudeSubagentSessionReference | ClaudeDispatchSessionReference;
@@ -998,7 +1001,12 @@ export function sameClaudeChildReference(
   )
     return false;
   if (left.kind !== 'dispatch' || right.kind !== 'dispatch') return true;
-  return left.agent === right.agent && left.name === right.name && left.owned === right.owned;
+  return (
+    left.agent === right.agent &&
+    left.name === right.name &&
+    left.owned === right.owned &&
+    left.reservedAt === right.reservedAt
+  );
 }
 
 // The number of links in `before` that `after` holds with a changed field or does not hold. Lists in the same order compare

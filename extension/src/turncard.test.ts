@@ -11,7 +11,16 @@ import {
   emptyCacheExpiryFacts,
   publicProjectSpendPrice,
   type NativeChildCacheFacts,
+  withDispatchedSpendSources,
 } from './projectspend.ts';
+import { dispatchedParents, sessionParentIndex } from './turnrail.ts';
+import {
+  afterHistoryPage,
+  followingStart,
+  historyRecordsOutside,
+  retainDisplacedWindow,
+  startSessionHistory,
+} from './historypages.ts';
 import { turnCacheExpiryWarning, turnFileContributors, type CacheExpiryWarning } from './turncard.ts';
 import { AGENT_NAMES, orderTimelineEntries } from './turncard.ts';
 
@@ -138,6 +147,9 @@ import {
   toolCategoriesOf,
   toolMixOf,
   countedDispatchReferences,
+  countedDispatchedCosts,
+  dispatchedRowReferences,
+  receiptSpans,
   priceDispatchedParts,
   turnCardCost,
   turnCost,
@@ -14333,6 +14345,339 @@ test('the cost entry of a dispatched session takes the name its Dispatched row s
   // A later card that holds the second receipt alone counts nothing.
   assert.deepEqual(countedDispatchReferences(references, t, new Set(['b'])), []);
 });
+
+// Three turns of one parent session, and the dispatched sessions only a dispatch receipt links to it.
+const RECEIPT_PARENT = 'parent';
+const RECEIPT_STARTS = [0, 1, 2].map((hour) => turn().startedAt + hour * 3_600_000);
+const receiptTurns = RECEIPT_STARTS.map((startedAt, at) =>
+  turn({ sessionId: RECEIPT_PARENT, promptId: `p${at}`, startedAt, endedAt: startedAt + 600_000, agents: [] }),
+);
+const RECEIPT_CHILDREN = { claude: 'claude-child', codex: '01a1de77-e3e6-7ed0-a27f-0faca9954af7' } as const;
+const receiptLink = (
+  agent: 'claude' | 'codex',
+  reservedAt: number | undefined,
+  over: { parentSessionId?: string; toolUseIds?: string[] } = {},
+) => ({
+  kind: 'dispatch' as const,
+  agent,
+  parentSessionId: RECEIPT_PARENT,
+  sessionId: RECEIPT_CHILDREN[agent],
+  file: `${agent}.jsonl`,
+  toolUseIds: [],
+  name: `Review by ${agent}`,
+  owned: false,
+  ...(reservedAt === undefined ? {} : { reservedAt }),
+  ...over,
+});
+// Each child's lifetime usage costs $2.00. `settledAt` is when its own requests settled.
+const receiptCosts = (settledAt: number | null = null) =>
+  Object.fromEntries(
+    Object.values(RECEIPT_CHILDREN).map((sessionId) => [
+      sessionId,
+      {
+        costs: priceDispatchedParts([dispatchedPart(2_000_000, { own: true })]),
+        short: false,
+        ownSettledAt: settledAt,
+      },
+    ]),
+  );
+// The Dispatched rows and turn cost of each card, as the panel draws them from one reference list. `retained` turns
+// come from retained history pages, and the other turns from the tail window. `held` replaces the spans these build.
+const receiptCards = (
+  references: readonly ReturnType<typeof receiptLink>[],
+  turns = receiptTurns,
+  costs = receiptCosts(),
+  retained: readonly Turn[] = [],
+  held?: ReturnType<typeof receiptSpans>,
+) =>
+  turns.map((t) => {
+    const callIds = new Set(t.dispatchToolUseIds ?? []);
+    const spans =
+      held ??
+      receiptSpans(
+        turns.filter((each) => !retained.includes(each)),
+        retained,
+      );
+    const counted = countedDispatchedCosts(t, references, callIds, () => costs, false, [], spans);
+    return {
+      rows: dispatchedRowReferences(references, t, callIds, spans).map((reference) => reference.sessionId),
+      cost: costFigure(toCard(t, false, NOW, [], null, false, new Set(), counted))?.label,
+    };
+  });
+// The parent's lifetime sources take each child's own source once.
+const receiptLifetime = (references: readonly ReturnType<typeof receiptLink>[]) =>
+  withDispatchedSpendSources(
+    Object.entries(RECEIPT_CHILDREN).map(([agent, sessionId]) => ({ sessionId, file: `${agent}.jsonl` })),
+    dispatchedParents(sessionParentIndex(references)),
+  )
+    .filter((source) => source.sessionId === RECEIPT_PARENT)
+    .map((source) => source.dispatchedFrom)
+    .sort();
+const NO_CARD = { rows: [], cost: undefined };
+
+test.each(['claude', 'codex'] as const)(
+  'a %s session that only a dispatch receipt links shows on the turn that reserved it',
+  (agent) => {
+    const references = [receiptLink(agent, RECEIPT_STARTS[1] + 60_000)];
+    const child = RECEIPT_CHILDREN[agent];
+    assert.deepEqual(receiptCards(references), [NO_CARD, { rows: [child], cost: '$2.00' }, NO_CARD]);
+    // The newest turn holds a reservation after its own start.
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[2] + 86_400_000)]), [
+      NO_CARD,
+      NO_CARD,
+      { rows: [child], cost: '$2.00' },
+    ]);
+    assert.deepEqual(receiptLifetime(references), [child]);
+  },
+);
+
+test('Claude and Codex receipt-only sessions add their costs to the one turn that reserved both', () => {
+  const references = [receiptLink('claude', RECEIPT_STARTS[0] + 1), receiptLink('codex', RECEIPT_STARTS[0] + 2)];
+  assert.deepEqual(receiptCards(references), [
+    { rows: Object.values(RECEIPT_CHILDREN), cost: '$4.00' },
+    NO_CARD,
+    NO_CARD,
+  ]);
+  assert.deepEqual(receiptLifetime(references), Object.values(RECEIPT_CHILDREN).sort());
+});
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session that finishes after the next prompt stays on the turn that reserved it',
+  (agent) => {
+    const references = [receiptLink(agent, RECEIPT_STARTS[1] - 1)];
+    assert.deepEqual(receiptCards(references, receiptTurns, receiptCosts(RECEIPT_STARTS[2] + 60_000)), [
+      { rows: [RECEIPT_CHILDREN[agent]], cost: '$2.00' },
+      NO_CARD,
+      NO_CARD,
+    ]);
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a %s session that a transcript launch and a receipt both link counts once, on the launching turn',
+  (agent) => {
+    const turns = receiptTurns.map((t, at) => (at === 0 ? { ...t, dispatchToolUseIds: ['launch'] } : t));
+    const child = RECEIPT_CHILDREN[agent];
+    for (const references of [
+      [receiptLink(agent, undefined, { toolUseIds: ['launch'] }), receiptLink(agent, RECEIPT_STARTS[1] + 1)],
+      [receiptLink(agent, RECEIPT_STARTS[1] + 1), receiptLink(agent, undefined, { toolUseIds: ['launch'] })],
+      // A merged link that carries both the launch id and the reservation time.
+      [receiptLink(agent, RECEIPT_STARTS[1] + 1, { toolUseIds: ['launch'] })],
+    ]) {
+      assert.deepEqual(receiptCards(references, turns), [{ rows: [child], cost: '$2.00' }, NO_CARD, NO_CARD]);
+      assert.deepEqual(receiptLifetime(references), [child]);
+    }
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session without one reservation time inside one turn is on no card',
+  (agent) => {
+    const child = RECEIPT_CHILDREN[agent];
+    // A receipt that records no reservation time, alone or beside one that does, and a reservation before every turn.
+    for (const references of [
+      [receiptLink(agent, undefined)],
+      [receiptLink(agent, undefined), receiptLink(agent, RECEIPT_STARTS[1] + 1)],
+      [receiptLink(agent, RECEIPT_STARTS[0] - 1)],
+    ]) {
+      assert.deepEqual(receiptCards(references), [NO_CARD, NO_CARD, NO_CARD]);
+      assert.deepEqual(receiptLifetime(references), [child]);
+    }
+    // A reservation in a turn older than the collected turns.
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 1)], receiptTurns.slice(1)), [
+      NO_CARD,
+      NO_CARD,
+    ]);
+    // Receipts that place one session in two turns are ambiguous.
+    assert.deepEqual(
+      receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 1), receiptLink(agent, RECEIPT_STARTS[1] + 1)]),
+      [NO_CARD, NO_CARD, NO_CARD],
+    );
+  },
+);
+
+test.each(['claude', 'codex'] as const)('a receipt-only %s session with conflicting parents is on no card', (agent) => {
+  const references = [
+    receiptLink(agent, RECEIPT_STARTS[1] + 1),
+    receiptLink(agent, RECEIPT_STARTS[1] + 1, { parentSessionId: 'other' }),
+  ];
+  assert.deepEqual(receiptCards(references), [NO_CARD, NO_CARD, NO_CARD]);
+});
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session reserved while two turns share a start is on no card',
+  (agent) => {
+    // A resumed copy of the second turn shares its start.
+    const turns = [...receiptTurns.slice(0, 2), { ...receiptTurns[1], promptId: 'copy' }, receiptTurns[2]];
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[1] + 1)], turns), [
+      NO_CARD,
+      NO_CARD,
+      NO_CARD,
+      NO_CARD,
+    ]);
+    // The turn before them still holds its own reservations.
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 1)], turns), [
+      { rows: [RECEIPT_CHILDREN[agent]], cost: '$2.00' },
+      NO_CARD,
+      NO_CARD,
+      NO_CARD,
+    ]);
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a turn from a retained history page holds a %s reservation only until it ends',
+  (agent) => {
+    const child = RECEIPT_CHILDREN[agent];
+    // The first turn comes from a retained page, and turns that were not read can follow it.
+    const retained = [receiptTurns[0]];
+    assert.deepEqual(
+      receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 600_000)], receiptTurns, undefined, retained),
+      [{ rows: [child], cost: '$2.00' }, NO_CARD, NO_CARD],
+    );
+    assert.deepEqual(
+      receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 600_001)], receiptTurns, undefined, retained),
+      [NO_CARD, NO_CARD, NO_CARD],
+    );
+    // A window turn keeps the time until the next turn starts.
+    assert.deepEqual(
+      receiptCards([receiptLink(agent, RECEIPT_STARTS[1] + 600_001)], receiptTurns, undefined, retained),
+      [NO_CARD, { rows: [child], cost: '$2.00' }, NO_CARD],
+    );
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session reserved after its turn ends stays on that turn after the turn leaves the newest window',
+  (agent) => {
+    const child = RECEIPT_CHILDREN[agent];
+    const fourth = turn({
+      sessionId: RECEIPT_PARENT,
+      promptId: 'p3',
+      startedAt: RECEIPT_STARTS[2] + 3_600_000,
+      endedAt: RECEIPT_STARTS[2] + 4_200_000,
+      agents: [],
+    });
+    // A fourth turn moves the first two out of the newest window. The second never finished, so no page retains it.
+    const previous = {
+      turns: [receiptTurns[0], { ...receiptTurns[1], finished: false }, receiptTurns[2]],
+      compactions: [],
+    };
+    const tail = { turns: [receiptTurns[2], fourth], compactions: [] };
+    const history = retainDisplacedWindow(
+      startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
+      previous,
+      tail,
+      40,
+      Number.MAX_SAFE_INTEGER,
+      NOW,
+    );
+    const retained = historyRecordsOutside(history.pages, tail).turns;
+    assert.deepEqual(retained, [receiptTurns[0]]);
+    const spans = receiptSpans(tail.turns, retained, followingStart(history.pages));
+    const cards = (reservedAt: number) =>
+      receiptCards([receiptLink(agent, reservedAt)], [...retained, ...tail.turns], undefined, retained, spans);
+    // Reserved after the first turn's last reply and before the second turn's prompt.
+    assert.deepEqual(cards(RECEIPT_STARTS[1] - 1), [{ rows: [child], cost: '$2.00' }, NO_CARD, NO_CARD]);
+    // Reserved in the second turn, which no card shows.
+    assert.deepEqual(cards(RECEIPT_STARTS[1]), [NO_CARD, NO_CARD, NO_CARD]);
+    // A fifth turn moves the third out too. The window it leaves no longer holds the first turn, and the page keeps
+    // the first turn's successor.
+    const fifth = {
+      ...fourth,
+      promptId: 'p4',
+      startedAt: fourth.startedAt + 3_600_000,
+      endedAt: fourth.startedAt + 4_200_000,
+    };
+    const later = { turns: [fourth, fifth], compactions: [] };
+    const moved = retainDisplacedWindow(history, tail, later, 40, Number.MAX_SAFE_INTEGER, NOW);
+    const kept = historyRecordsOutside(moved.pages, later).turns;
+    assert.deepEqual(kept.map((each) => each.startedAt).sort(), [RECEIPT_STARTS[0], RECEIPT_STARTS[2]]);
+    const shown = [...kept, ...later.turns].sort((a, b) => a.startedAt - b.startedAt);
+    const spansAfter = receiptSpans(later.turns, kept, followingStart(moved.pages));
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[1] - 1)], shown, undefined, kept, spansAfter), [
+      { rows: [child], cost: '$2.00' },
+      NO_CARD,
+      NO_CARD,
+      NO_CARD,
+    ]);
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session reserved while two turns share a start stays on no card after they leave the window',
+  (agent) => {
+    const fourth = turn({
+      sessionId: RECEIPT_PARENT,
+      promptId: 'p3',
+      startedAt: RECEIPT_STARTS[2] + 3_600_000,
+      endedAt: RECEIPT_STARTS[2] + 4_200_000,
+      agents: [],
+    });
+    // A resumed copy of the second turn shares its start. The page keeps one turn for the pair.
+    const previous = {
+      turns: [receiptTurns[0], receiptTurns[1], { ...receiptTurns[1], promptId: 'copy' }, receiptTurns[2]],
+      compactions: [],
+    };
+    const reserved = [receiptLink(agent, RECEIPT_STARTS[1] + 1)];
+    assert.deepEqual(receiptCards(reserved, previous.turns), [NO_CARD, NO_CARD, NO_CARD, NO_CARD]);
+    const tail = { turns: [receiptTurns[2], fourth], compactions: [] };
+    const { pages } = retainDisplacedWindow(
+      startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
+      previous,
+      tail,
+      40,
+      Number.MAX_SAFE_INTEGER,
+      NOW,
+    );
+    const retained = historyRecordsOutside(pages, tail).turns;
+    assert.deepEqual(retained.map((each) => each.startedAt).sort(), [RECEIPT_STARTS[0], RECEIPT_STARTS[1]]);
+    const shown = [...retained, ...tail.turns].sort((a, b) => a.startedAt - b.startedAt);
+    const spans = receiptSpans(tail.turns, retained, followingStart(pages));
+    assert.deepEqual(receiptCards(reserved, shown, undefined, retained, spans), [NO_CARD, NO_CARD, NO_CARD, NO_CARD]);
+    // The turn before the pair still holds its own reservations.
+    assert.deepEqual(receiptCards([receiptLink(agent, RECEIPT_STARTS[1] - 1)], shown, undefined, retained, spans), [
+      { rows: [RECEIPT_CHILDREN[agent]], cost: '$2.00' },
+      NO_CARD,
+      NO_CARD,
+      NO_CARD,
+    ]);
+  },
+);
+
+test.each(['claude', 'codex'] as const)(
+  'a receipt-only %s session reserved after a turn ends shows on that turn of a loaded older page',
+  (agent) => {
+    // The window holds the newest turn. One page read loads the two turns before it and reaches the beginning.
+    const tail = { turns: [receiptTurns[2]], compactions: [] };
+    const { history } = afterHistoryPage(
+      startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
+      {
+        kind: 'page',
+        turns: receiptTurns.slice(0, 2),
+        compactions: [],
+        cursor: null,
+        ownedRange: { start: 0, end: 0 },
+        openRange: null,
+      },
+      tail,
+      NOW,
+    );
+    const retained = historyRecordsOutside(history.pages, tail).turns;
+    assert.deepEqual(retained, receiptTurns.slice(0, 2));
+    const spans = receiptSpans(tail.turns, retained, followingStart(history.pages));
+    const cards = (reservedAt: number) =>
+      receiptCards([receiptLink(agent, reservedAt)], receiptTurns, undefined, retained, spans);
+    // One millisecond after the first turn's last reply.
+    assert.deepEqual(cards(RECEIPT_STARTS[0] + 600_001), [
+      { rows: [RECEIPT_CHILDREN[agent]], cost: '$2.00' },
+      NO_CARD,
+      NO_CARD,
+    ]);
+    // The newest turn of the page has no known successor, so it holds times only until it ends.
+    assert.deepEqual(cards(RECEIPT_STARTS[1] + 600_001), [NO_CARD, NO_CARD, NO_CARD]);
+  },
+);
 
 test('background usage preserves recorded cache-write warnings in main and delegated scopes', () => {
   const recorded = {
