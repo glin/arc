@@ -937,7 +937,9 @@ test.each(['missing', 'non-directory'] as const)('receipt storage supplies no re
 
 test.each(['claude', 'codex'] as const)('receipt relationships retain reader ownership for %s parents', (parent) => {
   for (const child of ['claude', 'codex'] as const) {
+    const reserving = Date.now();
     const fx = relationshipFixture(parent, child);
+    const reserved = Date.now();
     const writers = ['writeFileSync', 'linkSync', 'renameSync', 'mkdirSync', 'unlinkSync'] as const;
     for (const name of writers)
       vi.spyOn(fs, name).mockImplementation(() => {
@@ -955,9 +957,69 @@ test.each(['claude', 'codex'] as const)('receipt relationships retain reader own
       toolUseIds: [],
       name: 'test',
       owned: true,
+      reservedAt: fx.launch.reservedAt,
     });
+    // The link carries the time that the receipt recorded when the launch was reserved.
+    assert.ok(fx.launch.reservedAt! >= reserving && fx.launch.reservedAt! <= reserved);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(fx.receipts.root, fx.launch.launchId, 'receipt.json'), 'utf8')).reservedAt,
+      fx.launch.reservedAt,
+    );
     vi.restoreAllMocks();
     syncBuiltinESMExports();
+  }
+});
+
+// Receipt file times as each platform reports them. `born` and `modified` are epoch milliseconds.
+const RECEIPT_BORN = 1_763_200_000_123n;
+test.each([
+  { shape: 'a Windows creation time', born: RECEIPT_BORN, modified: RECEIPT_BORN + 4n, expected: Number(RECEIPT_BORN) },
+  {
+    shape: 'a macOS birth time equal to its change',
+    born: RECEIPT_BORN,
+    modified: RECEIPT_BORN,
+    expected: Number(RECEIPT_BORN),
+  },
+  { shape: 'a Linux file system without birth time', born: 0n, modified: RECEIPT_BORN, expected: undefined },
+  {
+    shape: 'a copy born after its kept change time',
+    born: RECEIPT_BORN + 60_000n,
+    modified: RECEIPT_BORN,
+    expected: undefined,
+  },
+])('a receipt that records no reservation time takes it from $shape', ({ born, modified, expected }) => {
+  for (const child of ['claude', 'codex'] as const) {
+    for (const records of [false, true]) {
+      const fx = relationshipFixture('claude', child);
+      const receipt = path.join(fx.receipts.root, fx.launch.launchId, 'receipt.json');
+      const anchor = path.join(fx.receipts.root, `${fx.launch.launchId}.json`);
+      const { reservedAt, ...older } = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      assert.equal(typeof reservedAt, 'number');
+      if (!records) {
+        // Rewrite the receipt in place, so it keeps its file identity, and publish its new digest.
+        const text = JSON.stringify(older);
+        fs.writeFileSync(receipt, text);
+        fs.writeFileSync(
+          anchor,
+          JSON.stringify({ ...JSON.parse(fs.readFileSync(anchor, 'utf8')), sha256: payloadSha256(text) }),
+        );
+      }
+      const stat = fs.lstatSync;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options: any) => {
+        const held = stat(file, options);
+        return path.resolve(String(file)) === path.resolve(receipt)
+          ? Object.assign(Object.create(Object.getPrototypeOf(held)), held, { birthtimeMs: born, mtimeMs: modified })
+          : held;
+      }) as typeof fs.lstatSync);
+      syncBuiltinESMExports();
+      const references = drainRelationships(new DispatchReceipts(fx.home).relationships(fx.catalog));
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      assert.equal(references.length, 1);
+      // A recorded reservation time comes first.
+      assert.equal(references[0].reservedAt, records ? reservedAt : expected);
+      assert.equal('reservedAt' in references[0], records || expected !== undefined);
+    }
   }
 });
 

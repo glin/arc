@@ -249,7 +249,7 @@ import {
   staleMetas,
   createCodexUsageLineReducer,
 } from './codex';
-import { AgentSpendRef, spendFileVersion, type AgentSpend } from './agentspend';
+import { AgentSpendRef, spendFileVersion, type AgentSpend, type RequestSpan } from './agentspend';
 import { RepositoryCommits, nodeGitRunner, sameRepositoryRoot, type CommitTarget, type GitRunner } from './gitcommits';
 import { CommitRepositories } from './commitrepositories';
 import {
@@ -384,6 +384,8 @@ import {
   cacheExpiryReturnCount,
   composerRuntimeBySession,
   countedDispatchedCosts,
+  dispatchedRowReferences,
+  receiptSpans,
   dispatchedCostPrint,
   movedDispatchedCards,
   dispatchedAgentCard,
@@ -744,6 +746,7 @@ import {
   historyOfOtherPath,
   historyPageReads,
   historyRecordsOutside,
+  followingStart,
   historyRequestContinues,
   retainDisplacedWindow,
   olderHistoryControl,
@@ -2771,6 +2774,10 @@ export class PanelProvider implements vscode.Disposable {
   private parsedRefs: { key: string; sessionId: string; startedAt: number; kind: string }[] = [];
   // Cached turn references by card key. Diff views use their recorded patches.
   private turnsByKey = new Map<string, Turn>();
+  // By session, a function that returns the spans in which collected turns hold the reservation times of receipt-only
+  // dispatched sessions. It builds the spans on its first call and keeps them. `collect` sets it. Before the first
+  // collection, and for a session outside it, no turn takes such a session.
+  private receiptSpansBySession?: Map<string, () => RequestSpan<Turn>[]>;
   // Session figures computed from parsed turns by `turnview.ts`.
   private statsBySession: Record<string, SessionStatChip[]> = {};
   // Immutable figures from bounded metadata reads supply session-list rows without selected-window reads.
@@ -15990,6 +15997,7 @@ export class PanelProvider implements vscode.Disposable {
       () => costs()[turn.sessionId],
       !this.projectSpendHydrated || this.dispatchedDiscoveryWaiting(),
       this.codexSubagents ?? [],
+      this.receiptSpansBySession?.get(turn.sessionId),
     );
   }
 
@@ -21878,6 +21886,8 @@ export class PanelProvider implements vscode.Disposable {
     }
     // Update retained-page recency and apply the shared budget before collecting selected windows.
     this.trimOlderHistory(sessions);
+    const receiptSpansBySession = new Map<string, () => RequestSpan<Turn>[]>();
+    this.receiptSpansBySession = receiptSpansBySession;
     for (const session of sessions) {
       const window = this.readFor(session, ordinary.maxTurns, ordinary.tailBytes, checkCommits);
       const read = window.read;
@@ -21896,6 +21906,20 @@ export class PanelProvider implements vscode.Disposable {
       });
       turns.push(...read.turns, ...older.turns);
       compactions.push(...read.compactions, ...older.compactions);
+      const newest = read.turns;
+      const retained = older.turns;
+      const pages = this.history.get(session.sessionId)?.pages ?? [];
+      let spans: RequestSpan<Turn>[] | undefined;
+      // A confirmed stop ends the process of an unfinished window turn, as it does on that turn's card.
+      receiptSpansBySession.set(
+        session.sessionId,
+        () =>
+          (spans ??= receiptSpans(
+            newest.map((turn) => this.stoppedTurnOf(turn)),
+            retained,
+            followingStart(pages),
+          )),
+      );
     }
     turns.sort((a, b) => b.startedAt - a.startedAt);
     // Keep selected-window references for diagnostics before the card budget limits the payload.
@@ -22081,7 +22105,8 @@ export class PanelProvider implements vscode.Disposable {
       ...turn.steps.map((step) => step.sourceId).filter((id): id is string => !!id),
     ]);
     // The cost figure counts every dispatched session the turn started, directly or through one
-    // of its subagents, on the card of its first receipt. A session with no contribution yet
+    // of its subagents, on the card of its first receipt. A session that only a dispatch receipt links counts on the
+    // turn whose span holds its reservation time, as its Dispatched row does. A session with no contribution yet
     // marks the figure as a lower bound while the ledger or dispatch discovery catches up.
     const counted = this.dispatchedCostsForTurn(turn, dispatchedCosts);
     if (counted.length || this.dispatchedCardPrints?.has(turnKey(recordedTurn))) {
@@ -22104,51 +22129,47 @@ export class PanelProvider implements vscode.Disposable {
       expiry,
       this.modelLabels,
     );
-    const matches = (this.claudeChildReferences ?? []).filter(
-      (reference) =>
-        reference.kind === 'dispatch' &&
-        reference.parentSessionId === turn.sessionId &&
-        reference.toolUseIds.some((id) => callIds.has(id)),
-    );
-    const dispatched = [...new Map(matches.map((reference) => [reference.sessionId, reference])).values()].map(
-      (reference) => {
-        const facts = this.dispatchFacts?.get(reference.sessionId);
-        let spend: AgentSpend = facts?.spend ?? { models: [], effort: null, found: false, partial: false };
-        const state = dispatchedState(dispatchStatuses.get(reference.sessionId));
-        if (state !== 'running' && (spend.commitIntents?.length || spend.commits?.length)) {
-          const owner: Turn = {
-            ...turn,
-            commits: [...(spend.commits ?? [])],
-            commitIntents: spend.commitIntents,
-            agents: [],
-            landingIntents: [],
-            landings: [],
-          };
-          this.repositoryCommits.apply([owner], folders);
-          spend = {
-            ...spend,
-            commits: owner.commits,
-            artifacts: spend.artifacts
-              ? withRecoveredCommits(spend.artifacts, owner.commits, sameCommitSha)
-              : undefined,
-          };
-        }
-        return dispatchedAgentCard(
-          reference.sessionId,
-          (reference.kind === 'dispatch' ? reference.name : null) || reference.sessionId,
-          spend,
-          state,
-          facts?.startedAt ?? null,
-          facts?.endedAt ?? null,
-          facts?.toolUses ?? 0,
-          folders,
-          now,
-          reference.kind === 'dispatch' ? reference.agent : turn.agent,
-          undefined,
-          this.modelLabels,
-        );
-      },
-    );
+    const dispatched = dispatchedRowReferences(
+      this.claudeChildReferences ?? [],
+      turn,
+      callIds,
+      this.receiptSpansBySession?.get(turn.sessionId),
+      this.codexSubagents ?? [],
+    ).map((reference) => {
+      const facts = this.dispatchFacts?.get(reference.sessionId);
+      let spend: AgentSpend = facts?.spend ?? { models: [], effort: null, found: false, partial: false };
+      const state = dispatchedState(dispatchStatuses.get(reference.sessionId));
+      if (state !== 'running' && (spend.commitIntents?.length || spend.commits?.length)) {
+        const owner: Turn = {
+          ...turn,
+          commits: [...(spend.commits ?? [])],
+          commitIntents: spend.commitIntents,
+          agents: [],
+          landingIntents: [],
+          landings: [],
+        };
+        this.repositoryCommits.apply([owner], folders);
+        spend = {
+          ...spend,
+          commits: owner.commits,
+          artifacts: spend.artifacts ? withRecoveredCommits(spend.artifacts, owner.commits, sameCommitSha) : undefined,
+        };
+      }
+      return dispatchedAgentCard(
+        reference.sessionId,
+        (reference.kind === 'dispatch' ? reference.name : null) || reference.sessionId,
+        spend,
+        state,
+        facts?.startedAt ?? null,
+        facts?.endedAt ?? null,
+        facts?.toolUses ?? 0,
+        folders,
+        now,
+        reference.kind === 'dispatch' ? reference.agent : turn.agent,
+        undefined,
+        this.modelLabels,
+      );
+    });
     if (dispatched.length) {
       card.dispatched = dispatched;
       card.chips.push(dispatchedChip(dispatched));

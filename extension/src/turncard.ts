@@ -104,8 +104,11 @@ import {
   emptyUsage,
   heaviestModel,
   mergeUsageTools,
+  requestSpans,
+  spanHolding,
   spendTokens,
   type AgentSpend,
+  type RequestSpan,
 } from './agentspend';
 import { childFileTotals, settleCounts, type ChildFileChange } from './childartifacts';
 import { escapeHtml, markdownCodeBlocks, readableRichText, renderInlineMarkdown, visibleTextOf } from './richtext';
@@ -2508,6 +2511,8 @@ export interface ChildSessionReference {
   sessionId: string;
   toolUseIds: readonly string[];
   name?: string | null;
+  // Epoch milliseconds when a dispatch receipt reserved the launch.
+  reservedAt?: number;
 }
 
 // A native Codex subagent's thread and the thread that started it.
@@ -2530,7 +2535,13 @@ interface DispatchReferenceIndex<R> {
   dispatches: Map<string, R[]>;
   // The first receipt over every dispatch reference from a parent to a session.
   receipts: Map<string, string>;
+  // By parent, each dispatched session whose only links are receipt links to that parent, each with a reservation time.
+  // `earliest` and `latest` bound those times. The last link supplies the row.
+  reserved: Map<string, { reference: R; earliest: number; latest: number }[]>;
 }
+
+// The default thread list. One shared array lets callers without threads reuse the cached reference index.
+const NO_CHILD_THREADS: readonly ChildThread[] = [];
 
 const dispatchReferenceIndexes = new WeakMap<
   readonly ChildSessionReference[],
@@ -2546,7 +2557,12 @@ function dispatchReferenceIndex<R extends ChildSessionReference>(
   if (held?.threads === threads) {
     return held.index as unknown as DispatchReferenceIndex<R>;
   }
-  const index: DispatchReferenceIndex<R> = { subagents: new Map(), dispatches: new Map(), receipts: new Map() };
+  const index: DispatchReferenceIndex<R> = {
+    subagents: new Map(),
+    dispatches: new Map(),
+    receipts: new Map(),
+    reserved: new Map(),
+  };
   const push = <V>(map: Map<string, V[]>, key: string, value: V) => {
     const list = map.get(key);
     if (list) {
@@ -2555,12 +2571,18 @@ function dispatchReferenceIndex<R extends ChildSessionReference>(
       map.set(key, [value]);
     }
   };
+  // A dispatched session with a launch id or a subagent link has transcript evidence, and that evidence alone places it.
+  // A session whose links name more than one parent, or whose link lacks a reservation time, has no receipt placement.
+  const subagentIds = new Set<string>();
+  const links = new Map<string, R[]>();
   for (const reference of references) {
     if (reference.kind !== 'dispatch') {
       push(index.subagents, reference.parentSessionId, reference);
+      subagentIds.add(reference.sessionId);
       continue;
     }
     push(index.dispatches, reference.parentSessionId, reference);
+    push(links, reference.sessionId, reference);
     const receipt = `${reference.parentSessionId}\0${reference.sessionId}`;
     if (reference.toolUseIds.length && !index.receipts.has(receipt)) {
       index.receipts.set(receipt, reference.toolUseIds[0]);
@@ -2569,20 +2591,119 @@ function dispatchReferenceIndex<R extends ChildSessionReference>(
   for (const thread of threads) {
     if (thread.parentThreadId !== null) {
       push(index.subagents, thread.parentThreadId, { sessionId: thread.threadId, toolUseIds: [], thread: true });
+      subagentIds.add(thread.threadId);
     }
+  }
+  for (const [sessionId, held] of links) {
+    const parent = held[0].parentSessionId;
+    if (
+      subagentIds.has(sessionId) ||
+      held.some(
+        (reference) =>
+          reference.toolUseIds.length || reference.parentSessionId !== parent || !Number.isFinite(reference.reservedAt),
+      )
+    ) {
+      continue;
+    }
+    const times = held.map((reference) => reference.reservedAt!);
+    push(index.reserved, parent, {
+      reference: held[held.length - 1],
+      earliest: Math.min(...times),
+      latest: Math.max(...times),
+    });
   }
   dispatchReferenceIndexes.set(references, { threads, index });
   return index;
 }
 
+// The spans in which one session's collected turns hold reservation times. `newest` is the tail window, whose newest turn
+// stays open. `retained` holds the turns of retained history pages. A turn that was not read can follow a retained turn,
+// so a retained turn holds times only until the start of the turn that `following` says directly followed it. Times
+// are whole milliseconds, so the span closes one millisecond before that start. A retained turn whose recorded
+// successor shares its start holds no time, as turns that share a start hold none in the window. A retained turn without
+// a known successor holds times only until it ends, as the last turn of a separate read does in the subagent split.
+export function receiptSpans<T extends Pick<Turn, 'startedAt' | 'endedAt' | 'processEndedAt'>>(
+  newest: readonly T[],
+  retained: readonly T[],
+  following: (turn: T) => number | undefined = () => undefined,
+): RequestSpan<T>[] {
+  const closed = new Set(retained);
+  return requestSpans([...newest, ...retained]).map((span) => {
+    if (!closed.has(span.turn)) return span;
+    const next = following(span.turn);
+    const end = next !== undefined ? next - 1 : Math.max(span.start, span.turn.endedAt ?? span.start);
+    return { ...span, cap: Math.min(span.cap, end) };
+  });
+}
+
+// A session's `receiptSpans`, or a function that returns them. The function runs only when the session has a receipt-only
+// dispatched session, so a session without one never builds its spans.
+export type ReceiptSpanSource =
+  | readonly { start: number; cap: number }[]
+  | (() => readonly { start: number; cap: number }[]);
+
+// Receipt-only sessions by the start of the span that holds them, for each index entry and span list.
+const reservedPlacements = new WeakMap<object, WeakMap<object, Map<number, ChildSessionReference[]>>>();
+
+// The dispatched sessions that only a dispatch receipt links to this turn's session, placed on this turn by reservation
+// time. `reserved` is the index entry for the turn's session. `spans` supplies the session's `receiptSpans`, and
+// `spanHolding` finds the span that holds each time. A session places only when one span holds every time. The
+// placement of every session is computed once per entry and span list, so each card reads only its own sessions.
+// Callers skip this when the turn's session has no entry or `spans` is undefined.
+function reservedDispatchReferences<R extends ChildSessionReference>(
+  reserved: readonly { reference: R; earliest: number; latest: number }[],
+  turn: Pick<Turn, 'startedAt'>,
+  spans: ReceiptSpanSource,
+): R[] {
+  const held = typeof spans === 'function' ? spans() : spans;
+  let bySpans = reservedPlacements.get(reserved);
+  if (!bySpans) reservedPlacements.set(reserved, (bySpans = new WeakMap()));
+  let placed = bySpans.get(held);
+  if (!placed) {
+    placed = new Map();
+    for (const { reference, earliest, latest } of reserved) {
+      const span = spanHolding(held, earliest);
+      if (!span || spanHolding(held, latest) !== span) continue;
+      const list = placed.get(span.start);
+      if (list) list.push(reference);
+      else placed.set(span.start, [reference]);
+    }
+    bySpans.set(held, placed);
+  }
+  return (placed.get(turn.startedAt) ?? []) as R[];
+}
+
+// The dispatched sessions a turn card lists under Dispatched: those its own calls launched, and those that
+// `reservedDispatchReferences` places on it. Undefined `spans` place no receipt-only session. The last link of each
+// session supplies its row.
+export function dispatchedRowReferences<R extends ChildSessionReference>(
+  references: readonly R[],
+  turn: Pick<Turn, 'sessionId' | 'startedAt'>,
+  callIds: ReadonlySet<string>,
+  spans: ReceiptSpanSource | undefined,
+  threads: readonly ChildThread[] = NO_CHILD_THREADS,
+): R[] {
+  const index = dispatchReferenceIndex(references, threads);
+  const reserved = spans && index.reserved.get(turn.sessionId);
+  const matches = [
+    ...(index.dispatches.get(turn.sessionId) ?? []).filter((reference) =>
+      reference.toolUseIds.some((id) => callIds.has(id)),
+    ),
+    ...(reserved ? reservedDispatchReferences(reserved, turn, spans) : []),
+  ];
+  return [...new Map(matches.map((reference) => [reference.sessionId, reference])).values()];
+}
+
 // Selects dispatched sessions attributable to this turn, including launches by its recursive subagents.
 // The first launch ID assigns each session to one card.
 // Direct references take precedence over indirect references. Equal kinds retain the latest reference for display.
+// Sessions that only a dispatch receipt links follow `reservedDispatchReferences` and count as direct.
 export function countedDispatchReferences<R extends ChildSessionReference>(
   references: readonly R[],
   turn: Turn,
   callIds: ReadonlySet<string>,
-  threads: readonly ChildThread[] = [],
+  threads: readonly ChildThread[] = NO_CHILD_THREADS,
+  spans?: ReceiptSpanSource,
 ): { reference: R; direct: boolean }[] {
   const index = dispatchReferenceIndex(references, threads);
   const launchIds = new Set([
@@ -2644,9 +2765,17 @@ export function countedDispatchReferences<R extends ChildSessionReference>(
       consider(reference, false, first);
     }
   }
-  return [...counted.values()]
+  const selected = [...counted.values()]
     .filter(({ direct, first }) => (direct ? callIds : launchIds).has(first))
     .map(({ reference, direct }) => ({ reference, direct }));
+  // Every link of a receipt-only session names this turn's session and carries no launch id, so nothing above counted it.
+  const reserved = spans && index.reserved.get(turn.sessionId);
+  if (reserved) {
+    for (const reference of reservedDispatchReferences(reserved, turn, spans)) {
+      selected.push({ reference, direct: true });
+    }
+  }
+  return selected;
 }
 
 // Reads ledger contributions only when the card counts dispatched sessions.
@@ -2658,9 +2787,10 @@ export function countedDispatchedCosts(
   callIds: ReadonlySet<string>,
   costsOf: () => Readonly<Record<string, DispatchedSessionCost>> | undefined,
   waiting: boolean,
-  threads: readonly ChildThread[] = [],
+  threads: readonly ChildThread[] = NO_CHILD_THREADS,
+  spans?: ReceiptSpanSource,
 ): DispatchedTurnCost[] {
-  const counted = countedDispatchReferences(references, turn, callIds, threads);
+  const counted = countedDispatchReferences(references, turn, callIds, threads, spans);
   const costs = counted.length ? costsOf() : undefined;
   return counted.flatMap(({ reference }) => {
     const name = reference.name || reference.sessionId;

@@ -12,12 +12,12 @@
     },
     "selection": {
       "reason": "Host block executions per added listed session stay fixed until a reduction lowers this row.",
-      "budget": -21.455,
+      "budget": -22.455,
       "margin": 0
     },
     "one turn": {
       "reason": "Host block executions per added listed session stay fixed until a reduction lowers this row.",
-      "budget": 1090.855,
+      "budget": 1088.855,
       "margin": 0
     },
     "discovery reply": {
@@ -32,7 +32,7 @@
     },
     "append inside a turn": {
       "reason": "Host block executions per added listed session stay fixed until a reduction lowers this row.",
-      "budget": 607.18,
+      "budget": 606.18,
       "margin": 0
     }
   },

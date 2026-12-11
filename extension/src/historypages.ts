@@ -35,6 +35,9 @@ export interface HistoryPage {
   compactions: Compaction[];
   bytes: number;
   fromWindow?: true;
+  // By turn key, the start of the turn that directly followed a retained turn in the read that held both. A turn
+  // without an entry has no known successor. `retainDisplacedWindow` and `afterHistoryPage` record successors.
+  following?: ReadonlyMap<string, number>;
 }
 
 // Source coverage and tail turn identities needed to confirm the completed prefix.
@@ -343,6 +346,14 @@ export function retainDisplacedWindow<Cursor>(
     bytes += cost;
   }
   const retained = new Set(turns.map(turnKey));
+  // A page keeps the successors of the turns it retains, from earlier pages and from the window read the turns left.
+  const following = new Map<string, number>();
+  for (const page of recent) {
+    for (const [key, next] of page.following ?? []) {
+      if (retained.has(key)) following.set(key, next);
+    }
+  }
+  recordSuccessors(previous.turns, retained, following);
   const lost = recent.some((page) =>
     page.turns.some(
       (turn) => !retained.has(turnKey(turn)) && !tailKeys.has(turnKey(turn)) && !explicitKeys.has(turnKey(turn)),
@@ -351,13 +362,43 @@ export function retainDisplacedWindow<Cursor>(
   const basis = lost ? restartHistoryCoverage(held, { size: held.size, mtimeMs: held.mtimeMs }, at) : held;
   const fromWindow: HistoryPage | null =
     turns.length || compactions.length
-      ? { turns, compactions, bytes: historyPageBytes({ turns, compactions }), fromWindow: true }
+      ? {
+          turns,
+          compactions,
+          bytes: historyPageBytes({ turns, compactions }),
+          fromWindow: true,
+          ...(following.size ? { following } : {}),
+        }
       : null;
   return {
     ...basis,
     pages: [...explicit, ...(fromWindow ? [fromWindow] : [])],
     usedAt: at,
   };
+}
+
+// Record into `following`, for each turn of one contiguous read whose key `keep` holds, the start of the next later turn
+// of the read. A contiguous read holds every turn between its first and its last, so that turn directly followed it.
+// Turns that share a start also share a key, and each records that start, so the retained copy holds no time as the
+// pair did. A turn at the newest start of the read records nothing unless it shares that start.
+function recordSuccessors(turns: readonly Turn[], keep: ReadonlySet<string>, following: Map<string, number>): void {
+  const ordered = [...turns].sort((a, b) => a.startedAt - b.startedAt);
+  for (let at = 0; at < ordered.length; at++) {
+    const key = turnKey(ordered[at]);
+    if (!keep.has(key)) continue;
+    const start = ordered[at].startedAt;
+    if (ordered[at - 1]?.startedAt === start) following.set(key, start);
+    else if (at + 1 < ordered.length) following.set(key, ordered[at + 1].startedAt);
+  }
+}
+
+// The start of the turn that directly followed `turn`, from the pages that retain it. Undefined when no page records one.
+export function followingStart(pages: readonly HistoryPage[]): (turn: Turn) => number | undefined {
+  const following = new Map<string, number>();
+  for (const page of pages) {
+    for (const [key, next] of page.following ?? []) following.set(key, next);
+  }
+  return (turn) => (following.size ? following.get(turnKey(turn)) : undefined);
 }
 
 // Measure serialized turns and compactions for the retained budget.
@@ -414,6 +455,9 @@ export function afterHistoryPage<Cursor>(
     outcome,
   );
   const added = admitted.turns.length;
+  // One page read is contiguous, so it knows the successor of each turn it adds except its newest.
+  const following = new Map<string, number>();
+  recordSuccessors(outcome.turns, new Set(admitted.turns.map(turnKey)), following);
   const pages =
     admitted.turns.length || admitted.compactions.length
       ? [
@@ -422,6 +466,7 @@ export function afterHistoryPage<Cursor>(
             turns: admitted.turns,
             compactions: admitted.compactions,
             bytes: historyPageBytes(admitted),
+            ...(following.size ? { following } : {}),
           },
         ]
       : held.pages;
