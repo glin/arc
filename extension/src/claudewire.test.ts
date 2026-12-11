@@ -2864,6 +2864,88 @@ test('Claude live receipts survive the original result and idle until their exac
   wire.close('done');
 });
 
+// Claude trims a plain prompt that it takes into a running turn, and replays the trimmed text.
+test('Claude live sends settle on the replay whose outer whitespace Claude trimmed', () => {
+  vi.useFakeTimers();
+  try {
+    for (const [text, trimmed, ...altered] of [
+      ['New order in the inbox.\n', 'New order in the inbox.'],
+      [
+        ' \t\r\n  Read the inbox.\r\n\r\n  - first  item\r\n\t- second item \t\r\n\t ',
+        'Read the inbox.\r\n\r\n  - first  item\r\n\t- second item',
+        'Read the inbox.\n\n  - first  item\n\t- second item',
+      ],
+    ]) {
+      const sent: string[] = [];
+      const wire = new ClaudeWire({ send: (line) => sent.push(line), emit: () => {}, sessionId: SESSION });
+      wire.receive(
+        JSON.stringify({ type: 'system', subtype: 'session_state_changed', state: 'running', session_id: SESSION }),
+      );
+      const attempt = new GuardedAttempt('live-trimmed', undefined, true);
+      void wire.prompt(text, attempt);
+      const frame = JSON.parse(sent.at(-1)!);
+      assert.equal(frame.uuid, attempt.clientUuid);
+      assert.deepEqual(frame.message.content, [{ type: 'text', text }], 'the sent text keeps its outer whitespace');
+      const replay = (content: string, changes: Record<string, unknown> = {}) =>
+        wire.receive(
+          JSON.stringify({
+            type: 'user',
+            isReplay: true,
+            session_id: SESSION,
+            parent_tool_use_id: null,
+            uuid: attempt.clientUuid,
+            message: { role: 'user', content: [{ type: 'text', text: content }] },
+            ...changes,
+          }),
+        );
+      for (const other of [`${text}\n`, ` ${trimmed}`, `${trimmed} `, trimmed.replace(' ', '  '), '', ...altered])
+        replay(other);
+      replay(trimmed, { session_id: 'b1f0b8f2-0000-4000-8000-000000000009' });
+      replay(trimmed, { uuid: 'another-uuid' });
+      replay(trimmed, { parent_tool_use_id: 'toolu_nested' });
+      vi.advanceTimersByTime(GUARDED_RECEIPT_MS - 1);
+      assert.equal(attempt.settled, null);
+      replay(trimmed);
+      assert.equal(attempt.settled?.outcome, 'accepted', JSON.stringify(text));
+      wire.close('done');
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a trimmed replay after the deadline reports the Claude prompt as read once and leaves delivery unknown', () => {
+  vi.useFakeTimers();
+  try {
+    const wire = new ClaudeWire({ send: () => {}, emit: () => {}, sessionId: SESSION });
+    const attempt = new GuardedAttempt('live-late', undefined, true);
+    let received = 0;
+    void wire.prompt('New order in the inbox.\n', attempt, undefined, undefined, () => received++);
+    vi.advanceTimersByTime(GUARDED_RECEIPT_MS);
+    assert.equal(attempt.settled?.outcome, 'unknown');
+    const replay = (content: string) =>
+      wire.receive(
+        JSON.stringify({
+          type: 'user',
+          isReplay: true,
+          session_id: SESSION,
+          parent_tool_use_id: null,
+          uuid: attempt.clientUuid,
+          message: { role: 'user', content },
+        }),
+      );
+    replay('New order  in the inbox.');
+    assert.equal(received, 0, 'changed text does not report the prompt as read');
+    replay('New order in the inbox.');
+    replay('New order in the inbox.');
+    assert.equal(received, 1);
+    assert.equal(attempt.settled?.outcome, 'unknown');
+    wire.close('done');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a Claude guarded slash prompt settles on the replay its command was rewritten to', () => {
   vi.useFakeTimers();
   try {
@@ -2892,13 +2974,13 @@ test('a Claude guarded slash prompt settles on the replay its command was rewrit
       ['/probe-skill second', skill, 'accepted'],
       ['/probe-skill second\n', skill, 'accepted'],
       ['/probe-skill second', [{ type: 'text', text: skill }], 'accepted'],
+      ['/probe-skill second\n', '/probe-skill second', null],
       ['/probe-command', noArgs, 'accepted'],
       ['/clear', builtIn, 'accepted'],
       ['/ship other-plan', '<command-message>ship</command-message>\n<command-name>/ship</command-name>', null],
       ['/probe-skill first', skill, null],
       ['/other second', skill, null],
       ['Run the probe.', 'Run the probe.', 'accepted'],
-      ['Run the probe.\n', 'Run the probe.', null],
       ['Run the probe.', skill, null],
     ] as const) {
       const wire = new ClaudeWire({ send: () => {}, emit: () => {}, sessionId: SESSION });
@@ -2988,6 +3070,20 @@ test('Claude guarded prompts settle only on the matching root replay, and replay
     assert.deepEqual(attempt.settled, { outcome: 'accepted', nativeTurnId: null, reason: '' });
     replay();
     assert.equal(events.length, before);
+
+    state('idle');
+    const trimmed = new GuardedAttempt('uuid-trimmed');
+    void wire.prompt({ text: 'Run the probe.\n', assets: [] }, trimmed);
+    assert.deepEqual(sent.at(-1)!.message.content, [{ type: 'text', text: 'Run the probe.\n' }]);
+    vi.advanceTimersByTime(GUARDED_RECEIPT_MS - 1);
+    replay({ uuid: trimmed.clientUuid, message: { role: 'user', content: 'Run the probe.' } });
+    assert.equal(trimmed.settled?.outcome, 'accepted');
+    const blank = new GuardedAttempt('uuid-blank');
+    void wire.prompt({ text: ' \n', assets: [] }, blank);
+    replay({ uuid: blank.clientUuid, message: { role: 'user', content: '' } });
+    assert.equal(blank.settled, null, 'an empty replay confirms no prompt');
+    replay({ uuid: blank.clientUuid, message: { role: 'user', content: ' \n' } });
+    assert.equal(blank.settled?.outcome, 'accepted');
 
     const endings: [string, () => void][] = [
       ['idle', () => state('idle')],
