@@ -68,7 +68,7 @@ import {
 } from './agentwire';
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
 import { ClaudeResponseClock } from './outputrate';
-import { claudeTaskNotification, replayedPromptMatches } from './transcript';
+import { claudeTaskNotification, isSlashPrompt, replayedPromptMatches } from './transcript';
 
 type ClaudePromptBlock = Record<string, unknown>;
 
@@ -525,14 +525,18 @@ const PROMPT_RECEIPTS = 16;
 // The origin Claude Code writes on a prompt a person typed. See `ClaudeWire.prompt`.
 const HUMAN_ORIGIN = { kind: 'human' } as const;
 
-// Whether a replayed user message holds this text, as a string or as one text block. A slash prompt also
-// matches the replay its command was rewritten to. Any other prompt needs exactly its text.
+// Whether a replayed user message holds this guarded text, as a string or as one text block. A slash prompt
+// also matches the replay its command was rewritten to. Any other prompt also matches its own text without
+// outer whitespace, because Claude trims a prompt that it takes into a running turn. The replay is compared
+// as received, and an empty replay never matches.
 function replayedText(m: Json, text: string): boolean {
   const message = obj(m.message);
   const content = message?.content;
   const blocks = arr(content);
   const replayed = blocks.length === 1 && obj(blocks[0])?.type === 'text' ? obj(blocks[0])?.text : content;
-  return message?.role === 'user' && typeof replayed === 'string' && replayedPromptMatches(replayed, text);
+  if (message?.role !== 'user' || typeof replayed !== 'string') return false;
+  if (replayedPromptMatches(replayed, text)) return true;
+  return replayed !== '' && !isSlashPrompt(text) && replayed === text.trim();
 }
 
 export interface WireOptions {
