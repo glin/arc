@@ -9361,9 +9361,10 @@ test('a started Codex session publishes its name and recorded responses while re
       timestamp: `2026-10-26T00:00:${String(second).padStart(2, '0')}Z`,
       payload,
     }) + '\n';
-  const answered = (second: number, turnId: string, prompt: string, answer: string) =>
+  const answered = (second: number, turnId: string, prompt: string, answer: string, followup?: string) =>
     record(second, 'event_msg', { type: 'task_started', turn_id: turnId }) +
     record(second + 1, 'event_msg', { type: 'user_message', message: prompt }) +
+    (followup ? record(second + 2, 'event_msg', { type: 'user_message', message: followup }) : '') +
     record(second + 2, 'event_msg', {
       type: 'agent_message',
       message: answer,
@@ -9405,17 +9406,16 @@ test('a started Codex session publishes its name and recorded responses while re
   (codexWalk as SessionFile[]).push(started);
   const worker = titleWorker();
   let discoveryReplies = 0;
-  // The temporary cards of two consecutive prompts, each submitted before its recorded turn started.
-  const press = (second: number, text: string, turnId: number): LivePress => ({
+  const press = (second: number, text: string, turnId: number, midTurn = false): LivePress => ({
     sessionId: id,
     agent: 'codex',
     kind: 'prompt',
     text,
-    at: Date.parse(`2026-10-26T00:00:0${second}.500Z`),
+    at: Date.parse('2026-10-26T00:00:00.500Z') + second * 1000,
     reply: `${text} streamed as text`,
     completed: true,
     turnId,
-    midTurn: false,
+    midTurn,
     ran: true,
     started: true,
     failed: false,
@@ -9430,7 +9430,11 @@ test('a started Codex session publishes its name and recorded responses while re
       [id]: { sessionId: id, agent: 'codex', cwd: directory, createdAt: 1 },
     },
     live: {
-      [id]: [press(0, 'Explain the admission plan', 1), press(9, 'Continue', 2)],
+      [id]: [
+        press(0, 'Explain the admission plan', 1),
+        press(9, 'Continue', 2),
+        press(11, 'Include an example. ', 2, true),
+      ],
     },
     running: new Set(),
     checkpointDerivedCache() {},
@@ -9515,10 +9519,13 @@ test('a started Codex session publishes its name and recorded responses while re
     );
     assert.deepEqual(
       provider.live[id]?.map((held: LivePress) => held.text),
-      ['Continue'],
+      ['Continue', 'Include an example. '],
       'the first recorded answer did not retire only its own temporary card',
     );
-    fs.appendFileSync(file, answered(10, 'two', 'Continue', 'Second answer with `inline code`'));
+    fs.appendFileSync(
+      file,
+      answered(10, 'two', 'Continue', 'Second answer with `inline code`', 'Include an example. '),
+    );
     Object.assign(started, revisionOf(fs.statSync(file, { bigint: true })));
     await provider.refresh();
     await vi.waitFor(() => assert.ok(drawn(2), 'the second recorded answer was never drawn'), { timeout: 5000 });
@@ -9526,7 +9533,7 @@ test('a started Codex session publishes its name and recorded responses while re
       drawn(2).cards.map((card: any) => card.summaryHtml),
       [first, '<p>Second answer with <code>inline code</code></p>\n'],
     );
-    assert.equal(provider.live[id], undefined, 'the second recorded answer left its temporary card');
+    assert.equal(provider.live[id], undefined, 'the recorded response left a duplicate card for the follow-up');
     assert.equal(provider.dispatchDiscoveryPending, true, 'relationship discovery completed');
     assert.equal(provider.sessionQueryDiscoveryPending, true, 'search coverage claimed complete discovery');
   } finally {

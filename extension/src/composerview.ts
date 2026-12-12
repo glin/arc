@@ -3818,10 +3818,11 @@ export function selectedWindowContainsRecordedTurn(
   if (press.kind !== 'prompt' || selectedSession !== press.sessionId || newestTurn?.sessionId !== press.sessionId) {
     return false;
   }
-  return (
-    newestTurn.startedAt >= press.at ||
-    newestTurn.laterPrompts.some((prompt) => prompt.text === press.text && prompt.at >= press.at)
-  );
+  if (newestTurn.startedAt >= press.at) {
+    return true;
+  }
+  const text = press.text.trim();
+  return newestTurn.laterPrompts.some((prompt) => prompt.at >= press.at && prompt.text === text);
 }
 
 // Failed deliveries retain their notices. Prompts end after a local CLI answer or an accepted recorded replacement. Session controls also expire when idle.
