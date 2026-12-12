@@ -38,7 +38,7 @@ Deferred agent messages share the queue but carry no comments or files and chang
 
 [`webview/queue-live.ts`](../extension/src/webview/queue-live.ts) renders waiting and live cards. [`composerview.ts`](../extension/src/composerview.ts)'s `livePressOver` owns removal.
 
-Prompt cards leave only when an accepted selected window contains their recorded turn or the CLI answers a command without a turn. Stale, aborted, and superseded reads must retain streamed responses. Unknown-delivery explanations must not suggest retrying because receipt remains uncertain.
+Prompt cards leave only when an accepted selected window contains their recorded turn or the CLI answers a command without a turn. The match trims the live follow-up text because Arc trims the saved prompt when reading it. Stale, aborted, and superseded reads must retain streamed responses. Unknown-delivery explanations must not suggest retrying because receipt remains uncertain.
 
 Failed compaction retains its cause until Dismiss. Running controls retain their cards past the idle expiry. [Canceling a reader compaction](session-compaction.md#canceling-a-reader-compaction) describes the canceled card.
 
