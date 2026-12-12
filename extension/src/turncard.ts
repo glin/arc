@@ -6152,6 +6152,9 @@ function displayProviderName(provider: string): string {
   if (known === 'amazon-bedrock') {
     return 'Amazon Bedrock';
   }
+  if (known === 'amazon-bedrock-runtime') {
+    return 'Amazon Bedrock Runtime';
+  }
   return provider;
 }
 

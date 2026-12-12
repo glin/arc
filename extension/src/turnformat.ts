@@ -12,7 +12,7 @@ export type { RelativeStep } from './view/time.ts';
 export { formatTokens } from './view/tokens.ts';
 import { modelWindowOf, normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity.ts';
 import type { ListedModel } from './domain/model-catalog.ts';
-import { canonicalPriceTier } from './pricing';
+import { canonicalPriceTier, BEDROCK_PROVIDERS } from './pricing';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -47,7 +47,7 @@ export function speedName(provider: string | null | undefined, tier: string | nu
   const canonical = canonicalPriceTier(provider, tier);
   if (
     (provider == null && canonical === 'standard') ||
-    ((provider === 'openai' || provider === 'amazon-bedrock') && canonical === 'default')
+    ((provider === 'openai' || BEDROCK_PROVIDERS.has(provider)) && canonical === 'default')
   )
     return 'Standard';
   if (provider === 'openai') {

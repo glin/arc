@@ -127,6 +127,7 @@ import {
   bedrockClaudeListMultiplier,
   cacheLifetimeFor,
   contextBandForRequest,
+  BEDROCK_PROVIDERS,
   resolveModelPricing,
 } from './pricing';
 import {
@@ -2631,8 +2632,9 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
             restored.provider,
             requestInputTokens(restored.usage),
           );
-          restored.inferenceClass =
-            restored.provider === 'amazon-bedrock' ? bedrockInferenceClass(restored.model) : null;
+          restored.inferenceClass = BEDROCK_PROVIDERS.has(restored.provider)
+            ? bedrockInferenceClass(restored.model)
+            : null;
           association.suppressedSnapshot = restored;
           if (!restored.model || state.pendingOwnership[turnId]) {
             (state.pendingRequests[turnId] ??= []).push(restored);
@@ -2726,7 +2728,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
     event.serviceTier = held.requestServiceTier;
     const turnId = event.visibleTurnId?.replace(/^codex-turn:/, '') ?? '';
     event.effort = str(settings.reasoning_effort) ?? state.turnEfforts[turnId] ?? state.reasoningEffort;
-    event.inferenceClass = event.provider === 'amazon-bedrock' ? bedrockInferenceClass(event.model) : null;
+    event.inferenceClass = BEDROCK_PROVIDERS.has(event.provider) ? bedrockInferenceClass(event.model) : null;
     event.contextBand = contextBandForRequest(event.model, event.provider, requestInputTokens(event.usage));
     if (event.model && held.responseId) delete event.incomplete;
     if (state.pendingOwnership[turnId]) return [];
@@ -3092,6 +3094,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
         if (event.agent !== 'codex') continue;
         event.model = model;
         event.effort = effort;
+        event.inferenceClass = BEDROCK_PROVIDERS.has(state.provider) ? bedrockInferenceClass(model) : null;
         event.contextBand = contextBandForRequest(model, state.provider, requestInputTokens(event.usage));
       }
       return [];
@@ -3105,7 +3108,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
       ...event,
       model,
       effort,
-      inferenceClass: state.provider === 'amazon-bedrock' ? bedrockInferenceClass(model) : null,
+      inferenceClass: BEDROCK_PROVIDERS.has(state.provider) ? bedrockInferenceClass(model) : null,
       contextBand: contextBandForRequest(model, state.provider, requestInputTokens(event.usage)),
     }));
   }
@@ -3199,7 +3202,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
         : state.planKnown
           ? 'metered'
           : 'unknown',
-    inferenceClass: state.provider === 'amazon-bedrock' ? bedrockInferenceClass(model) : null,
+    inferenceClass: BEDROCK_PROVIDERS.has(state.provider) ? bedrockInferenceClass(model) : null,
     serviceTier: state.serviceTier,
     effort: state.turnEfforts[turnId] ?? state.reasoningEffort,
     toolListVersion: null,
@@ -7370,8 +7373,9 @@ function reduceCodexSessionLine(
         if (compaction.model) {
           state.compactionValueSources[index].model = { start: sourceStart, end: sourceEnd };
         }
-        compaction.inferenceClass =
-          compaction.provider === 'amazon-bedrock' ? bedrockInferenceClass(compaction.model) : null;
+        compaction.inferenceClass = BEDROCK_PROVIDERS.has(compaction.provider)
+          ? bedrockInferenceClass(compaction.model)
+          : null;
       }
       state.pendingCompactionBilling = null;
     }

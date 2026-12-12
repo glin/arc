@@ -614,6 +614,13 @@ export function effortChangeKeepsCache(
   return policy === true || (policy instanceof RegExp && policy.test(identity));
 }
 
+// Codex records one provider ID for each Bedrock endpoint. Its Runtime endpoint serves the `us.` and `global.` profiles.
+// Published OpenAI rates on Bedrock are the same on both endpoints.
+export const BEDROCK_PROVIDERS: ReadonlySet<string | null | undefined> = new Set([
+  'amazon-bedrock',
+  'amazon-bedrock-runtime',
+]);
+
 // Explicit provider and recorded inference evidence select a route.
 export function resolveModelPricing(
   model: string | null,
@@ -624,10 +631,11 @@ export function resolveModelPricing(
     return null;
   }
   const pricedModel = modelForRate(model);
-  const bedrock = provider === 'amazon-bedrock' ? BEDROCK_MODEL.exec(model) : null;
+  const bedrockProvider = BEDROCK_PROVIDERS.has(provider);
+  const bedrock = bedrockProvider ? BEDROCK_MODEL.exec(model) : null;
   const prefix = bedrock?.[1] ?? '';
   const row = MODEL_DEFINITIONS.find((candidate) => {
-    if (provider === 'amazon-bedrock') {
+    if (bedrockProvider) {
       return !!(
         bedrock &&
         candidate.bedrock &&
@@ -765,7 +773,7 @@ function publicRateFor(
     return null;
   }
   const band = contextBand ?? contextBandForRequest(model, provider, requestTokens);
-  const tierPolicy = provider === 'amazon-bedrock' ? row.bedrock : row;
+  const tierPolicy = BEDROCK_PROVIDERS.has(provider) ? row.bedrock : row;
   const tier = serviceTier ?? '';
   const multipliers = tierPolicy?.serviceTierMultipliers;
   const candidate = multipliers && Object.hasOwn(multipliers, tier) ? multipliers[tier] : undefined;
@@ -779,7 +787,7 @@ function publicRateFor(
     (quotedAt ?? Date.now()) < Date.parse(promotion.before)
       ? promotion.multiplier
       : listMultiplier;
-  if (provider === 'amazon-bedrock') {
+  if (BEDROCK_PROVIDERS.has(provider)) {
     return standard || tierMultiplier !== undefined
       ? {
           rate: multiplied(
@@ -823,7 +831,7 @@ export function canonicalPriceTier(
 ): string | null {
   if (tier == null) return null;
   if (provider === 'openai' && tier === 'fast') return 'priority';
-  if ((provider === 'openai' || provider === 'amazon-bedrock') && tier === 'standard') return 'default';
+  if ((provider === 'openai' || BEDROCK_PROVIDERS.has(provider)) && tier === 'standard') return 'default';
   return tier;
 }
 
@@ -832,7 +840,7 @@ export function usesStandardPublicRate(provider: string | null, serviceTier: str
     serviceTier === null ||
     serviceTier === 'standard' ||
     // https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html
-    ((provider === 'openai' || provider === 'amazon-bedrock') && serviceTier === 'default')
+    ((provider === 'openai' || BEDROCK_PROVIDERS.has(provider)) && serviceTier === 'default')
   );
 }
 

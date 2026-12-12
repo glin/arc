@@ -3224,6 +3224,30 @@ test('Bedrock GPT-6.3 Astra prices Standard on each route and leaves every other
   }
 });
 
+test('both Amazon Bedrock endpoints price every supported OpenAI identity and tier alike', () => {
+  const tokens = usage({ input: 1000, cacheRead: 1000, cacheWrite30m: 1000, output: 1000 });
+  const quote = (model: string, provider: string, serviceTier: string | null) => {
+    const result = quoteUsage({
+      model,
+      provider,
+      serviceTier,
+      requestTokens: 1000,
+      quotedAt: Date.parse('2026-12-12T00:00:00Z'),
+      usage: tokens,
+    });
+    return result && { ...result, provider: null };
+  };
+  for (const { models, definition } of SUPPORT_MATRIX.filter((entry) => entry.definition.bedrock))
+    for (const model of models)
+      for (const prefix of ['', 'us.', 'global.'])
+        for (const tier of [null, 'default', 'priority', 'ultrafast']) {
+          const id = `${prefix}openai.${model}`;
+          const mantle = quote(id, 'amazon-bedrock', tier);
+          if (tier === null && (definition.bedrock!.model ?? model) === model) assert.ok(mantle, id);
+          assert.deepEqual(quote(id, 'amazon-bedrock-runtime', tier), mantle, `${id} ${tier}`);
+        }
+});
+
 test('GPT-6.2 and GPT-6.3 next-turn estimates price both request bands and cache reads', () => {
   for (const [model, input] of [
     ['gpt-6.2-sol', 2],

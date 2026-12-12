@@ -9492,12 +9492,14 @@ test('Project cost rebuilds old GPT-6.1 Sol buckets for two short requests', () 
   assert.ok(Math.abs(publicProjectSpendPrice(upgraded.record.buckets[0])!.dollars - 0.8) < 1e-12);
 });
 
-test('Terra pricing rebuilds saved pre-support usage and preserves recorded context', () => {
-  for (const [model, provider, shortCost, longCost, totalCost] of [
-    ['gpt-6.1-terra', 'openai', 0.18, 0.44, 0.8],
-    ['openai.gpt-6.1-terra', 'amazon-bedrock', 0.198, 0.484, 0.88],
-    ['us.openai.gpt-6.1-terra', 'amazon-bedrock', 0.198, 0.484, 0.88],
-    ['global.openai.gpt-6.1-terra', 'amazon-bedrock', 0.18, 0.44, 0.8],
+test('direct and Bedrock pricing rebuilds saved pre-support usage and preserves recorded context', () => {
+  for (const [model, provider, inferenceClass, shortCost, longCost, totalCost] of [
+    ['gpt-6.1-terra', 'openai', null, 0.18, 0.44, 0.8],
+    ['openai.gpt-6.1-terra', 'amazon-bedrock', 'in-region', 0.198, 0.484, 0.88],
+    ['us.openai.gpt-6.1-terra', 'amazon-bedrock', 'geo', 0.198, 0.484, 0.88],
+    ['global.openai.gpt-6.1-terra', 'amazon-bedrock', 'global', 0.18, 0.44, 0.8],
+    ['us.openai.gpt-6.3-astra', 'amazon-bedrock-runtime', 'geo', 1.584, 3.872, 7.04],
+    ['global.openai.gpt-6.3-astra', 'amazon-bedrock-runtime', 'global', 1.44, 3.52, 6.4],
   ] as const) {
     const records: object[] = [meta({ model_provider: provider })];
     for (const [index, input] of [220_000, 220_000, 320_000].entries()) {
@@ -9530,6 +9532,7 @@ test('Terra pricing rebuilds saved pre-support usage and preserves recorded cont
       assert.equal(turn.contextWindow, 500_000);
       assert.equal(turn.model, model);
       assert.equal(turn.provider, provider);
+      assert.equal(turn.usageParts?.[0]?.inferenceClass ?? null, inferenceClass);
       assert.equal(turn.contextRequest?.lifetime, '30m');
       assert.equal(turn.usageParts?.[0]?.contextBand, index === 2 ? 'long' : 'short');
       const cost = turnCost(turn);
@@ -13391,6 +13394,46 @@ function lateOpeningRollout(
     ),
   ];
 }
+
+test('a Bedrock request keeps its inference class when its turn context arrives after its usage', () => {
+  for (const late of [false, true]) {
+    const child = 'late-context-child';
+    const own = 'late-context';
+    const records = lateOpeningRollout(
+      child,
+      {
+        model_provider: 'amazon-bedrock-runtime',
+        parent_thread_id: 'sess',
+        thread_source: 'subagent',
+        source: { subagent: { thread_spawn: { parent_thread_id: 'sess', agent_path: '/root/reviewer' } } },
+      },
+      [{ turnId: own, second: 4, input: 1000, endSecond: 18 }],
+    ) as Array<{ type: string; payload: Record<string, unknown> }>;
+    const index = records.findIndex((row) => row.type === 'turn_context' && row.payload.turn_id === own);
+    records[index].payload.model = 'global.openai.gpt-6.3-astra';
+    if (late) {
+      const [context] = records.splice(index, 1);
+      const usageRow = records.map((row) => row.payload.type).lastIndexOf('token_count');
+      records.splice(usageRow + 1, 0, context);
+    }
+    const billed = {
+      type: 'token_usage_record',
+      timestamp: at(22),
+      payload: {
+        thread_id: child,
+        turn_id: own,
+        response_id: 'late-context-response',
+        usage: usage({ input_tokens: 1000, output_tokens: 1, total_tokens: 1001 }),
+      },
+    };
+    const turn = readCodexSession(writeRollout([...records, billed]), child).turns.at(-1)!;
+    assert.deepEqual(
+      turn.usageParts?.map((part) => [part.model, part.inferenceClass, part.contextBand]),
+      [['global.openai.gpt-6.3-astra', 'global', 'short']],
+      `late: ${late}`,
+    );
+  }
+});
 
 test('a delayed direct opening keeps three completed turns after cold reconstruction', () => {
   const creation = '2026-10-03T03:10:04.531Z';

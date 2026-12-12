@@ -11995,6 +11995,11 @@ test('indexed lifetime cost does not call an indeterminate published tier an abs
     /Cost unavailable for GPT-5\.6-Sol · Amazon Bedrock: reliable list-price estimate unavailable\./,
   );
   assert.match(detail, /Some usage could not be priced, so the estimated total may be low/);
+  const runtime = { ...indeterminateTier, provider: 'amazon-bedrock-runtime' };
+  assert.match(
+    sessionCostStats([priced, runtime])[0].detail,
+    /Cost unavailable for GPT-5\.6-Sol · Amazon Bedrock Runtime:/,
+  );
 });
 
 test('indexed lifetime cost keeps structured identities distinct before display', () => {
