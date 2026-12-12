@@ -300,8 +300,8 @@ test('an entry is current only when its stat and each version match this build',
     mtimeMs: 1_000,
     factsVersion: 1,
     codexMetaVersion: 4,
-    metadataGeneration: 74,
-    spendGeneration: 70,
+    metadataGeneration: 75,
+    spendGeneration: 71,
   };
   assert.equal(compressedEntryCurrent(legacy, stat), true);
   assert.equal(compressedEntryCurrent(entry('a'), stat), true);

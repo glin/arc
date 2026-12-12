@@ -115,7 +115,9 @@ export function parseRun(args: string[], env = process.env, platform = process.p
   }
   const model = standaloneModel(provider, required('--model'), selectedEnv);
   const effort = required('--effort');
-  if (!['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort))
+  if (effort === 'persistent' && provider !== 'codex')
+    throw new Error('--effort persistent applies only to Codex launches.');
+  if (!['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(effort))
     throw new Error('The reasoning effort is unavailable.');
   const completion = values.get('--completion') ?? 'manual';
   if (completion === 'callback' || values.has('--notify-thread'))

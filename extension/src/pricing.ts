@@ -236,6 +236,34 @@ export const MODEL_DEFINITIONS: readonly ModelDefinition[] = [
     cachePolicy: CLAUDE_CACHE_POLICY,
     window: 200_000,
   },
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  // https://developers.openai.com/api/docs/pricing
+  // OpenAI publishes no Flex or Ultrafast price for this model.
+  {
+    pattern: /^gpt-6\.3-astra$/,
+    rate: { input: 8, cacheWrite30m: 10, cacheRead: 0.4, output: 40 },
+    window: 1_050_000,
+    cachePolicy: {
+      kind: 'documented',
+      lifetime: '30m',
+      sources: ['https://developers.openai.com/api/docs/guides/prompt-caching'],
+    },
+    providers: ['openai'],
+    serviceTierMultipliers: { fast: 2, priority: 2, batch: 0.5 },
+    maxPricedContext: 272_000,
+    longContext: { threshold: 272_000, inputMultiplier: 2, outputMultiplier: 1.5 },
+    bedrock: {
+      prefixes: /^(?:us|global)?$/,
+      regionalMultiplier: 1.1,
+      window: 1_050_000,
+      cachePolicy: {
+        kind: 'documented',
+        lifetime: '30m',
+        sources: ['https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html'],
+      },
+      effectiveDate: null,
+    },
+  },
   // https://developers.openai.com/api/docs/models/gpt-6.2-astra
   // https://developers.openai.com/api/docs/pricing
   {

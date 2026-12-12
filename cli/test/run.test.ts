@@ -2994,7 +2994,7 @@ test('standalone model selection resolves shorthands and preserves explicit IDs 
     terra: 'gpt-6.1-terra',
     luna: 'gpt-6-luna',
     luna6: 'gpt-6-luna',
-    astra: 'gpt-6.2-astra',
+    astra: 'gpt-6.3-astra',
   };
   const check = (input: string, expected: string) => {
     const parsed = parseRun(
@@ -3010,6 +3010,7 @@ test('standalone model selection resolves shorthands and preserves explicit IDs 
   };
   for (const [alias, model] of Object.entries(aliases)) check(alias, model);
   for (const model of [
+    'gpt-6.3-astra',
     'gpt-6.2-sol',
     'gpt-6.2-astra',
     'gpt-6.1-sol',
@@ -3034,6 +3035,7 @@ test('standalone model selection resolves shorthands and preserves explicit IDs 
   );
   for (const [alias, model] of Object.entries(aliases)) check(alias, `openai.${model}`);
   check('gpt-5.6-sol-2026-09-01', 'openai.gpt-5.6-sol-2026-09-01');
+  check('gpt-6.2-astra', 'openai.gpt-6.2-astra');
   check('gpt-6.1-sol', 'openai.gpt-6.1-sol');
   check('gpt-6-sol', 'openai.gpt-6-sol');
   check('gpt-6-astra', 'openai.gpt-6-astra');
@@ -8720,10 +8722,15 @@ test('a reader /clear after attaching does not end a launch without a slash prom
   );
 });
 
-test('GPT-6.2 standalone launches preserve exact model and all six efforts', () => {
+test('GPT-6.2 and GPT-6.3 standalone launches preserve the exact model and each offered effort', () => {
   const { home, args } = fixture();
-  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
-    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  for (const [model, offered] of [
+    ['gpt-6.2-sol', efforts],
+    ['gpt-6.2-astra', efforts],
+    ['gpt-6.3-astra', [...efforts, 'persistent']],
+  ] as const) {
+    for (const effort of offered) {
       const input = args.map((value, i) =>
         i === args.indexOf('--model') + 1 ? model : i === args.indexOf('--effort') + 1 ? effort : value,
       );
@@ -8733,4 +8740,13 @@ test('GPT-6.2 standalone launches preserve exact model and all six efforts', () 
       assert.ok(parsed.options.args.includes(`model_reasoning_effort=${effort}`));
     }
   }
+});
+
+test('a Claude standalone launch refuses the Codex persistent effort', () => {
+  const { args } = fixture();
+  const input = withProvider(
+    args.map((value, i) => (i === args.indexOf('--effort') + 1 ? 'persistent' : value)),
+    'claude',
+  );
+  assert.throws(() => parseRun(input), /--effort persistent applies only to Codex launches/);
 });
