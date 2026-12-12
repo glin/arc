@@ -12,7 +12,7 @@ GPT-6.3 Astra supports Standard, Fast/Priority, and Batch on direct OpenAI route
 
 GPT-6.2 Sol and GPT-6.2 Astra support Standard, Fast/Priority, Batch, and Ultrafast on direct OpenAI routes. Their Flex requests remain unpriced. Ultrafast estimates use 3x Standard before `2027-03-01T08:00:00Z`, then 6x Standard. The boundary follows the [published Pacific-time promotion](https://developers.openai.com/api/docs/pricing).
 
-Their Bedrock routes support Standard, and GPT-6.2 Astra also supports Ultrafast with the same promotion. GPT-6.3 Astra supports only Standard on Bedrock, at the direct prices that the [OpenAI Bedrock guide](https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing) states. Other Bedrock tiers remain unpriced. The three models use a documented 30m cache lifetime. Recorded generic cache writes carry no 12h duration, so Arc prices them as 30m writes.
+Their Bedrock routes support Standard, and GPT-6.2 Astra also supports Ultrafast with the same promotion. GPT-6.3 Astra supports only Standard on Bedrock. Other Bedrock tiers remain unpriced. The three models use a documented 30m cache lifetime. Recorded generic cache writes carry no 12h duration, so Arc prices them as 30m writes.
 
 Claude Code and Codex write usage records. The billing provider and route select the published rates.
 
@@ -27,7 +27,7 @@ Claude Code and Codex write usage records. The billing provider and route select
 
 Recognized Claude identities accept dated snapshots with an eight-digit date suffix and bracketed context suffixes. Direct OpenAI support accepts only the identities listed here.
 
-GPT-6.3 Astra and GPT-6.2 Sol and Astra use the same accepted Bedrock prefixes as GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1 Terra. These identities accept bare `openai.`, `us.`, and `global.` prefixes. The [GPT-6.1 Sol AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html) describes launch routes separately from pricing references. A recognized billing identity does not establish current execution availability. Other supported Bedrock OpenAI identities accept bare, `global.`, and lowercase two-letter prefixes. Bedrock OpenAI pricing requires the recorded provider `amazon-bedrock`.
+GPT-6.3 Astra and GPT-6.2 Sol and Astra use the same accepted Bedrock prefixes as GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1 Terra. These identities accept bare `openai.`, `us.`, and `global.` prefixes. The [GPT-6.1 Sol AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html) describes launch routes separately from pricing references. A recognized billing identity does not establish current execution availability. Other supported Bedrock OpenAI identities accept bare, `global.`, and lowercase two-letter prefixes. Bedrock OpenAI pricing requires the recorded provider `amazon-bedrock` or `amazon-bedrock-runtime`.
 
 Claude transcript requests identify Bedrock through a `msg_bdrk_` message identifier. The latest model attachment identifies a global inference profile. A missing profile uses the regional estimate. Completed Claude results use their recorded model identity to identify Bedrock.
 
@@ -105,7 +105,7 @@ The [Skills, Subagents, Plugins, and MCP sections](https://code.claude.com/docs/
 | [GPT-6.1 Sol on Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html) | 0.05x the route's base input rate | 1.25x the route's base input rate | Thirty minutes is the default and only supported lifetime. |
 | [GPT-6 Astra on Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html) | 0.1x the route's base input rate | 1.25x the route's base input rate | The rate card prices thirty-minute writes. Fallback cache duration is unknown. |
 | [OpenAI GPT-6.3 Astra, GPT-6.2 Sol, and GPT-6.2 Astra](https://developers.openai.com/api/docs/pricing) | 0.05x the base input rate | 1.25x the base input rate | Thirty minutes by default. |
-| [GPT-6.3 Astra, GPT-6.2 Sol, and GPT-6.2 Astra on Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html) | 0.05x the route's base input rate | 1.25x the route's base input rate | Thirty minutes is the only supported lifetime. |
+| [GPT-6.3 Astra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html), [GPT-6.2 Astra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html), and [GPT-6.2 Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html) on Amazon Bedrock | 0.05x the route's base input rate | 1.25x the route's base input rate | Thirty minutes. |
 | [Other priced direct OpenAI GPT-5.6 and GPT-6 models](https://developers.openai.com/api/docs/guides/prompt-caching) | 0.1x the base input rate | 1.25x the base input rate | The minimum is thirty minutes. |
 
 GPT-5.5 and `gpt-5.5-2026-04-23` support only `24h` retention. Arc uses thirty minutes for estimated cache timing, from the [OpenAI prompt-caching guide](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime). This estimate establishes no configured TTL, minimum lifetime, or guaranteed expiry deadline.

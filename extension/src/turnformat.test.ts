@@ -370,6 +370,7 @@ test('recorded speed remains separate from model names and unknown evidence', ()
     'Ultrafast',
   );
   assert.equal(speedName('amazon-bedrock', 'priority'), null);
+  assert.equal(speedName('amazon-bedrock-runtime', 'default'), 'Standard');
   assert.equal(modelTierKey(identity('fast')), modelTierKey(identity('priority')));
   assert.notEqual(modelTierKey(identity(null)), modelTierKey(identity('default')));
   assert.notEqual(modelTierKey(identity('priority')), modelTierKey(identity('priority', 'other')));
