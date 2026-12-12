@@ -9548,10 +9548,11 @@ test('host cost-state ticks match the reference through replacements and earlier
   checkTick();
 });
 
-test('GPT-6.2 unchanged sources rebuild literal spend generation 69 request bands', () => {
-  for (const [model, expected] of [
-    ['gpt-6.2-sol', 1.882004],
-    ['gpt-6.2-astra', 7.528016],
+test('GPT-6.2 and GPT-6.3 unchanged sources rebuild literal spend generation request bands', () => {
+  for (const [model, generation, expected] of [
+    ['gpt-6.2-sol', 69, 1.882004],
+    ['gpt-6.2-astra', 69, 7.528016],
+    ['gpt-6.3-astra', 70, 7.528016],
   ] as const) {
     const root = dir();
     const file = path.join(root, 'gpt62.jsonl');
@@ -9591,7 +9592,7 @@ test('GPT-6.2 unchanged sources rebuild literal spend generation 69 request band
       requests: 2,
       usage: { ...indexed.buckets[0].usage, requests: 2, input: 544001, output: 20000, byContextBand: undefined },
     };
-    const stale = { ...indexed, parserGeneration: 69, buckets: [unbanded], lifetimeBuckets: [unbanded] };
+    const stale = { ...indexed, parserGeneration: generation, buckets: [unbanded], lifetimeBuckets: [unbanded] };
     saveSpendLedger(root, 'w', [stale]);
     const saved = loadSpendLedger(root, 'w').files[0];
     assert.ok(saved, 'the saved ledger lost its source');
@@ -9607,7 +9608,7 @@ test('GPT-6.2 unchanged sources rebuild literal spend generation 69 request band
   }
 });
 
-test('GPT-6.2 advisor requests rebuild literal Claude spend generation 69 bands', () => {
+test('GPT-6.2 and GPT-6.3 advisor requests rebuild literal Claude spend generation 70 bands', () => {
   const root = dir();
   const file = path.join(root, 'advisor.jsonl');
   const records = [
@@ -9617,6 +9618,7 @@ test('GPT-6.2 advisor requests rebuild literal Claude spend generation 69 bands'
         advisorIteration({ input_tokens: 1 }),
         advisorIteration({ type: 'advisor_message', model: 'gpt-6.2-sol', input_tokens: 272000 }),
         advisorIteration({ type: 'advisor_message', model: 'gpt-6.2-astra', input_tokens: 272001 }),
+        advisorIteration({ type: 'advisor_message', model: 'gpt-6.3-astra', input_tokens: 272001 }),
       ],
     }),
   ];
@@ -9627,15 +9629,16 @@ test('GPT-6.2 advisor requests rebuild literal Claude spend generation 69 bands'
   const current = indexSpendFile(undefined, file, 'w', createClaudeUsageLineReducer, 1).record;
   const stale = {
     ...current,
-    parserGeneration: 69,
+    parserGeneration: 70,
     buckets: current.buckets.map((bucket) => ({ ...bucket, contextBand: null })),
   };
   const rebuilt = indexSpendFile(stale, file, 'w', createClaudeUsageLineReducer, 2);
   assert.equal(rebuilt.rebuilt, true);
-  const advisors = rebuilt.record.buckets.filter((bucket) => bucket.model?.startsWith('gpt-6.2-'));
+  const advisors = rebuilt.record.buckets.filter((bucket) => bucket.model?.startsWith('gpt-6.'));
   assert.deepEqual(advisors.map((bucket) => [bucket.model, bucket.contextBand]).sort(), [
     ['gpt-6.2-astra', 'long'],
     ['gpt-6.2-sol', 'short'],
+    ['gpt-6.3-astra', 'long'],
   ]);
 });
 

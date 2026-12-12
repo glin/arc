@@ -1133,6 +1133,10 @@ test('cost selects the explicit Codex sessions root over the environment root', 
 
 test('cost prices recorded Sol Astra and Terra requests and cache categories', async () => {
   for (const [model, expected] of [
+    ['gpt-6.3-astra', 6.4],
+    ['openai.gpt-6.3-astra', 7.04],
+    ['us.openai.gpt-6.3-astra', 7.04],
+    ['global.openai.gpt-6.3-astra', 6.4],
     ['gpt-6.2-sol', 1.6],
     ['gpt-6.2-astra', 6.4],
     ['openai.gpt-6.2-sol', 1.76],

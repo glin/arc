@@ -235,7 +235,10 @@ const definitions: readonly Command[] = [
       flags: [
         ['--cwd DIR', 'Use an existing directory. Arc creates no worktree.'],
         ['--model MODEL', 'Required. Select the provider model.'],
-        ['--effort EFFORT', 'Required. Select low, medium, high, xhigh, max, or ultra.'],
+        [
+          '--effort EFFORT',
+          'Required. Select low, medium, high, xhigh, max, or ultra. Codex also accepts persistent. Choose an effort that arc setups lists for the model, because Codex can replace any other effort.',
+        ],
         ['--prompt-file FILE', 'Read a regular UTF-8 prompt file up to 48 KiB.'],
         [
           '--read-only',

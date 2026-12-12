@@ -62,6 +62,7 @@ const MODEL_IDS = [
   'gpt-5.6-sol',
   'gpt-5.6-terra',
   'gpt-5.6-luna',
+  'gpt-6.3-astra',
   'gpt-6.2-sol',
   'gpt-6.2-astra',
   'gpt-6-astra',
@@ -131,6 +132,22 @@ const OPENAI_TIER_AUDIT: Record<
   string,
   Record<string, { short?: ModelDefinition['rate']; long?: ModelDefinition['rate'] } | null>
 > = {
+  'gpt-6.3-astra': {
+    default: {
+      short: { input: 8, output: 40, cacheRead: 0.4, cacheWrite30m: 10 },
+      long: { input: 16, output: 60, cacheRead: 0.8, cacheWrite30m: 20 },
+    },
+    priority: {
+      short: { input: 16, output: 80, cacheRead: 0.8, cacheWrite30m: 20 },
+      long: { input: 32, output: 120, cacheRead: 1.6, cacheWrite30m: 40 },
+    },
+    batch: {
+      short: { input: 4, output: 20, cacheRead: 0.2, cacheWrite30m: 5 },
+      long: { input: 8, output: 30, cacheRead: 0.4, cacheWrite30m: 10 },
+    },
+    ultrafast: null,
+    flex: null,
+  },
   'gpt-6.2-sol': {
     default: {
       short: { input: 2, output: 10, cacheRead: 0.1, cacheWrite30m: 2.5 },
@@ -948,6 +965,30 @@ const SUPPORT_MATRIX: { models: string[]; definition: ModelDefinition }[] = [
     },
   },
   claudeSupport(/^claude-haiku-4-5(?:-\d{8})?(?:\[[^\]]+\])?$/, ['claude-haiku-4-5'], { input: 1, output: 5 }, 200_000),
+  {
+    models: ['gpt-6.3-astra'],
+    definition: {
+      pattern: /^gpt-6\.3-astra$/,
+      rate: { input: 8, cacheWrite30m: 10, cacheRead: 0.4, output: 40 },
+      window: 1_050_000,
+      cachePolicy: directPolicy('30m'),
+      providers: ['openai'],
+      maxPricedContext: 272_000,
+      longContext: { threshold: 272_000, inputMultiplier: 2, outputMultiplier: 1.5 },
+      serviceTierMultipliers: { fast: 2, priority: 2, batch: 0.5 },
+      bedrock: {
+        prefixes: /^(?:us|global)?$/,
+        regionalMultiplier: 1.1,
+        window: 1_050_000,
+        cachePolicy: {
+          kind: 'documented',
+          lifetime: '30m',
+          sources: ['https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html'],
+        },
+        effectiveDate: null,
+      },
+    },
+  },
   {
     models: ['gpt-6.2-astra'],
     definition: {
@@ -3059,7 +3100,7 @@ test('every required model retains independent production and expected support',
       `${model} lacks its independent decision`,
     );
     assert.ok(resolveModelPricing(model), `${model} lacks production support`);
-    if (model.startsWith('gpt-6.2-')) {
+    if (/^gpt-6\.[23]-/.test(model)) {
       assert.ok(
         SUPPORT_MATRIX.find((entry) => entry.models.includes(model))?.definition.bedrock,
         `${model} lacks its independent Bedrock decision`,
@@ -3069,8 +3110,8 @@ test('every required model retains independent production and expected support',
   }
 });
 
-test('GPT-6.2 exact identities keep unknown routes and effort retention unavailable', () => {
-  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+test('GPT-6.2 and GPT-6.3 exact identities keep unknown routes and effort retention unavailable', () => {
+  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) {
     assert.equal(contextWindowFor(model, 'openai'), 1_050_000);
     assert.equal(cacheLifetimeFor(model, 'openai'), '30m');
     assert.equal(contextBandForRequest(model, 'openai', 272000), 'short');
@@ -3144,10 +3185,50 @@ test('GPT-6.2 Ultrafast promotion changes only its supported tier at the Pacific
   }
 });
 
-test('GPT-6.2 next-turn estimates price both request bands and cache reads', () => {
+test('Bedrock GPT-6.3 Astra prices Standard on each route and leaves every other tier unpriced', () => {
+  const tokens = usage({ input: 1000000, cacheRead: 1000000, cacheWrite30m: 1000000, output: 1000000 });
+  for (const [model, short, long] of [
+    [
+      'openai.gpt-6.3-astra',
+      { input: 8.8, output: 44, cacheWrite30m: 11, cacheRead: 0.44 },
+      { input: 17.6, output: 66, cacheWrite30m: 22, cacheRead: 0.88 },
+    ],
+    [
+      'us.openai.gpt-6.3-astra',
+      { input: 8.8, output: 44, cacheWrite30m: 11, cacheRead: 0.44 },
+      { input: 17.6, output: 66, cacheWrite30m: 22, cacheRead: 0.88 },
+    ],
+    [
+      'global.openai.gpt-6.3-astra',
+      { input: 8, output: 40, cacheWrite30m: 10, cacheRead: 0.4 },
+      { input: 16, output: 60, cacheWrite30m: 20, cacheRead: 0.8 },
+    ],
+  ] as const) {
+    for (const [requestTokens, expected] of [
+      [272000, short],
+      [272001, long],
+    ] as const) {
+      const quote = (serviceTier: string | null) =>
+        quoteUsage({
+          model,
+          provider: 'amazon-bedrock',
+          serviceTier,
+          requestTokens,
+          quotedAt: Date.parse('2026-12-12T00:00:00Z'),
+          usage: tokens,
+        });
+      for (const tier of [null, 'default']) assert.deepEqual(quote(tier)?.rate, expected, `${model} ${tier}`);
+      for (const tier of ['fast', 'priority', 'flex', 'batch', 'ultrafast'])
+        assert.equal(quote(tier), null, `${model} ${tier}`);
+    }
+  }
+});
+
+test('GPT-6.2 and GPT-6.3 next-turn estimates price both request bands and cache reads', () => {
   for (const [model, input] of [
     ['gpt-6.2-sol', 2],
     ['gpt-6.2-astra', 8],
+    ['gpt-6.3-astra', 8],
   ] as const) {
     for (const [contextTokens, multiplier] of [
       [272000, 1],

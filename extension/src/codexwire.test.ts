@@ -5779,29 +5779,36 @@ test('explicit $fast still attaches a native skill named fast', async () => {
   h.wire.close('test complete');
 });
 
-test('GPT-6.2 catalog preserves six efforts and each live model speed capability', async () => {
+test('GPT-6.2 and GPT-6.3 catalogs preserve each live model effort list and speed capability', async () => {
   const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  const effortsOf = (model: string) => (model === 'gpt-6.3-astra' ? [...efforts, 'persistent'] : efforts);
   const data = [
+    { id: 'gpt-6.3-astra', serviceTiers: [{ id: 'priority' }] },
     { id: 'gpt-6.2-sol', serviceTiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
     { id: 'gpt-6.2-astra', serviceTiers: [{ id: 'priority' }] },
-  ].map((model) => ({ ...model, supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })) }));
+  ].map((model) => ({
+    ...model,
+    supportedReasoningEfforts: effortsOf(model.id).map((reasoningEffort) => ({ reasoningEffort })),
+  }));
   const catalog = readModels({ data }, 1);
   assert.deepEqual(
     catalog?.models.map((model) => model.value),
-    ['gpt-6.2-sol', 'gpt-6.2-astra'],
+    ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'],
   );
   for (const model of catalog!.models)
     assert.deepEqual(
       model.efforts.map((effort) => effort.value),
-      efforts,
+      effortsOf(model.value),
     );
-  for (const [model, serviceTier, supported] of [
-    ['gpt-6.2-sol', 'ultrafast', true],
-    ['gpt-6.2-astra', 'priority', true],
-    ['gpt-6.2-astra', 'ultrafast', false],
+  for (const [model, serviceTier, effort, supported] of [
+    ['gpt-6.3-astra', 'priority', 'persistent', true],
+    ['gpt-6.3-astra', 'ultrafast', 'high', false],
+    ['gpt-6.2-sol', 'ultrafast', 'high', true],
+    ['gpt-6.2-astra', 'priority', 'high', true],
+    ['gpt-6.2-astra', 'ultrafast', 'high', false],
   ] as const) {
     const h = harness();
-    const opening = h.wire.startThread({ cwd: 'C:/ws', model, serviceTier, effort: 'high' });
+    const opening = h.wire.startThread({ cwd: 'C:/ws', model, serviceTier, effort });
     const refused = supported ? null : assert.rejects(opening, /does not offer/);
     reply(h, { data });
     if (supported) {
@@ -5810,11 +5817,11 @@ test('GPT-6.2 catalog preserves six efforts and each live model speed capability
       assert.equal(h.parsed().at(-1).params.serviceTier, serviceTier);
       reply(h, { thread: { id: THREAD }, model, serviceTier });
       await opening;
-      await h.wire.setEffort('high');
+      await h.wire.setEffort(effort);
       const sending = h.wire.prompt('Owned launch check');
       await vi.waitFor(() => assert.equal(h.parsed().at(-1).method, 'turn/start'));
       assert.equal(h.parsed().at(-1).params.model, model);
-      assert.equal(h.parsed().at(-1).params.effort, 'high');
+      assert.equal(h.parsed().at(-1).params.effort, effort);
       assert.equal(h.parsed().at(-1).params.serviceTier, serviceTier);
       reply(h, { turn: { id: TURN } });
       await sending;

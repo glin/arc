@@ -20374,10 +20374,11 @@ test('codex relationship pending records count boundary recovery at both file si
   assert.deepEqual(measurements[0], measurements[1]);
 });
 
-test('GPT-6.2 readers retain both request bands and cache categories across checkpoints', () => {
+test('GPT-6.2 and GPT-6.3 readers retain both request bands and cache categories across checkpoints', () => {
   for (const [model, expected] of [
     ['gpt-6.2-sol', 1.6],
     ['gpt-6.2-astra', 6.4],
+    ['gpt-6.3-astra', 6.4],
   ] as const) {
     const records = [
       meta({ model_provider: 'openai' }),

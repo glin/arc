@@ -30,7 +30,7 @@ export const codexModelShorthands: Readonly<Record<string, string>> = {
   terra: 'gpt-6.1-terra',
   luna: 'gpt-6-luna',
   luna6: 'gpt-6-luna',
-  astra: 'gpt-6.2-astra',
+  astra: 'gpt-6.3-astra',
 };
 
 // Claude Code reads its prompt cache lifetime from this variable. A Claude launch can request one of these values.

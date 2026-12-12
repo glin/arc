@@ -131,6 +131,7 @@ test('a model reads its family and version, and an unknown model reads its recor
     ['claude-3-5-haiku-20241022', 'Haiku 3.5'],
     ['claude-fable-5-1', 'Fable 5.1'],
     ['claude-mythos-5-1', 'Mythos 5.1'],
+    ['gpt-6.3-astra', 'GPT-6.3-Astra'],
     ['gpt-6.2-sol', 'GPT-6.2-Sol'],
     ['gpt-6.2-astra', 'GPT-6.2-Astra'],
     ['gpt-6.1-sol', 'GPT-6.1-Sol'],
@@ -148,6 +149,9 @@ test('a model reads its family and version, and an unknown model reads its recor
 
 test('Bedrock model IDs use the same compact and reading names', () => {
   for (const [model, name] of [
+    ['openai.gpt-6.3-astra', 'GPT-6.3-Astra'],
+    ['us.openai.gpt-6.3-astra', 'GPT-6.3-Astra'],
+    ['global.openai.gpt-6.3-astra', 'GPT-6.3-Astra'],
     ['openai.gpt-6.2-sol', 'GPT-6.2-Sol'],
     ['us.openai.gpt-6.2-astra', 'GPT-6.2-Astra'],
     ['global.openai.gpt-5.6-sol', 'GPT-5.6-Sol'],
