@@ -360,6 +360,12 @@ import { ClaudeChildWorkCache, liveTimelineChildren, outcomesFor, timelineRailSt
 import { ChildCacheExpiryAttribution, type ChildExpiryCost } from './childcacheexpiry';
 import {
   agentRunAnswer,
+  panelAgentRunAnswerMoved,
+  panelAgentRunRevisionMatches,
+  panelAgentRunSettlementMatches,
+  panelAgentRunSourceMatches,
+  pendingPanelAgentRunAnswer,
+  type PanelAgentRunEvidence,
   inRailRunningGroup,
   sessionParentEdgeSet,
   sessionParentIndex,
@@ -913,6 +919,7 @@ interface ClaudeWalk {
   watching: boolean;
   // The time that the poll compares directory times with. A synchronous commit during the slices clears the pending clock.
   startedAt: number;
+  agentRunOrder: number;
 }
 
 interface GitExtensionExports {
@@ -2074,7 +2081,7 @@ export class PanelProvider implements vscode.Disposable {
   private enumeratedCollisions?: SessionCollisionEvidence;
   private enumeratedAdmissionComplete = false;
   // The latest search query that arrived during the cold pass. Only it is answered after.
-  private waitingSearch: string | null = null;
+  private waitingSearch?: WeakMap<PanelHost, object>;
   // Titles and activity times share a revisioned read. Size or mtime changes invalidate the entry.
   private titles = new Map<string, DerivedTitleEntry>();
   private metadataRevision = 0;
@@ -2952,7 +2959,12 @@ export class PanelProvider implements vscode.Disposable {
   private catalog: { folders: string; sessions: SessionFile[] } | null = null;
   // The rows, roots and discovery parents of the last filesystem walk. Discovery progress can put accepted rows back
   // into `catalog`. The parents include Claude sessions that prompt admission left out of the rows.
-  private walkedCatalog: { scope: string; sessions: SessionFile[]; parents: SessionFile[] } | null = null;
+  private walkedCatalog: {
+    scope: string;
+    sessions: SessionFile[];
+    parents: SessionFile[];
+    claudeAgentRunOrder?: number;
+  } | null = null;
   private unknownPathClassifier: { inputs: readonly unknown[]; shapeOf: (file: string) => UnknownPathShape } | null =
     null;
   // The check for rollouts of other folders, with the inputs that its index read.
@@ -4418,12 +4430,17 @@ export class PanelProvider implements vscode.Disposable {
   private sessionQueryDiscoveryPending = false;
 
   private sessionQueryRevisionHeld?: { discovery?: string; catalog?: string; kept: string; revision: string };
+  private panelAgentRunRevision = 0;
 
-  // Digests the memberships only when one of them changed since the last context.
+  // Digests the inputs only when the panel's query context changes.
   private sessionQueryRevisionFor(discovery: string | undefined, catalog: string | undefined, kept: string): string {
     const held = this.sessionQueryRevisionHeld;
     if (held && held.discovery === discovery && held.catalog === catalog && held.kept === kept) return held.revision;
-    const revision = sessionQueryRevision(discovery, catalog, kept);
+    const revision = sessionQueryRevision(
+      discovery,
+      catalog,
+      this.panelAgentRunRevision ? JSON.stringify([kept, this.panelAgentRunRevision]) : kept,
+    );
     this.sessionQueryRevisionHeld = { discovery, catalog, kept, revision };
     return revision;
   }
@@ -4901,6 +4918,7 @@ export class PanelProvider implements vscode.Disposable {
   private disposeOwned(): void {
     this.startupHistory?.dispose();
     this.disposed = true;
+    this.panelAgentRunCatalog = undefined;
     for (const operation of this.initialNameOperations?.values() ?? []) operation.cancel();
     this.initialNameOperations?.clear();
     this.windowStateHandler = null;
@@ -5425,7 +5443,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The last walk, when it listed the current repository roots.
-  private currentWalkedCatalog(): { scope: string; sessions: SessionFile[]; parents: SessionFile[] } | null {
+  private currentWalkedCatalog(): typeof this.walkedCatalog {
     const walk = this.walkedCatalog;
     return walk?.scope === JSON.stringify(this.repositoryScopeRoots ?? []) ? walk : null;
   }
@@ -5831,6 +5849,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // Runs on first scope readiness and whenever the repository scope roots change.
   private repositoryScopeChanged(): void {
+    this.panelAgentRunCatalog = undefined;
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'scope-changed');
     this.initialNamesChanged();
     // A catalog listed under the previous roots cannot render the current scope.
@@ -5877,6 +5896,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private workspaceFoldersChanged(): void {
+    this.panelAgentRunCatalog = undefined;
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'workspace-changed');
     this.cancelProjectSpendHydration();
     this.projectSpendHydrationReady = false;
@@ -6578,7 +6598,7 @@ export class PanelProvider implements vscode.Disposable {
     const listed = new Map(this.sessionRows.map((row) => [row.id, row]));
     for (const row of rows)
       listed.set(row.sessionId, this.sessionRowOf(row, edges, shown.has(row.sessionId), undefined, wordingDay));
-    this.sessionRows = [
+    const next = [
       ...this.sessionRows.filter((row) => !row.persisted),
       ...admitted.map(
         (source) =>
@@ -6586,6 +6606,8 @@ export class PanelProvider implements vscode.Disposable {
           this.sessionRowOf(source, edges, shown.has(source.sessionId), undefined, wordingDay),
       ),
     ];
+    if (this.panelAgentRunRowsMoved(next)) this.notePanelAgentRunChange();
+    this.sessionRows = next;
   }
 
   // Applies rows that waited for a refresh or selection to end. A waiting refresh merges them itself.
@@ -10622,21 +10644,31 @@ export class PanelProvider implements vscode.Disposable {
   private notePrompted(session: string, successors: readonly string[] = []): void {
     if (this.saved.prompted?.includes(session)) return;
     const row = this.sessionRows.find((entry) => entry.id === session);
-    if (!this.isAgentRunLaunch(session) && (!row || row.agentRun === false)) return;
+    const edges = this.sessionParentEdgeSet?.edges ?? new Map();
+    if (!this.isAgentRunLaunch(session)) {
+      if (!row) return;
+      if (row.agentRun === false) {
+        const source = (this.authoritativeCatalog ?? this.catalog?.sessions)?.find(
+          (entry) => entry.sessionId === session,
+        );
+        if (!source || this.agentRunFor(source, edges) === false) return;
+      }
+    }
     const recorded = [session, ...successors];
     this.saved.prompted = [...new Set([...(this.saved.prompted ?? []), ...recorded])].slice(-SESSION_LIMIT);
     void this.persistHostState().catch(() => {});
     // Patch the published rows and post the session list, so the cards change before the next catalog refresh.
-    const edges = this.sessionParentEdgeSet?.edges ?? new Map();
     const answers = new Map(
       recorded.map((id) => {
         const source = this.catalog?.sessions.find((entry) => entry.sessionId === id);
         return [id, source ? this.agentRunFor(source, edges) : false] as const;
       }),
     );
-    this.sessionRows = this.sessionRows.map((entry) =>
+    const patched = this.sessionRows.map((entry) =>
       answers.has(entry.id) ? { ...entry, agentRun: answers.get(entry.id) ?? false } : entry,
     );
+    if (this.panelAgentRunRowsMoved(patched)) this.notePanelAgentRunChange();
+    this.sessionRows = patched;
     this.postRail(true, 'notePrompted');
   }
 
@@ -12946,6 +12978,7 @@ export class PanelProvider implements vscode.Disposable {
     let walkReasons = reuseCatalog ? ['replacedFiles'] : (this.refreshWalkReasons ?? [refreshReason]);
     let controller: AbortController | null = null;
     let primed = false;
+    let publishSharedClassifications = false;
     if (selectedOnly) this.selectedRefreshes = (this.selectedRefreshes ?? 0) + 1;
     let primedEnumeration: SourceEnumeration | undefined;
     let codexRelist: SourceEnumeration | undefined;
@@ -13203,6 +13236,7 @@ export class PanelProvider implements vscode.Disposable {
       // A walk outside a refresh, such as a content search, runs no sweep, so the next catalog refresh sweeps for it.
       const walkGeneration = this.catalogWalk?.generation ?? 0;
       const listingWalked = this.catalogWalked || codexRelisted !== null || walkGeneration > this.sweptWalkGeneration;
+      if (!selectedOnly && listingWalked && this.repositoryScopeReady) this.trackPanelAgentRunCandidates(all);
       // A discovery request of this refresh also returns the time that it waited for the worker in `discoveryWaitMs`.
       const humanPromptWork: DiscoveryWork & { checks: number; promptless: PromptlessFile[] } = {
         bytes: 0,
@@ -13224,8 +13258,10 @@ export class PanelProvider implements vscode.Disposable {
             enumerationParts.time('stats', () => {
               try {
                 const stat = fileRevisionOf(fs.statSync(file, { bigint: true }));
+                if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, stat);
                 return { mtimeMs: stat.mtimeMs, size: stat.size };
               } catch {
+                if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, null);
                 return null;
               }
             }),
@@ -13273,6 +13309,9 @@ export class PanelProvider implements vscode.Disposable {
         const admits = (session: SessionFile): boolean =>
           admission.has(session.file) || humanPromptWork.unknown.has(session.file);
         all = admissionCandidates.filter(admits);
+        if (this.panelAgentRunCatalog)
+          for (const source of admissionCandidates)
+            if (!admission.has(source.file)) this.recheckPanelAgentRunStat(source.file, null);
         if (this.authoritativeCatalog) {
           const refused = new Set(
             admissionCandidates.filter((session) => !admits(session)).map((session) => session.file),
@@ -13323,9 +13362,20 @@ export class PanelProvider implements vscode.Disposable {
         const heldSources = all.filter(
           (session) => session.agent === 'codex' || (!codexOnly && session.childTranscript === true),
         );
-        const sweep = { checks: 0 };
+        const evidence = this.panelAgentRunCatalog;
+        const order = evidence ? ++this.panelAgentRunObservation : 0;
+        const signal = controller.signal;
+        const sweep: NonNullable<Parameters<typeof replacedCatalogFiles>[3]> = {
+          checks: 0,
+          observe: evidence
+            ? (file, revision) => {
+                if (!signal.aborted && this.panelAgentRunCatalog === evidence)
+                  this.recheckPanelAgentRunStat(file, revision, order, true);
+              }
+            : undefined,
+        };
         const sweepStarted = performance.now();
-        const changed = await replacedCatalogFiles(heldSources, controller.signal, undefined, sweep);
+        const changed = await replacedCatalogFiles(heldSources, signal, undefined, sweep);
         this.performanceCounters.recordRefresh('refresh-stage:held-sweep', performance.now() - sweepStarted);
         this.performanceCounters.recordWork('heldIdentityStat', sweep.checks);
         if (controller.signal.aborted || generation !== this.refreshGeneration) return;
@@ -13338,6 +13388,7 @@ export class PanelProvider implements vscode.Disposable {
           if (deferred.needed)
             relisted = await this.walkCatalog(controller.signal, generation, undefined, undefined, owedServing);
           if (!relisted) return;
+          if (this.repositoryScopeReady) this.trackPanelAgentRunCandidates(relisted);
           all = await this.prepareHumanPrompts(relisted, true, controller.signal, humanPromptWork, generation);
           if (controller.signal.aborted || generation !== this.refreshGeneration) return;
           if (this.catalog) this.catalog = { ...this.catalog, sessions: all };
@@ -13423,6 +13474,7 @@ export class PanelProvider implements vscode.Disposable {
       ) {
         this.startupHistory?.stage('relationshipsStarted');
         const listed = new Map(all.map((session) => [session.file, session]));
+        if (this.panelAgentRunCatalog) this.recheckPanelAgentRunListing(listed, humanPromptWork.unknown);
         // The first catalog of an activation can publish from the links the previous activation saved, before the worker's first
         // reply. Discovery stays pending, and the continuation after this refresh sends the request that verifies the links.
         const cachedFirst =
@@ -13486,6 +13538,7 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       all = orderSessionCatalog(all, (session) => this.activityFor(session));
+      let settledPanelReply: ReadonlyMap<string, SessionFile> | undefined;
       if (!selectedOnly && !metadataAfterRender) {
         const catalogScope = JSON.stringify(this.repositoryScopeRoots);
         const cachedFirst = this.cachedLinksCandidate;
@@ -13506,6 +13559,7 @@ export class PanelProvider implements vscode.Disposable {
               ? sessionDiscoveryMembership(catalogScope, all, revisions)
               : undefined;
           this.sessionQueryDiscoveryPending = !this.sessionReadDiscoveryRevision;
+          if (reply?.settled && this.sessionReadDiscoveryRevision) settledPanelReply = revisions;
           if (this.sessionReadDiscoveryRevision) this.identityRearmMembership = undefined;
           if (revisions && !this.sessionReadDiscoveryRevision) {
             const cause = this.acceptedUnsettledCause(all, revisions);
@@ -13638,6 +13692,7 @@ export class PanelProvider implements vscode.Disposable {
       const children = this.agentListingStamp(sessions);
       // Selection reuses the catalog spend signature and promotes only its session sources for checking.
       const parentEdges = this.sessionParentEdges(selectedOnly ? (this.authoritativeCatalog ?? all) : all);
+      if (settledPanelReply) this.settlePanelAgentRuns(all, settledPanelReply, parentEdges.edges);
       const listed: ListingFacts = {
         showing: this.showing,
         files: all,
@@ -13737,6 +13792,14 @@ export class PanelProvider implements vscode.Disposable {
       // The comparison stops at the first turn whose status moved, so its limits cover every turn only when nothing moved.
       const statusChanged =
         !swept && statusMoved(statusFacts, this.collectedAt, now, quietListing ? noteQuietUntil : undefined);
+      const recheckAllPanelRuns =
+        settledPanelReply !== undefined ||
+        this.panelAgentRunPending !== this.dispatchDiscoveryPending ||
+        this.panelAgentRunEvidenceRevoked;
+      if (!selectedOnly) {
+        this.panelAgentRunPending = this.dispatchDiscoveryPending;
+        this.panelAgentRunEvidenceRevoked = false;
+      }
       if (
         !swept &&
         !refreshWanted({
@@ -13759,7 +13822,11 @@ export class PanelProvider implements vscode.Disposable {
               this.liveBackgroundCommands(now, undefined, undefined, quietListing ? noteQuietUntil : undefined),
             ),
           },
-        })
+        }) &&
+        !(
+          (recheckAllPanelRuns || changedBefore.files.size || changedBefore.ids.size) &&
+          this.panelAgentRunAnswersMoved(all, parentEdges.edges, recheckAllPanelRuns, changedBefore)
+        )
       ) {
         // The listing signature still names the files that the held rows describe, so the last computation stands for the
         // accepted catalog. The facts that changed wait for the next computation.
@@ -13892,6 +13959,9 @@ export class PanelProvider implements vscode.Disposable {
         ),
         ...sessionRows,
       ];
+      const changedClassifications = selectedOnly ? new Set<string>() : undefined;
+      const panelAgentRunsMoved = this.panelAgentRunRowsMoved(sessionRows, changedClassifications);
+      if (panelAgentRunsMoved) this.notePanelAgentRunChange();
       if (selectionScope) {
         // Every row of the scope holds a place in the held rows, which `selectionScope` checked.
         this.selectionRows = sessionRows;
@@ -14012,6 +14082,12 @@ export class PanelProvider implements vscode.Disposable {
         );
         // A selection posts only the rows it changes in this panel, so it builds those rows alone.
         const changedRows = selectedOnly ? new Set([hostSession, hostPreviousSession]) : null;
+        if (changedRows && !publishSharedClassifications && panelAgentRunsMoved && this.readyHosts.has(host))
+          for (const id of changedClassifications!)
+            if (!changedRows.has(id)) {
+              publishSharedClassifications = true;
+              break;
+            }
         // Omit `railName` from general session rows. Session-list cards read it through the separate session-list payload.
         let heldHostRows = this.heldHostRows.get(host);
         if (!heldHostRows) {
@@ -14375,6 +14451,7 @@ export class PanelProvider implements vscode.Disposable {
       this.selectionStatusRows = undefined;
       this.selectionOutcomes = undefined;
       this.selectionWindows = undefined;
+      if (publishSharedClassifications) this.postRail(true, 'panel-classification', undefined, false);
       if (selectedOnly && --this.selectedRefreshes === 0) this.drainCompressedRows();
       const owned = !selectedOnly && controller !== null && this.releaseCatalogRefresh(controller);
       this.performanceCounters.recordRefresh(refreshReason, performance.now() - refreshStarted);
@@ -14905,7 +14982,7 @@ export class PanelProvider implements vscode.Disposable {
     const label = named.label;
     fullLabels?.set(f.sessionId, named.fullLabel);
     const relative = formatRelative(at);
-    const agentRun = this.agentRunFor(f, edges);
+    const agentRun = this.panelAgentRunFor(f, edges, true);
     this.heldSessionRows ??= new PayloadRows();
     return this.heldSessionRows.read(
       f.sessionId,
@@ -17627,6 +17704,7 @@ export class PanelProvider implements vscode.Disposable {
       seeded: supplied !== undefined && supplied === this.codexColdPass?.listing,
       watching: this.watching,
       startedAt: this.catalogWalkPendingAt ?? Date.now(),
+      agentRunOrder: ++this.panelAgentRunObservation,
     };
     const listingStarted = performance.now();
     const enumeration =
@@ -17677,7 +17755,7 @@ export class PanelProvider implements vscode.Disposable {
     roots: string[],
     workspaceFolders: string[],
     folderPrint: string,
-    started: Pick<ClaudeWalk, 'seeded' | 'watching' | 'startedAt'>,
+    started: Pick<ClaudeWalk, 'seeded' | 'watching' | 'startedAt' | 'agentRunOrder'>,
     time: ListingTimer,
   ): WalkSteps<ClaudeWalk> {
     const openings: ClaudeOpenings = { observations: [], unavailable: new Set() };
@@ -17847,8 +17925,11 @@ export class PanelProvider implements vscode.Disposable {
         const statOf = (file: string) =>
           time('stats', () => {
             try {
-              return fileRevisionOf(fs.statSync(file, { bigint: true }));
+              const stat = fileRevisionOf(fs.statSync(file, { bigint: true }));
+              if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, stat);
+              return stat;
             } catch {
+              if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, null);
               return null;
             }
           });
@@ -17916,8 +17997,11 @@ export class PanelProvider implements vscode.Disposable {
               : revalidatedCatalog(heldCatalog.sessions, this.showing, (file) =>
                   time('stats', () => {
                     try {
-                      return fileRevisionOf(fs.statSync(file, { bigint: true }));
+                      const stat = fileRevisionOf(fs.statSync(file, { bigint: true }));
+                      if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, stat);
+                      return stat;
                     } catch {
+                      if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(file, null);
                       selectedFileGone = true;
                       return null;
                     }
@@ -18020,6 +18104,7 @@ export class PanelProvider implements vscode.Disposable {
     const collides = this.collidingSources();
     const countCollisionRead = () => this.performanceCounters?.recordWork('openingsRead:collisions');
     const claudeWalk = slicedClaude?.folderPrint === folderPrint ? slicedClaude : undefined;
+    const claudeAgentRunOrder = heldClaude ? undefined : (claudeWalk?.agentRunOrder ?? ++this.panelAgentRunObservation);
     const watching = slicedClaude?.watching ?? this.watching;
     const physicalContext = {
       domain: 'physical' as const,
@@ -18287,7 +18372,12 @@ export class PanelProvider implements vscode.Disposable {
       pendingSince: null,
     };
     this.catalogWalkPendingAt = null;
-    this.walkedCatalog = { scope: JSON.stringify(roots), sessions: walkedSessions, parents: this.claudeParents };
+    this.walkedCatalog = {
+      scope: JSON.stringify(roots),
+      sessions: walkedSessions,
+      parents: this.claudeParents,
+      claudeAgentRunOrder,
+    };
     if (heldClaude) {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
       const held = build('order', () => {
@@ -18872,8 +18962,17 @@ export class PanelProvider implements vscode.Disposable {
     ]);
     if (listed.size !== held.members.size) return refuse('members');
     for (const [file, revision] of listed) if (held.members.get(file) !== revision) return refuse('members');
+    const evidence = this.panelAgentRunCatalog;
+    const order = evidence ? ++this.panelAgentRunObservation : 0;
+    const generation = this.refreshGeneration;
     const stamps = await discoverySourceStamps(
       walkStampFiles(this.claudeParents, this.walkedChildSources, unlistedChildren),
+      evidence
+        ? (file, revision) => {
+            if (generation === this.refreshGeneration && this.panelAgentRunCatalog === evidence)
+              this.recheckPanelAgentRunStat(file, revision, order, true);
+          }
+        : undefined,
     );
     for (const [file, stamp] of stamps) if (held.stamps.get(file) !== stamp) return refuse('stamps');
     const sidecars = await discoverySourceStamps(subagentSidecars(this.walkedChildSources ?? []));
@@ -19399,10 +19498,12 @@ export class PanelProvider implements vscode.Disposable {
       try {
         revision = fileRevisionOf(timed('promptAdmission:statMs', () => fs.statSync(session.file, { bigint: true })));
       } catch {
+        if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(session.file, null);
         if (work.checks !== undefined) work.checks++;
         lower('promptStat', session.file);
         continue;
       }
+      if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(session.file, revision);
       // A file at the revision of its complete scan without a prompt holds the bytes that the scan read, so a scan of it
       // finds the same answer. A quiet poll compares the file with this revision. A discovery scan that read to a smaller
       // listed size takes the larger revision of its stat, so the bytes after its end still need a scan.
@@ -19477,6 +19578,7 @@ export class PanelProvider implements vscode.Disposable {
           steps.return({ bytes: 0, found: false });
           return finish([]);
         }
+        if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(session.file, current);
         if (
           revision.dev !== current.dev ||
           revision.ino !== current.ino ||
@@ -19513,6 +19615,7 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (promptScanLists(scan)) admitted.push(session);
       } catch {
+        if (this.panelAgentRunCatalog) this.recheckPanelAgentRunStat(session.file, null);
         lower('promptRefused', session.file);
       } finally {
         steps.return({ bytes: 0, found: false });
@@ -20251,9 +20354,188 @@ export class PanelProvider implements vscode.Disposable {
 
   private activityHeld?: WeakMap<SessionFile, { entry: DerivedTitleEntry | undefined; value: number }>;
 
-  // Apply reader-started and parent ownership to cached agent-run classification without changing the shared metadata fact.
-  // A child transcript stays an agent run. A session the reader prompted from the Prompt box is the reader's own.
-  private agentRunFor(session: SessionFile, edges: ReadonlyMap<string, SessionParentEdge>): boolean | null {
+  private panelAgentRunCatalog?: { scope: string; files: Map<string, PanelAgentRunEvidence> };
+  private panelAgentRunPending = false;
+  private panelAgentRunEvidenceRevoked = false;
+  private panelAgentRunObservation = 0;
+
+  // Track stat conflicts before a candidate's first settlement. Only a settled reply can qualify the candidate.
+  private trackPanelAgentRunCandidates(sessions: readonly SessionFile[]): void {
+    const scope = JSON.stringify(this.repositoryScopeRoots);
+    if (this.panelAgentRunCatalog?.scope !== scope) this.panelAgentRunCatalog = { scope, files: new Map() };
+    const { files } = this.panelAgentRunCatalog;
+    const walk = this.currentWalkedCatalog();
+    const claudeOrder = walk?.sessions === sessions ? walk.claudeAgentRunOrder : undefined;
+    const listed = new Set<string>();
+    for (const source of sessions) {
+      if (source.childTranscript === true) continue;
+      listed.add(source.file);
+      const held = files.get(source.file);
+      if (!held) files.set(source.file, { source, negative: false, pending: true });
+      else if (held.observation?.walkRequired && source.agent === 'claude' && claudeOrder !== undefined)
+        this.recheckPanelAgentRunStat(source.file, source, claudeOrder, true);
+    }
+    let accepted: Set<string> | undefined;
+    for (const [file, held] of files) {
+      if (!held.pending || listed.has(file)) continue;
+      accepted ??= new Set(this.authoritativeCatalog?.map((source) => source.file));
+      if (!accepted.has(file)) files.delete(file);
+    }
+  }
+
+  // A complete, accepted reply can qualify an unlinked revision before its metadata has classified it.
+  private settlePanelAgentRuns(
+    sessions: readonly SessionFile[],
+    answered: ReadonlyMap<string, SessionFile>,
+    edges: ReadonlyMap<string, SessionParentEdge>,
+  ): void {
+    const scope = this.authoritativeCatalogScope;
+    if (!this.repositoryScopeReady || scope === undefined) return;
+    const previous = this.panelAgentRunCatalog?.scope === scope ? this.panelAgentRunCatalog.files : undefined;
+    const files = new Map<string, PanelAgentRunEvidence>();
+    const inScope = folderMatcher(this.repositoryScopeRoots);
+    const independent = new Map(this.claudeParents.map((source) => [source.file, source]));
+    for (const source of this.currentWalkedCatalog()?.sessions ?? [])
+      if (isCompressedRollout(source.file)) independent.set(source.file, source);
+    for (const source of sessions) {
+      if (
+        !source.cwd ||
+        !inScope(source.cwd) ||
+        !panelAgentRunSettlementMatches(source, answered.get(source.file), this.enumeratedAmbiguousIds)
+      )
+        continue;
+      const held = previous?.get(source.file);
+      const observed = independent.get(source.file);
+      // A selection or a direct stat can disprove the listed revision, even under a parent edge.
+      if (
+        !observed ||
+        !panelAgentRunSourceMatches(observed, source) ||
+        (held?.observation &&
+          (held.observation.walkRequired || !panelAgentRunRevisionMatches(source, held.observation.revision)))
+      ) {
+        if (held?.observation) files.set(source.file, held);
+        continue;
+      }
+      if (edges.has(source.sessionId)) {
+        files.set(source.file, { source, negative: false, pending: true });
+        continue;
+      }
+      const negative = held?.negative === true && panelAgentRunSourceMatches(held.source, source);
+      files.set(source.file, { source, negative });
+    }
+    this.panelAgentRunCatalog = { scope, files };
+  }
+
+  private recheckPanelAgentRunListing(listed: ReadonlyMap<string, SessionFile>, unknown: ReadonlySet<string>): void {
+    const context = { domain: 'physical' as const, scope: this.panelAgentRunCatalog!.scope, revision: '' };
+    const coverage: Partial<Record<AgentKind, SessionCoverage>> = {};
+    const unreadPaths: Partial<Record<AgentKind, Set<string>>> = {};
+    for (const [file, held] of this.panelAgentRunCatalog!.files) {
+      const source = listed.get(file);
+      if (source) {
+        if (held.observation) continue;
+        if (this.enumeratedAmbiguousIds?.has(source.sessionId)) this.recheckPanelAgentRunStat(file, null);
+        else if (!panelAgentRunSourceMatches(held.source, source))
+          this.recheckPanelAgentRunStat(file, panelAgentRunRevisionMatches(held.source, source) ? null : source);
+      } else if (!unknown.has(file)) {
+        const agent = held.source.agent;
+        const enumeration = this.sourceEnumerations?.[agent];
+        if (!enumeration) continue;
+        const physical = (coverage[agent] ??= {
+          ...enumeration,
+          ...context,
+          paths: new Set(enumeration.files.map(normalizeFsPath)),
+          directoryPaths: enumeration.directories
+            ? new Set(enumeration.directories.map((directory) => normalizeFsPath(directory).replace(/\/$/, '')))
+            : undefined,
+        });
+        const unread = (unreadPaths[agent] ??= new Set(enumeration.uncertain.map(normalizeFsPath)));
+        if (unread.has(normalizeFsPath(file)) || sessionPresence(physical, context, { file }) !== 'unknown')
+          this.recheckPanelAgentRunStat(file, null);
+      }
+    }
+  }
+
+  private recheckPanelAgentRunStat(
+    file: string,
+    revision: Pick<SessionFile, 'size' | 'mtimeMs' | 'dev' | 'ino'> | null,
+    order?: number,
+    freshWalk = false,
+  ): void {
+    const held = this.panelAgentRunCatalog?.files.get(file);
+    if (!held) return;
+    if (
+      held.observation
+        ? order !== undefined && order < held.observation.order
+        : panelAgentRunRevisionMatches(held.source, revision)
+    )
+      return;
+    if (held.negative) this.panelAgentRunEvidenceRevoked = true;
+    held.negative = false;
+    held.observation = {
+      revision,
+      order: order ?? ++this.panelAgentRunObservation,
+      walkRequired: revision === null || (!freshWalk && held.observation?.walkRequired === true),
+    };
+  }
+
+  private panelAgentRunAnswersMoved(
+    sessions: readonly SessionFile[],
+    edges: ReadonlyMap<string, SessionParentEdge>,
+    all: boolean,
+    changed: { files: ReadonlySet<string>; ids: ReadonlySet<string> },
+  ): boolean {
+    this.indexSessionRows();
+    const byId = this.sessionRowIndex!.byId;
+    return sessions.some((source) => {
+      if (!all && !changed.files.has(source.file) && !changed.ids.has(source.sessionId)) return false;
+      const at = byId.get(source.sessionId);
+      const answer = this.panelAgentRunFor(source, edges, true);
+      return at !== undefined && panelAgentRunAnswerMoved(this.sessionRows[at].agentRun, answer);
+    });
+  }
+
+  private panelAgentRunRowsMoved(rows: readonly (typeof this.sessionRows)[number][], changed?: Set<string>): boolean {
+    let byId: ReadonlyMap<string, number> | undefined;
+    for (let at = 0; at < rows.length; at++) {
+      const row = rows[at];
+      let previous = this.sessionRows[at];
+      if (previous?.id !== row.id) {
+        if (!byId) {
+          this.indexSessionRows();
+          byId = this.sessionRowIndex!.byId;
+        }
+        const index = byId.get(row.id);
+        if (index === undefined) continue;
+        previous = this.sessionRows[index];
+      }
+      if (previous === row || !panelAgentRunAnswerMoved(previous.agentRun, row.agentRun)) continue;
+      if (!changed) return true;
+      changed.add(row.id);
+    }
+    return !!changed?.size;
+  }
+
+  private notePanelAgentRunChange(): void {
+    this.panelAgentRunRevision = (this.panelAgentRunRevision ?? 0) + 1;
+    this.sessionQueryRevisionHeld = undefined;
+  }
+
+  private panelAgentRunFor(
+    session: SessionFile,
+    edges: ReadonlyMap<string, SessionParentEdge>,
+    record = false,
+  ): boolean | null {
+    return this.agentRunFor(session, edges, record ? 'row' : 'search');
+  }
+
+  // Reader ownership and parent edges take precedence over transcript classification.
+  // Only the panel can retain a negative answer during incomplete discovery.
+  private agentRunFor(
+    session: SessionFile,
+    edges: ReadonlyMap<string, SessionParentEdge>,
+    display?: 'row' | 'search',
+  ): boolean | null {
     if (session.childTranscript !== true && this.saved.prompted?.includes(session.sessionId)) return false;
     if (this.saved.agentRuns?.includes(session.sessionId)) return true;
     const edge = edges.get(session.sessionId);
@@ -20271,7 +20553,7 @@ export class PanelProvider implements vscode.Disposable {
     const facts = dispatched ? this.dispatchFacts.get(session.sessionId) : undefined;
     // An unowned dispatch whose person scan has not reached the end of its file can still turn out reader-owned.
     const readerOwned = edge?.owned === true || facts?.person === true ? true : facts?.personPending ? null : false;
-    return agentRunAnswer(
+    const answer = agentRunAnswer(
       guessed,
       session.sessionId,
       this.startedHere,
@@ -20279,6 +20561,35 @@ export class PanelProvider implements vscode.Disposable {
       dispatched ? true : this.dispatchDiscoveryPending ? null : false,
       dispatched && readerOwned,
     );
+    const held = display ? this.panelAgentRunCatalog : undefined;
+    if (!held || held.scope !== this.authoritativeCatalogScope || !this.repositoryScopeReady) return answer;
+    const source = held.files.get(session.file);
+    if (!source) return answer;
+    if (session.childTranscript === true || this.enumeratedAmbiguousIds?.has(session.sessionId)) {
+      if (display === 'row') held.files.delete(session.file);
+      return answer;
+    }
+    if (edge) {
+      if (display === 'row') {
+        source.negative = false;
+        source.pending = true;
+      }
+      return answer;
+    }
+    if (source.pending || source.observation) return answer;
+    if (this.dispatchDiscoveryPending) {
+      const panel = pendingPanelAgentRunAnswer(answer, guessed, true, source.negative);
+      return panel !== answer && panelAgentRunSourceMatches(source.source, session) ? panel : answer;
+    }
+    if (
+      display === 'row' &&
+      !source.negative &&
+      guessed === false &&
+      !this.startedHere.has(session.sessionId) &&
+      panelAgentRunSourceMatches(source.source, session)
+    )
+      source.negative = true;
+    return answer;
   }
 
   // The tail outcome with the open children the lifetime facts and the parsed window hold.
@@ -22295,7 +22606,8 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The results of one search query, posted to the panel.
-  private answerSearch(query: string, retained = false, walked = false): void {
+  private answerSearch(query: string, retained = false, walked = false, host?: PanelHost): void {
+    const showing = (host && this.hostSessions?.get(host)) ?? this.showing;
     // Retained matching admits cached files from the accepted scoped catalog without revalidating files.
     const repository = retained ? this.repositoryScope.snapshot(this.folders()) : null;
     const roots = JSON.stringify(repository?.roots ?? []);
@@ -22308,14 +22620,14 @@ export class PanelProvider implements vscode.Disposable {
     const admitted = retainedSessions ? new Set(retainedSessions.map((source) => source.file)) : null;
     const entries = retained
       ? [...this.corpus.entries()].filter(([file]) => admitted?.has(file)).flatMap(([, source]) => source.entries)
-      : this.searchCorpus(this.showing, walked);
-    const scope = searchScope(entries, this.showing);
+      : this.searchCorpus(showing, walked);
+    const scope = searchScope(entries, showing);
     // Apply current labels, pins, archive state, and agent-run classification at search time. Transcript revisions do not track reader state.
     // `panelAgentRun` gives `is:agentrun` the answer the session list gives for the same session.
     const archived = this.archivedSessions();
     const sessions = retainedSessions ?? this.allSessions(walked ? 'settled' : true);
     const parentEdges = this.sessionParentEdges(sessions).edges;
-    const runs = new Map(sessions.map((session) => [session.sessionId, this.agentRunFor(session, parentEdges)]));
+    const runs = new Map(sessions.map((session) => [session.sessionId, this.panelAgentRunFor(session, parentEdges)]));
     const labelled = scope.entries.map((e) => {
       const labels = labelsOf(this.saved.labels, e.sessionId);
       const away = archived.has(e.sessionId);
@@ -22332,7 +22644,9 @@ export class PanelProvider implements vscode.Disposable {
       };
     });
     const hits = searchTurns(labelled, query, Date.now(), this.sessionQueryContext());
-    void this.post({ type: 'results', query, hits, scope: searchScopeName(scope) });
+    const result = { type: 'results', query, hits, scope: searchScopeName(scope) };
+    if (host) void this.sendToHost(host, result);
+    else void this.post(result);
     if (!retained && this.membershipCoverage?.status !== 'complete') this.refreshFrom('search');
   }
 
@@ -23143,23 +23457,25 @@ export class PanelProvider implements vscode.Disposable {
         // Classify typed queries through `isSearch` before reading session content.
         search: (msg) => {
           const query = msg.text;
-          this.waitingSearch = null;
+          this.waitingSearch?.delete(host);
           if (!isSearch(query)) {
-            void this.post({ type: 'results', query, hits: null, scope: 'workspace' });
+            void this.sendToHost(host, { type: 'results', query, hits: null, scope: 'workspace' });
             return;
           }
-          // Wait for cold opening reads and a running walk before building the corpus. Answer only the latest waiting query.
+          // Wait for cold opening reads and a running walk before building the corpus. Answer only this panel's latest query.
           if (this.codexPriming || (this.catalogWalkRunning && !msg.retained)) {
-            this.waitingSearch = query;
+            const waiting = (this.waitingSearch ??= new WeakMap());
+            const request = {};
+            waiting.set(host, request);
             void this.catalogSettled().then((walked) => {
-              if (this.waitingSearch === query) {
-                this.waitingSearch = null;
-                this.answerSearch(query, msg.retained, walked);
+              if (waiting.get(host) === request) {
+                waiting.delete(host);
+                this.answerSearch(query, msg.retained, walked, host);
               }
             });
             return;
           }
-          this.answerSearch(query, msg.retained);
+          this.answerSearch(query, msg.retained, false, host);
         },
         loadOlder: (msg) => {
           // Reject older-history requests that no longer match this host's selected session.

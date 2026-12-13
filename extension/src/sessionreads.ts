@@ -531,12 +531,16 @@ export function sourceStampText({ size, mtimeNs, ctimeNs, dev, ino }: SourceStam
 const SOURCE_STAT_GROUP = 64;
 
 // The exact stamp of each file by normalized path. A file that a stat cannot reach holds null.
-export async function discoverySourceStamps(files: readonly string[]): Promise<Map<string, string | null>> {
+export async function discoverySourceStamps(
+  files: readonly string[],
+  observe?: (file: string, revision: FileRevision | null) => void,
+): Promise<Map<string, string | null>> {
   const stamps = new Map<string, string | null>();
   for (let start = 0; start < files.length; start += SOURCE_STAT_GROUP) {
     await Promise.all(
       files.slice(start, start + SOURCE_STAT_GROUP).map(async (file) => {
         let stamp: string | null = null;
+        let revision: FileRevision | null = null;
         try {
           const stat = await fs.promises.stat(file, { bigint: true });
           stamp = sourceStampText({
@@ -546,9 +550,11 @@ export async function discoverySourceStamps(files: readonly string[]): Promise<M
             dev: stat.dev.toString(),
             ino: stat.ino.toString(),
           });
+          if (observe) revision = revisionOf(stat);
         } catch {
           // A missing or unreadable file holds no stamp.
         }
+        observe?.(file, revision);
         stamps.set(normalizeFsPath(file), stamp);
       }),
     );
@@ -617,9 +623,9 @@ export function sessionDiscoveryMismatch(
   return same ? undefined : 'identity';
 }
 
-// The query context revision: a digest of the membership discovery proved, the catalog membership, and the panel's
-// unarchived pinned or labelled sessions. Equal memberships give an equal revision, and a change to any gives a different
-// one. The discovery and catalog memberships name every file, so the posted context carries the digest instead.
+// The query context digests the membership discovery proved, the catalog membership, and the panel's classification input.
+// That input includes unarchived pinned or labelled sessions and the panel classification revision. Equal inputs give an
+// equal revision. The memberships name every file, so the panel receives the digest.
 export function sessionQueryRevision(discovery: string | undefined, catalog: string | undefined, kept = ''): string {
   return digest(JSON.stringify([discovery, catalog, kept]));
 }

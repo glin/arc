@@ -10,6 +10,9 @@ import {
   RAIL_WIDTH_DEFAULT,
   RAIL_WIDTH_MIN,
   agentRunAnswer,
+  panelAgentRunRevisionMatches,
+  panelAgentRunSettlementMatches,
+  pendingPanelAgentRunAnswer,
   clampRailWidth,
   dispatchedParents,
   admittedDispatchReferences,
@@ -2847,6 +2850,48 @@ test('agent-run answers retain unknown evidence while honoring reader and native
   assert.equal(agentRunAnswer(null, 'reader', new Set(['reader']), false, null), false);
   assert.equal(agentRunAnswer(null, 'child', new Set(['child']), true, null), true);
   assert.equal(agentRunAnswer(false, 'reader', new Set(), false, true, true), false);
+});
+
+test('pending panel classification requires the same unlinked source and a negative current transcript classification', () => {
+  const source = {
+    agent: 'claude' as const,
+    sessionId: 'person',
+    file: 'person.jsonl',
+    cwd: 'project',
+    size: 1200,
+    mtimeMs: 10,
+    dev: 0,
+    ino: 2,
+  };
+  assert.equal(panelAgentRunSettlementMatches(source, { ...source, dev: '0', ino: '2' }, undefined), true);
+  assert.equal(panelAgentRunSettlementMatches({ ...source, ino: 0 }, { ...source, ino: 0 }, undefined), false);
+  assert.equal(panelAgentRunSettlementMatches(source, undefined, undefined), false);
+  assert.equal(panelAgentRunSettlementMatches(source, source, new Set(['person'])), false);
+  assert.equal(panelAgentRunSettlementMatches({ ...source, childTranscript: true }, source, undefined), false);
+  for (const change of [
+    { agent: 'codex' as const },
+    { sessionId: 'person-copy' },
+    { file: 'copy.jsonl' },
+    { cwd: 'elsewhere' },
+    { size: source.size - 1 },
+    { size: source.size + 1 },
+    { mtimeMs: source.mtimeMs + 1 },
+    { dev: 1 },
+    { ino: 3 },
+  ]) {
+    assert.equal(
+      panelAgentRunSettlementMatches({ ...source, ...change }, source, undefined),
+      false,
+      JSON.stringify(change),
+    );
+  }
+  assert.equal(panelAgentRunRevisionMatches(source, null), false);
+  assert.equal(pendingPanelAgentRunAnswer(null, false, true, true), false);
+  assert.equal(pendingPanelAgentRunAnswer(null, false, true, false), null);
+  assert.equal(pendingPanelAgentRunAnswer(null, false, false, true), null);
+  assert.equal(pendingPanelAgentRunAnswer(null, null, true, true), null);
+  assert.equal(pendingPanelAgentRunAnswer(true, false, true, true), true);
+  assert.equal(pendingPanelAgentRunAnswer(false, null, true, true), false);
 });
 
 // One unread, recent agent-run card, built the way the host builds it, with the reader's pin and labels.
