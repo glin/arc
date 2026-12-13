@@ -135,7 +135,7 @@ import { livePress } from './turnfixtures.ts';
 import { RepositoryScope } from './repositoryscope';
 import { sessionCoverageMember } from './sessioncoverage';
 import { revisionOf as fileRevisionOf } from './transcript';
-import { CODEX_DEADLINE_MS, sandboxPolicy } from './codexwire.ts';
+import { CODEX_DEADLINE_MS, readCachedModels, sandboxPolicy } from './codexwire.ts';
 import { requesterIdentity } from './sessionrequests.ts';
 import { GuardedAttempt, McpServer, ModelList, UsageReading, WireEvent } from './agentwire.ts';
 import {
@@ -10056,6 +10056,23 @@ test('the first catalog request of a run reads the CLI even with a saved catalog
   );
   next.dropCarried('claude');
   assert.deepEqual(next.lists(), {});
+});
+
+test('the Codex model list carries each listed effort name and omits an empty effort list', () => {
+  const text = JSON.stringify({
+    models: [
+      {
+        slug: 'gpt-6-luna',
+        display_name: 'GPT-6-Luna',
+        supported_reasoning_levels: [{ effort: 'low' }, { effort: 'max' }, { description: 'no name' }],
+      },
+      { slug: 'gpt-bare', display_name: 'GPT-Bare', supported_reasoning_levels: [] },
+    ],
+  });
+  assert.deepEqual(readCachedModels(text), [
+    { value: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'max'] },
+    { value: 'gpt-bare', label: 'GPT-Bare' },
+  ]);
 });
 
 // Codex saves its model list as `models_cache.json`. Arc parses it again only after Codex rewrites it.

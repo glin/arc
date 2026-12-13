@@ -581,6 +581,7 @@ for(const row of [{type:'thread.started',thread_id:'${id}'},{type:'turn.started'
     ARC_HOME: home,
     ARC_CODEX_ROOT: sources,
     ARC_PROJECTS_ROOT: join(home, 'projects'),
+    CODEX_HOME: join(home, 'codex'),
     CODEX_BIN: process.execPath,
     NODE_OPTIONS: [smokeEnv.NODE_OPTIONS, `--require ${JSON.stringify(preloader)}`].filter(Boolean).join(' '),
   };

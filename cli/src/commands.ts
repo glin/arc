@@ -237,7 +237,7 @@ const definitions: readonly Command[] = [
         ['--model MODEL', 'Required. Select the provider model.'],
         [
           '--effort EFFORT',
-          'Required. Select low, medium, high, xhigh, max, or ultra. Codex also accepts persistent. Choose an effort that arc setups lists for the model, because Codex can replace any other effort.',
+          'Required. Select low, medium, high, xhigh, max, or ultra. Codex also accepts persistent. Choose an effort that arc setups lists for the model, because Codex can replace any other effort. For Codex, arc run refuses an effort that the saved model list omits for a model it names, and persistent under Amazon Bedrock.',
         ],
         ['--prompt-file FILE', 'Read a regular UTF-8 prompt file up to 48 KiB.'],
         [
