@@ -9,6 +9,7 @@ import {
   appServerArgs,
   readCodexMcpServers,
   readRateLimits,
+  readCachedModels,
   readModels,
   readAppliedDefaults,
   readDefaultConfiguration,
@@ -3711,6 +3712,35 @@ test('the model list arrives in the words the server uses for its own models', (
   assert.equal(list.models[0].label, 'GPT-6.1 Terra');
   assert.equal(list.models[0].defaultReasoningEffort, 'low');
   assert.equal(list.models[0].description, 'Latest Codex model for agentic coding');
+});
+
+test('the live list shows the short US label and keeps the Global label', () => {
+  const list = readModels(
+    {
+      data: [
+        { id: 'us.openai.gpt-6.3-astra', displayName: 'GPT-6.3 Astra (US cross-region)' },
+        { id: 'global.openai.gpt-6.3-astra', displayName: 'GPT-6.3 Astra (Global)' },
+      ],
+    },
+    1,
+  );
+  assert.deepEqual(
+    list?.models.map((model) => model.label),
+    ['GPT-6.3 Astra (US)', 'GPT-6.3 Astra (Global)'],
+  );
+});
+
+test('the saved model file shows the short US label and keeps the Global label', () => {
+  const text = JSON.stringify({
+    models: [
+      { slug: 'us.openai.gpt-6.3-astra', display_name: 'GPT-6.3 Astra (US cross-region)' },
+      { slug: 'global.openai.gpt-6.3-astra', display_name: 'GPT-6.3 Astra (Global)' },
+    ],
+  });
+  assert.deepEqual(
+    readCachedModels(text).map((entry) => entry.label),
+    ['GPT-6.3 Astra (US)', 'GPT-6.3 Astra (Global)'],
+  );
 });
 
 test('hidden models remain available to saved-value validation', () => {

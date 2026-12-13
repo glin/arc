@@ -2898,6 +2898,14 @@ export function readRateLimits(payload: unknown, readAt: number): UsageReading |
   };
 }
 
+const US_CROSS_REGION_SUFFIX = ' (US cross-region)';
+
+// The name Arc shows for a Codex model. Codex labels the US Bedrock profile `(US cross-region)`, and Arc
+// shortens that suffix to `(US)`. Every other label stays as Codex published it.
+export function codexModelLabel(label: string): string {
+  return label.endsWith(US_CROSS_REGION_SUFFIX) ? `${label.slice(0, -US_CROSS_REGION_SUFFIX.length)} (US)` : label;
+}
+
 // Reads model choices, including each model's hidden flag.
 // Entries without an id are skipped because selections use that id.
 export function readModels(payload: unknown, readAt: number): ModelList | null {
@@ -2925,7 +2933,7 @@ export function readModels(payload: unknown, readAt: number): ModelList | null {
       isDefault: model.isDefault === true,
       ...(str(model.defaultReasoningEffort) ? { defaultReasoningEffort: str(model.defaultReasoningEffort)! } : {}),
       // Use the model id when displayName is absent.
-      label: str(model.displayName) ?? value,
+      label: codexModelLabel(str(model.displayName) ?? value),
       description: str(model.description) ?? '',
       efforts,
       ...(offeredServiceTiers(model) ? { serviceTiers: offeredServiceTiers(model) } : {}),
@@ -2951,8 +2959,9 @@ export function readCachedModels(text: string): (ListedModel & { efforts?: strin
   for (const entry of arr(obj(payload)?.models)) {
     const model = obj(entry);
     const value = model && str(model.slug);
-    const label = model && str(model.display_name);
-    if (!value || !label) continue;
+    const published = model && str(model.display_name);
+    if (!value || !published) continue;
+    const label = codexModelLabel(published);
     const efforts = arr(model.supported_reasoning_levels)
       .map((level) => str(obj(level)?.effort))
       .filter((effort): effort is string => !!effort);
