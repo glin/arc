@@ -2937,21 +2937,26 @@ export function readModels(payload: unknown, readAt: number): ModelList | null {
   return { models, readAt };
 }
 
-// The slug and display name of each model in the model list Codex saves as `models_cache.json`.
-// Text that is not that list reads as no models.
-export function readCachedModels(text: string): ListedModel[] {
+// The slug, display name and offered effort names of each model in the model list Codex saves as
+// `models_cache.json`. A model with no effort list carries no `efforts`. Text that is not that list
+// reads as no models.
+export function readCachedModels(text: string): (ListedModel & { efforts?: string[] })[] {
   let payload: unknown;
   try {
     payload = JSON.parse(text);
   } catch {
     return [];
   }
-  const models: ListedModel[] = [];
+  const models: (ListedModel & { efforts?: string[] })[] = [];
   for (const entry of arr(obj(payload)?.models)) {
     const model = obj(entry);
     const value = model && str(model.slug);
     const label = model && str(model.display_name);
-    if (value && label) models.push({ value, label });
+    if (!value || !label) continue;
+    const efforts = arr(model.supported_reasoning_levels)
+      .map((level) => str(obj(level)?.effort))
+      .filter((effort): effort is string => !!effort);
+    models.push(efforts.length ? { value, label, efforts } : { value, label });
   }
   return models;
 }

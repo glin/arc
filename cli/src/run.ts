@@ -14,6 +14,9 @@ import {
   claudeReadOnlyArgs,
   claudeReadOnlyMcp,
   standaloneModel,
+  codexHomeOf,
+  codexProvider,
+  codexCatalogConfigured,
   cacheLifetimeRefusal,
   claudeCacheLifetime,
   CACHE_TTL_ENV,
@@ -21,6 +24,7 @@ import {
 } from '../../extension/src/launchpolicy.ts';
 import { claudeLaunch, codexLaunch, type Machine } from '../../extension/src/composerview.ts';
 import { DispatchReceipts, type StandaloneOptions } from '../../extension/src/dispatchreceipts.ts';
+import { readCachedModels } from '../../extension/src/codexwire.ts';
 import { LAUNCH_ENV_NAMES, checkCodexServiceTier, childEnv, unstartable } from '../../extension/src/agenthost.ts';
 import {
   applyClaudeInstructionEnv,
@@ -41,6 +45,29 @@ import {
 
 // Claude records its instruction files within seconds of its start. A slower start reports no files.
 const INSTRUCTION_WAIT_MS = 30_000;
+
+// Codex replaces an effort that the model does not offer and reports success. With a refreshed model
+// list, `ultra` and `persistent` become the model's default effort and a ranked effort becomes the highest
+// offered effort that is not above the request. A launch that names one stops here. Both Amazon Bedrock
+// endpoints omit `persistent`, with or without a configured catalog. Otherwise the model list that Codex
+// saved decides, but only when the launch uses it. A top-level `model_catalog_json` or a provider other
+// than `openai` replaces that list. A missing list, an unlisted model or a model with no effort list
+// launches as asked.
+function codexEffortRefusal(model: string, effort: string, env: NodeJS.ProcessEnv): string | null {
+  const provider = codexProvider(env);
+  if (provider === 'amazon-bedrock' || provider === 'amazon-bedrock-runtime')
+    return effort === 'persistent' ? `Effort persistent is unavailable for ${model}.` : null;
+  if (codexCatalogConfigured(env) || (provider !== undefined && provider !== 'openai')) return null;
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(codexHomeOf(env), 'models_cache.json'), 'utf8');
+  } catch {
+    return null;
+  }
+  const listed = readCachedModels(text).find((entry) => entry.value === model);
+  if (!listed?.efforts || listed.efforts.includes(effort)) return null;
+  return `Effort ${effort} is unavailable for ${model}. Run Codex once to refresh its model list.`;
+}
 
 export function parseRun(args: string[], env = process.env, platform = process.platform) {
   const [provider, ...remaining] = args;
@@ -119,6 +146,10 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     throw new Error('--effort persistent applies only to Codex launches.');
   if (!['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(effort))
     throw new Error('The reasoning effort is unavailable.');
+  if (provider === 'codex') {
+    const problem = codexEffortRefusal(model, effort, selectedEnv);
+    if (problem) throw new Error(problem);
+  }
   const completion = values.get('--completion') ?? 'manual';
   if (completion === 'callback' || values.has('--notify-thread'))
     throw new Error(

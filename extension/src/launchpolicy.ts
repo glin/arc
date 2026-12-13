@@ -59,24 +59,43 @@ export function claudeCacheLifetime(
   return agentRun && !Object.keys(inherited).some((key) => key.toUpperCase() === CACHE_TTL_ENV) ? '5m' : null;
 }
 
-export function standaloneModel(agent: 'claude' | 'codex', model: string, env: NodeJS.ProcessEnv): string {
-  if (agent === 'claude') return model === 'haiku' ? 'claude-haiku-5-5' : model;
-  const resolved = Object.hasOwn(codexModelShorthands, model) ? codexModelShorthands[model] : model;
-  let provider: string | undefined;
+// The directory a Codex launch with this environment reads its configuration and saved model list from.
+export function codexHomeOf(env: NodeJS.ProcessEnv): string {
+  return env.CODEX_HOME || join(homedir(), '.codex');
+}
+
+// The raw value of a top-level key in the launch's Codex `config.toml`, with a bare or a quoted key. The
+// read stops at the first table header. An unavailable file reads as no value.
+function codexTopLevelValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
   try {
-    const config = readFileSync(join(env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml'), 'utf8');
+    const config = readFileSync(join(codexHomeOf(env), 'config.toml'), 'utf8');
+    const pattern = new RegExp(`^(?:${key}|"${key}"|'${key}')\\s*=\\s*(.*)$`);
     for (const line of config.split(/\r?\n/)) {
       const stripped = line.trim();
       if (stripped.startsWith('[')) break;
-      const match = /^model_provider\s*=\s*['"]([^'"]+)['"]/.exec(stripped);
-      if (match) {
-        provider = match[1];
-        break;
-      }
+      const match = pattern.exec(stripped);
+      if (match) return match[1];
     }
   } catch {
-    // An unavailable config retains the provider's unprefixed model name.
+    // An unavailable file reads as no value.
   }
+  return undefined;
+}
+
+// The top-level `model_provider` of the launch's Codex `config.toml`.
+export function codexProvider(env: NodeJS.ProcessEnv): string | undefined {
+  return /^['"]([^'"]+)['"]/.exec(codexTopLevelValue(env, 'model_provider') ?? '')?.[1];
+}
+
+// Whether the launch's Codex `config.toml` sets a top-level `model_catalog_json`.
+export function codexCatalogConfigured(env: NodeJS.ProcessEnv): boolean {
+  return codexTopLevelValue(env, 'model_catalog_json') !== undefined;
+}
+
+export function standaloneModel(agent: 'claude' | 'codex', model: string, env: NodeJS.ProcessEnv): string {
+  if (agent === 'claude') return model === 'haiku' ? 'claude-haiku-5-5' : model;
+  const resolved = Object.hasOwn(codexModelShorthands, model) ? codexModelShorthands[model] : model;
+  const provider = codexProvider(env);
   return provider === 'amazon-bedrock' && resolved.startsWith('gpt-') ? `openai.${resolved}` : resolved;
 }
 

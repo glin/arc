@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { afterAll, afterEach, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, test, vi } from 'vitest';
 import { parseRun, runStandalone, runSupervisor } from '../src/run.ts';
 import {
   backgroundIdentity,
@@ -79,6 +79,14 @@ function fixture() {
   const args = ['codex', '--cwd', home, '--model', 'gpt-6.1-sol', '--effort', 'high', '--prompt-file', prompt];
   return { home, prompt, args };
 }
+// A Codex launch reads the configuration and saved model list of its Codex home. Every case starts with an
+// owned, empty one, so a launch that names no CODEX_HOME never reads the machine's own.
+beforeEach(() => {
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-codex-home-'));
+  homes.push(codexHome);
+  vi.stubEnv('CODEX_HOME', codexHome);
+  vi.mocked(os.homedir).mockReturnValue(codexHome);
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -8740,6 +8748,155 @@ test('GPT-6.2 and GPT-6.3 standalone launches preserve the exact model and each 
       assert.ok(parsed.options.args.includes(`model_reasoning_effort=${effort}`));
     }
   }
+});
+
+const cachedList = (models: Record<string, string[]>) =>
+  JSON.stringify({
+    models: Object.entries(models).map(([slug, efforts]) => ({
+      slug,
+      display_name: slug,
+      supported_reasoning_levels: efforts.map((effort) => ({ effort })),
+    })),
+  });
+const listedEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const withModelAndEffort = (args: string[], model: string, effort: string) =>
+  args.map((value, i) =>
+    i === args.indexOf('--model') + 1 ? model : i === args.indexOf('--effort') + 1 ? effort : value,
+  );
+
+test('a Codex launch refuses an effort that the saved model list does not offer for the model', () => {
+  const { home, args } = fixture();
+  const env = { CODEX_BIN: 'owned-codex', CODEX_HOME: home };
+  fs.writeFileSync(
+    path.join(home, 'models_cache.json'),
+    cachedList({
+      'gpt-6.2-astra': [...listedEfforts, 'ultra'],
+      'gpt-6-luna': listedEfforts,
+      'gpt-6.3-astra': [...listedEfforts, 'ultra', 'persistent'],
+    }),
+  );
+  assert.throws(
+    () => parseRun(withModelAndEffort(args, 'gpt-6.2-astra', 'persistent'), env),
+    /^Error: Effort persistent is unavailable for gpt-6\.2-astra\. Run Codex once to refresh its model list\.$/,
+  );
+  assert.throws(
+    () => parseRun(withModelAndEffort(args, 'gpt-6-luna', 'ultra'), env),
+    /Effort ultra is unavailable for gpt-6-luna\./,
+  );
+  assert.throws(
+    () => parseRun(withModelAndEffort(args, 'luna', 'ultra'), env),
+    /Effort ultra is unavailable for gpt-6-luna\./,
+  );
+  for (const [model, effort] of [
+    ['gpt-6.3-astra', 'persistent'],
+    ['gpt-6.2-astra', 'ultra'],
+    ['custom-model', 'persistent'],
+  ])
+    assert.equal(parseRun(withModelAndEffort(args, model, effort), env).options.model, model);
+});
+
+test('a Codex launch without a saved model list launches as asked', () => {
+  const { home, args } = fixture();
+  const parsed = parseRun(withModelAndEffort(args, 'gpt-6.2-astra', 'persistent'), {
+    CODEX_BIN: 'owned-codex',
+    CODEX_HOME: home,
+  });
+  assert.ok(parsed.options.args.includes('model_reasoning_effort=persistent'));
+});
+
+test('persistent is refused under both Amazon Bedrock providers and the saved list is not read there', () => {
+  const { home, args } = fixture();
+  const env = { CODEX_BIN: 'owned-codex', CODEX_HOME: home };
+  // The list offers persistent and omits high. Reading it under Bedrock would reverse both outcomes below.
+  fs.writeFileSync(
+    path.join(home, 'models_cache.json'),
+    cachedList({ 'gpt-6.3-astra': ['low', 'persistent'], 'openai.gpt-6.3-astra': ['low', 'persistent'] }),
+  );
+  for (const provider of ['amazon-bedrock', 'amazon-bedrock-runtime'])
+    for (const catalog of [false, true]) {
+      fs.writeFileSync(
+        path.join(home, 'config.toml'),
+        `${catalog ? 'model_catalog_json = "catalog.json"\n' : ''}model_provider = "${provider}"`,
+      );
+      assert.throws(
+        () => parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'persistent'), env),
+        /^Error: Effort persistent is unavailable for [\w.-]*gpt-6\.3-astra\.$/,
+      );
+      assert.ok(
+        parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'high'), env).options.model.endsWith('gpt-6.3-astra'),
+      );
+    }
+});
+
+test('a Codex launch ignores the saved model list when the launch does not use it', () => {
+  const { home, args } = fixture();
+  const env = { CODEX_BIN: 'owned-codex', CODEX_HOME: home };
+  fs.writeFileSync(path.join(home, 'models_cache.json'), cachedList({ 'gpt-6.2-astra': listedEfforts }));
+  const launch = () => parseRun(withModelAndEffort(args, 'gpt-6.2-astra', 'persistent'), env).options.model;
+  for (const config of [
+    'model_catalog_json = "catalog.json"',
+    '"model_catalog_json" = "catalog.json"',
+    'model_provider = "azure"',
+    'model_catalog_json = "catalog.json"\nmodel_provider = "openai"',
+  ]) {
+    fs.writeFileSync(path.join(home, 'config.toml'), config);
+    assert.equal(launch(), 'gpt-6.2-astra', config);
+  }
+  for (const config of ['model_provider = "openai"', '[profiles.x]\nmodel_catalog_json = "catalog.json"']) {
+    fs.writeFileSync(path.join(home, 'config.toml'), config);
+    assert.throws(launch, /Effort persistent is unavailable for gpt-6\.2-astra/, config);
+  }
+});
+
+test('a quoted model_provider key selects the provider like a bare key', () => {
+  const { home, args } = fixture();
+  const env = { CODEX_BIN: 'owned-codex', CODEX_HOME: home };
+  for (const key of ['"model_provider"', "'model_provider'"]) {
+    fs.writeFileSync(path.join(home, 'config.toml'), `${key} = "amazon-bedrock-runtime"`);
+    assert.throws(
+      () => parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'persistent'), env),
+      /Effort persistent is unavailable for gpt-6\.3-astra\./,
+    );
+  }
+});
+
+test('a refused Codex effort reserves no receipt and starts no worker', async () => {
+  const f = fixture();
+  const receipts = new DispatchReceipts(f.home);
+  const reserve = vi.spyOn(receipts, 'reserve');
+  const spawn = vi.mocked(childProcess.spawn);
+  fs.writeFileSync(path.join(f.home, 'models_cache.json'), cachedList({ 'gpt-6.2-astra': listedEfforts }));
+  await assert.rejects(
+    runStandalone(withModelAndEffort(f.args, 'gpt-6.2-astra', 'persistent'), 'arc.cjs', {
+      env: { CODEX_BIN: process.execPath, CODEX_HOME: f.home },
+      receipts,
+    }),
+    /Effort persistent is unavailable for gpt-6\.2-astra/,
+  );
+  assert.equal(reserve.mock.calls.length, 0);
+  assert.equal(spawn.mock.calls.length, 0);
+});
+
+test('a relative CODEX_HOME reads the saved model list of the launch folder', () => {
+  const { home, args } = fixture();
+  const caller = fs.mkdtempSync(path.join(process.cwd(), '.arc-selector-'));
+  homes.push(caller);
+  const selector = path.relative(process.cwd(), caller);
+  const selected = path.resolve(home, selector);
+  fs.mkdirSync(selected, { recursive: true });
+  fs.writeFileSync(
+    path.join(caller, 'models_cache.json'),
+    cachedList({ 'gpt-6.2-astra': [...listedEfforts, 'persistent'] }),
+  );
+  fs.writeFileSync(path.join(selected, 'models_cache.json'), cachedList({ 'gpt-6.2-astra': listedEfforts }));
+  assert.throws(
+    () =>
+      parseRun(withModelAndEffort(args, 'gpt-6.2-astra', 'persistent'), {
+        CODEX_BIN: process.execPath,
+        CODEX_HOME: selector,
+      }),
+    /Effort persistent is unavailable for gpt-6\.2-astra/,
+  );
 });
 
 test('a Claude standalone launch refuses the Codex persistent effort', () => {
