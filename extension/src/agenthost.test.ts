@@ -10054,6 +10054,16 @@ test('the first catalog request of a run reads the CLI even with a saved catalog
     savedCatalogs(storage, () => 'C:/Other/claude.exe', ['claude']),
     {},
   );
+  // A saved list can still carry the label that Codex published.
+  const astra = (label: string) => ({ ...A_MODEL_LIST, models: [{ ...A_MODEL_LIST.models[0], label }] });
+  await storage.update('arc.savedModelCatalog.v1:codex', {
+    cliPath: 'codex',
+    list: astra('GPT-6.3 Astra (US cross-region)'),
+  });
+  await storage.update('arc.savedModelCatalog.v1:claude', { cliPath: 'claude', list: astra('Opus (US cross-region)') });
+  const old = savedCatalogs(storage, (agent) => agent, ['claude', 'codex']);
+  assert.equal(old.codex.models[0].label, 'GPT-6.3 Astra (US)');
+  assert.equal(old.claude.models[0].label, 'Opus (US cross-region)');
   next.dropCarried('claude');
   assert.deepEqual(next.lists(), {});
 });

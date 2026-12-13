@@ -50,6 +50,7 @@ import {
   readRateLimits,
   readModels as readCodexModels,
   readCachedModels,
+  codexModelLabel,
 } from './codexwire';
 import type { ListedModel } from './domain/model-catalog';
 import {
@@ -3386,7 +3387,12 @@ export function savedCatalogs(
   const out: Record<string, ModelList> = {};
   for (const agent of agents) {
     const entry = storage.get(SAVED_CATALOG_PREFIX + agent) as { cliPath?: unknown; list?: ModelList } | undefined;
-    if (entry?.cliPath === cliPath(agent) && Array.isArray(entry.list?.models)) out[agent] = entry.list;
+    if (entry?.cliPath !== cliPath(agent) || !Array.isArray(entry.list?.models)) continue;
+    // A saved list can still carry the label that Codex published.
+    out[agent] =
+      agent === 'codex'
+        ? { ...entry.list, models: entry.list.models.map((m) => ({ ...m, label: codexModelLabel(m.label) })) }
+        : entry.list;
   }
   return out;
 }
