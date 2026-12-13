@@ -107,14 +107,25 @@ export function modelDisplayKey(model: string): string {
   return normalizeModelIdentity(displayModelBase(model.trim()));
 }
 
-// Display names keyed by modelDisplayKey. Version-1 exports can also hold keys with Bedrock prefixes.
+// The key of a model's own label: its full ID, with the routing prefix kept. The window, the snapshot date
+// and a Claude deployment suffix do not change it. Catalog lookup and export capture share this key.
+export function modelFullKey(model: string): string {
+  const id = model.trim();
+  return normalizeModelIdentity(
+    /^claude-/i.test(id.replace(BEDROCK_MODEL_PREFIX, '')) ? id.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : id,
+  );
+}
+
+// Display names keyed by modelDisplayKey. A Bedrock ID, with or without a routing prefix, also keeps
+// its label under its full ID from modelFullKey.
 export type ModelLabels = ReadonlyMap<string, string>;
 
 // Display names from the model lists the CLIs publish, earlier lists first. Each entry names its
-// `value` and its `resolvedModel`, and the first list that names a model wins. A `default` entry
+// `value` and its `resolvedModel`. A `default` entry
 // names a choice, not a model. An entry whose label repeats its ID has no display name. An entry
 // whose value or resolved model carries a context window suffix can name the window in its label.
-// None of the three names anything.
+// None of the three names anything. A Bedrock ID, with or without a routing prefix, keeps its label under
+// its full ID, and under the shared name. The first label for each key wins.
 export function modelLabels(lists: readonly (readonly ListedModel[])[]): Map<string, string> {
   const labels = new Map<string, string>();
   for (const list of lists) {
@@ -138,6 +149,9 @@ export function modelLabels(lists: readonly (readonly ListedModel[])[]): Map<str
       for (const id of ids) {
         const key = modelDisplayKey(id);
         if (key && !labels.has(key)) labels.set(key, label);
+        // A Bedrock ID also keeps its label under its full ID, so each profile keeps its own label.
+        const profile = BEDROCK_MODEL_PREFIX.test(id.trim()) ? modelFullKey(id) : '';
+        if (profile && !labels.has(profile)) labels.set(profile, label);
       }
     }
   }
@@ -189,8 +203,12 @@ export function friendlyModel(model: string | null | undefined, labels?: ModelLa
   if (!model) {
     return 'Model not recorded';
   }
-  // An older export can hold the qualified ID as its key.
-  const listed = labels?.get(normalizeModelIdentity(model)) ?? labels?.get(modelDisplayKey(model));
+  // The full ID comes before the shared name. An older export can hold the qualified ID, with its deployment
+  // suffix, as its key.
+  const listed =
+    labels?.get(modelFullKey(model)) ??
+    labels?.get(normalizeModelIdentity(model)) ??
+    labels?.get(modelDisplayKey(model));
   if (listed) {
     return listed;
   }

@@ -45,7 +45,7 @@ import { EXPORT_LIMITS, ExportLimitError } from './exportlimits';
 import { checkExportCancellation, type ExportTransaction } from './exportwriter';
 import { agentRunAnswer, sessionParentIndex } from './turnrail';
 import { sessionCostProjection, sessionCostUsageOf, type SessionCostUsage } from './turncard';
-import { modelDisplayKey } from './turnformat';
+import { modelDisplayKey, modelFullKey } from './turnformat';
 import {
   indexSpendFile,
   sessionSpendPartsBySession,
@@ -1608,7 +1608,9 @@ export async function captureSessionExport(
   }
   const represented = new Set<string>();
   const includeModel = (model: string | null | undefined) => {
-    if (model) represented.add(modelDisplayKey(model));
+    if (!model) return;
+    represented.add(modelDisplayKey(model));
+    represented.add(modelFullKey(model));
   };
   if (options.modelLabels)
     for (const session of sessions) {
@@ -1623,12 +1625,20 @@ export async function captureSessionExport(
             for (const part of agent.ownModelTiers ?? []) includeModel(part.model);
           }
         }
+        for (const compaction of page.compactions) includeModel(compaction.model);
       }
     }
   const capturedLabels = options.modelLabels
     ? Object.fromEntries(
         Object.entries(options.modelLabels)
-          .map(([key, label]) => [modelDisplayKey(key), label] as const)
+          .flatMap(([key, label]) => {
+            // A profile that the export shows keeps its full ID. A profile that it does not show
+            // reads as its shared name, unless the shared name has a label of its own.
+            const full = modelFullKey(key);
+            if (represented.has(full)) return [[full, label] as const];
+            const shared = modelDisplayKey(key);
+            return shared in options.modelLabels! ? [] : [[shared, label] as const];
+          })
           .filter(([key]) => represented.has(key)),
       )
     : undefined;
