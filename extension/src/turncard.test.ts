@@ -174,7 +174,7 @@ import type {
 } from './turncard.ts';
 import type { TurnStep } from './transcript.ts';
 import { answerPart, commentAnchorText } from './turncomments.ts';
-import { formatTokens, formatWhen, modelLabels } from './turnformat.ts';
+import { formatTokens, formatWhen, friendlyModel, modelLabels } from './turnformat.ts';
 import {
   COMPACTION_SAMPLES,
   MARKDOWN_LINK_RESPONSE,
@@ -1765,6 +1765,42 @@ test('a Claude turn header reads the model name with and without a model list', 
     );
     assert.equal(toCard(shown, true, NOW).model, name, `${model} without a list`);
   }
+});
+
+// Two Bedrock Runtime profiles of one model publish separate labels, and the global one can come first.
+test('a US Bedrock turn header reads the label of its own profile when the Global profile is listed first', () => {
+  const labels = modelLabels([
+    [
+      { value: 'global.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (Global)' },
+      { value: 'us.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (US)' },
+    ],
+  ]);
+  const expected = [
+    ['us.openai.gpt-6.3-astra', 'GPT-6.3 Astra (US)'],
+    ['global.openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
+    ['openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
+  ];
+  for (const [model, name] of expected)
+    assert.equal(toCard(turn({ model }), true, NOW, [], null, false, new Set(), [], null, labels).model, name, model);
+});
+
+test('a Claude Bedrock turn header reads the label of its own profile through the deployment suffix', () => {
+  const labels = modelLabels([
+    [
+      { value: 'global.anthropic.claude-opus-5-5', label: 'Opus 5.5 (Global)' },
+      { value: 'us.anthropic.claude-opus-5-5', label: 'Opus 5.5 (US)' },
+    ],
+  ]);
+  const expected = [
+    ['us.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (US)'],
+    ['us.anthropic.claude-opus-5-5-20261001-v1:0', 'Opus 5.5 (US)'],
+    ['global.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
+    ['anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
+  ];
+  for (const [model, name] of expected)
+    assert.equal(toCard(turn({ model }), true, NOW, [], null, false, new Set(), [], null, labels).model, name, model);
+  const older = new Map([['us.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (US)']]);
+  assert.equal(friendlyModel('us.anthropic.claude-opus-5-5-v1:0', older), 'Opus 5.5 (US)');
 });
 
 // A model list can spell a GPT model differently from the hyphenated fallback. Every name on the
