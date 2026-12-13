@@ -5679,6 +5679,7 @@ test('a catalog refresh admits settled sessions without a file check after a wal
     repositoryScopeReady: true,
     performanceCounters: { recordWork: (name: string) => work.push(name) },
     prepareHumanPrompts: prepare,
+    trackPanelAgentRunCandidates() {},
     // A walk lists every row from a fresh stat. A reused catalog returns the rows it holds.
     allSessions(this: any) {
       this.catalogWalked = !reused;
@@ -13632,7 +13633,7 @@ test('worker metadata carries the agent-run mark to the host', () => {
   assert.notEqual(rowsAt, -1, 'panelhost.ts no longer builds the rail rows, so this guard reads nothing');
   sourceMatch(
     memberFrom(panelHostSource, rowsAt),
-    /const agentRun = this\.agentRunFor\(f, edges\);[\s\S]*return \{[\s\S]*agentRun,/,
+    /const agentRun = this\.panelAgentRunFor\(f, edges, true\);[\s\S]*return \{[\s\S]*agentRun,/,
     'the rail row does not read the detector, so no session is ever marked as run by an agent',
   );
   sourceMatch(
@@ -13652,7 +13653,7 @@ test('worker metadata carries the agent-run mark to the host', () => {
     assert.match(call, /,\s*edges,$/, 'a merged row is built without the parent edges of the accepted list');
   sourceMatch(
     panelHostSource,
-    /private agentRunFor\(session: SessionFile, edges: ReadonlyMap<string, SessionParentEdge>\): boolean \| null \{[^}]*return agentRunAnswer\(\s*guessed,/,
+    /private agentRunFor\([\s\S]*?const answer = agentRunAnswer\(\s*guessed,/,
     'the host does not apply the reader-owned override to worker metadata',
   );
   sourceMatch(
@@ -13673,9 +13674,7 @@ test('a session this window started overrides what its transcript suggests', () 
     'the window keeps no record of starting the session, so nothing can override the guess',
   );
 
-  const readAt = panelHostSource.indexOf(
-    'private agentRunFor(session: SessionFile, edges: ReadonlyMap<string, SessionParentEdge>)',
-  );
+  const readAt = panelHostSource.indexOf('private agentRunFor(');
   assert.notEqual(readAt, -1, 'the agent-run answer is no longer read in one place');
   sourceMatch(
     memberFrom(panelHostSource, readAt),
@@ -14417,7 +14416,7 @@ test('a session list post carries the cost form of the shown session only', () =
     'RailPayloadRows',
     'wordingDay',
     esbuild.transformSync(
-      `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = 0; const owedServing = null;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
+      `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = 0; const owedServing = null;\nlet publishSharedClassifications = false; const panelAgentRunsMoved = false;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
       { loader: 'ts', format: 'cjs' },
     ).code,
   )(
@@ -22198,7 +22197,7 @@ test('the session on screen scopes the search, and every wording follows the sco
   // Scope search inputs to the selected session before reading individual files.
   sourceMatch(
     panelHostSource,
-    /const entries = retained[^;]*this\.searchCorpus\(this\.showing, walked\);[\s\S]*searchScope\(entries, this\.showing\)/,
+    /const showing = \(host && this\.hostSessions\?\.get\(host\)\) \?\? this\.showing;[\s\S]*const entries = retained[^;]*this\.searchCorpus\(showing, walked\);[\s\S]*searchScope\(entries, showing\)/,
     'the search is not scoped to the session on screen through the tested rule',
   );
   sourceMatch(
@@ -22279,6 +22278,7 @@ function searchHandler(): (host: object, text: string) => void {
     'query',
     'retained',
     'walked',
+    'host',
     'searchScope',
     'searchScopeName',
     'labelsOf',
@@ -22288,7 +22288,7 @@ function searchHandler(): (host: object, text: string) => void {
   );
   const AsyncFunction = (async () => {}).constructor as FunctionConstructor;
   const settled = new AsyncFunction(methodBody('private async catalogSettled('));
-  const handle = new Function('msg', 'isSearch', handlerBody(panelHostSource, 'search'));
+  const handle = new Function('msg', 'isSearch', 'host', handlerBody(panelHostSource, 'search'));
   return (host, text) => {
     if (!('pinnedTop' in host)) Object.assign(host, { pinnedTop: new Set<string>() });
     Object.assign(host, {
@@ -22299,11 +22299,25 @@ function searchHandler(): (host: object, text: string) => void {
       catalogSettled(this: object) {
         return settled.call(this);
       },
-      answerSearch(this: object, query: string, _retained?: boolean, walked = false) {
-        answer.call(this, query, false, walked, searchScope, searchScopeName, labelsOf, searchTurns, panelAgentRun);
+      sendToHost(this: { post: (payload: unknown) => void }, _host: object, payload: unknown) {
+        this.post(payload);
+      },
+      answerSearch(this: object, query: string, _retained?: boolean, walked = false, target?: object) {
+        answer.call(
+          this,
+          query,
+          false,
+          walked,
+          target,
+          searchScope,
+          searchScopeName,
+          labelsOf,
+          searchTurns,
+          panelAgentRun,
+        );
       },
     });
-    handle.call(host, { type: 'search', text }, isSearch);
+    handle.call(host, { type: 'search', text }, isSearch, host);
   };
 }
 
@@ -22324,7 +22338,7 @@ test('a search reuses the held catalog instead of rewalking it', () => {
     sessionParentEdges() {
       return { edges: new Map() };
     },
-    agentRunFor() {
+    panelAgentRunFor() {
       return false;
     },
     searchCorpus() {
@@ -22360,11 +22374,10 @@ test('a search during the cold opening pass waits for it and answers only the la
     codexPriming: new Promise<void>((resolve) => {
       finish = resolve;
     }) as Promise<void> | null,
-    waitingSearch: null as string | null,
     archivedSessions: () => new Set<string>(),
     allSessions: () => [],
     sessionParentEdges: () => ({ edges: new Map() }),
-    agentRunFor: () => false,
+    panelAgentRunFor: () => false,
     searchCorpus(only: string | null) {
       corpusReads.push(only);
       return [];
@@ -22926,7 +22939,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
   const loopEnd = panelHostSource.indexOf('// The payload just posted words the rail', loopAt);
   assert.ok(loopAt > 0 && loopEnd > loopAt, 'the actual host payload loop is no longer available to the symptom check');
   const loopCode = esbuild.transformSync(
-    `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = this.dispatchFiguresRevision; const owedServing = null;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
+    `export function post(previousSelection, counts, statuses, openChildren, railNow, sessions, selectedOnly, railAdoptions, fullLabels, light, generation, all, selectionScope = null) {\nconst controller = new AbortController(); const figuresRevision = this.dispatchFiguresRevision; const owedServing = null;\nlet publishSharedClassifications = false; const panelAgentRunsMoved = false;\n${panelHostSource.slice(loopAt, loopEnd)}\n}`,
     { loader: 'ts', format: 'cjs' },
   ).code;
   const loopModule = { exports: {} as { post: (...args: unknown[]) => void } };
@@ -36183,7 +36196,7 @@ test('a ready host stages worker-backed session data without clearing accepted c
   );
   sourceMatch(
     panelHostSource,
-    /this\.sessionRows = \[[\s\S]*this\.drainInitialCatalogRefresh\(\);[\s\S]*this\.drainPendingQueues\(\);/,
+    /this\.sessionRows = sessionRows;[\s\S]*this\.drainInitialCatalogRefresh\(\);[\s\S]*this\.drainPendingQueues\(\);/,
     'cold startup cannot discover MCP servers for the selected existing session',
   );
   sourceMatch(
@@ -36740,7 +36753,7 @@ return Object.assign(new Rows(), fields).assign();
     {
       activityFor: () => 0,
       sessionLabel: () => ({ label: capped, fullLabel: full }),
-      agentRunFor: () => false,
+      panelAgentRunFor: () => false,
     },
   );
   assert.equal(
@@ -42275,6 +42288,8 @@ function promptedRunProvider(agentRun: boolean | null = true, agent: 'claude' | 
   const answered: string[] = [];
   const answer = provider.livePressAnswered;
   Object.assign(provider, {
+    metaFor: () => ({ agentRun }),
+    startedHere: new Set(),
     postRail: (PanelProvider.prototype as unknown as { postRail: unknown }).postRail,
     sendToHost: (_host: unknown, message: { type: string; rail: Parameters<typeof railCounts>[0] }) => {
       if (message.type === 'rail') rails.push(message);
@@ -48060,7 +48075,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
     'controller',
     'orderSessionCatalog',
     'sessionDiscoveryMembership',
-    `return (async () => { const selectedOnly = false, metadataAfterRender = false, metadataSources = all, recordStage = () => {}; ${acceptance} })();`,
+    `return (async () => { const selectedOnly = false, metadataAfterRender = false, metadataSources = all, recordStage = () => {}; ${acceptance.replace('let settledPanelReply: ReadonlyMap<string, SessionFile> | undefined;', 'let settledPanelReply;')} })();`,
   );
   let metadata!: (value: boolean) => void;
   provider.prepareMetadata = () =>
@@ -49631,7 +49646,7 @@ test.each([false, true])(
   async (admitted) => {
     const enumeration = methodBody('private walkedSessions(');
     const quarantineSource = ts.transpileModule(
-      `function quarantine(claude, codex, scope, sourceObservations = [], childSources = [], heldClaude, slicedClaude) { const roots = scope.roots; const physicalContext = { domain: "physical", scope: JSON.stringify(scope.roots), revision: String(this.coverageRevision) }; const walkedSessions = [...claude, ...codex]; ${enumeration.slice(enumeration.indexOf('this.enumeratedMembers ='), enumeration.indexOf('this.catalog = { folders: folderPrint', enumeration.indexOf('this.enumeratedMembers =')))} }`,
+      `function quarantine(claude, codex, scope, sourceObservations = [], childSources = [], heldClaude, slicedClaude, claudeAgentRunOrder) { const roots = scope.roots; const physicalContext = { domain: "physical", scope: JSON.stringify(scope.roots), revision: String(this.coverageRevision) }; const walkedSessions = [...claude, ...codex]; ${enumeration.slice(enumeration.indexOf('this.enumeratedMembers ='), enumeration.indexOf('this.catalog = { folders: folderPrint', enumeration.indexOf('this.enumeratedMembers =')))} }`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
     const quarantine = new Function(

@@ -1091,7 +1091,7 @@ export async function replacedCatalogFiles(
       return null;
     }
   },
-  sweep?: { checks: number },
+  sweep?: { checks: number; observe?: (file: string, revision: CatalogRevision | null) => void },
 ): Promise<string[]> {
   const changed: string[] = [];
   for (let at = 0; at < sessions.length && !signal.aborted; at += 32) {
@@ -1100,6 +1100,7 @@ export async function replacedCatalogFiles(
     await Promise.all(
       batch.map(async (session) => {
         const current = await statOf(session.file);
+        sweep?.observe?.(session.file, current);
         if (!current || replacedAtPath(session, current)) changed.push(session.file);
       }),
     );

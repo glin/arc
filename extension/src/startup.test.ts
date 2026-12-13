@@ -1,5 +1,5 @@
 import { formatWhen, formatRelative } from './turnformat';
-import type { RailStatus } from './view/rail';
+import { railHeadCounts, railShownCards, RAIL_SHOWN_BUCKETS, type RailStatus } from './view/rail';
 import { startingWorktree } from './repositoryscope';
 import { StartupHistory } from './diagnosticslog';
 import * as spendConsumers from './projectspend';
@@ -59,7 +59,7 @@ import {
   observeSessionRun,
   sessionSourceAdmitted,
 } from './sessionreads';
-import { listingQueryError } from './domain/session-query';
+import { listingQueryError, panelAgentRun, sameSessionQueryContext } from './domain/session-query';
 import * as crypto from 'node:crypto';
 import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
@@ -207,6 +207,7 @@ import {
   DerivedCacheCheckpointState,
   METADATA_GENERATIONS,
   withAgentRunScanProgress,
+  agentRunScanPending,
   withRailEnrichment,
   withMetadataCoverage,
   withSessionName,
@@ -407,6 +408,11 @@ import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitReposito
 import { relativeChangeAt } from './view/time';
 import {
   agentRunAnswer,
+  panelAgentRunAnswerMoved,
+  panelAgentRunRevisionMatches,
+  panelAgentRunSettlementMatches,
+  panelAgentRunSourceMatches,
+  pendingPanelAgentRunAnswer,
   BACKGROUND_COMMAND_CAP_MS,
   inRailRunningGroup,
   liveBackgroundCommands,
@@ -420,7 +426,7 @@ import {
 import { storedAssetsForPrompt } from './promptassets';
 import { emptyTrail, renamePlace, visitPlace } from './turnplaces';
 import { adoptLabelSession, labelsOf } from './turnlabels';
-import { isSearch, searchScope, searchScopeName, searchTurns } from './turnsearch.ts';
+import { isSearch, searchScope, searchScopeName, searchTurns, type SearchEntry } from './turnsearch.ts';
 import { dispatchPanelToHost, parsePanelToHost } from './webview/protocol.ts';
 import { createSelectionPaint } from './webview/selection-paint.ts';
 import {
@@ -5857,7 +5863,21 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (['applyStops', 'clearReopenedStop', 'pollCatalog'].some((name) => out.includes(name)))
     out.push('stopStore', 'moveStops');
   if (out.includes('refresh'))
-    out.push('quietSnapshot', 'commitQuietBasis', 'serveOwedWalk', 'holdAuthoritativeCatalog');
+    out.push(
+      'quietSnapshot',
+      'commitQuietBasis',
+      'serveOwedWalk',
+      'holdAuthoritativeCatalog',
+      'trackPanelAgentRunCandidates',
+      'settlePanelAgentRuns',
+      'panelAgentRunAnswersMoved',
+      'currentWalkedCatalog',
+    );
+  if (['refresh', 'allSessions', 'prepareHumanPrompts'].some((name) => out.includes(name)))
+    out.push('recheckPanelAgentRunStat', 'recheckPanelAgentRunListing');
+  if (['refresh', 'noteCompressedRowFacts', 'notePrompted'].some((name) => out.includes(name)))
+    out.push('panelAgentRunRowsMoved', 'notePanelAgentRunChange', 'indexSessionRows');
+  if (['sessionRowOf', 'answerSearch', 'refresh'].some((name) => out.includes(name))) out.push('panelAgentRunFor');
   if (out.includes('runPendingWatch')) out.push('backstopOnlyEvidence', 'noteOwedWalk');
   if (out.includes('quietSnapshot') || out.includes('quietPollMiss')) out.push('hostSessionsKey', 'quietSpendInputs');
   if (['selectionScope', 'recordSelectionBasis', 'quietSnapshot', 'quietPollMiss'].some((name) => out.includes(name)))
@@ -6104,9 +6124,11 @@ function host(readyDuringHtml = false, initiallyVisible = true): any {
 }
 
 function completeDiscoveryHarness(
-  revalidate: (sessions: any[], showing: string | null, statOf: (file: string) => unknown) => any[] | null = (
-    sessions,
-  ) => sessions,
+  revalidate: (
+    sessions: any[],
+    showing: string | null,
+    statOf: Parameters<typeof revalidatedCatalog>[2],
+  ) => any[] | null = (sessions) => sessions,
   realSelectedWindow = false,
   extraMethods: string[] = [],
   scope: Record<string, unknown> = {},
@@ -6167,6 +6189,12 @@ function completeDiscoveryHarness(
     sessionPresence,
     sessionSourceKey,
     supportedFileIdentity,
+    panelAgentRunAnswerMoved,
+    panelAgentRunRevisionMatches,
+    panelAgentRunSettlementMatches,
+    panelAgentRunSourceMatches,
+    pendingPanelAgentRunAnswer,
+    agentRunScanPending,
     savedParentOpeningCurrent,
     fs,
     fileRevisionOf,
@@ -6426,6 +6454,7 @@ function completeDiscoveryHarness(
       unknownProjectSpendSnapshot() { return null; }
       historyStructuralKeys = new Map(); dropped = 0; live = {};
       posts = []; markStartedPresses() {} postAcceptedResponses() {}
+      panelAgentRunObservation = 0;
       post(message) { this.posts.push(message); return Promise.resolve(); }
       progressiveWorker = { run() { return Promise.resolve(null); }, yieldDiscovery() {} };
       performanceCounters = { recordRowPost() {}, recordRowsGap() {}, recordWork() {}, recordWatcherOperation() {}, recordMessage() {}, recordRefresh() {}, refreshBegan() { return () => {}; }, recordRefreshStage() {}, recordStartup() {}, dispose() {} };
@@ -12200,8 +12229,14 @@ test('a walk builds the parent edges once, and a search and a selection reuse th
   await provider.refresh();
   assert.equal(builds.length, 1, 'one walk built the parent edges more than once');
   assert.equal(provider.sessionParentEdgeSet?.key, 'child>parent:dispatched');
+  let reply: { type: string } | undefined;
+  const send = provider.sendToHost.bind(provider);
+  provider.sendToHost = (host: object, message: { type: string }, ...args: unknown[]) => {
+    if (message.type === 'results') reply = message;
+    return send(host, message, ...args);
+  };
   await provider.onMessage({ type: 'search', text: 'find:hello' }, provider.hosts[0]);
-  assert.equal(provider.posts.at(-1)?.type, 'results', 'the search never answered');
+  assert.equal(reply?.type, 'results', 'the search never answered');
   provider.show('parent');
   await vi.waitFor(() => assert.equal(provider.messages.at(-1).showing, 'parent'));
   assert.equal(builds.length, 1, 'a search or the selection after it rebuilt the parent edges');
@@ -13406,12 +13441,13 @@ function bumpedCatalogHarness(
   scope: Record<string, unknown> = {},
   realSelectedWindow = false,
   extraMethods: string[] = [],
+  revalidate?: Parameters<typeof completeDiscoveryHarness>[0],
 ) {
   const { cacheFile, codex, claude, child } = bumpedDerivedCache();
   const codexWalk = [codex];
-  const claudeWalk = [claude];
+  const claudeWalk: (typeof claude & Pick<SessionFile, 'cwd'>)[] = [claude];
   const provider = completeDiscoveryHarness(
-    undefined,
+    revalidate,
     realSelectedWindow,
     [
       'allSessions',
@@ -15053,7 +15089,7 @@ function searchingWalkHarness(scope: Record<string, unknown> = {}) {
     ...harness,
     sources,
     read,
-    answered: () => provider.posts.some((message: { type: string }) => message.type === 'results'),
+    answered: () => provider.messages.some((message: { type: string }) => message.type === 'results'),
     search: () => provider.onMessage({ type: 'search', text: 'find:hello' }, provider.hosts[0]),
   };
 }
@@ -24113,6 +24149,970 @@ function partialLinksReply(request: ProgressiveRequest) {
   };
 }
 
+function activeDiscoveryHarness(extras: string[] = [], scope: Record<string, unknown> = {}) {
+  const statsSeen: string[] = [];
+  const statOverrides = new Map<
+    string,
+    Partial<SessionFile> | null | ((check: number) => Partial<SessionFile> | null)
+  >();
+  let claudeFiles: readonly SessionFile[] = [];
+  let codexFiles: readonly SessionFile[] = [];
+  const { provider, claude, claudeWalk, codexWalk } = bumpedCatalogHarness(
+    {
+      retainedPayloads: true,
+      agentRunAnswer,
+      scopeInside: (target: string, roots: string[]) => roots.some((root) => target === root),
+      fs: {
+        ...fs,
+        statSync(file: string) {
+          statsSeen.push(file);
+          const source =
+            claudeFiles.find((candidate) => candidate.file === file) ??
+            codexFiles.find((candidate) => candidate.file === file);
+          const held = statOverrides.get(file);
+          const override =
+            typeof held === 'function' ? held(statsSeen.filter((checked) => checked === file).length) : held;
+          if (!source || override === null)
+            throw Object.assign(new Error('Fixture file is unreadable.'), { code: 'ENOENT' });
+          return { ...source, ...override };
+        },
+      },
+      humanPromptScanSteps,
+      promptScanLists,
+      savedLinksRefusal,
+      revalidatedCatalogPaths,
+      ...scope,
+    },
+    false,
+    ['activityFor', 'agentRunFor', 'postRail', 'sendToHost', 'publishCachedLinks', 'installCachedLinks', ...extras],
+    revalidatedCatalog,
+  );
+  claudeFiles = claudeWalk;
+  codexFiles = codexWalk;
+  const now = Date.now();
+  const sources = Array.from({ length: 10 }, (_, index) => ({
+    ...claude,
+    file: `fixture/active-${index}.jsonl`,
+    sessionId: `active-${index}`,
+    cwd: 'project',
+    mtimeMs: now - 10_000 - index,
+    ino: index + 1,
+  }));
+  codexWalk.length = 0;
+  claudeWalk.splice(0, claudeWalk.length, ...sources);
+  provider.startedHere = new Set(sources.slice(0, 3).map((source) => source.sessionId));
+  provider.dispatchFiguresRevision = 0;
+  provider.drawnDispatchFiguresRevision = 0;
+  provider.hidden = new Set();
+  provider.pinnedTop = new Set();
+  provider.scheduleProjectSpendIndex = () => {};
+  provider.useRailPayload(railPayload);
+  provider.useSpendSignature(spendSourceSignature);
+  provider.useListingSignature(listingSignature);
+  provider.useRefreshGate(refreshWanted);
+  const supervisor = sources[0];
+  let statuses = new Map<string, RailStatus>([[supervisor.sessionId, 'running']]);
+  provider.railStatuses = () => ({ statuses, openChildren: new Map() });
+  provider.runningSessions = () => [supervisor.sessionId];
+  const title = (source: SessionFile, activityMs: number, agentRun: boolean | null = false) => ({
+    size: source.size,
+    mtimeMs: source.mtimeMs,
+    sourceIdentity: { dev: source.dev, ino: source.ino },
+    label: source.sessionId,
+    fullLabel: source.sessionId,
+    foldedLabel: source.sessionId,
+    activityMs,
+    agentRun,
+    outcome: null,
+    stats: null,
+  });
+  for (const source of sources) provider.titles.set(source.file, title(source, source.mtimeMs));
+  const requests: ProgressiveRequest[] = [];
+  let reply: (request: ProgressiveRequest) => unknown = settledLinksReply([], []);
+  provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
+    requests.push(request);
+    return Promise.resolve({ generation, value: reply(request) });
+  };
+  const raw: any[] = [];
+  const messages: any[] = [];
+  const receiver = new RowDeltaReceiver();
+  provider.hosts[0].webview.postMessage = (message: any) => {
+    if (message.type === 'render' || message.type === 'rail') {
+      raw.push(message);
+      const expanded = receiver.expand(message);
+      assert.ok(expanded, 'the panel rejected the acknowledged row delta');
+      messages.push(expanded);
+    }
+    return Promise.resolve(true);
+  };
+  return {
+    provider,
+    sources,
+    supervisor,
+    claudeWalk,
+    codexWalk,
+    requests,
+    raw,
+    messages,
+    now,
+    title,
+    statsSeen,
+    statOverrides,
+    setReply(answer: typeof reply) {
+      reply = answer;
+    },
+    appendSupervisor(moveActivity: boolean) {
+      const source = { ...claudeWalk[0], size: claudeWalk[0].size + 100 };
+      claudeWalk[0] = source;
+      const activity = moveActivity ? now + source.size : supervisor.mtimeMs;
+      provider.titles.set(source.file, title(source, activity));
+      return activity;
+    },
+    postList(step: number) {
+      statuses = new Map(statuses).set(sources[1].sessionId, step % 2 ? 'done' : 'failed');
+      provider.postRail(true, 'activeDiscovery');
+    },
+  };
+}
+
+function activeIds(message: any, now: number): string[] {
+  const active = { query: 'is:active -is:archived -is:agentrun' };
+  const ids = railShownCards(message.rail, active, now)
+    .map((card) => card.id)
+    .sort();
+  const counts = railHeadCounts(message.rail, RAIL_SHOWN_BUCKETS, now, active);
+  assert.equal(counts.active, ids.length);
+  assert.equal(counts.running, 1);
+  return ids;
+}
+
+test.each(['full render', 'separate session list'])(
+  'settled sessions stay Active through partial discovery in a %s',
+  async (publication) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const f = activeDiscoveryHarness();
+      await f.provider.refresh(true);
+      const phases = [partialLinksReply, settledLinksReply([], []), partialLinksReply, settledLinksReply([], [])];
+      for (const [step, reply] of phases.entries()) {
+        f.setReply(reply);
+        const activity = f.appendSupervisor(publication === 'separate session list');
+        await f.provider.refresh(false);
+        assert.equal(f.provider.dispatchDiscoveryPending, reply === partialLinksReply);
+        const render = f.messages.filter((message) => message.type === 'render').at(-1);
+        assert.equal(render.sessions.find((row: any) => row.id === f.supervisor.sessionId)?.at, activity);
+        if (publication === 'separate session list') f.postList(step);
+      }
+      const renders = f.raw.filter((message) => message.type === 'render');
+      assert.equal(renders.length, 5);
+      assert.equal(renders[0].rows.base, null);
+      assert.ok(renders.slice(1).every((message) => message.rows.base !== null));
+      const expected = f.sources.map((source) => source.sessionId).sort();
+      const posts = f.messages.filter(
+        (message) => message.type === (publication === 'full render' ? 'render' : 'rail'),
+      );
+      assert.equal(posts.length, publication === 'full render' ? 5 : 4);
+      assert.deepEqual(
+        posts.map((post) => activeIds(post, f.now)),
+        posts.map(() => expected),
+      );
+      assert.deepEqual(
+        f.messages.filter((message) => message.type === 'render').map((post) => activeIds(post, f.now)),
+        renders.map(() => expected),
+      );
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['without', 'with'])(
+  'Active includes the first settled evidence without a file change, %s saved links',
+  async (saved) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const f = activeDiscoveryHarness();
+      if (saved === 'with') {
+        f.provider.receiptStoreIdentity = () => 'store-1';
+        f.provider.savedLinks = {
+          scope: JSON.stringify(['project']),
+          savedAt: f.now - 1000,
+          compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+          receiptStore: 'store-1',
+          references: [],
+          children: [],
+        };
+      }
+      const wanted = f.sources.map((source) => source.sessionId).sort();
+      f.setReply(partialLinksReply);
+      await f.provider.refresh(true);
+      assert.deepEqual(activeIds(f.messages.at(-1), f.now), wanted.slice(0, 3));
+      await f.provider.refresh(false);
+      assert.equal(f.messages.length, 1, 'a second partial reply republished unchanged rows');
+      f.setReply(settledLinksReply([], []));
+      await f.provider.refresh(false);
+      assert.equal(f.messages.length, 2, 'settlement with unchanged files posted no render');
+      assert.deepEqual(activeIds(f.messages.at(-1), f.now), wanted);
+      f.setReply(partialLinksReply);
+      await f.provider.refresh(false);
+      assert.equal(f.messages.length, 2, 'pending discovery republished unchanged classifications');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('Active retains a negative classification that arrives after the same source settles', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness();
+    const source = f.sources[3];
+    f.provider.titles.set(source.file, f.title(source, source.mtimeMs, null));
+    await f.provider.refresh(true);
+    assert.ok(!activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+    const requests = f.requests.length;
+    f.provider.storeTitleEntry(source.file, f.title(source, source.mtimeMs));
+    await f.provider.refresh(false, true);
+    assert.equal(f.requests.length, requests, 'enrichment sent a new discovery request');
+    assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(false);
+    await f.provider.refresh(false);
+    assert.deepEqual(activeIds(f.messages.at(-1), f.now), f.sources.map((candidate) => candidate.sessionId).sort());
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  'append',
+  'shrink',
+  'replacement',
+  'absence',
+  'collision',
+  'outside scope',
+  'targeted replacement',
+] as const)('Active drops only the source that loses settled evidence during a partial walk for %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness();
+    await f.provider.refresh(true);
+    const source = f.sources[3];
+    switch (change) {
+      case 'append':
+        f.claudeWalk[3] = { ...source, size: source.size + 1 };
+        break;
+      case 'shrink':
+        f.claudeWalk[3] = { ...source, size: source.size - 1 };
+        break;
+      case 'replacement':
+        f.claudeWalk[3] = { ...source, ino: 999 };
+        break;
+      case 'absence':
+        f.claudeWalk.splice(3, 1);
+        break;
+      case 'collision':
+        f.claudeWalk.push({ ...source, file: 'fixture/collision.jsonl', ino: 999 });
+        break;
+      case 'outside scope':
+        f.claudeWalk[3] = { ...source, cwd: 'elsewhere' };
+        break;
+      case 'targeted replacement':
+        f.statOverrides.set(source.file, { ino: 999 });
+        break;
+    }
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(false);
+    if (change === 'targeted replacement') {
+      await f.provider.refreshAs('test-targeted', false, true, [source.file], false, false);
+      assert.ok(f.statsSeen.includes(source.file), 'the named source did not reach its stat');
+    } else await f.provider.refresh(false);
+    assert.deepEqual(
+      activeIds(f.messages.at(-1), f.now),
+      f.sources
+        .filter((candidate) => candidate !== source)
+        .map((candidate) => candidate.sessionId)
+        .sort(),
+    );
+    if (change !== 'append') {
+      const row = f.provider.authoritativeCatalog.find((candidate: SessionFile) => candidate.file === source.file);
+      assert.ok(row, 'the host did not retain the accepted row');
+      assert.equal(row.size, source.size);
+      assert.equal(row.ino, source.ino);
+    }
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['directory', 'transcript'] as const)(
+  'an unread %s affects only its own Active evidence',
+  async (unreadKind) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      let visible: SessionFile[] = [];
+      let unread = false;
+      const directory = 'fixture/unread';
+      const f = activeDiscoveryHarness([], {
+        enumerateSessionFilesFor: () => ({
+          sessions: visible,
+          files: visible.map((source) => source.file),
+          status: unread ? 'incomplete' : 'complete',
+          uncertain: unread ? [unreadKind === 'directory' ? directory : source.file] : [],
+        }),
+      });
+      const source = f.sources[3];
+      source.file = directory + '/active-3.jsonl';
+      f.provider.titles.set(source.file, f.title(source, source.mtimeMs));
+      visible = f.claudeWalk;
+      await f.provider.refresh(true);
+      f.setReply(partialLinksReply);
+      unread = true;
+      f.appendSupervisor(true);
+      visible = f.claudeWalk.filter((row) => row !== source);
+      await f.provider.refresh(false);
+      assert.equal(f.provider.sourceEnumerations.claude.status, 'incomplete');
+      assert.equal(activeIds(f.messages.at(-1), f.now).includes(source.sessionId), unreadKind === 'directory');
+      assert.ok(f.messages.at(-1).rail.some((card: any) => card.id === source.sessionId));
+      unread = false;
+      visible = f.claudeWalk;
+      f.setReply(settledLinksReply([], []));
+      f.appendSupervisor(true);
+      await f.provider.refresh(false);
+      assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['direct walk stat', 'Codex identity sweep'] as const)(
+  'a newer %s revokes the Active answer from a stale listing',
+  async (check) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      let changed: SessionFile | undefined;
+      const observed: string[] = [];
+      let current: SessionFile[] = [];
+      const stamps = (files: readonly string[]) => new Map(files.map((file) => [normalizeFsPath(file), file]));
+      const f = activeDiscoveryHarness([], {
+        discoveryHeldStamps: async (files: string[]) => stamps(files),
+        discoverySourceStamps: async (files: string[], observe?: (file: string, source: SessionFile) => void) => {
+          const result = stamps(files);
+          if (check === 'direct walk stat' && changed && files.includes(changed.file)) {
+            observed.push(changed.file);
+            result.set(normalizeFsPath(changed.file), 'changed');
+            for (const row of current) observe?.(row.file, row.file === changed.file ? changed : row);
+          }
+          return result;
+        },
+        replacedCatalogFiles: (
+          sessions: SessionFile[],
+          signal: AbortSignal,
+          _stat: unknown,
+          sweep: { checks: number },
+        ) =>
+          replacedCatalogFiles(
+            sessions,
+            signal,
+            async (file) => {
+              observed.push(file);
+              return changed?.file === file ? changed : (current.find((row) => row.file === file) ?? null);
+            },
+            sweep,
+          ),
+      });
+      let source: SessionFile = f.sources[3];
+      if (check === 'Codex identity sweep') {
+        const codex = { ...f.sources[3], agent: 'codex' as const };
+        source = codex;
+        f.claudeWalk.splice(3, 1);
+        f.codexWalk.push(codex);
+      }
+      current = [...f.claudeWalk, ...f.codexWalk];
+      const settled = settledLinksReply([], []);
+      f.setReply((request) => ({ ...settled(request), receiptRevision: { store: 'test', observedAt: f.now } }));
+      await f.provider.refresh(true);
+      observed.length = 0;
+      changed = { ...source, size: source.size + 10 };
+      f.setReply(partialLinksReply);
+      await f.provider.refresh(false);
+      assert.deepEqual(observed, [source.file]);
+      assert.equal(f.provider.dispatchDiscoveryPending, true);
+      assert.equal(f.messages.at(-1).rail.find((row: any) => row.id === source.sessionId)?.runByAgent, null);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  'earlier epoch roots',
+  'concurrent selection',
+  'first settlement after concurrent selection',
+  'first settlement after concurrent selection with a saved link',
+  'first settlement after concurrent selection with a retained saved link',
+  'first settlement with selection after a retained saved link',
+  'first settlement after identity sweep',
+] as const)('a settled reply cannot restore the old Active answer after %s', async (race) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    let swept: SessionFile | undefined;
+    const f = activeDiscoveryHarness([], {
+      replacedCatalogFiles: (sessions: SessionFile[], signal: AbortSignal, _stat: unknown, sweep: { checks: number }) =>
+        replacedCatalogFiles(
+          sessions,
+          signal,
+          async (file) => (swept?.file === file ? swept : (sessions.find((row) => row.file === file) ?? null)),
+          sweep,
+        ),
+    });
+    const source = { ...f.sources[3], agent: 'codex' as const };
+    f.claudeWalk.splice(3, 1);
+    f.codexWalk.push(source);
+    const firstSettlement = race.startsWith('first settlement');
+    const savedLink = race.endsWith('saved link')
+      ? {
+          kind: 'dispatch',
+          agent: 'codex',
+          owned: false,
+          parentSessionId: f.supervisor.sessionId,
+          sessionId: source.sessionId,
+          file: source.file,
+          toolUseIds: [],
+        }
+      : undefined;
+    if (savedLink) {
+      f.provider.receiptStoreIdentity = () => 'store-1';
+      f.provider.dispatchFacts = new Map();
+      f.provider.savedLinks = {
+        scope: JSON.stringify(['project']),
+        savedAt: f.now - 1000,
+        compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+        receiptStore: 'store-1',
+        references: [savedLink],
+        children: [],
+      };
+    }
+    if (firstSettlement) f.setReply(partialLinksReply);
+    await f.provider.refresh(true);
+    if (firstSettlement) {
+      assert.equal(
+        f.messages.at(-1).rail.find((card: any) => card.id === source.sessionId)?.runByAgent,
+        savedLink ? true : null,
+      );
+    }
+    if (savedLink) {
+      assert.equal(f.provider.savedLinksDrawn(), true);
+      assert.equal(f.provider.sessionParentsOf().get(source.sessionId)?.parent, f.supervisor.sessionId);
+    }
+    const oldRoots = [...f.provider.claudeParents];
+    const replacement = { ...source, ino: 999 };
+    const retainedLink = race.endsWith('retained saved link') ? savedLink : undefined;
+    const selectAfterLink = race === 'first settlement with selection after a retained saved link';
+    const selectReplacement = async () => {
+      f.statOverrides.set(source.file, replacement);
+      f.provider.showing = source.sessionId;
+      f.provider.hostSessions = new Map([[f.provider.hosts[0], source.sessionId]]);
+      f.statsSeen.length = 0;
+      await f.provider.refresh(true, true, true, true);
+      assert.ok(f.statsSeen.includes(source.file), 'selection never checked the replaced rollout');
+    };
+    const settled = settledLinksReply(retainedLink ? [retainedLink] : [], []);
+    f.setReply((request) => ({ ...settled(request), roots: oldRoots }));
+    if (race === 'earlier epoch roots') {
+      f.codexWalk[0] = replacement;
+      await f.provider.refresh(true);
+    } else if (race === 'first settlement after identity sweep') {
+      swept = { ...source, size: source.size + 10 };
+      await f.provider.refresh(true);
+    } else if (selectAfterLink) {
+      await f.provider.refresh(true);
+    } else {
+      const run = f.provider.progressiveWorker.run;
+      let reached!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let resume!: () => void;
+      const heldReply = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      f.provider.progressiveWorker.run = async (...args: unknown[]) => {
+        reached();
+        await heldReply;
+        return run(...args);
+      };
+      const refresh = f.provider.refresh(true);
+      try {
+        await waiting;
+        await selectReplacement();
+        if (savedLink) assert.equal(f.provider.savedLinksDrawn(), true);
+      } finally {
+        resume();
+        await refresh;
+        f.provider.progressiveWorker.run = run;
+      }
+    }
+    assert.equal(f.provider.dispatchDiscoveryPending, false, 'the older reply did not settle');
+    assert.equal(f.provider.authoritativeCatalog.find((row: SessionFile) => row.file === source.file)?.ino, source.ino);
+    if (retainedLink) {
+      assert.equal(f.provider.sessionParentsOf().get(source.sessionId)?.parent, f.supervisor.sessionId);
+      if (selectAfterLink) await selectReplacement();
+      const dropLink = settledLinksReply([], []);
+      f.setReply((request) => ({ ...dropLink(request), roots: oldRoots }));
+      f.appendSupervisor(true);
+      await f.provider.refreshAs('test-targeted', false, false, [f.supervisor.file], false, false);
+      assert.equal(f.provider.dispatchDiscoveryPending, false, 'the reply that dropped the link did not settle');
+      assert.equal(
+        f.provider.authoritativeCatalog.find((row: SessionFile) => row.file === source.file)?.ino,
+        source.ino,
+      );
+    }
+    if (savedLink) assert.equal(f.provider.sessionParentsOf().has(source.sessionId), false);
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(true);
+    await f.provider.refreshAs('test-targeted', false, false, [f.supervisor.file], false, false);
+    assert.equal(f.provider.dispatchDiscoveryPending, true);
+    assert.ok(!activeIds(f.messages.at(-1), f.now).includes(source.sessionId), 'the stale rollout appeared in Active');
+    assert.equal(f.messages.at(-1).rail.find((row: any) => row.id === source.sessionId)?.runByAgent, null);
+    if (savedLink) {
+      f.codexWalk[0] = replacement;
+      f.provider.titles.set(replacement.file, f.title(replacement, replacement.mtimeMs));
+      f.setReply(settledLinksReply([], []));
+      await f.provider.refresh(true);
+      assert.equal(f.provider.dispatchDiscoveryPending, false);
+      assert.equal(f.provider.authoritativeCatalog.find((row: SessionFile) => row.file === source.file)?.ino, 999);
+      assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+      f.setReply(partialLinksReply);
+      f.appendSupervisor(true);
+      await f.provider.refreshAs('test-targeted', false, false, [f.supervisor.file], false, false);
+      assert.equal(f.provider.dispatchDiscoveryPending, true);
+      assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId), 'the replacement left Active');
+    }
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a strict unknown answer still records a reader prompt while the panel keeps the row Active', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness(['notePrompted'], { SESSION_LIMIT: 2000 });
+    f.provider.isAgentRunLaunch = () => false;
+    f.provider.persistHostState = async () => {};
+    await f.provider.refresh(true);
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(false);
+    await f.provider.refresh(false);
+    const source = f.sources[3];
+    assert.equal(f.provider.agentRunFor(source, new Map()), null);
+    assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+    f.provider.notePrompted(source.sessionId);
+    assert.deepEqual(f.provider.saved.prompted, [source.sessionId]);
+    assert.equal(f.provider.agentRunFor(source, new Map()), false);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+function activeDiscoverySearchHarness(realAdmission = true) {
+  return activeDiscoveryHarness(
+    [
+      ...(realAdmission ? ['prepareHumanPrompts'] : []),
+      'onMessage',
+      'answerSearch',
+      'sessionQueryContext',
+      'sessionQueryRevisionFor',
+      'sessionsKeptByReader',
+      'publishSessionQueryContext',
+      'readSessionRequest',
+      'readScopeKey',
+    ],
+    {
+      parsePanelToHost,
+      dispatchPanelToHost,
+      isSearch,
+      searchScope,
+      searchTurns,
+      searchScopeName,
+      labelsOf,
+      panelAgentRun,
+      sameSessionQueryContext,
+      sessionQueryRevision,
+      sessionScopeDigest,
+      readSessionCursor,
+      SESSION_PAGE_LIMITS,
+      SESSION_PAGE_ERRORS,
+      sessionListingPage,
+      sameProgressiveRevision,
+      sessionReadStatus,
+      sessionRunning,
+      sessionAttention,
+      listingQueryError,
+      sessionExitMatches,
+      crypto,
+    },
+  );
+}
+
+function activeSearchEntry(source: SessionFile, prompt: string): SearchEntry {
+  return {
+    key: source.sessionId + ':1',
+    sessionId: source.sessionId,
+    sessionTitle: source.sessionId,
+    agent: source.agent,
+    startedAt: source.mtimeMs,
+    prompt,
+    summary: '',
+  };
+}
+
+test.each(['next', 'previous', 'failed stat', 'failed revalidation', 'changed after read'] as const)(
+  'selection revokes Active evidence from the %s Claude source in both panels and search',
+  async (change) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const f = activeDiscoverySearchHarness();
+      const root = tempDir('active-selection-');
+      for (const source of f.sources) {
+        source.file = path.join(root, path.basename(source.file));
+        const line = JSON.stringify({ type: 'user', message: { role: 'user', content: 'hello' } }) + '\n';
+        fs.writeFileSync(source.file, line.padEnd(source.size, ' '));
+        f.provider.titles.set(source.file, f.title(source, source.mtimeMs));
+        f.provider.humanScans.set(source.file, {
+          bytes: source.size,
+          found: true,
+          complete: true,
+          source: { size: source.size, mtimeMs: source.mtimeMs, dev: source.dev, ino: source.ino },
+        });
+      }
+      const [first, peer] = [f.provider.hosts[0], openSwitchPanel(f.provider)];
+      const previous = f.sources[3];
+      const next = f.sources[4];
+      const candidate = change === 'previous' || change === 'changed after read' ? previous : next;
+      const other = f.sources[5];
+      f.provider.showing = previous.sessionId;
+      f.provider.hostSessions = new Map([
+        [first, previous.sessionId],
+        [peer.host, other.sessionId],
+      ]);
+      f.provider.hostPreviousSessions = new Map(f.provider.hostSessions);
+      f.provider.archivedSessions = () => new Set();
+      const listInput = f.provider.railInputFor.bind(f.provider);
+      f.provider.railInputFor = (...args: unknown[]) => ({
+        ...listInput(...args),
+        sessions: f.provider.selectionRows ?? f.provider.sessionRows,
+      });
+      f.provider.pendingWatch = { snapshot: () => ({ eventCount: 0, broadRequired: false }) };
+      f.provider.corpus = new Map(
+        [previous, next, f.sources[5]].map((source) => [
+          source.file,
+          { entries: [activeSearchEntry(source, 'hello from ' + source.sessionId)] },
+        ]),
+      );
+      await f.provider.refresh(true);
+      f.setReply(partialLinksReply);
+      f.appendSupervisor(false);
+      await f.provider.refresh(false);
+      const page = f.provider.readSessionRequest({ id: 'page', method: 'sessions', requester: null, params: {} });
+      assert.equal(page.sessions.find((row: any) => row.id === candidate.sessionId)?.agentRun, null);
+      const query = 'find:hello -is:agentrun';
+      const previousContext = f.provider.sessionQueryContext();
+      let peerContext = previousContext;
+      const firstResults: any[] = [];
+      const peerResults: any[] = [];
+      const firstPost = first.webview.postMessage;
+      first.webview.postMessage = (message: any) => {
+        if (message.type === 'results') firstResults.push(message);
+        return firstPost(message);
+      };
+      const post = peer.host.webview.postMessage;
+      const search = (host: object) => f.provider.onMessage({ type: 'search', text: query, retained: true }, host);
+      peer.host.webview.postMessage = (message: any) => {
+        if (message.type === 'queryContext') {
+          peerContext = message.queryContext;
+          void search(peer.host);
+        }
+        if (message.type === 'results') peerResults.push(message);
+        return post(message);
+      };
+      await search(peer.host);
+      assert.deepEqual(
+        peerResults.at(-1).hits.map((hit: any) => hit.sessionId),
+        [other.sessionId],
+      );
+      assert.equal(firstResults.length, 0, 'the peer search also answered in the first panel');
+      f.statsSeen.length = 0;
+      switch (change) {
+        case 'failed stat':
+          f.statOverrides.set(candidate.file, null);
+          break;
+        case 'failed revalidation':
+          f.statOverrides.set(candidate.file, (check) => (check === 1 ? null : {}));
+          break;
+        case 'changed after read':
+          f.statOverrides.set(candidate.file, (check) => (check === 1 ? {} : { ino: 999 }));
+          break;
+        default:
+          f.statOverrides.set(candidate.file, { ino: 999 });
+      }
+      f.provider.previousSelection = previous.sessionId;
+      f.provider.showing = next.sessionId;
+      f.provider.hostSessions.set(first, next.sessionId);
+      await f.provider.refresh(true, true, true, true);
+      const candidateStats = f.statsSeen.filter((file) => file === candidate.file);
+      assert.equal(
+        candidateStats.length,
+        change === 'next' || change === 'failed revalidation' ? 3 : 2,
+        'the selection did not recheck the intended file',
+      );
+      assert.ok(
+        f.provider.authoritativeCatalog.some(
+          (source: SessionFile) => source.file === candidate.file && source.ino === candidate.ino,
+        ),
+        'the old accepted row was removed instead of losing its display classification',
+      );
+      assert.equal(peer.state.showing, other.sessionId);
+      assert.equal(f.provider.hostSessions.get(peer.host), other.sessionId);
+      assert.equal(peerContext.coverage, previousContext.coverage);
+      assert.deepEqual(peerContext.identities, previousContext.identities);
+      assert.notEqual(peerContext.revision, previousContext.revision);
+      assert.deepEqual(
+        peerResults.at(-1).hits.map((hit: any) => hit.sessionId),
+        [other.sessionId],
+      );
+      assert.equal(firstResults.length, 0);
+      const peerAnswers = peerResults.length;
+      await search(first);
+      assert.deepEqual(
+        firstResults.at(-1).hits.map((hit: any) => hit.sessionId),
+        next === candidate ? [] : [next.sessionId],
+      );
+      assert.equal(peerResults.length, peerAnswers, 'the first panel search also answered in the peer');
+      const firstList = f.messages.at(-1);
+      assert.equal(firstList.type, 'rail');
+      assert.deepEqual(
+        activeIds(firstList, f.now),
+        f.sources
+          .filter((source) => source !== candidate)
+          .map((source) => source.sessionId)
+          .sort(),
+      );
+      assert.equal(peer.state.rail.find((card: any) => card.id === candidate.sessionId)?.runByAgent, null);
+      if (change === 'failed stat' || change === 'failed revalidation') {
+        f.statOverrides.delete(candidate.file);
+        f.setReply(settledLinksReply([], []));
+        const generation = f.provider.catalogWalk.generation;
+        f.statsSeen.length = 0;
+        await f.provider.refreshAs('test-targeted', false, true, [candidate.file], false, false);
+        assert.equal(f.provider.catalogWalk.generation, generation);
+        assert.ok(f.statsSeen.includes(candidate.file));
+        assert.equal(f.provider.dispatchDiscoveryPending, false);
+        if (change === 'failed revalidation') assert.ok(f.provider.sessionReadDiscoveryRevision);
+        f.setReply(partialLinksReply);
+        f.appendSupervisor(true);
+        await f.provider.refreshAs('test-targeted', false, false, [f.supervisor.file], false, false);
+        assert.equal(f.provider.dispatchDiscoveryPending, true);
+        assert.ok(!activeIds(f.messages.at(-1), f.now).includes(candidate.sessionId));
+        f.setReply(settledLinksReply([], []));
+        await f.provider.refresh(false);
+        assert.ok(f.provider.catalogWalk.generation > generation);
+        assert.equal(f.provider.dispatchDiscoveryPending, false);
+        assert.ok(activeIds(f.messages.at(-1), f.now).includes(candidate.sessionId));
+        f.setReply(partialLinksReply);
+        f.appendSupervisor(true);
+        await f.provider.refreshAs('test-targeted', false, false, [f.supervisor.file], false, false);
+        assert.equal(f.provider.dispatchDiscoveryPending, true);
+        assert.ok(activeIds(f.messages.at(-1), f.now).includes(candidate.sessionId));
+      }
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('one ready panel receives a classification changed outside its selection', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness();
+    const [previous, next, other] = f.sources.slice(3, 6);
+    const [first, peer] = [f.provider.hosts[0], openSwitchPanel(f.provider)];
+    f.provider.showing = previous.sessionId;
+    f.provider.hostSessions = new Map([
+      [first, previous.sessionId],
+      [peer.host, other.sessionId],
+    ]);
+    f.provider.hostPreviousSessions = new Map(f.provider.hostSessions);
+    await f.provider.refresh(true);
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(true);
+    await f.provider.refresh(false);
+    assert.ok(activeIds(f.messages.at(-1), f.now).includes(other.sessionId));
+    f.provider.readyHosts.delete(peer.host);
+    f.provider.previousSelection = previous.sessionId;
+    f.provider.showing = next.sessionId;
+    f.provider.hostSessions.set(first, next.sessionId);
+    f.provider.titles.set(other.file, f.title(other, other.mtimeMs, null));
+    f.provider.changedSessionFiles.add(other.file);
+    const before = f.messages.length;
+    await f.provider.refresh(true, true, true, true);
+    assert.equal(f.messages.length, before + 1, 'the ready panel received no session list update');
+    const rail = f.messages.at(-1);
+    assert.equal(rail.type, 'rail');
+    assert.equal(rail.rail.find((row: any) => row.id === other.sessionId)?.runByAgent, null);
+    assert.equal(f.provider.hostSessions.get(first), next.sessionId);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('an activity reorder with a colliding ID compares session classifications with one index', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness();
+    const source = f.sources[3];
+    const duplicate = { ...source, agent: 'codex' as const, file: 'fixture/collision.jsonl', ino: 999 };
+    f.codexWalk.push(duplicate);
+    f.provider.titles.set(duplicate.file, f.title(duplicate, duplicate.mtimeMs));
+    await f.provider.refresh(true);
+    assert.equal(f.provider.sessionRows.filter((row: any) => row.id === source.sessionId).length, 2);
+    const index = f.provider.indexSessionRows.bind(f.provider);
+    const compare = f.provider.panelAgentRunRowsMoved.bind(f.provider);
+    let comparing = false;
+    let builds = 0;
+    f.provider.indexSessionRows = () => {
+      if (comparing) builds++;
+      return index();
+    };
+    f.provider.panelAgentRunRowsMoved = (...args: unknown[]) => {
+      comparing = true;
+      try {
+        return compare(...args);
+      } finally {
+        comparing = false;
+      }
+    };
+    const last = f.sources.at(-1)!;
+    f.provider.titles.set(last.file, f.title(last, f.now + 10));
+    await f.provider.refresh(true);
+    assert.equal(f.provider.sessionRows[0].id, last.sessionId);
+    assert.equal(f.provider.sessionRows.filter((row: any) => row.id === source.sessionId).length, 2);
+    assert.equal(builds, 1);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('an unfinished Codex person scan stays unknown in the session list and retained search', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoverySearchHarness(false);
+    const source = { ...f.sources[3], agent: 'codex' as const };
+    f.claudeWalk.splice(3, 1);
+    f.codexWalk.push(source);
+    const host = f.provider.hosts[0];
+    f.provider.showing = source.sessionId;
+    f.provider.hostSessions = new Map([[host, source.sessionId]]);
+    f.provider.archivedSessions = () => new Set();
+    f.provider.corpus = new Map([[source.file, { entries: [activeSearchEntry(source, 'hello from Codex')] }]]);
+    const results: any[] = [];
+    const post = host.webview.postMessage;
+    host.webview.postMessage = (message: any) => {
+      if (message.type === 'results') results.push(message);
+      return post(message);
+    };
+    const search = async (filter: string) => {
+      await f.provider.onMessage({ type: 'search', text: 'find:hello ' + filter, retained: true }, host);
+      return results.at(-1).hits.map((hit: any) => hit.sessionId);
+    };
+    await f.provider.refresh(true);
+    f.setReply(partialLinksReply);
+    f.appendSupervisor(true);
+    await f.provider.refresh(false);
+    assert.equal(f.messages.at(-1).rail.find((row: any) => row.id === source.sessionId)?.runByAgent, false);
+    assert.deepEqual(await search('-is:agentrun'), [source.sessionId]);
+    const link = {
+      kind: 'dispatch',
+      agent: 'codex',
+      owned: false,
+      parentSessionId: f.supervisor.sessionId,
+      sessionId: source.sessionId,
+      file: source.file,
+      toolUseIds: [],
+    };
+    const settled = settledLinksReply([link], []);
+    f.setReply((request) => ({
+      ...settled(request),
+      continuation: true,
+      membershipSettled: false,
+      dispatchFacts: [
+        {
+          sessionId: source.sessionId,
+          person: false,
+          personPending: true,
+          revision: source,
+          refreshAt: null,
+          spend: {},
+        },
+      ],
+    }));
+    await f.provider.refresh(false);
+    assert.equal(f.provider.dispatchDiscoveryPending, true);
+    assert.equal(f.provider.sessionParentsOf().get(source.sessionId)?.relation, 'dispatched');
+    assert.equal(f.messages.at(-1).rail.find((row: any) => row.id === source.sessionId)?.runByAgent, null);
+    assert.deepEqual(await search('-is:agentrun'), []);
+    assert.deepEqual(await search('is:agentrun'), []);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a verified dispatched edge removes an unpinned and unlabelled session from Active', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness();
+    await f.provider.refresh(true);
+    const source = f.sources[3];
+    f.setReply(partialLinksReply);
+    await f.provider.refresh(false);
+    assert.ok(activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
+    f.setReply(
+      settledLinksReply(
+        [
+          {
+            kind: 'dispatch',
+            parentSessionId: f.supervisor.sessionId,
+            sessionId: source.sessionId,
+            file: source.file,
+            toolUseIds: [],
+          },
+        ],
+        [],
+      ),
+    );
+    await f.provider.refresh(false);
+    const render = f.messages.at(-1);
+    assert.equal(render.rail.find((card: any) => card.id === source.sessionId)?.runByAgent, true);
+    assert.ok(!activeIds(render, f.now).includes(source.sessionId));
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 test('a cold start with no saved links lists the walked rows at the first partial reply and adds the children at the complete reply', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -28730,6 +29730,10 @@ test(
         panel.replacing = {
           previous: provider.hostPreviousSessions.get(panel.host) ?? provider.previousSelection ?? null,
         };
+      const replaced = side.panels
+        .filter((panel) => provider.readyHosts.has(panel.host))
+        .map((panel) => [provider.hostSessions.get(panel.host) ?? provider.showing, panel.replacing!.previous]);
+      const classifications = new Map(provider.sessionRows.map((row: any) => [row.id, row.agentRun]));
       const held = Object.fromEntries(renderKeys.map((key) => [key, provider[key]]));
       try {
         await provider.refresh(true, true);
@@ -28737,6 +29741,16 @@ test(
         Object.assign(provider, held);
         for (const panel of side.panels) delete panel.replacing;
       }
+      // A ready panel receives the shared list when its selection omits a changed classification.
+      if (
+        provider.sessionRows.some(
+          (row: any) =>
+            classifications.has(row.id) &&
+            classifications.get(row.id) !== row.agentRun &&
+            replaced.some((ids) => !ids.includes(row.id)),
+        )
+      )
+        provider.postRail(true, 'selection-reference', undefined, false);
     };
     for (const side of sides) {
       if (!side.reference) continue;

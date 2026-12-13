@@ -8,9 +8,13 @@ import {
   SessionStatCompactionFacts,
   Turn,
   TurnOutcome,
+  sameSessionRevision,
+  supportedFileIdentity,
   type BackgroundCommand,
   type ClosedChild,
   type ClaudeTaskCompletion,
+  type OpeningStat,
+  type SessionFile,
 } from './transcript';
 import {
   CARD_ACTIONS,
@@ -1199,6 +1203,59 @@ export function agentRunAnswer(
   if (dispatched === null)
     return guessed === false && readerOwned ? false : guessed === true && !readerOwned ? true : null;
   return dispatched || guessed;
+}
+
+export interface PanelAgentRunEvidence {
+  source: SessionFile;
+  negative: boolean;
+  pending?: true;
+  observation?: { revision: OpeningStat | null; order: number; walkRequired: boolean };
+}
+
+export function panelAgentRunRevisionMatches(held: OpeningStat, current: OpeningStat | null): boolean {
+  return (
+    current !== null &&
+    sameSessionRevision(held, current) &&
+    String(held.dev) === String(current.dev) &&
+    String(held.ino) === String(current.ino)
+  );
+}
+
+export function panelAgentRunSourceMatches(held: SessionFile, current: SessionFile): boolean {
+  return (
+    held.file === current.file &&
+    held.agent === current.agent &&
+    held.sessionId === current.sessionId &&
+    held.cwd === current.cwd &&
+    panelAgentRunRevisionMatches(held, current)
+  );
+}
+
+export function panelAgentRunSettlementMatches(
+  source: SessionFile,
+  answered: SessionFile | undefined,
+  ambiguous: ReadonlySet<string> | undefined,
+): boolean {
+  return (
+    answered !== undefined &&
+    source.childTranscript !== true &&
+    !ambiguous?.has(source.sessionId) &&
+    supportedFileIdentity(source) &&
+    panelAgentRunSourceMatches(answered, source)
+  );
+}
+
+export function pendingPanelAgentRunAnswer(
+  strict: boolean | null,
+  transcript: boolean | null,
+  discoveryPending: boolean,
+  heldNegative: boolean,
+): boolean | null {
+  return strict === null && transcript === false && discoveryPending && heldNegative ? false : strict;
+}
+
+export function panelAgentRunAnswerMoved(previous: boolean | null | undefined, current: boolean | null): boolean {
+  return (previous === undefined ? false : previous) !== current;
 }
 
 // The card's complete accessible name. `view/rail.ts` supplies the wording.
