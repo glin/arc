@@ -831,15 +831,14 @@ test('forgetting panel state also clears persisted usage and its reset timer', (
   const [body] = callSources(activation, 'reg', 'arc.resetPanelState');
 
   assert.ok(body !== undefined, 'the forget command is not registered');
-  sourceMatch(body, /usage\.clear\(\)/, 'remembered usage survives the forget command');
-  sourceMatch(body, /usageResetTimer\.dispose\(\)/, 'the old reset timer survives the forget command');
+  sourceMatch(body, /usagePublication\.reset\(\s*\(\) => panel\.forgetState\(\)/);
   sourceMatch(body, /panel\.setUsage\(\[\]\)/, 'the visible usage bar survives the forget command');
   sourceMatch(
     body,
     /workspaceState\.update\(USAGE_KEY, undefined\)/,
     'a reload restores usage that the reader asked the panel to forget',
   );
-  sourceMatch(body, /await usageWrites\.drain\(\)/, 'shutdown can race the queued write that clears remembered usage');
+  sourceMatch(body, /workspaceState\.update\(STORED_STATE_KEYS\.usageResetAt, resetAt\)/);
 });
 
 test.each(['win32', 'darwin', 'linux'] as const)(

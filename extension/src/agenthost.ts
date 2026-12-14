@@ -1374,6 +1374,7 @@ export class AgentSession {
 
   readonly usageSource = ++nextUsageSource;
   readonly usageFolder: string;
+  private readonly usageConfigPath?: string;
   private readonly profileFile: string | undefined;
   private spawnAccountKey: string | null = null;
   private spawnChild?: () => void;
@@ -1502,6 +1503,7 @@ export class AgentSession {
       usageHomeValue(plan.env, variable, process.platform) ?? usageHomeValue(inherited, variable, process.platform);
     const config = usageConfig(plan.agent, plan.cwd, { [variable]: value });
     this.usageFolder = config.folder;
+    if (config.override !== config.folder) this.usageConfigPath = config.override;
     if (plan.agent === 'claude' && this.driver.rateLimits && readClaudeAccount) {
       this.profileFile = config.file;
       this.spawnChild = () => this.spawn(plan, spawner);
@@ -2118,7 +2120,7 @@ export class AgentSession {
         const confirmed = sample instanceof Promise ? await sample : sample;
         if (confirmed === this.spawnAccountKey) key = confirmed;
       }
-      const account = { folder: this.usageFolder, key };
+      const account = this.accountInFolder(key);
       this.account = account;
       for (const { event, readAt } of this.heldUsage.splice(0)) {
         if (!this.exited) this.report({ ...event, usageAccount: account, usageReadAt: readAt });
@@ -2133,7 +2135,7 @@ export class AgentSession {
     if (this.driver.readCodexUsage) {
       const { key, reading, identityRefused } = await this.driver.readCodexUsage(refreshAuthentication);
       if (identityRefused) this.usageIdentityRefused = true;
-      return { account: { folder: this.usageFolder, key }, reading };
+      return { account: this.accountInFolder(key), reading };
     }
     return { account, reading: this.driver.rateLimits ? await this.driver.rateLimits(refreshAuthentication) : null };
   }
@@ -2148,7 +2150,15 @@ export class AgentSession {
   }
 
   usageDiscoveryAccount(): UsageAccount {
-    return { folder: this.usageFolder, key: this.driver.discoveredUsageKey?.() ?? null };
+    return this.accountInFolder(this.driver.discoveredUsageKey?.() ?? null);
+  }
+
+  private accountInFolder(key: string | null): UsageAccount {
+    return {
+      folder: this.usageFolder,
+      key,
+      ...(this.usageConfigPath !== undefined && { configPath: this.usageConfigPath }),
+    };
   }
 
   // Reads applied CLI settings or returns an unavailable result when the driver exposes no settings read.
@@ -2938,6 +2948,7 @@ export async function askIdle(
   options: {
     onCommands?: (commands: PromptEntry[], outcome: import('./agentwire').CommandDiscoveryOutcome) => void;
     controls?: boolean;
+    usageOnly?: boolean;
     signal?: AbortSignal;
     readClaudeAccount?: ClaudeAccountReader;
   } = {},
@@ -3012,7 +3023,7 @@ export async function askIdle(
           if (publishUsage) await onUsage?.(answer?.reading ?? null, usageFailure, answer?.account ?? account);
           return answer?.reading ?? null;
         }),
-      session.models().catch(() => null),
+      options.usageOnly ? null : session.models().catch(() => null),
     ]);
     return {
       usage,
@@ -3026,7 +3037,7 @@ export async function askIdle(
     };
   } finally {
     options.signal?.removeEventListener('abort', cancel);
-    if (options.controls === false) await session.dispose();
+    if (options.controls === false || options.usageOnly) await session.dispose();
     else void session.dispose();
   }
 }
@@ -3155,6 +3166,7 @@ export class UsageReadQueue {
   dispose(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
+    for (const request of this.active.values()) request.background?.abort();
     for (const agent of this.deferred.keys()) this.failDeferred(agent, new Error('Usage reading stopped.'));
     if (this.attempt)
       for (const agent of Object.keys(this.attempt.agents))
@@ -3172,6 +3184,7 @@ export class UsageReadQueue {
       attempt?: number;
       sent: boolean;
       joined: Set<number>;
+      background?: AbortController;
     }
   >();
   private readonly deferred = new Map<
@@ -3185,6 +3198,13 @@ export class UsageReadQueue {
     }
   >();
 
+  runBackground(agent: string, read: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    const phase = this.attempt?.agents[agent]?.phase;
+    if (this.active.has(agent) || (phase && this.pending(phase))) return Promise.resolve();
+    const background = new AbortController();
+    return this.run(agent, false, () => read(background.signal), '', undefined, undefined, background);
+  }
+
   run(
     agent: string,
     force: boolean,
@@ -3192,6 +3212,7 @@ export class UsageReadQueue {
     requestOwner = '',
     attempt?: number,
     ownedOperation?: number,
+    background?: AbortController,
   ): Promise<void> {
     if (!this.current(agent, attempt)) return Promise.resolve();
     const active = this.active.get(agent);
@@ -3199,6 +3220,11 @@ export class UsageReadQueue {
       return active?.operation === ownedOperation
         ? Promise.resolve().then(() => (this.current(agent, attempt) ? read(force, ownedOperation) : undefined))
         : Promise.resolve();
+    }
+    if (active?.background) {
+      active.background.abort();
+      this.result(agent, active.attempt, 'empty', '', active.operation);
+      return this.run(agent, force, read, requestOwner, attempt);
     }
     if (active) {
       if (attempt !== undefined && active.force && active.sent && active.requestOwner === requestOwner) {
@@ -3224,7 +3250,9 @@ export class UsageReadQueue {
     const account = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const promise = Promise.resolve().then(() => (this.current(agent, attempt) ? read(force, operation) : undefined));
+    const promise = Promise.resolve().then(() =>
+      this.current(agent, attempt) && !background?.signal.aborted ? read(force, operation) : undefined,
+    );
     this.active.set(agent, {
       force,
       requestOwner,
@@ -3234,6 +3262,7 @@ export class UsageReadQueue {
       attempt,
       sent: false,
       joined: new Set(),
+      background,
     });
     const clear = () => {
       this.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);

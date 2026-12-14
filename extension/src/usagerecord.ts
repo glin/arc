@@ -134,7 +134,7 @@ const REFUSAL_DELAYS_MS = [5, 10, 20, 40, 80, 160];
 // On Windows, a reader's open handle refuses a rename over the file, and on some file systems an unlink
 // or the recreation of the unlinked name. A name that a writer unlinked while a reader held it open refuses
 // a new open until that handle closes. The reader closes its handle after one bounded read.
-async function retryRefusal<T>(operation: () => Promise<T>): Promise<T> {
+export async function retryUsageFileRefusal<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await operation();
@@ -143,6 +143,43 @@ async function retryRefusal<T>(operation: () => Promise<T>): Promise<T> {
       if (attempt >= REFUSAL_DELAYS_MS.length || !code || !REFUSAL_CODES.has(code)) throw error;
       await new Promise((resolve) => setTimeout(resolve, REFUSAL_DELAYS_MS[attempt]));
     }
+  }
+}
+
+export async function usageRegularFile(filesystem: typeof fs.promises, file: string): Promise<fs.Stats | null> {
+  try {
+    const stat = await filesystem.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error('Unsupported usage file');
+    return stat;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+export async function usageDirectory(filesystem: typeof fs.promises, directory: string): Promise<fs.Stats | null> {
+  try {
+    const stat = await filesystem.lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsupported usage directory');
+    return stat;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+export async function checkUsageAncestors(
+  filesystem: typeof fs.promises,
+  directory: string,
+  current: () => boolean = () => true,
+): Promise<void> {
+  let ancestor = path.resolve(directory);
+  for (let depth = 0; current(); depth++) {
+    if (depth > 64) throw new Error('Usage directory exceeds path bound');
+    await usageDirectory(filesystem, ancestor);
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
   }
 }
 
@@ -236,31 +273,11 @@ export class UsageRecorder {
   }
 
   private async regular(file: string): Promise<fs.Stats | null> {
-    try {
-      const stat = await this.filesystem.lstat(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error('Unsupported usage file');
-      return stat;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
+    return usageRegularFile(this.filesystem, file);
   }
 
   private async prepare(): Promise<void> {
-    let ancestor = path.resolve(this.directory);
-    for (let depth = 0; ; depth++) {
-      if (this.closed) return;
-      if (depth > 64) throw new Error('Usage directory exceeds path bound');
-      try {
-        const stat = await this.filesystem.lstat(ancestor);
-        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsupported usage directory');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) break;
-      ancestor = parent;
-    }
+    await checkUsageAncestors(this.filesystem, this.directory, () => !this.closed);
     if (this.closed) return;
     await this.filesystem.mkdir(this.directory, { recursive: true });
     if (this.closed) return;
@@ -358,7 +375,7 @@ export class UsageRecorder {
       throw new Error('Usage publication exceeds quota');
     const temporary = path.join(this.directory, `${slot}.tmp`);
     await this.finish(await this.filesystem.open(temporary, 'wx'), bytes, 0, true);
-    await retryRefusal(() => this.filesystem.rename(temporary, path.join(this.directory, `${slot}.json`)));
+    await retryUsageFileRefusal(() => this.filesystem.rename(temporary, path.join(this.directory, `${slot}.json`)));
     sizes.set(`${slot}.json`, bytes.length);
   }
 
@@ -400,8 +417,13 @@ export class UsageRecorder {
         return;
       }
       if (value?.day !== day) {
-        if (value) await retryRefusal(() => this.filesystem.unlink(data));
-        await this.finish(await retryRefusal(() => this.filesystem.open(data, 'wx')), Buffer.alloc(0), 0, true);
+        if (value) await retryUsageFileRefusal(() => this.filesystem.unlink(data));
+        await this.finish(
+          await retryUsageFileRefusal(() => this.filesystem.open(data, 'wx')),
+          Buffer.alloc(0),
+          0,
+          true,
+        );
         value = { v: 1, day, generation: randomUUID(), compressed: 0, raw: 0 };
         await this.publish(slot, value, sizes);
         sizes.set(`${slot}.gz`, 0);
@@ -473,18 +495,39 @@ function errorCode(error: unknown): string {
   return code ? ` (${code})` : '';
 }
 
-// Opens the file once and reads at most one byte past the cap. A result longer than the cap marks an oversized file.
-async function boundedBytes(filesystem: typeof fs.promises, file: string, cap: number): Promise<Buffer | null> {
+export function sameUsageFile(current: fs.Stats, expected: fs.Stats): boolean {
+  return (
+    current.dev === expected.dev &&
+    current.ino === expected.ino &&
+    current.size === expected.size &&
+    current.mtimeMs === expected.mtimeMs &&
+    current.ctimeMs === expected.ctimeMs
+  );
+}
+
+// An expected file must still match before reading. A read without an expected file checks for a byte past the cap.
+export async function boundedUsageBytes(
+  filesystem: typeof fs.promises,
+  file: string,
+  cap: number,
+  expected?: fs.Stats,
+): Promise<Buffer | null> {
   let handle: FileHandle;
   try {
-    handle = await retryRefusal(() => filesystem.open(file, 'r'));
+    const flags = expected ? fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) : 'r';
+    handle = await retryUsageFileRefusal(() => filesystem.open(file, flags));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
   try {
-    const bytes = Buffer.alloc(cap + 1);
-    const { bytesRead } = await handle.read(bytes, 0, cap + 1, 0);
+    if (expected) {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > cap || !sameUsageFile(stat, expected)) return null;
+    }
+    const size = expected ? cap : cap + 1;
+    const bytes = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(bytes, 0, size, 0);
     return bytes.subarray(0, bytesRead);
   } finally {
     await handle.close();
@@ -513,7 +556,7 @@ async function payloadPresent(filesystem: typeof fs.promises, file: string, slot
 async function payloadPrefix(filesystem: typeof fs.promises, file: string, length: number): Promise<Buffer | null> {
   let handle: FileHandle;
   try {
-    handle = await retryRefusal(() => filesystem.open(file, 'r'));
+    handle = await retryUsageFileRefusal(() => filesystem.open(file, 'r'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -563,7 +606,7 @@ async function readSlot(directory: string, slot: string, filesystem: typeof fs.p
   const metadataFile = path.join(directory, `${slot}.json`);
   const payloadFile = path.join(directory, `${slot}.gz`);
   const metadataBytes = () =>
-    boundedBytes(filesystem, metadataFile, METADATA_BYTES).catch((error: unknown) => {
+    boundedUsageBytes(filesystem, metadataFile, METADATA_BYTES).catch((error: unknown) => {
       throw new SlotProblem(`${slot}.json`, `Unreadable usage metadata${errorCode(error)}`);
     });
   let bytes = await metadataBytes();
@@ -603,7 +646,7 @@ export async function readUsageRecords(
   filesystem: typeof fs.promises = fs.promises,
 ): Promise<UsageReadResult> {
   const result: UsageReadResult = { readSlots: 0, problems: [] };
-  const format = await boundedBytes(filesystem, path.join(directory, 'format'), METADATA_BYTES);
+  const format = await boundedUsageBytes(filesystem, path.join(directory, 'format'), METADATA_BYTES);
   if (format === null) {
     if ((await optionalEntries(filesystem, directory)).length)
       result.problems.push({ file: 'format', message: 'Missing usage format' });
