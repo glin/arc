@@ -45,7 +45,7 @@ When a design goal blocks valuable work, state the conflict and its cost. The au
 
 Before committing, check changed documentation, comments, and product messages against the writing rules. Check code claims against the relevant code. Reviewers must repeat these checks.
 
-Read `docs/development.md` before installing dependencies, repairing the panel-mockup link, linking worktree dependencies, or profiling.
+Read `docs/development.md` before installing dependencies, repairing the panel-mockup link, linking worktree dependencies, adding or advancing a model, or profiling.
 
 Only one session at a time runs each heavy test lane, such as the browser lane, and the [suite runner](docs/development.md#machine-load) enforces it.
 

@@ -163,9 +163,9 @@ Pricing tests must use fixed quote times or controlled clocks. Review promotion 
 13. Require documented duration, recorded duration, unsupported caching, or sourced unknown duration. Never infer duration from token-field names.
 14. Add symptom regressions to the existing pricing and consumer tests. Include saved usage and both request bands.
 15. Bump the generation of the affected agent in `PROJECT_SPEND_PARSER_GENERATIONS` in `projectspend.ts` when model support changes saved request bands or derived usage facts. Bump both generations when the change affects both agents.
-16. Bump the generation of the affected agent in `METADATA_GENERATIONS` in `derivedcache.ts` when model support changes saved session cost or context facts. Bump both generations when the change affects both agents.
+16. Bump the generation of the affected agent in `METADATA_GENERATIONS` in `derivedcache.ts` when model support changes saved session cost or context facts. Bump both generations when the change affects both agents. Also bump `DISPATCH_FACTS_VERSION` in `derivedcache.ts` when model support changes the saved spend of a dispatched session.
 17. Remove the new provider support temporarily and run the symptom regressions. Also remove its cache policy, price, and independent route expectation separately. Remove production and expected provider support together. Change a shorthand target to an unreviewed model. Remove the new effort-change retention policy and its independent expectation separately. Also widen each exact-identity retention pattern. Require each guard to fail, then restore from plain backups.
-18. Update exact model coverage in [Supported pricing](cost-figures.md#supported-pricing). Update README provider summaries when provider coverage changes.
+18. Update exact model coverage in [Supported pricing](cost-figures.md#supported-pricing). Update README provider summaries when provider coverage changes. A test in `pricing.test.ts` fails when a priced model ID is missing from that section.
 19. Check personal billing consumers against the same request evidence and Arc build. Record independent pricing behavior until each consumer uses Arc billing.
 
 For each direct OpenAI model, audit Standard, Fast/Priority, Flex, Batch, and Ultrafast against primary rate tables. Record independently expected category rates and supported request bands in `OPENAI_TIER_AUDIT` in `pricing.test.ts`. Mark unpublished combinations explicitly. Audit exact identities, snapshots, rate aliases, promotions, and provider routes. A new model without a tier decision fails the independent support matrix.
@@ -175,6 +175,21 @@ Keep applied settings separate from returned request evidence. An applied tier e
 Use model-specific multipliers only for uniform ratios. Declare restricted bands and exact category rates when published tables require them. A short-only tier needs request-size or retained-band evidence. Missing evidence leaves its price unavailable. Inspect recorded cache-duration counters before admitting another cache product. A speed change establishes no cache lifetime.
 
 Check request, session, Project cost, next-turn, child, saved-cache, and export consumers. Keep pricing separate by raw model, provider, and normalized tier. Keep each child's own executor identities before adding descendants.
+
+## Adding or advancing a model
+
+Do the [Model pricing](#model-pricing) steps first. Then check each entry below.
+
+Refresh the provider snapshots in `extension/scripts/demo-catalog/` with the [catalog check](demo-assets.md#updating-the-demo). The tests that read these snapshots see a new model only after this refresh. No test fails when a snapshot is stale. After the refresh, `pricing.test.ts` fails when a listed model that is not hidden has no price.
+
+- **Codex shorthand.** When a model replaces a shorthand target, update `codexModelShorthands` in `extension/src/launchpolicy.ts`. `launchpolicy.test.ts` fails when the Codex snapshot hides a target or does not list it. It also fails when a family shorthand such as `sol` is not on the highest listed version that has an Amazon Bedrock price. A newer version without that price does not move the shorthand. Update the expected targets in `cli/test/run.test.ts` too. No test asks for a new shorthand, such as one for a new family.
+- **Claude `haiku` pin.** For a new Haiku model, update the ID in `standaloneModel` in `launchpolicy.ts`. `launchpolicy.test.ts` fails when the ID differs from the `haiku` entry of the Claude snapshot. Update the expected ID in `cli/test/run.test.ts` too.
+- **Claude auto mode.** For a new Claude model or family, check `claudeAutoMode` in `launchpolicy.ts`. `launchpolicy.test.ts` fails when it disagrees with `supportsAutoMode` of a listed model.
+- **Effort name.** Add a new name to `parseRun` in `cli/src/run.ts` and to the `--effort` help in `cli/src/commands.ts`. `cli/test/run.test.ts` fails when a snapshot offers a name that `arc run` refuses or its help omits. A model with existing names needs no change. [Session writes](cli-reference.md#session-writes) describes how `arc run codex` checks the efforts of one model.
+- **Model family, ID shape, or Bedrock prefix.** Update `friendlyModel`, `gptModelName`, and `BEDROCK_MODEL_PREFIX` in `extension/src/turnformat.ts`. Also check `BEDROCK_PREFIX` in `extension/src/domain/model-identity.ts`, which matches only `anthropic.` IDs. The support matrix in `pricing.test.ts` fails when a Claude model or a supported Bedrock ID has no reading name. It tries `us.anthropic.` for Claude. For OpenAI it tries `openai.`, both bare and after `global.` or a two-letter prefix. No test covers another new prefix. No test checks the reading name of a direct OpenAI ID that has no Bedrock support. [Turn cards](turn-cards.md#card-sources) and [Data sources](data-sources.md#source-catalog) describe the names.
+- **Bedrock region label.** When Codex publishes a new region suffix that Arc must shorten, update `codexModelLabel` in `extension/src/codexwire.ts`. No test fails for a new suffix.
+
+Fixed sample data, such as test and demo fixtures and the `--model` examples in command help, needs no change.
 
 ## Environment overrides
 
