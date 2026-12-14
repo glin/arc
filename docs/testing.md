@@ -23,7 +23,7 @@ Keep Stylelint property and value checks enabled. `.stylelintrc.cjs` owns select
 
 Use `.oxfmtrc.mjs` and `.oxlintrc.jsonc` for scan scope. Both tools disable nested configurations. Type-aware lint covers every package project. Store run evidence under the owning plan's `runs/` directory, or `.claude/plans/runs/` without a plan.
 
-Run the full test suite:
+Follow [Fast iteration](development.md#fast-iteration) to choose where to run checks. The following command runs the full suite locally.
 
 ```bash
 npm run test:all
@@ -33,7 +33,7 @@ npm run test:all
 
 `scripts/test-suite.mjs` writes category states, exit statuses, failed test identities, original logs, and execution identities to a report directory. `ARC_TEST_REPORT_DIR` selects that directory. Otherwise, each invocation creates a directory under `~/.arc/test-results/`. Reports bind the source commit, tracked contents, checkout, command, platform, dependency installations, and relevant configuration. If tracked files change during the run, the report cannot authorize landing. A blocked or canceled category leaves the run incomplete. The Vitest reporter retains assertion, module, nested suite, and unhandled errors. Exception acceptance requires this complete diagnostic format.
 
-For topic delivery, collect the complete suite and check landing acceptance with an external report directory:
+For topic delivery, follow the landing preflight. When a gate requires local acceptance, use the following command. Put its report directory outside the checkout.
 
 ```bash
 node scripts/verify-landing.mjs --base <full-integration-base-SHA> --report-dir <external-directory> --policy <external-policy.json>
@@ -134,7 +134,7 @@ The project defaults to the folder where the caller ran npm. Pass `--project <fo
 
 ## Handoff checks
 
-In a shared checkout, another session can hold unformatted edits in files you do not own. A whole-repository format check then fails on their work. Format and check only your own files, then run the remaining steps of `npm run test:all` one by one:
+In a shared checkout, another session's unformatted edits can fail a whole-repository format check. Format and check only your files. When running the full suite locally, run its remaining steps individually.
 
 ```bash
 npx oxfmt --config .oxfmtrc.mjs extension/src/panelhost.ts extension/src/panel.webview.test.ts
@@ -146,7 +146,9 @@ npm run test:integration
 npm run test:browser
 ```
 
-Run the full check after the final rebase or merge. Record the tested full commit SHA, checkout path, command, and exit status. A check of an earlier commit does not cover the landing candidate. After landing, run `npm run format:check` and `npm run lint` in the main checkout to check its local files.
+Run the full suite on the final candidate after any rebase or merge. A full CI pass requires every tests workflow job to succeed on that exact commit. Failed or incomplete CI leaves the full-suite check without a pass. The landing preflight uses its own receipt, which the tests workflow never produces.
+
+Record the checkout path, command, and exit status for local runs. After landing, run `npm run format:check` and `npm run lint` in the main checkout.
 
 ## Test command implementation
 

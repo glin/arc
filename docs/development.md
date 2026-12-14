@@ -2,29 +2,33 @@
 
 ## Fast iteration
 
-Run direct units while you iterate, or include static checks:
+Start with quick, named checks locally. Use the cheapest check that reaches the change, in the order `CLAUDE.md` gives. Run the relevant extension Node or browser test files directly.
+
+```bash
+node extension/test.mjs node <files>
+node extension/test.mjs browser <files>
+```
+
+Paths are relative to `extension/` or the repository root. An invalid filename stops the command with an error. Use the [isolated editor](isolated-editor.md#isolated-extension-host) for changes that need a real VS Code window.
+
+For broader local checks, the first command runs direct units and the second includes static checks.
 
 ```bash
 npm run test:iterate
 npm test
 ```
 
-Check a change with the cheapest method that reaches it, in the order `CLAUDE.md` gives. A change that needs a real VS Code window goes to the [isolated editor](isolated-editor.md#isolated-extension-host).
-
-Run named browser files directly:
-
-```bash
-node extension/test.mjs browser <files>
-```
-
-Paths are relative to `extension/` or the repository root. An invalid filename stops the command with an error.
-
-After all edits, format your changes and run the tests once before handoff. In an isolated worktree, format every covered file and run the full suite:
+Format your changes before handoff. In an isolated worktree, format every covered file.
 
 ```bash
 npm run format
-npm run test:all
 ```
+
+With upstream access and authorization, use the [GitHub tests workflow](../.github/workflows/tests.yml) for heavy test lanes and the full suite. Use [perf-compare](performance.md#github-workflow) under the same conditions for supported startup comparisons. Prefer these workflows even when local memory is available.
+
+Only the repository owner authorizes publishing candidates upstream. Check that `origin` points to the upstream repository before pushing an authorized candidate there on a temporary branch. External contributors use local checks. Use the [local commands](testing.md#checks-and-lanes) when you lack access or authorization. Use them for checks outside workflow coverage. Follow [Handoff checks](testing.md#handoff-checks) and run any local checks that a landing gate requires.
+
+Record the full tested commit SHA and results. List unrun checks as pending in the handoff. Preserve the tested commit elsewhere. Delete only the temporary local and remote branches you created for these checks.
 
 ### Machine load
 
