@@ -12,7 +12,7 @@ Track active compaction items separately from roots containing them. Completed a
 
 ## Canceling a reader compaction
 
-Arc offers running compaction cancellation on Claude and on Codex 0.166.0 and later. Earlier Codex versions retain ordinary Stop and Escape behavior. When cancellation is available, Stop, Escape, and Cancel compaction on the running card target the same reader compaction. Escape lets an open editor or popover handle the key first. The draft, waiting prompts, and their files stay in place. Enter still submits the draft to the queue.
+Arc offers running compaction cancellation on Claude and on Codex 0.166.0 and later. Earlier Codex versions retain ordinary Stop and Escape behavior. When cancellation is available, Stop, Escape, and Cancel on the running card target the same reader compaction. Escape lets an open editor or popover handle the key first. The draft, waiting prompts, and their files stay in place. Enter still submits the draft to the queue.
 
 Cancel before the provider write withdraws the command. After the write, Claude waits for the matching `compacting` status. It stops accepting cancels at the first matching end status, result, or boundary. Claude confirms cancellation through the interrupt reply, abort status, and local command result. A matching result or idle report after a successful status or boundary confirms completion. An unconfirmed cancel settles as unknown at idle or at the cancel deadline.
 

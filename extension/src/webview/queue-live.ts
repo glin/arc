@@ -206,11 +206,12 @@ export function LiveCard(props: {
                 class: 'cliveact',
                 type: 'button',
                 'data-control': `cancelCompaction:${live.at}`,
+                'aria-label': 'Cancel this compaction',
                 onClick() {
                   props.sendToHost({ type: 'cancelCompaction', session: props.session, at: live.at });
                 },
               },
-              'Cancel compaction',
+              'Cancel',
             )
           : null,
         live.restoreControl
