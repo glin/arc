@@ -46,7 +46,20 @@ interface CommentAnchor {
 interface OpenEditor extends CommentAnchor {
   back: Element | null;
   painted?: HTMLElement;
+  selectedText: string;
+  selectedParts: CommentPart[];
+  heading: boolean;
+  uncountedStart?: number;
 }
+
+type QuoteAnchor = Pick<TurnComment, 'part' | 'quote' | 'matchQuote' | 'offset'>;
+type QuoteBlock = { node: Element; part: CommentPart; quote: string; offset: number };
+
+type CommentDraft = { turnKey: string; words: string } & (
+  | ({ kind: 'new' } & Pick<OpenEditor, 'selectedText' | 'selectedParts' | 'heading' | 'uncountedStart'> & QuoteAnchor)
+  | { kind: 'edit'; id: string; dismissed: boolean }
+);
+type NewDraft = Extract<CommentDraft, { kind: 'new' }>;
 
 interface OpenMark {
   mark: CommentMark;
@@ -104,7 +117,7 @@ export interface CommentRenderer {
   snapshot(): readonly TurnComment[];
   subscribe(listener: () => void): () => void;
   onRelease(listener: () => void): () => void;
-  adopt(value: unknown): void;
+  adopt(value: unknown, removeMissingEdits?: boolean): void;
   reset(): void;
   headTitle(card: CommentCard): string;
   connectCard(node: HTMLElement, card: CommentCard): () => void;
@@ -116,6 +129,9 @@ export interface CommentRenderer {
   // Refreshes menu contexts for drawn cards in sessions whose labels changed.
   refreshSessionContexts(sessions: ReadonlySet<string>): void;
   closeMarkFloat(refocus?: boolean): void;
+  keepEditorForNavigation(next?: string): void;
+  switchView(showing: string | null): void;
+  hasDraftOn(key: string, matches: (anchor: QuoteAnchor) => boolean): boolean;
   noteBeingWritten(): boolean;
   selectionWithin(node: HTMLElement): boolean;
   heldSelection(): boolean;
@@ -161,8 +177,15 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   let quoteBar: HTMLDivElement | null = null;
   let quoteSlot: HTMLDivElement | null = null;
   let editor: OpenEditor | null = null;
+  let emptyPress: { editor: OpenEditor } | null = null;
+  let quoteWidth = '';
+  let quoteResize: ResizeObserver | null = null;
+  let showing: string | null = null;
+  const drafts = new Map<string | null, CommentDraft[]>();
+  const draftObservers = new Map<HTMLElement, MutationObserver>();
   let markFloat: HTMLDivElement | null = null;
   let markOpen: OpenMark | null = null;
+  const openEdits = new Map<HTMLTextAreaElement, TurnComment>();
   let markLeaving: ReturnType<typeof setTimeout> | null = null;
   // Hold card redraws until the pointer press ends so the pressed list control receives the click.
   let pressingList = false;
@@ -307,6 +330,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const partBlocks = (card: Element, part: CommentPart): Element[] =>
     countedBlocks(card).filter((node) => partOfNode(node) === part);
 
+  const offsetInBlock = (block: Element, node: Node, offset: number): number => {
+    const before = contentRange(block);
+    before.setEnd(node, offset);
+    return (quoteContents(block, before).textContent || '').replace(/\s+/g, ' ').trimStart().length;
+  };
+
   const offsetOf = (card: Element, part: CommentPart, node: Node, offset: number): number | undefined => {
     const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
     const block = element?.closest(QUOTE_BLOCKS);
@@ -316,14 +345,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     let total = 0;
     for (const candidate of partBlocks(card, part)) {
       if (candidate === block) {
-        const before = document.createRange();
-        before.selectNodeContents(candidate);
         try {
-          before.setEnd(node, offset);
+          return total + offsetInBlock(candidate, node, offset);
         } catch {
           return total;
         }
-        return total + (quoteContents(candidate, before).textContent || '').replace(/\s+/g, ' ').trimStart().length;
       }
       total += lineQuote(candidate).replace(/\s+/g, ' ').trim().length + 1;
     }
@@ -360,6 +386,29 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       return null;
     }
     const range = trimSelectionEnd(selection.getRangeAt(0));
+    const start = range.startContainer;
+    const at = start instanceof Element ? start : start.parentElement;
+    const endOfStart = start instanceof Text ? start.length : start.childNodes.length;
+    if (range.startOffset === endOfStart && !at?.closest('.notesec') && !outsideCommentMarks(at)) {
+      // A selection can start after the last character of the previous part.
+      const first = textRuns(range.commonAncestorContainer).find(
+        ({ node }) =>
+          node !== start &&
+          (node !== range.endContainer || range.endOffset > 0) &&
+          !!node.data.trim() &&
+          range.intersectsNode(node) &&
+          !node.parentElement?.closest('.saidonly'),
+      );
+      if (first) {
+        const trimmed = range.cloneRange();
+        trimmed.setStart(first.node, 0);
+        return anchorOf(trimmed);
+      }
+    }
+    return anchorOf(range);
+  };
+
+  const anchorOf = (range: Range): CommentAnchor | null => {
     const common = range.commonAncestorContainer;
     const node = common.nodeType === Node.ELEMENT_NODE ? (common as Element) : common.parentElement;
     const host = node?.closest<HTMLElement>('.turn:not(.clive), .compaction');
@@ -628,6 +677,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     markOpen = null;
     pressingList = false;
     if (markFloat) {
+      for (const area of openEdits.keys()) {
+        options.releaseSlash(area);
+      }
+      openEdits.clear();
       markFloat.hidden = true;
       markFloat.replaceChildren();
     }
@@ -646,10 +699,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       sweepPlace(place);
       returnFocus(place);
     }
+    retryDrafts();
     return place;
   };
 
-  const closeMarkFloat = (refocus = false) => {
+  const closeMarkFloat = (refocus = false, finishedId?: string) => {
+    parkEdits(finishedId === undefined ? 'dismiss' : 'finish', finishedId);
     shutMarkFloat(refocus, true);
   };
 
@@ -678,6 +733,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       if (pending.control !== null) {
         returnFocus(pending.place);
       }
+      retryDrafts();
       return;
     }
     openMarkFloat(mark, false);
@@ -730,7 +786,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     markFloat.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        closeMarkFloat(true);
+        const id = (event.target as Element).closest('.noteedit')?.parentElement?.dataset.note;
+        if (id) {
+          finishEdit(id);
+        } else {
+          closeMarkFloat(true);
+        }
       }
     });
     document.body.appendChild(markFloat);
@@ -757,16 +818,31 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     root.normalize();
   };
 
-  const textRuns = (root: Element): Array<{ node: Text; from: number; to: number }> => {
+  const textRuns = (root: Node): Array<{ node: Text; from: number; to: number }> => {
     const runs: Array<{ node: Text; from: number; to: number }> = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent?.closest('button, .notesec')) {
+      if (!parent?.closest('button:not(.head), .notesec')) {
         runs.push({ node: node as Text, from: 0, to: node.textContent?.length ?? 0 });
       }
     }
     return runs;
+  };
+
+  const selectionParts = (range: Range): CommentPart[] => {
+    const root = range.commonAncestorContainer;
+    if (root instanceof Text) return [partOfNode(root.parentElement)];
+    const parts: CommentPart[] = [];
+    for (const { node } of textRuns(root)) {
+      if (!range.intersectsNode(node) || outsideCommentMarks(node.parentElement)) continue;
+      const from = node === range.startContainer ? range.startOffset : 0;
+      const to = node === range.endContainer ? range.endOffset : node.length;
+      if (!node.data.slice(from, to).trim()) continue;
+      const part = partOfNode(node.parentElement);
+      if (part !== parts.at(-1)) parts.push(part);
+    }
+    return parts;
   };
 
   const wrapText = (root: Element, from: number, to: number, className: string, ids = '') => {
@@ -818,7 +894,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (within.nodeType === Node.TEXT_NODE) {
       take(within as Text);
     } else {
-      for (const run of textRuns(within as Element)) {
+      for (const run of textRuns(within)) {
         if (range.intersectsNode(run.node)) {
           take(run.node);
         }
@@ -954,14 +1030,18 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     placeQuoteHost(found.rect);
   };
 
-  const closeEditor = () => {
-    const back = editor?.back;
+  const shutEditor = () => {
     const painted = editor?.painted;
     editor = null;
+    emptyPress = null;
+    quoteResize?.disconnect();
+    quoteResize = null;
     if (painted) {
       unpaint(painted, 'csel');
     }
-    options.releaseSlash(quoteSlot?.querySelector('.notearea') ?? null);
+    const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
+    if (area?.style.width) quoteWidth = area.style.width;
+    options.releaseSlash(area ?? null);
     quoteSlot?.replaceChildren();
     if (quoteSlot) {
       quoteSlot.hidden = true;
@@ -974,11 +1054,93 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       quoteFloat.style.maxHeight = '';
       quoteFloat.hidden = true;
     }
+  };
+
+  const closeEditor = (refocus = true) => {
+    const back = refocus && editor?.back;
+    shutEditor();
     if (back instanceof HTMLElement && back.isConnected) {
       back.focus({ preventScroll: true });
     }
     release();
     refreshSelection();
+    retryDrafts();
+  };
+
+  const stopWatchingDraft = (host: HTMLElement) => {
+    draftObservers.get(host)?.disconnect();
+    draftObservers.delete(host);
+  };
+
+  const forgetDraft = (session: string | null, draft: CommentDraft) => {
+    const pending = drafts.get(session)!;
+    pending.splice(pending.indexOf(draft), 1);
+    if (!pending.length) drafts.delete(session);
+  };
+
+  const takeEditDraft = (id: string): string | undefined => {
+    for (const [session, pending] of drafts) {
+      const draft = pending.find((draft) => draft.kind === 'edit' && draft.id === id);
+      if (draft) {
+        forgetDraft(session, draft);
+        return draft.words;
+      }
+    }
+    return undefined;
+  };
+
+  const parkEdits = (reason: 'switch' | 'dismiss' | 'finish', finishedId?: string) => {
+    const leaving: CommentDraft[] = [];
+    // Dismissing a list keeps its edits closed until the reader edits them again or returns to this view.
+    for (const [area, { id, turnKey, note }] of openEdits) {
+      if (id !== finishedId && (reason === 'switch' || area.value !== note)) {
+        leaving.push({ kind: 'edit', turnKey, id, words: area.value, dismissed: reason === 'dismiss' });
+      }
+    }
+    if (leaving.length) drafts.set(showing, [...leaving, ...(drafts.get(showing) ?? [])]);
+  };
+
+  const switchView = (next: string | null) => {
+    parkEdits('switch');
+    const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
+    if (editor && area) {
+      const {
+        card,
+        text: quote,
+        part,
+        offset,
+        matchQuote,
+        selectedText,
+        selectedParts,
+        heading,
+        uncountedStart,
+      } = editor;
+      const draft: CommentDraft = {
+        kind: 'new',
+        turnKey: card.key,
+        words: area.value,
+        quote,
+        part,
+        offset,
+        matchQuote,
+        selectedText,
+        selectedParts,
+        heading,
+        uncountedStart,
+      };
+      drafts.set(showing, [draft, ...(drafts.get(showing) ?? [])]);
+    }
+    showing = next;
+    for (const draft of drafts.get(showing) ?? []) {
+      if (draft.kind === 'edit') draft.dismissed = false;
+    }
+    for (const host of draftObservers.keys()) stopWatchingDraft(host);
+    menuArm = null;
+    listToReopen = null;
+    shutEditor();
+    shutMarkFloat(false, false);
+    refreshSelectionContext();
+    release();
   };
 
   const change = (move: Record<string, unknown>) => {
@@ -1018,15 +1180,31 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     change(move);
   };
 
-  const openEditor = (anchor: CommentAnchor) => {
-    if (options.readOnly) return;
-    closeMarkFloat();
-    if (editor) {
+  const openEditor = (anchor: CommentAnchor, words = '', back = document.activeElement, focus = true) => {
+    if (options.readOnly || editor) {
       return;
     }
+    shutMarkFloat(false, true);
     const host = quoteHost();
-    editor = { ...anchor, back: document.activeElement };
+    const start = anchor.range?.startContainer;
+    const heading = !!(start instanceof Element ? start : start?.parentElement)?.closest('.cardheading');
     const painted = anchor.range ? cardOfRange(anchor.range) : null;
+    const scope = heading ? painted : painted?.querySelector('.body');
+    const selectedText = anchor.range?.toString() ?? '';
+    let uncountedStart: number | undefined;
+    if (anchor.offset === undefined && anchor.range && scope?.contains(anchor.range.startContainer)) {
+      const before = contentRange(scope);
+      before.setEnd(anchor.range.startContainer, anchor.range.startOffset);
+      uncountedStart = before.toString().length + selectedText.length - selectedText.trimStart().length;
+    }
+    editor = {
+      ...anchor,
+      back,
+      heading,
+      uncountedStart,
+      selectedText: selectedText.trim(),
+      selectedParts: anchor.range ? selectionParts(anchor.range) : [],
+    };
     if (painted && anchor.range) {
       editor.painted = painted;
       paintRange(anchor.range, 'csel');
@@ -1035,7 +1213,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     quoteSlot!.replaceChildren();
     quoteSlot!.hidden = false;
     const form = noteEditor(
-      '',
+      words,
       (text) => {
         const current = editor;
         const words = text.trim();
@@ -1044,7 +1222,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           write(current.card, current.text, current.part, words, current.offset, current.matchQuote);
         }
       },
-      closeEditor,
+      () => closeEditor(),
     );
     if (anchor.text) {
       const quote = el('div', 'notesaid saidonly', anchor.text);
@@ -1053,10 +1231,20 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       form._area?.setAttribute('aria-describedby', quote.id);
     }
     quoteSlot!.appendChild(form);
+    const area = form._area!;
+    area.style.setProperty('--preferred-comment-width', quoteWidth);
     host.classList.add('commenting');
     host.hidden = false;
     placeQuoteHost(anchor.rect);
-    form._area?.focus({ preventScroll: true });
+    if (typeof ResizeObserver === 'function') {
+      quoteResize = new ResizeObserver(() => {
+        if (!editor || !area.isConnected) return;
+        if (area.style.width) quoteWidth = area.style.width;
+        placeQuoteHost(editor.rect);
+      });
+      quoteResize.observe(area);
+    }
+    if (focus) area.focus({ preventScroll: true });
   };
 
   const lightMark = (id: string) => {
@@ -1075,6 +1263,38 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
   };
 
+  const finishEdit = (id: string) => {
+    takeEditDraft(id);
+    closeMarkFloat(true, id);
+  };
+
+  const editNote = (row: HTMLElement, note: TurnComment, focus = true) => {
+    if (markOpen) {
+      markOpen.pinned = true;
+    }
+    holdMarkOpen();
+    const form = noteEditor(
+      takeEditDraft(note.id) ?? note.note,
+      (text) => {
+        const words = text.trim();
+        if (!words) {
+          finishEdit(note.id);
+          return;
+        }
+        const edited = { ...note, note: words, at: Date.now() };
+        comments = comments.map((candidate) => (candidate.id === note.id ? edited : candidate));
+        finishEdit(note.id);
+        change({ op: 'write', note: edited });
+      },
+      () => {
+        finishEdit(note.id);
+      },
+    );
+    row.replaceChildren(form);
+    openEdits.set(form._area!, note);
+    if (focus) form._area?.focus({ preventScroll: true });
+  };
+
   const markRow = (note: TurnComment, showQuote: boolean): HTMLDivElement => {
     const row = el('div', 'marknote');
     row.dataset.note = note.id;
@@ -1091,29 +1311,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     edit.type = 'button';
     actionable(edit, `${COMMENT_ACTIONS.edit}: ${noteName(note)}`, `noteedit:${note.id}`, (event) => {
       event.stopPropagation();
-      if (markOpen) {
-        markOpen.pinned = true;
-      }
-      holdMarkOpen();
-      const form = noteEditor(
-        note.note,
-        (text) => {
-          const words = text.trim();
-          if (!words) {
-            closeMarkFloat(true);
-            return;
-          }
-          const edited = { ...note, note: words, at: Date.now() };
-          comments = comments.map((candidate) => (candidate.id === note.id ? edited : candidate));
-          closeMarkFloat(true);
-          change({ op: 'write', note: edited });
-        },
-        () => {
-          closeMarkFloat(true);
-        },
-      );
-      row.replaceChildren(form);
-      form._area?.focus({ preventScroll: true });
+      editNote(row, note);
     });
     const remove = el('button', 'noteact', COMMENT_ACTIONS.delete);
     remove.type = 'button';
@@ -1121,7 +1319,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       event.stopPropagation();
       comments = comments.filter((candidate) => candidate.id !== note.id);
       // Redraw annotations before notifying subscribers so subsequent card draws reuse the updated marks.
-      closeMarkFloat(true);
+      finishEdit(note.id);
       change({ op: 'delete', id: note.id });
     });
     acts.append(edit, remove);
@@ -1154,7 +1352,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (!notes.length) {
       return;
     }
-    host.replaceChildren(...notes.map((note) => markRow(note, mark._offLine === true)));
+    if (markOpen?.mark !== mark) {
+      host.replaceChildren(...notes.map((note) => markRow(note, mark._offLine === true)));
+    }
     host.hidden = false;
     const held = pinned || !!(markOpen && markOpen.mark === mark && markOpen.pinned);
     markOpen = { mark, pinned: held };
@@ -1222,12 +1422,15 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return mark;
   };
 
-  const markBlock = (block: Element, notes: TurnComment[], quote: string, partOffset: number) => {
+  const spansIn = (block: Element, partOffset: number) => {
     const visible = { text: '', positions: [] as number[] };
     const stable = { text: '', positions: [] as number[] };
     let at = 0;
-    const mapped = !!block.querySelector('[data-comment-metadata="speed"]');
-    if (!mapped) visible.text = stable.text = (block.textContent || '').replace(/\s+/g, ' ').trim();
+    const raw = block.textContent || '';
+    const flat = raw.replace(/\s+/g, ' ').trim();
+    const hasSpeed = !!block.querySelector('[data-comment-metadata="speed"]');
+    const mapped = flat !== raw || hasSpeed;
+    if (!mapped) visible.text = stable.text = flat;
     for (const run of mapped ? textRuns(block) : []) {
       const generated = run.node.parentElement?.closest('[data-comment-metadata="speed"]');
       const views = generated ? [visible] : [visible, stable];
@@ -1244,8 +1447,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     visible.text = visible.text.trimEnd();
     stable.text = stable.text.trimEnd();
-    const hits: Array<{ from: number; to: number; id: string }> = [];
-    for (const note of notes) {
+    return (note: QuoteAnchor) => {
       const relative = note.offset === undefined ? undefined : Math.max(0, note.offset - partOffset);
       const words = (quote: string) => withoutMarker(quote.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
       const visibleOffset =
@@ -1255,19 +1457,23 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       const full = note.matchQuote === undefined ? null : quoteSpan(visible.text, words(note.quote), visibleOffset);
       const view = full ? visible : stable;
       const span = full ?? quoteSpan(stable.text, words(note.matchQuote ?? note.quote ?? ''), relative);
-      if (span) {
-        if (!mapped) {
-          hits.push({ ...span, id: note.id });
-          continue;
-        }
-        for (let end = span.to; end > span.from;) {
-          let start = end - 1;
-          while (start > span.from && view.positions[start] === view.positions[start - 1] + 1) start--;
-          hits.push({ from: view.positions[start], to: view.positions[end - 1] + 1, id: note.id });
-          end = start;
-        }
+      if (!span) return [];
+      if (!mapped) return [span];
+      if (!hasSpeed) return [{ from: view.positions[span.from], to: view.positions[span.to - 1] + 1 }];
+      const hits = [];
+      for (let end = span.to; end > span.from;) {
+        let start = end - 1;
+        while (start > span.from && view.positions[start] === view.positions[start - 1] + 1) start--;
+        hits.push({ from: view.positions[start], to: view.positions[end - 1] + 1 });
+        end = start;
       }
-    }
+      return hits.reverse();
+    };
+  };
+
+  const markBlock = ({ node, quote, offset }: QuoteBlock, notes: TurnComment[]) => {
+    const spans = spansIn(node, offset);
+    const hits = notes.flatMap((note) => spans(note).map((span) => ({ ...span, id: note.id })));
     const edges = Array.from(new Set(hits.flatMap((hit) => [hit.from, hit.to]))).sort((one, other) => one - other);
     const segments: Array<{ from: number; to: number; ids: string[] }> = [];
     for (let index = 0; index + 1 < edges.length; index += 1) {
@@ -1280,9 +1486,74 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     for (let index = segments.length - 1; index >= 0; index -= 1) {
       const segment = segments[index];
-      wrapText(block, segment.from, segment.to, 'cmark', segment.ids.join(' '));
+      wrapText(node, segment.from, segment.to, 'cmark', segment.ids.join(' '));
     }
-    block.insertBefore(lineMark(notes, quote), block.firstChild);
+    node.insertBefore(lineMark(notes, quote), node.firstChild);
+  };
+
+  const quoteBlocks = (host: Element, body: Element) => {
+    const blocks = new Map<Element, QuoteBlock>();
+    const offsets = new Map<CommentPart, number>();
+    for (const node of countedBlocks(host)) {
+      const part = partOfNode(node);
+      const quote = lineQuote(node);
+      const offset = offsets.get(part) ?? 0;
+      offsets.set(part, offset + quote.replace(/\s+/g, ' ').trim().length + 1);
+      blocks.set(node, { node, part, quote, offset });
+    }
+    const placementFor = (scope: Element) => {
+      const sides = new Map<CommentPart, QuoteBlock[]>();
+      const lead = new Map<CommentPart, number>();
+      for (const block of blocks.values()) {
+        const { node, part, quote, offset } = block;
+        if (!scope.contains(node)) {
+          lead.set(part, offset + quote.replace(/\s+/g, ' ').trim().length + 1);
+        } else {
+          const values = sides.get(part) ?? [];
+          values.push(block);
+          sides.set(part, values);
+        }
+      }
+      const answers = [...sides.keys()]
+        .filter((part) => part.startsWith('answer:'))
+        .sort((one, other) => Number(one.slice(7)) - Number(other.slice(7)));
+      const messages = [...sides.keys()].filter((part) => part.startsWith('said:'));
+      return { sides, lead, answers, messages };
+    };
+    const bodyPlacement = placementFor(body);
+    let headingPlacement: ReturnType<typeof placementFor> | undefined;
+    const locate = (anchor: QuoteAnchor, heading = false): QuoteBlock | undefined => {
+      const scope = heading ? host : body;
+      const { sides, lead, answers, messages } = heading ? (headingPlacement ??= placementFor(scope)) : bodyPlacement;
+      const { quote, matchQuote, offset } = anchor;
+      const part = anchor.part || 'summary';
+      // Transcript changes can move a quote from a response to an earlier answer or renumber messages.
+      const fallback =
+        part === 'summary'
+          ? answers
+          : part.startsWith('answer:')
+            ? (['summary', ...answers.filter((answer) => answer !== part)] as const)
+            : part.startsWith('said:')
+              ? messages.filter((message) => message !== part)
+              : [];
+      const within = offset === undefined ? undefined : offset - (lead.get(part) ?? 0);
+      for (const side of [part, ...fallback]) {
+        const blocks = sides.get(side) ?? [];
+        const index = blockOfQuote(
+          blocks.map((block) => block.quote),
+          matchQuote ?? quote ?? '',
+          within,
+        );
+        if (index >= 0) return blocks[index];
+      }
+      // A summary comment on a prompt heading draws on the prompt when no other block matches.
+      if (part === 'summary' && quotesPromptHeading(quote || '')) {
+        const prompt = scope.querySelector(PROMPT_LEAD_LABEL)?.parentElement?.querySelector('.prompt');
+        return sides.get('prompt')?.find(({ node }) => node === prompt);
+      }
+      return undefined;
+    };
+    return { sides: bodyPlacement.sides, locate, blocks };
   };
 
   // Annotation redraw inputs include counted text, card parts, prompt headings, and comment values. Mark and tint counts detect missing annotation elements.
@@ -1304,6 +1575,191 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   const drawnMarks = (body: HTMLElement): string =>
     `${body.querySelectorAll('.offline, .linemark').length}:${body.querySelectorAll('.cmark').length}`;
+
+  const rangeFrom = (scope: Element, start: Text, from: number, text: string): Range | undefined => {
+    if (!start.parentElement?.checkVisibility({ visibilityProperty: true })) return undefined;
+    const range = document.createRange();
+    range.setStart(start, from);
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    walker.currentNode = start;
+    let remaining = from + text.length;
+    for (let end: Node | null = start; end; end = walker.nextNode()) {
+      const length = (end as Text).length;
+      if (remaining <= length) {
+        range.setEnd(end, remaining);
+        return end.parentElement?.checkVisibility({ visibilityProperty: true }) &&
+          range.toString() === text &&
+          range.getClientRects().length
+          ? range
+          : undefined;
+      }
+      remaining -= length;
+    }
+    return undefined;
+  };
+
+  const rangeAt = (scope: Element, block: QuoteBlock, draft: NewDraft): Range | undefined => {
+    const [span] = spansIn(block.node, block.offset)(draft);
+    if (!span) return undefined;
+    let from = span.from;
+    for (const { node } of textRuns(block.node)) {
+      // A saved mark only needs the first line. Check the full selection from that position.
+      if (from < node.length) return rangeFrom(scope, node, from, draft.selectedText);
+      from -= node.length;
+    }
+    return undefined;
+  };
+
+  // Matches arrive in document order. Count each prefix once with the same whitespace rules as offsetInBlock.
+  const offsetsInBlock = (block: QuoteBlock) => {
+    const walker = document.createTreeWalker(block.node, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text;
+    let cursor = 0;
+    let length = 0;
+    let space = false;
+    const advance = (end: number) => {
+      if (node.parentElement?.closest('[data-comment-metadata="speed"]')) return;
+      for (; cursor < end; cursor++) {
+        const whitespace = /\s/.test(node.data[cursor]);
+        if (!whitespace || (length && !space)) length++;
+        space = whitespace;
+      }
+    };
+    return (target: Text, from: number) => {
+      while (node !== target) {
+        advance(node.length);
+        node = walker.nextNode() as Text;
+        cursor = 0;
+      }
+      advance(from);
+      return block.offset + length;
+    };
+  };
+
+  const exactDraftRanges = (scope: Element, blocks: Map<Element, QuoteBlock>, draft: NewDraft) => {
+    const { selectedText, selectedParts, heading } = draft;
+    if (!selectedText) return {};
+    const readers = new Map<QuoteBlock, ReturnType<typeof offsetsInBlock>>();
+    const text = scope.textContent || '';
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text | null;
+    let start = 0;
+    let nearest: Range | undefined;
+    let distance = Infinity;
+    for (let from = text.indexOf(selectedText); from >= 0; from = text.indexOf(selectedText, from + 1)) {
+      while (node && from >= start + node.length) {
+        start += node.length;
+        node = walker.nextNode() as Text | null;
+      }
+      if (!node) break;
+      const at = node.parentElement;
+      if (
+        !at ||
+        at.closest('.notesec, button:not(.head), [hidden]') ||
+        outsideCommentMarks(at) ||
+        (heading && !at.closest('.cardheading'))
+      )
+        continue;
+      const element = at.closest(QUOTE_BLOCKS);
+      const block = element ? blocks.get(element) : undefined;
+      if ((block?.part ?? partOfNode(at)) !== draft.part) continue;
+      let position: number | undefined;
+      if (block) {
+        let read = readers.get(block);
+        if (!read) readers.set(block, (read = offsetsInBlock(block)));
+        position = read(node, from - start);
+      }
+      const original = position === draft.offset && (position !== undefined || from === draft.uncountedStart);
+      const gap = position === undefined ? Infinity : Math.abs(position - (draft.offset ?? 0));
+      if (!original && nearest && gap >= distance) continue;
+      const range = rangeFrom(scope, node, from - start, selectedText);
+      if (!range) continue;
+      const parts = selectionParts(range);
+      if (parts.length !== selectedParts.length || parts.some((part, index) => part !== selectedParts[index])) continue;
+      if (original) return { original: range };
+      nearest = range;
+      distance = gap;
+    }
+    return { nearest };
+  };
+
+  const restoreDraft = (host: HTMLElement) => {
+    if (!host.isConnected || host.closest('[hidden]') || noteBeingWritten() || markOpen?.pinned) return;
+    const pending = drafts.get(showing);
+    const card = cards.get(host);
+    const body = host.querySelector('.body');
+    if (!pending || !card || !body) return;
+    const focus = !editableTarget(document.activeElement);
+    let waiting = false;
+    let placement: ReturnType<typeof quoteBlocks> | undefined;
+    for (const draft of pending) {
+      if (draft.turnKey !== card.key || (draft.kind === 'edit' && draft.dismissed)) continue;
+      waiting = true;
+      if (draft.kind === 'new') {
+        const scope = draft.heading ? host : body;
+        if (draft.quote) placement ??= quoteBlocks(host, body);
+        const { original, nearest } = placement && draft.quote ? exactDraftRanges(scope, placement.blocks, draft) : {};
+        let range = original;
+        let part = draft.part;
+        if (!range && placement && draft.quote) {
+          const block = placement.locate(draft, draft.heading);
+          if (block) {
+            range = rangeAt(scope, block, draft);
+            if (range) part = block.part;
+          }
+          range ??= nearest;
+        }
+        if (!range && draft.quote) continue;
+        const back = host.querySelector<HTMLElement>('.head');
+        const rect = (range ?? back ?? host).getBoundingClientRect();
+        const startBlock = range?.startContainer.parentElement?.closest(QUOTE_BLOCKS);
+        const block = startBlock ? placement?.blocks.get(startBlock) : undefined;
+        const offset = range
+          ? block && block.part === part
+            ? block.offset + offsetInBlock(block.node, range.startContainer, range.startOffset)
+            : undefined
+          : draft.offset;
+        openEditor(
+          { card, text: draft.quote, part, matchQuote: draft.matchQuote, offset, rect, range },
+          draft.words,
+          back,
+          focus,
+        );
+        forgetDraft(showing, draft);
+      } else {
+        const mark = markAt({ host, ids: [draft.id], top: null });
+        const note = notesOn(card).find(({ id }) => id === draft.id);
+        if (!mark || !note || !mark.getClientRects().length) continue;
+        openMarkFloat(mark, false);
+        const row = markFloat?.querySelector<HTMLElement>(`[data-note="${CSS.escape(draft.id)}"]`);
+        if (!row) continue;
+        editNote(row, note, focus);
+      }
+      stopWatchingDraft(host);
+      return;
+    }
+    if (!waiting) {
+      stopWatchingDraft(host);
+    } else if (!draftObservers.has(host) && typeof MutationObserver === 'function') {
+      // Disclosures can reveal the quote without redrawing the card.
+      const observer = new MutationObserver(() => restoreDraft(host));
+      observer.observe(host, { subtree: true, childList: true, attributeFilter: ['hidden', 'open'] });
+      draftObservers.set(host, observer);
+    }
+  };
+
+  const retryDrafts = () => {
+    if (!drafts.has(showing)) return;
+    queueMicrotask(() => {
+      if (noteBeingWritten()) return;
+      for (const draft of drafts.get(showing) ?? []) {
+        if (draft.kind === 'edit' && draft.dismissed) continue;
+        const host = options.list.querySelector<HTMLElement>(`[data-key="${CSS.escape(draft.turnKey)}"]`);
+        if (host) restoreDraft(host);
+        if (noteBeingWritten()) break;
+      }
+    });
+  };
 
   // Defer annotation and card redraws during a pointer press or editing in the open comment list.
   const listHolds = (node: Element): boolean =>
@@ -1336,71 +1792,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       putListBack(body);
       return;
     }
-    const sides = new Map<CommentPart, Element[]>();
-    // Include card heading text in each part's offset before counting its body blocks.
-    const lead = new Map<CommentPart, number>();
-    for (const node of countedBlocks(host)) {
-      const part = partOfNode(node);
-      if (!body.contains(node)) {
-        lead.set(part, (lead.get(part) ?? 0) + lineQuote(node).replace(/\s+/g, ' ').trim().length + 1);
-        continue;
-      }
-      const values = sides.get(part) ?? [];
-      values.push(node);
-      sides.set(part, values);
-    }
-    const within = (note: TurnComment): number | undefined =>
-      note.offset === undefined ? undefined : note.offset - (lead.get(note.part || 'summary') ?? 0);
-    // A prompt heading displayed before the response does not contribute to response offsets.
-    // A `summary` comment on that heading draws on its prompt only when no other block matches its quote.
-    const labels = Array.from(body.querySelectorAll(PROMPT_LEAD_LABEL));
-    const located = new Map<Element, TurnComment[]>();
+    const { sides, locate } = quoteBlocks(host, body);
+    const located = new Map<QuoteBlock, TurnComment[]>();
     const away: TurnComment[] = [];
-    const answerParts = Array.from(sides.keys())
-      .filter((part) => part.startsWith('answer:'))
-      .sort((one, other) => Number(one.slice(7)) - Number(other.slice(7)));
-    const saidParts = Array.from(sides.keys()).filter((part) => part.startsWith('said:'));
-    // Transcript changes can move quotes between summary and answer parts or renumber message IDs.
-    // Search summary and answer parts together. Keep message fallback searches within `said:` parts.
-    const elsewhere = (note: TurnComment): CommentPart[] => {
-      if (note.part === 'summary') {
-        return answerParts;
-      }
-      if ((note.part || '').startsWith('answer:')) {
-        return ['summary', ...answerParts.filter((part) => part !== note.part)];
-      }
-      if ((note.part || '').startsWith('said:')) {
-        return saidParts.filter((part) => part !== note.part);
-      }
-      return [];
-    };
     for (const note of mine) {
-      let nodes = sides.get(note.part || 'summary') ?? [];
-      let quotes = nodes.map(lineQuote);
-      let index = blockOfQuote(quotes, note.matchQuote ?? note.quote ?? '', within(note));
-      if (index < 0) {
-        for (const part of elsewhere(note)) {
-          nodes = sides.get(part) ?? [];
-          quotes = nodes.map(lineQuote);
-          index = blockOfQuote(quotes, note.matchQuote ?? note.quote ?? '', within(note));
-          if (index >= 0) {
-            break;
-          }
-        }
-      }
-      if (
-        index < 0 &&
-        (note.part || 'summary') === 'summary' &&
-        labels.length &&
-        quotesPromptHeading(note.quote || '')
-      ) {
-        nodes = labels;
-        index = 0;
-      }
-      const found = nodes[index]?.matches(PROMPT_LEAD_LABEL)
-        ? nodes[index].parentElement?.querySelector('.prompt')
-        : nodes[index];
-      if (index < 0 || !found) {
+      const found = locate(note);
+      if (!found) {
         away.push(note);
         continue;
       }
@@ -1408,15 +1805,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       group.push(note);
       located.set(found, group);
     }
-    for (const [part, nodes] of sides) {
-      let partOffset = lead.get(part) ?? 0;
-      for (const node of nodes) {
-        const quote = lineQuote(node);
-        const group = located.get(node);
-        if (group?.length) {
-          markBlock(node, group, quote, partOffset);
-        }
-        partOffset += quote.replace(/\s+/g, ' ').trim().length + 1;
+    for (const blocks of sides.values()) {
+      for (const block of blocks) {
+        const notes = located.get(block);
+        if (notes) markBlock(block, notes);
       }
     }
     if (away.length) {
@@ -1451,7 +1843,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   const cardRewriteWaits = (node: HTMLElement): boolean =>
     !options.readOnly &&
-    (listHolds(node) || !!(editor?.painted && node.contains(editor.painted)) || selectionWithin(node));
+    (listHolds(node) || (!!editor && cards.get(node)?.key === editor.card.key) || selectionWithin(node));
 
   options.events.window('resize', () => {
     if (editor) {
@@ -1498,15 +1890,16 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     'mousedown',
     (raw) => {
       const event = raw as MouseEvent;
+      emptyPress = null;
       selecting = true;
       const at = event.target instanceof Element ? event.target : null;
-      if (editor && at && !at.closest('.quotefloat') && event.button === 0) {
+      if (editor && event.button === 0 && at && !at.closest('.quotefloat')) {
         const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
-        if (!area?.value.trim()) {
-          closeEditor();
-        }
-      } else if (
+        if (area?.value.trim() === '') emptyPress = { editor };
+      }
+      if (
         markOpen?.pinned &&
+        !markFloat?.querySelector('.noteedit') &&
         at &&
         !at.closest('.markfloat') &&
         at !== markOpen.mark &&
@@ -1532,21 +1925,29 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       return;
     }
     selecting = false;
-    setTimeout(refreshSelection, 0);
+    const press = emptyPress;
+    setTimeout(() => {
+      if (press && emptyPress === press) {
+        emptyPress = null;
+        const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
+        if (press.editor === editor && area?.value.trim() === '') closeEditor(false);
+      }
+      refreshSelection();
+    }, 0);
   });
-  // Release a held pointer press when dragend, pointercancel, or window blur ends it without mouseup.
+  // A native drag, pointer cancellation, or window blur ends the press without a click.
   const pressEnded = () => {
+    emptyPress = null;
+    selecting = false;
     if (pressingList) {
       pressingList = false;
       release();
     }
   };
+  options.events.document('dragstart', pressEnded, true);
   options.events.document('dragend', pressEnded, true);
   options.events.document('pointercancel', pressEnded, true);
-  options.events.window('blur', () => {
-    selecting = false;
-    pressEnded();
-  });
+  options.events.window('blur', pressEnded);
   options.events.document('selectionchange', () => {
     const current = selectionHere();
     if (
@@ -1614,14 +2015,24 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       releaseListeners.add(listener);
       return () => releaseListeners.delete(listener);
     },
-    adopt(value) {
+    adopt(value, removeMissingEdits = false) {
       comments = Array.isArray(value) ? (value.slice() as TurnComment[]) : [];
+      if (removeMissingEdits) {
+        const ids = new Set(comments.map(({ id }) => id));
+        for (const [session, pending] of drafts) {
+          for (const draft of pending.slice()) {
+            if (draft.kind === 'edit' && !ids.has(draft.id)) forgetDraft(session, draft);
+          }
+        }
+      }
       notify();
     },
     reset() {
       comments = [];
+      drafts.clear();
+      for (const host of draftObservers.keys()) stopWatchingDraft(host);
       closeEditor();
-      closeMarkFloat();
+      shutMarkFloat(false, true);
       notify();
     },
     headTitle(card) {
@@ -1635,6 +2046,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       cards.set(node, card);
       return () => {
         if (cards.get(node) === card) {
+          stopWatchingDraft(node);
           cards.delete(node);
         }
       };
@@ -1660,7 +2072,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         delete node.dataset.vscodeContext;
       }
     },
-    renderAnnotations,
+    renderAnnotations(body, card) {
+      renderAnnotations(body, card);
+      if (drafts.get(showing)?.some((draft) => draft.turnKey === card.key)) {
+        // Finish the draw and its focus updates before reopening the comment editor.
+        const host = cardHostOf(body);
+        if (host) queueMicrotask(() => restoreDraft(host));
+      }
+    },
     // Save the list's location and focus before replacing the card. Annotation rendering restores pinned lists after the draw.
     beforeCardDraw(node) {
       takeListOff(node);
@@ -1676,10 +2095,21 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (pending.control !== null) {
           returnFocus(pending.place);
         }
+        retryDrafts();
       });
     },
     refreshSelection,
     closeMarkFloat,
+    keepEditorForNavigation(next) {
+      if (next !== showing) emptyPress = null;
+    },
+    switchView,
+    hasDraftOn(key, matches) {
+      return (
+        (!!editor && editor.card.key === key && matches({ ...editor, quote: editor.text })) ||
+        !!drafts.get(showing)?.some((draft) => draft.kind === 'new' && draft.turnKey === key && matches(draft))
+      );
+    },
     noteBeingWritten,
     selectionWithin,
     heldSelection: () => !options.readOnly && selectionWithin(options.list),

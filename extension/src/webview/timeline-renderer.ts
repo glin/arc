@@ -986,8 +986,6 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   // Keep replacement views and card updates separately so Activity updates cannot discard pending search results.
   let pendingView: (() => void) | null = null;
   let pendingViewReplaces = false;
-  // Navigation held by a comment editor. Closing the editor releases it even if its quote remains selected.
-  let pendingViewEscapes = false;
   let pendingRefresh: (() => void) | null = null;
   let pendingCard: (() => void) | null = null;
 
@@ -1235,10 +1233,8 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
 
   const held = () => options.interactions.heldSelection() || options.interactions.noteBeingWritten();
 
-  // Detect navigation so the selection in the departing session does not block the requested view.
-  const opensAnother = (showing: string | null | undefined): boolean => !!showing && showing !== renderedShowing;
-
-  const navigatedAway = (view: TimelineView): boolean => opensAnother(view.showing);
+  const opensAnother = (showing: string | null | undefined): boolean =>
+    showing !== undefined && showing !== renderedShowing;
 
   // Clear only this timeline's selection. Preserve selections in the session list.
   const dropOwnSelection = () => {
@@ -1253,12 +1249,8 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   };
 
   const structuralRewriteWaits = (view: TimelineView): boolean => {
-    // Keep a comment's card mounted while the reader writes, including during navigation.
     if (options.interactions.noteBeingWritten()) {
       return true;
-    }
-    if (navigatedAway(view)) {
-      return false;
     }
     const selection = heldSelection();
     if (selection) {
@@ -1271,14 +1263,6 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   };
 
   const applyPending = () => {
-    // Release requested navigation when the comment editor closes, even if its quote remains selected.
-    if (pendingView && pendingViewEscapes && !options.interactions.noteBeingWritten()) {
-      const escape = pendingView;
-      pendingView = null;
-      pendingViewEscapes = false;
-      escape();
-      return;
-    }
     if (held() || (!pendingView && !pendingCard && !pendingRefresh)) {
       return;
     }
@@ -1286,7 +1270,6 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     const cardAction = pendingCard;
     const refreshAction = pendingRefresh;
     pendingView = null;
-    pendingViewEscapes = false;
     pendingCard = null;
     pendingRefresh = null;
     viewAction?.();
@@ -1296,6 +1279,14 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
 
   options.interactions.onRelease(applyPending);
 
+  const switchView = (showing: string | null) => {
+    // Closing an editor releases redraws. Clear the departing view's work first.
+    pendingView = null;
+    pendingViewReplaces = false;
+    dropOwnSelection();
+    options.interactions.switchView(showing);
+  };
+
   const update = (view: TimelineView, footers: Node[] = []) => {
     latest = view;
     cardIndexes.clear();
@@ -1303,24 +1294,16 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     deferredCards.clear();
     pendingRefresh = null;
     pendingCard = null;
-    if (structuralChange(view) && structuralRewriteWaits(view)) {
+    if (view.showing !== undefined && opensAnother(view.showing)) {
+      switchView(view.showing);
+    } else if (structuralChange(view) && structuralRewriteWaits(view)) {
       pendingView = () => update(view, footers);
       pendingViewReplaces = true;
-      pendingViewEscapes = navigatedAway(view);
       return;
-    }
-    // Remove stale selection before navigating. Clear the pending view before closing the comment list.
-    // Closing releases pending work, which must not replace the newly requested session.
-    if (navigatedAway(view) && !options.interactions.noteBeingWritten()) {
-      dropOwnSelection();
-      pendingView = null;
-      pendingViewEscapes = false;
-      options.interactions.closeMarkFloat(false);
     }
     foreign.replaceChildren();
     tree.hidden = false;
     pendingViewReplaces = false;
-    pendingViewEscapes = false;
     if (draw(view, footers)) {
       pendingView = () => update(view, footers);
     } else {
@@ -1331,22 +1314,20 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   const showForeign = (nodes: Node[], footers: Node[] = [], retained?: TimelineView, showing?: string | null) => {
     pendingRefresh = null;
     const next = showing === undefined ? retained?.showing : showing;
-    const away = opensAnother(next);
-    // Comment editing blocks any replacement. Selection blocks only updates to the same displayed session.
-    if (options.interactions.noteBeingWritten() || (!away && options.interactions.heldSelection())) {
+    const away = next !== undefined && opensAnother(next);
+    if (!away && held()) {
       pendingView = () => showForeign(nodes, footers, retained, showing);
       pendingViewReplaces = true;
-      pendingViewEscapes = away;
       return;
     }
     pendingView = null;
-    pendingViewEscapes = false;
     pendingCard = null;
     deferredCards.clear();
     if (away) {
-      dropOwnSelection();
+      switchView(next);
+    } else {
+      options.interactions.closeMarkFloat(false);
     }
-    options.interactions.closeMarkFloat(false);
     const active = options.document.activeElement as HTMLElement | null;
     const activeInRoot = active && root.contains(active) ? active : null;
     const oldControls = options.rovingControls();

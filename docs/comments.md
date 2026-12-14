@@ -24,13 +24,17 @@ Overlapping comments use flat highlights to keep text offsets independent of dra
 
 ## Editing and navigation
 
-The selection action opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty comment. Cancel and Escape close the box and return focus to the control or text that opened it.
+The selection action opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty comment. A press elsewhere in the same view closes an empty box. Cancel and Escape return focus to the opener or to the turn heading for a reopened box.
+
+The comment box starts at 36 em, up to 92 percent of the panel width. Drag its corner to change its width and height. The box keeps at least its starting width and stays within the panel. New and reopened boxes use the chosen width until the panel reloads.
 
 Session setup stays in the Prompt box.
 
 A line mark opens its comments for editing or deletion without changing neighboring comments. Pointer hover can preview the list. Keyboard focus and a press provide the same access.
 
-Card repainting waits while the reader writes a comment, presses inside its open comment list, or selects card text. A list opened by a press reopens on the redrawn mark. Focus returns to the same list control. Selecting another session closes the previous session's comment list.
+Card repainting within the current session waits while the reader writes a comment, presses inside its open comment list, or selects card text. A list opened by a press reopens on the redrawn mark. Focus returns to the same list control.
+
+Switching sessions closes the departing session's comment box or comment list. On return, Arc reopens the draft and keeps focus in any active text field or other editable control. Otherwise, Arc focuses the draft's text field. Arc first looks for the exact selection at its original visible position, including selections that start in table headers. It then tries the saved-comment quote placement if it yields a visible selection. Finally, Arc looks for the nearest visible copy of the exact text in the original parts and order. Copies with offsets rank ahead of copies without them. Arc waits for the anchor if the turn card, quoted text, or saved comment is missing. A draft reveals the later prompts it quotes and leaves them open. Dismissing a comment list keeps its unsaved edits until the reader opens them by hand or returns from another session. Opening a saved-comment edit uses its waiting draft. Saving, canceling, sending, or deleting that comment clears its draft. Archiving a session keeps its drafts. Reset Panel State and a panel reload clear them.
 
 `sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. Arc waits to redraw marks while the reader uses the list. It keeps waiting while the reader selects card text. Escape, Save, Cancel, and Delete update marks before returning focus. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
 

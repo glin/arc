@@ -29174,6 +29174,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
   const blocks = ([heading, row, ...lines] as Block[]).map((value) => ({
     ...value,
     nodeType: 1,
+    childNodes: [{}],
     get textContent() {
       return value.words + (value.heading ? speed : '');
     },
@@ -29243,6 +29244,8 @@ test('persisted repeated-paragraph comments retain their block across model spee
     trimSelectionEnd: (range: unknown) => range,
     view: { getSelection: () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => selectionRange }) },
     Node: { ELEMENT_NODE: 1 },
+    Element: { [Symbol.hasInstance]: (node: { nodeType?: number }) => node?.nodeType === 1 },
+    Text: { [Symbol.hasInstance]: (node: { nodeType?: number }) => node?.nodeType === 3 },
     options: {
       open: new Set(),
       save: noop,
@@ -29264,7 +29267,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
     unpaint: noop,
     el: () => ({ appendChild: noop }),
     lineMark: () => ({ dataset: {} }),
-    markBlock: (node: unknown) => marked.push(blocks.indexOf(node as (typeof blocks)[number]) - 2),
+    markBlock: ({ node }: { node: (typeof blocks)[number] }) => marked.push(blocks.indexOf(node) - 2),
   };
   const names = [
     'QUOTE_BLOCKS',
@@ -29278,9 +29281,11 @@ test('persisted repeated-paragraph comments retain their block across model spee
     'partOfNode',
     'partBlocks',
     'offsetOf',
+    'anchorOf',
     'selectionHere',
     'change',
     'write',
+    'quoteBlocks',
     'renderAnnotations',
   ];
   if (commentsSource.includes('const quoteContents =')) names.unshift('quoteContents');
@@ -29311,7 +29316,10 @@ test('persisted repeated-paragraph comments retain their block across model spee
     node: { data, length: data.length, textContent: data, parentElement: { closest: () => index === 1 } },
   }));
   const markCode = esbuild.transformSync(
-    'return (' + declarationSource(commentsSource, 'markBlock').replace(/^markBlock\s*=\s*/, '') + ');',
+    ['spansIn', 'markBlock']
+      .map((name) => `const ${declarationSource(commentsSource, name)};`)
+      .concat('return markBlock;')
+      .join('\n'),
     { loader: 'ts' },
   ).code;
   const mark = new Function('quoteSpan', 'withoutMarker', 'textRuns', 'wrapText', 'lineMark', markCode)(
@@ -29323,7 +29331,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
   );
   for (const offset of [undefined, 0]) {
     painted.length = 0;
-    mark(rowBlock, [{ id: 'old', quote: 'Read \u{1d11e} GPT tail', offset }], '', 0);
+    mark({ node: rowBlock, quote: '', offset: 0 }, [{ id: 'old', quote: 'Read \u{1d11e} GPT tail', offset }]);
     assert.equal(
       painted
         .sort((a, b) => a.from - b.from)
@@ -29402,7 +29410,9 @@ test('persisted repeated-paragraph comments retain their block across model spee
   }
   for (const offset of [undefined, 0]) {
     painted.length = 0;
-    mark(rowBlock, [{ id: 'new', quote: rowText, matchQuote: 'Read \u{1d11e} GPT tail', offset }], '', 0);
+    mark({ node: rowBlock, quote: '', offset: 0 }, [
+      { id: 'new', quote: rowText, matchQuote: 'Read \u{1d11e} GPT tail', offset },
+    ]);
     assert.equal(
       painted
         .sort((a, b) => a.from - b.from)
@@ -29412,7 +29422,9 @@ test('persisted repeated-paragraph comments retain their block across model spee
     );
   }
   painted.length = 0;
-  mark(rowBlock, [{ id: 'after-speed', quote: 'tail', matchQuote: 'tail', offset: 12 }], '', 0);
+  mark({ node: rowBlock, quote: '', offset: 0 }, [
+    { id: 'after-speed', quote: 'tail', matchQuote: 'tail', offset: 12 },
+  ]);
   assert.deepEqual(
     painted.map((span) => rowText.slice(span.from, span.to)),
     ['tail'],
@@ -29441,7 +29453,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
                 ? host
                 : null,
     };
-    const text = { nodeType: 3, parentElement: metadata };
+    const text = { nodeType: 3, parentElement: metadata, length: capturedSpeed.length };
     selectionRange = {
       commonAncestorContainer: text,
       startContainer: text,
@@ -29482,10 +29494,12 @@ test('persisted repeated-paragraph comments retain their block across model spee
           );
           painted.length = 0;
           tint(
-            { textContent: raw, querySelector: () => !!displayedSpeed, insertBefore: noop },
+            {
+              node: { textContent: raw, querySelector: () => !!displayedSpeed, insertBefore: noop },
+              quote: '',
+              offset: anchor.offset - head.lineStart,
+            },
             [{ ...restored[0], offset }],
-            '',
-            anchor.offset - head.lineStart,
           );
           assert.equal(
             painted
