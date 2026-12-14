@@ -18749,6 +18749,70 @@ test.skipIf(!zstdCompress)(
   },
 );
 
+test.skipIf(!zstdCompress)(
+  'a window that starts inside a canceled compaction recovers the turn before it',
+  async () => {
+    const pair = compressedRolloutPair();
+    const lines = [
+      {
+        timestamp: timestamp(50),
+        type: 'event_msg',
+        payload: {
+          type: 'task_started',
+          turn_id: 'canceled',
+          trace_id: '6172632d636d70740123456789abcdef',
+          model_context_window: 258400,
+        },
+      },
+      {
+        timestamp: timestamp(51),
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'developer',
+          content: [
+            { type: 'input_text', text: '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>' },
+          ],
+        },
+      },
+      {
+        timestamp: timestamp(51),
+        type: 'event_msg',
+        payload: { type: 'turn_aborted', turn_id: 'canceled', reason: 'interrupted' },
+      },
+    ].map((record) => JSON.stringify(record) + '\n');
+    const canceled = Buffer.from(lines.join(''));
+    fs.appendFileSync(pair.plain, canceled);
+    fs.appendFileSync(pair.compressed, zstdCompress!(canceled));
+    // The tail holds the abort and cuts the record of the start.
+    const tailBytes = Buffer.byteLength(lines.slice(1).join('')) + 16;
+    // The last answered turn, the canceled turn and the newline before them.
+    const budget =
+      pair.body.length - pair.body.lastIndexOf('\n', pair.body.lastIndexOf('"task_started"')) + canceled.length;
+    const worker = new ProgressiveWorker(source);
+    try {
+      for (const file of [pair.plain, pair.compressed]) {
+        const form = path.extname(file);
+        const window = windowOf(
+          await worker.run(
+            { kind: 'window', input: { ...pair.input(file), tailBytes } },
+            1,
+            new AbortController().signal,
+          ),
+        );
+        assert.deepEqual(
+          window.read.turns.map((turn) => [turn.promptId, turn.contextTokens, turn.contextWindow]),
+          [['turn-3', 3000, 258400]],
+          form,
+        );
+        assert.ok(window.readBytes <= budget, `${form}: the window read ${window.readBytes} of ${budget} bytes`);
+      }
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
 test.skipIf(!zstdCompress)('a skipped compressed record with usage sets the undercount mark', async () => {
   const pair = compressedRolloutPair((turn) =>
     turn === 2

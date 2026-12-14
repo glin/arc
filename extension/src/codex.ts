@@ -143,6 +143,7 @@ import {
 } from './parserstate';
 import { ARC_IDENTITY } from './identity';
 import { codexHome } from './agentpaths';
+import { isReaderCompactionTraceId } from './codexcompactiontrace';
 import { parseQuestionReply, type QuestionReply } from './codexreply';
 import { isCompressedRollout, isCompressedRolloutName } from './compressedrollouts';
 
@@ -1880,6 +1881,8 @@ export interface CodexUsageReducerState {
   pendingClaudeResults: Record<string, UsageEvent>;
   closedTurns: number;
   currentTurnDidSomething: boolean;
+  // Undefined while a turn that Arc started to compact the session holds no work. An interruption is not work there.
+  // Saved states carry the mark in this field because an earlier build rejects a ledger whose state has a new field.
   currentTurnDidOrdinaryWork?: boolean;
   currentTurnCompleted: boolean;
   // How many `compacted` records this rollout has held.
@@ -2752,7 +2755,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
     }
     beginCodexTurn(state, payload, record.sourceStart);
     state.currentTurnDidSomething = false;
-    state.currentTurnDidOrdinaryWork = false;
+    state.currentTurnDidOrdinaryWork = isReaderCompactionTraceId(payload.trace_id) ? undefined : false;
     state.currentTurnCompleted = false;
     // A copied or replayed turn is not a new last turn. Its start and end are left alone so
     // the most recent real turn keeps standing for the session's span.
@@ -2943,7 +2946,10 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
         state.currentTurnEndedAt = record.timestamp;
       }
     }
-    if (!state.currentTurnCopied && codexTurnRecordDidSomething(entry, state.agentPath)) {
+    if (
+      !state.currentTurnCopied &&
+      codexTurnRecordDidSomething(entry, state.agentPath, state.currentTurnDidOrdinaryWork === undefined)
+    ) {
       state.currentTurnDidSomething = true;
       state.currentTurnDidOrdinaryWork = true;
     }
@@ -3369,7 +3375,7 @@ export function createCodexUsageLineReducer(restored?: CodexUsageReducerState): 
         turnEfforts: JSON.parse(JSON.stringify(restored.turnEfforts ?? {})) as Record<string, string | null>,
         closedTurns: restored.closedTurns ?? 0,
         currentTurnDidSomething: restored.currentTurnDidSomething,
-        currentTurnDidOrdinaryWork: restored.currentTurnDidOrdinaryWork === true,
+        currentTurnDidOrdinaryWork: restored.currentTurnDidOrdinaryWork,
         currentTurnCompleted: restored.currentTurnCompleted,
         compactionCount: restored.compactionCount ?? 0,
         recentCompactions: (restored.recentCompactions ?? []).map((item) => ({ ...item })),
@@ -3836,6 +3842,7 @@ function subagentNotification(record: Entry): { id: string; status: ChildTermina
 
 export function codexOutcomeIn(lines: string[], agentPath: string | null): TurnOutcome | null {
   let current: (TurnOutcome & { worthDrawing: boolean }) | null = null;
+  let readerCompaction = false;
   let latestDrawable: TurnOutcome | null = null;
   const pendingExec = new Set<string>();
   const keepCurrent = () => {
@@ -3856,6 +3863,7 @@ export function codexOutcomeIn(lines: string[], agentPath: string | null): TurnO
     if (record.kind === 'task_started') {
       keepCurrent();
       pendingExec.clear();
+      readerCompaction = isReaderCompactionTraceId(record.payload.trace_id);
       current = {
         finished: false,
         error: false,
@@ -3935,7 +3943,7 @@ export function codexOutcomeIn(lines: string[], agentPath: string | null): TurnO
     }
     if (interruptedCodexTurn(record)) {
       current.interrupted = true;
-      current.worthDrawing = true;
+      if (!readerCompaction) current.worthDrawing = true;
     }
     if (record.kind === 'task_complete' || record.kind === 'turn_aborted' || record.kind === 'token_count') {
       current.endedAt = Math.max(current.endedAt, record.at);
@@ -6249,7 +6257,12 @@ function carriesAssistantUpdate(line: string): boolean {
 // Detect visible work without building a turn. Boundary readers and incremental indexes share this record-level rule.
 // Empty completed turns supply no unread card. Token usage alone does not establish visible work.
 // Completed commands rely on their preceding tool calls to establish work.
-function codexTurnRecordDidSomething(record: Entry, agentPath: string | null = null): boolean {
+// An interruption establishes work unless Arc started the turn to compact the session.
+function codexTurnRecordDidSomething(
+  record: Entry,
+  agentPath: string | null = null,
+  readerCompaction = false,
+): boolean {
   const asked = userMessage(record);
   if (asked !== null) {
     return Boolean(codexPrompt(asked));
@@ -6273,7 +6286,7 @@ function codexTurnRecordDidSomething(record: Entry, agentPath: string | null = n
   if (record.kind === 'task_complete') {
     return Boolean(str(record.payload.last_agent_message)) || failedCodexTurn(record);
   }
-  return interruptedCodexTurn(record);
+  return !readerCompaction && interruptedCodexTurn(record);
 }
 
 function codexCompactionTrigger(
@@ -6289,6 +6302,8 @@ function codexCompactionTrigger(
 
 interface CodexNewestBoundaryState {
   didSomething: boolean;
+  // The turn ended with an interruption. Its start, which a backward walk reads later, decides whether that is work.
+  interrupted: boolean;
   completed: boolean;
   agentPath: string | null;
 }
@@ -6302,14 +6317,17 @@ function visitCodexBoundary(state: CodexNewestBoundaryState, line: string): bool
     return false;
   }
   if (record.kind === 'task_started') {
-    const found = state.didSomething || !state.completed;
+    const stopped = state.interrupted && !isReaderCompactionTraceId(record.payload.trace_id);
+    const found = state.didSomething || stopped || !state.completed;
     state.didSomething = false;
+    state.interrupted = false;
     state.completed = false;
     return found;
   }
   if (record.kind === 'task_complete' || record.kind === 'turn_aborted') {
     state.completed = true;
-    state.didSomething = codexTurnRecordDidSomething(record, state.agentPath);
+    state.interrupted = interruptedCodexTurn(record);
+    state.didSomething = !state.interrupted && codexTurnRecordDidSomething(record, state.agentPath);
     return false;
   }
   if (codexTurnRecordDidSomething(record, state.agentPath)) {
@@ -6318,18 +6336,23 @@ function visitCodexBoundary(state: CodexNewestBoundaryState, line: string): bool
   return false;
 }
 
-function codexBoundaryState(lines: readonly string[], agentPath: string | null): CodexNewestBoundaryState {
-  const state = { didSomething: false, completed: false, agentPath };
+// Visit the lines newest first, so `state` describes the turn whose start lies before them.
+function visitCodexBoundaryLines(state: CodexNewestBoundaryState, lines: readonly string[]): CodexNewestBoundaryState {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     visitCodexBoundary(state, lines[i]);
   }
   return state;
 }
 
+function codexBoundaryState(lines: readonly string[], agentPath: string | null): CodexNewestBoundaryState {
+  return visitCodexBoundaryLines({ didSomething: false, interrupted: false, completed: false, agentPath }, lines);
+}
+
 export function codexTurnStartsIn(lines: string[], agentPath: string | null): number[] {
   const starts: number[] = [];
   // Hold the start until visible work arrives. Keep an unclosed start at the window's end.
   let open: number | null = null;
+  let readerCompaction = false;
   for (const line of lines) {
     if (line.length < 20 || !carriesRecord(line)) {
       continue;
@@ -6341,14 +6364,15 @@ export function codexTurnStartsIn(lines: string[], agentPath: string | null): nu
     if (record.kind === 'task_started') {
       // Drop unreadable timestamps. `stamp` returns zero, which would incorrectly place the turn before recorded work.
       open = record.at || null;
+      readerCompaction = isReaderCompactionTraceId(record.payload.trace_id);
       continue;
     }
     if (open === null) {
       continue;
     }
-    // Keep completions with visible work. Empty compaction completions do not establish a turn to draw.
+    // Keep endings with visible work. An empty or canceled compaction does not establish a turn to draw.
     if (record.kind === 'task_complete' || record.kind === 'turn_aborted') {
-      if (codexTurnRecordDidSomething(record, agentPath)) {
+      if (codexTurnRecordDidSomething(record, agentPath, readerCompaction)) {
         starts.push(open);
       }
       open = null;
@@ -6408,16 +6432,20 @@ export function discoverCodexNewestTurn(
   opaqueState: unknown,
   // `agentPath` gives the agent path of the opening record, which a compressed rollout reads from its body.
   options: BoundaryDiscoveryOptions & { agentPath?: string | null } = {},
+  // The lines after `cursor`, oldest first, that `opaqueState` does not describe.
+  newer: readonly string[] = [],
 ): Promise<BoundaryDiscovery> {
   const restored = opaqueState as Partial<CodexNewestBoundaryState> | undefined;
   const state: CodexNewestBoundaryState = {
     didSomething: restored?.didSomething === true,
+    interrupted: restored?.interrupted === true,
     completed: restored?.completed === true,
     agentPath:
       restored?.agentPath ??
       (options.agentPath !== undefined ? options.agentPath : readCodexSessionMeta(file)?.agentPath) ??
       null,
   };
+  visitCodexBoundaryLines(state, newer);
   return discoverBackwardBoundary(file, cursor, (line) => visitCodexBoundary(state, line.text), options);
 }
 
@@ -7545,7 +7573,6 @@ function reduceCodexSessionLine(
       break;
     }
     case 'turn_aborted': {
-      turn.interrupted = interruptedCodexTurn(record);
       turn.finished = false;
       // Without a completion summary, use the last recorded answer as the response.
       // `responseAnswerIndex` then excludes that answer from Activity.
@@ -7553,6 +7580,10 @@ function reduceCodexSessionLine(
       if (!turn.summary && lastAnswer) {
         turn.summary = lastAnswer.text;
       }
+      // A canceled compaction closes as an empty turn, so `closeCodexTurn` discards it.
+      turn.interrupted =
+        interruptedCodexTurn(record) &&
+        (state.usageState.currentTurnDidOrdinaryWork !== undefined || worthDrawing(turn));
       closeCodexTurn(state, opts.maxTurns ?? 40, at);
       break;
     }
@@ -8513,7 +8544,7 @@ function readCodexSessionLines(
 }
 
 // Draw a turn only when it contains a prompt, assignment, response, tool use, file change, update, error, or interruption.
-// Empty compaction and realtime turns create no card. Token usage alone does not qualify.
+// Empty compaction, canceled compaction, and realtime turns create no card. Token usage alone does not qualify.
 function worthDrawing(turn: Building): boolean {
   return (
     turn.prompt !== '' ||

@@ -2828,13 +2828,19 @@ async function execute(
         const discovered =
           session.agent === 'claude'
             ? await discoverClaudeNewestTurn(session.file, tail.cursor, { signal, chunkBytes: 256 * 1024 }, tail.lines)
-            : await discoverCodexNewestTurn(session.file, tail.cursor, undefined, {
-                signal,
-                chunkBytes: 256 * 1024,
-                ...(compressed
-                  ? { readRange: compressed.source.readRange, agentPath: compressed.opening?.agentPath ?? null }
-                  : {}),
-              });
+            : await discoverCodexNewestTurn(
+                session.file,
+                tail.cursor,
+                undefined,
+                {
+                  signal,
+                  chunkBytes: 256 * 1024,
+                  ...(compressed
+                    ? { readRange: compressed.source.readRange, agentPath: compressed.opening?.agentPath ?? null }
+                    : {}),
+                },
+                tail.lines,
+              );
         if (discovered.kind === 'cancelled' || discovered.kind === 'stale') {
           return { kind: 'stale', recoveryBytes };
         }

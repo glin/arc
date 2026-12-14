@@ -18,6 +18,8 @@ Cancel before the provider write withdraws the command. After the write, Claude 
 
 Codex matches the reader request's trace ID to the native turn's start in the rollout before sending `turn/interrupt`. Without that match, Arc withholds the interrupt. An attributed turn settles from its native ending even if the start reply times out. A start refusal with an attributed turn leaves the outcome unknown. If Codex reports installed replacement history, the compaction stands and the context meter refreshes. Otherwise an accepted interrupt and an interrupted ending settle the compaction as canceled.
 
+The trace ID of a reader request starts with a fixed prefix from [`codexcompactiontrace.ts`](../extension/src/codexcompactiontrace.ts), and Codex copies it to the turn's `task_started` record. A canceled compaction leaves no other record that identifies it. When a turn with that prefix is interrupted without other work, rollout readers draw no card and count no turn. The context meter keeps the earlier turn's context unless Codex installed replacement history. An interrupted turn without the prefix keeps its card and its count when the session owns the turn.
+
 The canceled card stays until the next turn or five idle minutes. A refused or unanswered interrupt shows an unknown outcome on the card. Arc sends the interrupt once.
 
 ## Recorded Codex compactions
