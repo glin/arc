@@ -9,6 +9,7 @@ import {
   streamCompressedRollout,
 } from '../../extension/src/compressedrollouts.ts';
 import { isTurnCardRead, turnKey } from '../../extension/src/domain/read.ts';
+import { statusOf, turnDelegationText } from '../../extension/src/domain/turn-status.ts';
 import {
   ForwardRecoveryLimit,
   frameRecovery,
@@ -28,7 +29,6 @@ import {
   revisionOf,
   type Turn,
 } from '../../extension/src/transcript.ts';
-import { statusOf, turnDelegationText } from '../../extension/src/turncard.ts';
 import { newestPerSession } from '../../extension/src/turnread.ts';
 
 interface UnreadTurn {
