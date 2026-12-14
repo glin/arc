@@ -10,6 +10,17 @@ The session list shows which sessions need attention. The timeline shows turns i
 
 Arc follows the author's workflow. The CLI status companion also works for teammates without an editor. The panel is where the reader reviews work and directs agents.
 
+## Example use cases
+
+These examples show how a reader uses Arc today. They change often, and none is a requirement.
+
+- Work directly in one session and review each turn.
+- Talk to one session that directs the others, and open a worker only when something looks wrong.
+- Return after some hours and see what finished and what needs an answer.
+- Ask an agent to find an earlier session or request.
+- See the commits a session made without reading each diff.
+- Check the remaining account usage before a large task.
+
 ## Simple and composable
 
 Arc must stay simple and composable within VS Code. It must fit existing tools without requiring a new workflow. Each feature must remain useful independently.
