@@ -160,6 +160,7 @@ test('response citation presses open external literal files without workspace or
   const outside = process.platform === 'win32' ? 'C:/Downloads' : '/Downloads';
   const uri = (file: string) => ({ scheme: 'file', fsPath: file, toString: () => `file://${file}` });
   const host = {
+    ViewColumn: { Beside: 99 },
     Uri: { file: uri, joinPath: (base: { fsPath: string }, file: string) => uri(path.join(base.fsPath, file)) },
     FileType: { Directory: 2, File: 1 },
     workspace: {
@@ -236,10 +237,19 @@ test('response citation presses open external literal files without workspace or
   for (const name of ['one%20.csv', 'one .csv', 'one#L10', 'one:10', 'Case.csv', 'case.csv', 'guide.md#appendix']) {
     const file = `${outside}/${name}`;
     await open(file, 2, true);
-    assert.deepEqual(opened.at(-1), { path: file, options: { selection: undefined, preview: true, viewColumn: 2 } });
+    assert.deepEqual(opened.at(-1), {
+      path: file,
+      options: { selection: undefined, preview: true, preserveFocus: false, viewColumn: 2 },
+    });
     assert.equal(checked.at(-1), file);
   }
   assert.equal(commands.length, 0);
+  const besideCitation = `${outside}/literal%20.uss`;
+  await open(besideCitation, host.ViewColumn.Beside, true);
+  assert.deepEqual(opened.at(-1), {
+    path: besideCitation,
+    options: { selection: undefined, preview: false, preserveFocus: true, viewColumn: host.ViewColumn.Beside },
+  });
   const literalOpens = opened.length;
   await open(`${outside}/file.csv`, 2);
   assert.equal(opened.length, literalOpens + 1);
@@ -1014,6 +1024,7 @@ test('clicked local links open outside workspace folders through their existing 
     const openErrors = new Map<string, unknown>();
     const textErrors = new Map<string, unknown>();
     const host = {
+      ViewColumn: { Beside: 99 },
       Uri: {
         file: uri,
         parse: (href: string) => href,
@@ -1430,6 +1441,14 @@ test('clicked local links open outside workspace folders through their existing 
       assert.equal(opened.at(-1)!.options.viewColumn, column);
       assert.deepEqual({ ...(opened.at(-1)!.options.selection as object) }, { from, start: 0, to, end: 0 });
     }
+    await open(text + '#L4-L7', host.ViewColumn.Beside);
+    assert.equal(opened.at(-1)!.file.fsPath, paths.normalize(text));
+    assert.deepEqual(opened.at(-1)!.options, {
+      selection: new host.Range(3, 0, 6, 0),
+      preview: false,
+      preserveFocus: true,
+      viewColumn: host.ViewColumn.Beside,
+    });
     existing.set(paths.normalize(parent), 1);
     await open('../Outside.ts', 2);
     assert.equal(opened.at(-1)!.file.fsPath, paths.normalize(parent));
@@ -21358,22 +21377,17 @@ test('the panel keeps no copy of asQuote, because nothing in it quotes a selecti
 });
 
 test('a diff opened from the panel names the group it lands in', () => {
-  // File and single-file diff commands name their target editor column.
+  // Single-file diff commands name their target editor column.
   sourceMatch(
     panelHostSource,
     /\{ viewColumn: column, preserveFocus: false \}/,
     'the single-file diff opens without naming a group, so it can split the reader editor',
   );
-  sourceMatch(
-    panelHostSource,
-    /'vscode\.open', vscode\.Uri\.file\(msg\.path\), \{ viewColumn: column \}/,
-    'opening a file without a pending diff does not name a group',
-  );
   // A modifier press requests the editor column beside the panel.
   sourceMatch(
     hostHandler('openFile'),
     /const column = msg\.beside \? vscode\.ViewColumn\.Beside : this\.column\(\);/,
-    'a modifier press no longer opens the file in a group of its own',
+    'a modifier press no longer opens the file to the side',
   );
   sourceMatch(
     cardRowsSource,
@@ -21638,6 +21652,12 @@ test('a file press retains the recorded change after its worktree directory is r
   fs.writeFileSync(file, 'before\n');
   await press();
   assert.deepEqual(calls.pop(), ['vscode.open', `file:${file}`, { viewColumn: 7 }]);
+  await press({ beside: true });
+  assert.deepEqual(calls.pop(), [
+    'vscode.open',
+    `file:${file}`,
+    { viewColumn: 99, preview: false, preserveFocus: true },
+  ]);
   fs.writeFileSync(file, 'after\n');
   await press();
   assert.deepEqual(calls.pop(), [
@@ -21646,6 +21666,14 @@ test('a file press retains the recorded change after its worktree directory is r
     `file:${file}`,
     'CLAUDE.md',
     { viewColumn: 7, preserveFocus: false },
+  ]);
+  await press({ beside: true });
+  assert.deepEqual(calls.pop(), [
+    'vscode.diff',
+    'baseline',
+    `file:${file}`,
+    'CLAUDE.md',
+    { viewColumn: 99, preserveFocus: false },
   ]);
   fs.unlinkSync(file);
   fs.rmdirSync(worktree);
@@ -27983,7 +28011,7 @@ test('local HTML and Markdown response links use their readers', () => {
   );
   sourceMatch(
     opener,
-    /showTextDocument\(uri, \{ selection, preview: true, viewColumn: column \}\)/,
+    /showTextDocument\(uri, \{\s*selection,\s*viewColumn: column,/,
     'a non-Markdown response link no longer opens in its requested editor group',
   );
 });
