@@ -6431,3 +6431,122 @@ test('response browser menus arm nested web and literal HTML links without inher
     await browser.close();
   }
 });
+
+// The counts that the page posted, after a closing page sends what it still held.
+async function usageCounts(page: Page): Promise<Record<string, number>> {
+  await page.evaluate(`window.dispatchEvent(new Event('pagehide'))`);
+  const counts: Record<string, number> = {};
+  const posted = (await page.evaluate(
+    `window.__posted.filter((m) => m.type === 'panelUsageMetrics').map((m) => m.counts)`,
+  )) as Record<string, number>[];
+  for (const one of posted) for (const [key, value] of Object.entries(one)) counts[key] = (counts[key] ?? 0) + value;
+  return counts;
+}
+
+const USAGE_PAGE = () =>
+  themed(pageHtml().replace('const SAVED_STATE = {};', 'const SAVED_STATE = {"usageMetrics":true};'));
+
+// The same one-run Activity breakdown that the panel shots draw, so the card shows a tool count.
+function withActivity(card: Record<string, unknown>): void {
+  Object.assign(card, {
+    activity: [
+      {
+        kind: 'run',
+        id: 'usage-run',
+        status: 'done',
+        count: 5,
+        failed: 0,
+        earlier: 0,
+        line: '5 tool calls',
+        code: '',
+        figure: '',
+        since: null,
+        title: '',
+        label: '5 tool calls',
+        mix: '5 run',
+        steps: [],
+      },
+    ],
+    activityCounts: [],
+    activityToolCategories: [{ key: 'commands', label: 'run', count: 5 }],
+    toolTally: [{ name: 'exec', count: 5, category: 'commands' }],
+  });
+}
+
+test('a session opened from the list and from a subagent row counts at its origin', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(USAGE_PAGE());
+    const payload = renderPayload() as Payload & { timelineLayout?: unknown };
+    payload.cards = [payload.cards[LONG_TURN_INDEX]];
+    // The one-column layout lists the subagent rows in the card body.
+    payload.timelineLayout = { cardLayout: 'one-column', promptPosition: 'above' };
+    await post(page, payload);
+    await page.locator('[data-control^="rail:"]:not([aria-current="true"])').first().click();
+    const card = page.locator('#list .turn').first();
+    await card.locator('.head').click();
+    await card.locator('.recordagents .agentrow .namelink').first().click();
+    const counts = await usageCounts(page);
+    assert.equal(counts['view:show=list-all'], 1, JSON.stringify(counts));
+    assert.equal(counts['view:show=subagent'], 1, JSON.stringify(counts));
+    assert.equal(counts['view:show=other'], undefined, JSON.stringify(counts));
+  } finally {
+    await browser.close();
+  }
+});
+
+test('reader toggles and popover openings count once across redraws', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(USAGE_PAGE());
+    const payload = renderPayload() as Payload & { timelineLayout?: unknown };
+    payload.cards = [payload.cards[LONG_TURN_INDEX]];
+    // The one-column layout lists the subagent rows in the card body.
+    payload.timelineLayout = { cardLayout: 'one-column', promptPosition: 'above' };
+    withActivity(payload.cards[0]);
+    await post(page, payload);
+    // Two presses of the turn head open and close the card once each.
+    await page.locator('.turn .head').click();
+    await page.locator('.turn .head').click();
+    // A redraw with a changed card, and one with the same card, count nothing.
+    payload.cards[0].summaryHtml = '<p>The response changed.</p>';
+    await post(page, payload);
+    await post(page, payload);
+    await page.locator('article.turn button.statchip[data-metric="cost"]').first().hover();
+    await page.waitForFunction(`!document.getElementById('chippop').hidden`);
+    payload.cards[0].summaryHtml = '<p>The response changed again.</p>';
+    await post(page, payload);
+    // Shift on the head opens the card through its bulk path, which is no press of the card's own toggle.
+    await page.keyboard.press('Escape');
+    await page.locator('.turn .head').click({ modifiers: ['Shift'] });
+    await page.evaluate(SETTLED);
+    assert.equal(await page.locator('.turn .head').getAttribute('aria-expanded'), 'true');
+    // The Activity tool count opens a popover of its own kind.
+    await page.locator('.turn .acttool').first().click();
+    await page.waitForFunction(`!document.getElementById('chippop').hidden`);
+    await page.keyboard.press('Escape');
+    // A figure of a subagent row in the open card opens a popover of its own metric.
+    const figure = page.locator('.turn .recordagents .agentrow .railstatchip.has-detail').first();
+    const metric = await figure.getAttribute('data-metric');
+    await figure.click();
+    await page.waitForFunction(`!document.getElementById('chippopnested').hidden`);
+    const counts = await usageCounts(page);
+    assert.equal(counts['view:card=expand'], 1, JSON.stringify(counts));
+    assert.equal(counts['view:card=collapse'], 1, JSON.stringify(counts));
+    assert.equal(counts['view:popover=tools'], 1, JSON.stringify(counts));
+    assert.equal(counts[`view:popover=${metric}`], metric === 'cost' ? 2 : 1, JSON.stringify(counts));
+    assert.equal(counts['view:popover=other'], undefined, JSON.stringify(counts));
+  } finally {
+    await browser.close();
+  }
+});

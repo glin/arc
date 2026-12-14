@@ -40,6 +40,14 @@ import type { UsageBar } from '../view/usage.ts';
 import type { ProjectSpend } from '../view/projectspend.ts';
 import { RAIL_SORTS, type RailSort } from '../domain/rail-sort.ts';
 import {
+  USAGE_IDLE_MS,
+  USAGE_SETTING_NAMES,
+  usageCategoryAccepted,
+  usageSettingAccepted,
+  type UsageFocusReport,
+  type UsageSettings,
+} from '../view/panel-usage-keys.ts';
+import {
   isCardLayout,
   isPromptPosition,
   type CardLayout,
@@ -496,7 +504,7 @@ export type PanelToHost =
   | { type: 'exportSession'; session: string }
   | { type: 'saveState'; state: unknown }
   // Panel usage metrics: the counts since the page last posted, and its committed queries in commit order.
-  | { type: 'panelUsageMetrics'; counts: Record<string, number>; queries: string[] }
+  | { type: 'panelUsageMetrics'; counts: Record<string, number>; queries: string[]; focus?: UsageFocusReport }
   | { type: 'search'; text: string; retained?: boolean }
   | { type: 'loadOlder'; session: string; token: string }
   | { type: 'openLink'; href: string; beside: boolean }
@@ -1093,17 +1101,52 @@ export const USAGE_MESSAGE_ENTRIES = 200;
 export const USAGE_NAME_LIMIT = 256;
 export const USAGE_COUNT_LIMIT = 1_000_000;
 
-// Count names start with `key:` or `view:`. Every count is a positive integer.
+// Count names start with `key:` or `view:`. A category name holds a value from its closed list. Every count is a positive integer.
 function usageCountEntries(raw: unknown): Record<string, number> | null {
   const entries = record(raw);
   if (!entries) return null;
   const pairs = Object.entries(entries);
   if (pairs.length > USAGE_MESSAGE_ENTRIES) return null;
   for (const [name, count] of pairs) {
-    if (name.length > USAGE_NAME_LIMIT || !/^(?:key|view):./.test(name)) return null;
+    if (name.length > USAGE_NAME_LIMIT || !/^(?:key|view):./.test(name) || !usageCategoryAccepted(name)) return null;
     if (!Number.isSafeInteger(count) || (count as number) < 1 || (count as number) > USAGE_COUNT_LIMIT) return null;
   }
   return Object.fromEntries(pairs) as Record<string, number>;
+}
+
+function exactKeys(value: Record<string, unknown>, names: readonly string[]): boolean {
+  const held = Object.keys(value).sort();
+  return held.length === names.length && [...names].sort().every((name, at) => name === held[at]);
+}
+
+function usageSettings(raw: unknown): UsageSettings | null {
+  const settings = record(raw);
+  if (!settings || !exactKeys(settings, USAGE_SETTING_NAMES)) return null;
+  return USAGE_SETTING_NAMES.every((name) => usageSettingAccepted(name, settings[name]))
+    ? (settings as unknown as UsageSettings)
+    : null;
+}
+
+// Focused session list use. Every field is a fixed shape, and the document identifier is bounded text.
+function usageFocus(raw: unknown): UsageFocusReport | null {
+  const focus = record(raw);
+  if (!focus) return null;
+  const names = ['active', 'document', 'filter', 'idle'];
+  if (!exactKeys(focus, focus.settings === undefined ? names : [...names, 'settings'])) return null;
+  const { active, document, filter, idle } = focus;
+  if (typeof active !== 'boolean' || typeof document !== 'string' || !document || document.length > USAGE_NAME_LIMIT)
+    return null;
+  if (!usageSettingAccepted('filter', filter)) return null;
+  if (!Number.isSafeInteger(idle) || (idle as number) < 0 || (idle as number) > USAGE_IDLE_MS) return null;
+  const settings = focus.settings === undefined ? undefined : usageSettings(focus.settings);
+  if (settings === null) return null;
+  return {
+    active,
+    document,
+    filter: filter as UsageFocusReport['filter'],
+    idle: idle as number,
+    ...(settings ? { settings } : {}),
+  };
 }
 
 // Committed queries, in commit order. Query text is free, but never empty.
@@ -1463,10 +1506,13 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       // normalizePanelState accepts unknown state values.
       return { type: 'saveState', state: m.state };
     case 'panelUsageMetrics': {
-      if (Object.keys(m).sort().join(',') !== 'counts,queries,type') return null;
+      if (!exactKeys(m, m.focus === undefined ? ['counts', 'queries', 'type'] : ['counts', 'focus', 'queries', 'type']))
+        return null;
       const counts = usageCountEntries(m.counts);
       const queries = usageQueries(m.queries);
-      return counts && queries ? { type: 'panelUsageMetrics', counts, queries } : null;
+      const focus = m.focus === undefined ? undefined : usageFocus(m.focus);
+      if (!counts || !queries || focus === null) return null;
+      return { type: 'panelUsageMetrics', counts, queries, ...(focus ? { focus } : {}) };
     }
     case 'search':
       return { type: 'search', text: textOr(m.text, ''), ...(m.retained === true ? { retained: true } : {}) };

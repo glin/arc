@@ -7,6 +7,14 @@
 // A panel handler must cancel in the capture phase or at the document, never in a window bubble listener.
 
 import { USAGE_MESSAGE_ENTRIES, type PanelToHost } from './protocol.ts';
+import {
+  USAGE_IDLE_MS,
+  USAGE_SHOW_SOURCES,
+  usageCategoryAccepted,
+  type UsageFilter,
+  type UsageFocusReport,
+  type UsageSettings,
+} from '../view/panel-usage-keys.ts';
 
 export const USAGE_POST_MS = 5_000;
 
@@ -23,6 +31,35 @@ export interface PageUsageMetrics {
   keyAtDocument(event: ChordEvent): void;
   // Posts what has not been posted yet.
   flush(): void;
+  // The part of the panel that decides whether the reader is using the session list changed. Focused time counts
+  // only while the session list is shown, the page is visible and in focus, and the host shows the panel.
+  state(change: Partial<UsageEligibility>): void;
+  // The session list's category changed.
+  filter(value: UsageFilter): void;
+  // Registers the reader of the settings that the host samples once a day.
+  settingsFrom(read: () => UsageSettings): void;
+  // A trusted key, pointer press, or wheel turn reached the page.
+  activity(): void;
+  // Names the origin of the next `showSession` message, one of USAGE_SHOW_SOURCES. `list` names the current filter.
+  showFrom(source: string): void;
+  // Counts each outgoing request to open a session, `showSession` or `showReaderParent`, at its origin.
+  outgoing(message: PanelToHost): void;
+  // The page is closing. It reports that it no longer uses the session list.
+  end(): void;
+}
+
+export interface UsageEligibility {
+  list: boolean;
+  visible: boolean;
+  focus: boolean;
+  // The host shows the panel.
+  hostShown: boolean;
+}
+
+// The page's own document identifier and clock, which focused time needs.
+export interface UsageFocusOptions {
+  document(): string;
+  now(): number;
 }
 
 export interface UsageMetricsTimers {
@@ -65,6 +102,7 @@ export function chordName(event: Omit<ChordEvent, 'defaultPrevented' | 'isCompos
 export function createPageUsageMetrics(
   post: (message: PanelToHost) => void,
   timers: UsageMetricsTimers,
+  focusOptions?: UsageFocusOptions,
 ): PageUsageMetrics {
   let counts = new Map<string, number>();
   let queries: string[] = [];
@@ -83,17 +121,46 @@ export function createPageUsageMetrics(
     const chord = chordName(event);
     if (chord) counts.set(`key:${chord}`, (counts.get(`key:${chord}`) ?? 0) + 1);
   };
+  const clock = focusOptions?.now ?? Date.now;
+  const eligibility: UsageEligibility = { list: false, visible: false, focus: false, hostShown: true };
+  let closed = false;
+  let currentFilter: UsageFilter = 'all';
+  let readSettings: (() => UsageSettings) | null = null;
+  let lastActivity: number | null = null;
+  // The activity time that the last post carried, and whether the host may still be counting from it.
+  let postedActivity: number | null = null;
+  let focusChanged = false;
+  let pendingShow: string | null = null;
+  const eligible = () =>
+    !closed && eligibility.list && eligibility.visible && eligibility.focus && eligibility.hostShown;
+  const focusReport = (): UsageFocusReport | null => {
+    if (!focusOptions) return null;
+    const active = eligible();
+    if (!focusChanged && !(active && lastActivity !== null && lastActivity !== postedActivity)) return null;
+    focusChanged = false;
+    postedActivity = lastActivity;
+    const idle = lastActivity === null ? USAGE_IDLE_MS : Math.min(USAGE_IDLE_MS, Math.max(0, clock() - lastActivity));
+    return {
+      document: focusOptions.document(),
+      active,
+      filter: currentFilter,
+      idle,
+      ...(active && idle < USAGE_IDLE_MS && readSettings ? { settings: readSettings() } : {}),
+    };
+  };
   const flush = () => {
     if (timer !== null) {
       timers.clearTimeout(timer);
       timer = null;
     }
     settle();
-    if (!counts.size && !queries.length) return;
+    const focus = focusReport();
+    if (!counts.size && !queries.length && !focus) return;
     const message: PanelToHost = {
       type: 'panelUsageMetrics',
       counts: Object.fromEntries(counts),
       queries,
+      ...(focus ? { focus } : {}),
     };
     counts = new Map();
     queries = [];
@@ -105,6 +172,7 @@ export function createPageUsageMetrics(
     else if (timer === null) timer = timers.setTimeout(flush, USAGE_POST_MS);
   };
   const countKey = (key: string) => {
+    if (!usageCategoryAccepted(key)) return;
     counts.set(key, (counts.get(key) ?? 0) + 1);
     schedule(counts.size);
   };
@@ -128,6 +196,50 @@ export function createPageUsageMetrics(
       schedule(queries.length);
     },
     flush,
+    state(change) {
+      const before = eligible();
+      Object.assign(eligibility, change);
+      if (eligible() !== before) {
+        focusChanged = true;
+        flush();
+      }
+    },
+    filter(value) {
+      if (value === currentFilter) return;
+      currentFilter = value;
+      focusChanged = true;
+      if (eligible()) flush();
+    },
+    settingsFrom(read) {
+      readSettings = read;
+    },
+    activity() {
+      if (!focusOptions) return;
+      const now = clock();
+      lastActivity = now;
+      if (!eligible()) return;
+      // The host stops counting 120 seconds after the activity it last heard of, so the first activity after that
+      // reaches it at once. Other activity rides the next scheduled post.
+      if (postedActivity === null || now - postedActivity >= USAGE_IDLE_MS) {
+        focusChanged = true;
+        flush();
+      } else if (timer === null) timer = timers.setTimeout(flush, USAGE_POST_MS);
+    },
+    showFrom(source) {
+      const named = source === 'list' ? `list-${currentFilter}` : source;
+      pendingShow = (USAGE_SHOW_SOURCES as readonly string[]).includes(named) ? named : null;
+    },
+    outgoing(message) {
+      if (message.type !== 'showSession' && message.type !== 'showReaderParent') return;
+      const source = message.type === 'showSession' && message.responseLink ? 'response' : (pendingShow ?? 'other');
+      pendingShow = null;
+      countKey(`view:show=${source}`);
+    },
+    end() {
+      closed = true;
+      focusChanged = true;
+      flush();
+    },
   };
 }
 
@@ -139,19 +251,39 @@ export function startPageUsageMetrics(
   timers: UsageMetricsTimers,
   onWindow: (type: string, listener: (event: unknown) => void, capture: boolean) => void,
   documentKeydown: DocumentKeydown,
+  focusPorts?: UsageFocusPorts,
 ): PageUsageMetrics | undefined {
   if (!enabled) return undefined;
-  const metrics = createPageUsageMetrics(post, timers);
+  const metrics = createPageUsageMetrics(post, timers, focusPorts);
   const atDocument = (event: unknown) => metrics.keyAtDocument(event as ChordEvent);
+  // Only an event that the reader made counts as activity, so a script cannot keep the interval running.
+  const trusted = (event: unknown) => (event as { isTrusted?: boolean }).isTrusted === true;
   onWindow(
     'keydown',
     (event) => {
       metrics.key(event as ChordEvent);
+      if (trusted(event)) metrics.activity();
       // Adding the listener again during the capture phase makes it the document's last listener for this key.
       documentKeydown.removeEventListener('keydown', atDocument);
       documentKeydown.addEventListener('keydown', atDocument);
     },
     true,
   );
+  if (focusPorts) {
+    metrics.state({ visible: focusPorts.visible(), focus: focusPorts.focused() });
+    onWindow('focus', () => metrics.state({ focus: true }), false);
+    onWindow('blur', () => metrics.state({ focus: false }), false);
+    focusPorts.onVisibility(() => metrics.state({ visible: focusPorts.visible() }));
+    for (const type of ['pointerdown', 'wheel']) {
+      onWindow(type, (event) => trusted(event) && metrics.activity(), true);
+    }
+  }
   return metrics;
+}
+
+// What the page offers to focused time: its document identifier and clock, and what it can read of its own visibility.
+export interface UsageFocusPorts extends UsageFocusOptions {
+  visible(): boolean;
+  focused(): boolean;
+  onVisibility(listener: () => void): void;
 }
