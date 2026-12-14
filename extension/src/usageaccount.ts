@@ -52,6 +52,7 @@ export function usageIdentityHash(value: string | string[]): string {
 export interface UsageAccount {
   folder: string;
   key: string | null;
+  configPath?: string;
 }
 
 export interface AccountUsageRead {

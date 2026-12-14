@@ -1,3 +1,4 @@
+import { UsageLoginChecks, UsagePublication } from './usagewindow';
 import { linkBrowserKind, parseLinkDestination } from './domain/link-path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { execFile } from 'node:child_process';
@@ -2445,7 +2446,14 @@ import {
   renameAgentSession,
 } from './agenthost.ts';
 import { hostedPanelLink } from './hostedpanel.ts';
-import { USAGE_AGENT_ORDER, UsageBook, usageBar, withClaudeProfile, limitReading } from './usageview.ts';
+import {
+  USAGE_AGENT_ORDER,
+  UsageBook,
+  UsageResetTimer,
+  usageBar,
+  withClaudeProfile,
+  limitReading,
+} from './usageview.ts';
 import type { UsageReading } from './agentwire';
 import { usageAccountKey, type UsageAccount } from './usageaccount.ts';
 import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
@@ -18605,7 +18613,7 @@ test('archive and turn-end wiring reaches the process lifecycle owner', () => {
     /if \(hiddenChanged\) \{ this\.onArchivedSessionsChange\?\.\(this\.hidden\); \}/,
     'an archive change does not reach the lifecycle owner',
   );
-  const forgetAt = panelHostSource.indexOf('public async forgetState(): Promise<void>');
+  const forgetAt = panelHostSource.indexOf('public async forgetState(): Promise<boolean>');
   const forget = memberFrom(panelHostSource, forgetAt);
   sourceMatch(
     forget,
@@ -19099,7 +19107,7 @@ function catalogRefreshFixture(
   const note = book.note.bind(book);
   book.note = (agent, reading, source) => {
     readingTimes.set(agent, Date.now());
-    note(agent, reading, source);
+    return note(agent, reading, source);
   };
   const usageResults: Array<{ agent: string; phase: string }> = [];
   const refreshStates: import('./view/usage').UsageRefresh[] = [];
@@ -19175,6 +19183,8 @@ function catalogRefreshFixture(
     context: { subscriptions: [] },
     fs: watchers.fileSystem,
     usageGate: { refresh: async () => {} },
+    usageLogin: new UsageLoginChecks(),
+    sharedUsageWindow: undefined,
     usageReads,
     host: {
       get: (key: string) => ({ usageSource: sourceOf(key), usageAccount: accountFor(control.agent, key) }),
@@ -19274,7 +19284,7 @@ function catalogRefreshFixture(
     readMcpFrom: async () => {},
   };
   const code = esbuild.transformSync(
-    `let codexLoginRevision = 0;\n${statements.join('\n')}\n${usageWatcherSource(source)}\nreturn { askAgent, readFrom, refreshUsage };`,
+    `${statements.join('\n')}\n${usageWatcherSource(source)}\nreturn { askAgent, readFrom, refreshUsage };`,
     {
       loader: 'ts',
     },
@@ -19638,32 +19648,14 @@ test('Bedrock removal publishes and persists only the retained Claude reading', 
   book.note('codex', { ...reading, plan: 'plus' });
   const revision = book.beginDiscovery('codex', 1);
   book.resolveDiscovery('codex', 1, revision, false);
-  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const statements = ['const saveUsage =', 'const publishUsage ='].map((needle) =>
-    statementFrom(source, source.indexOf(needle)),
-  );
   const saved: unknown[] = [];
   const posted: unknown[] = [];
-  const code = esbuild.transformSync(statements.join('\n') + '\nreturn publishUsage;', { loader: 'ts' }).code;
-  const publish = new Function(
-    'usage',
-    'panel',
-    'scheduleUsageReset',
-    'usageWrites',
-    'context',
-    'USAGE_KEY',
-    'usageGate',
-    code,
-  )(
+  new UsagePublication(
     book,
-    {},
-    () => {},
-    { write: (write: () => unknown) => Promise.resolve(write()) },
-    { workspaceState: { update: (_key: string, value: unknown) => saved.push(value) } },
-    'usage',
-    { publish: () => posted.push(book.usages()) },
-  );
-  publish();
+    new UsageResetTimer(),
+    () => posted.push(book.usages()),
+    (snapshot) => saved.push(snapshot),
+  ).publish();
   assert.deepEqual(posted, [book.usages()]);
   assert.deepEqual(saved, [[{ ...book.usages()[0], accountKey: catalogUsageKeys.claude }]]);
   assert.deepEqual(
@@ -20046,7 +20038,7 @@ function claudeUsageActivation(files: ClaudeProfileFiles, usage: UsageBook) {
   const posted: ReturnType<typeof usageBar>[] = [];
   const code = esbuild.transformSync(
     block +
-      '\nlet codexLoginRevision = 0;\n' +
+      '\n' +
       usageWatcherSource(source) +
       '\nreturn { publishUsage, usageGate, rateLimit: (event) => { const agent = "claude"; const usageSource = 1; ' +
       event +
@@ -20063,8 +20055,11 @@ function claudeUsageActivation(files: ClaudeProfileFiles, usage: UsageBook) {
     withClaudeProfile,
     limitReading,
     usage,
+    usageLogin: new UsageLoginChecks(),
+    sharedUsageWindow: undefined,
     usageReads: { admitted() {} },
     panel: { setUsage: (readings: ReturnType<UsageBook['usages']>) => posted.push(usageBar(readings, Date.now())) },
+    UsagePublication,
     usageResetTimer: { schedule() {} },
     usageWrites: { write: (write: () => unknown) => write() },
     context: {
@@ -20334,9 +20329,10 @@ test('startup posts no Claude heading from the fallback plan name while the prof
   const start = source.indexOf("let claudeTier = '';");
   const end = source.indexOf('context.subscriptions.push(usageResetTimer);');
   assert.ok(start > 0 && end > start, 'the activation usage block moved');
-  const code = esbuild.transformSync(source.slice(start, end) + '\nreturn { publishUsage, usageGate };', {
-    loader: 'ts',
-  }).code;
+  const code = esbuild.transformSync(
+    `let sharedUsageWindow;\n${source.slice(start, end)}\nreturn { publishUsage, usageGate };`,
+    { loader: 'ts' },
+  ).code;
   const activate = (provider: PanelProviderType, files: ClaudeProfileFiles, usageBook: { usages: () => unknown[] }) => {
     let resetCallback = () => {};
     const publish = new Function(
@@ -20347,6 +20343,7 @@ test('startup posts no Claude heading from the fallback plan name while the prof
       'process',
       'panel',
       'usage',
+      'UsagePublication',
       'usageResetTimer',
       'usageWrites',
       'context',
@@ -20370,6 +20367,7 @@ test('startup posts no Claude heading from the fallback plan name while the prof
         nextReset: () => now + 1000,
         snapshot: () => [],
       },
+      UsagePublication,
       { schedule: (_next: number, _now: number, callback: () => void) => (resetCallback = callback) },
       { write: () => Promise.resolve() },
       { subscriptions: [], workspaceState: { update: () => undefined } },
@@ -51344,7 +51342,7 @@ test('panel opening and configuration refresh never offer global hooks while exp
   const state = statementFrom(source, source.indexOf('panel.setWindowStateHandler('));
   const refresh = statementFrom(source, source.indexOf('const refreshSnapshots ='));
   const compiled = esbuild.transformSync(
-    `let privatePreparation, invalidatePreparedDefaults, snapshotPanelOpened = true;
+    `let privatePreparation, invalidatePreparedDefaults, snapshotPanelOpened = true, usagePanelVisible, sharedUsageWindow;
     const releaseCollection = { collect() {} };
     ${state}
     ${refresh}

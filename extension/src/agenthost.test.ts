@@ -10301,7 +10301,8 @@ function idleMcpDiscovery(
     process: { env: {} },
     usageConfig: () => ({ folder: account.folder }),
     usageConfigs: { claude: { folder: account.folder }, codex: { folder: account.folder } },
-    codexLoginRevision: 0,
+    usageLogin: { revision: () => 0 },
+    sharedUsageWindow: undefined,
     finishUsageRead: () => publications.push('usage'),
     discoverCommands: async (...args: unknown[]) => {
       commandReads.push(args);

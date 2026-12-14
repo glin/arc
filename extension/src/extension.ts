@@ -129,6 +129,8 @@ import {
 import { usageConfig, type AccountUsageRead, type UsageAccount } from './usageaccount';
 import { ClaudeProfileReader, gateUsageOnClaudeTier } from './claudeprofile';
 import { UsageRecorder, USAGE_STORE_DIRECTORY } from './usagerecord';
+import { SharedUsageFile } from './usageshared';
+import { SharedUsageWindow, UsageLoginChecks, UsagePublication } from './usagewindow';
 import { sameSkillList, withDirectorySkills } from './domain/claude-skills';
 import { normalizeWorkspace } from './projectspend';
 import { comparableFolder, ConfigWatches, defaultsKey, defaultsKeyParts } from './configwatch';
@@ -177,6 +179,7 @@ const CLIENT_INFO = { name: 'arc', title: 'Arc', version: EXTENSION_VERSION };
 const usageWrites = new UsageWriteQueue();
 const sessionSettingsWrites = new UsageWriteQueue();
 let usageRecorder: UsageRecorder | null = null;
+let stopSharedUsage: (() => Promise<void>) | undefined;
 let windowChannel: WindowChannel | null = null;
 let snapshotSetup: ClaudePluginOffer | undefined;
 let panelProvider: PanelProvider | null = null;
@@ -321,7 +324,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   panelProvider = panel;
   const questionEvidence = new QuestionEvidenceReader();
   channel?.setRequestHandler((request) => panel.handleSessionRequest(request));
+  let sharedUsageWindow: SharedUsageWindow | undefined;
+  let usagePanelVisible = false;
   panel.setWindowStateHandler((state) => {
+    usagePanelVisible = state.panelVisible;
+    sharedUsageWindow?.visibility(usagePanelVisible);
     void channel?.update(state).catch(() => {
       void channel?.dispose();
     });
@@ -427,12 +434,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     claude: usageConfig('claude', usageCwd, process.env),
     codex: usageConfig('codex', usageCwd, process.env),
   };
+  const usageLogin = new UsageLoginChecks();
   const usage = new UsageBook(
     context.workspaceState.get<SavedAgentUsage[]>(USAGE_KEY) ?? [],
     (agent, reading) => recorder.record(agent, reading),
     { claude: usageConfigs.claude.folder, codex: usageConfigs.codex.folder },
+    (figures, account) => sharedUsageWindow?.write(figures, account),
+    context.workspaceState.get<number>(STORED_STATE_KEYS.usageResetAt),
   );
-  let codexLoginRevision = 0;
   const usageReads = new UsageReadQueue(
     (state) => panel.setUsageRefresh(state),
     (agent) => usage.excluded(agent),
@@ -460,17 +469,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let showClaudeHeading = false;
   let sawClaudeLogin = false;
   let claudeUsageEvents = Promise.resolve();
-  const saveUsage = () => {
-    const snapshot = usage.snapshot();
-    void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
-  };
-  const scheduleUsageReset = () => {
-    const next = usage.nextReset(Date.now());
-    usageResetTimer.schedule(next, Date.now(), () => {
-      usageGate.publish();
-      scheduleUsageReset();
-    });
-  };
   const usageGate = gateUsageOnClaudeTier(
     new ClaudeProfileReader(),
     usageConfigs.claude.file,
@@ -482,34 +480,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const tierChanged = claudeTier !== tier;
       claudeTier = tier;
       if (changed) {
-        scheduleUsageReset();
-        saveUsage();
+        usagePublication.schedule();
+        usagePublication.save();
+        sharedUsageWindow?.panelFocus();
       }
       return changed || tierChanged;
     },
     () => panel.setUsage(withClaudeProfile(usage.usages(), claudeTier, showClaudeHeading)),
   );
   context.subscriptions.push(usageGate);
-  const publishUsage = () => {
-    usageGate.publish();
-    scheduleUsageReset();
-    saveUsage();
-  };
-  scheduleUsageReset();
+  const usagePublication = new UsagePublication(
+    usage,
+    usageResetTimer,
+    () => usageGate.publish(),
+    (snapshot) => {
+      void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, snapshot));
+    },
+  );
+  const publishUsage = () => usagePublication.publish();
+  usagePublication.schedule();
   context.subscriptions.push(usageResetTimer);
-  // Clear retained usage after the panel clears its own saved state.
   reg(
     'arc.resetPanelState',
     () =>
-      void (async () => {
-        await panel.forgetState();
-        usage.clear();
-        showClaudeHeading = false;
-        usageResetTimer.dispose();
-        panel.setUsage([]);
-        void usageWrites.write(() => context.workspaceState.update(USAGE_KEY, undefined));
-        await usageWrites.drain();
-      })(),
+      void usagePublication.reset(
+        () => panel.forgetState(),
+        (resetAt) => {
+          showClaudeHeading = false;
+          panel.setUsage([]);
+          return usageWrites.write(async () => {
+            await context.workspaceState.update(STORED_STATE_KEYS.usageResetAt, resetAt);
+            await context.workspaceState.update(USAGE_KEY, undefined);
+          });
+        },
+      ),
   );
   const publishMcp = () => panel.setMcpServers(mcp.lists());
   const noteMcp = (owner: string, servers: McpServer[], revision: number, generation: number): boolean =>
@@ -1573,8 +1577,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       if (!usageReads.current(session.agent, attempt)) return;
       const { agent, usageSource: source } = session;
-      const revisionAtStart = codexLoginRevision;
-      const currentLogin = () => agent !== 'codex' || revisionAtStart === codexLoginRevision;
+      const revisionAtStart = usageLogin.revision('codex');
+      const currentLogin = () => agent !== 'codex' || revisionAtStart === usageLogin.revision('codex');
       let usageFailure = '';
       const readAccount = async () => {
         if (agent === 'claude') await usageGate.refresh();
@@ -1789,7 +1793,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void discoverCommands(agent, commandCwd, false, mcpOwner ?? `workspace:${agent}`);
     const requestedMcpRevision = mcpOwner ? mcp.revision(mcpOwner) : 0;
     const requestedMcpGeneration = mcpSurfaceGeneration;
-    if (agent === 'codex' && (loginRead === undefined || loginRead === codexLoginRevision)) {
+    if (agent === 'codex' && (loginRead === undefined || loginRead === usageLogin.revision('codex'))) {
       // An attached Codex child can answer during a turn or while an account read waits.
       const live = host.states().filter((state) => state.agent === 'codex' && !state.exited);
       const target = liveMcpTarget(live, mcpOwner, draftMcpKeys);
@@ -1808,8 +1812,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       agent,
       force,
       async (force, operation) => {
-        if (loginRead !== undefined && loginRead !== codexLoginRevision) return;
-        const revisionAtStart = codexLoginRevision;
+        if (loginRead !== undefined && loginRead !== usageLogin.revision('codex')) return;
+        const revisionAtStart = usageLogin.revision('codex');
         const identifyCodex =
           agent === 'codex' && (loginRead !== undefined || (!usage.accountKey(agent) && !usage.excluded(agent)));
         const cwd = identifyCodex ? (workspaceCwd() ?? usageCwd) : (mcpCwd ?? workspaceCwd());
@@ -1933,7 +1937,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             spawner,
             undefined,
             async (reading, failure, account) => {
-              if (agent === 'codex' && revisionAtStart !== codexLoginRevision) {
+              if (agent === 'codex' && revisionAtStart !== usageLogin.revision('codex')) {
                 usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
                 return;
               }
@@ -1944,7 +1948,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               source = discoveredSource;
               if (
                 agent === 'codex' &&
-                (revisionAtStart !== codexLoginRevision ||
+                (revisionAtStart !== usageLogin.revision('codex') ||
                   (!usage.matchesFolder(agent, account) && !usage.matchesAccount(agent, account)))
               ) {
                 usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
@@ -1965,6 +1969,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 usage.matchesFolder(agent, account) &&
                 usage.setAccount(agent, supported ? account.key : null);
               if (accountChanged) {
+                sharedUsageWindow?.panelFocus();
                 revision = usage.beginDiscovery(agent, source);
                 usage.resolveDiscovery(agent, source, revision, supported);
               }
@@ -2006,7 +2011,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
           if (agent === 'claude') await usageGate.refresh();
           if (
-            agent === 'claude' ? usage.accountKey(agent) === claudeKeyAtStart : revisionAtStart === codexLoginRevision
+            agent === 'claude'
+              ? usage.accountKey(agent) === claudeKeyAtStart
+              : revisionAtStart === usageLogin.revision('codex')
           )
             usage.noteSilent(agent);
           models.noteSilent(agent);
@@ -2025,12 +2032,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   };
 
-  const claudeLoginChanged = () => void usageGate.refresh(true);
+  const sharedWindow = new SharedUsageWindow(new SharedUsageFile(arcHome()), usage, {
+    configs: {
+      claude: usageConfigs.claude.override ?? usageConfigs.claude.folder,
+      codex: usageConfigs.codex.override ?? usageConfigs.codex.folder,
+    },
+    login: usageLogin,
+    publication: usagePublication,
+    queue: usageReads,
+    codex: { plan: () => idlePlanFor('codex', usageCwd), spawner },
+  });
+  sharedUsageWindow = sharedWindow;
+  stopSharedUsage = () => sharedWindow.closed();
+  panel.onUsagePanelFocus = () => sharedWindow.panelFocus();
+  context.subscriptions.push(
+    sharedWindow,
+    vscode.window.onDidChangeWindowState(({ focused }) => sharedWindow.focus(focused)),
+  );
+  sharedWindow.focus(vscode.window.state.focused);
+  sharedWindow.visibility(usagePanelVisible);
+
+  const claudeLoginChanged = () => void usageLogin.run('claude', () => usageGate.refresh(true));
   const codexLoginChanged = () => {
-    const revision = ++codexLoginRevision;
     usage.resetDiscovery('codex');
-    if (!usage.accountKey('codex') && !usage.usages().some(({ agent }) => agent === 'codex')) return;
-    void askAgent('codex', false, undefined, undefined, undefined, undefined, revision).catch(() => undefined);
+    void usageLogin.run('codex', async (revision) => {
+      if (usage.accountKey('codex') || usage.currentUsage('codex')) {
+        await askAgent('codex', false, undefined, undefined, undefined, undefined, revision);
+      }
+    });
   };
   for (const [file, changed] of [
     [usageConfigs.claude.file, claudeLoginChanged],
@@ -3305,6 +3334,7 @@ export function deactivate(): Thenable<void> {
   const recording = usageRecorder?.dispose();
   return Promise.all([
     recording,
+    stopSharedUsage?.(),
     snapshotSetup?.dispose(),
     windowChannel?.dispose(),
     usageWrites.drain(),

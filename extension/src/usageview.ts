@@ -26,6 +26,11 @@ export const USAGE_AGENT_ORDER: readonly string[] = ['claude', 'codex'];
 
 // Maximum reading age before the usage bar displays its age.
 export const USAGE_FRESH_MS = 120_000;
+const USAGE_CLOCK_TOLERANCE_MS = 5_000;
+
+export function validUsageTime(at: number, now: number): boolean {
+  return Number.isFinite(at) && at <= now + USAGE_CLOCK_TOLERANCE_MS;
+}
 export const MAX_USAGE_RESET_DELAY_MS = 2_147_000_000;
 
 export function usageResetDelay(atSeconds: number, now: number): number {
@@ -33,12 +38,12 @@ export function usageResetDelay(atSeconds: number, now: number): number {
 }
 
 export interface UsageTimerHost {
-  set(callback: () => void, delay: number): unknown;
+  set(callback: () => void | Promise<void>, delay: number): unknown;
   clear(timer: unknown): void;
 }
 
-const USAGE_TIMER_HOST: UsageTimerHost = {
-  set: (callback, delay) => setTimeout(callback, delay),
+export const USAGE_TIMER_HOST: UsageTimerHost = {
+  set: (callback, delay) => setTimeout(() => void callback(), delay),
   clear: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
 
@@ -104,9 +109,12 @@ export interface AgentUsage {
   windows: WindowReading[];
   spend: SpendReading | null;
   creditResetsAtSeconds?: number | null;
+  creditReadAt?: number;
   // The last requested answer, including one that confirmed there was no cap or window.
   // Partial mid-turn events do not move it.
   checkedAt: number | null;
+  // A complete answer with rate windows can remove unscoped event limits.
+  limitsCheckedAt?: number;
   profileTier?: string;
 }
 
@@ -296,33 +304,117 @@ function countdown(away: number): string {
   return length ? `in ${length}` : 'in less than a minute';
 }
 
-// Combine one agent's readings. Complete readings with rate windows replace account-wide limits.
-// Keep model-scoped live-event windows because account responses omit some models. Cap-only responses keep live windows because they contain no rate clocks.
-// Partial mid-turn events update their named limit and keep the others.
-// Retain the plan name from any reading that supplies one. Mid-turn events omit it.
 export function foldUsage(current: AgentUsage | null, agent: string, reading: UsageReading): AgentUsage {
+  const source = reading.complete ? 'account' : 'event';
   const windows = new Map<string, WindowReading>();
-  for (const window of current?.windows ?? []) {
-    const keepEvent = window.source === 'event' && (Boolean(window.scope) || reading.limits.length === 0);
-    if (!reading.complete || keepEvent) {
-      windows.set(limitKey(window), window);
+  for (const limit of reading.limits) windows.set(limitKey(limit), { ...limit, readAt: reading.readAt, source });
+  return foldSharedUsage(
+    current ?? undefined,
+    {
+      agent,
+      plan: reading.plan,
+      windows: [...windows.values()],
+      spend: reading.spend ? { ...reading.spend, readAt: reading.readAt } : null,
+      creditResetsAtSeconds: reading.creditResetsAtSeconds ?? null,
+      ...(reading.creditResetsAtSeconds != null && { creditReadAt: reading.readAt }),
+      checkedAt: reading.complete ? reading.readAt : null,
+      ...(reading.complete && reading.limits.length > 0 && { limitsCheckedAt: reading.readAt }),
+    },
+    true,
+  );
+}
+
+export function latestUsageRead(usage: AgentUsage): number {
+  return Math.max(
+    usage.checkedAt ?? -Infinity,
+    usage.limitsCheckedAt ?? -Infinity,
+    usage.creditReadAt ?? -Infinity,
+    usage.spend?.readAt ?? -Infinity,
+    ...usage.windows.map((w) => w.readAt),
+  );
+}
+
+function omissionTime(usage: AgentUsage, window: WindowReading): number | null | undefined {
+  return window.source !== 'event' ? usage.checkedAt : window.scope ? undefined : usage.limitsCheckedAt;
+}
+
+function withoutReading(usage: AgentUsage, key: string, window: WindowReading, equal = false): boolean {
+  const cutoff = omissionTime(usage, window);
+  return (
+    cutoff != null &&
+    (cutoff > window.readAt || (equal && cutoff === window.readAt)) &&
+    !usage.windows.some((other) => other.readAt >= cutoff && limitKey(other) === key)
+  );
+}
+
+export function foldSharedUsage(current: AgentUsage | undefined, incoming: AgentUsage, local = false): AgentUsage {
+  if (!current) return incoming;
+  const windows = new Map(current.windows.map((window) => [limitKey(window), window]));
+  let changed = false;
+  for (const [key, window] of windows) {
+    if (withoutReading(incoming, key, window, local)) {
+      windows.delete(key);
+      changed = true;
     }
   }
-  const source = reading.complete ? 'account' : 'event';
-  for (const limit of reading.limits) {
-    windows.set(limitKey(limit), { ...limit, readAt: reading.readAt, source });
+  const wins = (next: number | null | undefined, previous: number | null | undefined) =>
+    next != null && (previous == null || next > previous || (local && next === previous));
+  for (const window of incoming.windows) {
+    const key = limitKey(window);
+    const previous = windows.get(key);
+    if (!withoutReading(current, key, window) && wins(window.readAt, previous?.readAt)) {
+      if (local && previous && wins(omissionTime(incoming, previous), previous.readAt)) windows.delete(key);
+      windows.set(key, window);
+      changed = true;
+    }
   }
+  const complete = wins(incoming.checkedAt, current.checkedAt);
+  const limits = wins(incoming.limitsCheckedAt, current.limitsCheckedAt);
+  const cap = wins(incoming.spend?.readAt ?? incoming.checkedAt, current.spend?.readAt ?? current.checkedAt);
+  const credit =
+    incoming.creditResetsAtSeconds != null &&
+    (incoming.creditReadAt ?? latestUsageRead(incoming)) >
+      (current.creditReadAt ?? (current.creditResetsAtSeconds == null ? -Infinity : latestUsageRead(current)));
+  const plan = incoming.plan && (complete || !current.plan) ? incoming.plan : current.plan;
+  if (!changed && !complete && !limits && !cap && !credit && plan === current.plan) return current;
   return {
-    agent,
-    plan: reading.plan || current?.plan || '',
+    ...current,
     windows: [...windows.values()],
-    spend: reading.spend
-      ? { ...reading.spend, readAt: reading.readAt }
-      : reading.complete
-        ? null
-        : (current?.spend ?? null),
-    creditResetsAtSeconds: reading.creditResetsAtSeconds ?? current?.creditResetsAtSeconds ?? null,
-    checkedAt: reading.complete ? reading.readAt : (current?.checkedAt ?? null),
+    checkedAt: complete ? incoming.checkedAt : current.checkedAt,
+    ...(limits && { limitsCheckedAt: incoming.limitsCheckedAt }),
+    spend: cap ? incoming.spend : current.spend,
+    ...(credit && {
+      creditResetsAtSeconds: incoming.creditResetsAtSeconds,
+      creditReadAt: incoming.creditReadAt ?? latestUsageRead(incoming),
+    }),
+    plan,
+  };
+}
+
+export function usageWithin(usage: AgentUsage, now: number, since = -Infinity): AgentUsage {
+  const valid = (at: number | null | undefined) => at != null && at >= since && validUsageTime(at, now);
+  const windows = usage.windows.filter(({ readAt }) => valid(readAt));
+  const spend = valid(usage.spend?.readAt) ? usage.spend : null;
+  const checkedAt = valid(usage.checkedAt) ? usage.checkedAt : null;
+  const limitsCheckedAt = valid(usage.limitsCheckedAt) ? usage.limitsCheckedAt : undefined;
+  const creditAt = usage.creditReadAt ?? latestUsageRead(usage);
+  const credit = usage.creditResetsAtSeconds != null && valid(creditAt);
+  if (
+    windows.length === usage.windows.length &&
+    spend === usage.spend &&
+    checkedAt === usage.checkedAt &&
+    limitsCheckedAt === usage.limitsCheckedAt &&
+    (usage.creditResetsAtSeconds == null || credit)
+  )
+    return usage;
+  return {
+    ...usage,
+    windows,
+    spend,
+    checkedAt,
+    limitsCheckedAt,
+    creditResetsAtSeconds: credit ? usage.creditResetsAtSeconds : null,
+    creditReadAt: credit ? creditAt : undefined,
   };
 }
 
@@ -688,11 +780,20 @@ export class UsageBook {
     seed: readonly SavedAgentUsage[] = [],
     record?: (agent: string, reading: UsageReading) => void,
     private readonly folders?: Readonly<Record<string, string>>,
+    private readonly share?: (usage: AgentUsage, account: UsageAccount) => void,
+    private resetAt = -Infinity,
+    private readonly now: () => number = Date.now,
   ) {
     this.record = record;
-    for (const usage of seed) {
+    const openedAt = this.now();
+    const cutoff = this.resetCutoff(openedAt);
+    for (const snapshot of seed) {
+      const usage = usageWithin(snapshot, openedAt, cutoff);
+      if (!Number.isFinite(latestUsageRead(usage))) continue;
       if (!folders) this.byAgent.set(usage.agent, usage);
-      else if (usage.accountKey && USAGE_KEY_PATTERN.test(usage.accountKey)) this.saved.set(usage.agent, usage);
+      else if (snapshot.accountKey && USAGE_KEY_PATTERN.test(snapshot.accountKey)) {
+        this.saved.set(usage.agent, { ...usage, accountKey: snapshot.accountKey });
+      }
     }
   }
 
@@ -733,8 +834,7 @@ export class UsageBook {
 
   admit(agent: string, account: UsageAccount, reading: UsageReading, source?: number): boolean {
     if (!this.matchesAccount(agent, account) || !this.accepts(agent, source)) return false;
-    this.note(agent, reading, source);
-    return true;
+    return this.note(agent, reading, source, account);
   }
 
   finishRead(
@@ -752,8 +852,7 @@ export class UsageBook {
     if (!this.matchesAccount(agent, account)) {
       return { phase: 'empty', detail: 'No usage figures were found for this login.' };
     }
-    if (reading && reading !== 'unavailable') {
-      this.note(agent, reading, source);
+    if (reading && reading !== 'unavailable' && this.note(agent, reading, source, account)) {
       return { phase: 'success', detail: '' };
     }
     if (failure || reading === 'unavailable' || emptyIsSilent) this.noteSilent(agent);
@@ -763,23 +862,58 @@ export class UsageBook {
   }
 
   snapshot(): SavedAgentUsage[] {
-    const result = [...this.saved.values()];
-    for (const [agent, usage] of this.byAgent) {
-      const key = this.accountKey(agent);
+    const now = this.now();
+    const cutoff = this.resetCutoff(now);
+    const result: SavedAgentUsage[] = [...this.saved.values()]
+      .map((usage) => usageWithin(usage, now, cutoff))
+      .filter((usage) => Number.isFinite(latestUsageRead(usage)));
+    for (const usage of this.usages()) {
+      const key = this.accountKey(usage.agent);
       if (key) result.push({ ...usage, accountKey: key });
     }
     return result;
   }
 
-  note(agent: string, reading: UsageReading, source?: number): void {
-    if (!this.accepts(agent, source)) return;
+  note(agent: string, reading: UsageReading, source?: number, account?: UsageAccount): boolean {
+    if (!this.accepts(agent, source) || !validUsageTime(reading.readAt, this.now())) return false;
     try {
       this.record?.(agent, reading);
     } catch {
       // Historical recording failures leave current account figures available.
     }
-    this.byAgent.set(agent, foldUsage(this.byAgent.get(agent) ?? null, agent, reading));
+    const folded = foldUsage(this.currentUsage(agent) ?? null, agent, reading);
+    this.byAgent.set(agent, folded);
     this.silent.delete(agent);
+    if (account?.key) this.share?.(folded, account);
+    return true;
+  }
+
+  importUsage(shared: AgentUsage, accountKey: string): boolean {
+    const { agent } = shared;
+    if (accountKey !== this.accountKey(agent) || !this.accepts(agent)) return false;
+    const now = this.now();
+    const incoming = usageWithin(shared, now, this.resetCutoff(now));
+    if (!Number.isFinite(latestUsageRead(incoming))) return false;
+    const current = this.currentUsage(agent);
+    const merged = foldSharedUsage(current, incoming);
+    if (merged === current) return false;
+    this.byAgent.set(agent, merged);
+    this.silent.delete(agent);
+    return true;
+  }
+
+  codexRefreshDue(now: number, age: number): string | null {
+    const key = this.accountKey('codex');
+    const usage = this.currentUsage('codex');
+    if (!key || !usage || !this.accepts('codex')) return null;
+    const readings = liveLimits(usage, now).filter((window) => !isCreditWindow(window));
+    if (!readings.length && !usage.spend) return null;
+    const newest = Math.max(
+      usage.checkedAt ?? -Infinity,
+      usage.spend?.readAt ?? -Infinity,
+      ...readings.map(({ readAt }) => readAt),
+    );
+    return now - newest >= age ? key : null;
   }
 
   // Marks an agent as unavailable without discarding its last reading.
@@ -799,7 +933,7 @@ export class UsageBook {
       if (this.silent.has(agent)) {
         return false;
       }
-      const checkedAt = this.byAgent.get(agent)?.checkedAt ?? null;
+      const checkedAt = this.currentUsage(agent)?.checkedAt ?? null;
       if (checkedAt === null) {
         return true;
       }
@@ -808,10 +942,37 @@ export class UsageBook {
   }
 
   usages(): AgentUsage[] {
-    return [...this.byAgent.values()];
+    return [...this.byAgent.keys()].flatMap((agent) => this.currentUsage(agent) ?? []);
   }
 
-  clear(): void {
+  discardInvalidReadings(): boolean {
+    let changed = false;
+    for (const [agent, previous] of this.byAgent) {
+      if (this.currentUsage(agent) !== previous) changed = true;
+    }
+    return changed;
+  }
+
+  currentUsage(agent: string): AgentUsage | undefined {
+    const current = this.byAgent.get(agent);
+    if (!current) return undefined;
+    const now = this.now();
+    const usage = usageWithin(current, now, this.resetCutoff(now));
+    if (!Number.isFinite(latestUsageRead(usage))) {
+      this.byAgent.delete(agent);
+      return undefined;
+    }
+    if (usage !== current) this.byAgent.set(agent, usage);
+    return usage;
+  }
+
+  private resetCutoff(now: number): number {
+    if (!validUsageTime(this.resetAt, now)) this.resetAt = -Infinity;
+    return this.resetAt;
+  }
+
+  clear(now = this.now()): void {
+    this.resetAt = now;
     this.byAgent.clear();
     this.saved.clear();
     this.silent.clear();

@@ -1562,21 +1562,27 @@ interface QueuedEditOffer {
   revision: number;
 }
 
-function panelHost(panel: vscode.WebviewPanel): PanelHost {
+function panelHost(panel: vscode.WebviewPanel, onShown: () => void): PanelHost {
   // Focus changes also emit view-state events. Only visibility transitions notify the page.
   let was = panel.visible;
+  let active = panel.active;
   return {
     webview: panel.webview,
     active: () => panel.active,
     visible: () => panel.visible,
-    onDidChangeVisibility: (l) =>
-      panel.onDidChangeViewState(() => {
+    onDidChangeVisibility: (l) => {
+      if (panel.visible) onShown();
+      return panel.onDidChangeViewState(() => {
+        const shown = panel.visible && (!was || (panel.active && !active));
+        active = panel.active;
+        if (shown) onShown();
         if (panel.visible === was) {
           return;
         }
         was = panel.visible;
         l();
-      }),
+      });
+    },
     onDidDispose: (l) => panel.onDidDispose(l),
   };
 }
@@ -2600,6 +2606,7 @@ export class PanelProvider implements vscode.Disposable {
   public onDispatchEvidence: (() => void) | null = null;
   public setupProject: string | null = null;
   public onSetupRefresh: (() => void) | null = null;
+  public onUsagePanelFocus: (() => void) | null = null;
   private setupOwner?: string;
   public readPinnedSetups: ((project?: string | null) => unknown | Promise<unknown>) | null = null;
   public persistPinnedSetups: ((setups: readonly PinnedSetup[], project?: string | null) => Promise<void>) | null =
@@ -5727,7 +5734,7 @@ export class PanelProvider implements vscode.Disposable {
             this.adoptPanel(panel, origin);
           })
           .catch(() => {
-            this.attach(panelHost(panel));
+            this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
             panel.reveal();
             void vscode.window.showInformationMessage(
               'Arc: the recent prompts could not be saved. Keep this tab open and copy them before closing it.',
@@ -5750,7 +5757,7 @@ export class PanelProvider implements vscode.Disposable {
         this.editorPanelOrigin = null;
       }
     });
-    this.attach(panelHost(panel));
+    this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
   }
 
   // Register editor listeners once per provider. Each listener operates on the current hosts.
@@ -12639,7 +12646,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Reset panel preferences after confirmation. Clear host state before instructing browsers to save their reset copies.
-  public async forgetState(): Promise<void> {
+  public async forgetState(): Promise<boolean> {
     const answer = await vscode.window.showWarningMessage(
       'Reset everything Arc remembers about this workspace?',
       {
@@ -12655,7 +12662,7 @@ export class PanelProvider implements vscode.Disposable {
       'Reset',
     );
     if (answer !== 'Reset') {
-      return;
+      return false;
     }
     const acceptedCommentIds = new Set([
       ...Object.values(this.queues).flatMap((queued) => queued.flatMap((entry) => entry.commentIds)),
@@ -12748,6 +12755,7 @@ export class PanelProvider implements vscode.Disposable {
       await this.post({ type: 'forgetState', since: this.saved.since });
       this.refreshFrom('forget-state', true);
     });
+    return true;
   }
 
   // Walk the panel's navigation trail first. At its boundary, delegate to the editor's navigation command.

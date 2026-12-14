@@ -1,12 +1,18 @@
-import { test } from 'vitest';
+import { onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { usageAccountKey } from './usageaccount';
-import { UsageReadQueue } from './agenthost';
+import { UsageReadQueue, type AgentPlan, type askIdle } from './agenthost';
+import { tempDir } from './temproot';
+import { SHARED_CODEX_REFRESH_MS, SharedUsageFile, sharedUsageLocation } from './usageshared';
+import { SHARED_USAGE_POLL_MS, SharedUsageWindow, UsageLoginChecks, UsagePublication } from './usagewindow';
 import {
   AgentUsage,
   SpendReading,
   UsageBook,
   UsageResetTimer,
+  type UsageTimerHost,
   UsageWriteQueue,
   WindowReading,
   MAX_USAGE_RESET_DELAY_MS,
@@ -23,7 +29,9 @@ import {
   withClaudeProfile,
 } from './usageview';
 import { CONTEXT_BANDS } from './turnview';
-import { RateLimit } from './agentwire';
+import { RateLimit, UsageReading } from './agentwire';
+
+type UsageTimerCallback = Parameters<UsageTimerHost['set']>[0];
 
 // A fixed local afternoon, built out of the parts rather than parsed, so the clock wording
 // below is the same on a machine in any time zone. It is a Friday.
@@ -1552,7 +1560,7 @@ test('clearing remembered usage removes every figure and reset', () => {
 });
 
 test('the reset timer repaints at the reset and clamps delays Node cannot hold', () => {
-  let callback: (() => void) | null = null;
+  let callback: UsageTimerCallback | null = null;
   let delay = -1;
   let cleared = 0;
   const timer = new UsageResetTimer({
@@ -1571,7 +1579,7 @@ test('the reset timer repaints at the reset and clamps delays Node cannot hold',
   });
   assert.equal(delay, 4 * 3600_000 + 1);
   assert.ok(callback);
-  (callback as () => void)();
+  void (callback as UsageTimerCallback)();
   assert.equal(repaints, 1);
 
   timer.schedule(seconds(NOW + 40 * 24 * 3600_000), NOW, () => {
@@ -1717,4 +1725,920 @@ test('a refused source retains its refresh phase and leaves the current source e
   assert.deepEqual(book.toAsk(['codex'], NOW, false), ['codex']);
   book.resolveDiscovery('codex', 2, rev, false);
   assert.deepEqual(book.finishRead('codex', answer, 1), { phase: 'excluded', detail: '' });
+});
+
+async function sharedHome(): Promise<string> {
+  return fs.realpath(tempDir('shared-usage-'));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const sharedAccount = { folder: 'default', key: usageAccountKey('fixture-account', 'fixture-org')! };
+
+function sharedBook(agent: string, store?: SharedUsageFile) {
+  const history = vi.fn<(agent: string, reading: UsageReading) => void>();
+  const book = new UsageBook([], history, { [agent]: sharedAccount.folder }, (figures, identity) =>
+    store?.write(figures, identity, () => book.accountKey(agent) === identity.key),
+  );
+  book.setAccount(agent, sharedAccount.key);
+  return { book, history };
+}
+
+function sharingWindow(...args: ConstructorParameters<typeof SharedUsageWindow>): SharedUsageWindow {
+  const window = new SharedUsageWindow(...args);
+  onTestFinished(() => window.closed());
+  return window;
+}
+
+function sharedWindowSetup(store: SharedUsageFile, agent: string, now = () => NOW, timers?: UsageTimerHost) {
+  const login = new UsageLoginChecks();
+  const history = vi.fn<(agent: string, reading: UsageReading) => void>();
+  const book = new UsageBook(
+    [],
+    history,
+    { [agent]: sharedAccount.folder },
+    (usage, account) => window.write(usage, account),
+    undefined,
+    now,
+  );
+  const window = sharingWindow(store, book, { now, timers, configs: { [agent]: sharedAccount.folder }, login });
+  book.setAccount(agent, sharedAccount.key);
+  return { book, window, history, login };
+}
+
+function sharedUsageClock() {
+  let now = NOW;
+  const scheduled = new Map<UsageTimerCallback, number>();
+  const timers: UsageTimerHost = {
+    set: (callback, delay) => {
+      scheduled.set(callback, now + delay);
+      return callback;
+    },
+    clear: (timer) => scheduled.delete(timer as UsageTimerCallback),
+  };
+  return {
+    now: () => now,
+    pending: () => scheduled.size,
+    timers,
+    async tick() {
+      now += SHARED_USAGE_POLL_MS;
+      for (const [callback, due] of [...scheduled]) {
+        assert.equal(due, now);
+        scheduled.delete(callback);
+        await Promise.resolve(callback());
+      }
+    },
+  };
+}
+
+test('a reading taken in one window reaches another window without replacing newer figures', async () => {
+  const home = await sharedHome();
+  const files = new SharedUsageFile(home);
+  const { book: first } = sharedBook('claude', files);
+  const { book: second, history } = sharedBook('claude');
+  first.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.75 }), NOW));
+  await files.drain();
+  const receiving = sharingWindow(new SharedUsageFile(home), second, { now: () => NOW });
+  await receiving.check(true);
+  assert.equal(second.bar(NOW)?.groups[0]?.lines[0]?.percent, 75);
+  assert.equal(history.mock.calls.length, 0);
+  second.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.9 }), NOW + 1));
+  await receiving.check(true);
+  assert.equal(second.bar(NOW + 1)?.groups[0]?.lines[0]?.percent, 90);
+});
+
+test('overlapping window writes retain the newest reading for each limit', async () => {
+  const home = await sharedHome();
+  const reachedRename = deferred<void>();
+  const allowRename = deferred<void>();
+  const firstFile = new SharedUsageFile(home, {
+    ...fs,
+    rename: async (from, to) => {
+      if (String(to).endsWith('.json')) {
+        reachedRename.resolve();
+        await allowRename.promise;
+      }
+      await fs.rename(from, to);
+    },
+  });
+  const secondFile = new SharedUsageFile(home);
+  const first = sharedWindowSetup(firstFile, 'claude');
+  const second = sharedWindowSetup(secondFile, 'claude');
+  const read = (book: UsageBook, session: number, week: number) => {
+    book.admit('claude', sharedAccount, limitReading(limit({ window: 'five_hour' }), NOW + session));
+    book.admit('claude', sharedAccount, limitReading(limit({ window: 'seven_day' }), NOW + week));
+  };
+  // The first rename pauses after its final check. The other window checks its own write before the first rename.
+  read(first.book, 8, 2);
+  await reachedRename.promise;
+  read(second.book, 3, 9);
+  await secondFile.drain();
+  allowRename.resolve();
+  await firstFile.drain();
+  await second.window.check(true);
+  await secondFile.drain();
+  await first.window.check(true);
+  await firstFile.drain();
+  const stamp = await firstFile.stamp();
+  const writes = vi.spyOn(firstFile, 'write');
+  await first.window.check();
+  await second.window.check();
+  await Promise.all([firstFile.drain(), secondFile.drain()]);
+  for (const { book } of [first, second]) {
+    assert.deepEqual(
+      book.usages()[0]?.windows.map(({ readAt }) => readAt),
+      [NOW + 8, NOW + 9],
+    );
+  }
+  assert.equal(writes.mock.calls.length, 0);
+  assert.equal(await firstFile.stamp(), stamp);
+});
+
+test('a partial live event shares every retained limit and the credit cap', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const { book: first } = sharedBook('claude', store);
+  const { book: second } = sharedBook('claude');
+  const complete = { plan: 'max', limits: CLAUDE.windows, complete: true, spend: spendReading(), readAt: NOW };
+  assert.equal(first.finishRead('claude', { account: sharedAccount, reading: complete }, 1).phase, 'success');
+  first.admit('claude', sharedAccount, limitReading(limit({ group: 'session', utilization: 0.8 }), NOW + 1));
+  await store.drain();
+  await sharingWindow(new SharedUsageFile(home), second).check(true);
+  assert.deepEqual(
+    second.usages()[0]?.windows.map(({ utilization }) => utilization),
+    [0.07, 0.02, 0.8],
+  );
+  assert.equal(second.usages()[0]?.spend?.usedMinor, complete.spend.usedMinor);
+  assert.equal(second.bar(NOW + 3 * 60_000)?.age, 'updated 3m ago');
+});
+
+test('a complete reading removes an older limit in both windows and keeps the scoped event', async () => {
+  const home = await sharedHome();
+  const firstFile = new SharedUsageFile(home);
+  const secondFile = new SharedUsageFile(home);
+  const first = sharedWindowSetup(firstFile, 'claude');
+  const second = sharedWindowSetup(secondFile, 'claude');
+  const complete = { plan: 'max', complete: true, spend: null, limits: [limit()], readAt: NOW };
+  const old = NOW - 13 * 3600_000;
+  first.book.admit('claude', sharedAccount, { ...complete, readAt: old, limits: [limit({ window: 'seven_day' })] });
+  first.book.admit('claude', sharedAccount, limitReading(limit({ window: 'seven_day', scope: 'Fable' }), old));
+  await firstFile.drain();
+  await second.window.check(true);
+  second.book.admit('claude', sharedAccount, complete);
+  await secondFile.drain();
+  await first.window.check(true);
+  first.book.admit('claude', sharedAccount, limitReading(limit({ window: 'seven_day' }), old));
+  await firstFile.drain();
+  await second.window.check(true);
+  for (const { book } of [first, second]) {
+    assert.deepEqual(
+      book.usages()[0]?.windows.map(({ window, scope }) => [window, scope]),
+      [
+        ['seven_day', 'Fable'],
+        ['five_hour', ''],
+      ],
+    );
+  }
+  const cap = { ...complete, readAt: NOW + 2, limits: [], spend: spendReading({ usedMinor: -50, utilization: -0.01 }) };
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.9 }), NOW + 1));
+  await firstFile.drain();
+  await second.window.check(true);
+  second.book.admit('claude', sharedAccount, cap);
+  await secondFile.drain();
+  await first.window.check(true);
+  for (const { book } of [first, second]) {
+    assert.equal(book.usages()[0]?.windows.find(({ window }) => window === 'five_hour')?.utilization, 0.9);
+    assert.equal(book.usages()[0]?.spend?.usedMinor, -50);
+  }
+});
+
+test('a delayed local event leaves the newer imported limit on screen and an equal local time wins', async () => {
+  const home = await sharedHome();
+  const firstFile = new SharedUsageFile(home);
+  const first = sharedWindowSetup(firstFile, 'claude');
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'claude');
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.7 }), NOW));
+  await firstFile.drain();
+  await second.window.check(true);
+  second.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.1 }), NOW - 1));
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 70);
+  second.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.9 }), NOW));
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 90);
+});
+
+test('failed or superseded login checks unblock sharing after the current revision settles', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const first = sharedWindowSetup(store, 'codex');
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'codex');
+  const oldCheck = deferred<void>();
+  const currentCheck = deferred<void>();
+  const obsolete = first.login.run('codex', () => oldCheck.promise);
+  const current = first.login.run('codex', async () => {
+    await currentCheck.promise;
+    throw new Error('Login check interrupted');
+  });
+  seedCodex(first.book, NOW);
+  oldCheck.resolve();
+  await obsolete;
+  await first.window.check(true);
+  await store.drain();
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW), null);
+  currentCheck.resolve();
+  await current;
+  await first.window.check(true);
+  await store.drain();
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 45);
+  assert.equal(first.book.accountKey('codex'), sharedAccount.key);
+});
+
+test('a same-account Claude login rewrite during a write repairs the missing figure on the next check', async () => {
+  const home = await sharedHome();
+  const writing = deferred<void>();
+  const continueWrite = deferred<void>();
+  const loginChecked = deferred<void>();
+  const firstFile = new SharedUsageFile(home, {
+    ...fs,
+    open: async (...args) => {
+      const handle = await fs.open(...args);
+      if (String(args[0]).endsWith('.tmp')) {
+        writing.resolve();
+        await continueWrite.promise;
+      }
+      return handle;
+    },
+  });
+  const first = sharedWindowSetup(firstFile, 'claude');
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'claude');
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.6 }), NOW));
+  await writing.promise;
+  const checkingLogin = first.login.run('claude', () => loginChecked.promise);
+  continueWrite.resolve();
+  await firstFile.drain();
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW), null);
+  loginChecked.resolve();
+  await checkingLogin;
+  await firstFile.drain();
+  await second.window.check();
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 60);
+});
+
+test('a hidden window republishes its figure after another write overtakes it', async () => {
+  const home = await sharedHome();
+  const clock = sharedUsageClock();
+  const reachedRename = deferred<void>();
+  const allowRename = deferred<void>();
+  const firstFile = new SharedUsageFile(home, fs, clock.now);
+  const secondFile = new SharedUsageFile(home, {
+    ...fs,
+    rename: async (from, to) => {
+      reachedRename.resolve();
+      await allowRename.promise;
+      await fs.rename(from, to);
+    },
+  });
+  const first = sharedWindowSetup(firstFile, 'claude', clock.now, clock.timers);
+  const second = sharedWindowSetup(secondFile, 'claude', clock.now);
+  second.book.admit('claude', sharedAccount, limitReading(limit({ window: 'seven_day' }), NOW));
+  await reachedRename.promise;
+  try {
+    first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.8 }), NOW));
+    await firstFile.drain();
+  } finally {
+    allowRename.resolve();
+  }
+  await secondFile.drain();
+  await second.window.check(true);
+  assert.deepEqual(
+    second.book.usages()[0]?.windows.map(({ window }) => window),
+    ['seven_day'],
+  );
+  await clock.tick();
+  await firstFile.drain();
+  await second.window.check(true);
+  assert.equal(second.book.usages()[0]?.windows.find(({ window }) => window === 'five_hour')?.utilization, 0.8);
+  assert.deepEqual(
+    first.book.usages()[0]?.windows.map(({ window }) => window),
+    ['five_hour'],
+  );
+  await clock.tick();
+  assert.equal(clock.pending(), 0);
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.9 }), clock.now()));
+  await firstFile.drain();
+  assert.equal(clock.pending(), 1);
+  first.window.dispose();
+  assert.equal(clock.pending(), 0);
+});
+
+test('a refused shared read preserves the file and a later scan repairs it after the refusal ends', async () => {
+  const home = await sharedHome();
+  const reader = new SharedUsageFile(home);
+  const second = sharedWindowSetup(reader, 'claude');
+  const file = path.join(reader.directory, sharedUsageLocation('claude', 'default').name);
+  second.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.2 }), NOW - 1));
+  await reader.drain();
+  const before = await fs.readFile(file, 'utf8');
+  let refused = true;
+  const writer = new SharedUsageFile(home, {
+    ...fs,
+    open: async (...args) => {
+      if (refused && args[0] === file) throw Object.assign(new Error('Read refused'), { code: 'EIO' });
+      return fs.open(...args);
+    },
+  });
+  const first = sharedWindowSetup(writer, 'claude');
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.7 }), NOW));
+  await writer.drain();
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  refused = false;
+  const later = JSON.stringify({ ...JSON.parse(before), version: 2 });
+  await fs.writeFile(file, later);
+  await first.window.check(true);
+  await writer.drain();
+  assert.equal(await fs.readFile(file, 'utf8'), later);
+  for (const damaged of ['{"version":1', ' '.repeat(64 * 1024 + 1)]) {
+    await fs.writeFile(file, damaged);
+    await first.window.check(true);
+    await writer.drain();
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).usage.windows[0].utilization, 0.7);
+  }
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 70);
+});
+
+test('a hidden window coalesces failed writes and stops after three repair checks', async () => {
+  const home = await sharedHome();
+  const clock = sharedUsageClock();
+  let refused = true;
+  const rename = vi.fn<typeof fs.rename>(async (from, to) => {
+    if (refused) throw new Error('Rename failed');
+    await fs.rename(from, to);
+  });
+  const store = new SharedUsageFile(home, { ...fs, rename }, clock.now);
+  const first = sharedWindowSetup(store, 'claude', clock.now, clock.timers);
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'claude', clock.now);
+  for (const value of [0.23, 0.31]) {
+    first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: value }), clock.now()));
+    await store.drain();
+  }
+  assert.equal(clock.pending(), 1);
+  for (let check = 0; check < 3; check++) {
+    await clock.tick();
+    await store.drain();
+  }
+  assert.equal(rename.mock.calls.length, 5);
+  assert.equal(clock.pending(), 0);
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW), null);
+  first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.8 }), clock.now()));
+  await store.drain();
+  refused = false;
+  await clock.tick();
+  await store.drain();
+  await second.window.check(true);
+  assert.equal(second.book.bar(clock.now())?.groups[0]?.lines[0]?.percent, 80);
+  await clock.tick();
+  assert.equal(clock.pending(), 0);
+  assert.equal(rename.mock.calls.length, 7);
+});
+
+test('live events keep only the running write and the newest waiting figures per file', async () => {
+  const home = await sharedHome();
+  const writing = deferred<void>();
+  const resume = deferred<void>();
+  const rename = vi.fn<typeof fs.rename>(async (from, to) => {
+    writing.resolve();
+    await resume.promise;
+    await fs.rename(from, to);
+  });
+  const store = new SharedUsageFile(home, { ...fs, rename });
+  const first = sharedWindowSetup(store, 'claude');
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'claude');
+  first.book.admit('claude', sharedAccount, limitReading(limit(), NOW));
+  await writing.promise;
+  for (const value of [0.45, 0.6, 0.7, 0.8]) {
+    first.book.admit('claude', sharedAccount, limitReading(limit({ utilization: value }), NOW + value * 100));
+  }
+  resume.resolve();
+  await store.drain();
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 80);
+  assert.equal(rename.mock.calls.length, 2);
+});
+
+test('a future clock cannot replace figures or block a current claim', async () => {
+  const home = await sharedHome();
+  let ahead = NOW + 3600_000;
+  const fastFile = new SharedUsageFile(home, fs, () => ahead);
+  const first = sharedWindowSetup(fastFile, 'codex', () => ahead);
+  const normalFile = new SharedUsageFile(home, fs, () => NOW);
+  const second = sharedWindowSetup(normalFile, 'codex');
+  seedCodex(first.book, ahead);
+  await fastFile.drain();
+  const futureClaim = await fastFile.claim(
+    sharedAccount.key,
+    () => ahead,
+    () => true,
+  );
+  assert.ok(futureClaim.release);
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW), null);
+  assert.equal(second.book.admit('codex', sharedAccount, limitReading(limit(), ahead)), false);
+  seedCodex(second.book, NOW);
+  await normalFile.drain();
+  const claim = await normalFile.claim(
+    sharedAccount.key,
+    () => NOW,
+    () => true,
+  );
+  assert.ok(claim.release);
+  await claim.release();
+  ahead = NOW;
+  assert.equal(first.book.bar(NOW), null);
+  await first.window.check(true);
+  assert.equal(first.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 45);
+});
+
+test('cancelling Reset Panel State preserves figures, the reset timer and the import cutoff', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const first = sharedWindowSetup(store, 'claude');
+  const second = sharedWindowSetup(new SharedUsageFile(home), 'claude');
+  const timers = { set: vi.fn<() => number>(() => 1), clear: vi.fn<() => void>() };
+  const saveReset = vi.fn<(at: number) => Promise<void>>(async () => {});
+  const publication = new UsagePublication(
+    second.book,
+    new UsageResetTimer(timers),
+    () => {},
+    () => {},
+    () => NOW,
+  );
+  first.book.admit('claude', sharedAccount, limitReading(limit(), NOW - 1));
+  await store.drain();
+  await second.window.check(true);
+  publication.schedule();
+  await publication.reset(async () => false, saveReset);
+  assert.equal(second.book.bar(NOW)?.groups[0]?.lines[0]?.percent, 31);
+  assert.equal(timers.clear.mock.calls.length, 0);
+  assert.equal(saveReset.mock.calls.length, 0);
+  await publication.reset(async () => true, saveReset);
+  await second.window.check(true);
+  assert.equal(second.book.bar(NOW), null);
+  assert.equal(timers.clear.mock.calls.length, 1);
+  assert.deepEqual(saveReset.mock.calls, [[NOW]]);
+});
+
+test.each(['open', 'reloaded'])('a %s window shows current figures after a reset under a fast clock', (state) => {
+  const resetAt = NOW + 3600_000;
+  const folders = { claude: sharedAccount.folder };
+  const snapshot = { ...CLAUDE, accountKey: sharedAccount.key };
+  let now = state === 'open' ? resetAt : NOW;
+  const book = new UsageBook(
+    [snapshot],
+    undefined,
+    folders,
+    undefined,
+    state === 'reloaded' ? resetAt : undefined,
+    () => now,
+  );
+  book.setAccount('claude', sharedAccount.key);
+  if (state === 'open') {
+    book.clear(now);
+    now = NOW;
+    book.admit('claude', sharedAccount, limitReading(limit(), now));
+  }
+  assert.ok(book.bar(now)?.groups[0]?.lines.length);
+  assert.equal(book.snapshot()[0]?.accountKey, sharedAccount.key);
+});
+
+test('a focus scan waiting behind another scan does not run after the window closes', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const stamp = deferred<string>();
+  const checks = vi.spyOn(store, 'stamp').mockReturnValue(stamp.promise);
+  const { window } = sharedWindowSetup(store, 'claude');
+  const first = window.check(true);
+  const waiting = window.check(true);
+  window.dispose();
+  stamp.resolve('');
+  await Promise.all([first, waiting]);
+  assert.equal(checks.mock.calls.length, 1);
+});
+
+test('a visible panel imports on the 30-second check and on focus', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const reader = new SharedUsageFile(home);
+  const listed = vi.spyOn(reader, 'readAll');
+  const folderChecks = vi.spyOn(reader, 'stamp');
+  const { book: first } = sharedBook('claude', store);
+  const { book: second } = sharedBook('claude');
+  const clock = sharedUsageClock();
+  const window = sharingWindow(reader, second, { now: clock.now, timers: clock.timers });
+  window.visibility(true);
+  await window.check();
+  first.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.6 }), clock.now()));
+  await store.drain();
+  await clock.tick();
+  await window.check();
+  assert.equal(second.usages()[0]?.windows[0]?.utilization, 0.6);
+  assert.equal(listed.mock.calls.length, 1);
+  const checks = folderChecks.mock.calls.length;
+  await clock.tick();
+  await window.check();
+  assert.equal(listed.mock.calls.length, 1);
+  assert.equal(folderChecks.mock.calls.length - checks, 1);
+  first.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.83 }), clock.now()));
+  await store.drain();
+  window.panelFocus();
+  await window.check();
+  assert.equal(second.usages()[0]?.windows[0]?.utilization, 0.83);
+  window.visibility(true);
+  assert.equal(clock.pending(), 1);
+  window.visibility(false);
+  assert.equal(clock.pending(), 0);
+  window.visibility(true);
+  window.dispose();
+  assert.equal(clock.pending(), 0);
+});
+
+test('shared imports respect exclusions and resets and reschedule the next visible reset', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const { book, history } = sharedBook('codex');
+  const delays: number[] = [];
+  const resetTimer = new UsageResetTimer({
+    set: (_callback, delay) => delays.push(delay),
+    clear: () => {},
+  });
+  const saved = vi.fn<(snapshot: ReturnType<UsageBook['snapshot']>) => void>();
+  const publication = new UsagePublication(
+    book,
+    resetTimer,
+    () => {},
+    saved,
+    () => NOW,
+  );
+  const window = sharingWindow(store, book, { now: () => NOW, publication });
+  store.write(CODEX, sharedAccount, () => true);
+  await store.drain();
+  const rev = book.beginDiscovery('codex', 1);
+  book.resolveDiscovery('codex', 1, rev, false);
+  await window.check(true);
+  assert.equal(book.bar(NOW), null);
+  book.clear(NOW + 1);
+  await window.check(true);
+  assert.equal(book.bar(NOW), null);
+  book.noteSilent('codex');
+  const reset = seconds(NOW) + 30;
+  const fresh = { ...CODEX, checkedAt: NOW + 2, windows: [reading({ readAt: NOW + 2, resetsAtSeconds: reset })] };
+  store.write(fresh, sharedAccount, () => true);
+  await store.drain();
+  await window.check(true);
+  assert.deepEqual(delays, [30_001]);
+  assert.deepEqual(saved.mock.calls, [[book.snapshot()]]);
+  assert.equal(book.snapshot()[0]?.windows.length, 1);
+  assert.deepEqual(book.toAsk(['codex'], NOW + USAGE_FRESH_MS + 3, false), ['codex']);
+  assert.equal(history.mock.calls.length, 0);
+});
+
+test('shared files follow config folder casing and distinguish the explicit default on each platform', () => {
+  for (const [platform, home, upper, lower, same] of [
+    ['win32', 'C:\\Users\\Fixture', 'C:\\Users\\Fixture\\.Codex', 'c:/users/fixture/.codex', true],
+    ['darwin', '/Users/Fixture', '/Users/Fixture/.Codex', '/Users/Fixture/.codex', false],
+    ['linux', '/home/fixture', '/home/fixture/.Codex', '/home/fixture/.codex', false],
+  ] as const) {
+    const a = sharedUsageLocation('codex', upper, platform, home);
+    const b = sharedUsageLocation('codex', lower, platform, home);
+    const defaultLocation = sharedUsageLocation('codex', 'default', platform, home);
+    const rules = platform === 'win32' ? path.win32 : path.posix;
+    const explicitDefault = sharedUsageLocation('codex', rules.join(home, '.codex'), platform, home);
+    assert.equal(a.name === b.name, same, platform);
+    assert.equal(a.folder, upper, platform);
+    assert.equal(defaultLocation.folder, explicitDefault.folder, platform);
+    assert.notEqual(defaultLocation.name, explicitDefault.name, platform);
+  }
+});
+
+test('shared files clean up a missing config folder and refuse a linked latest folder', async () => {
+  const home = await sharedHome();
+  const store = new SharedUsageFile(home);
+  const folder = path.join(home, 'config');
+  await fs.mkdir(folder);
+  const missingAccount = { ...sharedAccount, folder };
+  store.write(CLAUDE, missingAccount, () => true);
+  store.write(CLAUDE, sharedAccount, () => true);
+  await store.drain();
+  assert.equal((await store.readAll()).length, 2);
+  await fs.rmdir(folder);
+  assert.deepEqual(
+    (await store.readAll()).map(({ defaultFolder }) => defaultFolder),
+    [true],
+  );
+  store.write(CLAUDE, missingAccount, () => true);
+  await store.drain();
+  assert.deepEqual(await fs.readdir(store.directory), [sharedUsageLocation('claude', 'default').name]);
+  const target = path.join(home, 'moved-latest');
+  await fs.rename(store.directory, target);
+  await fs.symlink(target, store.directory, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await assert.rejects(() => store.readAll(), /Unsupported usage directory/);
+    store.write(CODEX, sharedAccount, () => true);
+    await store.drain();
+    assert.deepEqual(await fs.readdir(target), [sharedUsageLocation('claude', 'default').name]);
+  } finally {
+    if (process.platform === 'win32') await fs.rmdir(store.directory);
+    else await fs.unlink(store.directory);
+  }
+});
+
+test('a login change while files are read or written keeps the old figures out of the new login', async () => {
+  const home = await sharedHome();
+  const writing = deferred<void>();
+  const loginChanged = deferred<void>();
+  const writer = new SharedUsageFile(home, {
+    ...fs,
+    open: async (...args) => {
+      const handle = await fs.open(...args);
+      if (String(args[0]).endsWith('.tmp')) {
+        writing.resolve();
+        await loginChanged.promise;
+      }
+      return handle;
+    },
+  });
+  const { book: first } = sharedBook('claude', writer);
+  const store = new SharedUsageFile(home);
+  store.write(CLAUDE, sharedAccount, () => true);
+  await store.drain();
+  const { book: second } = sharedBook('claude');
+  const newKey = usageAccountKey('fixture-next', 'fixture-org')!;
+  first.admit('claude', sharedAccount, limitReading(limit({ utilization: 0.86 }), NOW + 1));
+  await writing.promise;
+  const readAll = store.readAll.bind(store);
+  vi.spyOn(store, 'readAll').mockImplementation(async () => {
+    const rows = await readAll();
+    first.setAccount('claude', newKey);
+    second.setAccount('claude', newKey);
+    loginChanged.resolve();
+    return rows;
+  });
+  const receiving = sharingWindow(store, second);
+  await receiving.check(true);
+  await writer.drain();
+  assert.equal(second.bar(NOW), null);
+  assert.deepEqual(
+    (await readAll())[0]?.usage.windows.map(({ utilization }) => utilization),
+    CLAUDE.windows.map(({ utilization }) => utilization),
+  );
+});
+
+const codexPlan: AgentPlan = {
+  agent: 'codex',
+  command: 'codex',
+  commandConfiguration: 'codex',
+  args: [],
+  cwd: '.',
+  env: {},
+  sessionId: null,
+  driver: () => {
+    throw new Error('Unexpected driver');
+  },
+};
+
+function codexWindow(
+  home: string,
+  now: () => number,
+  read: (key: string, signal: AbortSignal) => Promise<void>,
+  plan: () => AgentPlan | null = () => codexPlan,
+  ask?: typeof askIdle,
+) {
+  const store = new SharedUsageFile(home, fs, now);
+  const { book } = sharedBook('codex');
+  const warnings = vi.fn<() => void>();
+  const queue = new UsageReadQueue(warnings);
+  const window = sharingWindow(store, book, {
+    now,
+    queue,
+    codex: {
+      plan,
+      spawner: () => {
+        throw new Error('Unexpected process');
+      },
+      ask:
+        ask ??
+        (async (_plan, _spawn, _deadline, _publish, _current, _discovery, _force, options) => {
+          await read(book.accountKey('codex')!, options!.signal!);
+          return { usage: null, usageFailure: '', models: null, commands: [], commandOutcome: 'unanswered' };
+        }),
+    },
+  });
+  onTestFinished(() => queue.dispose());
+  return { book, window, queue, warnings };
+}
+
+function seedCodex(book: UsageBook, readAt: number): void {
+  book.admit('codex', sharedAccount, limitReading(limit({ utilization: 0.45 }), readAt));
+}
+
+test('simultaneous windows start one Codex read and share its failed attempt until the claim expires', async () => {
+  const home = await sharedHome();
+  let now = NOW;
+  const started = deferred<number>();
+  let attempts = 0;
+  const read = vi.fn<(index: number, signal: AbortSignal) => Promise<void>>(async (index, signal) => {
+    if (++attempts > 1) throw new Error('Fixture read failed');
+    started.resolve(index);
+    if (signal.aborted) return;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    throw new Error('Fixture read failed');
+  });
+  const windows = [0, 1, 2, 3].map((index) => {
+    const { book, window } = codexWindow(
+      home,
+      () => now,
+      (_key, signal) => read(index, signal),
+    );
+    seedCodex(book, NOW - SHARED_CODEX_REFRESH_MS);
+    window.focus(true);
+    window.visibility(true);
+    return window;
+  });
+  const winner = await started.promise;
+  windows[winner].dispose();
+  await Promise.all(windows.map((window) => window.check()));
+  assert.equal(read.mock.calls.length, 1);
+  now += SHARED_CODEX_REFRESH_MS - 1;
+  await Promise.all(windows.map((window) => window.check()));
+  assert.equal(read.mock.calls.length, 1);
+  const retry = vi.fn<() => Promise<void>>(async () => {
+    throw new Error('Fixture read failed');
+  });
+  const later = codexWindow(home, () => now, retry);
+  seedCodex(later.book, NOW - SHARED_CODEX_REFRESH_MS);
+  now++;
+  later.window.focus(true);
+  later.window.visibility(true);
+  await Promise.all([later.window.check(), ...windows.map((window) => window.check())]);
+  assert.equal(read.mock.calls.length + retry.mock.calls.length, 2);
+  now += SHARED_CODEX_REFRESH_MS - 1;
+  await Promise.all([later.window.check(), ...windows.map((window) => window.check())]);
+  assert.equal(read.mock.calls.length + retry.mock.calls.length, 2);
+  // Release a live winning reader before the test fixture is removed.
+  windows.forEach((window) => window.dispose());
+  later.window.dispose();
+});
+
+test('Codex refresh waits for a visible panel, window focus and an eligible reading aged 30 minutes', async () => {
+  const home = await sharedHome();
+  const read = vi.fn<() => Promise<void>>(async () => {});
+  let now = NOW;
+  const { book, window } = codexWindow(home, () => now, read);
+  window.focus(true);
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  window.visibility(true);
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  seedCodex(book, now);
+  now += SHARED_CODEX_REFRESH_MS - 1;
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  now++;
+  window.focus(false);
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  const revision = book.beginDiscovery('codex', 1);
+  book.resolveDiscovery('codex', 1, revision, false);
+  window.focus(true);
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  book.resetDiscovery('codex');
+  seedCodex(book, now - SHARED_CODEX_REFRESH_MS);
+  window.visibility(false);
+  await window.check();
+  assert.equal(read.mock.calls.length, 0);
+  window.visibility(true);
+  await window.check();
+  assert.equal(read.mock.calls.length, 1);
+});
+
+test('a newer shared reading prevents an idle Codex read', async () => {
+  const home = await sharedHome();
+  const read = vi.fn<() => Promise<void>>(async () => {});
+  let now = NOW;
+  const { book, window } = codexWindow(home, () => now, read);
+  seedCodex(book, NOW - SHARED_CODEX_REFRESH_MS);
+  const store = new SharedUsageFile(home);
+  store.write(CODEX, sharedAccount, () => true);
+  await store.drain();
+  window.focus(true);
+  window.visibility(true);
+  await window.check();
+  assert.equal(book.usages()[0]?.checkedAt, NOW);
+  assert.equal(read.mock.calls.length, 0);
+  now += SHARED_CODEX_REFRESH_MS;
+  await window.check();
+  assert.equal(read.mock.calls.length, 1);
+});
+
+test('a window without a Codex launch plan leaves the claim for another window', async () => {
+  const home = await sharedHome();
+  const read = vi.fn<() => Promise<void>>(async () => {});
+  const unavailable = codexWindow(
+    home,
+    () => NOW,
+    read,
+    () => null,
+  );
+  const available = codexWindow(home, () => NOW, read);
+  for (const { book } of [unavailable, available]) seedCodex(book, NOW - SHARED_CODEX_REFRESH_MS);
+  unavailable.window.focus(true);
+  unavailable.window.visibility(true);
+  await unavailable.window.check();
+  available.window.focus(true);
+  available.window.visibility(true);
+  await available.window.check();
+  assert.equal(read.mock.calls.length, 1);
+});
+
+test('a background Codex read continues under the login it discovers and ignores another login claim', async () => {
+  const home = await sharedHome();
+  const account = { ...sharedAccount, key: usageAccountKey('fixture-next', 'fixture-org')! };
+  const store = new SharedUsageFile(home);
+  assert.ok(
+    (
+      await store.claim(
+        account.key,
+        () => NOW,
+        () => true,
+      )
+    ).release,
+  );
+  const { book, window } = codexWindow(
+    home,
+    () => NOW,
+    async () => {},
+    undefined,
+    async (_plan, _spawn, _deadline, publish, current, discover) => {
+      assert.ok(current?.());
+      assert.ok(discover?.(null, 1, sharedAccount));
+      assert.ok(discover?.(true, 1, account));
+      const reading = limitReading(limit({ utilization: 0.8 }), NOW);
+      await publish?.(reading, '', account);
+      return { usage: reading, usageFailure: '', models: null, commands: [], commandOutcome: 'unanswered' };
+    },
+  );
+  seedCodex(book, NOW - SHARED_CODEX_REFRESH_MS);
+  window.focus(true);
+  window.visibility(true);
+  await window.check();
+  assert.equal(book.accountKey('codex'), account.key);
+  assert.equal(book.bar(NOW)?.groups[0]?.lines[0]?.percent, 80);
+});
+
+test('a failed background Codex read publishes no warning and leaves the reading on screen', async () => {
+  const home = await sharedHome();
+  const fail = vi.fn<() => Promise<void>>(async () => {
+    throw new Error('Usage request failed');
+  });
+  const { book, window, warnings } = codexWindow(home, () => NOW, fail);
+  seedCodex(book, NOW - SHARED_CODEX_REFRESH_MS);
+  window.focus(true);
+  window.visibility(true);
+  await window.check();
+  assert.equal(fail.mock.calls.length, 1);
+  assert.equal(warnings.mock.calls.length, 0);
+  assert.equal(book.bar(NOW)?.groups[0]?.lines[0]?.percent, 45);
+});
+
+test('a reader refresh starts while a background Codex read is winding down', async () => {
+  const queue = new UsageReadQueue();
+  onTestFinished(() => queue.dispose());
+  const started = deferred<AbortSignal>();
+  const stop = deferred<void>();
+  const background = queue.runBackground('codex', async (signal) => {
+    started.resolve(signal);
+    await stop.promise;
+  });
+  try {
+    const signal = await started.promise;
+    const attempt = queue.begin(['codex'])!;
+    const read = vi.fn<() => Promise<void>>(async () => {});
+    await queue.run('codex', true, read, '', attempt);
+    assert.equal(signal.aborted, true);
+    assert.equal(read.mock.calls.length, 1);
+  } finally {
+    stop.resolve();
+    await background;
+  }
 });

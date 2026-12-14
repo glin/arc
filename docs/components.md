@@ -240,10 +240,12 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/time.ts` | Browser-safe relative-time ladder with compact and verbose recency formatters, including `formatRelativeShort` for a compact session list row and the instant at which a relative age changes its wording, the cache-span figure, and the duration formatter | no |
 | `view/tokens.ts` | Browser-safe compact token-count formatter shared by host and panel renderers | no |
 | `view/usage.ts` | Browser-safe display contracts for collapsed and expanded usage figures | no |
-| `usageview.ts` | Normalizes reported account limits, owns account admission, snapshot restore, and retained account exclusion, and prepares usage-bar rows | no |
+| `usageview.ts` | Normalizes reported account limits, admits local readings and shared figures, owns snapshot restore and account exclusion, and prepares usage-bar rows | no |
 | `claudeprofile.ts` | Reads the Claude account key and rate limit tier with bounded profile access. Holds the first publication of usage until a profile read settles or two seconds pass | no |
 | `usageaccount.ts` | Resolves window and child usage configuration folders and hashes account identity | no |
 | `usagerecord.ts` | Bounds normalized account-reading admission, asynchronously publishes committed gzip prefixes under exclusive daily-slot ownership, and reads committed prefixes back for `arc usage` | no |
+| `usageshared.ts` | Stores folded account figures by configuration folder and grants exclusive timed Codex refresh claims | no |
+| `usagewindow.ts` | Guards sharing during login checks, schedules shared file repairs, imports shared figures, updates the reset timer and snapshot, and starts eligible background Codex reads | no |
 | `mcpview.ts` | Normalizes reported MCP server state and available actions | no |
 
 ## CLI components

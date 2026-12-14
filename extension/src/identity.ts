@@ -11,6 +11,7 @@ export const MEASUREMENT_ENVIRONMENT = {
 export const STORED_STATE_KEYS = {
   responseRates: 'arc.responseRates.v1',
   usage: 'arc.usage',
+  usageResetAt: 'arc.usageResetAt',
   askModes: 'arc.askModes',
   models: 'arc.models',
   efforts: 'arc.efforts',

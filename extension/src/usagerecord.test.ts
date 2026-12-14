@@ -963,6 +963,7 @@ test('terminal extension shutdown closes recorder admission before draining work
     exports,
     windowChannel: { dispose: () => Promise.resolve() },
     closeAgentChildren: () => calls.push('agents'),
+    stopSharedUsage: undefined,
     panelProvider: {
       closed: () => {
         calls.push('panel');
