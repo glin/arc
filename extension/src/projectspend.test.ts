@@ -64,6 +64,7 @@ import {
   projectSpendOfferDecision,
   projectSpendSourceOfferDue,
   projectSpendWindows,
+  truncateProjectSpendView,
   pruneSpendFiles,
   pruneSpendFilesWithResult,
   publicProjectSpendPrice,
@@ -988,14 +989,14 @@ test('rolling dollars survive midnight and expire by UTC hour', () => {
     assert.deepEqual(view(Date.UTC(2026, 0, 14, 23)).windows[0], {
       id: 'last24Hours',
       label: '24 hours',
-      dollars: 3,
-      display: 'At least $3.00',
-      status: 'atLeast',
-      partial: true,
-      pricedRequests: 1,
+      dollars: 15,
+      display: '$15',
+      status: 'exact',
+      partial: false,
+      pricedRequests: 2,
       unpricedRequests: 0,
     });
-    assert.equal(view(Date.UTC(2026, 0, 15)).windows[0].display, 'Cost unknown');
+    assert.equal(view(Date.UTC(2026, 0, 15)).windows[0].display, '$3.00');
     assert.equal(view(Date.UTC(2026, 0, 15, 1)).windows[0].display, '$0.00');
     assert.equal(spendRecordTotal(file).dollars, 15);
   } finally {
@@ -1004,11 +1005,10 @@ test('rolling dollars survive midnight and expire by UTC hour', () => {
   }
 });
 
-test('only the affected rows lose certainty at the oldest hour', () => {
-  const cutoff = Date.UTC(2026, 0, 13, 14);
+test('a charge after the clock qualifies only its own agent', () => {
   const now = Date.UTC(2026, 0, 14, 14, 7);
   const minute = 60_000;
-  const opening = [event(cutoff + 3 * minute, { reportedCost: 40 }), event(cutoff + 12 * minute, { reportedCost: 2 })];
+  const later = [event(now + 3 * minute, { reportedCost: 40 }), event(now + 12 * minute, { reportedCost: 2 })];
   for (const [dollars, display] of [
     [5, 'At least $5.00'],
     [10.6, 'At least $10'],
@@ -1017,16 +1017,13 @@ test('only the affected rows lose certainty at the oldest hour', () => {
     [0.049999999999999996, 'At least $0.04'],
     [0.004, 'At least $0.00'],
   ] as const) {
-    const file = rollingEvents([...opening, event(now, { agent: 'codex', reportedCost: dollars })], now);
+    const file = rollingEvents([...later, event(now, { agent: 'codex', reportedCost: dollars })], now);
     const read = viewAt(file, now);
     assert.equal(read.windows[0].display, display);
     assert.equal(read.windows[0].dollars, dollars);
     assert.equal(read.categories[0].windows[0].display, 'Cost unknown');
     assert.equal(read.categories[1].windows[0].status, 'exact');
   }
-  const onlyOpening = rollingEvents(opening, now);
-  assert.equal(viewAt(onlyOpening, now).windows[0].display, 'Cost unknown');
-  assert.equal(viewAt(onlyOpening, now - 7 * minute).windows[0].display, 'Cost unknown');
   const current = event(now, { reportedCost: 5 });
   assert.equal(viewAt(rollingEvents([current], now), now).windows[0].dollars, 5);
   assert.equal(
@@ -1044,6 +1041,261 @@ test('only the affected rows lose certainty at the oldest hour', () => {
 function viewAt(file: SpendRecordView, now: number) {
   return prepareProjectSpendView([file], () => null, { now });
 }
+
+function withCostSupplement(source: SpendFileIndex, allocations: Allocation[]): SpendFileIndex {
+  const dependencies = [costStateDependency(source)];
+  return {
+    ...source,
+    costStateSupplement: {
+      identity: costStateIdentity(dependencies),
+      dependencies,
+      snapshots: [],
+      lifetime: allocations.map(materializeCostAllocation),
+      dated: allocations.filter(({ at }) => at !== null).map(materializeCostAllocation),
+      lifetimeAllocations: allocations,
+      datedAllocations: allocations,
+    },
+  };
+}
+
+test('charges on both sides of the cutoff in one UTC hour count in full until the next UTC hour', () => {
+  const start = Date.UTC(2026, 0, 13, 14);
+  const now = Date.UTC(2026, 0, 14, 14, 7);
+  const minute = 60_000;
+  const opening = [event(start + 3 * minute, { reportedCost: 40 }), event(start + 12 * minute, { reportedCost: 2 })];
+  const file = rollingEvents([...opening, event(now, { reportedCost: 5 })], now);
+  assert.deepEqual(viewAt(file, now).windows[0], {
+    id: 'last24Hours',
+    label: '24 hours',
+    dollars: 47,
+    display: '$47',
+    status: 'exact',
+    partial: false,
+    pricedRequests: 3,
+    unpricedRequests: 0,
+  });
+  assert.equal(viewAt(file, Date.UTC(2026, 0, 14, 15) - 1).windows[0].display, '$47');
+  assert.equal(viewAt(file, Date.UTC(2026, 0, 14, 15)).windows[0].display, '$5.00');
+  const edge = rollingEvents([event(start - 1, { reportedCost: 100 }), event(start, { reportedCost: 1 })], start);
+  for (const at of [start + 86_400_000, now]) assert.equal(viewAt(edge, at).windows[0].display, '$1.00');
+});
+
+test('possible spend at the first instant of the 24-hour window qualifies the figure', () => {
+  const start = Date.UTC(2026, 0, 13, 14);
+  const possible = (end: number): SpendFileIndex => ({
+    ...rollingEvents([], start),
+    rolling: { rows: [], uncertain: [{ agent: 'Claude', linkedSessionId: null, start: start - 60_000, end }] },
+  });
+  for (const now of [start + 86_400_000, start + 86_400_000 + 7 * 60_000]) {
+    assert.equal(viewAt(possible(start), now).windows[0].display, '$0.00');
+    assert.equal(viewAt(possible(start + 1), now).windows[0].display, 'Cost unknown');
+  }
+});
+
+describe('a small unpriced share of a Project cost window', () => {
+  const now = Date.UTC(2026, 0, 14, 14, 7);
+  const spent = (requests: number, tokens: Partial<UsageEvent['usage']>, more: Partial<UsageEvent> = {}) =>
+    event(now, { usage: { ...emptyUsage(), ...tokens, requests }, ...more });
+  const faces = (view: ReturnType<typeof viewAt>) =>
+    view.windows.map(({ display, status, partial }) => [display, status, partial]);
+  const plain = ['$5.00', 'exact', false];
+  const bounded = ['At least $5.00', 'atLeast', true];
+
+  test('one unpriced request among many leaves every figure plain', () => {
+    const charges = Array.from({ length: 99 }, () => event(now, { reportedCost: 1 }));
+    const view = viewAt(rollingEvents([...charges, event(now, { model: 'unpriced' })], now), now);
+    for (const owner of [view, view.categories[0]]) {
+      for (const window of owner.windows) {
+        assert.deepEqual(
+          [window.display, window.status, window.partial, window.pricedRequests, window.unpricedRequests],
+          ['$99', 'exact', false, 99, 1],
+        );
+      }
+    }
+  });
+
+  test('a small unpriced supplement part without requests leaves every figure plain', () => {
+    const source = rollingEvents([spent(10, { input: 99_000 }, { reportedCost: 5 })], now);
+    const supplemented = (input: number) =>
+      withCostSupplement(source, [{ at: now, model: 'unpriced', tier: null, usage: { input } }]);
+    assert.deepEqual(faces(viewAt(supplemented(1_000), now)), [plain, plain, plain]);
+    assert.deepEqual(faces(viewAt(supplemented(1_001), now)), [bounded, bounded, bounded]);
+  });
+
+  test.each([
+    ['exactly 1% of the requests', 198, {}, 2, {}, plain],
+    ['over 1% of the requests alone', 197, { input: 1_000_000 }, 2, {}, bounded],
+    [
+      'exactly 1% of the tokens',
+      1_000,
+      {
+        input: 40_000,
+        cacheRead: 40_000,
+        cacheWrite5m: 9_000,
+        cacheWrite1h: 5_000,
+        cacheWrite30m: 4_000,
+        output: 1_000,
+      },
+      1,
+      {
+        input: 500,
+        cacheRead: 100,
+        cacheWrite5m: 100,
+        cacheWrite1h: 100,
+        cacheWrite30m: 100,
+        output: 100,
+        thinking: 90,
+      },
+      plain,
+    ],
+    ['over 1% of the tokens alone', 1_000, { input: 99_000 }, 1, { cacheRead: 901, output: 100 }, bounded],
+  ] as const)('a share of %s decides the figure', (_name, priced, pricedTokens, unpriced, unpricedTokens, expected) => {
+    const file = rollingEvents(
+      [spent(priced, pricedTokens, { reportedCost: 5 }), spent(unpriced, unpricedTokens, { model: 'unpriced' })],
+      now,
+    );
+    assert.deepEqual(faces(viewAt(file, now)), [expected, expected, expected]);
+  });
+
+  test('each agent and the total compare the gap with their own usage', () => {
+    const view = viewAt(
+      rollingEvents(
+        [
+          spent(1, { input: 10 }, { reportedCost: 2 }),
+          spent(1, { input: 10 }, { model: 'unpriced' }),
+          spent(1_000, { input: 10_000 }, { agent: 'codex', reportedCost: 3 }),
+        ],
+        now,
+      ),
+      now,
+    );
+    assert.deepEqual(
+      view.windows.map(({ display }) => display),
+      ['$5.00', '$5.00', '$5.00'],
+    );
+    assert.deepEqual(
+      view.categories.map(({ windows }) => windows.map(({ display }) => display)),
+      [
+        ['At least $2.00', 'At least $2.00', 'At least $2.00'],
+        ['$3.00', '$3.00', '$3.00'],
+      ],
+    );
+  });
+
+  test('only unclassified cache writes keep the share at the limit', () => {
+    const file = rollingEvents(
+      [
+        spent(1_000, {}, { reportedCost: 5, unclassifiedCacheWrite: 99_000 }),
+        spent(1, { input: 1_000 }, { model: 'unpriced' }),
+      ],
+      now,
+    );
+    assert.deepEqual(faces(viewAt(file, now)), [plain, plain, plain]);
+  });
+
+  test('a small unpriced share of zero-dollar usage leaves every cost unknown', () => {
+    const charges = Array.from({ length: 99 }, () => spent(1, { input: 10 }, { reportedCost: 0 }));
+    const file = rollingEvents([...charges, spent(1, { input: 10 }, { model: 'unpriced' })], now);
+    const unknown = ['Cost unknown', 'unknown', true];
+    assert.deepEqual(faces(viewAt(file, now)), [unknown, unknown, unknown]);
+  });
+
+  test('an unpriced correction does not cancel an unpriced charge of another model', () => {
+    const buckets = aggregateUsageEvents([
+      spent(1_000, { input: 100_000 }, { reportedCost: 5 }),
+      spent(20, { input: 2_000 }, { model: 'unpriced' }),
+      spent(-20, { input: -2_000 }, { model: 'other unpriced' }),
+    ]);
+    const rolling = fixtureHours(buckets.map((bucket) => ({ last: now, bucket })));
+    const view = viewAt({ ...rollingEvents([], now), buckets, lifetimeBuckets: buckets, rolling }, now);
+    assert.deepEqual(faces(view), [bounded, bounded, bounded]);
+    assert.deepEqual(
+      view.windows.map(({ unpricedRequests }) => unpricedRequests),
+      [0, 0, 0],
+    );
+  });
+
+  test('one failed Claude print result inside a Codex command keeps every lower bound', () => {
+    const folder = dir();
+    const file = path.join(folder, 'rollout-2026-01-14T14-00-00-printed.jsonl');
+    const at = (second: number) => new Date(now - 60_000 + second * 1_000).toISOString();
+    const command = 'claude -p review --output-format json';
+    const records = [
+      { type: 'session_meta', timestamp: at(0), payload: { id: 'printed', source: 'cli', model_provider: 'openai' } },
+      { type: 'event_msg', timestamp: at(1), payload: { type: 'task_started', turn_id: 'own' } },
+      { type: 'turn_context', timestamp: at(2), payload: { turn_id: 'own', model: 'gpt-5.6-sol' } },
+      {
+        type: 'event_msg',
+        timestamp: at(3),
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'CommandExecution',
+            id: 'print',
+            command: command.split(' '),
+            parsed_cmd: [{ type: 'unknown', cmd: command }],
+            status: 'failed',
+            exit_code: 1,
+            stdout: '',
+          },
+        },
+      },
+      { type: 'event_msg', timestamp: at(4), payload: { type: 'task_complete', turn_id: 'own' } },
+    ];
+    fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    const printed = indexSpendFile(undefined, file, 'w', createCodexUsageLineReducer, now).record;
+    saveSpendLedger(folder, 'w', [printed]);
+    const priced = rollingEvents([spent(999, { input: 100_000 }, { reportedCost: 5 })], now);
+    const view = prepareProjectSpendView([priced, ...loadSpendLedger(folder, 'w').files], () => null, { now });
+    for (const owner of [view, view.categories[0]]) {
+      assert.deepEqual(
+        owner.windows.map(({ display, unpricedRequests }) => [display, unpricedRequests]),
+        Array.from({ length: 3 }, () => ['At least $5.00', 1]),
+      );
+    }
+  });
+
+  test.each([
+    ['a Claude request with an unrecognized iteration', {}, { input: 100 }],
+    ['a Codex count without usage', { agent: 'codex', model: null }, {}],
+    ['a released Codex request', { agent: 'codex' }, { input: 100 }],
+    [
+      'a released Claude print result',
+      { linkedSessionId: 'printed', linkedInvocationId: 'print:printed', requestCountExact: false },
+      { input: 100 },
+    ],
+  ] as const)('%s counts toward the limit', (_name, more, tokens) => {
+    const file = rollingEvents(
+      [spent(999, { input: 100_000 }, { reportedCost: 5 }), spent(1, tokens, { ...more, incomplete: true })],
+      now,
+    );
+    assert.deepEqual(
+      viewAt(file, now).windows.map(({ display }) => display),
+      ['$5.00', '$5.00', '$5.00'],
+    );
+  });
+
+  test('a gap of unknown size keeps its lower bound', () => {
+    const charges = [
+      spent(1_000, { input: 100_000 }, { reportedCost: 5 }),
+      spent(1, { input: 100 }, { model: 'unpriced' }),
+    ];
+    const file = rollingEvents(charges, now);
+    const historyCutoff = projectSpendHistoryCutoff(7, now);
+    const limited = prepareProjectSpendView([file], () => null, { now, historyCutoff });
+    assert.deepEqual(faces(limited), [plain, plain, bounded]);
+    assert.deepEqual(truncateProjectSpendView(viewAt(file, now), now, historyCutoff).windows, limited.windows);
+    assert.deepEqual(faces(viewAt({ ...file, trailing: '{' }, now)), [bounded, bounded, bounded]);
+    const possible = { agent: 'Claude', linkedSessionId: null, start: now - 1, end: now };
+    const uncertain = { ...file, rolling: { ...file.rolling!, uncertain: [possible] } };
+    assert.deepEqual(faces(viewAt(uncertain, now)), [bounded, plain, plain]);
+    const inexact = rollingEvents(
+      charges.map((charge) => ({ ...charge, agent: 'codex', requestCountExact: false as const })),
+      now,
+    );
+    assert.deepEqual(faces(viewAt(inexact, now)), [bounded, bounded, bounded]);
+  });
+});
 
 test('retention keeps the cutoff hour until it expires in full', () => {
   const at = Date.UTC(2026, 0, 1, 10, 21);
@@ -1068,8 +1320,8 @@ test('retention keeps the cutoff hour until it expires in full', () => {
   assert.deepEqual(quiet.files[0].lifetimeBuckets, initial.lifetimeBuckets);
   for (const record of [rollingEvents([charge], foldAt), resumed, quiet.files[0]]) {
     assert.equal(record.rolling!.rows, undefined);
-    assert.equal(viewAt(record, expires - 1).windows[0].display, 'Cost unknown');
-    assert.equal(viewAt(record, expires).windows[0].dollars, 0);
+    assert.equal(viewAt(record, foldAt - 1).windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(record, foldAt).windows[0].dollars, 0);
   }
 });
 
@@ -1097,11 +1349,26 @@ test('a source modified outside the history limit stays outside the rolling figu
   fs.utimesSync(file, new Date(now - 26 * 3_600_000), new Date(now - 26 * 3_600_000));
   const stat = fs.statSync(file);
   const offer = (historyDays: number) =>
-    projectSpendOfferDecision(undefined, stat, projectSpendHistoryCutoff(historyDays, now));
+    projectSpendOfferDecision(undefined, stat, projectSpendHistoryCutoff(historyDays, now), now);
   assert.equal(offer(1), 'skip');
   assert.equal(offer(0), 'queue');
   const record = indexSpendFile(undefined, file, 'w', reducer, now, { now: () => 0 }).record;
   assert.equal(viewAt(record, now).windows[0].dollars, 6);
+});
+
+test('a one-day history limit offers a source that changed only in the first hour of the 24-hour window', () => {
+  const start = Date.UTC(2026, 0, 13, 14);
+  const now = Date.UTC(2026, 0, 14, 14, 7);
+  const file = path.join(dir(), 'first-hour.jsonl');
+  const charge = event(start + 180_000, { reportedCost: 6 });
+  fs.writeFileSync(file, JSON.stringify(charge) + '\n');
+  const offer = (mtimeMs: number) =>
+    projectSpendOfferDecision(undefined, { size: 1, mtimeMs }, projectSpendHistoryCutoff(1, now), now);
+  assert.equal(offer(charge.timestamp), 'queue');
+  assert.equal(offer(start), 'queue');
+  assert.equal(offer(start - 1), 'skip');
+  const record = indexSpendFile(undefined, file, 'w', reducer, now, { now: () => 0 }).record;
+  assert.equal(viewAt(record, now).windows[0].display, '$6.00');
 });
 
 test('a legacy append preserves its offset and known new hours', () => {
@@ -1125,8 +1392,8 @@ test('a legacy append preserves its offset and known new hours', () => {
     assert.equal(viewAt(display, now).categories[0].windows[0].display, 'Cost unknown');
     assert.equal(viewAt(display, Date.UTC(2026, 0, 15)).windows[0].dollars, 0);
     assert.equal(viewAt(display, Date.UTC(2026, 1, 1, 11)).windows[0].display, 'Cost unknown');
-    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12) - 2).windows[0].display, 'Cost unknown');
-    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12) - 1).windows[0].dollars, 0);
+    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12) - 1).windows[0].display, 'Cost unknown');
+    assert.equal(viewAt(prefix, Date.UTC(2026, 0, 3, 12)).windows[0].dollars, 0);
 
     fs.appendFileSync(source, '\n');
     const metadata = indexSpendFile(prefix, source, 'w', reducer, now, { now: () => 0 });
@@ -1215,21 +1482,11 @@ test('a dated supplement crosses the cutoff once', () => {
   const source = rollingEvents([], now);
   const cutoff = now - 86_400_000;
   const allocations: Allocation[] = [
-    { at: cutoff - 60_000, model: 'old', tier: null, usage: { input: 11 } },
+    { at: cutoff - 8 * 60_000, model: 'old', tier: null, usage: { input: 11 } },
     { at: cutoff + 60 * 60_000, model: 'recent', tier: null, usage: { input: 5 } },
     { at: null, model: 'undated', tier: null, usage: { input: 8 } },
   ];
-  const dependencies = [costStateDependency(source)];
-  const costStateSupplement = {
-    identity: costStateIdentity(dependencies),
-    dependencies,
-    snapshots: [],
-    lifetime: allocations.map(materializeCostAllocation),
-    dated: allocations.slice(0, 2).map(materializeCostAllocation),
-    lifetimeAllocations: allocations,
-    datedAllocations: allocations,
-  };
-  const withSupplement = { ...source, costStateSupplement };
+  const withSupplement = withCostSupplement(source, allocations);
   const view = (record: SpendFileIndex, at: number) =>
     prepareProjectSpendView(
       [record],
@@ -1251,7 +1508,8 @@ test('a dated supplement crosses the cutoff once', () => {
       [16, 0],
     ],
   );
-  assert.deepEqual(view(withSupplement, allocations[1].at! + 86_400_000 - 1).windows[0].display, 'Cost unknown');
+  assert.equal(view(withSupplement, Date.UTC(2026, 0, 14, 16) - 1).windows[0].dollars, 5);
+  assert.equal(view(withSupplement, Date.UTC(2026, 0, 14, 16)).windows[0].dollars, 0);
   assert.equal(view({ ...withSupplement, mtimeMs: source.mtimeMs + 1 }, now).windows[0].dollars, 0);
 });
 
@@ -1289,7 +1547,7 @@ test.each([
   ['Australia/Lord_Howe', '2026-04-04T15:00:00Z', '2026-04-05', '2026-03-30', '2026-03-07'],
   ['Australia/Lord_Howe', '2026-10-03T15:30:00Z', '2026-10-04', '2026-09-28', '2026-09-05'],
 ])(
-  'calendar boundaries and the elapsed start agree with their clocks in %s at %s',
+  'calendar boundaries and the first UTC hour agree with their clocks in %s at %s',
   (zone, instant, today, week, month) => {
     const previousZone = process.env.TZ;
     process.env.TZ = zone;
@@ -1298,7 +1556,7 @@ test.each([
       const [rolling, seven, thirty] = projectSpendWindows(now);
       assert.deepEqual(
         [rolling.startMs, localDate(now), seven.startDate, thirty.startDate],
-        [now - 86_400_000, today, week, month],
+        [Math.floor(now / 3_600_000) * 3_600_000 - 86_400_000, today, week, month],
       );
       const file = rollingEvents(
         [
@@ -1392,14 +1650,14 @@ describe('Project cost history limit', () => {
     ...more,
   });
   const offers = (cutoff: number | null) => [
-    projectSpendOfferDecision(undefined, undefined, cutoff),
-    projectSpendOfferDecision(undefined, { size: 10, mtimeMs: old }, cutoff),
-    projectSpendOfferDecision(saved(), { size: 10, mtimeMs: old }, cutoff),
-    projectSpendOfferDecision(saved(), { size: 20, mtimeMs: old }, cutoff),
-    projectSpendOfferDecision(saved({ complete: false }), { size: 10, mtimeMs: old }, cutoff),
-    projectSpendOfferDecision(saved(), null, cutoff),
-    projectSpendOfferDecision(saved({ missingAt: 1 }), null, cutoff),
-    projectSpendOfferDecision(saved({ mtimeMs: recent }), { size: 20, mtimeMs: recent }, cutoff),
+    projectSpendOfferDecision(undefined, undefined, cutoff, now),
+    projectSpendOfferDecision(undefined, { size: 10, mtimeMs: old }, cutoff, now),
+    projectSpendOfferDecision(saved(), { size: 10, mtimeMs: old }, cutoff, now),
+    projectSpendOfferDecision(saved(), { size: 20, mtimeMs: old }, cutoff, now),
+    projectSpendOfferDecision(saved({ complete: false }), { size: 10, mtimeMs: old }, cutoff, now),
+    projectSpendOfferDecision(saved(), null, cutoff, now),
+    projectSpendOfferDecision(saved({ missingAt: 1 }), null, cutoff, now),
+    projectSpendOfferDecision(saved({ mtimeMs: recent }), { size: 20, mtimeMs: recent }, cutoff, now),
   ];
   const buckets = aggregateUsageEvents([
     event(stamp('2026-08-31T10:00:00'), { reportedCost: 1.25 }),
@@ -1427,8 +1685,14 @@ describe('Project cost history limit', () => {
     const cutoff = projectSpendHistoryCutoff(7, now);
     assert.equal(cutoff, now - 7 * 86_400_000);
     assert.deepEqual(offers(cutoff), ['queue', 'skip', 'skip', 'skip', 'skip', 'queue', 'current', 'queue']);
-    assert.equal(projectSpendOfferDecision(undefined, { size: 1, mtimeMs: cutoff! }, cutoff), 'queue');
-    assert.equal(projectSpendOfferDecision(undefined, { size: 1, mtimeMs: cutoff! - 1 }, cutoff), 'skip');
+  });
+
+  test.each([2, 7])('a limit of %s days reads a source from its exact time', (historyDays) => {
+    const at = now + 7 * 60_000;
+    const cutoff = projectSpendHistoryCutoff(historyDays, at)!;
+    assert.equal(cutoff, at - historyDays * 86_400_000);
+    assert.equal(projectSpendOfferDecision(undefined, { size: 1, mtimeMs: cutoff }, cutoff, at), 'queue');
+    assert.equal(projectSpendOfferDecision(undefined, { size: 1, mtimeMs: cutoff - 1 }, cutoff, at), 'skip');
   });
 
   test('a window that starts before the limit is a lower bound and a window inside it stays exact', () => {
@@ -2104,11 +2368,11 @@ test('a child debit moves the surviving hourly bound after a ledger reload', () 
   const full = indexSpendFile(undefined, source, 'w', childSpendReducer, next, { now: () => 0 }).record;
   for (const record of [resumed.record, full]) {
     const displays = [rollback, rollback + 24 * 60 * 60 * 1000].map((at) => viewAt(record, at).windows[0].display);
-    assert.deepEqual(displays, ['$2.00', '$4.00']);
+    assert.deepEqual(displays, ['$2.00', '$6.00']);
   }
 });
 
-test('a debit for an expired charge preserves a later charge in the same UTC hour', () => {
+test('a debit in the oldest UTC hour preserves a later charge in the same hour', () => {
   const source = path.join(dir(), 'child.jsonl');
   const early = Date.UTC(2026, 0, 14, 12, 5);
   const late = Date.UTC(2026, 0, 14, 12, 55);
@@ -2124,7 +2388,7 @@ test('a debit for an expired charge preserves a later charge in the same UTC hou
     const { record } = indexSpendFile(undefined, source, 'w', childSpendReducer, scanAt, { now: () => 0 });
     assert.deepEqual(
       viewAt(record, at).windows.map((window) => window.display),
-      ['At least $4.00', '$6.00', '$6.00'],
+      ['$6.00', '$6.00', '$6.00'],
       new Date(scanAt).toISOString(),
     );
     assert.equal(viewAt(record, at - 2 * 60 * 60 * 1000).windows[0].display, '$6.00');

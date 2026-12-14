@@ -69,7 +69,7 @@ import type {
 } from './transcript';
 import { finishWalk, normalizeFsPath, type WalkSteps } from './transcript';
 import { ExportLimitError } from './exportlimits';
-import { addUsage as addPricedUsage, addUsageTools, addUsageWaits } from './agentspend';
+import { addUsage as addPricedUsage, addUsageTools, addUsageWaits, usageTokens } from './agentspend';
 
 export interface UsageCounts {
   requests?: number;
@@ -686,7 +686,7 @@ export function spendHourStart(at: number): number {
   return Math.floor(at / SPEND_HOUR_MS) * SPEND_HOUR_MS;
 }
 
-// The oldest file modification time Project cost indexing reads. Null reads all history.
+// The start of the Project cost history limit. Null reads all history.
 export function projectSpendHistoryCutoff(historyDays: number, now: number): number | null {
   if (!Number.isFinite(historyDays) || historyDays < 1) {
     return null;
@@ -700,14 +700,21 @@ export interface SpendSourceRevision {
   mtimeMs: number;
 }
 
-// Skip files last modified before the cutoff and retain their saved records.
+// Skip files last modified before both the cutoff and the 24-hour window, and retain their saved records.
+// A limit of one day ends inside the window's first hour, which the 24-hour figure counts in full.
 // An undefined revision means no file facts were read. Null means the file is absent.
 export function projectSpendOfferDecision(
   previous: SpendFileIndex | undefined,
   revision: SpendSourceRevision | null | undefined,
   cutoff: number | null,
+  now: number,
 ): 'skip' | 'current' | 'queue' {
-  if (revision && cutoff !== null && revision.mtimeMs < cutoff) {
+  if (
+    revision &&
+    cutoff !== null &&
+    revision.mtimeMs < cutoff &&
+    revision.mtimeMs < spendHourStart(now - DAY_MILLISECONDS)
+  ) {
     return 'skip';
   }
   if (!previous) {
@@ -1066,7 +1073,7 @@ export function projectSpendWindows(at: number | Date = Date.now()) {
     return localDate(date);
   };
   return [
-    { id: 'last24Hours', label: '24 hours', startMs: Number(at) - DAY_MILLISECONDS },
+    { id: 'last24Hours', label: '24 hours', startMs: spendHourStart(Number(at) - DAY_MILLISECONDS) },
     { id: 'sevenDays', label: '7 days', startDate: start(6) },
     { id: 'thirtyDays', label: '30 days', startDate: start(29) },
   ] as const;
@@ -2160,9 +2167,9 @@ function unplacedSpendIntervals(file: SpendRecordView): SpendInterval[] {
   return mergeSpendIntervals([...unplacedSpendSteps(file)].filter((interval) => interval !== null));
 }
 
-function spendIntervalOverlapsWindow(interval: SpendInterval, now: number, cutoff: number): boolean {
+function spendIntervalOverlapsWindow(interval: SpendInterval, now: number, startMs: number): boolean {
   // The panel reuses its figure within the UTC hour. Debit checks still use the exact interval.
-  return spendHourStart(interval.start) <= now && interval.end - 1 > cutoff;
+  return spendHourStart(interval.start) <= now && interval.end > startMs;
 }
 
 function addHistoricalSpend(
@@ -3453,22 +3460,32 @@ export function formatProjectCost(dollars: number | null): string {
 interface Accumulator {
   activity: boolean;
   pricedActivity: boolean;
+  unpricedActivity: boolean;
   dollars: number;
   priced: number;
   unpriced: number;
   seen: number;
-  partial: boolean;
+  tokens: number;
+  // The sizes of the unpriced buckets. A correction has a negative count and adds its size.
+  requestGap: number;
+  tokenGap: number;
+  // Usage of unknown size.
+  unsized: boolean;
   sources: Map<string, { effectiveDate: string | null; provenance: ProjectSpendProvenance }>;
 }
 function accumulator(): Accumulator {
   return {
     activity: false,
     pricedActivity: false,
+    unpricedActivity: false,
     dollars: 0,
     priced: 0,
     unpriced: 0,
     seen: 0,
-    partial: false,
+    tokens: 0,
+    requestGap: 0,
+    tokenGap: 0,
+    unsized: false,
     sources: new Map(),
   };
 }
@@ -3505,7 +3522,7 @@ function priceBucket(
 
 function* directClaudeSourceSteps(
   files: readonly SpendRecordView[],
-  rolling?: { now: number; cutoff: number; legacyScopes: Map<SpendRecordView, SpendScope[]> },
+  rolling?: { now: number; startMs: number; legacyScopes: Map<SpendRecordView, SpendScope[]> },
 ): Generator<
   void,
   {
@@ -3536,7 +3553,7 @@ function* directClaudeSourceSteps(
           yield;
           if (!interval) continue;
           if (interval.linkedSessionId) linked.add(interval.linkedSessionId);
-          if (spendIntervalOverlapsWindow(interval, rolling.now, rolling.cutoff))
+          if (spendIntervalOverlapsWindow(interval, rolling.now, rolling.startMs))
             scopes.set(scopeKey(interval), spendScope(interval));
         }
         if (scopes.size) rolling.legacyScopes.set(file, [...scopes.values()]);
@@ -3577,11 +3594,18 @@ function* directClaudeSourceSteps(
 
 function addBucket(total: Accumulator, bucket: ProjectUsageBucket, price: ProjectSpendPrice | null): void {
   total.activity = true;
-  if (bucket.requestCountExact === false && bucket.agent.toLowerCase() === 'codex') total.partial = true;
+  const tokens = usageTokens(bucket.usage) + (bucket.unclassifiedCacheWrite ?? 0);
+  // A failed or malformed Claude print result has no tokens and stands for a whole Claude session.
+  const unreadSession = bucket.incomplete && (bucket.linkedInvocationId || bucket.linkedSessionId) && tokens === 0;
+  if (unreadSession || (bucket.requestCountExact === false && bucket.agent.toLowerCase() === 'codex'))
+    total.unsized = true;
   total.seen += bucket.requests;
+  total.tokens += tokens;
   if (!price) {
     total.unpriced += bucket.requests;
-    total.partial = true;
+    total.requestGap += Math.abs(bucket.requests);
+    total.tokenGap += Math.abs(tokens);
+    total.unpricedActivity = true;
     return;
   }
   total.dollars += price.dollars;
@@ -3593,19 +3617,30 @@ function addBucket(total: Accumulator, bucket: ProjectUsageBucket, price: Projec
   });
 }
 
+// A window without prices for at most this share of its requests and of its tokens shows a plain figure.
+// Project cost gives a general idea of spend, and a gap this small does not change that idea.
+const UNPRICED_TOLERANCE_PERCENT = 1;
+
+function unpricedShareExceedsTolerance(total: Accumulator): boolean {
+  const exceeds = (gap: number, all: number) => gap > 0 && gap * 100 > all * UNPRICED_TOLERANCE_PERCENT;
+  // A supplement part has tokens without requests, and a Codex count without usage has a request without tokens.
+  return exceeds(total.requestGap, total.seen) || exceeds(total.tokenGap, total.tokens);
+}
+
 function displayWindow(
   total: Accumulator,
   incomplete: boolean,
   window: Pick<ProjectSpendWindow, 'id' | 'label'>,
   truncated = false,
 ): ProjectSpendWindow {
-  const unpriced = total.partial || incomplete;
-  // A truncated window marks a known amount as a lower bound.
-  const partial = unpriced || truncated;
+  const unsized = total.unsized || incomplete;
+  const unpriced = total.unpricedActivity || unsized;
   const hasKnownActivity = total.activity || incomplete;
   const dollars =
     total.pricedActivity && (!unpriced || total.dollars > 0) ? total.dollars : hasKnownActivity ? null : 0;
-  const status = dollars === null ? ('unknown' as const) : partial ? ('atLeast' as const) : ('exact' as const);
+  // A truncated window marks a known amount as a lower bound.
+  const lowerBound = unsized || truncated || unpricedShareExceedsTolerance(total);
+  const status = dollars === null ? ('unknown' as const) : lowerBound ? ('atLeast' as const) : ('exact' as const);
   return {
     id: window.id,
     label: window.label,
@@ -3617,7 +3652,7 @@ function displayWindow(
           ? `At least ${formatProjectCost(window.id === 'last24Hours' && dollars !== null ? rollingLowerBound(dollars) : dollars)}`
           : formatProjectCost(dollars),
     status,
-    partial,
+    partial: status !== 'exact',
     pricedRequests: total.priced,
     unpricedRequests: total.unpriced,
   };
@@ -3696,7 +3731,6 @@ export function* prepareProjectSpendViewSteps(
   const quotedAt = options.quotedAt ?? Date.now();
   const windows = projectSpendWindows(now);
   const [rollingWindow, ...calendarWindows] = windows;
-  const cutoffHour = spendHourStart(rollingWindow.startMs);
   const today = localDate(now);
   const oldestDate = windows[2].startDate;
   const cutoff = options.historyCutoff ?? null;
@@ -3722,7 +3756,7 @@ export function* prepareProjectSpendViewSteps(
   const legacyScopes = new Map<SpendRecordView, SpendScope[]>();
   const rollingClaude = options.calendarOnly
     ? null
-    : yield* directClaudeSourceSteps(files, { now, cutoff: rollingWindow.startMs, legacyScopes });
+    : yield* directClaudeSourceSteps(files, { now, startMs: rollingWindow.startMs, legacyScopes });
   const incomplete = new Map(windows.map((window) => [window.id, { total: false, claude: false, codex: false }]));
   const rollingIncomplete = incomplete.get(rollingWindow.id)!;
   const qualifyRolling = (scope: SpendScope) => {
@@ -3732,8 +3766,8 @@ export function* prepareProjectSpendViewSteps(
   };
   const addRolling = (bucket: ProjectUsageBucket, last: number) => {
     const hour = spendHourStart(last);
-    if (hour > now || last <= rollingWindow.startMs) return;
-    if (hour <= rollingWindow.startMs || last > now) {
+    if (hour > now || last < rollingWindow.startMs) return;
+    if (last > now) {
       qualifyRolling(spendScope(bucket));
       return;
     }
@@ -3752,7 +3786,7 @@ export function* prepareProjectSpendViewSteps(
       const modified = localDate(file.mtimeMs);
       const affectedWindows = rollingClaude && !rollingClaude.ignoredFiles.has(file.file) ? windows : calendarWindows;
       for (const window of affectedWindows) {
-        if ('startDate' in window ? modified < window.startDate : file.mtimeMs < cutoffHour) {
+        if ('startDate' in window ? modified < window.startDate : file.mtimeMs < window.startMs) {
           continue;
         }
         const affected = incomplete.get(window.id)!;
