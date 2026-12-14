@@ -2191,15 +2191,26 @@ test('repeat builds each side once', async () => {
     });
     const startup = (side === 'baseline' ? 50_000 : 60_000) + [0, 30_000, 10_000][index];
     const scratch = path.join(output, `scratch-${order.length}`);
-    const result = runnerResult({}, startup);
-    if (!runnerFiles) return { file: null, scratch, result };
+    const launch = order.length - 1;
+    const result = runnerResult({ passMs: 900 + 10 * launch }, startup);
+    const measured = {
+      ...result,
+      startupRecord: {
+        stages: { ...result.startupRecord.stages, activation: 1000 * launch + 0.65 },
+        counters: {
+          discovery: { discoveryRequests: launch === 2 ? Infinity : launch, passMs: 100 * launch },
+          work: { 'discoveryRequest:catalog': 500 },
+        },
+      },
+    };
+    if (!runnerFiles) return { file: null, scratch, result: measured };
     // The last baseline run fails before its runner writes a result.
     if (side === 'baseline' && index === 2)
       return { file: null, scratch, result: { complete: false, note: 'The runner wrote no result.' } };
     const written = path.join(output, `runner-${order.length}.json`);
-    fs.writeFileSync(written, JSON.stringify(result));
-    if (side === 'baseline' || index > 0) return { file: written, scratch, result };
-    return { file: written, scratch, result: { ...result, complete: false, note: 'The runner exited with 1.' } };
+    fs.writeFileSync(written, JSON.stringify(measured));
+    if (side === 'baseline' || index > 0) return { file: written, scratch, result: measured };
+    return { file: written, scratch, result: { ...measured, complete: false, note: 'The runner exited with 1.' } };
   };
   const status = await runComparison(
     [
@@ -2234,9 +2245,18 @@ test('repeat builds each side once', async () => {
   assert.equal(Object.keys(report).includes('scale'), false);
   const runOrder = ['baseline 1', 'candidate 1', 'candidate 2', 'baseline 2', 'baseline 3', 'candidate 3'];
   assert.deepEqual(report.runOrder, runOrder);
-  assert.ok(
-    fs.readFileSync(path.join(output, 'report', 'compare.md'), 'utf8').includes(`Run order: ${runOrder.join(', ')}.`),
-  );
+  const markdown = fs.readFileSync(path.join(output, 'report', 'compare.md'), 'utf8');
+  assert.ok(markdown.includes(`Run order: ${runOrder.join(', ')}.`));
+  const launchRows = (text: string) => text.split('\n').filter((line) => /^\| (baseline|candidate) \d+ \|/.test(line));
+  const measuredRows = [
+    '| baseline 1 | 1 | 50000 | 51000 | 0 | 0 | 900 |',
+    '| candidate 1 | 1001 | 60000 | 61000 | 1 | 100 | 910 |',
+    '| candidate 2 | 2001 | 90000 | 91000 | not reported | 200 | 920 |',
+    '| baseline 2 | 3001 | 80000 | 81000 | 3 | 300 | 930 |',
+    '| baseline 3 | 4001 | 60000 | 61000 | 4 | 400 | 940 |',
+    '| candidate 3 | 5001 | 70000 | 71000 | 5 | 500 | 950 |',
+  ];
+  assert.deepEqual(launchRows(markdown), measuredRows);
   assert.deepEqual(
     statuses.map((status) => status.split('\n').filter((line) => line.startsWith('- ')).length),
     [0, 1, 2, 3, 4, 5],
@@ -2283,6 +2303,11 @@ test('repeat builds each side once', async () => {
     { measure, installed: () => null, discard: () => {} },
   );
   assert.equal(failed, 2);
+  const failedMarkdown = fs.readFileSync(path.join(saved, 'compare.md'), 'utf8');
+  const incompleteRows = [...measuredRows];
+  incompleteRows[4] =
+    '| baseline 3 | not reported | not reported | not reported | not reported | not reported | not reported |';
+  assert.deepEqual(launchRows(failedMarkdown), incompleteRows);
   const savedCandidate = JSON.parse(fs.readFileSync(path.join(saved, 'candidate-result-1.json'), 'utf8'));
   assert.deepEqual([savedCandidate.complete, savedCandidate.note], [false, 'The runner exited with 1.']);
   // A run that fails without a runner file saves its incomplete result too.
@@ -2302,10 +2327,13 @@ test('repeat builds each side once', async () => {
     { installed: () => null },
   );
   assert.equal(replay, 2);
-  assert.deepEqual(fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8').split('\n\n').slice(0, 2), [
+  const replayedMarkdown = fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8');
+  assert.deepEqual(replayedMarkdown.split('\n\n').slice(0, 2), [
     'Result: incomplete. No row of this table is evidence.',
     'Incomplete run: candidate candidate, run 1 of 1. The runner exited with 1.',
   ]);
+  assert.ok(replayedMarkdown.includes('Rows follow the `--results` input order.'));
+  assert.deepEqual(launchRows(replayedMarkdown), measuredRows.slice(0, 2));
   // The start time in `status.md` is the UTC instant of the clock at the start of each run, also in a time zone east of
   // UTC. The clock moves between the two runs.
   const zone = process.env.TZ;

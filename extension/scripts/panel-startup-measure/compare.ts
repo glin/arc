@@ -53,7 +53,10 @@ interface RunResult {
   source?: string;
   complete?: boolean;
   note?: string | null;
-  startupRecord?: { stages?: Record<string, number> } | null;
+  startupRecord?: {
+    stages?: Record<string, number>;
+    counters?: { discovery?: { discoveryRequests?: number; passMs?: number } | null } | null;
+  } | null;
   memory?: { peakWorkingSetBytes?: number | null; sampledMaximumWorkingSetBytes?: number | null };
   soak?: { end?: Record<string, number> | null };
   // The snapshot that the runner takes after a `--warm-until` hold ends, and the complete render of the warm-up launch.
@@ -476,6 +479,40 @@ export interface RunState {
   note: string | null;
 }
 
+function measuredLaunchTable(finished: RunState[], runs: Record<Side, RunResult[]>, replay: boolean): string {
+  const milliseconds = (value: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : 'not reported';
+  const rows = finished.map(({ side, run }) => {
+    const result = runs[side][run - 1];
+    const stages = result.startupRecord?.stages;
+    const discovery = result.startupRecord?.counters?.discovery;
+    const requests = discovery?.discoveryRequests;
+    const cells = [
+      milliseconds(stages?.activation),
+      milliseconds(stages?.firstUsableRow),
+      milliseconds(stages?.completeRender),
+      Number.isFinite(requests) ? String(requests) : 'not reported',
+      milliseconds(discovery?.passMs),
+      milliseconds(result.soak?.end?.passMs),
+    ];
+    return `| ${side} ${run} | ${cells.join(' | ')} |`;
+  });
+  return [
+    '### Measured launches',
+    '',
+    [
+      replay ? 'Rows follow the `--results` input order.' : 'Rows follow the order in which the runs finished.',
+      'Times are rounded to whole milliseconds. Stage times use the extension host’s time origin.',
+      'The saved startup record supplies the discovery request count and the worker pass time at startup.',
+      'Worker pass times are cumulative.',
+    ].join(' '),
+    '',
+    '| Run | Activation | First usable row | First pass | Discovery requests | Worker pass at startup | Worker pass through soak |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...rows,
+  ].join('\n');
+}
+
 function runName({ side, commit, run }: Pick<RunState, 'side' | 'commit' | 'run'>, repeat: number): string {
   return `${side} ${commit}, run ${run} of ${repeat}`;
 }
@@ -879,6 +916,8 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
   const table = [
     result,
     ...(floors ? [scaleLine(floors, runs)] : []),
+    measuredLaunchTable(finished, runs, Boolean(results)),
+    '### Comparison measures',
     markdownTable(measures, baselineLabel, candidateLabel),
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
     ...(midnight ? [midnight] : []),
