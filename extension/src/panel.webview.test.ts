@@ -43357,6 +43357,71 @@ test('legacy Codex compaction keeps ordinary Stop and drains the queue after com
   }
 });
 
+test('the prompt box keeps its context meter when a canceled Codex compaction settles in the rollout', () => {
+  const { provider } = queueRecoveryProvider();
+  const file = path.join(tempDir('canceled-compaction-host-'), 'rollout-source.jsonl');
+  const write = (second: number, type: string, payload: object) =>
+    fs.appendFileSync(
+      file,
+      JSON.stringify({ timestamp: new Date(NOW + second * 1000).toISOString(), type, payload }) + '\n',
+    );
+  Object.assign(provider, {
+    showing: null,
+    readWindows: new Map(),
+    turnsByKey: new Map(),
+    history: new Map(),
+    membershipOf: () => 'present',
+    trimOlderHistory() {},
+    readFor: () => ({
+      read: readCodexSession(file, 'source'),
+      revision: revisionOf(fs.statSync(file, { bigint: true })),
+      maxTurns: 40,
+    }),
+    observeParsedNames() {},
+    headingTitle: () => '',
+    folders: () => [],
+    drawTurnCards: () => [],
+    cardCacheExpiryWarning: () => null,
+    projectSpendHydrated: true,
+    authoritativeCatalog: [],
+    claudeChildReferences: [],
+    dispatchFacts: new Map(),
+    appliedStops: new Map(),
+  });
+  const meter = () => {
+    provider.collect([{ sessionId: 'source', agent: 'codex', file }]);
+    const state = provider.stateFor('source');
+    const drawn = composerView(state)?.context;
+    return [state.context, drawn?.used, drawn?.capacity];
+  };
+  const held = [{ used: 36_000, max: 258_400 }, 36_000, 258_400];
+  write(0, 'session_meta', { id: 'source', cwd: path.dirname(file), source: 'cli', model_provider: 'openai' });
+  write(1, 'event_msg', { type: 'task_started', turn_id: 'answered', model_context_window: 258_400 });
+  write(2, 'turn_context', { turn_id: 'answered', model: 'gpt-5.6-sol', effort: 'high' });
+  write(3, 'event_msg', { type: 'user_message', message: 'fix the parser' });
+  const usage = { input_tokens: 36_000, cached_input_tokens: 30_000, output_tokens: 200, total_tokens: 36_200 };
+  write(4, 'event_msg', {
+    type: 'token_count',
+    info: { last_token_usage: usage, total_token_usage: usage, model_context_window: 258_400 },
+  });
+  write(5, 'event_msg', { type: 'task_complete', turn_id: 'answered', last_agent_message: 'done' });
+  assert.deepEqual(meter(), held);
+  write(10, 'event_msg', {
+    type: 'task_started',
+    turn_id: 'canceled',
+    trace_id: '6172632d636d70740123456789abcdef',
+    model_context_window: 258_400,
+  });
+  assert.deepEqual(meter(), held, 'the running compaction hid the meter');
+  write(11, 'response_item', {
+    type: 'message',
+    role: 'developer',
+    content: [{ type: 'input_text', text: '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>' }],
+  });
+  write(11, 'event_msg', { type: 'turn_aborted', turn_id: 'canceled', reason: 'interrupted' });
+  assert.deepEqual(meter(), held, 'the canceled compaction hid the meter');
+});
+
 test('Claude compaction settled by idle invalidates Context before refresh', async () => {
   const { provider, say, type, sentTexts, session } = await claudeBehindPanel(true);
   provider.contextSource = () => null;

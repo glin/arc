@@ -2014,6 +2014,8 @@ test.each([
   const h = harness();
   const { start, recordStart, say, begin, end, interrupts } = await readerCodexCompaction(h);
   const { request, trace, compacting, cancel } = start();
+  // Rollout readers recognize a canceled compaction by this prefix.
+  assert.match(trace, /^6172632d636d7074[0-9a-f]{16}$/);
   if (order !== 'late press') cancel();
   assert.deepEqual(interrupts(), []);
   recordStart(TURN, trace);

@@ -276,6 +276,8 @@ import {
   reduceCodexUsageRecord,
   createCodexUsageLineReducer,
   createCodexSessionReducer,
+  codexOutcomeIn,
+  codexTurnStartsIn,
   discoverCodexNewestTurn,
   claudeCommandResult,
   scanCodexDispatchReferences,
@@ -310,6 +312,7 @@ import { retainedTurnLimit, turnKey } from './turnread.ts';
 import {
   currentContextOf,
   composerRuntimeBySession,
+  headlineFor,
   costDetail,
   countedDispatchedCosts,
   logOf,
@@ -332,6 +335,7 @@ import {
   discoverCodexSessionSpendSources,
   sessionSpendPartsBySession,
   saveSpendLedger,
+  spendLedgerFile,
 } from './projectspend.ts';
 import { RETAINED_COMPACTIONS } from './parserstate.ts';
 import { estimateCodexContext, inspectCodexContext, readCodexContext, CODEX_CONTEXT_ITEMS } from './codexcontext.ts';
@@ -9331,6 +9335,189 @@ test('a turn that recorded nothing to look at is not a card', () => {
   );
   // Compaction events remain visible when their surrounding empty turn is omitted.
   assert.equal(compactions.length, 1);
+});
+
+// The records Codex 0.177.1 writes for a turn that stops before its prompt or any answer.
+const stoppedEmptyTurn = (turnId: string, second: number, trace: Record<string, string> = {}) => [
+  event('task_started', second, {
+    turn_id: turnId,
+    root_turn_id: turnId,
+    ...trace,
+    started_at: ms(second) / 1000,
+    model_context_window: 258400,
+    collaboration_mode_kind: 'default',
+  }),
+  message('developer', second + 1, '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>'),
+  event('turn_aborted', second + 1, {
+    turn_id: turnId,
+    reason: 'interrupted',
+    started_at: ms(second) / 1000,
+    completed_at: ms(second + 1) / 1000,
+    duration_ms: 593,
+  }),
+];
+// Arc's compaction request sets this trace ID. `codexwire.test.ts` checks the same prefix on the request.
+const COMPACTION_TRACE = { trace_id: '6172632d636d70740123456789abcdef' };
+const answeredTurn = () => [
+  meta(),
+  event('task_started', 1, { turn_id: TURN, model_context_window: 258400 }),
+  turnContext(2, TURN, 'gpt-5.6-sol', 'high'),
+  event('user_message', 3, { message: 'fix the parser' }),
+  tokens(4, { input_tokens: 36000, cached_input_tokens: 30000, output_tokens: 200 }),
+  event('task_complete', 5, { turn_id: TURN, last_agent_message: 'done' }),
+];
+
+test('a canceled compaction keeps the context meter and adds no turn', async () => {
+  const before = answeredTurn();
+  const file = writeRollout(before);
+  const meter = (turns: ReturnType<typeof readCodexSession>['turns']) =>
+    composerRuntimeBySession(turns, new Map()).get('sess')?.context;
+  const held = meter(readCodexSession(file, 'sess').turns);
+  assert.equal(held?.tokens, 36000);
+  assert.equal(held?.window, 258400);
+  const first = await readCodexSessionIncrementalAsync(file, 'sess');
+  const canceled = stoppedEmptyTurn('canceled', 10, COMPACTION_TRACE);
+  fs.appendFileSync(file, canceled.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const reads = {
+    whole: readCodexSession(file, 'sess'),
+    appended: (await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!)).read!,
+  };
+  for (const [kind, read] of Object.entries(reads)) {
+    assert.deepEqual(meter(read.turns), held, `${kind}: the context meter changed`);
+    assert.deepEqual(
+      read.turns.map((turn) => turn.promptId),
+      [TURN],
+      `${kind}: the canceled compaction drew a card`,
+    );
+  }
+  const lines = [...before, ...canceled].map((record) => JSON.stringify(record));
+  assert.deepEqual(codexTurnStartsIn(lines, null), [ms(1)]);
+  assert.equal(codexOutcomeIn(lines, null)?.finished, true);
+  const usage = createCodexUsageLineReducer();
+  for (const line of lines) usage.pushLine(line);
+  assert.equal(usage.turnCount(), 1, 'the canceled compaction was counted');
+});
+
+test('a canceled compaction stays uncounted when its start was saved before its abort', async () => {
+  const [start, ...ending] = stoppedEmptyTurn('canceled', 10, COMPACTION_TRACE);
+  const file = writeRollout([...answeredTurn(), start]);
+  const open = await readCodexSessionIncrementalAsync(file, 'sess');
+  const storage = tempDir('canceled-compaction-spend-');
+  saveSpendLedger(storage, 'workspace', [
+    indexSpendFile(undefined, file, 'workspace', createCodexUsageLineReducer, 1).record,
+  ]);
+  const [saved] = loadSpendLedger(storage, 'workspace').files;
+  assert.ok(saved, 'the ledger rejected the open compaction turn');
+
+  fs.appendFileSync(file, ending.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const usage = indexSpendFile(saved, file, 'workspace', createCodexUsageLineReducer, 2);
+  assert.equal(usage.rebuilt, false);
+  assert.equal(usage.record.turnCount, 1, 'the canceled compaction was counted');
+  const resumed = await readCodexSessionIncrementalAsync(file, 'sess', open.checkpoint!);
+  assert.equal(resumed.kind, 'appended');
+  const turns = resumed.read!.turns;
+  assert.deepEqual(
+    turns.map((turn) => turn.promptId),
+    [TURN],
+    'the canceled compaction drew a card',
+  );
+  const context = composerRuntimeBySession(turns, new Map()).get('sess')?.context;
+  assert.deepEqual([context?.tokens, context?.window], [36000, 258400]);
+});
+
+test('an earlier build keeps every total of a ledger saved during and after a canceled compaction', () => {
+  // An earlier build of this parser generation rejects the whole ledger when a saved state holds a key outside this set.
+  const earlierKeys = new Set([
+    ...Object.keys(emptyCodexUsageReducerState()),
+    'nativeCacheChild',
+    'currentTurnDidOrdinaryWork',
+    'toolCalls',
+    'pendingToolReturns',
+  ]);
+  const canceled = stoppedEmptyTurn('canceled', 10, COMPACTION_TRACE);
+  for (const [moment, records, turnCount] of [
+    ['open', canceled.slice(0, 1), 2],
+    ['canceled', canceled, 1],
+  ] as const) {
+    const indexed = [writeRollout([...answeredTurn(), ...records]), writeRollout(answeredTurn())].map(
+      (file) => indexSpendFile(undefined, file, 'workspace', createCodexUsageLineReducer, 1).record,
+    );
+    const storage = tempDir('earlier-build-spend-');
+    saveSpendLedger(storage, 'workspace', indexed);
+    const saved = JSON.parse(fs.readFileSync(spendLedgerFile(storage, 'workspace'), 'utf8')) as {
+      files: { parserState: Record<string, unknown> }[];
+    };
+    assert.deepEqual(
+      saved.files.map((record) => Object.keys(record.parserState).filter((key) => !earlierKeys.has(key))),
+      [[], []],
+      `${moment}: an earlier build rejects the ledger`,
+    );
+    const totals = (files: typeof indexed) =>
+      files.map((record) => [record.turnCount, record.lifetimeBuckets!.map((bucket) => [bucket.model, bucket.usage])]);
+    const loaded = loadSpendLedger(storage, 'workspace').files;
+    assert.deepEqual(totals(loaded), JSON.parse(JSON.stringify(totals(indexed))), moment);
+    assert.deepEqual(
+      loaded.map((record) => [record.turnCount, record.lifetimeBuckets!.length]),
+      [
+        [turnCount, 1],
+        [1, 1],
+      ],
+      moment,
+    );
+  }
+});
+
+test('a prompt stopped before any answer keeps its card and its count', () => {
+  const unwritten = stoppedEmptyTurn('stopped', 10);
+  const traced = stoppedEmptyTurn('stopped', 10, { trace_id: '494c885a0d7b5283c506acd4e33a69c4' });
+  const asked = [...unwritten];
+  asked.splice(1, 0, event('user_message', 10, { message: 'carry on' }));
+  for (const [kind, stopped] of Object.entries({ unwritten, traced, asked })) {
+    const records = [...answeredTurn(), ...stopped];
+    const { turns } = readCodexSession(writeRollout(records), 'sess');
+    assert.deepEqual(
+      turns.map((turn) => [turn.promptId, turn.interrupted]),
+      [
+        [TURN, false],
+        ['stopped', true],
+      ],
+      kind,
+    );
+    assert.equal(headlineFor(turns[1], 'interrupted'), 'Stopped by you before it answered.', kind);
+    const lines = records.map((record) => JSON.stringify(record));
+    assert.deepEqual(codexTurnStartsIn(lines, null), [ms(1), ms(10)], kind);
+    assert.equal(codexOutcomeIn(lines, null)?.interrupted, true, kind);
+    const usage = createCodexUsageLineReducer();
+    for (const line of lines) usage.pushLine(line);
+    assert.equal(usage.turnCount(), 2, kind);
+  }
+});
+
+test('newest-turn discovery passes a canceled compaction and stops at a stopped prompt', async () => {
+  for (const [trace, newest] of [
+    [COMPACTION_TRACE, TURN],
+    [{}, 'stopped'],
+  ] as const) {
+    const records = [
+      ...answeredTurn(),
+      ...stoppedEmptyTurn('stopped', 10, trace),
+      toolOutput(12, 'late', 'x'.repeat(5000)),
+    ];
+    const file = writeRollout(records);
+    const initial = readCodexSession(file, 'sess', { tailBytes: 256, prepareNewestTurnDiscovery: true });
+    assert.ok(initial.newestTurnCursor);
+    const found = await discoverCodexNewestTurn(file, initial.newestTurnCursor, initial.newestTurnState, {
+      chunkBytes: 257,
+      pause: async () => {},
+    });
+    assert.equal(found.kind, 'found');
+    if (found.kind !== 'found') return;
+    const read = readCodexSession(file, 'sess', { tailBytes: found.readBytes });
+    assert.deepEqual(
+      read.turns.map((turn) => turn.promptId),
+      [newest],
+    );
+  }
 });
 
 test('a completed visible FileChange counts as Codex work without a patch_apply_end record', () => {

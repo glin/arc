@@ -59,6 +59,7 @@ import {
   buildQuestionReply,
   parseQuestionReply,
 } from './codexreply';
+import { readerCompactionTraceId } from './codexcompactiontrace';
 
 // Controls when Codex requests approval.
 // untrusted requests approval for most actions. on-request lets the model request it. never disables requests.
@@ -1076,7 +1077,7 @@ export class CodexWire {
     }
     const pending = this.pendingCompaction(this.thread);
     pending.reader = reader;
-    if (reader) pending.traceId = randomBytes(16).toString('hex');
+    if (reader) pending.traceId = readerCompactionTraceId();
     this.compaction = pending;
     try {
       beforeWrite?.();
