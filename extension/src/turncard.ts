@@ -1,5 +1,6 @@
 import { wholePercent } from './view/tokens.ts';
 import { normalizeModelIdentity } from './domain/model-identity';
+import { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
 import type { ChildExpiryAgent, ChildExpiryCost } from './childcacheexpiry';
 import { outputRateFigure, outputRateText, type OutputRate, type OutputRateBasis } from './outputrate';
 // Reduces turns to card headlines, status, figures, and control text.
@@ -131,9 +132,9 @@ import {
 } from './view/stat-detail.ts';
 import { childrenOutliveTurn, type RailStatus } from './view/rail.ts';
 
-// Card projections remain independent of the VS Code host.
+export { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
 
-export type TurnStatus = 'done' | 'failed' | 'interrupted' | 'running' | 'stopped';
+// Card projections remain independent of the VS Code host.
 
 export interface RelativeStatDetail {
   lead: string;
@@ -883,31 +884,6 @@ export function fileRowNames(paths: string[], folders: string[]): FileRowName[] 
     const { lead, name } = splitPath(shown);
     return lead ? { lead, name, spoken: shown } : { name, spoken: shown };
   });
-}
-
-// Maximum silence before an unfinished newest turn reads stopped.
-// A later record restores running status if no terminal outcome exists.
-export const TURN_QUIET_MS = 60 * 60 * 1000;
-
-// Shared turn status for cards and session list rows, including quiet-time expiry.
-export function statusOf(turn: Turn | TurnOutcome, isLatest: boolean, now: number = Date.now()): TurnStatus {
-  if (turn.error) {
-    return 'failed';
-  }
-  if (turn.finished) {
-    return 'done';
-  }
-  if (turn.interrupted) {
-    return 'interrupted';
-  }
-  if (turn.processEndedAt !== undefined) {
-    return 'stopped';
-  }
-  if (!isLatest) {
-    return 'stopped';
-  }
-  // An unreadable end timestamp retains running status instead of expiring against time zero.
-  return turn.endedAt <= 0 || now - turn.endedAt <= TURN_QUIET_MS ? 'running' : 'stopped';
 }
 
 // Detects clock-driven status changes for the newest turn in each session.
@@ -5487,10 +5463,6 @@ export function commitRowsOf(turn: Turn, now: number = Date.now(), folders: read
   );
   const landings = (turn.landings ?? []).map((landing) => landingCard(landing, folders, now));
   return { commits, landings, rows: [...commits, ...landings].sort((a, b) => a.at - b.at) };
-}
-
-export function turnDelegationText(turn: Pick<Turn, 'delegation'>): string {
-  return turn.delegation?.text || '';
 }
 
 export function toCard(

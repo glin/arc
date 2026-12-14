@@ -3177,14 +3177,14 @@ test('a turn that has recorded nothing for an hour has been left unfinished, not
 
   const abandoned = turn({ finished: false, interrupted: false, error: null });
   assert.equal(
-    statusOf(abandoned, true, TURN_END + TURN_QUIET_MS),
+    statusOf(abandoned, true, TURN_END + 3_600_000),
     'running',
-    'a turn goes quiet inside the window and is still the one running',
+    'the newest unfinished turn stays running at exactly one hour',
   );
   assert.equal(
-    statusOf(abandoned, true, TURN_END + TURN_QUIET_MS + 1),
+    statusOf(abandoned, true, TURN_END + 3_600_001),
     'stopped',
-    'a turn nothing has written to for an hour is still drawn as running',
+    'the newest unfinished turn stops one millisecond after the deadline',
   );
   // A stopped card accepts read state and exposes the unread menu section.
 
