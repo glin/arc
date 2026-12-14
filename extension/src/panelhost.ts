@@ -17276,7 +17276,8 @@ export class PanelProvider implements vscode.Disposable {
     const queued = this.projectSpendQueue.length;
     const found = new Set<string>();
     this.spendRecordsByFile ??= new Map(this.projectSpendFiles.map((file, index) => [file.file, index]));
-    const cutoff = this.projectSpendHistoryCutoff();
+    const now = Date.now();
+    const cutoff = this.projectSpendHistoryCutoff(now);
     const offer = (file: string, agent: AgentKind, primary?: boolean): void => {
       const key = normalizeSpendFile(file);
       if (this.projectSpendQueued.has(key)) {
@@ -17295,7 +17296,7 @@ export class PanelProvider implements vscode.Disposable {
               .filter((source) => source.nativeParentFile !== undefined)
               .map((source) => normalizeSpendFile(source.file)),
           )).has(key));
-      let decision = projectSpendOfferDecision(previous, revision, cutoff);
+      let decision = projectSpendOfferDecision(previous, revision, cutoff, now);
       if (decision !== 'skip' && revision?.sourceIdentity && previous?.sourceIdentity !== revision.sourceIdentity)
         decision = 'queue';
       if (

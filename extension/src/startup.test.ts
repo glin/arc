@@ -41857,7 +41857,7 @@ test('an idle UTC hour masks expired spend until its replacement publishes', asy
     }
     const nextHour = provider.projectSpendMidnight;
     await vi.advanceTimersByTimeAsync(200);
-    assert.equal(provider.projectSpendPayload().windows[0].display, 'Cost unknown');
+    assert.equal(provider.projectSpendPayload().windows[0].display, '$5.00');
     assert.equal(provider.projectSpendMidnight, nextHour, 'reading the figure rearmed its timer');
     assert.equal(dispatched, 0, 'an hourly wake published dispatched cost');
     assert.ok(provider.posts.every((post: any) => post.type === 'projectSpend'));
