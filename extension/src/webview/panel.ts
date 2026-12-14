@@ -103,6 +103,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const savedState = kernel.savedState;
   const onDocument = kernel.events.document;
   const onWindow = kernel.events.window;
+  let commentsRenderer: ReturnType<typeof createCommentRenderer>;
   const usageMetrics = startPageUsageMetrics(
     Boolean(kernel.usageMetrics && !kernel.readOnly),
     kernel.sendToHost,
@@ -120,17 +121,19 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       onVisibility: (listener) => onDocument('visibilitychange', listener),
     },
   );
-  if (usageMetrics) {
-    // Every session request leaves through this port, so the metrics count each one at its origin.
-    const { sendToHost } = kernel;
-    kernel = {
-      ...kernel,
-      sendToHost(message) {
-        usageMetrics.outgoing(message);
-        sendToHost(message);
-      },
-    };
-  }
+  const { sendToHost } = kernel;
+  kernel = {
+    ...kernel,
+    sendToHost(message) {
+      if (message.type === 'showSession') {
+        commentsRenderer?.keepEditorForNavigation(message.session);
+      } else if (message.type === 'newSession' || message.type === 'showReaderParent') {
+        commentsRenderer?.keepEditorForNavigation();
+      }
+      usageMetrics?.outgoing(message);
+      sendToHost(message);
+    },
+  };
   // This posting port wraps kernel.sendToHost. The acquired VS Code API remains inside host.ts.
   const vscode = Object.freeze({ postMessage: kernel.sendToHost });
   onDocument('keydown', (raw) => {
@@ -187,7 +190,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   let timelineRenderer: ReturnType<typeof createTimelineRenderer>;
   const selectionPaint = createSelectionPaint(kernel.sendToHost, kernel.afterPaint, () => timelineRenderer.settled());
   let readState: ReturnType<typeof createReadState>;
-  let commentsRenderer: ReturnType<typeof createCommentRenderer>;
   let composerRenderer: ReturnType<typeof createComposerRenderer>;
   let attachmentRenderer: ReturnType<typeof createAttachmentRenderer>;
   let composerControlsRenderer: ReturnType<typeof createComposerControlsRenderer>;
@@ -1493,7 +1495,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       // Adopts the host's comments as the complete current set.
       notes: function (msg) {
-        commentsRenderer.adopt(msg.comments);
+        commentsRenderer.adopt(msg.comments, true);
         // Retain comments on latest so deferred and search-triggered repaints cannot restore an older set.
         if (latest) {
           latest.comments = commentsRenderer.snapshot().slice();

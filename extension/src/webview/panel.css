@@ -722,12 +722,14 @@ button.railtermmore:hover {
 /* The box, floating. It carries a ground, an edge and a lift of its own, because nothing
    behind it is going to move out of its way. */
 .quoteslot {
-  width: 30em;
-  max-width: 92vw;
-  padding: 8px 10px;
+  --comment-padding: 10px;
+  --comment-border: 1px;
+  --comment-inset: calc(2 * (var(--comment-padding) + var(--comment-border)));
+  width: max-content;
+  padding: 8px var(--comment-padding);
   border-radius: 3px;
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  border: 1px solid var(--vscode-editorWidget-border, var(--edge));
+  border: var(--comment-border) solid var(--vscode-editorWidget-border, var(--edge));
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 .quoteslot[hidden] {
@@ -2822,6 +2824,13 @@ button.sha:focus-visible {
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--edge));
   border-radius: 2px;
+}
+.quoteslot .notearea {
+  --comment-max-width: calc(min(92vw, 100vw - 8px) - var(--comment-inset));
+  width: var(--preferred-comment-width, 0px);
+  min-width: min(calc(36 * var(--vscode-font-size) - var(--comment-inset)), var(--comment-max-width));
+  max-width: var(--comment-max-width);
+  resize: both;
 }
 .noteedit .noteacts {
   margin-top: 0;

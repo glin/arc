@@ -2396,8 +2396,8 @@ test('a comment editor holds a replacement view that a session change draws at o
     const empty = {
       ...payload,
       cards: [],
-      showing: 's2',
-      olderHistory: { kind: 'load', label: 'Load older turns', auto: true, token: 'pending-history', session: 's2' },
+      showing: 's1',
+      olderHistory: { kind: 'load', label: 'Load older turns', auto: true, token: 'pending-history', session: 's1' },
       stats: {},
       usage: { ...payload.usage, composer: null },
     } as Payload;
@@ -2538,6 +2538,10 @@ test('a comment editor holds a replacement view that a session change draws at o
     assert.equal(retainedValues.includes('64') || retainedValues.includes('4'), false, `${retainedValues}`);
 
     await page.locator('.quoteslot .notearea').press('Escape');
+    await page.evaluate(() => {
+      getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
     await page.evaluate(SETTLED);
 
     assert.equal(await page.locator('section.sessionsection[data-session="s1"]').count(), 0);
@@ -2551,7 +2555,7 @@ test('a comment editor holds a replacement view that a session change draws at o
     await page.evaluate(`window.__olderNotify([{isIntersecting:true}])`);
     assert.deepEqual(await page.evaluate(`window.__posted.filter(message => message.type === 'loadOlder')`), [
       { type: 'loadOlder', session: 's1', token: 'drawn-history' },
-      { type: 'loadOlder', session: 's2', token: 'pending-history' },
+      { type: 'loadOlder', session: 's1', token: 'pending-history' },
     ]);
 
     const noted = renderPayload() as Payload;
@@ -5217,7 +5221,7 @@ test('the heading pin follows a pin made from the rail, its P key or the menu, a
   }
 });
 
-test('the heading pin follows a pin made while a comment editor holds the next view back', async (t) => {
+test('the heading pin follows a pin made while a comment editor holds a same-session replacement', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -5226,7 +5230,7 @@ test('the heading pin follows a pin made while a comment editor holds the next v
   const page = await browser.newPage();
   try {
     await page.setContent(pageHtml());
-    const { payload, second } = twoSessionViews();
+    const { payload } = twoSessionViews();
     await post(page, payload);
     const key = payload.cards[0].key;
     const opened = await page.evaluate(`(async () => {
@@ -5250,7 +5254,7 @@ test('the heading pin follows a pin made while a comment editor holds the next v
       return !!document.querySelector('.noteedit');
     })()`);
     assert.equal(opened, true, 'the comment editor did not open, so no view is held');
-    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, { ...payload, cards: payload.cards.slice(1) });
     const held = payload.cards.map((card) => card.key);
     assert.deepEqual(await drawnKeys(page), held, 'the comment editor held nothing back, so this measures nothing');
     const pressed = (value: string) =>
@@ -5992,7 +5996,73 @@ test('a session with no turns draws past a held selection and records what it dr
   }
 });
 
-test('dismissing a comment editor draws the session the reader opened', async (t) => {
+async function openCommentDraft(page: Page, key: string, text: string): Promise<void> {
+  const head = page.locator(`[data-control=${JSON.stringify(`card:${key}`)}]`);
+  if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+  assert.ok(await heldOneCard(page), 'the card has no selected text');
+  await page.locator('.quotebar button').click();
+  await page.locator('.quoteslot .notearea').fill(text);
+}
+
+async function selectCommentText(
+  page: Page,
+  start: string,
+  end = start,
+  startOffset?: number,
+  endOffset?: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ start, end, startOffset, endOffset }) => {
+      const first = document.querySelector(start)!.firstChild!;
+      const last = document.querySelector(end)!.firstChild!;
+      const range = document.createRange();
+      range.setStart(first, startOffset ?? (start === end ? 0 : first.textContent!.length));
+      range.setEnd(last, endOffset ?? last.textContent!.length);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    },
+    { start, end, startOffset, endOffset },
+  );
+  await page.locator('.quotebar button').click();
+}
+
+function draftActivityMessage(id: string, text: string, answerIndex?: number) {
+  return {
+    kind: 'message',
+    messageKind: answerIndex === undefined ? 'commentary' : 'answer',
+    status: 'done',
+    id,
+    line: text,
+    text,
+    summaryHtml: `<p>${text}</p>`,
+    answerIndex,
+    code: '',
+    figure: '',
+    since: null,
+    title: null,
+    at: 1,
+    when: '',
+    absolute: '',
+  };
+}
+
+function savedDraftComment(card: Payload['cards'][number], id: string, part: string, quote: string) {
+  return {
+    id,
+    sessionId: card.sessionId,
+    turnKey: card.key,
+    part,
+    quote,
+    note: `Saved ${id}.`,
+    headline: card.headline,
+    sessionTitle: card.sessionTitle || '',
+    turnAt: card.startedAt || 1,
+    at: 2,
+  };
+}
+
+test('returning to a draft unfolds the later prompt it quotes', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -6000,60 +6070,545 @@ test('dismissing a comment editor draws the session the reader opened', async (t
   }
   const page = await browser.newPage();
   try {
-    await page.setContent(pageHtml());
+    await page.setContent(themed(pageHtml()));
     const { payload, second } = twoSessionViews();
-    await post(page, payload);
-    const key = payload.cards[0].key;
-    const opened = await page.evaluate(`(async () => {
-      const card = document.querySelector('[data-key=${JSON.stringify(key)}]');
-      if (card.querySelector('.body').hidden) {
-        card.querySelector('.head').click();
-        await ${SETTLED};
-      }
-      const target = card.querySelector('.summary p');
-      const range = document.createRange();
-      range.selectNodeContents(target);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-      await ${SETTLED};
-      document.querySelector('.quotebar button').click();
-      await ${SETTLED};
-      const area = document.querySelector('.quoteslot .notearea');
-      area.value = 'A draft the reader walks away from.';
-      area.dispatchEvent(new Event('input', { bubbles: true }));
-      return !!document.querySelector('.noteedit');
-    })()`);
-    assert.equal(opened, true, 'the comment editor did not open, so the rule under test never engages');
-    // Dismissing the comment editor must release the pending session view while another selection remains active.
+    const card = payload.cards[0];
+    card.prompt = 'Opening prompt.';
+    card.laterPrompts = [{ text: 'Follow-up prompt.', label: 'You asked', when: '', absolute: '' }];
+    const view = {
+      ...payload,
+      cards: [card],
+      timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' },
+    };
+    await post(page, view);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    const asks = page.locator('.promptasks');
+    await asks.click();
+    const later = '.promptasks + div .prompt';
+    await selectCommentText(page, later);
+    const area = page.locator('.quoteslot .notearea');
+    await area.fill('Draft about the follow-up.');
+    await post(page, { ...view, cards: [second], showing: 's2' });
+    await post(page, view);
 
-    const elsewhere = (await page.evaluate(`(() => {
-      const heading = [...document.querySelectorAll('article.turn .head')][1];
-      const range = document.createRange();
-      range.selectNodeContents(heading);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return selection.toString().trim();
-    })()`)) as string;
-    assert.ok(elsewhere, 'no second selection was made, so the rule under test never engages');
+    assert.equal(await asks.getAttribute('aria-expanded'), 'true');
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Draft about the follow-up.');
+    assert.equal(await page.locator(`${later} .csel`).textContent(), 'Follow-up prompt.');
+
+    await area.press('Escape');
+    const updated = { ...card, summaryHtml: '<p>The response after cancellation.</p>' };
+    await post(page, { type: 'activity', session: card.sessionId, card: updated });
+    await page.locator('.turn .summary p').filter({ hasText: 'The response after cancellation.' }).waitFor();
+    assert.equal(await asks.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator(later).textContent(), 'Follow-up prompt.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a draft on part of a word returns to the selected occurrence', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.summaryHtml = '<p>First session switch</p><p>Second session switch</p>';
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    await selectCommentText(page, '.turn .summary p:nth-child(2)', undefined, 'Second s'.length);
+    const area = page.locator('.quoteslot .notearea');
+    await area.fill('Draft about the second switch.');
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Draft about the second switch.');
+    assert.equal(await page.locator('.turn .summary p:nth-child(2) .csel').textContent(), 'ession switch');
+  } finally {
+    await browser.close();
+  }
+});
+
+const tableRows =
+  '<table><thead><tr><th>Drafts</th><th>Status</th></tr></thead>' +
+  '<tbody><tr><td>First</td><td>Open</td></tr><tr><td>Second</td><td>Waiting</td></tr></tbody></table>';
+
+for (const selection of [
+  {
+    name: 'a selection across two table rows after the response changes',
+    html: tableRows,
+    returnHtml: `<p>Updated response.</p>${tableRows}`,
+    start: 'tbody tr:first-child td:first-child',
+    end: 'tbody tr:last-child td:last-child',
+    from: 0,
+    highlights: ['First', 'Open', 'Second', 'Waiting'],
+    within: 'tbody td',
+  },
+  {
+    name: 'a selection starting in a table header',
+    html: `${tableRows}<p>Drafts</p>`,
+    start: 'th:first-child',
+    highlights: ['Drafts'],
+    within: 'th',
+  },
+  {
+    name: 'a partial word before a whole-word copy',
+    html: '<p>The drafts wait. A draft opens.</p>',
+    start: 'p',
+    from: 'The '.length,
+    to: 'The draft'.length,
+    highlights: ['draft'],
+    within: 'p',
+    following: 's wait. A draft opens.',
+  },
+  {
+    name: 'visible text after a hidden copy takes the shared match',
+    html: '<p>The drafts wait.</p>',
+    returnHtml: '<div hidden><p>draft</p></div><p>The drafts wait.</p>',
+    start: 'p',
+    from: 'The '.length,
+    to: 'The draft'.length,
+    highlights: ['draft'],
+    within: 'p',
+    following: 's wait.',
+  },
+]) {
+  test(`switching sessions restores a draft for ${selection.name}`, async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('Edge or Chrome is required');
+      return;
+    }
+    const page = await browser.newPage();
+    try {
+      await page.setContent(themed(pageHtml()));
+      const { payload, second } = twoSessionViews();
+      const card = payload.cards[0];
+      const summary = '.turn .summary';
+      card.summaryHtml = selection.html;
+      await post(page, payload);
+      await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+      await selectCommentText(
+        page,
+        `${summary} ${selection.start}`,
+        selection.end ? `${summary} ${selection.end}` : undefined,
+        selection.from,
+        selection.to,
+      );
+      const area = page.locator('.quoteslot .notearea');
+      await area.fill('Keep this comment draft.');
+      await post(page, { ...payload, cards: [second], showing: 's2' });
+      assert.deepEqual(await drawnKeys(page), [second.key]);
+      await post(page, {
+        ...payload,
+        cards: [{ ...card, summaryHtml: selection.returnHtml ?? selection.html }, ...payload.cards.slice(1)],
+      });
+
+      await area.waitFor({ timeout: 5_000 });
+      assert.equal(await area.inputValue(), 'Keep this comment draft.');
+      const highlights = page.locator(`${summary} ${selection.within} .csel`);
+      assert.deepEqual(await highlights.allTextContents(), selection.highlights);
+      if (selection.following !== undefined) {
+        assert.equal(await highlights.evaluate((span) => span.nextSibling?.textContent), selection.following);
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+test('a draft starting inside inline code restores the selection beyond the code span', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.summaryHtml = '<p>Use <code>before session</code><span> switch works.</span></p>';
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    await selectCommentText(page, '.turn .summary code', '.turn .summary p > span', 'before '.length);
+    const area = page.locator('.quoteslot .notearea');
+    await area.fill('Draft about inline code.');
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Draft about inline code.');
+    assert.equal((await page.locator('.turn .summary .csel').allTextContents()).join(''), 'session switch works.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a draft starting at the end of the prompt follows its response into an earlier answer', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.prompt = 'Opening prompt.';
+    card.summaryHtml = '<p>cat</p>';
+    const view = {
+      ...payload,
+      cards: [card],
+      timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' },
+    };
+    await post(page, view);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    await selectCommentText(page, '.promptlead .prompt', '.turn .summary p');
+    const area = page.locator('.quoteslot .notearea');
+    await area.fill('Draft about cat.');
+    await post(page, { ...view, cards: [second], showing: 's2' });
+    const updated = {
+      ...card,
+      summaryHtml: '<p>concatenate</p>',
+      activity: [draftActivityMessage('older-answer', 'cat', 1)],
+    };
+    await post(page, { ...view, cards: [updated] });
+
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Draft about cat.');
+    assert.equal(await page.locator('[data-answer="1"] .csel').textContent(), 'cat');
+    await area.press('Enter');
+    assert.equal(
+      await page.evaluate(`window.__posted.findLast(message => message.type === 'note')?.note?.note?.part`),
+      'answer:1',
+    );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a saved-comment edit survives filtering out its Activity message before switching sessions', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.activity = [
+      draftActivityMessage('commentary', 'An Activity message.'),
+      draftActivityMessage('answer', 'An earlier answer.', 0),
+    ];
+    card.activityCounts = ['1 message', '1 reply'];
+    payload.comments = [savedDraftComment(card, 'activity-comment', 'said:commentary', 'An Activity message.')];
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    const mark = page.locator('[data-message="commentary"] .linemark');
+    await mark.click();
+    await page.locator('[data-control="noteedit:activity-comment"]').click();
+    const area = page.locator('.markfloat .notearea');
+    await area.fill('Edit after the filter.');
+    await page.locator('[data-control^="activity-replies:"]').first().click();
+    await mark.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Edit after the filter.');
 
     await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Edit after the filter.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('opening a second saved-comment edit uses its parked text and cancel consumes it', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.summaryHtml = '<p>One line with two comments.</p>';
+    payload.comments = [
+      savedDraftComment(card, 'first', 'summary', 'One line with two comments.'),
+      savedDraftComment(card, 'second', 'summary', 'One line with two comments.'),
+    ];
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    await page.locator('[data-control="linemark:first"]').click();
+    const first = page.locator('[data-note="first"] .notearea');
+    const next = page.locator('[data-note="second"] .notearea');
+    await page.locator('[data-control="noteedit:first"]').click();
+    await first.fill('First unsaved edit.');
+    await page.locator('[data-control="noteedit:second"]').click();
+    await next.fill('Second unsaved edit.');
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+    await first.waitFor();
+    await page.locator('[data-control="noteedit:second"]').click();
+    assert.equal(await next.inputValue(), 'Second unsaved edit.');
+    assert.equal(await first.inputValue(), 'First unsaved edit.');
+
+    await next.press('Escape');
+    await first.waitFor();
+    assert.equal(await first.inputValue(), 'First unsaved edit.');
+    await first.press('Escape');
+    await page.locator('.markfloat .notearea').waitFor({ state: 'hidden' });
+    assert.equal(await next.count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an empty comment box dismisses on a same-session press and returns after a session switch', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    const area = page.locator('.quoteslot .notearea');
+    await post(page, payload);
+    await openCommentDraft(page, card.key, '   ');
+    await page.locator('#prompt').click();
+    await area.waitFor({ state: 'hidden', timeout: 5_000 });
+
+    await openCommentDraft(page, card.key, '');
+    await page.locator('[data-control="rail:s2"]').first().click();
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await area.waitFor({ state: 'hidden' });
+    await post(page, payload);
+    await area.waitFor();
+    assert.equal(await area.inputValue(), '');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('typing after an interrupted outside press preserves the comment box', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    const area = page.locator('.quoteslot .notearea');
+    await post(page, payload);
+    await openCommentDraft(page, card.key, '');
+    await page.locator('#prompt').dispatchEvent('mousedown', { button: 0 });
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await area.focus();
+    await page.keyboard.type('Draft after the window lost focus.');
+    await area.click();
+    await page.evaluate(SETTLED);
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'Draft after the window lost focus.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('closing a saved edit with its mark retries another draft and keeps the closed edit parked through redraw', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.summaryHtml = '<p>One line with two comments.</p>';
+    payload.comments = [
+      savedDraftComment(card, 'first', 'summary', 'One line with two comments.'),
+      savedDraftComment(card, 'second', 'summary', 'One line with two comments.'),
+    ];
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    const mark = page.locator('[data-control="linemark:first"]');
+    const first = page.locator('[data-note="first"] .notearea');
+    const next = page.locator('[data-note="second"] .notearea');
+    const editFirst = page.locator('[data-control="noteedit:first"]');
+    await mark.press('Enter', { timeout: 5_000 });
+    await editFirst.click({ timeout: 5_000 });
+    await first.fill('The edit to leave parked.');
+    await page.locator('[data-control="noteedit:second"]').click({ timeout: 5_000 });
+    await next.fill('The edit waiting to reopen.');
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await post(page, payload);
+    await first.waitFor({ timeout: 5_000 });
+
+    await mark.press('Enter', { timeout: 5_000 });
+    await next.waitFor({ timeout: 5_000 });
+    assert.equal(await next.inputValue(), 'The edit waiting to reopen.');
+    await next.press('Escape');
+    const updated = { ...card, summaryHtml: card.summaryHtml + '<p>More response text.</p>' };
+    await post(page, { type: 'activity', session: card.sessionId, card: updated });
+    await page.locator('.turn .summary p').filter({ hasText: 'More response text.' }).waitFor();
+    assert.equal(await first.count(), 0);
+    assert.equal(await mark.getAttribute('aria-expanded'), 'false');
+
+    await mark.press('Enter', { timeout: 5_000 });
+    await editFirst.click({ timeout: 5_000 });
+    assert.equal(await first.inputValue(), 'The edit to leave parked.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('switching sessions restores each open comment box with its own draft', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const other = { ...payload, cards: [second], showing: 's2' };
+    await post(page, payload);
+    await openCommentDraft(page, payload.cards[0].key, 'The first draft.');
+
+    await post(page, other);
+    assert.deepEqual(await drawnKeys(page), [second.key], 'the comment box kept the first session on screen');
+    const area = page.locator('.quoteslot .notearea');
+    await area.waitFor({ state: 'hidden' });
+    await openCommentDraft(page, second.key, 'The second draft.');
+
+    await post(page, payload);
+    await area.waitFor();
     assert.deepEqual(
       await drawnKeys(page),
       payload.cards.map((card) => card.key),
-      'an open comment editor let a session change tear out the card it was anchored to',
     );
+    assert.equal(await area.inputValue(), 'The first draft.');
+    assert.equal(await area.evaluate((node) => document.activeElement === node), true);
 
-    await page.locator('.quoteslot .notearea').press('Escape');
-    await page.evaluate(SETTLED);
-    await page.locator(`[data-key=${JSON.stringify(second.key)}]`).waitFor();
-    assert.deepEqual(
-      await drawnKeys(page),
-      [second.key],
-      'the session the reader opened stayed parked after the editor was dismissed',
+    await post(page, other);
+    await area.waitFor();
+    assert.equal(await area.inputValue(), 'The second draft.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('switching from a saved comment edit to an empty session preserves the edit', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload } = twoSessionViews();
+    const card = payload.cards[0];
+    payload.comments = [
+      {
+        id: 'saved-comment',
+        sessionId: card.sessionId,
+        turnKey: card.key,
+        part: 'summary',
+        quote: 'Words no longer present.',
+        note: 'The saved comment.',
+        headline: card.headline,
+        sessionTitle: card.sessionTitle || '',
+        turnAt: card.startedAt || 1,
+        at: 2,
+      },
+    ];
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    await page.locator('.offlinemark').click();
+    await page.locator('.markfloat [data-control="noteedit:saved-comment"]').click();
+    const area = page.locator('.markfloat .notearea');
+    await area.fill('The unsaved edit.');
+    const destination = page.locator('[data-control="rail:s2"]').first();
+    await destination.click();
+    assert.equal(await area.inputValue(), 'The unsaved edit.');
+
+    await post(page, {
+      ...payload,
+      cards: [],
+      showing: 's2',
+      diagnosis: { message: 'No turns were read for this session.' },
+      usage: { ...payload.usage, composer: null },
+    });
+    assert.deepEqual(await drawnKeys(page), [], 'the saved comment editor kept the first session on screen');
+    assert.equal(await destination.evaluate((node) => node === document.activeElement), true);
+    await area.waitFor({ state: 'hidden' });
+
+    await post(page, payload);
+    await area.waitFor();
+    assert.equal(await area.inputValue(), 'The unsaved edit.');
+    await area.press('Enter');
+    assert.equal(
+      await page.evaluate(`window.__posted.findLast(message => message.type === 'note')?.note?.note?.id`),
+      'saved-comment',
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a comment draft waits for its quoted text to return', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const card = payload.cards[0];
+    card.summaryHtml = '<p>The original response text.</p>';
+    await post(page, payload);
+    await openCommentDraft(page, card.key, 'Keep this draft while the quote is gone.');
+
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    assert.deepEqual(await drawnKeys(page), [second.key], 'the comment box kept the first session on screen');
+    const changed = { ...card, summaryHtml: '<p>The response text changed.</p>' };
+    await post(page, { ...payload, cards: [changed, ...payload.cards.slice(1)] });
+    await page.locator('.turn .summary p').filter({ hasText: 'The response text changed.' }).waitFor();
+    const area = page.locator('.quoteslot .notearea');
+    assert.equal(await area.count(), 0);
+
+    const prompt = page.locator('#prompt');
+    await prompt.fill('Keep typing here');
+    await post(page, { type: 'activity', session: card.sessionId, card });
+    await area.waitFor();
+    assert.equal(await area.inputValue(), 'Keep this draft while the quote is gone.');
+    await page.keyboard.type(' after the update.');
+    assert.equal(await prompt.inputValue(), 'Keep typing here after the update.');
   } finally {
     await browser.close();
   }

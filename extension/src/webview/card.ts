@@ -454,7 +454,7 @@ function AskRows({
 }
 
 // Draw the prompt above the response with later prompts behind one toggle.
-// Saved comments on later prompts reveal them until the reader changes the toggle.
+// Comments and drafts on later prompts reveal them until the reader changes the toggle.
 // Without an opening prompt, comments on `prompt` or the prompt heading anchor to the first later prompt.
 function PromptLead({ card, expanded, options }: { card: CardView; expanded: boolean; options: CardRenderOptions }) {
   const [full, setFull] = useState(false);
@@ -466,8 +466,14 @@ function PromptLead({ card, expanded, options }: { card: CardView; expanded: boo
   const onAsk = ({ part, quote }: { part: string; quote?: string }) =>
     part.startsWith('prompt:') ||
     (!opening && (part === 'prompt' || (part === 'summary' && quotesPromptHeading(quote || ''))));
+  const draftRevealsAsks = asksChoice === null && options.comments!.hasDraftOn(card.key, onAsk);
+  useLayoutEffect(() => {
+    if (draftRevealsAsks) setAsksChoice(true);
+  }, [draftRevealsAsks]);
   const asksShown =
-    asksChoice ?? options.comments!.snapshot().some((comment) => comment.turnKey === card.key && onAsk(comment));
+    asksChoice ??
+    (draftRevealsAsks ||
+      options.comments!.snapshot().some((comment) => comment.turnKey === card.key && onAsk(comment)));
   const asksId = disclosureId(card, 'asks');
   return h('div', { class: 'promptlead' }, [
     h('h4', { class: 'sectionheading saidonly' }, card.promptHeading),
