@@ -20,7 +20,9 @@ The webview cancels both mouse press and release events because workbench listen
 
 Display paths use forward slashes. Actions send the recorded path. File rows open through the extension, and diff rows use read-only URI providers in `uris.ts`.
 
-For normal file opening, Arc prefers the active text-editor group outside the panel. Its next choice is the leftmost visible text-editor group outside the panel. If neither is available, Arc reuses the panel group. Without a panel it uses group one. Explicit split actions request another group. Whole-turn diff split actions reuse their previous group while it remains open and differs from the panel.
+For normal file opening, Arc prefers the active text-editor group outside the panel. Its next choice is the leftmost visible text-editor group outside the panel. If neither is available, Arc reuses the panel group. Without a panel it uses group one. Explicit split actions request a side group. Whole-turn diff split actions reuse their previous group while it remains open and differs from the panel.
+
+A click event with Ctrl or Meta requests a side group. Use Ctrl-click on Windows or Linux and Cmd-click on macOS. For response links and literal file citations that open in the text editor, these clicks keep the current focus. The same applies to live file rows that open the file itself. These file opens use regular tabs even with editor previews enabled. VS Code chooses the side group from the active editor group when the file opens.
 
 `openLink` in `panelhost.ts` owns local response-link routing. `domain/link-path.ts` owns HTML matching and explicit browser destination classification. `linkTargetIsMarkdown` and `linkTargetIsVideo` in `transcript.ts` own Markdown and video matching.
 

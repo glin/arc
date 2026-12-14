@@ -1271,8 +1271,14 @@ async function openLink(
         return;
       }
       const selection = from >= 0 ? new vscode.Range(from, 0, to, 0) : undefined;
+      const beside = column === vscode.ViewColumn.Beside;
       try {
-        await vscode.window.showTextDocument(uri, { selection, preview: true, viewColumn: column });
+        await vscode.window.showTextDocument(uri, {
+          selection,
+          viewColumn: column,
+          preview: !beside,
+          preserveFocus: beside,
+        });
       } catch (error) {
         if (vscode.env.remoteName !== undefined || !(await externalOpenEligible(uri.fsPath))) throw error;
         if (!(await vscode.env.openExternal(uri))) {
@@ -23176,7 +23182,6 @@ export class PanelProvider implements vscode.Disposable {
             return;
           }
           this.usageMetrics?.count(/^https?:/i.test(msg.href) ? 'view:link=web' : 'view:link=path');
-          // Ctrl, or Cmd on a Mac, asks for a group of its own, the same press a file row takes.
           await openLink(msg.href, msg.beside ? vscode.ViewColumn.Beside : this.column());
         },
         openVisualization: async (msg) => {
@@ -23189,7 +23194,6 @@ export class PanelProvider implements vscode.Disposable {
           if (!msg.path) {
             return;
           }
-          // Ctrl, or Cmd on a Mac, asks for a group of its own, the same press a file link takes.
           await openImage(msg.path, msg.beside ? vscode.ViewColumn.Beside : this.column());
         },
         openTurnDiff: async (msg) => {
@@ -23222,7 +23226,6 @@ export class PanelProvider implements vscode.Disposable {
           const action = this.beginFileAction();
           try {
             const pending = this.pendingEntry(sourceSessionId ?? found.sessionId, msg.path);
-            // Open in the chosen editor column. The beside modifier requests a separate group.
             const column = msg.beside ? vscode.ViewColumn.Beside : this.column();
             let live = false;
             try {
@@ -23282,7 +23285,10 @@ export class PanelProvider implements vscode.Disposable {
                 { viewColumn: column, preserveFocus: false },
               );
             } else {
-              await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(msg.path), { viewColumn: column });
+              await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(msg.path), {
+                viewColumn: column,
+                ...(msg.beside ? { preview: false, preserveFocus: true } : {}),
+              });
             }
           } finally {
             this.endFileAction(action);
