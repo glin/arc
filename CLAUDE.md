@@ -49,7 +49,7 @@ Read `docs/development.md` before installing dependencies, repairing the panel-m
 
 Only one session at a time runs each heavy test lane, such as the browser lane, and the [suite runner](docs/development.md#machine-load) enforces it.
 
-When local resources block checks, use remote CI only with access and authorization to publish the candidate. Push a temporary branch to `origin` to trigger CI. Record the tested commit and results, and list unrun checks as pending in the handoff. After preserving the tested commit elsewhere, delete only temporary local and remote branches you created for these checks. Without remote access, hand off the pending checks. Existing landing and performance gates still apply.
+Follow [Fast iteration](docs/development.md#fast-iteration) for local checks and owner-authorized GitHub CI. Keep all landing and performance gates.
 
 Use the diagnostic capture script in [Performance capture](docs/performance.md#performance-capture) for performance investigations and diagnostic requests.
 
@@ -62,8 +62,6 @@ A change to any of these lands with a [build comparison](docs/performance.md#bui
 - `extension/src/derivedcache.ts`.
 
 A measure past its margin blocks the landing. When the measured startup never runs the changed code, which the report shows as a zero count for that path, the change lands with the open memory script `extension/scripts/compressed-open-memory.mjs` and the [session list publication measurement](docs/performance.md#session-list-publication-measurement) in its plan entry. The build comparison then runs at the landing that makes the path run, or before a push, once for every change since the last report.
-
-Follow the Fast iteration section of `docs/development.md` to test a change while you work and before handoff.
 
 Check a change with the cheapest method that reaches it, in this order:
 
