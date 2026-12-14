@@ -179,6 +179,7 @@ import { RailStats } from './stat-chip.ts';
 import { railHoverCard } from './rail-hover.ts';
 import type { Clock } from './clock.ts';
 import type { PageUsageMetrics } from './panel-usage-metrics.ts';
+import { usageFilterOf, type UsageFilter } from '../view/panel-usage-keys.ts';
 import type { RailCacheMark, RailCardView, RailStat } from './payload-contracts.ts';
 
 interface RailEvents {
@@ -768,7 +769,10 @@ export function RailRow({
           ref: railHintTexts(hint, railCacheLine(card.cache, now)),
           'data-hint-lines': hint.lines ? '' : undefined,
           'data-hint-body': hint.body,
-          onClick: () => options.showSession(card.id),
+          onClick: () => {
+            options.usageMetrics?.showFrom('list');
+            options.showSession(card.id);
+          },
         },
         [
           h('div', { class: 'railname' }, card.name ?? card.label),
@@ -1927,6 +1931,21 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     railFilterChanged = true;
     options.usageMetrics?.view(setting, value);
   };
+  // The usage category of the filter. It changes only when the query does, and the page learns of each change.
+  let usageFilter: UsageFilter = options.usageMetrics ? usageFilterOf(filter) : 'all';
+  options.usageMetrics?.filter(usageFilter);
+  options.usageMetrics?.settingsFrom(() => ({
+    filter: usageFilter,
+    window: railActiveChoice,
+    sort: railSort,
+    group: railGroupBy,
+    rows: railDensity,
+  }));
+  const noteUsageFilter = () => {
+    if (!options.usageMetrics) return;
+    usageFilter = usageFilterOf(filter);
+    options.usageMetrics.filter(usageFilter);
+  };
   const countTypedQuery = () => {
     if (!filterTyped || naming) return;
     filterTyped = false;
@@ -1979,6 +1998,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       railTermsUnfolded = false;
     }
     filter = query;
+    noteUsageFilter();
   };
   // Match drawn cards after attaching required clock facts for the filter and saved views.
   // Unread and Needs input lenses retain read or answered sessions until the query changes.
@@ -3966,6 +3986,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     const shown = visible();
     nav.hidden = !shown;
     sash.hidden = !shown;
+    options.usageMetrics?.state({ list: shown });
     options.onVisibilityChange(shown, media.matches);
     drawWidth();
     // The Active window menu mounts outside the session list, so its focus moves with the session list's.

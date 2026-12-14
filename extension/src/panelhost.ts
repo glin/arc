@@ -6035,7 +6035,11 @@ export class PanelProvider implements vscode.Disposable {
         }
         this.startupHistory?.visibility(this.anyVisible());
         this.publishWindowState();
-        if (!host.visible()) this.performanceCounters?.abandonSelection?.(host, 'panel-hidden');
+        if (!host.visible()) {
+          this.performanceCounters?.abandonSelection?.(host, 'panel-hidden');
+          const hidden = this.readerPages?.get(host)?.documentId;
+          if (hidden) this.usageMetrics?.stopFocus(hidden);
+        }
         void this.sendToHost(host, this.panelVisibility.current(host, host.visible()));
         // Keep polling while any ready host remains visible. Stop polling when no ready host is visible.
         if (this.anyVisible()) {
@@ -6056,6 +6060,8 @@ export class PanelProvider implements vscode.Disposable {
         this.healthPanels?.delete(host);
         this.readyHosts.delete(host);
         this.startupHistory?.visibility(this.anyVisible());
+        const closing = this.readerPages?.get(host)?.documentId;
+        if (closing) this.usageMetrics?.stopFocus(closing);
         this.readerPages?.delete(host);
         for (const waiter of this.filterReady ?? []) {
           if (waiter.webview === host.webview)
@@ -22690,6 +22696,7 @@ export class PanelProvider implements vscode.Disposable {
         });
         return;
       }
+      if (page.documentId) this.usageMetrics?.stopFocus(page.documentId);
       page.documentId = message.readerDocumentId;
       page.pending = undefined;
       page.sequence = 0;
@@ -23120,7 +23127,13 @@ export class PanelProvider implements vscode.Disposable {
         },
         sessionFilterApplied: (msg) => this.receiveSessionFilter(msg, host),
         saveState: (msg) => this.saveState(msg.state).catch(() => {}),
-        panelUsageMetrics: (msg) => this.usageMetrics?.merge(msg.counts, msg.queries),
+        panelUsageMetrics: (msg) => {
+          this.usageMetrics?.merge(msg.counts, msg.queries);
+          // Only the document that the host admitted for this panel reports focused use.
+          if (msg.focus && this.readerPages?.get(host)?.documentId === msg.focus.document) {
+            this.usageMetrics?.focusReport(msg.focus.document, msg.focus);
+          }
+        },
         // Classify typed queries through `isSearch` before reading session content.
         search: (msg) => {
           const query = msg.text;
@@ -23155,12 +23168,14 @@ export class PanelProvider implements vscode.Disposable {
         },
         openLink: async (msg) => {
           if ('destination' in msg) {
+            this.usageMetrics?.count('view:link=citation');
             await openLink(msg.destination.path, msg.beside ? vscode.ViewColumn.Beside : this.column(), true);
             return;
           }
           if (!msg.href || parseSessionLink(msg.href).kind !== 'other') {
             return;
           }
+          this.usageMetrics?.count(/^https?:/i.test(msg.href) ? 'view:link=web' : 'view:link=path');
           // Ctrl, or Cmd on a Mac, asks for a group of its own, the same press a file row takes.
           await openLink(msg.href, msg.beside ? vscode.ViewColumn.Beside : this.column());
         },

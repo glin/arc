@@ -41395,6 +41395,109 @@ test('the panel counts only messages the parser accepts and merges the page usag
   }
 });
 
+test('the panel counts a web link, a file citation and a path link by their kind', async () => {
+  const host = {};
+  const counted: string[] = [];
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    usageMetrics: { message() {}, count: (key: string) => counted.push(key) },
+    panelSession: (session: string) => session,
+    column: () => 1,
+    readyHosts: new Set([host]),
+    hosts: [host],
+  });
+  // The count comes before the open, so an open that fails in this fixture leaves the count in place.
+  const open = (raw: unknown) => provider.onMessage(raw, host).catch(() => {});
+  await open({ type: 'openLink', href: 'https://example.com/page', beside: false });
+  await open({
+    type: 'openLink',
+    destination: { kind: 'fileCitation', path: path.resolve('citation.ts') },
+    beside: false,
+  });
+  await open({ type: 'openLink', href: 'docs/notes.md', beside: false });
+  assert.deepEqual(counted, ['view:link=web', 'view:link=citation', 'view:link=path']);
+});
+
+test('a focus report counts only from the admitted document, and a hidden or closed panel ends its interval', async () => {
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const cache = tempDir('panel-usage-focus-');
+  const partition = new WorkspaceCachePartition(cache, normalizedWorkspaceIdentity([]));
+  const owner = new PanelProvider(
+    '',
+    {} as vscode.Uri,
+    undefined,
+    undefined,
+    path.join(partition.root, 'derived-session-cache.json'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    partition,
+  );
+  const provider = owner as unknown as Record<string, any>;
+  const calls: string[] = [];
+  Object.assign(provider, {
+    notePanelStart() {},
+    allowThemeFiles() {},
+    shell: () => '',
+    releaseQueuedEditOffer() {},
+    closeBrowserStagingForHost() {},
+    publishWindowState() {},
+    stopPolling() {},
+    sendToHost: async () => true,
+    usageMetrics: {
+      message() {},
+      merge() {},
+      focusReport: (key: string) => calls.push(`report:${key}`),
+      stopFocus: (key: string) => calls.push(`stop:${key}`),
+    },
+  });
+  const disposable = { dispose() {} };
+  let visible = true;
+  let changeVisibility = () => {};
+  let close = () => {};
+  const host = {
+    active: () => true,
+    visible: () => visible,
+    webview: { html: '', onDidReceiveMessage: () => disposable },
+    onDidChangeVisibility: (listener: () => void) => {
+      changeVisibility = listener;
+      return disposable;
+    },
+    onDidDispose: (listener: () => void) => {
+      close = listener;
+      return disposable;
+    },
+  };
+  try {
+    provider.attach(host);
+    provider.readyHosts.add(host);
+    provider.readerPages = new WeakMap([[host, { id: 'page', documentId: 'doc2', sequence: 0 }]]);
+    const report = (document: string) => ({
+      type: 'panelUsageMetrics',
+      counts: {},
+      queries: [],
+      focus: { document, active: true, filter: 'all', idle: 0 },
+    });
+    // The page of a replaced document reports with its old identifier, and the host drops it.
+    await provider.onMessage(report('doc1'), host);
+    assert.deepEqual(calls, []);
+    await provider.onMessage(report('doc2'), host);
+    assert.deepEqual(calls, ['report:doc2']);
+    // Hiding the panel ends the interval of the admitted document.
+    visible = false;
+    changeVisibility();
+    assert.deepEqual(calls, ['report:doc2', 'stop:doc2']);
+    // Closing the panel ends it as well.
+    close();
+    assert.deepEqual(calls, ['report:doc2', 'stop:doc2', 'stop:doc2']);
+  } finally {
+    owner.dispose();
+    listener.mockRestore();
+  }
+});
+
 test('opening diagnostics preserves guidance when sparse health failed before creating a file', async () => {
   const provider = Object.create(PanelProvider.prototype) as Record<string, any>;
   const directory = tempDir('host-health-open-failure');

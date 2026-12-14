@@ -1027,6 +1027,50 @@ test('a panel usage metrics message refuses a malformed or oversized body', () =
     assert.equal(parsePanelToHost(raw), null, JSON.stringify(raw).slice(0, 80));
 });
 
+test('usage categories reject arbitrary payloads', () => {
+  const base = { type: 'panelUsageMetrics', queries: [] as string[] };
+  for (const name of [
+    'view:card=toggle',
+    'view:card',
+    'view:popover=/home/reader/file.ts',
+    'view:popover=Files',
+    'view:link=https://example.test',
+    'view:show=list-secret-label',
+    'view:show=session-1234',
+    'view:filter-ms=all',
+    'view:start-sort=latest',
+  ])
+    assert.equal(parsePanelToHost({ ...base, counts: { [name]: 1 } }), null, name);
+  for (const name of [
+    'view:card=expand',
+    'view:card=collapse',
+    'view:popover=cache-expiry',
+    'view:link=citation',
+    'view:show=list-active-2d',
+    'view:show=subagent',
+    'view:lens=active',
+  ])
+    assert.ok(parsePanelToHost({ ...base, counts: { [name]: 1 } }), name);
+  const settings = { filter: 'active-2d', window: '2d', sort: 'latest', group: 'time', rows: 'compact' };
+  const focus = { document: 'abc', active: true, filter: 'custom', idle: 0, settings };
+  assert.deepEqual(parsePanelToHost({ ...base, counts: {}, focus }), { ...base, counts: {}, focus });
+  for (const bad of [
+    { ...focus, filter: 'label:secret' },
+    { ...focus, idle: 120_001 },
+    { ...focus, idle: 1.5 },
+    { ...focus, idle: -1 },
+    { ...focus, document: '' },
+    { ...focus, document: 'x'.repeat(USAGE_NAME_LIMIT + 1) },
+    { ...focus, active: 'yes' },
+    { ...focus, extra: 1 },
+    { ...focus, settings: { ...settings, sort: 'by-name' } },
+    { ...focus, settings: { ...settings, window: '7d' } },
+    { ...focus, settings: { ...settings, extra: 'x' } },
+    { ...focus, settings: { filter: 'all' } },
+  ])
+    assert.equal(parsePanelToHost({ ...base, counts: {}, focus: bad }), null, JSON.stringify(bad).slice(0, 80));
+});
+
 test('extra fields are dropped, and the render payload is handed back whole', () => {
   assert.deepEqual(parseHostToPanel({ type: 'focusComposer', session: 's1', extra: 1 }), {
     type: 'focusComposer',

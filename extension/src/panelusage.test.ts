@@ -15,6 +15,9 @@ import {
   type PanelUsageMetricsFile,
 } from './panelusage.ts';
 import { parsePanelToHost, type PanelToHost } from './webview/protocol.ts';
+import { USAGE_IDLE_MS, usageFilterOf, type UsageFilter, type UsageFocusReport } from './view/panel-usage-keys.ts';
+import { RAIL_LENS_WORDS, railLensWords } from './domain/rail-filters.ts';
+import { parseActiveWindow } from './domain/session-query.ts';
 import {
   chordName,
   createPageUsageMetrics,
@@ -473,6 +476,33 @@ test('the summary script totals every file, including query words that name Obje
   assert.ok(!summary.unusedViewValues.includes('view:sort=latest'));
   assert.ok(summary.unusedViewValues.includes('view:sort=cost-desc'));
   assert.ok(summary.unusedViewValues.includes('view:window=6h'));
+  // A day range keeps whole days, and focused time prints apart from the counts with each filter's share.
+  const earlier = path.join(directory, '2026-11-06');
+  const later = path.join(directory, '2026-11-08');
+  fs.mkdirSync(earlier);
+  fs.mkdirSync(later);
+  fs.writeFileSync(path.join(earlier, 'w1.json'), '{"v":1,"counts":{"view:sort=latest":1000},"queries":{}}');
+  fs.writeFileSync(
+    path.join(later, 'w1.json'),
+    '{"v":1,"counts":{"view:filter-ms=all":90000,"view:filter-ms=running":30000,"view:sort=latest":5},"queries":{}}',
+  );
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, ARC_HOME: home } });
+  const bounded = JSON.parse(run('--json', '--since', '2026-11-07', '--until=2026-11-07').stdout);
+  assert.equal(bounded.counts['view:sort=latest'], 7);
+  assert.deepEqual(bounded.focusedMilliseconds, {});
+  assert.equal(bounded.until, '2026-11-07');
+  assert.equal(JSON.parse(run('--json', '--until', '2026-11-06').stdout).counts['view:sort=latest'], 1000);
+  const focused = JSON.parse(run('--json', '--since=2026-11-08').stdout);
+  assert.deepEqual(focused.focusedMilliseconds, { all: 90_000, running: 30_000 });
+  assert.deepEqual(focused.focusedShare, { all: 75, running: 25 });
+  assert.equal(focused.counts['view:filter-ms=all'], undefined);
+  const text = run('--since', '2026-11-08').stdout;
+  assert.match(text, /Focused session list time \(0h 02m in all\)/);
+  assert.match(text, /75%\s+all/);
+  const unknown = run('--sinse', '2026-11-08');
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /Unknown option --sinse/);
 });
 
 test('a prompt and a session name never reach the metrics file', async () => {
@@ -650,4 +680,238 @@ test('a chord counts when a panel listener cancels it, not when the webview scri
   press(chord('K', { ctrlKey: true, defaultPrevented: false }));
   metrics.flush();
   assert.deepEqual(posted, [{ type: 'panelUsageMetrics', counts: { 'key:Ctrl+Z': 1, 'key:Ctrl+K': 1 }, queries: [] }]);
+});
+
+function focus(filter: UsageFilter, idle = 0, extra: Partial<UsageFocusReport> = {}): UsageFocusReport {
+  return { document: 'a', active: true, filter, idle, ...extra };
+}
+
+test('focused time survives midnight, idle, tab switches and reload exactly once', async () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 23, 59, 0));
+  const { home } = usageHome();
+  const metrics = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  metrics.focusReport('a', focus('all'));
+  vi.setSystemTime(new Date(2026, 10, 7, 23, 59, 50));
+  metrics.focusReport('a', focus('all'));
+  // The filter changes after midnight. The 10 seconds before midnight stay with the old day.
+  vi.setSystemTime(new Date(2026, 10, 8, 0, 0, 30));
+  metrics.focusReport('a', focus('running', 40_000));
+  vi.setSystemTime(new Date(2026, 10, 8, 0, 1, 10));
+  metrics.focusReport('a', focus('running', 0, { active: false }));
+  await metrics.flush();
+  assert.deepEqual(readUsage(metrics.fileFor('2026-11-07')).counts, { 'view:filter-ms=all': 60_000 });
+  assert.deepEqual(readUsage(metrics.fileFor('2026-11-08')).counts, {
+    'view:filter-ms=all': 30_000,
+    'view:filter-ms=running': 40_000,
+  });
+  // A page with no activity for ten minutes counts 120 seconds and no more.
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 0, 0));
+  metrics.focusReport('a', focus('active-2d'));
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 10, 0));
+  metrics.focusReport('a', focus('active-2d', USAGE_IDLE_MS));
+  assert.equal(metrics.snapshot().counts['view:filter-ms=active-2d'], USAGE_IDLE_MS);
+  // Activity after the stop starts the interval again from its own report, with no catch-up.
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 20, 0));
+  metrics.focusReport('a', focus('active-2d'));
+  // A second page takes over. The first page's last 10 seconds settle once, and the second page counts to its end.
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 20, 10));
+  metrics.focusReport('b', focus('all', 0, { document: 'b' }));
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 20, 25));
+  metrics.focusReport('b', focus('all', 0, { document: 'b', active: false }));
+  assert.equal(metrics.snapshot().counts['view:filter-ms=active-2d'], USAGE_IDLE_MS + 10_000);
+  assert.equal(metrics.snapshot().counts['view:filter-ms=all'], 30_000 + 15_000);
+  // A reload ends the old page. The new page counts its own time.
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 30, 0));
+  metrics.focusReport('b', focus('all', 0, { document: 'b' }));
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 30, 10));
+  metrics.stopFocus('b');
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 30, 40));
+  metrics.focusReport('c', focus('all', 0, { document: 'c' }));
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 30, 48));
+  metrics.stopFocus('c');
+  vi.setSystemTime(new Date(2026, 10, 8, 9, 31, 48));
+  metrics.count('key:Escape');
+  assert.equal(metrics.snapshot().counts['view:filter-ms=all'], 30_000 + 15_000 + 10_000 + 8_000);
+  metrics.dispose();
+});
+
+test('activity just before the idle stop keeps counting, and a clock that moves back counts from the new time', () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  const { home } = usageHome();
+  const metrics = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  metrics.focusReport('a', focus('all'));
+  // Activity 117 seconds in reaches the host at 122 seconds, so the 2 seconds after the stop belong to the reader.
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 2, 2));
+  metrics.focusReport('a', focus('all', 5_000));
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 2, 10));
+  metrics.focusReport('a', focus('all', 0, { active: false }));
+  assert.equal(metrics.snapshot().counts['view:filter-ms=all'], 130_000);
+  // The clock moves back an hour. The page counts from the new time at once, and no second counts twice.
+  vi.setSystemTime(new Date(2026, 10, 7, 11, 0, 0));
+  metrics.focusReport('b', focus('running', 0, { document: 'b' }));
+  vi.setSystemTime(new Date(2026, 10, 7, 11, 0, 10));
+  metrics.focusReport('b', focus('running', 10_000));
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  metrics.focusReport('b', focus('running', 0));
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 30));
+  metrics.focusReport('b', focus('running', 0, { active: false }));
+  assert.equal(metrics.snapshot().counts['view:filter-ms=running'], 40_000);
+  metrics.dispose();
+});
+
+test('focused time and starting settings never wait without a write timer', async () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  const { home } = usageHome();
+  const settings = { filter: 'all', window: '1h', sort: 'latest', group: 'time', rows: 'comfortable' } as const;
+  const first = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  first.focusReport('a', focus('all', 0, { settings }));
+  await vi.advanceTimersByTimeAsync(USAGE_WRITE_MS);
+  await untilSettled(() => fs.existsSync(first.fileFor('2026-11-07')));
+  assert.equal(readUsage(first.fileFor('2026-11-07')).counts['view:start-sort=latest'], 1);
+  first.dispose();
+  // The last activity ends exactly at midnight, so the first event of the new day only moves the old day to its write.
+  vi.setSystemTime(new Date(2026, 10, 7, 23, 58, 0));
+  const second = openPanelUsageMetrics(home, { windowId: 'w2' })!;
+  second.focusReport('a', focus('all'));
+  vi.setSystemTime(new Date(2026, 10, 8, 0, 0, 30));
+  second.focusReport('a', focus('all', 0, { active: false }));
+  assert.deepEqual(second.snapshot().counts, {});
+  await vi.advanceTimersByTimeAsync(USAGE_WRITE_MS);
+  await untilSettled(() => fs.existsSync(second.fileFor('2026-11-07')));
+  assert.deepEqual(readUsage(second.fileFor('2026-11-07')).counts, { 'view:filter-ms=all': 120_000 });
+  second.dispose();
+});
+
+test('starting settings count once for each window and day, at the first recent use', async () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  const { home } = usageHome();
+  const settings = { filter: 'active-2d', window: '2d', sort: 'latest', group: 'time', rows: 'compact' } as const;
+  const first = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  const second = openPanelUsageMetrics(home, { windowId: 'w2' })!;
+  // A report with no recent activity is not a use.
+  first.focusReport('a', focus('active-2d', USAGE_IDLE_MS, { settings }));
+  assert.deepEqual(Object.keys(first.snapshot().counts), []);
+  first.focusReport('a', focus('active-2d', 0, { settings }));
+  first.focusReport('a', focus('active-2d', 0, { settings: { ...settings, rows: 'comfortable' } }));
+  second.focusReport('z', focus('active-2d', 0, { document: 'z', settings }));
+  const started = {
+    'view:start-filter=active-2d': 1,
+    'view:start-window=2d': 1,
+    'view:start-sort=latest': 1,
+    'view:start-group=time': 1,
+    'view:start-rows=compact': 1,
+  };
+  assert.deepEqual(first.snapshot().counts, started);
+  assert.deepEqual(second.snapshot().counts, started);
+  vi.setSystemTime(new Date(2026, 10, 8, 0, 5, 0));
+  first.focusReport('a', focus('active-2d', 0, { settings: { ...settings, group: 'label' } }));
+  first.focusReport('a', focus('active-2d', 0, { settings }));
+  await first.flush();
+  assert.deepEqual(readUsage(first.fileFor('2026-11-07')).counts['view:start-rows=compact'], 1);
+  assert.deepEqual(first.snapshot().counts['view:start-group=label'], 1);
+  assert.equal(first.snapshot().counts['view:start-group=time'], undefined);
+  first.dispose();
+  second.dispose();
+});
+
+test('the page reports focused use on a state change at once, and activity on the scheduled post', async () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  const posted: PanelToHost[] = [];
+  const page = createPageUsageMetrics((message) => posted.push(message), pageTimers, {
+    document: () => 'doc',
+    now: Date.now,
+  });
+  const settings = { filter: 'all', window: '1h', sort: 'latest', group: 'time', rows: 'comfortable' } as const;
+  page.settingsFrom(() => settings);
+  const focusOf = (at: number) => (posted[at] as { focus?: UsageFocusReport }).focus;
+  page.state({ visible: true, focus: true });
+  assert.equal(posted.length, 0, 'no list is shown yet');
+  page.state({ list: true });
+  assert.equal(posted.length, 1);
+  assert.deepEqual(focusOf(0), { document: 'doc', active: true, filter: 'all', idle: USAGE_IDLE_MS });
+  // The first activity reaches the host at once, with the settings.
+  page.activity();
+  assert.equal(posted.length, 2);
+  assert.deepEqual(focusOf(1), { document: 'doc', active: true, filter: 'all', idle: 0, settings });
+  // Later activity adds no post of its own until the scheduled post.
+  for (let at = 0; at < 50; at += 1) {
+    await vi.advanceTimersByTimeAsync(100);
+    page.activity();
+  }
+  assert.equal(posted.length, 2);
+  await vi.advanceTimersByTimeAsync(USAGE_POST_MS);
+  assert.equal(posted.length, 3);
+  assert.equal(focusOf(2)!.idle < USAGE_POST_MS, true);
+  // The filter and the focus are state, so each posts once.
+  page.filter('running');
+  assert.equal(focusOf(3)!.filter, 'running');
+  page.state({ focus: false });
+  assert.equal(focusOf(4)!.active, false);
+  page.state({ focus: false });
+  assert.equal(posted.length, 5);
+  // Activity while the page is not in focus posts nothing, and the first use after the 120 seconds posts at once.
+  page.activity();
+  page.state({ focus: true });
+  assert.equal(posted.length, 6);
+  await vi.advanceTimersByTimeAsync(USAGE_IDLE_MS + 1);
+  page.activity();
+  assert.equal(posted.length, 7);
+  assert.equal(focusOf(6)!.idle, 0);
+  page.end();
+  assert.equal(focusOf(7)!.active, false);
+  for (const message of posted) assert.ok(parsePanelToHost(message), 'the host refuses what the page posts');
+});
+
+test('the page counts session requests at their origin and refuses a key outside the closed lists', () => {
+  const posted: PanelToHost[] = [];
+  const page = createPageUsageMetrics((message) => posted.push(message), pageTimers, {
+    document: () => 'doc',
+    now: Date.now,
+  });
+  page.filter('active-2d');
+  page.showFrom('list');
+  page.outgoing({ type: 'showSession', session: 's1' });
+  page.showFrom('search');
+  page.outgoing({ type: 'showSession', session: 's2' });
+  page.showFrom('a label the reader typed');
+  page.outgoing({ type: 'showSession', session: 's3' });
+  page.outgoing({ type: 'showSession', session: 's4', responseLink: true });
+  page.outgoing({ type: 'showSession', session: 's5' });
+  page.outgoing({ type: 'goBack' });
+  page.count('view:popover=/home/reader');
+  page.count('view:filter-ms=all');
+  page.count('view:card=expand');
+  page.flush();
+  assert.deepEqual((posted[0] as { counts: object }).counts, {
+    'view:show=list-active-2d': 1,
+    'view:show=search': 1,
+    'view:show=other': 2,
+    'view:show=response': 1,
+    'view:card=expand': 1,
+  });
+});
+
+test('restored, typed, combined and cleared filters classify by their terms', () => {
+  assert.equal(usageFilterOf(''), 'all');
+  assert.equal(usageFilterOf('   '), 'all');
+  assert.equal(usageFilterOf(RAIL_LENS_WORDS.running), 'running');
+  assert.equal(usageFilterOf(RAIL_LENS_WORDS.unread), 'unread');
+  assert.equal(usageFilterOf(RAIL_LENS_WORDS.input), 'input');
+  for (const [name, expected] of [
+    ['1h', 'active-1h'],
+    ['3h', 'active-3h'],
+    ['6h', 'active-6h'],
+    ['12h', 'active-12h'],
+    ['today', 'active-today'],
+    ['2d', 'active-2d'],
+    ['5d', 'active-other'],
+  ] as const) {
+    const window = parseActiveWindow(name);
+    assert.ok(window, name);
+    assert.equal(usageFilterOf(railLensWords('active', window)), expected, name);
+  }
+  assert.equal(usageFilterOf('label:composer'), 'custom');
+  assert.equal(usageFilterOf(`${RAIL_LENS_WORDS.running} label:composer`), 'custom');
+  assert.equal(usageFilterOf(`${RAIL_LENS_WORDS.running} ${RAIL_LENS_WORDS.unread}`), 'custom');
+  assert.equal(usageFilterOf('composer'), 'custom');
 });

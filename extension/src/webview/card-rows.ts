@@ -40,7 +40,8 @@ export type DetailRows =
   | { kind: 'dispatched'; key: string; agents: AgentRowView[]; files: FileRowView[]; commits: CommitRowView[] }
   | { kind: 'commits'; key: string; commits: CommitRowView[] };
 
-export type RowPost = ((message: PanelToHost) => void) & { readOnly?: boolean };
+// The second argument names where a session request starts, for the panel usage metrics.
+export type RowPost = ((message: PanelToHost, source?: string) => void) & { readOnly?: boolean };
 
 const noContextClass = () => '';
 
@@ -558,7 +559,10 @@ export function AgentRow({
                   ...record,
                   onClick(event: MouseEvent) {
                     stop(event);
-                    post({ type: 'showSession', session: agent.sessionId as string });
+                    post(
+                      { type: 'showSession', session: agent.sessionId as string },
+                      agent.kind === 'dispatch' ? 'dispatched' : 'subagent',
+                    );
                   },
                 },
                 [

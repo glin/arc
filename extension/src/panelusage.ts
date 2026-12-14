@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { PanelToHost } from './webview/protocol.ts';
+import { USAGE_IDLE_MS, type UsageFocusReport } from './view/panel-usage-keys.ts';
 
 export const PANEL_USAGE_DIRECTORY = 'panel-usage';
 export const PANEL_USAGE_VERSION = 1;
@@ -170,6 +171,10 @@ export class PanelUsageMetrics {
   private temporaryFiles = 0;
   private listPublished = false;
   private nextExpiryAt = 0;
+  // The one page of this window that reports focused use. `until` is the end of its last 120 second activity
+  // period, and the interval counts from `cursor` up to the earlier of the clock and `until`.
+  private page: { key: string; filter: string; cursor: number; until: number } | null = null;
+  private settingsDay: string | null = null;
 
   constructor(
     readonly directory: string,
@@ -226,9 +231,53 @@ export class PanelUsageMetrics {
         else this.other += 1;
       }
       if (added) this.changed();
+      else this.changedByFocus();
     } catch {
       /* Counting never interrupts the action it counts. */
     }
+  }
+
+  // Records a page's report of focused session list use. The interval up to now settles first, so a change of
+  // state, filter, page, or day never moves time from one bucket to another. The caller has checked that the report
+  // comes from the document that the host admitted. The first report of a day whose activity is recent also records
+  // the starting settings.
+  focusReport(key: string, report: UsageFocusReport): void {
+    try {
+      if (this.disposed) return;
+      const now = this.now();
+      this.settleFocus(now);
+      this.rollDay(now);
+      if (!report.active) {
+        if (this.page?.key === key) this.page = null;
+        this.changedByFocus();
+        return;
+      }
+      const live = report.idle < USAGE_IDLE_MS;
+      const known = this.page?.key === key;
+      if (!known) this.page = { key, filter: report.filter, cursor: now, until: now };
+      const page = this.page!;
+      page.filter = report.filter;
+      if (live) {
+        // A page already counting resumes at its activity, and never before the time it settled to.
+        if (page.until <= now) page.cursor = known ? Math.max(page.cursor, now - report.idle) : now;
+        page.until = Math.max(page.until, now - report.idle + USAGE_IDLE_MS);
+        if (report.settings && this.settingsDay !== this.day) {
+          this.settingsDay = this.day;
+          for (const [setting, value] of Object.entries(report.settings))
+            if (this.addCount(`view:start-${setting}=${value}`, 1)) this.dirty = true;
+        }
+      }
+      this.changedByFocus();
+    } catch {
+      /* Counting never interrupts the action it counts. */
+    }
+  }
+
+  // Ends a page's interval when its panel hides, its document is replaced, or it closes. A page that returns reports again.
+  stopFocus(key: string): void {
+    this.settleFocus(this.now());
+    if (this.page?.key === key) this.page = null;
+    this.changedByFocus();
   }
 
   // The file the next write produces for the current day.
@@ -278,6 +327,7 @@ export class PanelUsageMetrics {
     if (this.disposed) return;
     this.clearTimer();
     this.capture();
+    this.page = null;
     this.disposed = true;
     for (const [day, body] of this.pending) {
       const file = this.fileFor(day);
@@ -313,6 +363,29 @@ export class PanelUsageMetrics {
     this.schedule();
   }
 
+  // A count that changed or a day body that waits for its write arms the timer.
+  private changedByFocus(): void {
+    if (this.dirty || this.pending.size > 0) this.schedule();
+  }
+
+  // Adds the focused time up to `now` to the page's filter. Time past local midnight goes to the new day.
+  private settleFocus(now: number): void {
+    const page = this.page;
+    if (!page) return;
+    // A clock that moved back starts the interval again at the new time.
+    if (now < page.cursor) {
+      page.cursor = now;
+      page.until = Math.min(page.until, now);
+    }
+    const end = Math.min(now, page.until);
+    while (page.cursor < end) {
+      if (page.cursor >= this.dayEndsAt) this.rollTo(page.cursor);
+      const stop = Math.min(end, this.dayEndsAt);
+      if (this.addCount(`view:filter-ms=${page.filter}`, stop - page.cursor)) this.dirty = true;
+      page.cursor = stop;
+    }
+  }
+
   // A new count, or a failed write, arms the same timer, so retries keep to the write interval.
   private schedule(): void {
     if (this.timer !== undefined) return;
@@ -341,6 +414,12 @@ export class PanelUsageMetrics {
   // starts from zero. Runs before a count lands, so the first count after an idle midnight joins the new day.
   private rollDay(now: number): void {
     if (now < this.dayEndsAt) return;
+    this.settleFocus(now);
+    this.rollTo(now);
+  }
+
+  private rollTo(now: number): void {
+    if (now < this.dayEndsAt) return;
     this.dayEndsAt = nextMidnight(now);
     const today = usageDayName(now);
     if (today === this.day) return;
@@ -358,6 +437,7 @@ export class PanelUsageMetrics {
   // Moves the changed counts into the pending writes.
   private capture(): void {
     const now = this.now();
+    this.settleFocus(now);
     this.rollDay(now);
     if (this.dirty) {
       this.pending.set(this.day, JSON.stringify(this.snapshot()));

@@ -56,6 +56,7 @@ import { PROMPT_ASSET_LIMITS } from '../domain/prompt-assets.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
 import type { SavedStateService } from './state.ts';
 import { startPageUsageMetrics } from './panel-usage-metrics.ts';
+import { usagePopoverKind } from '../view/panel-usage-keys.ts';
 import { createSelectionPaint } from './selection-paint.ts';
 
 export interface GlobalEventPort {
@@ -100,8 +101,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const list = kernel.dom.list;
   const startupStatus = list.querySelector<HTMLElement>('[data-startup-status]');
   const savedState = kernel.savedState;
-  // This posting port wraps kernel.sendToHost. The acquired VS Code API remains inside host.ts.
-  const vscode = Object.freeze({ postMessage: kernel.sendToHost });
   const onDocument = kernel.events.document;
   const onWindow = kernel.events.window;
   const usageMetrics = startPageUsageMetrics(
@@ -113,7 +112,27 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     onWindow,
     document,
+    {
+      document: () => readState.pageId,
+      now: () => Date.now(),
+      visible: () => document.visibilityState === 'visible',
+      focused: () => document.hasFocus(),
+      onVisibility: (listener) => onDocument('visibilitychange', listener),
+    },
   );
+  if (usageMetrics) {
+    // Every session request leaves through this port, so the metrics count each one at its origin.
+    const { sendToHost } = kernel;
+    kernel = {
+      ...kernel,
+      sendToHost(message) {
+        usageMetrics.outgoing(message);
+        sendToHost(message);
+      },
+    };
+  }
+  // This posting port wraps kernel.sendToHost. The acquired VS Code API remains inside host.ts.
+  const vscode = Object.freeze({ postMessage: kernel.sendToHost });
   onDocument('keydown', (raw) => {
     const event = raw as KeyboardEvent;
     const copyModifier = /^Mac/.test(navigator.platform)
@@ -159,6 +178,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const searchRenderer = createSearchRenderer({
     document,
     sendToHost(message) {
+      if (message.type === 'showSession') usageMetrics?.showFrom('search');
       vscode.postMessage(message);
     },
   });
@@ -502,6 +522,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     labeled: (session) => sessionLabeled(session),
   });
 
+  // A popover that opens from a turn card counts once. A redraw of an open popover reaches no opening.
+  // A popover of a figure inside another popover has no turn card around its anchor, so it counts nothing.
+  function countCardPopover(node: HTMLElement): void {
+    if (usageMetrics && node.closest('[data-key]'))
+      usageMetrics.count(`view:popover=${usagePopoverKind(node.dataset.metric)}`);
+  }
+
   // Nested figure details require the outer popover for pinning. Assign them after creating that outer instance.
   let figureDetails: StatDetailRenderer | undefined;
 
@@ -519,11 +546,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     selectionWithin(node) {
       return commentsRenderer.selectionWithin(node);
     },
+    onOpen: countCardPopover,
     renderRows(host, rows) {
       renderDetailRows(
         host,
         rows,
-        (message) => {
+        (message, source) => {
+          if (source) usageMetrics?.showFrom(source);
           vscode.postMessage(message);
         },
         figureDetails,
@@ -547,13 +576,15 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       renderDetailRows(
         host,
         rows,
-        (message) => {
+        (message, source) => {
+          if (source) usageMetrics?.showFrom(source);
           vscode.postMessage(message);
         },
         undefined,
         kernel.readOnly,
       );
     },
+    onOpen: countCardPopover,
     // Pin the containing popover with the nested record so its hover grace cannot close the child.
     // Figures in card bodies have no containing popover.
     onPin(figure) {
@@ -578,8 +609,12 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const cardOptions: CardRendererOptions = {
     readOnly: kernel.readOnly,
     layout: () => layout,
-    post(message) {
+    post(message, source) {
+      if (source) usageMetrics?.showFrom(source);
       vscode.postMessage(message);
+    },
+    onToggle(open) {
+      usageMetrics?.count(`view:card=${open ? 'expand' : 'collapse'}`);
     },
     read: readState,
     comments: commentsRenderer,
@@ -1228,6 +1263,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       health: (msg) => vscode.postMessage({ type: 'health', sequence: msg.sequence }),
       visibility: (msg) => {
         visibility.receive(msg);
+        usageMetrics?.state({ hostShown: msg.visible });
         if (!msg.visible) selectionPaint.abandon('hidden');
       },
       // A changed context redraws only the session list and refreshes content search, because both resolve queries against it.
@@ -1560,7 +1596,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     receiveHostMessage,
     dispose() {
       selectionPaint.abandon('disposed');
-      usageMetrics?.flush();
+      usageMetrics?.end();
       readState.dispose();
       visibility.dispose();
     },

@@ -121,7 +121,10 @@ export type CardHost = HTMLElement;
 
 export interface CardRendererOptions {
   readOnly?: boolean;
-  post(message: PanelToHost): void;
+  // The second argument names where a session request starts, for the panel usage metrics.
+  post(message: PanelToHost, source?: string): void;
+  // The reader opened or closed one turn. A redraw, a restored state, and a Shift press that changes every turn do not call it.
+  onToggle?(open: boolean): void;
   read: ReadStateOwner;
   comments: CommentRenderer;
   // Static pages supply a body that contains only local reading controls.
@@ -970,6 +973,7 @@ function ActivityToolCount({
     {
       ref: node,
       class: 'actcount acttool',
+      'data-metric': 'tools',
       'aria-label': `${visible}, ${cardWords().activityBreakdown}`,
       'data-control': `activity-tool:${card.key}:${category.key}`,
     },
@@ -1001,6 +1005,7 @@ function ActivitySkillCount({
     {
       ref: node,
       class: 'actcount actskills',
+      'data-metric': 'skills',
       'aria-label': `${visible}, ${cardWords().activitySkillsPopover}`,
       'data-control': `activity-skills:${card.key}`,
     },
@@ -1812,6 +1817,7 @@ function Card({
   const toggle = () => {
     const next = !expanded;
     openState.setExpanded(next);
+    options.onToggle?.(next);
     if (!options.readonlyBody && next && options.read!.canMark(card)) {
       options.read!.mark(card.key);
     }

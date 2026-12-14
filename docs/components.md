@@ -66,11 +66,11 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/session-rename.ts` | Session rename editor form, and the rule that lets only the answer to the waiting request change it | no |
 | `webview/text-field.ts` | Shared single-line text box with a clear button | no |
 | `webview/protocol.ts` | The message contract both sides read: one union and one parser for each direction, and a dispatcher that names every message | no |
-| `webview/panel-usage-metrics.ts` | The page's share of panel usage metrics: consumed key chords, View menu choices, committed queries, and their throttled post to the host | no |
+| `webview/panel-usage-metrics.ts` | The page's share of panel usage metrics: consumed key chords, View menu choices, committed queries, the origin of each session request, focus eligibility and activity age, the immediate posts of state changes, and the throttled post to the host | no |
 | `webview/row-deltas.ts` | Session row deltas in render and session list messages: exact JSON text comparisons, immutable row text reuse and order edits for each panel on the host, held rows and revision checks in the panel | no |
 | `webview/retained-visibility.ts` | Retained-page opacity, revision and observation generations, viewport observation, resize invalidation, paint-boundary release, and retained focus | no |
 | `panelvisibility.ts` | Per-panel visibility revisions and lifetime cleanup | no |
-| `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, throttled writes, the retry of a failed write, and day-folder expiry | no |
+| `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, focused time intervals and starting settings, throttled writes, the retry of a failed write, and day-folder expiry | no |
 | `webview/state.ts` | Saved panel state shape, submitted-prompt identity and ordering, reconciliation, synchronous browser protection, local reset saves, and writes to the host memento | no |
 | `webview/timeline-renderer.ts` | Preact session sections and headings, bulk turn disclosure, heading actions and metadata, keyed cards, Activity publication, reading position, selection deferral, and focus recovery | no |
 | `webview/tsconfig.json` | Browser TypeScript project with browser platform libraries | not TypeScript |
@@ -229,6 +229,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/codex-commands.ts` | Browser-safe Codex built-in command definitions shared by discovery, attachment precedence, and prompt completion | no |
 | `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, and saved-value transitions | no |
 | `view/launcher.ts` | Browser-safe launcher contracts, compact CLI setup projection from exact supported launch choices, and accessible names for Create draft and the field pin | no |
+| `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, and the usage category of a session list query | no |
 | `view/projectspend.ts` | Browser-safe Project cost display contracts, projections, ordering, and indexing timing | no |
 | `view/rail.ts` | Browser-safe session list preferred width, effective viewport bounds, keyboard resize decisions, group-list identities, bucket, section, grouping, sort, density, time-slot, count, label-chip count, cache-mark, figure, drawn-row, row-id, and clock-tick projections, and the pin glyph the session list card and the session heading share, with the pencil glyph beside it | no |
 | `view/session-query.ts` | Browser-safe label suggestions, unknown search-area wording, identity resolution notes, and the cost and cache-expiry invalid-value notes | no |

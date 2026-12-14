@@ -3298,3 +3298,50 @@ test('a page whose shell lacks the recording option posts no usage metrics', { t
     await browser.close();
   }
 });
+
+// The filter of each focused use report the page posted, in order, without repeats.
+async function focusedFilters(page: Page): Promise<string[]> {
+  const posted = (await page.evaluate(`window.__posted.filter((m) => m.type === 'panelUsageMetrics')`)) as {
+    focus?: { filter: string; active: boolean };
+  }[];
+  const filters: string[] = [];
+  for (const { focus } of posted) {
+    if (focus?.active && filters.at(-1) !== focus.filter) filters.push(focus.filter);
+  }
+  return filters;
+}
+
+test(
+  'restored, typed, combined and cleared filters classify the session list for focused time',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no installed browser');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await openPage(page, payload(), FIXTURE_CLOCK, { usageMetrics: true, railFilter: RAIL_LENS_WORDS.active });
+      // The page counts the session list as in use once the window has focus.
+      await page.evaluate(`window.dispatchEvent(new Event('focus'))`);
+      await page.waitForFunction(`window.__posted.some((m) => m.type === 'panelUsageMetrics' && m.focus?.active)`);
+      assert.equal((await focusedFilters(page))[0], 'active-1h', 'the restored filter');
+      await page.locator('[data-control="railsearch"]').click();
+      const box = page.locator('.railfilter');
+      for (const [text, expected] of [
+        [RAIL_LENS_WORDS.running, 'running'],
+        [`${RAIL_LENS_WORDS.running} label:composer`, 'custom'],
+        ['', 'all'],
+      ]) {
+        await box.fill(text);
+        await page.waitForFunction(
+          `(() => { const sent = window.__posted.filter((m) => m.type === 'panelUsageMetrics' && m.focus?.active); return sent.at(-1)?.focus.filter === ${JSON.stringify(expected)}; })()`,
+        );
+      }
+      assert.deepEqual((await focusedFilters(page)).slice(-3), ['running', 'custom', 'all']);
+    } finally {
+      await browser.close();
+    }
+  },
+);
