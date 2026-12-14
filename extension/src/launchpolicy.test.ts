@@ -1,6 +1,14 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
-import { claudeReadOnlyArgs, claudeReadOnlyMcp, launchPolicy } from './launchpolicy';
+import {
+  claudeAutoMode,
+  claudeReadOnlyArgs,
+  claudeReadOnlyMcp,
+  codexModelShorthands,
+  launchPolicy,
+  standaloneModel,
+} from './launchpolicy';
+import { resolveModelPricing } from './pricing';
 import { claudePlan } from './agenthost';
 import { LaunchPolicyStore } from './launchpolicystore';
 import * as fs from 'node:fs';
@@ -117,4 +125,41 @@ test('exact MCP copies selected definitions with local precedence and excludes i
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The demo catalog holds the model lists that Claude Code and Codex publish. A refresh brings in a new model.
+const demoCatalog = (file: string) =>
+  JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'demo-catalog', file), 'utf8'));
+const claudeModels = (): { value: string; resolvedModel: string; supportsAutoMode?: boolean }[] =>
+  demoCatalog('claude-models.json').models;
+const checklist = 'See docs/development.md, Adding or advancing a model.';
+
+test('each Codex shorthand names a listed model, and a family shorthand names its highest priced version', () => {
+  const listed = (demoCatalog('codex-models.json').data as { id: string; hidden: boolean }[])
+    .filter((model) => !model.hidden)
+    .map((model) => model.id);
+  for (const [name, target] of Object.entries(codexModelShorthands)) {
+    assert.ok(listed.includes(target), `${name} names ${target}, which Codex does not list. ${checklist}`);
+    // A shorthand with a version number, such as sol6, stays on that version.
+    if (/[0-9]/.test(name)) continue;
+    const family = new RegExp(`^gpt-([0-9]+(?:[.][0-9]+)?)-${name}$`);
+    const highest = listed
+      .filter((id) => resolveModelPricing(`openai.${id}`, 'amazon-bedrock'))
+      .flatMap((id) => family.exec(id)?.[1] ?? [])
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+      .at(-1);
+    assert.equal(target, `gpt-${highest}-${name}`, `${name} names ${target}, not gpt-${highest}-${name}. ${checklist}`);
+  }
+});
+
+test('the haiku launch pin names the model that Claude lists as haiku', () => {
+  const haiku = claudeModels().find((model) => model.value === 'haiku');
+  const pin = standaloneModel('claude', 'haiku', {});
+  assert.equal(pin, haiku?.resolvedModel, `the haiku pin is ${pin}, not ${haiku?.resolvedModel}. ${checklist}`);
+});
+
+test('auto mode support matches each model that Claude lists', () => {
+  for (const { value, resolvedModel, supportsAutoMode } of claudeModels())
+    for (const id of [value, resolvedModel])
+      assert.equal(claudeAutoMode(id), !!supportsAutoMode, `${id} disagrees on auto mode. ${checklist}`);
 });

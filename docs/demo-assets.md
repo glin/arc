@@ -76,7 +76,7 @@ Run the prompt-free catalog check from `extension/` with the folder used to laun
 node --import tsx scripts/demo-catalog-check.ts --cwd <launch-folder>
 ```
 
-Refresh stale snapshots with `--refresh`, then review their model and default changes. Offline export does not check catalog freshness.
+Refresh stale snapshots with `--refresh`, then review their model and default changes. Offline export does not check catalog freshness. Tests read the refreshed snapshots, so also follow [Adding or advancing a model](development.md#adding-or-advancing-a-model).
 
 Classify every `PanelToHost` message in `extension/scripts/web-demo-host.ts`. Add an adapter branch for each handled message. Keep agent launch, file, and terminal actions as silent no-ops.
 

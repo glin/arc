@@ -3060,6 +3060,40 @@ test('standalone model selection resolves shorthands and preserves explicit IDs 
   assert.equal(claude.options.args[claude.options.args.indexOf('--permission-mode') + 1], 'auto');
 });
 
+test('arc run and its help accept every effort that the demo catalogs list', () => {
+  const read = (file: string) =>
+    JSON.parse(fs.readFileSync(new URL(`../../extension/scripts/demo-catalog/${file}`, import.meta.url), 'utf8'));
+  const codex = read('codex-models.json').data as {
+    hidden: boolean;
+    id: string;
+    supportedReasoningEfforts: { reasoningEffort: string }[];
+  }[];
+  const claude = read('claude-models.json').models as { value: string; supportedEffortLevels?: string[] }[];
+  const listed = {
+    codex: codex
+      .filter((model) => !model.hidden)
+      .flatMap((model) =>
+        model.supportedReasoningEfforts.map(({ reasoningEffort }): [string, string] => [reasoningEffort, model.id]),
+      ),
+    claude: claude.flatMap((model) =>
+      (model.supportedEffortLevels ?? []).map((effort): [string, string] => [effort, model.value]),
+    ),
+  };
+  const { args } = fixture();
+  for (const [provider, efforts] of Object.entries(listed)) {
+    assert.ok(efforts.length, provider);
+    const help = findCommand(['run', provider])!.help.flags.find(([flag]) => flag.startsWith('--effort'))![1];
+    for (const [effort, model] of new Map(efforts)) {
+      const failure = `${model} effort ${effort}. See docs/development.md, Adding or advancing a model.`;
+      const request = withProvider(args, provider).map((value, i) =>
+        i === args.indexOf('--effort') + 1 ? effort : value,
+      );
+      assert.doesNotThrow(() => parseRun(request, { CODEX_BIN: process.execPath }), `arc run refuses ${failure}`);
+      assert.match(help, new RegExp(`(?<![a-z])${effort}(?![a-z])`), `--effort help lacks ${failure}`);
+    }
+  }
+});
+
 test('relative launch selectors use the launch roots for admission and retained execution', () => {
   const { home, args } = fixture();
   const caller = fs.mkdtempSync(path.join(process.cwd(), '.arc-selector-'));

@@ -2652,6 +2652,34 @@ test('the cost figures guide states the provider-specific cache multiples the pr
 
 // The next-turn starting price includes the existing context before any new prompt text.
 
+const checklist = 'See docs/development.md, Adding or advancing a model.';
+
+test('the cost figures guide lists every priced model identity', () => {
+  const guide = readFileSync(path.join(__dirname, '..', '..', 'docs', 'cost-figures.md'), 'utf8');
+  const section = guide.split('## Supported pricing')[1]?.split('## Read the estimate')[0];
+  assert.ok(section, 'the Supported pricing section must exist');
+  const priced = SUPPORT_MATRIX.flatMap(({ models, definition }) =>
+    models.flatMap((model) => [
+      ...(!definition.providers || definition.providers.includes('openai') ? [model] : []),
+      ...(definition.bedrock && (!definition.bedrock.model || definition.bedrock.model === model)
+        ? [`openai.${model}`]
+        : []),
+    ]),
+  );
+  // The backticks keep a shorter ID from matching inside a longer one.
+  const missing = [...priced, 'codex-auto-review'].filter((id) => !section.includes(`\`${id}\``));
+  assert.deepEqual(missing, [], `Supported pricing lacks ${missing.join(', ')}. ${checklist}`);
+});
+
+test('every model that the demo catalogs list has a price', () => {
+  const read = (file: string) =>
+    JSON.parse(readFileSync(path.join(__dirname, '..', 'scripts', 'demo-catalog', file), 'utf8'));
+  for (const { id, hidden } of read('codex-models.json').data as { id: string; hidden: boolean }[])
+    if (!hidden) assert.ok(resolveModelPricing(id, 'openai'), `${id} has no price. ${checklist}`);
+  for (const { resolvedModel } of read('claude-models.json').models as { resolvedModel: string }[])
+    assert.ok(resolveModelPricing(resolvedModel), `${resolvedModel} has no price. ${checklist}`);
+});
+
 test('the floor prices the whole context at the rate the next request pays', () => {
   const floor = nextTurnFloor({ contextTokens: 620_000, model: 'claude-opus-5', tier: '1h' });
   assert.ok(floor, 'opus-5 is in the table, so this figure is not optional');
