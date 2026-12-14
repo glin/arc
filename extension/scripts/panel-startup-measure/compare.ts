@@ -54,6 +54,7 @@ interface RunResult {
   complete?: boolean;
   note?: string | null;
   startupRecord?: {
+    outcome?: unknown;
     stages?: Record<string, number>;
     counters?: { discovery?: { discoveryRequests?: number; passMs?: number } | null } | null;
   } | null;
@@ -483,17 +484,19 @@ function measuredLaunchTable(finished: RunState[], runs: Record<Side, RunResult[
   const milliseconds = (value: number | undefined) =>
     typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : 'not reported';
   const rows = finished.map(({ side, run }) => {
-    const result = runs[side][run - 1];
-    const stages = result.startupRecord?.stages;
-    const discovery = result.startupRecord?.counters?.discovery;
+    const { startupRecord, soak } = runs[side][run - 1];
+    const stages = startupRecord?.stages;
+    const outcome = startupRecord?.outcome;
+    const discovery = startupRecord?.counters?.discovery;
     const requests = discovery?.discoveryRequests;
     const cells = [
       milliseconds(stages?.activation),
       milliseconds(stages?.firstUsableRow),
       milliseconds(stages?.completeRender),
+      typeof outcome === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(outcome) ? outcome : 'not reported',
       Number.isFinite(requests) ? String(requests) : 'not reported',
       milliseconds(discovery?.passMs),
-      milliseconds(result.soak?.end?.passMs),
+      milliseconds(soak?.end?.passMs),
     ];
     return `| ${side} ${run} | ${cells.join(' | ')} |`;
   });
@@ -501,14 +504,15 @@ function measuredLaunchTable(finished: RunState[], runs: Record<Side, RunResult[
     '### Measured launches',
     '',
     [
-      replay ? 'Rows follow the `--results` input order.' : 'Rows follow the order in which the runs finished.',
-      'Times are rounded to whole milliseconds. Stage times use the extension host’s time origin.',
-      'The saved startup record supplies the discovery request count and the worker pass time at startup.',
-      'Worker pass times are cumulative.',
+      replay ? 'Rows follow the `--results` input order.' : 'Rows follow live launch order.',
+      'The report rounds times to whole milliseconds. Stage times use the extension host’s time origin.',
+      'The last startup record supplies its outcome, cumulative discovery requests and cumulative worker pass time.',
+      'That record can follow the first pass. Its cutoff can differ between runs.',
+      'The last column gives cumulative worker pass time through the soak.',
     ].join(' '),
     '',
-    '| Run | Activation | First usable row | First pass | Discovery requests | Worker pass at startup | Worker pass through soak |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| Run | Activation | First usable row | First pass | Last startup outcome | Discovery requests through record | Worker pass through record | Worker pass through soak |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
     ...rows,
   ].join('\n');
 }
@@ -900,12 +904,12 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
   const runCount = results ? 1 : repeat;
   // The result line opens the report, and a line for each incomplete run follows it. Its note names what the runner
-  // reported, each floor of `--prove-scale` that the run misses and each measure that it lacks. The run order and the
-  // mark of a repetition whose sides read different clock days follow the table. The gate reads neither.
+  // reported, each floor of `--prove-scale` that the run misses and each measure that it lacks. The run order and UTC
+  // date note follow the comparison measures table.
   const midnight = midnightNote(utcDates);
   const result = !complete
     ? [
-        'Result: incomplete. No row of this table is evidence.',
+        'Result: incomplete. Treat both tables as diagnostics only.',
         ...finished
           .filter((state) => !state.complete)
           .map((state) => `Incomplete run: ${runName(state, runCount)}. ${state.note ?? 'The run left no note.'}`),

@@ -2159,6 +2159,14 @@ test('repeat builds each side once', async () => {
   const keyIndex: string[] = [];
   const statuses: string[] = [];
   const holds: unknown[] = [];
+  const outcomes = [
+    'background-complete',
+    'cold-pass-complete',
+    'background-complete |\n| extra cell',
+    undefined,
+    'panel-revived',
+    'sweep-ended',
+  ];
   // With `runnerFiles`, each run writes its own result file. The first candidate run then fails after it wrote a
   // complete result, as a runner does when its cleanup fails.
   let runnerFiles = false;
@@ -2196,6 +2204,7 @@ test('repeat builds each side once', async () => {
     const measured = {
       ...result,
       startupRecord: {
+        outcome: outcomes[launch],
         stages: { ...result.startupRecord.stages, activation: 1000 * launch + 0.65 },
         counters: {
           discovery: { discoveryRequests: launch === 2 ? Infinity : launch, passMs: 100 * launch },
@@ -2249,12 +2258,12 @@ test('repeat builds each side once', async () => {
   assert.ok(markdown.includes(`Run order: ${runOrder.join(', ')}.`));
   const launchRows = (text: string) => text.split('\n').filter((line) => /^\| (baseline|candidate) \d+ \|/.test(line));
   const measuredRows = [
-    '| baseline 1 | 1 | 50000 | 51000 | 0 | 0 | 900 |',
-    '| candidate 1 | 1001 | 60000 | 61000 | 1 | 100 | 910 |',
-    '| candidate 2 | 2001 | 90000 | 91000 | not reported | 200 | 920 |',
-    '| baseline 2 | 3001 | 80000 | 81000 | 3 | 300 | 930 |',
-    '| baseline 3 | 4001 | 60000 | 61000 | 4 | 400 | 940 |',
-    '| candidate 3 | 5001 | 70000 | 71000 | 5 | 500 | 950 |',
+    '| baseline 1 | 1 | 50000 | 51000 | background-complete | 0 | 0 | 900 |',
+    '| candidate 1 | 1001 | 60000 | 61000 | cold-pass-complete | 1 | 100 | 910 |',
+    '| candidate 2 | 2001 | 90000 | 91000 | not reported | not reported | 200 | 920 |',
+    '| baseline 2 | 3001 | 80000 | 81000 | not reported | 3 | 300 | 930 |',
+    '| baseline 3 | 4001 | 60000 | 61000 | panel-revived | 4 | 400 | 940 |',
+    '| candidate 3 | 5001 | 70000 | 71000 | sweep-ended | 5 | 500 | 950 |',
   ];
   assert.deepEqual(launchRows(markdown), measuredRows);
   assert.deepEqual(
@@ -2306,7 +2315,7 @@ test('repeat builds each side once', async () => {
   const failedMarkdown = fs.readFileSync(path.join(saved, 'compare.md'), 'utf8');
   const incompleteRows = [...measuredRows];
   incompleteRows[4] =
-    '| baseline 3 | not reported | not reported | not reported | not reported | not reported | not reported |';
+    '| baseline 3 | not reported | not reported | not reported | not reported | not reported | not reported | not reported |';
   assert.deepEqual(launchRows(failedMarkdown), incompleteRows);
   const savedCandidate = JSON.parse(fs.readFileSync(path.join(saved, 'candidate-result-1.json'), 'utf8'));
   assert.deepEqual([savedCandidate.complete, savedCandidate.note], [false, 'The runner exited with 1.']);
@@ -2329,7 +2338,7 @@ test('repeat builds each side once', async () => {
   assert.equal(replay, 2);
   const replayedMarkdown = fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8');
   assert.deepEqual(replayedMarkdown.split('\n\n').slice(0, 2), [
-    'Result: incomplete. No row of this table is evidence.',
+    'Result: incomplete. Treat both tables as diagnostics only.',
     'Incomplete run: candidate candidate, run 1 of 1. The runner exited with 1.',
   ]);
   assert.ok(replayedMarkdown.includes('Rows follow the `--results` input order.'));
@@ -2528,7 +2537,7 @@ test('a comparison that proves its scale leaves a run below a floor of the manif
   );
   assert.equal(replay, 2);
   assert.deepEqual(fs.readFileSync(path.join(replayed, 'compare.md'), 'utf8').split('\n\n').slice(0, 2), [
-    'Result: incomplete. No row of this table is evidence.',
+    'Result: incomplete. Treat both tables as diagnostics only.',
     `Incomplete run: baseline baseline, run 1 of 1. ${shortfall}`,
   ]);
   // A replay with the scale options computes the shortfall again, and each report names it once.
@@ -2695,7 +2704,7 @@ test('a replayed comparison opens its report with its result', async () => {
   assert.deepEqual(await replay('incomplete', { ...runnerResult(), source: 'f6dcc393b', complete: false, note }), {
     status: 2,
     lines: [
-      'Result: incomplete. No row of this table is evidence.',
+      'Result: incomplete. Treat both tables as diagnostics only.',
       `Incomplete run: candidate f6dcc393b, run 1 of 1. ${note}`,
     ],
   });
