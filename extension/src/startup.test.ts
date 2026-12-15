@@ -14,6 +14,7 @@ import {
   slashSendRefusal,
   requesterOf,
   payloadSha256,
+  soleLiveChild,
 } from './sessionwrites';
 import { GuardedAttempt } from './agentwire';
 import {
@@ -42851,10 +42852,11 @@ function agentMessageHost(agent: 'claude' | 'codex') {
   )!;
   const names = [
     'sendAgentMessage',
+    'keepaliveEligibility',
     'agentMessageUnavailable',
     'agentMessageWaiting',
     'queueAgentMessage',
-    'backgroundRefusal',
+    'messageTargetRefusal',
     'flushAgentMessage',
     'recoverAgentMessage',
     'flushQueue',
@@ -43374,9 +43376,9 @@ for (const agent of ['claude', 'codex'] as const) {
       await channel.dispose();
     }
   });
-  test(`${agent} arc send and its queue name the recovery commands as a condition only for a Claude background transcript`, async () => {
+  test(`${agent} arc send and its queue name why the target cannot receive a message`, async () => {
     const f = agentMessageHost(agent);
-    const home = tempDir('background-send-');
+    const home = tempDir('refused-send-');
     const background = path.join(home, 'background.jsonl');
     const ordinary = path.join(home, 'ordinary.jsonl');
     const record = {
@@ -43389,8 +43391,14 @@ for (const agent of ['claude', 'codex'] as const) {
     const { WindowChannel } = await import('./sessionrequests.ts');
     const { runManagement } = await import('../../cli/src/manage.ts');
     const channel = new WindowChannel(home);
-    // `activate` passes no binding when the target has no Arc child.
-    channel.setGuardedSendHandler((incoming) => f.host.sendAgentMessage(incoming, null));
+    let children: 'none' | 'one' | 'both' = 'none';
+    channel.setGuardedSendHandler((incoming) => {
+      const session = incoming.params.sessionId ?? '';
+      const target = soleLiveChild(session, !!f.host.guardedTargetFacts()?.current, (provider, id) =>
+        id === 'target' && (children === 'both' || (children === 'one' && provider === agent)) ? f.child : null,
+      );
+      return f.host.sendAgentMessage(incoming, target.live === 'one' ? f.binding() : null, target.live);
+    });
     await channel.update({
       folders: [home],
       scopeReady: true,
@@ -43402,30 +43410,41 @@ for (const agent of ['claude', 'codex'] as const) {
     const names = ['ARC_HOME', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'];
     const prior = names.map((name) => process.env[name]);
     let requests = 0;
-    const reasons = async (transcript: string) => {
-      f.host.questionSource = (which: string, session: string) =>
-        which === agent && session === 'target' ? transcript : null;
-      const said: string[] = [];
-      for (const queue of [[], ['--queue']]) {
-        const reply = JSON.parse(
-          await runManagement('send', [
-            'target',
-            '--prompt-file',
-            prompt,
-            ...queue,
-            '--request-id',
-            `${channel.hostId}:background-${requests++}`,
-            '--window',
-            channel.hostId,
-            '--json',
-          ]),
-        );
-        assert.equal(reply.status, 'refused');
-        said.push(reply.reason);
-      }
-      return said;
+    let transcript = ordinary;
+    f.host.questionSource = (which: string, session: string) =>
+      which === agent && session === 'target' ? transcript : null;
+    const send = async (queue: boolean) =>
+      JSON.parse(
+        await runManagement('send', [
+          'target',
+          '--prompt-file',
+          prompt,
+          ...(queue ? ['--queue'] : []),
+          '--request-id',
+          `${channel.hostId}:refusal-${requests++}`,
+          '--window',
+          channel.hostId,
+          '--json',
+        ]),
+      );
+    const closed = 'The session is closed. The reader can open it with a prompt in Arc.';
+    const ambiguous = 'Arc cannot confirm that session ID is unique in this window.';
+    const unconfirmed =
+      'Arc cannot confirm the target session in this window. Use a fresh request ID once arc session can read it.';
+    const missing = 'This window lists no session with that ID. Select the window that holds its folder.';
+    const archived = 'The session is archived. The reader can unarchive it in Arc.';
+    const changing = 'The session is changing. Use a fresh request ID after the change ends.';
+    const facts = f.host.guardedTargetFacts;
+    const state = f.host.stateFor;
+    const checkRefusal = async (queue: boolean, reason: string) => {
+      const reply = await send(queue);
+      assert.equal(reply.status, 'refused');
+      assert.equal(reply.reason, reason);
     };
-    const unavailable = 'The destination session is unavailable.';
+    const checkReasons = async (reason: string) => {
+      await checkRefusal(false, `${reason} No message was sent.`);
+      await checkRefusal(true, `${reason} No message was queued.`);
+    };
     const hint =
       'If Claude Code runs this session in the background, claude attach target opens it in a terminal, ' +
       'and claude stop target lets Arc continue it.';
@@ -43433,16 +43452,77 @@ for (const agent of ['claude', 'codex'] as const) {
       process.env.ARC_HOME = home;
       process.env.CLAUDE_CODE_SESSION_ID = 'reader-agent';
       delete process.env.CODEX_THREAD_ID;
-      assert.deepEqual(
-        await reasons(background),
-        agent === 'claude'
-          ? [`${unavailable} ${hint} No message was sent.`, `${unavailable} ${hint} No message was queued.`]
-          : [`${unavailable} No message was sent.`, `${unavailable} No message was queued.`],
+      await checkReasons(closed);
+      transcript = background;
+      await checkReasons(agent === 'claude' ? `${closed} ${hint}` : closed);
+      transcript = ordinary;
+
+      children = 'both';
+      await checkReasons(ambiguous);
+      children = 'one';
+
+      f.host.enumeratedAmbiguousIds = new Set(['target']);
+      f.host.membershipOf = () => 'unknown';
+      await checkReasons(ambiguous);
+      f.host.enumeratedAmbiguousIds.clear();
+      await checkReasons(unconfirmed);
+      f.host.membershipOf = () => 'present';
+      children = 'none';
+
+      f.host.repositoryScopeReady = false;
+      await checkReasons(unconfirmed);
+      f.host.repositoryScopeReady = true;
+      f.host.guardedTargetFacts = () => null;
+      await checkReasons(unconfirmed);
+
+      f.host.guardedTargetFacts = () => ({ ...facts(), current: false });
+      await checkReasons(missing);
+      f.host.guardedTargetFacts = facts;
+      f.host.membershipOf = () => 'absent';
+      await checkReasons(missing);
+      f.host.membershipOf = () => 'present';
+      f.host.stateFor = () => null;
+      await checkReasons(missing);
+      f.host.stateFor = state;
+
+      f.host.guardedTargetFacts = () => ({ ...facts(), archived: true });
+      await checkReasons(archived);
+      f.host.guardedTargetFacts = facts;
+      f.host.stateFor = () => ({ ...state(), clearing: true });
+      await checkReasons(changing);
+      f.host.stateFor = state;
+      f.host.clearSettlements.set('target', Promise.resolve());
+      await checkReasons(changing);
+      f.host.clearSettlements.clear();
+      children = 'one';
+      f.host.stateFor = () => ({ ...state(), agent: agent === 'claude' ? 'codex' : 'claude' });
+      await checkReasons(changing);
+      f.host.stateFor = state;
+      assert.deepEqual(f.reads, []);
+      assert.equal(f.host.queues.target, undefined);
+
+      assert.equal(f.host.keepaliveEligibility('target', f.binding()), null);
+      f.host.fastToggles = new Set(['target']);
+      await checkRefusal(false, `${changing} No message was sent.`);
+      assert.equal(
+        f.host.keepaliveEligibility('target', f.binding()),
+        'The session is unavailable in this Arc window.',
       );
-      assert.deepEqual(await reasons(ordinary), [
-        `${unavailable} No message was sent.`,
-        `${unavailable} No message was queued.`,
-      ]);
+      const queued = await send(true);
+      assert.equal(queued.status, 'queued');
+      assert.equal(f.host.stored.target[0].id, queued.queuedSubmissionId);
+      assert.equal(f.host.stored.target[0].text, f.text);
+      f.setBusy(false);
+      f.host.flushQueue('target');
+      assert.equal(f.host.queues.target[0].delivery.phase, 'queued');
+      assert.deepEqual(f.reads, []);
+
+      f.host.fastToggles.clear();
+      assert.equal(f.host.keepaliveEligibility('target', f.binding()), null);
+      f.host.flushQueue('target');
+      await vi.waitFor(() => assert.equal(f.host.queueHandoffs.size, 0));
+      assert.deepEqual(f.host.queues.target, []);
+      assert.deepEqual(f.reads, [f.text]);
     } finally {
       names.forEach((name, index) => {
         if (prior[index] === undefined) delete process.env[name];
@@ -43450,8 +43530,6 @@ for (const agent of ['claude', 'codex'] as const) {
       });
       await channel.dispose();
     }
-    assert.deepEqual(f.reads, []);
-    assert.equal(f.host.queues.target, undefined);
   });
   test(`${agent} blocks unknown ordinary delivery without queue fallback`, async () => {
     const f = agentMessageHost(agent);

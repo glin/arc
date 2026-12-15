@@ -64,6 +64,7 @@ import {
   type GuardedSendResult,
   type GuardedStartContext,
   type GuardedTargetFacts,
+  type LiveChild,
   type SessionWriteParams,
 } from './sessionwrites';
 import { resolveResponseSession, pendingResponseSessionAdmitted, parseSessionLink } from './domain/session-link';
@@ -9512,35 +9513,35 @@ export class PanelProvider implements vscode.Disposable {
   public async sendAgentMessage(
     request: AttributedRequest,
     binding: AgentMessageBinding | null,
+    live: LiveChild<AgentMessageBinding>['live'] = binding ? 'one' : 'none',
   ): Promise<GuardedSendResult> {
     const questionId = request.params.answerQuestion;
-    if (request.params.delivery !== 'auto' && !questionId) return this.queueAgentMessage(request, binding);
+    if (request.params.delivery !== 'auto' && !questionId) return this.queueAgentMessage(request, binding, live);
     const session = request.params.sessionId ?? '';
     const text = request.params.prompt ?? '';
     const refuse = (reason: string) => guardedRefusal(request.id, text, reason);
     const requester = requesterOf(request);
     if (!requester || requester.id === session || guardedPromptRefusal(text))
       return refuse('Supply a message from another native session.');
-    if (!binding?.current())
-      return refuse(
-        this.backgroundRefusal(session, 'No message was sent.') ??
-          'The destination session is unavailable. No message was sent.',
-      );
+    if (!binding?.current()) {
+      const reason = this.agentMessageUnavailable(session, binding, live, 'send');
+      return refuse(`${reason} No message was sent.`);
+    }
     const release = binding.reserve?.();
     if (binding.reserve && !release) return refuse('Another message is still being delivered. No message was sent.');
     const original = questionId ? this.guardedTargetFacts(session) : null;
     const question = questionId ? binding.question?.(questionId) : null;
     const check = () => {
       const facts = this.guardedTargetFacts(session);
-      if (!facts || this.agentMessageUnavailable(session, binding, facts))
-        return 'The destination session is unavailable. No message was sent.';
+      const reason = this.agentMessageUnavailable(session, binding, live, 'send', facts);
+      if (reason) return `${reason} No message was sent.`;
       if (questionId) {
         if (
           !question ||
           !binding.deliverAnswer ||
           !original?.scope ||
           !original.sourceRevision ||
-          facts.scope !== original.scope ||
+          facts?.scope !== original.scope ||
           facts.sourceRevision !== original.sourceRevision ||
           JSON.stringify(binding.question?.(questionId)) !== JSON.stringify(question)
         )
@@ -9595,21 +9596,21 @@ export class PanelProvider implements vscode.Disposable {
           ? null
           : (waitsForTurn ?? (binding.liveReason ? binding.liveReason() : 'The session cannot receive live input.')));
       if (queueReason) {
-        const queued = await this.queueAgentMessage(request, binding, true);
+        const queued = await this.queueAgentMessage(request, binding, live, true);
         return queued.status === 'queued' ? { ...queued, reason: `${queueReason} ${queued.reason}` } : queued;
       }
-      const live = idle !== null;
+      const liveInput = idle !== null;
       const beforeWrite = () => {
         const reason = check() ?? waiting();
         if (reason) throw new Error(reason);
       };
       beforeWrite();
       binding.invalidate();
-      const receipt = await (live ? binding.deliverLive!(text, beforeWrite) : binding.deliver(text, beforeWrite));
+      const receipt = await (liveInput ? binding.deliverLive!(text, beforeWrite) : binding.deliver(text, beforeWrite));
       if (receipt.outcome === 'refused' && receipt.unwritten) {
         const blocked = check();
         if (blocked) return refuse(blocked);
-        const queued = await this.queueAgentMessage(request, binding, true);
+        const queued = await this.queueAgentMessage(request, binding, live, true);
         return queued.status === 'queued'
           ? { ...queued, reason: `The destination changed before delivery. ${queued.reason}` }
           : queued;
@@ -9620,7 +9621,7 @@ export class PanelProvider implements vscode.Disposable {
         requestId: request.id,
         payloadSha256: payloadSha256(text),
         nativeTurnId: receipt.nativeTurnId,
-        delivery: live ? (binding.agent === 'codex' ? 'steer' : 'live') : 'turn',
+        delivery: liveInput ? (binding.agent === 'codex' ? 'steer' : 'live') : 'turn',
         reason:
           receipt.outcome === 'accepted'
             ? 'The session received the message. This confirms receipt, not completed work.'
@@ -9634,26 +9635,45 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
-  // True when the session cannot take an agent message or a keepalive tick through this binding.
+  private messageTargetRefusal(
+    session: string,
+    live: LiveChild<AgentMessageBinding>['live'],
+    form: 'send' | 'queue',
+    facts = this.guardedTargetFacts(session),
+    state = this.stateFor(session),
+  ): string | null {
+    if (live === 'both' || this.enumeratedAmbiguousIds?.has(session))
+      return 'Arc cannot confirm that session ID is unique in this window.';
+    const membership = this.membershipOf(session);
+    if (!this.repositoryScopeReady || !facts || membership === 'unknown')
+      return 'Arc cannot confirm the target session in this window. Use a fresh request ID once arc session can read it.';
+    if (membership === 'absent' || !facts.current || !state)
+      return 'This window lists no session with that ID. Select the window that holds its folder.';
+    if (facts.archived) return 'The session is archived. The reader can unarchive it in Arc.';
+    if (state.clearing || this.clearSettlements.has(session) || (form === 'send' && this.fastToggles?.has(session)))
+      return 'The session is changing. Use a fresh request ID after the change ends.';
+    if (live === 'none') {
+      const closed = 'The session is closed. The reader can open it with a prompt in Arc.';
+      return claudeBackgroundTranscript(this.questionSource('claude', session))
+        ? `${closed} ${claudeBackgroundHint(session)}`
+        : closed;
+    }
+    return null;
+  }
+
   private agentMessageUnavailable(
     session: string,
-    binding: AgentMessageBinding,
+    binding: AgentMessageBinding | null,
+    live: LiveChild<AgentMessageBinding>['live'],
+    form: 'send' | 'queue',
     facts = this.guardedTargetFacts(session),
-  ): boolean {
-    const state = this.stateFor(session);
+    state = this.stateFor(session),
+  ): string | null {
     return (
-      !this.repositoryScopeReady ||
-      !facts?.current ||
-      facts.archived ||
-      this.membershipOf(session) !== 'present' ||
-      !!this.enumeratedAmbiguousIds?.has(session) ||
-      !state ||
-      state.clearing ||
-      this.fastToggles?.has(session) ||
-      this.clearSettlements.has(session) ||
-      !binding.current() ||
-      binding.agent !== state.agent ||
-      binding.sessionId !== session
+      this.messageTargetRefusal(session, live, form, facts, state) ??
+      (!binding?.current() || binding.agent !== state?.agent || binding.sessionId !== session
+        ? 'The session is changing. Use a fresh request ID after the change ends.'
+        : null)
     );
   }
 
@@ -9682,7 +9702,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // The guarded send's eligibility checks for a keepalive tick, without a send. A tick carries no slash command.
   public keepaliveEligibility(session: string, binding: AgentMessageBinding): string | null {
-    if (this.agentMessageUnavailable(session, binding)) return 'The session is unavailable in this Arc window.';
+    if (this.agentMessageUnavailable(session, binding, 'one', 'send'))
+      return 'The session is unavailable in this Arc window.';
     return binding.refusal();
   }
 
@@ -9763,18 +9784,10 @@ export class PanelProvider implements vscode.Disposable {
     return keepaliveFactsOf(prospective?.basis ?? null);
   }
 
-  // The refusal for a session without an Arc child whose Claude transcript records background
-  // mode. Arc cannot open a child for a session while Claude Code's background host runs it.
-  // Arc holds no current fact about that host here, so the recovery stays conditional.
-  private backgroundRefusal(session: string, outcome: string): string | null {
-    return claudeBackgroundTranscript(this.questionSource('claude', session))
-      ? `The destination session is unavailable. ${claudeBackgroundHint(session)} ${outcome}`
-      : null;
-  }
-
   public async queueAgentMessage(
     request: AttributedRequest,
     binding: AgentMessageBinding | null,
+    live: LiveChild<AgentMessageBinding>['live'] = binding ? 'one' : 'none',
     reserved = false,
   ): Promise<GuardedSendResult> {
     const session = request.params.sessionId ?? '';
@@ -9784,7 +9797,7 @@ export class PanelProvider implements vscode.Disposable {
       const release = binding.reserve();
       if (!release) return refuse('Another message is still being delivered. No message was queued.');
       try {
-        return await this.queueAgentMessage(request, binding, true);
+        return await this.queueAgentMessage(request, binding, live, true);
       } finally {
         release();
         this.flushAgentQueue(session);
@@ -9793,25 +9806,16 @@ export class PanelProvider implements vscode.Disposable {
     const requester = requesterOf(request);
     if (!requester || requester.id === session || guardedPromptRefusal(text))
       return refuse('Supply a message from another native session.');
-    const facts = this.guardedTargetFacts(session);
     const state = this.stateFor(session);
-    if (
-      !this.repositoryScopeReady ||
-      !facts?.current ||
-      this.membershipOf(session) !== 'present' ||
-      this.enumeratedAmbiguousIds?.has(session) ||
-      facts.archived ||
-      !state ||
-      state.clearing ||
-      this.clearSettlements.has(session) ||
-      !binding?.current() ||
-      binding.agent !== state.agent ||
-      binding.sessionId !== session
-    )
-      return refuse(
-        (!binding?.current() && this.backgroundRefusal(session, 'No message was queued.')) ||
-          'The destination session is unavailable. No message was queued.',
-      );
+    const reason = this.agentMessageUnavailable(
+      session,
+      binding,
+      live,
+      'queue',
+      this.guardedTargetFacts(session),
+      state,
+    );
+    if (reason || !binding || !state) return refuse(`${reason} No message was queued.`);
     const blocked = binding.refusal() ?? slashSendRefusal(text, binding.sendTarget(), 'No message was queued.');
     if (blocked) return refuse(blocked);
     const id = crypto.randomUUID();

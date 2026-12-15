@@ -227,9 +227,9 @@ Reader input makes observations stale by panel acceptance. This includes prompts
 
 Observed follow-up admission requires a ready, idle process without asks, queued prompts, pending submissions or controls, deferred self-compaction, or known background work. Missing or contradictory state refuses. Work absent from native reports and panel state remains invisible.
 
-Delivery uses the existing process in the owning window. It never resumes or forks another copy. Observed ownership conflicts refuse both input forms. Unexplained source changes refuse observed follow-ups. Independent resumes outside that window remain possible.
+Delivery uses the existing process in the owning window. It never resumes or forks another copy. Ordinary and queued sends distinguish ambiguous session IDs, unconfirmed targets, missing sessions, archives, session changes, and closed sessions. Observed ownership conflicts refuse both input forms. Unexplained source changes refuse observed follow-ups. Independent resumes outside that window remain possible.
 
-Results include `status`, `requestId`, `payloadSha256`, `nativeTurnId`, and `reason`. The [guide](cli.md#follow-ups) defines delivery statuses. The CLI's 120-second timeout reports transport `unknown` while the bounded host attempt continues. An identical retained retry retrieves that attempt without writing again. A client timeout does not release its target reservation. Terminal host `unknown` blocks later sends until panel input reaches that session. Prompts, queue changes, answers, Stop, compaction, and clear remove the block. Setting picks invalidate observations but preserve the block.
+Results include `status`, `requestId`, `payloadSha256`, `nativeTurnId`, and `reason`. The [guide](cli.md#follow-ups) defines delivery statuses. After a definite refusal, use a fresh request ID for a new attempt. The CLI's 120-second timeout reports transport `unknown` while the bounded host attempt continues. An identical retained retry retrieves that attempt without writing again. A client timeout does not release its target reservation. Terminal host `unknown` blocks later sends until panel input reaches that session. Prompts, queue changes, answers, Stop, compaction, and clear remove the block. Setting picks invalidate observations but preserve the block.
 
 ## Keepalive
 
