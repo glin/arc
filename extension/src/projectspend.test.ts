@@ -59,6 +59,7 @@ import {
   type CompressedSpendCandidate,
   normalizeWorkspace,
   prepareProjectSpendView,
+  completeProjectSpendDisplayFiles,
   projectSpendDisplayFiles,
   projectSpendHistoryCutoff,
   projectSpendOfferDecision,
@@ -5751,8 +5752,8 @@ test('session rail facts select one completed primary source and follow source r
 
 test('a forced render during indexing keeps the last complete session total', () => {
   const buckets = aggregateUsageEvents([event(stamp('2026-08-31T10:00:00'))]);
-  const record = (complete: boolean) => ({
-    file: 'source',
+  const record = (file: string) => ({
+    file,
     workspace: 'w',
     size: 1,
     mtimeMs: 1,
@@ -5761,10 +5762,9 @@ test('a forced render during indexing keeps the last complete session total', ()
     buckets,
     lifetimeBuckets: buckets,
     indexedAt: 1,
-    complete,
   });
-  const visible = { ...record(true), indexedAt: 1 };
-  const resumable = { ...record(false), indexedAt: 2 };
+  const visible = { ...record('source'), complete: true };
+  const resumable = { ...visible, indexedAt: 2, complete: false };
   const sources = [{ sessionId: 'session', file: 'source' }];
   assert.deepEqual(
     sessionSpendBySession(projectSpendDisplayFiles(true, [resumable], [visible]), sources).session,
@@ -5778,6 +5778,26 @@ test('a forced render during indexing keeps the last complete session total', ()
     sessionSpendBySession(projectSpendDisplayFiles(false, [resumable], [visible]), sources).session,
     buckets,
   );
+
+  const currentB = record('b');
+  const priorB = { ...currentB, complete: true };
+  const newC = { ...record('c'), complete: false };
+  const priorD = { ...record('d'), complete: true };
+  const current = [currentB, resumable, newC];
+  const previous = [visible, priorB, priorD];
+  const display = completeProjectSpendDisplayFiles(current, previous);
+  assert.equal(display.length, 2);
+  assert.equal(display[0], currentB);
+  assert.equal(display[1], visible);
+  assert.equal(sessionLifetimeDisplayFiles(true, current, previous)[2], newC);
+
+  const completeA = { ...resumable, complete: true };
+  const completeC = { ...newC, complete: true };
+  const completed = completeProjectSpendDisplayFiles([currentB, completeA, completeC], display);
+  assert.equal(completed.length, 3);
+  assert.equal(completed[0], currentB);
+  assert.equal(completed[1], completeA);
+  assert.equal(completed[2], completeC);
 });
 
 test('session spend retains unavailable cost for an unfinished first record', () => {
