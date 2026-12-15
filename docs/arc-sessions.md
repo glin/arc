@@ -152,7 +152,7 @@ Python and shell coordinators use the same CLI. The skill's [command rules](../c
 
 The skill's [delivery rules](../cli/skills/arc-sessions/SKILL.md#interpret-delivery) define what a result establishes.
 
-Personal `ship` and `dispatch` skills define implementation and review workflows that Arc does not package. The session skill does not review changes, send corrections, hand off work to a fresh coordinator, or watch workers continuously on its own. `arc send` delivers an explicit reader-requested message or an observed follow-up to a session the requester started. [Session management](cli.md#session-management) owns when Arc accepts it.
+Personal `ship` and `dispatch` skills define implementation and review workflows that Arc does not package. The session skill does not review changes, send corrections, hand off work to a fresh coordinator, or watch workers continuously on its own. `arc send` delivers a message the reader requests or a message to a session the sender started within the reader's task. An eligible closed session opens for a literal message. [Session management](cli.md#session-management) owns when Arc accepts it.
 
 ## Named session links
 

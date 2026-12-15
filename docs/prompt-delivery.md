@@ -32,7 +32,9 @@ Persist an attempt before crossing the agent boundary. Reload converts active at
 
 ## Agent messages
 
-Deferred agent messages share the queue but carry no comments or files and change neither drafts nor prompt history. Reset and reload retain them in recovery on the original session.
+Deferred agent messages share the queue. They carry only their supplied text and leave drafts and prompt history intact. Reset and reload retain them in recovery on the original session. Later entries can pass an agent message in recovery. Reader entries, including those in recovery, keep their queue position.
+
+A reader entry, a live or recovered question, staged files, or other pending input or controls prevents a send from opening a closed session. If a reader prompt reaches the process during opening, the agent message follows the session's usual live delivery or queue rules.
 
 ## Pending cards
 

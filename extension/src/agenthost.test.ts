@@ -18,6 +18,7 @@ import {
   AgentHost,
   AgentHostTimer,
   AgentPlan,
+  AgentPlanSource,
   AgentSession,
   IdleAnswers,
   LineReader,
@@ -158,7 +159,7 @@ import { missingSetupValues } from './domain/session-setups.ts';
 import { tempDir } from './temproot.ts';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
 import { QuestionEvidenceReader } from './questionrecords';
-import { askCard, queueSubmissionAfter } from './composerview';
+import { askCard, queueEntryBlocksLater, queueSubmissionAfter } from './composerview';
 import { normalizeQueuedSubmissions } from './turnview';
 import { asyncQuestionId, buildQuestionReply } from './codexreply';
 import { launchPolicy, type LaunchPolicy } from './launchpolicy.ts';
@@ -168,6 +169,7 @@ import {
   payloadSha256,
   GuardedSends,
   agentMessageBinding,
+  createMessageOpening,
   guardedRefusal,
   guardedPromptRefusal,
   requesterOf,
@@ -5835,6 +5837,7 @@ test('Codex compaction stays pending through its reported turn and sends no prom
   await answerCodexHandshake(child);
   child.reply({ thread: { id: 'thread-7' } });
   const session = await starting;
+  assert.equal(session.readyForFirstInput(), true);
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   const compacting = session.compact();
@@ -5873,6 +5876,7 @@ test('Codex compaction stays pending through its reported turn and sends no prom
   );
   await compacting;
   assert.equal(session.state().busy, false);
+  assert.equal(session.readyForFirstInput(), false);
 });
 
 test.each(['early timeout', 'early refusal', 'late timeout', 'unattributed timeout'])(
@@ -6457,6 +6461,7 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
     requesterOf,
     payloadSha256,
     queueSubmissionAfter,
+    queueEntryBlocksLater,
     queuedSubmissionBookFits,
     normalizeQueuedSubmissions,
     slashSendRefusal: () => null,
@@ -7630,8 +7635,12 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
   assert.ok(message, 'the channel sends ordinary and queued messages through the panel');
   sourceMatch(
     message,
-    /panel\.sendAgentMessage\(\s*request,\s*target\.live === 'one' \? messageBinding\(target\.child\) : null,\s*target\.live,?\s*\)/,
+    /panel\.sendAgentMessage\(\s*request,\s*target\.live === 'one' \? messageBinding\(target\.child\) : null,\s*target\.live,\s*false,\s*facts,?\s*\)/,
     'the panel must distinguish two live children from a closed session',
+  );
+  sourceMatch(
+    activate,
+    /panel\.messageOpening = createMessageOpening\(guardedSends, host, \{[\s\S]*?plan: existingSessionPlan,/,
   );
 });
 
@@ -12992,6 +13001,7 @@ test('Codex live input preserves dispatch root ownership and adds no completion'
   await answerCodexHandshake(child);
   child.reply({ thread: { id: 'thread-live' } });
   const session = await opening;
+  assert.equal(session.readyForFirstInput(), true);
   const prompting = session.prompt('original work');
   await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/start'));
   child.reply({ turn: { id: 'root-live' } });
@@ -13006,6 +13016,7 @@ test('Codex live input preserves dispatch root ownership and adds no completion'
   assert.equal(child.sent().at(-1)?.method, 'turn/steer');
   child.reply({ turnId: 'root-live' });
   assert.equal((await attempt.receipt).outcome, 'accepted');
+  assert.equal(session.readyForFirstInput(), false);
   assert.equal(session.nativeTurnIdentity(owner), 'root-live');
   assert.equal(session.dispatchRootActive(owner), true);
   child.say(
@@ -13055,6 +13066,530 @@ test('Claude live input retains native generations through joined completion and
   assert.equal(session.state().busy, false);
   assert.equal(session.guardedTurnEnds(), 1);
   f.host.dispose();
+});
+
+test('Claude first-input readiness ends after provider work and session exit', async () => {
+  for (const work of ['effort', 'compact', 'question', 'running report', 'exit'] as const) {
+    const { host, child, session } = await claudeSessionOpen();
+    assert.equal(session.readyForFirstInput(), true, work);
+    assert.equal(session.guardedIdle(), 'unconfirmed');
+    try {
+      if (work === 'effort') {
+        await session.setEffort('low');
+        assert.deepEqual(effortSends(child), ['/effort low']);
+      } else if (work === 'compact') {
+        await session.compact();
+        assert.deepEqual(sentTexts(child), ['/compact']);
+      } else if (work === 'question') {
+        child.say(questionRequest());
+        assert.equal(session.state().asks.length, 1);
+      } else if (work === 'running report') child.say(sessionState('running'));
+      else child.exit(0);
+      assert.equal(session.readyForFirstInput(), false, work);
+    } finally {
+      host.dispose();
+      if (work !== 'exit') child.exit(0);
+    }
+  }
+});
+
+test('closed sends resume with saved settings and keep first input distinct from idle evidence', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const { host, children, commands, envs } = fakeHost();
+    const id = 'session-7';
+    const policy = new GuardedSends<AgentSession>('window', () => host.find(agent, id));
+    const selected = {
+      model: agent === 'claude' ? 'claude-haiku-5-5' : 'gpt-5.6-terra',
+      effort: 'low',
+      policy: launchPolicy(agent, true, [], undefined),
+    };
+    const policyDir = tempDir('send-launch-policy-');
+    const policies = new LaunchPolicyStore(policyDir);
+    assert.ok(selected.policy);
+    policies.write(id, selected.policy);
+    const stored = withSessionSettings({}, id, {
+      ...sessionSettings({}, id),
+      selectedModel: selected.model,
+      selectedEffort: selected.effort,
+      permissionMode: 'plan',
+      serviceTier: 'priority',
+    });
+    const settingBook = sessionSettingStore(stored, async () => {}, new UsageWriteQueue()).read;
+    const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+    const plan = statementFrom(source, source.indexOf('const existingSessionPlan ='));
+    const code = esbuild.transformSync(plan, { loader: 'ts' }).code;
+    const existingSessionPlan = runInNewContext(code + '\nexistingSessionPlan;', {
+      launchFor: () => (agent === 'claude' ? CLAUDE : CODEX),
+      askModeFor: () => askMode(agent, sessionSettings(settingBook(), id).permissionMode),
+      modelFor: () => sessionSettings(settingBook(), id).selectedModel,
+      effortFor: () => sessionSettings(settingBook(), id).selectedEffort,
+      panel: { isAgentRunLaunch: (session: string) => session === id },
+      policies: new LaunchPolicyStore(policyDir),
+      claudePlan,
+      codexPlan,
+      claudeAskMode,
+      codexAskMode,
+      sessionSettings,
+      settingBook,
+      CLIENT_INFO: CODEX_CLIENT,
+    }) as (which: typeof agent, session: string, cwd: string) => AgentPlanSource;
+    const opening = createMessageOpening(policy, host, {
+      key: existingHostKey,
+      plan: existingSessionPlan,
+      binding: (child) =>
+        agentMessageBinding(
+          policy,
+          child,
+          host,
+          () => false,
+          () => 'first-input-uuid',
+        ),
+      writers: async () => ({ kind: 'read', pids: children.length ? [42] : [] }),
+    });
+    const pending = opening.open({ agent, session: id, cwd: WS });
+    await vi.waitFor(() => assert.equal(children.length, 1));
+    const child = children[0];
+    child.pid = 42;
+    if (agent === 'claude') {
+      child.answerHandshake();
+      const args = commands[0];
+      assert.equal(args[args.indexOf('--resume') + 1], id);
+      assert.equal(args[args.indexOf('--model') + 1], selected.model);
+      assert.equal(args[args.indexOf('--effort') + 1], selected.effort);
+      assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto');
+      assert.ok(args.includes('--disallowedTools'));
+      assert.ok(args.includes('--replay-user-messages'));
+      assert.equal(envs[0].CLAUDE_CODE_PROMPT_CACHE_TTL, '5m');
+    } else {
+      await answerCodexHandshake(child);
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'model/list'));
+      child.reply({ data: [{ id: selected.model, serviceTiers: [{ id: 'priority' }] }] });
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/resume'));
+      const resume = child.sent().find((message) => message.method === 'thread/resume')?.params;
+      assert.deepEqual(resume, {
+        threadId: id,
+        serviceTier: 'priority',
+        model: selected.model,
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: 'read-only',
+      });
+      child.reply({ thread: { id }, serviceTier: 'priority' });
+    }
+    const opened = await pending;
+    assert.ok('binding' in opened, JSON.stringify(opened));
+    assert.equal(opened.opened, true);
+    assert.equal(opened.binding.idle(), 'unconfirmed');
+    assert.equal(opened.binding.firstInput(), true);
+    const receive = opened.binding.deliverFirst('One exact message.', () => {});
+    if (agent === 'claude') {
+      await vi.waitFor(() => assert.equal(child.sent().at(-1)?.uuid, 'first-input-uuid'));
+      child.say(
+        JSON.stringify({
+          type: 'user',
+          isReplay: true,
+          uuid: 'first-input-uuid',
+          session_id: id,
+          message: { role: 'user', content: 'One exact message.' },
+        }) + '\n',
+      );
+      child.say(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done' }) + '\n');
+      child.say(sessionState('idle'));
+    } else {
+      await vi.waitFor(() => assert.ok(child.sent().some((message) => message.method === 'turn/start')));
+      const turn = child.sent().find((message) => message.method === 'turn/start')?.params;
+      assert.deepEqual(turn, {
+        threadId: id,
+        input: [{ type: 'text', text: 'One exact message.' }],
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandboxPolicy: { type: 'readOnly' },
+        serviceTier: 'priority',
+        model: selected.model,
+        effort: selected.effort,
+      });
+      child.reply({ turn: { id: 'first-turn' } });
+      child.say(
+        JSON.stringify({
+          method: 'turn/completed',
+          params: { threadId: id, turn: { id: 'first-turn', status: 'completed' } },
+        }) + '\n',
+      );
+    }
+    assert.equal((await receive).outcome, 'accepted');
+    assert.equal(opened.binding.firstInput(), false);
+    const count = child.written.length;
+    const repeated = await opened.binding.deliverFirst('No second first input.', () => {});
+    assert.equal(repeated.outcome, 'refused');
+    assert.equal(repeated.unwritten, true);
+    assert.equal(child.written.length, count);
+    child.exit(0);
+    assert.equal(opened.binding.firstInput(), false);
+    host.dispose();
+  }
+});
+
+test('a refused open retires only the child this request started', async () => {
+  for (const adopts of [false, true]) {
+    const { host, children } = fakeHost();
+    const id = 'session-7';
+    const plan = claudePlan(CLAUDE, { cwd: WS, resume: id });
+    const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', id));
+    const starts: AgentSession[] = [];
+    const other = adopts ? host.session('reader-key', plan, (child) => starts.push(child)) : null;
+    const opening = createMessageOpening(policy, host, {
+      key: existingHostKey,
+      plan: () => plan,
+      binding: () => assert.fail('another process owns the transcript'),
+      writers: async (_target, limit) => {
+        assert.ok(limit <= 10_000);
+        return { kind: 'read', pids: host.find('claude', id)?.state().ready ? [42, 77] : [] };
+      },
+    });
+    const pending = opening.open({ agent: 'claude', session: id, cwd: WS });
+    await vi.waitFor(() => assert.equal(children.length, 1));
+    children[0].pid = 42;
+    children[0].answerHandshake();
+    if (other) assert.deepEqual(starts, [await other]);
+    assert.match(((await pending) as { refused: string }).refused, /already runs this session/);
+    assert.equal(children[0].ended, !adopts);
+    assert.equal(policy.messageRefusal(id), null);
+    children[0].exit(0);
+    host.dispose();
+  }
+});
+
+test('a refused send leaves restored background work and its child available for another send', async () => {
+  const { host, children } = fakeHost();
+  const session = 'retained-job';
+  const target = { agent: 'claude' as const, session, cwd: WS };
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', session));
+  host.retainBackgroundWork('claude', session, [{ id: 'job', startedAt: 1 }], []);
+  let foreignWriter = true;
+  const opening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => claudePlan(CLAUDE, { cwd: WS, resume: session }),
+    binding: (child) =>
+      agentMessageBinding(
+        policy,
+        child,
+        host,
+        () => false,
+        () => 'first',
+      ),
+    writers: async () => ({
+      kind: 'read',
+      pids: !children.length ? [] : foreignWriter ? [42, 77] : [42],
+    }),
+  });
+  const first = opening.open(target);
+  await vi.waitFor(() => assert.equal(children.length, 1));
+  children[0].pid = 42;
+  children[0].answerHandshake();
+  try {
+    assert.deepEqual(await first, { refused: 'Claude Code already runs this session in another window or terminal.' });
+    foreignWriter = false;
+    const retry = opening.open(target);
+    const completed = vi.fn<() => void>();
+    void retry.then(completed);
+    await vi.waitFor(() => assert.equal(completed.mock.calls.length, 1));
+    const result = await retry;
+    assert.ok('binding' in result);
+    assert.equal(result.opened, false);
+    assert.equal(result.binding.firstInput(), true);
+    assert.equal(children.length, 1);
+    assert.equal(children[0].ended, false);
+    assert.equal(host.find('claude', session)?.state().backgroundPending, true);
+  } finally {
+    host.dispose();
+    children[0].exit(0);
+  }
+});
+
+test('a reader opening Claude during the writer check can supply the only writer', async () => {
+  for (const pids of [[42], [77], [42, 77]]) {
+    const { host, children } = fakeHost();
+    const session = 'reader-open';
+    const plan = claudePlan(CLAUDE, { cwd: WS, resume: session });
+    const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', session));
+    let finish!: () => void;
+    const registry = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const opening = createMessageOpening(policy, host, {
+      key: existingHostKey,
+      plan: () => assert.fail('the request started a second child'),
+      binding: (child) =>
+        agentMessageBinding(
+          policy,
+          child,
+          host,
+          () => false,
+          () => 'first',
+        ),
+      writers: async () => {
+        await registry;
+        return { kind: 'read', pids };
+      },
+    });
+    const pending = opening.open({ agent: 'claude', session, cwd: WS });
+    const reader = host.session('reader-key', plan);
+    children[0].pid = 42;
+    children[0].answerHandshake();
+    await reader;
+    finish();
+    try {
+      const result = await pending;
+      if (pids.length === 1 && pids[0] === 42) {
+        assert.ok('binding' in result, JSON.stringify(result));
+        assert.equal(result.binding.firstInput(), true);
+        assert.equal(result.opened, false);
+      } else
+        assert.deepEqual(result, { refused: 'Claude Code already runs this session in another window or terminal.' });
+      assert.equal(children.length, 1);
+      assert.equal(children[0].ended, false);
+    } finally {
+      host.dispose();
+      children[0].exit(0);
+    }
+  }
+});
+
+test('a provider ID changed under the original host key refuses reopening the cleared session', async () => {
+  const { host, children } = fakeHost();
+  const session = 'cleared-thread';
+  const key = existingHostKey('codex', session);
+  const plan = codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT, resume: session });
+  const started = host.session(key, plan);
+  const child = children[0];
+  await answerCodexHandshake(child);
+  child.reply({ thread: { id: session } });
+  const original = await started;
+  const clearing = original.clear();
+  assert.equal(child.sent().at(-1)?.method, 'thread/start');
+  child.reply({ thread: { id: 'successor-thread' } });
+  await clearing;
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('codex', session));
+  const opening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => plan,
+    binding: () => assert.fail('the cleared child became a writer for the previous ID'),
+    writers: () => assert.fail('Codex owns its writer lock'),
+  });
+  try {
+    const result = await opening.open({ agent: 'codex', session, cwd: WS });
+    assert.ok('refused' in result);
+    assert.match(result.refused, /process now holds a different session/);
+    assert.equal(original.state().sessionId, 'successor-thread');
+    assert.equal(children.length, 1);
+    assert.equal(child.ended, false);
+  } finally {
+    host.dispose();
+    child.exit(0);
+  }
+});
+
+test('a Codex writer conflict or failed launch refuses without blocking a later open', async () => {
+  const { host, children } = fakeHost();
+  const id = 'thread-7';
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('codex', id));
+  let failure = true;
+  const opening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => {
+      if (failure) throw new Error('Codex executable is unavailable.');
+      return codexPlan(CODEX, { cwd: WS, resume: id, clientInfo: CODEX_CLIENT });
+    },
+    binding: (child) =>
+      agentMessageBinding(
+        policy,
+        child,
+        host,
+        () => false,
+        () => 'first',
+      ),
+    writers: () => assert.fail('Codex owns its writer lock'),
+  });
+  const target = { agent: 'codex' as const, session: id, cwd: WS };
+  assert.deepEqual(await opening.open(target), { refused: 'Codex executable is unavailable.' });
+  failure = false;
+  const conflict = opening.open(target);
+  await answerCodexHandshake(children[0]);
+  children[0].replyError(-32600, 'thread thread-7 already has an active writer');
+  const refused = await conflict;
+  assert.ok('refused' in refused);
+  assert.match(refused.refused, /already has an active writer/);
+  assert.equal(policy.messageRefusal(id), null);
+  assert.deepEqual(
+    children[0].sent().filter((message) => message.method === 'thread/fork'),
+    [],
+  );
+  children[0].exit(0);
+  const retry = opening.open(target);
+  await vi.waitFor(() => assert.equal(children.length, 2));
+  await answerCodexHandshake(children[1]);
+  children[1].reply({ thread: { id } });
+  assert.ok('binding' in (await retry));
+  children[1].exit(0);
+  host.dispose();
+});
+
+test('retirement requested during opening finishes before a first-input lease can write', async () => {
+  const { host, children } = fakeHost();
+  const id = 'session-7';
+  const key = existingHostKey('claude', id);
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', id));
+  let retirement: Promise<void> | undefined;
+  const opening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => claudePlan(CLAUDE, { cwd: WS, resume: id }),
+    binding: (child) =>
+      agentMessageBinding(
+        policy,
+        child,
+        host,
+        () => false,
+        () => 'first',
+      ),
+    writers: async () => {
+      if (!children.length) return { kind: 'read', pids: [] };
+      retirement = host.retireSession(key);
+      assert.equal(children[0].ended, false);
+      return { kind: 'read', pids: [42] };
+    },
+  });
+  const pending = opening.open({ agent: 'claude', session: id, cwd: WS });
+  await vi.waitFor(() => assert.equal(children.length, 1));
+  const child = children[0];
+  child.pid = 42;
+  child.answerHandshake();
+  const result = await pending;
+  await vi.waitFor(() => assert.equal(child.ended, true));
+  assert.ok(retirement);
+  child.exit(0);
+  await retirement;
+  if ('binding' in result) assert.equal((await result.binding.deliverFirst('Must wait.', () => {})).outcome, 'refused');
+  assert.deepEqual(
+    child.sent().filter((message) => message.type === 'user'),
+    [],
+  );
+});
+
+test('a stalled first Claude writer read releases admission and cancels its registry process', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { host, children } = fakeHost();
+  const session = 'stalled-writer-check';
+  const target = { agent: 'claude' as const, session, cwd: WS };
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', session));
+  const cancel = vi.fn<() => void>();
+  let stalled = true;
+  const opening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => claudePlan(CLAUDE, { cwd: WS, resume: session }),
+    binding: (child) =>
+      agentMessageBinding(
+        policy,
+        child,
+        host,
+        () => false,
+        () => 'first',
+      ),
+    writers: async (_target, limitMs, signal) => {
+      if (!stalled) return { kind: 'read', pids: children.length ? [42] : [] };
+      assert.equal(limitMs, 10_000);
+      signal.addEventListener('abort', cancel, { once: true });
+      return new Promise(() => {});
+    },
+  });
+  try {
+    const release = opening.reserve(session);
+    assert.ok(release);
+    const completed = vi.fn<() => void>();
+    const pending = opening.open(target).finally(release);
+    void pending.then(completed);
+    await vi.advanceTimersByTimeAsync(9_999);
+    assert.equal(completed.mock.calls.length, 0);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(completed.mock.calls.length, 1);
+    assert.equal(cancel.mock.calls.length, 1);
+    assert.deepEqual(await pending, { refused: 'Arc cannot check whether another process runs this session.' });
+    assert.equal(children.length, 0);
+
+    stalled = false;
+    const releaseRetry = opening.reserve(session);
+    assert.ok(releaseRetry);
+    const retry = opening.open(target).finally(releaseRetry);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(children.length, 1);
+    children[0].pid = 42;
+    children[0].answerHandshake();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.ok('binding' in (await retry));
+  } finally {
+    host.dispose();
+    children[0]?.exit(0);
+    vi.useRealTimers();
+  }
+});
+
+test('Claude opening waits for its own pid within one deadline and retires on unconfirmed writer checks', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    for (const mode of ['appears', 'other', 'missing', 'stalled', 'wrapper'] as const) {
+      const { host, children } = fakeHost();
+      const id = 'session-7';
+      const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', id));
+      const checks: number[] = [];
+      const cancel = vi.fn<() => void>();
+      const opening = createMessageOpening(policy, host, {
+        key: existingHostKey,
+        plan: () => claudePlan(CLAUDE, { cwd: WS, resume: id }),
+        binding: (child) =>
+          agentMessageBinding(
+            policy,
+            child,
+            host,
+            () => false,
+            () => 'first',
+          ),
+        writers: async (_target, limitMs, signal) => {
+          checks.push(limitMs);
+          if (checks.length === 1) return { kind: 'read', pids: [] };
+          if (mode === 'stalled') {
+            signal.addEventListener('abort', cancel, { once: true });
+            return new Promise(() => {});
+          }
+          if (mode === 'other') return { kind: 'read', pids: [77] };
+          return { kind: 'read', pids: mode === 'wrapper' || (mode === 'appears' && checks.length > 2) ? [42] : [] };
+        },
+      });
+      const pending = opening.open({ agent: 'claude', session: id, cwd: WS });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(children.length, 1);
+      const child = children[0];
+      if (mode !== 'wrapper') child.pid = 42;
+      child.answerHandshake();
+      const complete = vi.fn<() => void>();
+      void pending.then(complete);
+      await vi.advanceTimersByTimeAsync(mode === 'appears' ? 100 : 10_000);
+      assert.equal(complete.mock.calls.length, 1);
+      assert.equal(cancel.mock.calls.length, Number(mode === 'stalled'));
+      const result = await pending;
+      if (mode === 'appears') {
+        assert.ok('binding' in result);
+        assert.deepEqual(checks, [10_000, 10_000, 9900]);
+        assert.equal(child.ended, false);
+      } else {
+        assert.ok('refused' in result, mode);
+        assert.match(result.refused, /cannot check/);
+        assert.equal(child.ended, true);
+      }
+      child.exit(0);
+      host.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('an ordinary Claude child acknowledges guarded continuation, requires idle evidence, and never reopens after retirement', async () => {
@@ -16246,6 +16781,7 @@ test('Remote Control starts a recorded history session before its first turn in 
     false,
   );
   assert.equal(fixture.host.find('claude', 'history-session')!.state().busy, false);
+  assert.equal(fixture.host.find('claude', 'history-session')!.readyForFirstInput(), true);
 });
 
 test('Remote Control starts an unsent Claude draft and its first local prompt reuses the child and setup', async () => {

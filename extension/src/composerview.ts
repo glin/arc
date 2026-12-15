@@ -3359,6 +3359,10 @@ export function queueWithout(queued: readonly QueuedSubmission[], id: string): Q
   return queued.filter((entry) => entry.id !== id);
 }
 
+export function queueEntryBlocksLater(entry: QueuedSubmission): boolean {
+  return entry.origin !== 'agent' || entry.delivery?.phase !== 'recovery';
+}
+
 // A queued or successor-owned submission drains only without a reset barrier. A source-owned submission drains directly.
 export function queueCanDrain(entry: QueuedSubmission): boolean {
   if (!entry.delivery) {

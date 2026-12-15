@@ -1,3 +1,6 @@
+import { statementFrom } from '../test/source-contract';
+import { sentence } from './sessionwrites';
+import { scopedLaunchCwd } from './repositoryscope';
 import { formatWhen, formatRelative } from './turnformat';
 import { railHeadCounts, railShownCards, RAIL_SHOWN_BUCKETS, type RailStatus } from './view/rail';
 import { startingWorktree } from './repositoryscope';
@@ -10,6 +13,8 @@ import {
   SessionWriteRequests,
   agentMessageBinding,
   guardedRefusal,
+  guardedChannelSend,
+  runGuardedSend,
   guardedPromptRefusal,
   slashSendRefusal,
   requesterOf,
@@ -21,6 +26,7 @@ import {
   queueSubmissionAfter,
   commentsForQueuedSubmission,
   queueCanDrain,
+  queueEntryBlocksLater,
   queueEdit,
   queuedSubmission,
   sentPromptsToSave,
@@ -42887,6 +42893,9 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'agentMessageWaiting',
     'queueAgentMessage',
     'messageTargetRefusal',
+    'openingRefusal',
+    'openAndSend',
+    'guardedTargetSource',
     'flushAgentMessage',
     'recoverAgentMessage',
     'flushQueue',
@@ -42930,8 +42939,13 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     sentPromptsToSave,
     preserveHostRead,
     queueCanDrain,
+    queueEntryBlocksLater,
     queueEdit,
     guardedSourceRevision,
+    guardedSourceIdentity,
+    normalizeFsPath,
+    sentence,
+    scopedLaunchCwd,
     ACTIVE_RAIL_STATUSES: new Set(['running', 'waiting', 'subagents', 'background']),
     commentsForActiveSubmission,
     pressesAfterHandoff,
@@ -42954,6 +42968,8 @@ function agentMessageHost(agent: 'claude' | 'codex') {
   const reads: string[] = [];
   const text = '  exact message\n\twith whitespace  \n';
   let busy = true;
+  let fresh = false;
+  let initializing = false;
   let exited = false;
   let asks = false;
   let control = false;
@@ -42970,13 +42986,14 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     state: () => ({
       sessionId: 'target',
       exited,
+      ready: !initializing,
       lastError: null,
       commands,
       skills,
     }),
     guardedTurnEnds: () => 0,
-    readyForFirstInput: () => false,
-    untouched: () => false,
+    readyForFirstInput: () => fresh && !initializing && !busy && !asks && !control && !exited,
+    untouched: () => fresh && !exited,
     guardedIdle: () => (busy || asks || control ? 'busy' : null),
     guardedLiveReason: () => (asks || control ? 'Waiting for pending work.' : busy ? null : 'No running work.'),
     guardedLive: (value: string, uuid: string, submitted?: (turn: number) => void, beforeWrite?: () => void) =>
@@ -42988,6 +43005,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
       beforeNative?.();
       try {
         attempt.prepareWrite();
+        fresh = false;
         reads.push(value);
         attempt.markWritten();
         if (receipt) receipt(attempt);
@@ -43126,6 +43144,13 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     setBusy: (value: boolean) => {
       busy = value;
     },
+    fresh: () => {
+      busy = false;
+      fresh = true;
+    },
+    setInitializing: (value: boolean) => {
+      initializing = value;
+    },
     setAsks: (value: boolean) => {
       asks = value;
     },
@@ -43152,6 +43177,458 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     },
   };
 }
+
+function openableAgentMessageHost(agent: 'claude' | 'codex', home = tempDir('open-send-')) {
+  const f = agentMessageHost(agent);
+  const file = path.join(home, 'session.jsonl');
+  fs.writeFileSync(file, '{}');
+  fs.utimesSync(file, 1, 1);
+  const source = {
+    agent,
+    sessionId: 'target',
+    file,
+    cwd: home,
+    ...fileRevisionOf(fs.statSync(file, { bigint: true })),
+  };
+  const opens: unknown[] = [];
+  let opening: (() => void | Promise<void>) | undefined;
+  let abandons = 0;
+  const watched = { target: source, beforeOpen: (work: typeof opening) => (opening = work) };
+  f.host.startedHere = new Set(['target']);
+  f.host.sessionParentsOf = () => new Map();
+  f.host.isAgentRunLaunch = () => false;
+  f.host.guardedTargetSource = () => watched.target;
+  f.host.folders = () => [home];
+  f.host.repositoryScope = { snapshot: () => ({ roots: [home] }) };
+  f.host.messageOpening = {
+    reserve: (session: string) => f.policy.reserve(session),
+    refusal: (session: string) => f.policy.messageRefusal(session),
+    open: async (target: unknown) => {
+      opens.push(target);
+      f.fresh();
+      await opening?.();
+      return { opened: true, abandon: () => abandons++, binding: f.binding() };
+    },
+  };
+  const request = { ...f.request, params: { ...f.request.params, delivery: 'auto' as const } };
+  return {
+    ...f,
+    ...watched,
+    home,
+    opens,
+    abandoned: () => abandons,
+    send: () => f.host.sendAgentMessage(request, null, 'none'),
+  };
+}
+
+for (const agent of ['claude', 'codex'] as const) {
+  test(`${agent} arc send opens a listed closed session for both delivery forms`, async () => {
+    const f = openableAgentMessageHost(agent);
+    const { home } = f;
+    const prompt = path.join(home, 'message.txt');
+    fs.writeFileSync(prompt, f.text);
+    const { WindowChannel } = await import('./sessionrequests.ts');
+    const { runManagement } = await import('../../cli/src/manage.ts');
+    const channel = new WindowChannel(home);
+    const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+    const handler = statementFrom(source, source.indexOf('channel?.setGuardedSendHandler('));
+    new Function('channel', 'panel', 'guardedSends', 'guardedChannelSend', 'hostedChild', 'messageBinding', handler)(
+      channel,
+      f.host,
+      f.policy,
+      guardedChannelSend,
+      () => ({ live: 'none' }),
+      () => assert.fail('the target has no live child'),
+    );
+    await channel.update({ folders: [home], scopeReady: true, panelReady: true, panelVisible: true });
+    const names = ['ARC_HOME', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'];
+    const prior = names.map((name) => process.env[name]);
+    try {
+      process.env.ARC_HOME = home;
+      process.env.CLAUDE_CODE_SESSION_ID = 'reader-agent';
+      delete process.env.CODEX_THREAD_ID;
+      const send = async (id: string, ...flags: string[]) =>
+        JSON.parse(
+          await runManagement('send', [
+            'target',
+            '--prompt-file',
+            prompt,
+            ...flags,
+            '--request-id',
+            channel.hostId + ':' + id,
+            '--window',
+            channel.hostId,
+            '--json',
+          ]),
+        );
+      if (agent === 'codex') {
+        const requester = { provider: 'claude' as const, id: 'reader-agent' };
+        assert.equal(
+          f.policy.recordStart({
+            requester,
+            activation: f.policy.activation,
+            worker: 'target',
+            child: f.child,
+          }),
+          true,
+        );
+        const observation = f.policy.observe('target', requester, {
+          scope: 'scope',
+          latestTurn: null,
+          sourceRevision: 'before-close',
+        });
+        assert.ok(observation);
+        f.policy.invalidate('target');
+        f.host.onSendPrompt = async (...args: Parameters<Parameters<typeof guardedChannelSend>[2]>) => ({
+          guarded: await runGuardedSend(
+            f.policy,
+            { ...args[5], prompt: args[3].text },
+            {
+              live: () => null,
+              withLease: () => assert.fail('a stale observation acquired a lease'),
+              write: () => assert.fail('a stale observation wrote to a child'),
+            },
+          ),
+        });
+        const observed = await send('stale', '--observation', observation);
+        assert.equal(observed.status, 'refused');
+        assert.match(observed.reason, /stale/i);
+        const answer = await send('question', '--answer-question', 'missing');
+        assert.equal(answer.status, 'refused');
+        assert.match(answer.reason, /No answer was sent/);
+        assert.deepEqual(f.opens, []);
+        assert.deepEqual(f.reads, []);
+      }
+      for (const queue of [false, true]) {
+        if (queue) {
+          f.host.startedHere.clear();
+          f.host.isAgentRunLaunch = (id: string) => id === 'target';
+        }
+        const deliver = () => send('closed-' + queue, ...(queue ? ['--queue'] : []));
+        const result = await deliver();
+        assert.equal(result.status, 'accepted');
+        assert.equal(result.delivery, 'turn');
+        assert.equal(result.opened, true);
+        assert.equal(result.nativeTurnId, 'native-7');
+        assert.deepEqual(await deliver(), result);
+      }
+      assert.deepEqual(
+        f.opens,
+        [false, true].map(() => ({ agent, session: 'target', cwd: home })),
+      );
+      assert.deepEqual(f.reads, [f.text, f.text]);
+      assert.equal(f.abandoned(), 0);
+    } finally {
+      names.forEach((name, index) => {
+        if (prior[index] === undefined) delete process.env[name];
+        else process.env[name] = prior[index];
+      });
+      await channel.dispose();
+    }
+  });
+}
+
+test('closed sends refuse ineligible targets before opening and again before native input', async () => {
+  type Fixture = ReturnType<typeof openableAgentMessageHost>;
+  const queued = (f: Fixture, recovery: boolean) => {
+    f.host.queues.target = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+      agent: 'claude',
+      owner: 'target',
+    });
+    if (recovery) f.host.queues.target[0].delivery = { phase: 'recovery', owner: 'target' };
+  };
+  const cases: [string, (f: Fixture) => void, RegExp][] = [
+    [
+      'scope listing',
+      (f) => {
+        f.host.repositoryScopeReady = false;
+      },
+      /cannot confirm the target/,
+    ],
+    [
+      'archive',
+      (f) => {
+        const facts = f.host.guardedTargetFacts;
+        f.host.guardedTargetFacts = () => ({ ...facts(), archived: true });
+      },
+      /archived/,
+    ],
+    [
+      'collision',
+      (f) => {
+        f.host.enumeratedAmbiguousIds = new Set(['target']);
+      },
+      /unique/,
+    ],
+    ['session ownership', (f) => f.host.startedHere.clear(), /workspace started/],
+    [
+      'missing folder',
+      (f) => {
+        f.target.cwd = path.join(f.home, 'missing');
+      },
+      /folder is missing/,
+    ],
+    ['waiting reader', (f) => queued(f, false), /reader's earlier message/],
+    ['recovered reader', (f) => queued(f, true), /reader's earlier message/],
+    [
+      'saved question',
+      (f) => {
+        const state = f.host.stateFor;
+        f.host.stateFor = () => ({ ...state(), asks: [{ recovery: {} }] });
+      },
+      /reader's answer/,
+    ],
+    [
+      'pending control',
+      (f) => {
+        const facts = f.host.guardedTargetFacts;
+        f.host.guardedTargetFacts = () => ({ ...facts(), pendingControls: 1 });
+      },
+      /changing/,
+    ],
+    [
+      'staged file',
+      (f) => {
+        const state = f.host.stateFor;
+        f.host.stateFor = () => ({ ...state(), assets: [{}] });
+      },
+      /changing/,
+    ],
+    [
+      'pending submission',
+      (f) => {
+        const facts = f.host.guardedTargetFacts;
+        f.host.guardedTargetFacts = () => ({ ...facts(), pendingSubmissions: 1 });
+      },
+      /changing/,
+    ],
+    [
+      'blocked delivery',
+      (f) => f.policy.settle('target', { outcome: 'unknown', nativeTurnId: null, reason: '' }),
+      /unknown/i,
+    ],
+  ];
+  for (const [name, apply, reason] of cases) {
+    for (const timing of ['before open', 'during open', 'at native write'] as const) {
+      const f = openableAgentMessageHost('claude');
+      switch (timing) {
+        case 'before open':
+          apply(f);
+          break;
+        case 'during open':
+          f.beforeOpen(() => apply(f));
+          break;
+        case 'at native write':
+          f.beforeNative(() => apply(f));
+          break;
+      }
+      const result = await f.send();
+      assert.equal(result.status, 'refused', `${name}, ${timing}`);
+      assert.match(result.reason, reason, `${name}, ${timing}`);
+      assert.equal(f.opens.length, Number(timing !== 'before open'), `${name}, ${timing}`);
+      assert.equal(f.abandoned(), Number(timing !== 'before open'), `${name}, ${timing}`);
+      assert.deepEqual(f.reads, [], `${name}, ${timing}`);
+    }
+  }
+  for (const provider of ['claude', 'codex'] as const) {
+    const f = openableAgentMessageHost(provider);
+    if (provider === 'claude') Object.assign(f.target, { childTranscript: true });
+    else f.host.sessionParentsOf = () => new Map([['target', { parent: 'root', relation: 'subagent' }]]);
+    assert.match((await f.send()).reason, /subagent's session/);
+    assert.deepEqual(f.opens, []);
+  }
+});
+
+test('a send joins the pending Remote Control handshake and provides its first input', async () => {
+  for (const delivery of ['auto', undefined]) {
+    const f = openableAgentMessageHost('claude');
+    f.host.startedHere.clear();
+    f.setInitializing(true);
+    let finish!: () => void;
+    f.beforeOpen(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const open = f.host.messageOpening.open;
+    f.host.messageOpening.open = async (target: unknown) => ({ ...(await open(target)), opened: false });
+    const request = { ...f.request, params: { ...f.request.params, delivery } };
+    const pending = f.host.sendAgentMessage(request, f.binding(), 'one');
+    assert.equal(f.opens.length, 1);
+    assert.equal(f.host.queues.target, undefined);
+    assert.deepEqual(f.reads, []);
+    f.setInitializing(false);
+    finish();
+    const result = await pending;
+    assert.equal(result.status, 'accepted');
+    assert.equal(result.delivery, 'turn');
+    assert.equal(result.opened, undefined);
+    assert.deepEqual(f.reads, [f.text]);
+  }
+});
+
+test('a structural Codex child refuses first input without an agreed parent edge', async () => {
+  for (const live of ['none', 'one'] as const) {
+    const f = openableAgentMessageHost('codex');
+    f.host.codexSubagents = [{ threadId: 'target', file: f.target.file }];
+    f.host.sessionParentsOf = () =>
+      live === 'one' ? new Map([['target', { parent: 'root', relation: 'dispatched' }]]) : new Map();
+    if (live === 'one') f.fresh();
+    const request = { ...f.request, params: { ...f.request.params, delivery: 'auto' } };
+    const result = await f.host.sendAgentMessage(request, live === 'one' ? f.binding() : null, live);
+    assert.equal(result.status, 'refused');
+    assert.match(result.reason, /subagent's session/);
+    assert.deepEqual(f.opens, []);
+    assert.deepEqual(f.reads, []);
+  }
+});
+
+test('an append keeps the accepted session file and replacement refuses before opening', async () => {
+  const appended = openableAgentMessageHost('claude');
+  fs.appendFileSync(appended.target.file, '\n{}');
+  assert.equal((await appended.send()).status, 'accepted');
+  assert.deepEqual(appended.reads, [appended.text]);
+
+  for (const accepted of ['replaced', 'unidentified']) {
+    const f = openableAgentMessageHost('claude');
+    if (accepted === 'replaced') {
+      fs.renameSync(f.target.file, f.target.file + '.previous');
+      fs.writeFileSync(f.target.file, '{}');
+    } else {
+      Object.assign(f.target, { dev: undefined, ino: undefined });
+    }
+    const result = await f.send();
+    assert.equal(result.status, 'refused', accepted);
+    assert.match(result.reason, /Arc cannot confirm the session's file/);
+    assert.deepEqual(f.opens, []);
+    assert.deepEqual(f.reads, []);
+  }
+});
+
+test('a queued send keeps its accepted source and scope when reader input goes first', async () => {
+  for (const change of ['source', 'scope', 'native write'] as const) {
+    const f = openableAgentMessageHost('claude');
+    f.beforeOpen(async () => {
+      const first = f.child.guardedPrompt('Reader input', randomUUID());
+      assert.equal((await first.receipt).outcome, 'accepted');
+    });
+    const result = await f.host.sendAgentMessage(f.request, null, 'none');
+    assert.equal(result.status, 'queued');
+    assert.equal(result.opened, undefined);
+    assert.deepEqual(f.reads, ['Reader input']);
+    const replace = () => {
+      const next = f.target.file + '.new';
+      fs.writeFileSync(next, '{}');
+      fs.renameSync(f.target.file, f.target.file + '.previous');
+      fs.renameSync(next, f.target.file);
+      Object.assign(f.target, fileRevisionOf(fs.statSync(f.target.file, { bigint: true })));
+    };
+    if (change === 'source') replace();
+    if (change === 'native write') f.beforeNative(replace);
+    if (change === 'scope') {
+      const facts = f.host.guardedTargetFacts;
+      f.host.guardedTargetFacts = () => ({ ...facts(), scope: 'changed scope' });
+    }
+    f.setBusy(false);
+    f.host.flushQueue('target');
+    await vi.waitFor(() => assert.equal(f.host.queues.target[0]?.delivery.phase, 'recovery'));
+    assert.deepEqual(f.reads, ['Reader input']);
+  }
+});
+
+test('the first write refuses source and scope replacements and commands withdrawn during opening', async () => {
+  for (const change of ['source', 'scope', 'skill', 'unpublished'] as const) {
+    const f = openableAgentMessageHost('claude');
+    const slash = change === 'skill' || change === 'unpublished';
+    const commands = [{ name: 'clear', builtin: true }];
+    if (change === 'skill') f.publish(commands, ['review']);
+    f.beforeNative(() => {
+      if (change === 'scope') {
+        const previous = f.host.guardedTargetFacts;
+        f.host.guardedTargetFacts = () => ({ ...previous(), scope: 'changed scope' });
+      }
+      if (change === 'source') {
+        fs.renameSync(f.target.file, f.target.file + '.previous');
+        fs.writeFileSync(f.target.file, '{}');
+      }
+      if (change === 'skill') f.publish(commands, []);
+    });
+    const request = {
+      ...f.request,
+      params: { ...f.request.params, delivery: 'auto', prompt: slash ? '/review' : f.text },
+    };
+    const result = await f.host.sendAgentMessage(request, null, 'none');
+    assert.equal(result.status, 'refused', change);
+    assert.match(result.reason, slash ? /offers \/review/ : /session is changing/);
+    assert.equal(f.abandoned(), 1);
+    assert.deepEqual(f.reads, []);
+  }
+});
+
+test('agent recovery stays visible as a fresh and a running session receive later messages', async () => {
+  const f = openableAgentMessageHost('codex');
+  const recovery = queueSubmissionAfter([], randomUUID(), 'leftover message', [], [], 1, false, {
+    agent: 'codex',
+    owner: 'target',
+    origin: 'agent',
+  })[0];
+  recovery.delivery = { phase: 'recovery', owner: 'target', reason: 'The original process closed.' };
+  f.host.queues.target = [recovery];
+  assert.equal(f.host.agentMessageWaiting('target', f.binding()), 'Earlier messages are waiting.');
+  assert.equal((await f.send()).status, 'accepted');
+  const later = { ...f.request, params: { ...f.request.params, prompt: 'next after the turn' } };
+  assert.equal((await f.host.queueAgentMessage(later, f.binding())).status, 'queued');
+  assert.deepEqual(f.reads, [f.text]);
+  f.setBusy(false);
+  f.host.flushQueue('target');
+  await vi.waitFor(() => assert.deepEqual(f.reads, [f.text, 'next after the turn']));
+  assert.deepEqual(f.host.queues.target, [recovery]);
+});
+
+test('a closed named question and observation never enter session opening', async () => {
+  const f = openableAgentMessageHost('codex');
+  const request = (extra: object) => ({ ...f.request, params: { ...f.request.params, delivery: 'auto', ...extra } });
+  const answer = await f.host.sendAgentMessage(request({ answerQuestion: 'missing' }), null, 'none');
+  assert.match(answer.reason, /reader can answer in Arc.*No answer was sent/);
+  const observation = await f.host.sendAgentMessage(request({ observation: 'stale' }), null, 'none');
+  assert.equal(observation.status, 'refused');
+  assert.deepEqual(f.opens, []);
+  assert.deepEqual(f.reads, []);
+});
+
+test('opening reserves one send and a reader prompt that wins the race goes first', async () => {
+  const f = openableAgentMessageHost('codex');
+  let resume!: () => void;
+  f.beforeOpen(
+    () =>
+      new Promise<void>((resolve) => {
+        resume = resolve;
+      }),
+  );
+  const first = f.send();
+  const second = await f.send();
+  assert.match(second.reason, /Another message/);
+  assert.equal(f.opens.length, 1);
+  const reader = f.child.guardedPrompt('Reader input', randomUUID());
+  assert.equal((await reader.receipt).outcome, 'accepted');
+  resume();
+  const receipt = await first;
+  assert.equal(receipt.status, 'accepted');
+  assert.equal(receipt.delivery, 'steer');
+  assert.equal(receipt.opened, undefined);
+  assert.deepEqual(f.reads, ['Reader input', f.text]);
+
+  const untouched = openableAgentMessageHost('codex');
+  untouched.fresh();
+  const open = untouched.host.messageOpening.open;
+  untouched.host.messageOpening.open = async (target: unknown) => ({ ...(await open(target)), opened: false });
+  const request = { ...untouched.request, params: { ...untouched.request.params, delivery: 'auto' } };
+  const delivered = await untouched.host.sendAgentMessage(request, untouched.binding(), 'one');
+  assert.equal(delivered.status, 'accepted');
+  assert.equal(delivered.opened, undefined);
+  assert.deepEqual(untouched.reads, [untouched.text]);
+});
 
 for (const agent of ['claude', 'codex'] as const) {
   test(`${agent} ordinary reader corrections reach busy targets before current work finishes and retain the exact receipt`, async () => {
@@ -43383,7 +43860,7 @@ for (const agent of ['claude', 'codex'] as const) {
         origin: 'agent',
       });
       f.host.queues.target = queued;
-      f.host.agentMessages.set(queued[0].id, f.binding());
+      f.host.agentMessages.set(queued[0].id, { binding: f.binding() });
       f.setBusy(false);
       f.host.flushAgentQueue('target');
       assert.deepEqual(f.reads, [f.text], 'the queued head cannot overtake the pending receipt');
