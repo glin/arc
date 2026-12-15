@@ -140,7 +140,9 @@ A disconnected or timed-out write with uncertain delivery returns `unknown` and 
 
 ### Follow-ups
 
-`send` delivers literal reader-requested text when `--observation` is absent. The destination requires a live child in the selected scope. Eligible idle sessions start a prompt. Eligible running sessions receive live input. Add `--queue` or `-q` for intentional next-turn delivery. Older queued messages retain FIFO precedence. Open requests, pending work, and unsupported live delivery defer the message. A slash command always waits for the turn and never arrives as live input. `queued` confirms admission, not delivery.
+`send` delivers literal text to a session in the selected window. Eligible idle sessions start a turn. Eligible running sessions receive live input. Add `--queue` or `-q` for next-turn delivery to a running session. Open requests, earlier queued messages, pending work, and unsupported live delivery defer the message. A slash command waits for the turn. A `queued` result confirms that Arc saved the message for delivery.
+
+Both forms open an eligible closed session that the workspace started. The result includes `opened: true` when the send starts the process and delivers its first turn. If reader input arrives first, the send follows the usual live delivery or queue rules. The first request costs more if the prompt cache expired. A named question answer or an observed follow-up requires its original live process. [Follow-up contracts](cli-reference.md#follow-ups) lists the refusals.
 
 A send to a Claude session refuses a leading slash command unless the session publishes it as a skill or custom command. Names compare exactly, including case. A session must start a turn before its `init` skill list exists, and a Claude version without the `builtin` flag refuses every slash command. A send to Codex passes any nonempty prompt.
 

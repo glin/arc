@@ -635,28 +635,32 @@ const definitions: readonly Command[] = [
     route: 'management',
     action: 'send',
     help: {
-      summary: 'Deliver a requested message or an observed follow-up.',
+      summary: 'Deliver a message, open an eligible closed session, or send an observed follow-up.',
       synopsis:
         'arc send ID --prompt-file PATH [--queue | --observation OBSERVATION | --answer-question QUESTION_ID] --request-id ID [--window ID] [--json]',
       flags: [
         ['--prompt-file PATH', 'Required. Read a regular UTF-8 file up to 48 KiB.'],
-        ['--queue, -q', 'Queue the message for idle delivery. Cannot combine with another delivery flag.'],
+        [
+          '--queue, -q',
+          'Queue behind running work, or open an eligible closed session and deliver. Use one delivery flag.',
+        ],
         [
           '--answer-question QUESTION_ID',
           'Answer this current nonsecret Codex async question with the exact prompt-file text.',
         ],
-        ['--observation OBSERVATION', 'Select parent-only continuation. Omit for ordinary reader-requested delivery.'],
+        ['--observation OBSERVATION', 'Send an observed follow-up to a session you started in this window activation.'],
         requestFlag,
         windowFlag,
         ['--json', 'Print delivery fields instead of the reason and request ID.'],
       ],
       output: [
-        'JSON: version, status, requestId, payloadSha256, nativeTurnId, reason. Ordinary receipts include delivery. Queue results include queuedSubmissionId.',
+        'JSON: version, status, requestId, payloadSha256, nativeTurnId, reason. Ordinary receipts include delivery. An accepted first turn includes opened: true when that send started the process. Queue results include queuedSubmissionId.',
         'Queued confirms durable admission. Accepted confirms prompt receipt. Unknown blocks further agent input until accepted reader direction.',
       ],
       refusals: [
         'One session ID, prompt file, and explicit request ID are required.',
         'Missing or ambiguous native requester identity refuses input. With --observation, stale observations, unavailable ownership, or a busy session refuses input.',
+        'A closed session must come from this workspace, have its folder in scope, and have no other writer or earlier reader input waiting. Named answers and observed follow-ups require a live session.',
         'Empty prompts, oversized files or encoded requests refuse. A slash command to a Claude session refuses unless the session publishes it as a skill or custom command.',
         windowRefusal,
       ],

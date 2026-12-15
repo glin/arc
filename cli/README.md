@@ -86,7 +86,7 @@ arc start codex --prompt-file task.txt --name Review --arc-dispatch --window WIN
 
 Use `arc start claude` to start Claude Code. Either agent can launch the other.
 
-Send a message from `message.txt` to an existing live session:
+Send a message from `message.txt` to a session. Arc opens eligible closed sessions that this workspace started.
 
 ```sh
 arc send SESSION_ID --prompt-file message.txt --request-id WINDOW_ID:message --window WINDOW_ID --json

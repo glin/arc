@@ -55,7 +55,9 @@ import {
   slashSendRefusal,
   guardedRefusal,
   payloadSha256,
+  sentence,
   type AgentMessageBinding,
+  type MessageOpening,
   guardedStartContext,
   type AttributedRequest,
   type GuardedDelivery,
@@ -468,6 +470,7 @@ import {
   queueAfterClearRecovery,
   queueAfterAcceptedRecovery,
   queueCanDrain,
+  queueEntryBlocksLater,
   UNKNOWN_COMPACTION_OUTCOME,
   queueEdit,
   queueRecoverySubmission,
@@ -2641,6 +2644,7 @@ export class PanelProvider implements vscode.Disposable {
   public recoveryOrigin = crypto.randomBytes(16).toString('hex');
   public onRecoveryOrigin: ((origin: string) => void) | null = null;
   public onAnswerAsk: ((session: string, id: string, answer: AskAnswer) => boolean | Promise<boolean>) | null = null;
+  public messageOpening: MessageOpening | null = null;
   public onSessionQuestions: ((agent: string, session: string) => readonly Ask[] | null) | null = null;
   public onArchivedSessionsChange: ((sessions: ReadonlySet<string>) => void) | null = null;
   public onBackgroundWorkDetected:
@@ -2687,7 +2691,10 @@ export class PanelProvider implements vscode.Disposable {
   private draftCommentIds: Record<string, string[]> = {};
   private queueHandoffs = new Set<string>();
   private waitingCompactionHandoffs?: Map<string, { session: string; canceled: boolean }>;
-  private agentMessages = new Map<string, AgentMessageBinding>();
+  private agentMessages = new Map<
+    string,
+    { binding: AgentMessageBinding; sourceRefusal?: (facts: GuardedTargetFacts | null) => string | null }
+  >();
   private hostSaveGeneration = 0;
   // Queues restored from storage or paused while their session is outside repository
   // scope. Each gets one drain attempt after its row and handoff callback are available.
@@ -3855,18 +3862,23 @@ export class PanelProvider implements vscode.Disposable {
     return this.guardedObservation?.(request, facts) ?? null;
   }
 
-  // Read facts port. Reports one session's facts when the policy admits a follow-up. A session without exactly one
-  // catalog entry in the current scope, or without a panel row, is not current. Unknown rail status reports null.
-  public guardedTargetFacts(session: string): GuardedTargetFacts | null {
-    const scope = this.readScopeKey();
-    if (scope === null) return null;
+  private guardedTargetSource(session: string): SessionFile | null {
     const roots = this.repositoryScope.snapshot(this.folders()).roots;
     const key = JSON.stringify(roots);
     const accepted = this.authoritativeCatalogScope === key ? this.authoritativeCatalog : null;
     const matches = accepted
       ? this.sessionPageIndexFor(accepted, key, roots).scoped.filter((source) => source.sessionId === session)
       : [];
-    const sourceRevision = matches.length === 1 ? guardedSourceRevision(matches[0].file) : null;
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  // Read facts port. Reports one session's facts when the policy admits a follow-up. A session without exactly one
+  // catalog entry in the current scope, or without a panel row, is not current. Unknown rail status reports null.
+  public guardedTargetFacts(session: string): GuardedTargetFacts | null {
+    const scope = this.readScopeKey();
+    if (scope === null) return null;
+    const source = this.guardedTargetSource(session);
+    const sourceRevision = source ? guardedSourceRevision(source.file) : null;
     const read = this.guardedReads?.get(session);
     const state = this.stateFor(session);
     const presses = (this.live[session] ?? []).filter((press) => !press.completed && !press.failed);
@@ -3875,7 +3887,7 @@ export class PanelProvider implements vscode.Disposable {
     const controls = presses.filter((press) => press.kind !== 'prompt' && !press.byAgent).length;
     const status = this.railStatuses(Date.now(), session).statuses.get(session);
     return {
-      current: matches.length === 1 && state !== null,
+      current: source !== null && state !== null,
       archived: this.hidden.has(session),
       scope,
       sourceRevision,
@@ -9515,25 +9527,45 @@ export class PanelProvider implements vscode.Disposable {
     request: AttributedRequest,
     binding: AgentMessageBinding | null,
     live: LiveChild<AgentMessageBinding>['live'] = binding ? 'one' : 'none',
+    reserved = false,
+    snapshot?: GuardedTargetFacts | null,
+    sourceRefusal?: (facts: GuardedTargetFacts | null) => string | null,
   ): Promise<GuardedSendResult> {
     const questionId = request.params.answerQuestion;
-    if (request.params.delivery !== 'auto' && !questionId) return this.queueAgentMessage(request, binding, live);
+    if (request.params.delivery !== 'auto' && !questionId)
+      return this.queueAgentMessage(request, binding, live, reserved, snapshot, sourceRefusal);
     const session = request.params.sessionId ?? '';
     const text = request.params.prompt ?? '';
     const refuse = (reason: string) => guardedRefusal(request.id, text, reason);
     const requester = requesterOf(request);
     if (!requester || requester.id === session || guardedPromptRefusal(text))
       return refuse('Supply a message from another native session.');
+    if (
+      !reserved &&
+      !questionId &&
+      !Object.hasOwn(request.params, 'observation') &&
+      this.messageOpening &&
+      (live === 'none' || binding?.opening?.() || binding?.firstInput())
+    )
+      return this.openAndSend(request, this.messageOpening, live, binding, snapshot);
     if (!binding?.current()) {
-      const reason = this.agentMessageUnavailable(session, binding, live, 'send');
-      return refuse(`${reason} No message was sent.`);
+      const reason = this.agentMessageUnavailable(
+        session,
+        binding,
+        live,
+        'send',
+        snapshot,
+        this.stateFor(session),
+        questionId ? 'question' : 'message',
+      );
+      return refuse(`${reason} ${questionId ? 'No answer was sent.' : 'No message was sent.'}`);
     }
-    const release = binding.reserve?.();
-    if (binding.reserve && !release) return refuse('Another message is still being delivered. No message was sent.');
-    const original = questionId ? this.guardedTargetFacts(session) : null;
+    const release = reserved ? undefined : binding.reserve?.();
+    if (!reserved && binding.reserve && !release)
+      return refuse('Another message is still being delivered. No message was sent.');
+    const original = questionId ? (snapshot === undefined ? this.guardedTargetFacts(session) : snapshot) : null;
     const question = questionId ? binding.question?.(questionId) : null;
-    const check = () => {
-      const facts = this.guardedTargetFacts(session);
+    const check = (facts = this.guardedTargetFacts(session)) => {
       const reason = this.agentMessageUnavailable(session, binding, live, 'send', facts);
       if (reason) return `${reason} No message was sent.`;
       if (questionId) {
@@ -9549,11 +9581,15 @@ export class PanelProvider implements vscode.Disposable {
           return 'The pending question is unavailable or changed. No answer was sent.';
         return binding.refusal();
       }
-      return binding.refusal() ?? slashSendRefusal(text, binding.sendTarget(), 'No message was sent.');
+      return (
+        sourceRefusal?.(facts) ??
+        binding.refusal() ??
+        slashSendRefusal(text, binding.sendTarget(), 'No message was sent.')
+      );
     };
-    const waiting = () => this.agentMessageWaiting(session, binding, questionId);
+    const waiting = () => this.agentMessageWaiting(session, binding, questionId, true);
     try {
-      const blocked = check();
+      const blocked = check(questionId ? original : snapshot);
       if (blocked) return refuse(blocked);
       if (questionId) {
         const reason = waiting() ?? binding.questionIdle?.(questionId) ?? null;
@@ -9597,7 +9633,7 @@ export class PanelProvider implements vscode.Disposable {
           ? null
           : (waitsForTurn ?? (binding.liveReason ? binding.liveReason() : 'The session cannot receive live input.')));
       if (queueReason) {
-        const queued = await this.queueAgentMessage(request, binding, live, true);
+        const queued = await this.queueAgentMessage(request, binding, live, true, undefined, sourceRefusal);
         return queued.status === 'queued' ? { ...queued, reason: `${queueReason} ${queued.reason}` } : queued;
       }
       const liveInput = idle !== null;
@@ -9611,7 +9647,7 @@ export class PanelProvider implements vscode.Disposable {
       if (receipt.outcome === 'refused' && receipt.unwritten) {
         const blocked = check();
         if (blocked) return refuse(blocked);
-        const queued = await this.queueAgentMessage(request, binding, live, true);
+        const queued = await this.queueAgentMessage(request, binding, live, true, undefined, sourceRefusal);
         return queued.status === 'queued'
           ? { ...queued, reason: `The destination changed before delivery. ${queued.reason}` }
           : queued;
@@ -9632,8 +9668,144 @@ export class PanelProvider implements vscode.Disposable {
       };
     } finally {
       release?.();
+      if (!reserved) this.flushAgentQueue(session);
+    }
+  }
+
+  private async openAndSend(
+    request: AttributedRequest,
+    opening: MessageOpening,
+    live: LiveChild<AgentMessageBinding>['live'],
+    existing: AgentMessageBinding | null,
+    snapshot?: GuardedTargetFacts | null,
+  ): Promise<GuardedSendResult> {
+    const session = request.params.sessionId ?? '';
+    const text = request.params.prompt ?? '';
+    const queued = request.params.delivery !== 'auto';
+    const outcome = queued ? 'No message was queued.' : 'No message was sent.';
+    const refuse = (reason: string) => ({
+      ...guardedRefusal(request.id, text, `${sentence(reason)} ${outcome}`),
+      ...(queued ? { queuedSubmissionId: null } : {}),
+    });
+    const facts = snapshot === undefined ? this.guardedTargetFacts(session) : snapshot;
+    const scope = facts?.scope;
+    const state = this.stateFor(session);
+    const source = this.guardedTargetSource(session);
+    const blocked = this.openingRefusal(session, live, source, facts, state) ?? opening.refusal(session);
+    if (blocked) return refuse(blocked);
+    if (live === 'one' && (!existing?.current() || existing.agent !== state?.agent || existing.sessionId !== session))
+      return refuse('The session is changing. Use a fresh request ID after the change ends.');
+    const identity = source && guardedSourceIdentity(source, source);
+    if (!source || !scope || !identity) return refuse("Arc cannot confirm the session's file.");
+    const release = opening.reserve(session);
+    if (!release) return refuse('Another message is still being delivered.');
+    const folder = source.cwd;
+    try {
+      const result = await opening.open({ agent: source.agent, session, cwd: folder ?? '' });
+      if ('refused' in result) return refuse(result.refused);
+      const { binding, opened, abandon } = result;
+      const abandonAndRefuse = (reason: string) => {
+        abandon();
+        return refuse(reason);
+      };
+      if (binding.sessionId !== session || binding.agent !== state?.agent || !binding.current())
+        return abandonAndRefuse('The session is changing. Use a fresh request ID after the change ends.');
+
+      const sourceRefusal = (facts: GuardedTargetFacts | null, current = this.guardedTargetSource(session)) =>
+        facts?.scope !== scope ||
+        !current ||
+        current.cwd !== folder ||
+        guardedSourceIdentity(current, current) !== identity
+          ? 'The session is changing. Use a fresh request ID after the change ends.'
+          : null;
+
+      if (!binding.firstInput())
+        return await this.sendAgentMessage(request, binding, 'one', true, undefined, sourceRefusal);
+      const beforeWrite = () => {
+        const facts = this.guardedTargetFacts(session);
+        const current = this.guardedTargetSource(session);
+        const reason =
+          this.openingRefusal(session, live, current, facts) ??
+          opening.refusal(session) ??
+          sourceRefusal(facts, current) ??
+          slashSendRefusal(text, binding.sendTarget(), '');
+        if (reason) throw new Error(reason);
+      };
+      try {
+        beforeWrite();
+      } catch (error) {
+        return abandonAndRefuse((error as Error).message);
+      }
+      binding.invalidate();
+      const receipt = await binding.deliverFirst(text, beforeWrite);
+      if (receipt.outcome === 'refused' && receipt.unwritten) return abandonAndRefuse(receipt.reason);
+      return {
+        version: 1,
+        status: receipt.outcome,
+        requestId: request.id,
+        payloadSha256: payloadSha256(text),
+        nativeTurnId: receipt.nativeTurnId,
+        delivery: 'turn',
+        ...(receipt.outcome === 'accepted' && opened ? { opened: true } : {}),
+        reason:
+          receipt.outcome === 'accepted'
+            ? opened
+              ? 'Arc opened the session and delivered the message. Its first request costs more if the prompt cache expired.'
+              : 'The session received the message.'
+            : receipt.outcome === 'unknown'
+              ? 'Message delivery is unknown. Arc will not resend it.'
+              : 'The message was not sent. ' + receipt.reason,
+      };
+    } finally {
+      release();
       this.flushAgentQueue(session);
     }
+  }
+
+  private openingRefusal(
+    session: string,
+    live: LiveChild<AgentMessageBinding>['live'],
+    source: SessionFile | null,
+    facts = this.guardedTargetFacts(session),
+    state = this.stateFor(session),
+  ): string | null {
+    const reason = this.messageTargetRefusal(session, live, 'send', facts, state, 'open');
+    if (reason) return reason;
+    if (!source || !state || !facts || source.agent !== state.agent)
+      return 'The session is changing. Use a fresh request ID after the change ends.';
+    if (
+      source.childTranscript ||
+      (source.agent === 'codex' &&
+        (this.sessionParentsOf().get(session)?.relation === 'subagent' ||
+          (this.enumeratedSpendSources?.children ?? this.codexSubagents ?? []).some(
+            (child) => child.threadId === session && normalizeFsPath(child.file) === normalizeFsPath(source.file),
+          )))
+    )
+      return "This is a subagent's session. Send to the session that started it.";
+    if (live === 'none') {
+      if (!this.startedHere.has(session) && !this.isAgentRunLaunch(session)) {
+        const closed =
+          'The session is closed, and Arc has no record that this workspace started it. The reader can open it with a prompt in Arc.';
+        return source.agent === 'claude' && claudeBackgroundTranscript(source.file)
+          ? `${closed} ${claudeBackgroundHint(session)}`
+          : closed;
+      }
+      try {
+        if (!source.cwd) throw new Error('No session folder.');
+        const folders = this.folders();
+        scopedLaunchCwd(source.cwd, folders, this.repositoryScope.snapshot(folders).roots);
+      } catch {
+        return 'The session is closed, and its folder is missing or outside this window.';
+      }
+    }
+    const next = state.queued.find(queueEntryBlocksLater);
+    if (state.queued.some((entry) => entry.origin !== 'agent'))
+      return "The reader's earlier message waits in this session. The reader can send, edit or drop that message in Arc.";
+    if (state.asks?.length) return "The session waits for the reader's answer.";
+    const recoveryOnly = !next && state.queued.length > 0 && this.pendingQueueDrains.has(session);
+    if (next || facts.pendingSubmissions || state.assets?.length || facts.pendingControls > Number(recoveryOnly))
+      return 'The session is changing. Use a fresh request ID after the change ends.';
+    return null;
   }
 
   private messageTargetRefusal(
@@ -9642,6 +9814,7 @@ export class PanelProvider implements vscode.Disposable {
     form: 'send' | 'queue',
     facts = this.guardedTargetFacts(session),
     state = this.stateFor(session),
+    closedUse: 'message' | 'question' | 'open' = 'message',
   ): string | null {
     if (live === 'both' || this.enumeratedAmbiguousIds?.has(session))
       return 'Arc cannot confirm that session ID is unique in this window.';
@@ -9653,8 +9826,11 @@ export class PanelProvider implements vscode.Disposable {
     if (facts.archived) return 'The session is archived. The reader can unarchive it in Arc.';
     if (state.clearing || this.clearSettlements.has(session) || (form === 'send' && this.fastToggles?.has(session)))
       return 'The session is changing. Use a fresh request ID after the change ends.';
-    if (live === 'none') {
-      const closed = 'The session is closed. The reader can open it with a prompt in Arc.';
+    if (live === 'none' && closedUse !== 'open') {
+      const closed =
+        closedUse === 'question'
+          ? 'The session is closed. The reader can answer in Arc if the question appears there.'
+          : 'The session is closed. The reader can open it with a prompt in Arc.';
       return claudeBackgroundTranscript(this.questionSource('claude', session))
         ? `${closed} ${claudeBackgroundHint(session)}`
         : closed;
@@ -9669,9 +9845,10 @@ export class PanelProvider implements vscode.Disposable {
     form: 'send' | 'queue',
     facts = this.guardedTargetFacts(session),
     state = this.stateFor(session),
+    closedUse: 'message' | 'question' = 'message',
   ): string | null {
     return (
-      this.messageTargetRefusal(session, live, form, facts, state) ??
+      this.messageTargetRefusal(session, live, form, facts, state, closedUse) ??
       (!binding?.current() || binding.agent !== state?.agent || binding.sessionId !== session
         ? 'The session is changing. Use a fresh request ID after the change ends.'
         : null)
@@ -9679,17 +9856,24 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The work the panel holds for the session ahead of an agent message, an answer, or a keepalive tick, or null.
-  public agentMessageWaiting(session: string, binding: AgentMessageBinding, questionId?: string): string | null {
+  public agentMessageWaiting(
+    session: string,
+    binding: AgentMessageBinding,
+    questionId?: string,
+    passRecoveredMessages = false,
+  ): string | null {
     const state = this.stateFor(session);
     const facts = this.guardedTargetFacts(session);
     if (!state || !facts) return 'The destination session is unavailable.';
-    if (!questionId && state.queued.length) return 'Earlier messages are waiting.';
+    const waitingEntries = passRecoveredMessages ? state.queued.some(queueEntryBlocksLater) : state.queued.length > 0;
+    if (!questionId && waitingEntries) return 'Earlier messages are waiting.';
     if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
     // Accepted running prompts remain visible until completion. They do not represent preparation.
     const activePrompts = (this.live[session] ?? []).filter(
       (press) => press.kind === 'prompt' && press.ran && press.started && !press.completed && !press.failed,
     ).length;
-    const queueDrain = questionId ? Number(this.pendingQueueDrains.has(session)) : 0;
+    const recoveryOnly = state.queued.length > 0 && !waitingEntries;
+    const queueDrain = Number(Boolean(questionId || recoveryOnly) && this.pendingQueueDrains.has(session));
     if (
       facts.pendingSubmissions > (questionId ? 0 : activePrompts) ||
       facts.pendingControls > queueDrain ||
@@ -9790,32 +9974,37 @@ export class PanelProvider implements vscode.Disposable {
     binding: AgentMessageBinding | null,
     live: LiveChild<AgentMessageBinding>['live'] = binding ? 'one' : 'none',
     reserved = false,
+    snapshot?: GuardedTargetFacts | null,
+    sourceRefusal?: (facts: GuardedTargetFacts | null) => string | null,
   ): Promise<GuardedSendResult> {
     const session = request.params.sessionId ?? '';
     const text = request.params.prompt ?? '';
     const refuse = (reason: string) => ({ ...guardedRefusal(request.id, text, reason), queuedSubmissionId: null });
+    const requester = requesterOf(request);
+    if (!requester || requester.id === session || guardedPromptRefusal(text))
+      return refuse('Supply a message from another native session.');
+    if (
+      !reserved &&
+      !request.params.answerQuestion &&
+      !Object.hasOwn(request.params, 'observation') &&
+      this.messageOpening &&
+      (live === 'none' || binding?.opening?.() || binding?.firstInput())
+    )
+      return this.openAndSend(request, this.messageOpening, live, binding, snapshot);
     if (!reserved && binding?.reserve) {
       const release = binding.reserve();
       if (!release) return refuse('Another message is still being delivered. No message was queued.');
       try {
-        return await this.queueAgentMessage(request, binding, live, true);
+        return await this.queueAgentMessage(request, binding, live, true, snapshot, sourceRefusal);
       } finally {
         release();
         this.flushAgentQueue(session);
       }
     }
-    const requester = requesterOf(request);
-    if (!requester || requester.id === session || guardedPromptRefusal(text))
-      return refuse('Supply a message from another native session.');
     const state = this.stateFor(session);
-    const reason = this.agentMessageUnavailable(
-      session,
-      binding,
-      live,
-      'queue',
-      this.guardedTargetFacts(session),
-      state,
-    );
+    const facts = snapshot === undefined ? this.guardedTargetFacts(session) : snapshot;
+    const reason =
+      this.agentMessageUnavailable(session, binding, live, 'queue', facts, state) ?? sourceRefusal?.(facts);
     if (reason || !binding || !state) return refuse(`${reason} No message was queued.`);
     const blocked = binding.refusal() ?? slashSendRefusal(text, binding.sendTarget(), 'No message was queued.');
     if (blocked) return refuse(blocked);
@@ -9828,7 +10017,7 @@ export class PanelProvider implements vscode.Disposable {
     if (queued.length !== state.queued.length + 1 || !queuedSubmissionBookFits(this.queues, session, queued))
       return refuse('The waiting queue is full. No message was queued.');
     this.queues[session] = queued;
-    this.agentMessages.set(id, binding);
+    this.agentMessages.set(id, { binding, sourceRefusal });
     this.queueHandoffs.add(id);
     binding.invalidate();
     const saveGeneration = this.hostSaveGeneration;
@@ -9905,23 +10094,25 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   public flushAgentQueue(session: string): void {
-    if (this.queues[session]?.[0]?.origin === 'agent') this.flushQueue(session);
+    if (this.queues[session]?.find(queueEntryBlocksLater)?.origin === 'agent') this.flushQueue(session);
   }
 
   private async flushAgentMessage(session: string, next: QueuedSubmission): Promise<void> {
-    const binding = this.agentMessages.get(next.id);
+    const { binding, sourceRefusal } = this.agentMessages.get(next.id) ?? {};
     if (!binding?.current()) {
       this.recoverAgentMessage(session, next.id, 'The original agent is no longer available.');
       await this.writeDrafts();
-      return;
-    }
-    const blocked = binding.refusal();
-    if (blocked) {
-      this.recoverAgentMessage(session, next.id, blocked);
-      await this.writeDrafts();
+      this.flushQueue(session);
       return;
     }
     const facts = this.guardedTargetFacts(session);
+    const blocked = binding.refusal() ?? sourceRefusal?.(facts);
+    if (blocked) {
+      this.recoverAgentMessage(session, next.id, blocked);
+      await this.writeDrafts();
+      this.flushQueue(session);
+      return;
+    }
     if (
       binding.idle() !== null ||
       (this.stateFor(session)?.asks?.length ?? 0) > 0 ||
@@ -9956,12 +10147,13 @@ export class PanelProvider implements vscode.Disposable {
         this.membershipOf(session) !== 'present' ||
         this.enumeratedAmbiguousIds?.has(session) ||
         facts.archived ||
+        sourceRefusal?.(facts) ||
         !state ||
         state.agent !== binding.agent ||
         state.clearing ||
         (state.asks?.length ?? 0) > 0 ||
         this.clearSettlements.has(session) ||
-        state.queued[0]?.id !== next.id ||
+        state.queued.find(queueEntryBlocksLater)?.id !== next.id ||
         !this.queueHandoffs.has(next.id) ||
         this.queuedEditReservations.has(next.id) ||
         facts.pendingSubmissions > 0 ||
@@ -10019,7 +10211,11 @@ export class PanelProvider implements vscode.Disposable {
     if (state.running || state.clearing || !state.queued.length || this.fastToggles?.has(session)) {
       return;
     }
-    const [next, ...rest] = state.queued;
+    const next = state.queued.find(queueEntryBlocksLater);
+    if (!next) {
+      this.pendingQueueDrains.delete(session);
+      return;
+    }
     if (!queueCanDrain(next) || this.queueHandoffs.has(next.id) || this.queuedEditReservations.has(next.id)) {
       return;
     }
@@ -10027,6 +10223,7 @@ export class PanelProvider implements vscode.Disposable {
       void this.flushAgentMessage(session, next).catch(() => {});
       return;
     }
+    const rest = state.queued.filter((entry) => entry !== next);
     const carried = commentsForQueuedSubmission(state, next, rest);
     let assets = [];
     try {

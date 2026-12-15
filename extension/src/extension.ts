@@ -150,6 +150,7 @@ import {
   GuardedSends,
   guardedChannelSend,
   agentMessageBinding,
+  createMessageOpening,
   guardedDeliveryPort,
   guardedFactsWithCompaction,
   guardedPanelPorts,
@@ -161,6 +162,7 @@ import {
   type GuardedStartContext,
 } from './sessionwrites';
 import { claudeConfigHome, codexHome } from './agentpaths';
+import { readClaudeWriters } from './claudewriters';
 import { ClaudePluginOffer, ClaudePluginSetup, pluginRunner, pluginSpawn, pluginTarget } from './claudeplugin';
 import {
   BundledTools,
@@ -3013,12 +3015,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     reportAnswer(answered);
     return answered;
   };
-  const hostedChild = (sessionId: string) =>
-    soleLiveChild(sessionId, !!panel.guardedTargetFacts(sessionId)?.current, (agent, id) => host.find(agent, id));
+  const hostedChild = (sessionId: string, facts = panel.guardedTargetFacts(sessionId)) =>
+    soleLiveChild(sessionId, !!facts?.current, (agent, id) => host.find(agent, id));
   const messageBinding = (child: AgentSession) =>
     agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
       compaction?.submitted(live, turnId, 'followup'),
     );
+  panel.messageOpening = createMessageOpening(guardedSends, host, {
+    key: existingHostKey,
+    plan: existingSessionPlan,
+    binding: messageBinding,
+    writers: (target, limitMs, signal) => {
+      const launch = launchFor('claude');
+      if (launch.problem) throw new Error(launch.problem);
+      return readClaudeWriters(launch, target.cwd, target.session, limitMs, undefined, processStarts, signal);
+    },
+  });
   const loops = new KeepaliveLoops(
     keepaliveHostPorts(
       {
@@ -3074,11 +3086,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           (...args) => panel.onSendPrompt?.(...args) ?? Promise.resolve({}),
         ).finally(() => panel.flushAgentQueue(request.params.sessionId ?? ''))
       : (() => {
-          const target = hostedChild(request.params.sessionId ?? '');
+          const session = request.params.sessionId ?? '';
+          const facts = panel.guardedTargetFacts(session);
+          const target = hostedChild(session, facts);
           return panel.sendAgentMessage(
             request,
             target.live === 'one' ? messageBinding(target.child) : null,
             target.live,
+            false,
+            facts,
           );
         })(),
   );

@@ -944,10 +944,19 @@ export function guardedSourceRevision(file: string): string | null {
 }
 
 // Canonical physical path and file identity remain stable across appends, but change on replacement.
-export function guardedSourceIdentity(source: Pick<SessionFile, 'file' | 'agent' | 'sessionId'>): string | null {
+export function guardedSourceIdentity(
+  source: Pick<SessionFile, 'file' | 'agent' | 'sessionId'>,
+  accepted?: SessionFile,
+): string | null {
   try {
-    const stat = revisionOf(fs.statSync(source.file, { bigint: true }));
-    if (!supportedFileIdentity(stat)) return null;
+    const entry = fs.statSync(source.file, { bigint: true });
+    const stat = revisionOf(entry);
+    if (
+      !entry.isFile() ||
+      !supportedFileIdentity(stat) ||
+      (accepted && (!supportedFileIdentity(accepted) || !sessionSourceAdmitted(accepted, stat)))
+    )
+      return null;
     return digest(
       JSON.stringify([source.agent, source.sessionId, fs.realpathSync.native(source.file), stat.dev, stat.ino]),
     );

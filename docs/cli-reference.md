@@ -213,7 +213,7 @@ The command exits 0 when it prints a result. Invalid arguments, window selection
 
 ## Follow-ups
 
-`send` requires exactly one native requester identity, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without `--observation` or `--answer-question`, ordinary delivery requires `agentMessageSend` capability and transmits `delivery: "auto"`. Older windows refuse before transmission. Explicit `--queue` or `-q` requires `agentMessageQueue` and omits `delivery`. Upgraded hosts preserve queue-only behavior for legacy requests that omit both `delivery` and `observation`.
+`send` requires exactly one native requester identity, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without `--observation` or `--answer-question`, ordinary delivery requires `agentMessageSend` capability and transmits `delivery: "auto"`. Older windows refuse before transmission. Explicit `--queue` or `-q` requires `agentMessageQueue` and omits `delivery`. Legacy requests that omit both `delivery` and `observation` use the same rules as `--queue`. They can deliver the first turn of an eligible closed session immediately.
 
 `--answer-question QUESTION_ID` selects an explicit reader answer instead of ordinary delivery. Copy one complete question ID from `arc session --json`. The prompt file supplies the exact reader answer, including free text outside offered options. This flag cannot combine with `--queue` or `--observation`. The window requires `agentQuestionAnswer`. [Named question answers](window-channel.md#named-question-answers) owns admission, native receipt, and queue handling.
 
@@ -227,7 +227,9 @@ Reader input makes observations stale by panel acceptance. This includes prompts
 
 Observed follow-up admission requires a ready, idle process without asks, queued prompts, pending submissions or controls, deferred self-compaction, or known background work. Missing or contradictory state refuses. Work absent from native reports and panel state remains invisible.
 
-Delivery uses the existing process in the owning window. It never resumes or forks another copy. Ordinary and queued sends distinguish ambiguous session IDs, unconfirmed targets, missing sessions, archives, session changes, and closed sessions. Observed ownership conflicts refuse both input forms. Unexplained source changes refuse observed follow-ups. Independent resumes outside that window remain possible.
+Ordinary and queued sends can open a closed session in the selected window. When the send starts the process and the agent receives the message as its first turn, the result includes `accepted`, `delivery: "turn"`, and `opened: true`. The first request costs more if the prompt cache expired. Observed follow-ups and named question answers use the original live process.
+
+Sends refuse ambiguous session IDs, unconfirmed targets, missing sessions, archives, and session changes. Opening also checks the recorded folder, workspace launch ownership, subagent status, other writers, and waiting reader work. [Window channel](window-channel.md#session-writes-and-read-acknowledgment) owns admission. Unexplained source changes refuse observed follow-ups.
 
 Results include `status`, `requestId`, `payloadSha256`, `nativeTurnId`, and `reason`. The [guide](cli.md#follow-ups) defines delivery statuses. After a definite refusal, use a fresh request ID for a new attempt. The CLI's 120-second timeout reports transport `unknown` while the bounded host attempt continues. An identical retained retry retrieves that attempt without writing again. A client timeout does not release its target reservation. Terminal host `unknown` blocks later sends until panel input reaches that session. Prompts, queue changes, answers, Stop, compaction, and clear remove the block. Setting picks invalidate observations but preserve the block.
 

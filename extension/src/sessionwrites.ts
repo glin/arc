@@ -2,6 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { LauncherRequest } from './view/launcher';
 import type { SessionListingRow } from './sessionreads';
 import type { GuardedAttempt, GuardedReceipt, PromptEntry } from './agentwire';
+import type { AgentHost, AgentName, AgentPlanSource, AgentSession } from './agenthost';
+import type { ClaudeWriters } from './claudewriters';
 import type { QuestionReply } from './codexreply';
 import { SESSION_NAME_LIMIT } from './sessionrename';
 import {
@@ -565,6 +567,7 @@ export interface GuardedChild {
   state(): {
     sessionId: string | null;
     exited: boolean;
+    ready?: boolean;
     lastError: string | null;
     commands: SlashSendTarget['commands'];
     skills: SlashSendTarget['skills'];
@@ -628,6 +631,7 @@ export interface GuardedSendResult {
   reason: string;
   queuedSubmissionId?: string | null;
   delivery?: 'turn' | 'steer' | 'live';
+  opened?: true;
 }
 
 // Activation-local binding to one existing child. Saved queues never retain this authority.
@@ -636,6 +640,7 @@ export interface AgentMessageBinding {
   readonly sessionId: string;
   current(): boolean;
   idle(): string | null;
+  opening?(): boolean;
   firstInput(): boolean;
   deliverFirst(text: string, beforeWrite: () => void): Promise<GuardedReceipt>;
   question?(id: string): QuestionReply | null;
@@ -654,6 +659,129 @@ export interface AgentMessageBinding {
 
 // A binding to a child that takes the target's send reservation, as every binding `agentMessageBinding` returns does.
 export type ReservingBinding = AgentMessageBinding & { reserve(): (() => void) | null };
+
+interface MessageTarget {
+  agent: AgentName;
+  session: string;
+  cwd: string;
+}
+
+export interface MessageOpening {
+  reserve(session: string): (() => void) | null;
+  refusal(session: string): string | null;
+  open(
+    target: MessageTarget,
+  ): Promise<{ refused: string } | { binding: AgentMessageBinding; opened: boolean; abandon(): void }>;
+}
+
+const CLAUDE_WRITER_LIMIT_MS = 10_000;
+const CLAUDE_WRITERS_UNAVAILABLE = 'Arc cannot check whether another process runs this session.';
+const CLAUDE_WRITER_HELD = 'Claude Code already runs this session in another window or terminal.';
+const MESSAGE_TARGET_CHANGED = 'The session is changing. Use a fresh request ID after the change ends.';
+
+export function createMessageOpening(
+  policy: Pick<GuardedSends<AgentSession>, 'reserve' | 'messageRefusal'>,
+  host: Pick<AgentHost, 'find' | 'withActivity' | 'withSessionActivity' | 'retireUnusedSession'>,
+  ports: {
+    key(agent: AgentName, session: string): string;
+    plan(agent: AgentName, session: string, cwd: string): AgentPlanSource;
+    binding(child: AgentSession): AgentMessageBinding;
+    writers: ReadClaudeWriters;
+  },
+): MessageOpening {
+  return {
+    reserve: (session) => policy.reserve(session),
+    refusal: (session) => policy.messageRefusal(session),
+    async open(target) {
+      const { agent, session, cwd } = target;
+      let existing = host.find(agent, session);
+      const started: { child?: AgentSession } = {};
+      const abandon = () => {
+        const child = started.child;
+        if (child && host.find(agent, session) === child) host.retireUnusedSession(child);
+      };
+      try {
+        if (agent === 'claude' && !existing) {
+          const writers = await boundedClaudeWriterRead(ports.writers, target, CLAUDE_WRITER_LIMIT_MS);
+          if (writers.kind === 'unknown') return { refused: CLAUDE_WRITERS_UNAVAILABLE };
+          existing = host.find(agent, session);
+          if (writers.pids.length && (writers.pids.length !== 1 || writers.pids[0] !== existing?.state().pid))
+            return { refused: CLAUDE_WRITER_HELD };
+        }
+        const bind = async (child: AgentSession) => {
+          const state = child.state();
+          if (child.agent !== agent || state.sessionId !== session)
+            throw new Error(
+              'The process now holds a different session. Use a fresh request ID for the session you want.',
+            );
+          if (agent === 'claude') await checkClaudeWriter({ ...target, cwd: state.cwd }, state.pid, ports.writers);
+          if (child.state().sessionId !== session || host.find(agent, session) !== child)
+            throw new Error(MESSAGE_TARGET_CHANGED);
+          return { binding: ports.binding(child), opened: started.child === child, abandon };
+        };
+        // An existing child can already be retiring. Reopening it would bypass the closed-session ownership check.
+        const result = existing
+          ? await host.withActivity(existing.key, bind)
+          : await host.withSessionActivity(
+              ports.key(agent, session),
+              ports.plan(agent, session, cwd),
+              bind,
+              (child) => {
+                started.child = child;
+              },
+            );
+        if (!result) throw new Error(MESSAGE_TARGET_CHANGED);
+        return result;
+      } catch (error) {
+        abandon();
+        return { refused: error instanceof Error ? error.message : 'Arc could not open the session.' };
+      }
+    },
+  };
+}
+
+type ReadClaudeWriters = (target: MessageTarget, limitMs: number, signal: AbortSignal) => Promise<ClaudeWriters>;
+
+async function boundedClaudeWriterRead(
+  read: ReadClaudeWriters,
+  target: MessageTarget,
+  limitMs: number,
+): Promise<ClaudeWriters> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ClaudeWriters>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ kind: 'unknown' });
+      stop.abort();
+    }, limitMs);
+  });
+  try {
+    return await Promise.race([read(target, limitMs, stop.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkClaudeWriter(
+  target: MessageTarget,
+  pid: number | undefined,
+  read: ReadClaudeWriters,
+): Promise<void> {
+  const deadline = performance.now() + CLAUDE_WRITER_LIMIT_MS;
+  for (;;) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error(CLAUDE_WRITERS_UNAVAILABLE);
+    const writers = await boundedClaudeWriterRead(read, target, remaining);
+    if (writers.kind === 'unknown' || performance.now() >= deadline) throw new Error(CLAUDE_WRITERS_UNAVAILABLE);
+    if (pid !== undefined && writers.pids.includes(pid)) {
+      if (writers.pids.some((writer) => writer !== pid)) throw new Error(CLAUDE_WRITER_HELD);
+      if (writers.pids.length === 1) return;
+      throw new Error(CLAUDE_WRITERS_UNAVAILABLE);
+    }
+    const wait = Math.min(100, deadline - performance.now());
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait));
+  }
+}
 
 // Delivery-mode port. The host supplies the live writer, the activity lease, and the input write.
 export interface GuardedDeliveryPort<C extends GuardedChild> {
@@ -1162,6 +1290,7 @@ export function agentMessageBinding<C extends GuardedWriter & { readyForFirstInp
     sessionId: session,
     current,
     idle: () => child.guardedIdle(),
+    opening: () => current() && child.state().ready === false,
     firstInput: () => child.readyForFirstInput(),
     deliverFirst: (text, beforeWrite) => deliver(text, beforeWrite, 'first'),
     question: (id) => host.guardedQuestion(child, id),
