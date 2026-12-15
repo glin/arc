@@ -211,7 +211,7 @@ export function LiveCard(props: {
                   props.sendToHost({ type: 'cancelCompaction', session: props.session, at: live.at });
                 },
               },
-              'Cancel',
+              'cancel',
             )
           : null,
         live.restoreControl
