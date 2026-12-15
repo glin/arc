@@ -12,7 +12,7 @@ When a launch specifies a Codex tier, Arc starts a temporary read-only app-serve
 
 | Value          | Claude                                                            | Codex                        |
 | -------------- | ----------------------------------------------------------------- | ---------------------------- |
-| `none`         | No user or project `CLAUDE.md`                                    | Refuses                      |
+| `none`         | No user or project instruction file                               | Refuses                      |
 | `project`      | The repository's files from its root down to the launch directory | Refuses                      |
 | `user,project` | The `project` files, and the user's `CLAUDE.md`                   | The default loading of Codex |
 
@@ -20,9 +20,11 @@ Every Claude value keeps the empty setting sources of a [read-only launch](agent
 
 This loader runs once at startup. Claude does not add the `CLAUDE.md` of a subdirectory or a rule with `paths:` when it reads a matching file. It skips an import outside the launch directory. The launch excludes the instruction files of directories that the caller adds with `--add-dir`. Outside a repository, `project` covers the launch directory only.
 
-The user's `CLAUDE.md` comes from `CLAUDE_CONFIG_DIR`, or `~/.claude`. Arc passes it with `--append-system-prompt-file`, so it enters the system prompt and Claude expands no imports in it.
+The user's `CLAUDE.md` comes from `CLAUDE_CONFIG_DIR`, or `~/.claude`. Arc passes it with `--append-system-prompt-file`, alone or in the joined file below, so it enters the system prompt and Claude expands no imports in it.
 
-The launch JSON adds `instructions` with the `mode` and the loaded `files`. Each Claude file has a `scope`, a `path`, and its size in `bytes`. Arc reads the list from the transcript, where Claude records it before the first model request. The user file that Arc passes comes from the launch itself. Managed files and auto memory appear in the list when Claude loads them. `files` is null when Claude records no list within 30 seconds, and for every Codex launch, because Codex records the combined text without paths.
+The added-directory loader reads no `AGENTS.md`. When no directory from the repository root to the launch directory holds a `CLAUDE.md` or `.claude/CLAUDE.md` other than the user's file, Arc reads the `AGENTS.md` of each of those directories itself, root first. It reads no other file name, no subdirectory file, and no `AGENTS.md` of a directory added with `--add-dir`. On a file system that ignores case, such as the Windows and macOS defaults, a file named `agents.md` also matches, and Arc reports its real path. Arc skips a file that is not a regular file, is empty, fails to read, is the user's file, or has a real path outside the repository root, or outside the launch directory when no repository applies. The launch continues without it. Claude keeps only one `--append-system-prompt-file`. With one source, Arc passes that file's own path, and Claude reads the file when the worker starts. With two or more sources, Arc writes their text to `instructions.md` in the launch folder of the [dispatch receipt store](data-sources.md#source-catalog) and passes that path. The text holds the user's file first in `user,project` mode, then each `AGENTS.md`, and each part starts with a `Contents of <path>:` line. The file stays as long as its launch folder. A failed write refuses the launch. Arc expands no `@` import and keeps HTML comments in this text.
+
+The launch JSON adds `instructions` with the `mode` and the loaded `files`. Each Claude file has a `scope`, a `path`, and its size in `bytes`. Arc reads the list from the transcript, where Claude records it before the first model request. Claude records no appended file, so the user file and the `AGENTS.md` files that Arc passes come from Arc's own selection. They name the files that Arc selected, and they do not prove that Claude read them. Managed files and auto memory appear in the list when Claude loads them. `files` is null when Claude records no list within 30 seconds, and for every Codex launch, because Codex records the combined text without paths.
 
 ## Link a launched session
 

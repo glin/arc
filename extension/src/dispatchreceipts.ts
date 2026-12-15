@@ -1094,8 +1094,11 @@ export class DispatchReceipts {
       ...reservationTime(launch, receipt),
     };
   }
+  // Joined instruction text becomes `instructions.md` in the launch folder, and the saved worker arguments pass it to
+  // Claude. The receipt holds its path and not its text.
   reserve(
     input: Omit<DispatchLaunch, 'launchId' | 'transport' | 'reservedAt'> & { transport?: DispatchLaunch['transport'] },
+    joinedInstructions?: string,
   ): DispatchLaunch {
     if (
       !/^[a-f0-9]{24}$/.test(input.origin) ||
@@ -1138,13 +1141,20 @@ export class DispatchReceipts {
     const launchId = this.newLaunchId();
     if (!DISPATCH_ID.test(launchId)) throw new Error('The launch identifier is invalid.');
     const directory = path.join(this.root, launchId);
+    const instructions = joinedInstructions === undefined ? null : path.join(directory, 'instructions.md');
+    if (instructions && !input.standalone) throw new Error('Joined instructions require a standalone launch.');
     const launch: DispatchLaunch = {
       ...input,
-      ...(input.standalone?.logAlias
+      ...(input.standalone
         ? {
             standalone: {
               ...input.standalone,
-              logAliasParent: identity(fs.realpathSync.native(path.dirname(input.standalone.logAlias))),
+              ...(instructions
+                ? { args: [...input.standalone.args, '--append-system-prompt-file', instructions] }
+                : {}),
+              ...(input.standalone.logAlias
+                ? { logAliasParent: identity(fs.realpathSync.native(path.dirname(input.standalone.logAlias))) }
+                : {}),
             },
           }
         : {}),
@@ -1177,6 +1187,19 @@ export class DispatchReceipts {
         : null,
     );
     fs.mkdirSync(directory, { mode: 0o700 });
+    if (instructions) {
+      try {
+        exclusive(instructions, joinedInstructions!);
+      } catch (error) {
+        // The empty launch folder stays, because no write removes a store entry. The partial file goes.
+        try {
+          fs.rmSync(instructions, { force: true });
+        } catch {
+          // The write error explains the refusal.
+        }
+        throw error;
+      }
+    }
     exclusive(path.join(directory, 'receipt.json'), receipt);
     const anchor: Anchor = {
       launchId,
@@ -1232,6 +1255,7 @@ export class DispatchReceipts {
       | 'native.log'
       | 'native-source.log'
       | 'native.md'
+      | 'instructions.md'
       | 'attend.sh'
       | 'output-owner.json'
       | 'capture.json'

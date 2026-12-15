@@ -94,6 +94,67 @@ function standaloneFixture(standalone: Partial<StandaloneOptions> = {}) {
   return { ...fx, standalone: launch };
 }
 
+function joinedFixture(joined?: string) {
+  const fx = fixture();
+  const launch = fx.receipts.reserve(
+    {
+      ...fx.launch,
+      transport: 'standalone',
+      standalone: settings(fx.home, { provider: 'claude', args: ['-p', '--add-dir', fx.home], logAlias: null }),
+    },
+    joined,
+  );
+  return { ...fx, standalone: launch, directory: path.join(fx.receipts.root, launch.launchId) };
+}
+
+test('a reservation with joined instructions saves them beside the receipt and passes their path', () => {
+  const { receipts, standalone, directory, home } = joinedFixture('Joined rule ✓.');
+  const file = receipts.artifact(standalone.launchId, 'instructions.md');
+  assert.equal(file, path.join(directory, 'instructions.md'));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Joined rule ✓.');
+  assert.deepEqual(receipts.launch(standalone.launchId).standalone!.args, [
+    '-p',
+    '--add-dir',
+    home,
+    '--append-system-prompt-file',
+    file,
+  ]);
+  assert.ok(!fs.readFileSync(path.join(directory, 'receipt.json'), 'utf8').includes('Joined rule'));
+});
+
+test('a reservation without joined instructions keeps its arguments and writes no instruction file', () => {
+  const { receipts, standalone, directory, home } = joinedFixture();
+  assert.deepEqual(receipts.launch(standalone.launchId).standalone!.args, ['-p', '--add-dir', home]);
+  assert.equal(fs.existsSync(path.join(directory, 'instructions.md')), false);
+});
+
+test('a joined instruction write that fails leaves no receipt', () => {
+  const fx = fixture();
+  const write = fs.writeFileSync;
+  vi.spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string, options: never) => {
+    if (!String(file).endsWith('instructions.md')) return write(file, data, options);
+    write(file, data.slice(0, 3), options);
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  }) as typeof fs.writeFileSync);
+  syncBuiltinESMExports();
+  const before = fs.readdirSync(fx.receipts.root).sort();
+  assert.throws(
+    () =>
+      fx.receipts.reserve(
+        {
+          ...fx.launch,
+          transport: 'standalone',
+          standalone: settings(fx.home, { provider: 'claude', logAlias: null }),
+        },
+        'Joined rule.',
+      ),
+    { code: 'ENOSPC' },
+  );
+  const added = fs.readdirSync(fx.receipts.root).filter((name) => !before.includes(name));
+  assert.equal(added.length, 1, 'no anchor names the launch');
+  assert.deepEqual(fs.readdirSync(path.join(fx.receipts.root, added[0])), []);
+});
+
 function relationshipFixture(
   parentProvider: 'claude' | 'codex' = 'codex',
   childProvider: 'claude' | 'codex' = 'codex',

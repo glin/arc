@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeEach, test, vi } from 'vitest';
 import { parseRun, runStandalone, runSupervisor } from '../src/run.ts';
+import { claudeInstructions } from '../src/instructions.ts';
 import {
   backgroundIdentity,
   bindBackgroundLaunch,
@@ -3565,6 +3566,280 @@ test.each(['recorded', 'empty', 'unrecorded', 'ended', 'ended early', 'malformed
     });
   },
 );
+
+// A Claude launch whose transcript records no instruction list, so the reported files come from Arc's selection.
+async function unlistedLaunch(args: string[], env: NodeJS.ProcessEnv, home: string) {
+  const receipts = new DispatchReceipts(home);
+  const reserved = vi.spyOn(receipts, 'reserve');
+  const child = new ChildProcess();
+  vi.spyOn(child, 'unref').mockImplementation(() => {});
+  vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+    const { cwd, sessionHint } = reserved.mock.results.at(-1)!.value.standalone!;
+    const file = path.join(env.ARC_PROJECTS_ROOT as string, projectSlug(cwd), `${sessionHint}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ attachment: { type: 'prompt_snapshot' } })}\n`);
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  });
+  const result = JSON.parse(await runStandalone(args, 'arc.cjs', { receipts, env }));
+  const launch: DispatchLaunch = reserved.mock.results.at(-1)!.value;
+  return { result, launch, receipts, args: launch.standalone!.args };
+}
+function agentsFixture() {
+  const fixture = instructionFixture();
+  fs.rmSync(path.join(fixture.repo, 'CLAUDE.md'));
+  const rootAgents = path.join(fixture.repo, 'AGENTS.md');
+  const folderAgents = path.join(fixture.cwd, 'AGENTS.md');
+  return { ...fixture, rootAgents, folderAgents };
+}
+const agentsPart = (file: string, text: string) => `Contents of ${file}:\n\n${text}`;
+const withoutSessionId = (args: string[]) => args.filter((_, index) => args[index - 1] !== '--session-id');
+
+test('a read-only Claude launch receives the AGENTS.md of each directory from the repository root to the launch directory', async () => {
+  const { home, rootAgents, folderAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents ✓.');
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const { result, launch, receipts, args } = await unlistedLaunch([...claude, '--instructions', 'project'], env, home);
+  const joined = receipts.artifact(launch.launchId, 'instructions.md');
+  assert.deepEqual(valuesAfter(args, '--append-system-prompt-file'), [joined]);
+  assert.equal(
+    fs.readFileSync(joined, 'utf8'),
+    `${agentsPart(rootAgents, 'Root agents ✓.')}\n\n${agentsPart(folderAgents, 'Folder agents.')}`,
+  );
+  assert.ok(!fs.readFileSync(path.join(path.dirname(joined), 'receipt.json'), 'utf8').includes('Root agents'));
+  assert.deepEqual(result.instructions, {
+    mode: 'project',
+    files: [
+      { scope: 'project', path: rootAgents, bytes: Buffer.byteLength('Root agents ✓.') },
+      { scope: 'project', path: folderAgents, bytes: Buffer.byteLength('Folder agents.') },
+    ],
+  });
+});
+
+test('a single AGENTS.md passes by its own path without a joined file', async () => {
+  const { home, rootAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  const { result, launch, receipts, args } = await unlistedLaunch([...claude, '--instructions', 'project'], env, home);
+  assert.deepEqual(valuesAfter(args, '--append-system-prompt-file'), [rootAgents]);
+  assert.equal(fs.existsSync(receipts.artifact(launch.launchId, 'instructions.md')), false);
+  assert.deepEqual(result.instructions.files, [{ scope: 'project', path: rootAgents, bytes: 12 }]);
+});
+
+test('user and project instructions join the user file first and then each AGENTS.md', async () => {
+  const { home, user, rootAgents, folderAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const { result, launch, receipts, args } = await unlistedLaunch(
+    [...claude, '--instructions', 'user,project'],
+    env,
+    home,
+  );
+  const joined = receipts.artifact(launch.launchId, 'instructions.md');
+  assert.deepEqual(valuesAfter(args, '--append-system-prompt-file'), [joined]);
+  assert.equal(
+    fs.readFileSync(joined, 'utf8'),
+    [
+      agentsPart(user, 'User rule ✓.'),
+      agentsPart(rootAgents, 'Root agents.'),
+      agentsPart(folderAgents, 'Folder agents.'),
+    ].join('\n\n'),
+  );
+  assert.deepEqual(
+    result.instructions.files.map((file: { scope: string; path: string }) => [file.scope, file.path]),
+    [
+      ['user', user],
+      ['project', rootAgents],
+      ['project', folderAgents],
+    ],
+  );
+});
+
+test.each(['Sub/CLAUDE.md', '.claude/CLAUDE.md'] as const)(
+  'a project %s leaves the launch arguments as they are without AGENTS.md',
+  async (layout) => {
+    const { home, repo, cwd, rootAgents, folderAgents, env, claude } = agentsFixture();
+    if (layout === 'Sub/CLAUDE.md') fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), 'Folder rule.');
+    else {
+      fs.mkdirSync(path.join(repo, '.claude'));
+      fs.writeFileSync(path.join(repo, '.claude', 'CLAUDE.md'), 'Root rule.');
+    }
+    for (const mode of ['project', 'user,project']) {
+      fs.writeFileSync(rootAgents, 'Root agents.');
+      fs.writeFileSync(folderAgents, 'Folder agents.');
+      const withAgents = await unlistedLaunch([...claude, '--instructions', mode], env, home);
+      fs.rmSync(rootAgents);
+      fs.rmSync(folderAgents);
+      const without = await unlistedLaunch([...claude, '--instructions', mode], env, home);
+      assert.deepEqual(withoutSessionId(withAgents.args), withoutSessionId(without.args), mode);
+      // A missing list with a project CLAUDE.md leaves the loaded files unknown.
+      assert.equal(without.result.instructions.files, null, mode);
+    }
+  },
+);
+
+function homeRepositoryFixture() {
+  const fixture = agentsFixture();
+  fs.rmSync(path.join(fixture.repo, '.git'));
+  fs.writeFileSync(path.join(fixture.home, '.git'), 'gitdir: elsewhere\n');
+  fs.mkdirSync(path.join(fixture.home, '.claude'));
+  const user = path.join(fixture.home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(user, 'Home rule.');
+  const env = { ...fixture.env, CLAUDE_CONFIG_DIR: '', HOME: fixture.home, USERPROFILE: fixture.home };
+  return { ...fixture, user, env };
+}
+
+test('a repository rooted at the home directory receives AGENTS.md beside the user file', () => {
+  const { user, folderAgents, env, claude } = homeRepositoryFixture();
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const project = parseRun([...claude, '--instructions', 'project'], env);
+  assert.deepEqual(valuesAfter(project.options.args, '--append-system-prompt-file'), [folderAgents]);
+  assert.equal(project.joinedInstructions, null);
+  const both = parseRun([...claude, '--instructions', 'user,project'], env);
+  assert.deepEqual(valuesAfter(both.options.args, '--append-system-prompt-file'), []);
+  assert.equal(
+    both.joinedInstructions,
+    `${agentsPart(user, 'Home rule.')}\n\n${agentsPart(folderAgents, 'Folder agents.')}`,
+  );
+});
+
+test('an AGENTS.md that is a hard link to the user file is not read', () => {
+  const { home, user, env, claude } = homeRepositoryFixture();
+  fs.linkSync(user, path.join(home, 'AGENTS.md'));
+  for (const mode of ['project', 'user,project']) {
+    const parsed = parseRun([...claude, '--instructions', mode], env);
+    assert.deepEqual(parsed.instructions!.claude!.agents, [], mode);
+    assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), mode === 'project' ? [] : [user]);
+    assert.equal(parsed.joinedInstructions, null, mode);
+  }
+});
+
+test('an AGENTS.md that fails to read is skipped and the others load', () => {
+  const { rootAgents, folderAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const read = fs.readFileSync;
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: never[]) => {
+    if (file === rootAgents) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    return read(file, ...rest);
+  }) as typeof fs.readFileSync);
+  const parsed = parseRun([...claude, '--instructions', 'project'], env);
+  assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), [folderAgents]);
+  assert.deepEqual(
+    parsed.instructions!.claude!.agents.map((file) => file.path),
+    [folderAgents],
+  );
+});
+
+test('a directory, an empty file and added directories give no AGENTS.md, and the launch proceeds', () => {
+  const { repo, extra, rootAgents, folderAgents, env, claude } = agentsFixture();
+  const inside = path.join(repo, 'Other');
+  fs.mkdirSync(inside);
+  fs.mkdirSync(folderAgents);
+  fs.writeFileSync(rootAgents, '');
+  fs.writeFileSync(path.join(extra, 'AGENTS.md'), 'Extra agents.');
+  fs.writeFileSync(path.join(inside, 'AGENTS.md'), 'Other agents.');
+  for (const mode of ['none', 'project']) {
+    const parsed = parseRun([...claude, '--add-dir', inside, '--instructions', mode], env);
+    assert.deepEqual(parsed.instructions!.claude!.agents, [], mode);
+    assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), [], mode);
+    assert.equal(parsed.joinedInstructions, null, mode);
+  }
+});
+
+test('instructions none passes no AGENTS.md', () => {
+  const { rootAgents, folderAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const parsed = parseRun([...claude, '--instructions', 'none'], env);
+  assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), []);
+  assert.equal(parsed.joinedInstructions, null);
+});
+
+test('an AGENTS.md linked to a file outside the repository is not read', () => {
+  const { extra, rootAgents, env, claude } = agentsFixture();
+  const outside = path.join(extra, 'outside.md');
+  fs.writeFileSync(outside, 'Outside agents.');
+  try {
+    fs.symlinkSync(outside, rootAgents, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    // A host that refuses file links gets a file whose real path resolves outside the repository.
+    fs.writeFileSync(rootAgents, 'Outside agents.');
+    const real = fs.realpathSync.native;
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike) =>
+      file === rootAgents ? outside : real(file)) as typeof fs.realpathSync.native);
+  }
+  const parsed = parseRun([...claude, '--instructions', 'project'], env);
+  assert.deepEqual(parsed.instructions!.claude!.agents, []);
+  assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), []);
+});
+
+// Resolves each path under the fixture by the case rule of the simulated platform, so every host gives one result.
+async function caseMapped(root: string, platform: NodeJS.Platform) {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const insensitive = platform !== 'linux';
+  const unmapped: string[] = [];
+  const map = (file: fs.PathLike | fs.PathOrFileDescriptor) => {
+    const relative = path.relative(root, String(file));
+    if (relative.startsWith('..') || path.isAbsolute(relative)) {
+      unmapped.push(String(file));
+      return String(file);
+    }
+    let current = root;
+    for (const part of relative.split(path.sep).filter(Boolean)) {
+      const name = actual
+        .readdirSync(current)
+        .find((entry) => (insensitive ? entry.toLowerCase() === part.toLowerCase() : entry === part));
+      if (name === undefined) throw Object.assign(new Error(`ENOENT: ${String(file)}`), { code: 'ENOENT' });
+      current = path.join(current, name);
+    }
+    return current;
+  };
+  vi.mocked(fs.statSync).mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) =>
+    actual.statSync(map(file), options)) as typeof fs.statSync);
+  const real = actual.realpathSync.native;
+  vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike) =>
+    real(map(file))) as typeof fs.realpathSync.native);
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: never) =>
+    actual.readFileSync(map(file), options)) as typeof fs.readFileSync);
+  return unmapped;
+}
+
+test.each([
+  ['win32', true],
+  ['darwin', true],
+  ['linux', false],
+] as const)('a lowercase agents.md on %s loads: %s', async (platform, loads) => {
+  const { home, cwd, env } = agentsFixture();
+  fs.writeFileSync(path.join(cwd, 'agents.md'), 'Folder agents.');
+  const unmapped = await caseMapped(home, platform);
+  const selected = claudeInstructions('project', cwd, [], env.CLAUDE_CONFIG_DIR);
+  assert.deepEqual(
+    selected.agents,
+    loads ? [{ scope: 'project', path: path.join(cwd, 'agents.md'), bytes: 14, text: 'Folder agents.' }] : [],
+  );
+  assert.deepEqual(unmapped, []);
+});
+
+test('a joined instruction file that fails to write refuses the launch and leaves no launch record', async () => {
+  const { home, rootAgents, folderAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  fs.writeFileSync(folderAgents, 'Folder agents.');
+  const receipts = new DispatchReceipts(home);
+  const write = fs.writeFileSync;
+  vi.spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string, options: never) => {
+    if (!String(file).endsWith('instructions.md')) return write(file, data, options);
+    write(file, data.slice(0, 5), options);
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  }) as typeof fs.writeFileSync);
+  await assert.rejects(runStandalone([...claude, '--instructions', 'project'], 'arc.cjs', { receipts, env }), {
+    code: 'ENOSPC',
+  });
+  const [folder, ...others] = fs.readdirSync(receipts.root);
+  assert.deepEqual(others, [], 'no anchor or receipt names the launch');
+  assert.deepEqual(fs.readdirSync(path.join(receipts.root, folder)), []);
+  assert.equal(vi.mocked(childProcess.spawn).mock.calls.length, 0);
+});
 
 test('standalone configured Codex npm shims retain native package environment', () => {
   const { home, args } = fixture();
