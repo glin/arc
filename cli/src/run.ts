@@ -23,7 +23,11 @@ import {
   type RequestedCacheLifetime,
 } from '../../extension/src/launchpolicy.ts';
 import { claudeLaunch, codexLaunch, type Machine } from '../../extension/src/composerview.ts';
-import { DispatchReceipts, type StandaloneOptions } from '../../extension/src/dispatchreceipts.ts';
+import {
+  APPEND_SYSTEM_PROMPT_FILE,
+  DispatchReceipts,
+  type StandaloneOptions,
+} from '../../extension/src/dispatchreceipts.ts';
 import { readCachedModels } from '../../extension/src/codexwire.ts';
 import { LAUNCH_ENV_NAMES, checkCodexServiceTier, childEnv, unstartable } from '../../extension/src/agenthost.ts';
 import {
@@ -256,7 +260,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
                   claudeReadOnlyMcp(policy!, cwd, selectedEnv),
                   instructions?.excludes,
                 ),
-                ...(appended && 'path' in appended ? ['--append-system-prompt-file', appended.path] : []),
+                ...(appended && 'path' in appended ? [APPEND_SYSTEM_PROMPT_FILE, appended.path] : []),
                 '--output-format',
                 'json',
                 '--session-id',

@@ -3712,6 +3712,76 @@ test('an AGENTS.md that is a hard link to the user file is not read', () => {
     assert.equal(parsed.joinedInstructions, null, mode);
   }
 });
+// Gives each named path an inode on device 7, so the files compare by these numbers alone.
+async function injectInodes(inodes: Map<string, bigint>) {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  vi.mocked(fs.statSync).mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const stat = actual.statSync(file, options);
+    const ino = inodes.get(String(file));
+    if (ino === undefined || !stat) return stat;
+    return Object.assign(stat, options?.bigint ? { dev: 7n, ino } : { dev: 7, ino: Number(ino) });
+  }) as typeof fs.statSync);
+}
+
+test('an AGENTS.md whose inode differs from the user file only past number precision loads', async () => {
+  const { user, cwd, rootAgents, env } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  const [userInode, agentsInode] = [2n ** 60n, 2n ** 60n + 1n];
+  assert.equal(Number(userInode), Number(agentsInode));
+  await injectInodes(
+    new Map([
+      [user, userInode],
+      [rootAgents, agentsInode],
+    ]),
+  );
+  const selected = claudeInstructions('user,project', cwd, [], env.CLAUDE_CONFIG_DIR);
+  assert.deepEqual(
+    selected.agents.map((file) => file.path),
+    [rootAgents],
+  );
+});
+
+test('a hard-linked AGENTS.md stays out when a later lookup of the user file fails', async () => {
+  const { home, user, cwd } = homeRepositoryFixture();
+  fs.linkSync(user, path.join(home, 'AGENTS.md'));
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  let lookups = 0;
+  vi.mocked(fs.statSync).mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+    if (String(file) === user && lookups++ > 0) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    return actual.statSync(file, options);
+  }) as typeof fs.statSync);
+  const selected = claudeInstructions('user,project', cwd, [], path.dirname(user));
+  assert.equal(selected.userFile?.path, user);
+  assert.deepEqual(selected.agents, []);
+});
+
+test.each(['CLAUDE.md', '.claude/CLAUDE.md'] as const)(
+  'a directory named %s in the launch directory leaves AGENTS.md loading',
+  (name) => {
+    const { cwd, rootAgents, env, claude } = agentsFixture();
+    fs.writeFileSync(rootAgents, 'Root agents.');
+    fs.mkdirSync(path.join(cwd, name), { recursive: true });
+    const parsed = parseRun([...claude, '--instructions', 'project'], env);
+    assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), [rootAgents]);
+  },
+);
+
+test('a user file that fails to read after selection refuses the launch before its reservation', async () => {
+  const { home, user, rootAgents, env, claude } = agentsFixture();
+  fs.writeFileSync(rootAgents, 'Root agents.');
+  const receipts = new DispatchReceipts(home);
+  const reserved = vi.spyOn(receipts, 'reserve');
+  const read = fs.readFileSync;
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: never[]) => {
+    if (file === user) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return read(file, ...rest);
+  }) as typeof fs.readFileSync);
+  await assert.rejects(runStandalone([...claude, '--instructions', 'user,project'], 'arc.cjs', { receipts, env }), {
+    message: `The user instruction file is unreadable: ${user}`,
+  });
+  assert.equal(reserved.mock.calls.length, 0);
+  assert.equal(vi.mocked(childProcess.spawn).mock.calls.length, 0);
+});
 
 test('an AGENTS.md that fails to read is skipped and the others load', () => {
   const { rootAgents, folderAgents, env, claude } = agentsFixture();
@@ -3738,12 +3808,19 @@ test('a directory, an empty file and added directories give no AGENTS.md, and th
   fs.writeFileSync(rootAgents, '');
   fs.writeFileSync(path.join(extra, 'AGENTS.md'), 'Extra agents.');
   fs.writeFileSync(path.join(inside, 'AGENTS.md'), 'Other agents.');
+  const read = fs.readFileSync;
+  const reads: string[] = [];
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: never[]) => {
+    reads.push(String(file));
+    return read(file, ...rest);
+  }) as typeof fs.readFileSync);
   for (const mode of ['none', 'project']) {
     const parsed = parseRun([...claude, '--add-dir', inside, '--instructions', mode], env);
     assert.deepEqual(parsed.instructions!.claude!.agents, [], mode);
     assert.deepEqual(valuesAfter(parsed.options.args, '--append-system-prompt-file'), [], mode);
     assert.equal(parsed.joinedInstructions, null, mode);
   }
+  assert.ok(!reads.includes(folderAgents), 'Arc never reads the directory named AGENTS.md');
 });
 
 test('instructions none passes no AGENTS.md', () => {
@@ -3826,9 +3903,16 @@ test('a joined instruction file that fails to write refuses the launch and leave
   fs.writeFileSync(rootAgents, 'Root agents.');
   fs.writeFileSync(folderAgents, 'Folder agents.');
   const receipts = new DispatchReceipts(home);
+  const open = fs.openSync;
   const write = fs.writeFileSync;
+  const opened = new Set<number>();
+  vi.spyOn(fs, 'openSync').mockImplementation(((file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    const fd = open(file, flags, mode);
+    if (String(file).endsWith('instructions.md')) opened.add(fd);
+    return fd;
+  }) as typeof fs.openSync);
   vi.spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string, options: never) => {
-    if (!String(file).endsWith('instructions.md')) return write(file, data, options);
+    if (typeof file !== 'number' || !opened.has(file)) return write(file, data, options);
     write(file, data.slice(0, 5), options);
     throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
   }) as typeof fs.writeFileSync);

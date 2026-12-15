@@ -23,6 +23,9 @@ const DIRECTORY_LOADER_ENV = 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD';
 const DISABLE_ENV = 'CLAUDE_CODE_DISABLE_CLAUDE_MDS';
 const TRANSCRIPT_BYTES = 16 * 1024 * 1024;
 
+const unreadableUserFile = (file: string, cause: unknown) =>
+  new Error(`The user instruction file is unreadable: ${file}`, { cause });
+
 export function instructionRefusal(mode: string, provider: 'claude' | 'codex', readOnly: boolean): string | null {
   if (!(INSTRUCTION_MODES as readonly string[]).includes(mode))
     return 'Choose --instructions none, project, or user,project.';
@@ -51,15 +54,14 @@ export function claudeInstructions(
   let userFile: InstructionFile | null = null;
   // The user file never loads as a project file, including when the repository root is the home directory.
   const excluded = [user];
+  let userIdentity: fs.BigIntStats | null = null;
   try {
     excluded.push(fs.realpathSync.native(user));
-    const bytes = fs.statSync(user).size;
+    userIdentity = fs.statSync(user, { bigint: true });
+    const bytes = Number(userIdentity.size);
     if (mode === 'user,project' && bytes) userFile = { scope: 'user', path: user, bytes };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-      throw new Error(`The user instruction file is unreadable: ${user}`, {
-        cause: error,
-      });
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw unreadableUserFile(user, error);
   }
   const extra = extraDirs.filter(
     (dir) => !dirs.some((loaded) => path.relative(loaded, fs.realpathSync.native(dir)) === ''),
@@ -71,13 +73,13 @@ export function claudeInstructions(
     excludes: [...new Set([...excluded.map(literalGlob), ...rules])],
     userPath: user,
     userFile,
-    agents: hasProjectClaudeFile(dirs, user) ? [] : agentsFiles(dirs, root, user),
+    agents: hasProjectClaudeFile(dirs, user) ? [] : agentsFiles(dirs, root, userIdentity),
   };
 }
 
 const statOrNull = (file: string) => {
   try {
-    return fs.statSync(file);
+    return fs.statSync(file, { bigint: true });
   } catch {
     return null;
   }
@@ -102,9 +104,9 @@ export function hasProjectClaudeFile(dirs: readonly string[], userPath: string):
 }
 
 // Each directory's AGENTS.md, root first. A file that is not a regular file, is empty, fails to read, resolves
-// outside the root, or is the user file is skipped.
-function agentsFiles(dirs: readonly string[], root: string, userPath: string): ClaudeInstructions['agents'] {
-  const user = statOrNull(userPath);
+// outside the root, or is the user file is skipped. Device and inode numbers compare as bigints, because two
+// distinct inodes can round to one number.
+function agentsFiles(dirs: readonly string[], root: string, user: fs.BigIntStats | null): ClaudeInstructions['agents'] {
   const files: ClaudeInstructions['agents'] = [];
   for (const dir of dirs) {
     const file = path.join(dir, 'AGENTS.md');
@@ -136,7 +138,7 @@ export function appendedInstructions(selected: ClaudeInstructions): { path: stri
     try {
       return { path: source.path, text: fs.readFileSync(source.path, 'utf8') };
     } catch (error) {
-      throw new Error(`The user instruction file is unreadable: ${source.path}`, { cause: error });
+      throw unreadableUserFile(source.path, error);
     }
   });
   return { joined: parts.map((part) => `Contents of ${part.path}:\n\n${part.text}`).join('\n\n') };
