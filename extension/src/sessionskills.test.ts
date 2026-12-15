@@ -11,7 +11,7 @@ import {
   claudeNativeSkillSettings,
   claudeNativeSkillSettingsRefusal,
   claudeSkillHome,
-  codexRawSkills,
+  codexSkillListing,
   codexSkillConfiguration,
   canonicalSessionSkillInput,
   listSessionSkillInput,
@@ -954,13 +954,21 @@ test('Codex admission keeps raw duplicate identities and configured disabled pat
   const listing = {
     data: [{ cwd, errors: [], skills: [skill, { ...skill, path: path.resolve('personal/SKILL.md'), enabled: false }] }],
   };
-  assert.equal(codexRawSkills(listing, cwd).length, 2);
+  assert.deepEqual(codexSkillListing(listing, cwd), { skills: listing.data[0].skills, unreadablePaths: [] });
   for (const invalid of [
     { data: [] },
     { data: [listing.data[0], listing.data[0]] },
+    { data: [{ ...listing.data[0], errors: {} }] },
     { data: [{ ...listing.data[0], errors: ['unreadable'] }] },
+    { data: [{ ...listing.data[0], errors: [null] }] },
+    { data: [{ ...listing.data[0], errors: [{}] }] },
+    { data: [{ ...listing.data[0], errors: [{ message: 'Unreadable skill' }] }] },
+    { data: [{ ...listing.data[0], errors: [{ path: '', message: 'Unreadable skill' }] }] },
+    { data: [{ ...listing.data[0], errors: [{ path: 7, message: 'Unreadable skill' }] }] },
+    { data: [{ ...listing.data[0], errors: [{ path: skill.path }] }] },
+    { data: [{ ...listing.data[0], errors: [{ path: skill.path, message: 7 }] }] },
   ])
-    assert.throws(() => codexRawSkills(invalid, cwd));
+    assert.throws(() => codexSkillListing(invalid, cwd), JSON.stringify(invalid));
   const config = {
     config: {},
     origins: {},
@@ -1041,9 +1049,9 @@ test.each(['win32', 'darwin', 'linux'] as const)(
         },
       ],
     };
-    assert.equal(codexRawSkills(raw, cwd, platform)[0].path, selected);
+    assert.equal(codexSkillListing(raw, cwd, platform).skills[0].path, selected);
     assert.throws(() =>
-      codexRawSkills(
+      codexSkillListing(
         { data: [{ ...raw.data[0], skills: [{ ...raw.data[0].skills[0], path: 'relative/SKILL.md' }] }] },
         cwd,
         platform,

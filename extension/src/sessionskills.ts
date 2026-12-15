@@ -29,13 +29,14 @@ export interface SessionSkillSelection {
 export type SessionComponent = 'skill' | 'hooks';
 
 // `launch` records the check before Arc starts the child. `running` records a later check by the running child.
-// `error` is Arc's own text. Provider replies supply only `method` and `code`, never their message.
+// For a failed provider request, Arc records its own `error` text, the `method`, and any returned `code`.
+// A successful skill listing can supply a file path in `check`. Arc never records the provider's message.
 export interface SessionComponentsWithheld {
   provider: 'claude' | 'codex';
   stage: 'launch' | 'running';
   withheld: Partial<Record<SessionComponent, string>>;
   error?: string;
-  // The settings or plugin catalog check that refused.
+  // The check that refused, or the path of an unreadable skill file.
   check?: string;
   // The provider request that failed, and its JSON-RPC error code.
   method?: string;
@@ -779,14 +780,23 @@ export interface NativeSkill {
   description: string;
 }
 
-export function codexRawSkills(value: unknown, cwd: string, platform = process.platform): NativeSkill[] {
+export function codexSkillListing(
+  value: unknown,
+  cwd: string,
+  platform = process.platform,
+): { skills: NativeSkill[]; unreadablePaths: string[] } {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   if (!skillObject(value) || !Array.isArray(value.data)) throw new Error('Codex returned an unreadable skill list.');
   const groups = value.data.filter((group) => skillObject(group) && group.cwd === cwd);
   if (groups.length !== 1) throw new Error('Codex returned no unique skill list for this folder.');
   const group = groups[0];
-  if (!Array.isArray(group.errors) || group.errors.length || !Array.isArray(group.skills))
+  if (!Array.isArray(group.errors) || !Array.isArray(group.skills))
     throw new Error('Codex could not read its skill list.');
+  const unreadablePaths = group.errors.map((error: unknown) => {
+    if (!skillObject(error) || typeof error.path !== 'string' || !error.path || typeof error.message !== 'string')
+      throw new Error('Codex returned an incomplete skill file error.');
+    return error.path;
+  });
   for (const skill of group.skills)
     if (
       !skillObject(skill) ||
@@ -800,7 +810,7 @@ export function codexRawSkills(value: unknown, cwd: string, platform = process.p
       (skill.pluginId !== undefined && skill.pluginId !== null && typeof skill.pluginId !== 'string')
     )
       throw new Error('Codex returned an incomplete skill definition.');
-  return group.skills as NativeSkill[];
+  return { skills: group.skills as NativeSkill[], unreadablePaths };
 }
 
 // Configured disabled definitions remain authoritative even outside the active discovery roots.

@@ -10,10 +10,9 @@ import { canonicalToolPath } from './toolownership';
 import { CODEX_COMMANDS } from './domain/codex-commands';
 import { usageAccountKey, usageIdentityHash } from './usageaccount';
 import {
-  codexRawSkills,
   codexSkillConfigurationRefusal,
+  codexSkillListing,
   reportWithheld,
-  type NativeSkill,
   type SessionComponentsWithheld,
   type SessionSkillRelease,
 } from './sessionskills';
@@ -704,15 +703,8 @@ export class CodexWire {
       if (performance.now() >= deadline) throw new NoAnswer('Codex did not finish loading its skills in time.');
       return result;
     };
-    const listing = async () => {
-      const result = await optionalRequest('skills/list', { cwds: [this.cwd], forceReload: true });
-      codexRawSkills(result, this.cwd);
-      return result;
-    };
     const selected = this.sessionSkills!;
-    const matches = (skills: NativeSkill[]) => skills.filter((skill) => skill.name.toLowerCase() === 'arc-sessions');
-    const exact = (skill: NativeSkill) =>
-      canonicalToolPath(skill.path) === canonicalToolPath(selected.release.codexDefinition);
+    const exact = (path: string) => canonicalToolPath(path) === canonicalToolPath(selected.release.codexDefinition);
     type Refusal = { reason: string; check?: string };
     // Returns the reason the settings refuse the skill, or nothing when they admit it.
     const settings = async (): Promise<Refusal | undefined> => {
@@ -749,6 +741,15 @@ export class CodexWire {
         ...failed,
       });
     };
+    const listing = async () => {
+      const result = await optionalRequest('skills/list', { cwds: [this.cwd], forceReload: true });
+      const { skills, unreadablePaths } = codexSkillListing(result, this.cwd);
+      const matches = skills.filter((skill) => skill.name.toLowerCase() === 'arc-sessions');
+      this.optionalNativeExact =
+        !this.optionalRootsAttempted && matches.some((skill) => exact(skill.path) && skill.enabled);
+      for (const check of unreadablePaths) withheld({ reason: 'unreadable-skill', check });
+      return { result, matches, unreadable: unreadablePaths.length > 0 };
+    };
     const withdraw = async (deadlineMs?: number) => {
       if (!this.optionalRoots) return;
       const method = 'skills/extraRoots/set';
@@ -761,18 +762,19 @@ export class CodexWire {
       this.optionalRoots = false;
       this.optionalRootsAcknowledged = false;
     };
+    const withdrawAndList = async () => {
+      await withdraw();
+      return (await listing()).result;
+    };
     try {
-      let result = await listing();
-      let raw = codexRawSkills(result, this.cwd);
-      this.optionalNativeExact =
-        !this.optionalRootsAttempted && matches(raw).some((skill) => exact(skill) && skill.enabled);
-      const conflicts = matches(raw).some((skill) => !this.optionalRoots || !exact(skill) || !skill.enabled);
+      const initial = await listing();
+      if (initial.unreadable) return this.optionalRoots ? await withdrawAndList() : initial.result;
+      const conflicts = initial.matches.some((skill) => !this.optionalRoots || !exact(skill.path) || !skill.enabled);
       const refused = conflicts ? { reason: 'conflicting-skill' } : await settings();
       if (refused) {
         // A preserved native link to the exact definition still supplies the skill.
         if (!this.optionalNativeExact) withheld(refused);
-        await withdraw();
-        return this.optionalRoots ? result : await listing();
+        return await withdrawAndList();
       }
       if (!this.optionalRoots) {
         // A registration that the spent budget keeps from leaving Arc leaves no root to remove.
@@ -801,23 +803,22 @@ export class CodexWire {
         if (Object.keys(response).length) throw new Error('Codex did not confirm the Arc session skill.');
         this.optionalRootsAcknowledged = true;
       }
-      result = await listing();
-      raw = codexRawSkills(result, this.cwd);
-      const supplied = matches(raw);
+      const current = await listing();
+      if (current.unreadable) return await withdrawAndList();
+      const supplied = current.matches;
       const missing =
         supplied.length > 1
           ? { reason: 'conflicting-skill' }
-          : supplied.length !== 1 || !exact(supplied[0]) || !supplied[0].enabled
+          : supplied.length !== 1 || !exact(supplied[0].path) || !supplied[0].enabled
             ? { reason: 'skill-not-supplied' }
             : await settings();
       if (missing) {
         withheld(missing);
-        await withdraw();
-        return await listing();
+        return await withdrawAndList();
       }
       this.optionalAdmitted = true;
       this.withheldReasons.clear();
-      return result;
+      return current.result;
     } catch (error) {
       if (error instanceof RequestRefused && error.code === -32601 && !this.optionalRoots) {
         this.optionalUnsupported = true;
