@@ -735,7 +735,8 @@ async function hostCoverage(
         }
         for (const fn of script.functions) {
           const body = raw.slice(fn.ranges[0].startOffset, fn.ranges[0].endOffset);
-          if (/^\(\) => \{ try \{ return [\w$]+ \} catch \{\} \}$/.test(body)) continue;
+          if (/^\(\) => \{ try \{ return (?:[\w$]+|__vite_ssr_import_\d+__\.[\w$]+) \} catch \{\} \}$/.test(body))
+            continue;
           const key = names.get(fn.ranges[0].startOffset)!;
           functions.set(key, (functions.get(key) ?? 0) + fn.ranges.reduce((sum, range) => sum + range.count, 0));
         }
