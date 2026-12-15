@@ -636,6 +636,8 @@ export interface AgentMessageBinding {
   readonly sessionId: string;
   current(): boolean;
   idle(): string | null;
+  firstInput(): boolean;
+  deliverFirst(text: string, beforeWrite: () => void): Promise<GuardedReceipt>;
   question?(id: string): QuestionReply | null;
   questionIdle?(id: string): string | null;
   deliverAnswer?(id: string, text: string, beforeWrite: () => void): Promise<GuardedReceipt>;
@@ -1125,7 +1127,7 @@ export interface GuardedWriter extends GuardedChild {
   ): GuardedAttempt;
 }
 
-export function agentMessageBinding<C extends GuardedWriter>(
+export function agentMessageBinding<C extends GuardedWriter & { readyForFirstInput(): boolean; untouched(): boolean }>(
   policy: GuardedSends<C>,
   child: C,
   host: {
@@ -1160,37 +1162,39 @@ export function agentMessageBinding<C extends GuardedWriter>(
     sessionId: session,
     current,
     idle: () => child.guardedIdle(),
+    firstInput: () => child.readyForFirstInput(),
+    deliverFirst: (text, beforeWrite) => deliver(text, beforeWrite, 'first'),
     question: (id) => host.guardedQuestion(child, id),
     questionIdle: (id) => child.guardedIdle(id),
-    deliverAnswer: (id, text, beforeWrite) => deliver(text, beforeWrite, false, id),
+    deliverAnswer: (id, text, beforeWrite) => deliver(text, beforeWrite, 'idle', id),
     refusal,
     sendTarget: () => slashSendTarget(child),
     invalidate: () => policy.invalidate(session),
     reserve: () => policy.reserve(session),
     liveReason: () => (child.guardedLiveReason ? child.guardedLiveReason() : 'This agent cannot receive live input.'),
     pendingControl: (queueDrain = 0) => (policy.facts?.(session)?.pendingControls ?? 0) > queueDrain,
-    deliverLive: (text, beforeWrite) => deliver(text, beforeWrite, true),
-    deliver: (text, beforeWrite) => deliver(text, beforeWrite, false),
+    deliverLive: (text, beforeWrite) => deliver(text, beforeWrite, 'live'),
+    deliver: (text, beforeWrite) => deliver(text, beforeWrite, 'idle'),
   };
   async function deliver(
     text: string,
     beforeWrite: () => void,
-    liveInput: boolean,
+    mode: 'idle' | 'first' | 'live',
     questionId?: string,
   ): Promise<GuardedReceipt> {
+    const eligible = () =>
+      mode === 'first'
+        ? child.readyForFirstInput()
+        : mode === 'live'
+          ? child.guardedLiveReason?.() === null
+          : child.guardedIdle(questionId) === null;
     const question = questionId ? host.guardedQuestion(child, questionId) : null;
     const ends = child.guardedTurnEnds();
     let receipt: GuardedReceipt;
     let attempt: GuardedAttempt | null = null;
     try {
       receipt = (await host.withActivity(child.key, async (live) => {
-        if (
-          live !== child ||
-          !current() ||
-          refusal() ||
-          (liveInput ? child.guardedLiveReason?.() !== null : child.guardedIdle(questionId) !== null) ||
-          (questionId && !question)
-        )
+        if (live !== child || !current() || refusal() || !eligible() || (questionId && !question))
           return {
             outcome: 'refused' as const,
             nativeTurnId: null,
@@ -1200,7 +1204,7 @@ export function agentMessageBinding<C extends GuardedWriter>(
         const write = questionId
           ? (text: string, uuid: string, submitted?: (turn: number) => void, before?: () => void) =>
               host.guardedAnswer(child, questionId, text, uuid, submitted, before)
-          : liveInput
+          : mode === 'live'
             ? child.guardedLive!.bind(child)
             : child.guardedPrompt.bind(child);
         attempt = write(
@@ -1208,7 +1212,13 @@ export function agentMessageBinding<C extends GuardedWriter>(
           clientUuid(),
           (turnId) => submitted?.(child, turnId),
           () => {
-            if (!current() || refusal()) throw new Error('The original agent no longer owns this message.');
+            const blocked = refusal();
+            if (!current() || blocked)
+              throw new Error(
+                mode === 'first' && blocked ? blocked : 'The original agent no longer owns this message.',
+              );
+            if (mode === 'first' && !child.untouched())
+              throw new Error('The session received other input before this message was sent.');
             if (
               questionId &&
               (child.guardedTurnEnds() !== ends ||
