@@ -27,6 +27,7 @@ import { DispatchReceipts, type StandaloneOptions } from '../../extension/src/di
 import { readCachedModels } from '../../extension/src/codexwire.ts';
 import { LAUNCH_ENV_NAMES, checkCodexServiceTier, childEnv, unstartable } from '../../extension/src/agenthost.ts';
 import {
+  appendedInstructions,
   applyClaudeInstructionEnv,
   claudeInstructions,
   instructionRefusal,
@@ -180,6 +181,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
             path.join(context[platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), '.claude'),
         )
       : null;
+  const appended = instructions && appendedInstructions(instructions);
   const prompt = readPromptFile(required('--prompt-file'));
   if (!prompt.trim()) throw new Error('Supply a nonempty prompt.');
   const permission = values.get('--permissions') ?? '';
@@ -254,7 +256,7 @@ export function parseRun(args: string[], env = process.env, platform = process.p
                   claudeReadOnlyMcp(policy!, cwd, selectedEnv),
                   instructions?.excludes,
                 ),
-                ...(instructions?.userFile ? ['--append-system-prompt-file', instructions.userFile.path] : []),
+                ...(appended && 'path' in appended ? ['--append-system-prompt-file', appended.path] : []),
                 '--output-format',
                 'json',
                 '--session-id',
@@ -337,6 +339,8 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     arcDispatch: flags.has('--arc-dispatch'),
     env: launchEnv,
     instructions: instructionMode === undefined ? null : { mode: instructionMode, claude: instructions },
+    // Several instruction sources join into one file in the launch folder, which the reservation creates.
+    joinedInstructions: appended && 'joined' in appended ? appended.joined : null,
   };
 }
 
@@ -379,16 +383,19 @@ export async function runStandalone(
       { signal: runtime.signal },
     );
   }
-  const launch = receipts.reserve({
-    origin: randomBytes(12).toString('hex'),
-    requester,
-    policy: parsed.policy,
-    promptSha256: payloadSha256(parsed.prompt),
-    completion: parsed.completion,
-    alias: parsed.alias,
-    transport: 'standalone',
-    standalone: parsed.options,
-  });
+  const launch = receipts.reserve(
+    {
+      origin: randomBytes(12).toString('hex'),
+      requester,
+      policy: parsed.policy,
+      promptSha256: payloadSha256(parsed.prompt),
+      completion: parsed.completion,
+      alias: parsed.alias,
+      transport: 'standalone',
+      standalone: parsed.options,
+    },
+    parsed.joinedInstructions ?? undefined,
+  );
   receipts.input(launch.launchId, parsed.prompt);
   const superviseArgs = [
     platform === 'win32' ? entry.replaceAll('\\', '/') : entry,
