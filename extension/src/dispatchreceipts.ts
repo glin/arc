@@ -70,6 +70,11 @@ export interface DispatchLaunch {
   // birth time instead.
   reservedAt?: number;
 }
+// Claude keeps only the last instance of this flag.
+export const APPEND_SYSTEM_PROMPT_FILE = '--append-system-prompt-file';
+type ReservationInput = Omit<DispatchLaunch, 'launchId' | 'transport' | 'reservedAt'> & {
+  transport?: DispatchLaunch['transport'];
+};
 export interface StandaloneOptions {
   provider: 'claude' | 'codex';
   command: string;
@@ -1095,11 +1100,10 @@ export class DispatchReceipts {
     };
   }
   // Joined instruction text becomes `instructions.md` in the launch folder, and the saved worker arguments pass it to
-  // Claude. The receipt holds its path and not its text.
-  reserve(
-    input: Omit<DispatchLaunch, 'launchId' | 'transport' | 'reservedAt'> & { transport?: DispatchLaunch['transport'] },
-    joinedInstructions?: string,
-  ): DispatchLaunch {
+  // Claude. The receipt holds its path and not its text. Only a standalone launch takes joined text.
+  reserve(input: ReservationInput & { standalone: StandaloneOptions }, joinedInstructions?: string): DispatchLaunch;
+  reserve(input: ReservationInput): DispatchLaunch;
+  reserve(input: ReservationInput, joinedInstructions?: string): DispatchLaunch {
     if (
       !/^[a-f0-9]{24}$/.test(input.origin) ||
       !TOKEN.test(input.promptSha256) ||
@@ -1141,8 +1145,10 @@ export class DispatchReceipts {
     const launchId = this.newLaunchId();
     if (!DISPATCH_ID.test(launchId)) throw new Error('The launch identifier is invalid.');
     const directory = path.join(this.root, launchId);
-    const instructions = joinedInstructions === undefined ? null : path.join(directory, 'instructions.md');
-    if (instructions && !input.standalone) throw new Error('Joined instructions require a standalone launch.');
+    const instructions =
+      input.standalone && joinedInstructions !== undefined
+        ? { file: path.join(directory, 'instructions.md'), text: joinedInstructions }
+        : null;
     const launch: DispatchLaunch = {
       ...input,
       ...(input.standalone
@@ -1150,7 +1156,7 @@ export class DispatchReceipts {
             standalone: {
               ...input.standalone,
               ...(instructions
-                ? { args: [...input.standalone.args, '--append-system-prompt-file', instructions] }
+                ? { args: [...input.standalone.args, APPEND_SYSTEM_PROMPT_FILE, instructions.file] }
                 : {}),
               ...(input.standalone.logAlias
                 ? { logAliasParent: identity(fs.realpathSync.native(path.dirname(input.standalone.logAlias))) }
@@ -1188,17 +1194,22 @@ export class DispatchReceipts {
     );
     fs.mkdirSync(directory, { mode: 0o700 });
     if (instructions) {
+      safePath(directory);
+      const fd = fs.openSync(instructions.file, 'wx', 0o600);
       try {
-        exclusive(instructions, joinedInstructions!);
+        fs.writeFileSync(fd, instructions.text, 'utf8');
       } catch (error) {
-        // The empty launch folder stays, because no write removes a store entry. The partial file goes.
+        // The empty launch folder stays, because no write removes a store entry. The partial file that this call
+        // created goes.
         try {
-          fs.rmSync(instructions, { force: true });
+          fs.closeSync(fd);
+          fs.rmSync(instructions.file, { force: true });
         } catch {
-          // The write error explains the refusal.
+          /* The write error explains the refusal. */
         }
         throw error;
       }
+      fs.closeSync(fd);
     }
     exclusive(path.join(directory, 'receipt.json'), receipt);
     const anchor: Anchor = {

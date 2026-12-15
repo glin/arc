@@ -128,15 +128,27 @@ test('a reservation without joined instructions keeps its arguments and writes n
   assert.equal(fs.existsSync(path.join(directory, 'instructions.md')), false);
 });
 
-test('a joined instruction write that fails leaves no receipt', () => {
-  const fx = fixture();
+// Fails the write into the opened instruction file after part of the text lands.
+function failInstructionWrite() {
+  const open = fs.openSync;
   const write = fs.writeFileSync;
+  const opened = new Set<number>();
+  vi.spyOn(fs, 'openSync').mockImplementation(((file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    const fd = open(file, flags, mode);
+    if (String(file).endsWith('instructions.md')) opened.add(fd);
+    return fd;
+  }) as typeof fs.openSync);
   vi.spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string, options: never) => {
-    if (!String(file).endsWith('instructions.md')) return write(file, data, options);
+    if (typeof file !== 'number' || !opened.has(file)) return write(file, data, options);
     write(file, data.slice(0, 3), options);
     throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
   }) as typeof fs.writeFileSync);
   syncBuiltinESMExports();
+}
+
+test('a joined instruction write that fails leaves no receipt', () => {
+  const fx = fixture();
+  failInstructionWrite();
   const before = fs.readdirSync(fx.receipts.root).sort();
   assert.throws(
     () =>
@@ -153,6 +165,34 @@ test('a joined instruction write that fails leaves no receipt', () => {
   const added = fs.readdirSync(fx.receipts.root).filter((name) => !before.includes(name));
   assert.equal(added.length, 1, 'no anchor names the launch');
   assert.deepEqual(fs.readdirSync(path.join(fx.receipts.root, added[0])), []);
+});
+
+test('a joined instruction file that already exists stays when the reservation cannot create it', () => {
+  const fx = fixture();
+  const mkdir = fs.mkdirSync;
+  let existing: string | null = null;
+  vi.spyOn(fs, 'mkdirSync').mockImplementation(((directory: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+    const made = mkdir(directory, options);
+    if (path.dirname(String(directory)) === fx.receipts.root && !options?.recursive) {
+      existing = path.join(String(directory), 'instructions.md');
+      fs.writeFileSync(existing, 'Other text.');
+    }
+    return made;
+  }) as typeof fs.mkdirSync);
+  syncBuiltinESMExports();
+  assert.throws(
+    () =>
+      fx.receipts.reserve(
+        {
+          ...fx.launch,
+          transport: 'standalone',
+          standalone: settings(fx.home, { provider: 'claude', logAlias: null }),
+        },
+        'Joined rule.',
+      ),
+    { code: 'EEXIST' },
+  );
+  assert.equal(fs.readFileSync(existing!, 'utf8'), 'Other text.');
 });
 
 function relationshipFixture(
