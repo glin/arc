@@ -6441,6 +6441,7 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
   const names = [
     'sendAgentMessage',
     'agentMessageUnavailable',
+    'messageTargetRefusal',
     'agentMessageWaiting',
     'queueAgentMessage',
     'queueHandoffInProgress',
@@ -6506,7 +6507,6 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
     flushAgentQueue: () => {},
     post: async () => {},
     usagePayload: () => ({}),
-    backgroundRefusal: () => null,
   });
   policy.facts = panel.guardedTargetFacts;
   const request = {
@@ -7626,6 +7626,13 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
   const [handler] = callSources(activate, 'channel?.setGuardedSendHandler');
   assert.ok(handler, 'activate installs the channel guarded send handler');
   sourceMatch(handler, /guardedChannelSend\(guardedSends, request,[\s\S]*panel\.onSendPrompt/);
+  const [message] = callSources(handler, 'panel.sendAgentMessage');
+  assert.ok(message, 'the channel sends ordinary and queued messages through the panel');
+  sourceMatch(
+    message,
+    /panel\.sendAgentMessage\(\s*request,\s*target\.live === 'one' \? messageBinding\(target\.child\) : null,\s*target\.live,?\s*\)/,
+    'the panel must distinguish two live children from a closed session',
+  );
 });
 
 test('Arc CLI targeting reaches fresh, resumed, draft, idle, and rename children for both agents', async () => {

@@ -1626,10 +1626,12 @@ test('the window keepalive ports read real admission and reservation state for a
     let live: 'one' | 'both' = 'one';
     const ports = keepaliveHostPorts(
       {
-        child: (session) =>
-          soleLiveChild(session, true, (provider, id) =>
+        child: (session) => {
+          const target = soleLiveChild(session, true, (provider, id) =>
             id === 'worker' && (provider === agent || live === 'both') ? child : null,
-          ),
+          );
+          return target.live === 'one' ? target.child : null;
+        },
         binding: () => binding,
         dispatched: () => false,
         reserved: (session) => policy.reserved(session),
@@ -1668,8 +1670,8 @@ test('the window keepalive ports read real admission and reservation state for a
     assert.match(ports.admit('worker') ?? '', /no single live agent/, `${agent}: an ambiguous session resolved`);
   }
   assert.equal(
-    soleLiveChild('worker', false, () => ({})),
-    null,
+    soleLiveChild('worker', false, () => ({})).live,
+    'none',
     'a session without current source facts resolved',
   );
 });

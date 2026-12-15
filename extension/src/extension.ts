@@ -3013,8 +3013,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     reportAnswer(answered);
     return answered;
   };
-  // The one live child of a session in this window. A session with both providers' children is ambiguous.
-  const hostedChild = (sessionId: string): AgentSession | null =>
+  const hostedChild = (sessionId: string) =>
     soleLiveChild(sessionId, !!panel.guardedTargetFacts(sessionId)?.current, (agent, id) => host.find(agent, id));
   const messageBinding = (child: AgentSession) =>
     agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
@@ -3023,7 +3022,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const loops = new KeepaliveLoops(
     keepaliveHostPorts(
       {
-        child: hostedChild,
+        child: (session) => {
+          const target = hostedChild(session);
+          return target.live === 'one' ? target.child : null;
+        },
         binding: messageBinding,
         dispatched: (session) => dispatch.hasSession(session),
         reserved: (session) => guardedSends.reserved(session),
@@ -3072,8 +3074,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           (...args) => panel.onSendPrompt?.(...args) ?? Promise.resolve({}),
         ).finally(() => panel.flushAgentQueue(request.params.sessionId ?? ''))
       : (() => {
-          const child = hostedChild(request.params.sessionId ?? '');
-          return panel.sendAgentMessage(request, child ? messageBinding(child) : null);
+          const target = hostedChild(request.params.sessionId ?? '');
+          return panel.sendAgentMessage(
+            request,
+            target.live === 'one' ? messageBinding(target.child) : null,
+            target.live,
+          );
         })(),
   );
   updateAgentAffordance();

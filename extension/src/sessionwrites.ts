@@ -1257,17 +1257,21 @@ export async function deliverReserved(
   }
 }
 
-// The one live child of a bare session ID in this window, from either provider. A session without current source facts,
-// or with a live child of each provider, has none.
+export type LiveChild<C> = { live: 'one'; child: C } | { live: 'none' } | { live: 'both' };
+
+// Without current source facts the session has no eligible child.
+// Otherwise the result distinguishes zero, one, or two providers with a live child.
 export function soleLiveChild<C>(
   sessionId: string,
   current: boolean,
   find: (agent: 'claude' | 'codex', sessionId: string) => C | null,
-): C | null {
-  if (!current) return null;
+): LiveChild<C> {
+  if (!current) return { live: 'none' };
   const claude = find('claude', sessionId);
   const codex = find('codex', sessionId);
-  return claude && codex ? null : (claude ?? codex);
+  if (claude && codex) return { live: 'both' };
+  const child = claude ?? codex;
+  return child === null ? { live: 'none' } : { live: 'one', child };
 }
 
 // Delivery-mode port over the host's retained children. It never opens a child.

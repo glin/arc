@@ -34,7 +34,7 @@ After either result, report each new session as [links.md](links.md) defines. Pa
 
 `refused` means no accepted launch. A timeout, disconnect, malformed response, or missing acknowledgment leaves delivery unknown. Preserve the window, request ID, prompt, and settings. Never launch a replacement, resume the session, or switch transports after an unknown outcome.
 
-Save a fresh `WINDOW_ID:UUID` before each start, curation, read acknowledgment, or follow-up. `WINDOW_ID` is the selected window's `hostId`. `UUID` is a fresh lowercase UUID. Pass that ID through `--request-id` on the first attempt. Arc retains results by ID and refuses conflicting payloads. A reload changes activation and leaves the old outcome unknown. Never change the ID to retry. Do not retry automatically.
+Save a fresh `WINDOW_ID:UUID` before each start, curation, read acknowledgment, or follow-up. `WINDOW_ID` is the selected window's `hostId`. `UUID` is a fresh lowercase UUID. Pass that ID through `--request-id` on the first attempt. Arc retains results by ID and refuses conflicting payloads. A reload changes activation and leaves the old outcome unknown. Do not retry automatically.
 
 ## Send a message or follow-up
 
