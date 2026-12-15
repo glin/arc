@@ -63,6 +63,7 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
     failStart: false,
     configError: undefined as string | undefined,
     refuseSteer: false,
+    skillErrors: [] as { path: string; message: string }[],
     personalSkills: [] as Record<string, unknown>[],
     beforeReply: undefined as ((message: any) => void) | undefined,
     beforeRefresh: undefined as (() => void) | undefined,
@@ -113,7 +114,7 @@ function sessionSkillServer(withheld?: (record: SessionComponentsWithheld) => vo
               data: [
                 {
                   cwd,
-                  errors: [],
+                  errors: state.skillErrors,
                   skills: [
                     ...(state.registered || state.preexistingExact || state.lingeringExact
                       ? [definition(release.codexDefinition, !state.disabled)]
@@ -229,33 +230,41 @@ test.each([false, true])(
   },
 );
 
-test('Codex preserves a pre-existing enabled link to its exact immutable definition without registering roots', async () => {
-  const h = sessionSkillServer();
-  h.state.preexistingExact = true;
-  await h.wire.initialize();
-  const commands = await h.wire.commands();
-  await h.wire.startThread({ cwd: process.cwd() });
-  await h.wire.prompt('$arc-sessions list sessions');
-  assert.equal(commands.find((command) => command.name === 'arc-sessions')?.path, h.release.codexDefinition);
-  assert.deepEqual(h.sent.find((message) => message.method === 'turn/start').params.input[1], {
-    type: 'skill',
-    name: 'arc-sessions',
-    path: h.release.codexDefinition,
-  });
-  assert.equal(h.sent.filter((message) => message.method === 'skills/extraRoots/set').length, 0);
-  assert.equal(
-    commands.some((command) => command.sessionSkillRelease),
-    false,
-  );
-  assert.deepEqual(h.logged, []);
-  h.wire.close('closed');
-});
+test.each([false, true])(
+  'Codex preserves an enabled link to its exact definition (unreadable skills: %s)',
+  async (unreadable) => {
+    const h = sessionSkillServer();
+    h.state.preexistingExact = true;
+    const unreadablePath = path.resolve('personal/unreadable/SKILL.md');
+    if (unreadable) h.state.skillErrors = [{ path: unreadablePath, message: 'Skill file is unreadable' }];
+    await h.wire.initialize();
+    const commands = await h.wire.commands();
+    await h.wire.startThread({ cwd: process.cwd() });
+    await h.wire.prompt('$arc-sessions list sessions');
+    assert.equal(commands.find((command) => command.name === 'arc-sessions')?.path, h.release.codexDefinition);
+    assert.deepEqual(h.sent.find((message) => message.method === 'turn/start').params.input[1], {
+      type: 'skill',
+      name: 'arc-sessions',
+      path: h.release.codexDefinition,
+    });
+    assert.equal(h.sent.filter((message) => message.method === 'skills/extraRoots/set').length, 0);
+    assert.equal(
+      commands.some((command) => command.sessionSkillRelease),
+      false,
+    );
+    assert.deepEqual(h.logged, unreadable ? [codexWithheld('unreadable-skill', { check: unreadablePath })] : []);
+    h.wire.close('closed');
+  },
+);
 
-test.each(['collision', 'disabled', 'managed', 'unsupported'] as const)(
+test.each(['collision', 'disabled', 'managed', 'unsupported', 'unreadable'] as const)(
   'Codex %s refuses optional delivery in its existing dedicated child',
   async (kind) => {
     const h = sessionSkillServer();
-    h.state[kind] = true;
+    const unreadablePaths = ['personal/first/SKILL.md', 'personal/second/SKILL.md'].map((file) => path.resolve(file));
+    if (kind === 'unreadable') {
+      h.state.skillErrors = unreadablePaths.map((path) => ({ path, message: 'Private skill contents' }));
+    } else h.state[kind] = true;
     await h.wire.initialize();
     const commands = await h.wire.commands();
     await h.wire.startThread({ cwd: process.cwd() });
@@ -273,95 +282,124 @@ test.each(['collision', 'disabled', 'managed', 'unsupported'] as const)(
       );
     // A second catalog read repeats the refusal without a second record.
     await h.wire.commands();
-    assert.deepEqual(h.logged, [
+    assert.deepEqual(
+      h.logged,
       {
-        collision: codexWithheld('conflicting-skill'),
-        disabled: codexWithheld('settings-refusal', { check: 'disabled-skill' }),
-        managed: codexWithheld('settings-refusal', { check: 'managed-requirements' }),
-        unsupported: codexWithheld('unsupported-registration', {
-          error: 'Codex refused a skill request.',
-          method: 'skills/extraRoots/set',
-          code: -32601,
-        }),
+        collision: [codexWithheld('conflicting-skill')],
+        disabled: [codexWithheld('settings-refusal', { check: 'disabled-skill' })],
+        managed: [codexWithheld('settings-refusal', { check: 'managed-requirements' })],
+        unsupported: [
+          codexWithheld('unsupported-registration', {
+            error: 'Codex refused a skill request.',
+            method: 'skills/extraRoots/set',
+            code: -32601,
+          }),
+        ],
+        unreadable: unreadablePaths.map((check) => codexWithheld('unreadable-skill', { check })),
       }[kind],
-    ]);
-    h.wire.close('closed');
-  },
-);
-
-test('Codex post-registration collisions withdraw its roots before opening a session', async () => {
-  const h = sessionSkillServer();
-  h.state.postCollision = true;
-  h.state.beforeReply = (message) => {
-    if (message.method === 'skills/extraRoots/set' && !message.params.extraRoots.length) h.state.lingeringExact = true;
-  };
-  await h.wire.initialize();
-  const commands = await h.wire.commands();
-  await h.wire.startThread({ cwd: process.cwd() });
-  assert.equal(h.state.registered, false);
-  assert.equal(
-    commands.some((command) => command.sessionSkillRelease),
-    false,
-  );
-  const replacements = h.sent.filter((message) => message.method === 'skills/extraRoots/set');
-  assert.deepEqual(
-    replacements.map((message) => message.params.extraRoots),
-    [[h.release.codexRoot], []],
-  );
-  assert.ok(h.sent.indexOf(replacements[1]) < h.sent.findIndex((message) => message.method === 'thread/start'));
-  assert.equal(
-    commands.some((command) => command.path === h.release.codexDefinition),
-    false,
-  );
-  const refreshed = await h.wire.commands();
-  assert.equal(
-    refreshed.some((command) => command.path === h.release.codexDefinition),
-    false,
-  );
-  await h.wire.prompt('$arc-sessions list sessions');
-  assert.equal(
-    h.sent.find((message) => message.method === 'turn/start').params.input.some((input: any) => input.type === 'skill'),
-    false,
-  );
-  h.wire.close('closed');
-});
-
-test.each([false, true])(
-  'Codex refresh withdraws disabled roots and blocks delivery when withdrawal is uncertain: %s',
-  async (uncertain) => {
-    const h = sessionSkillServer();
-    await h.wire.initialize();
-    await h.wire.commands();
-    await h.wire.startThread({ cwd: process.cwd() });
-    await h.wire.prompt('first work');
-    h.state.disabled = true;
-    h.state.withdrawFailure = uncertain;
-    h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
-    const second = h.wire.prompt('$arc-sessions later work');
-    if (uncertain) await assert.rejects(second, /withdrawal/);
-    else await second;
-    if (uncertain) {
-      await assert.rejects(h.wire.startThread({ cwd: process.cwd() }), /withdrawal/);
-      await assert.rejects(h.wire.compact(), /withdrawal/);
-      assert.equal(h.sent.filter((message) => message.method === 'thread/start').length, 1);
-    }
-    const turns = h.sent.filter((message) => message.method === 'turn/start');
-    assert.equal(turns.length, uncertain ? 1 : 2);
-    if (!uncertain)
-      assert.equal(
-        turns[1].params.input.some((entry: any) => entry.type === 'skill'),
-        false,
-      );
-    assert.equal(
-      h.events
-        .filter((event) => event.kind === 'commands')
-        .at(-1)
-        ?.commands.some((command: any) => command.sessionSkillRelease),
-      false,
     );
     h.wire.close('closed');
   },
 );
+
+test.each(['collision', 'unreadable'] as const)(
+  'Codex withholds its skill before opening after a post-registration %s',
+  async (kind) => {
+    const h = sessionSkillServer();
+    const errors = ['personal/first/SKILL.md', 'personal/second/SKILL.md'].map((file) => ({
+      path: path.resolve(file),
+      message: 'Private skill contents',
+    }));
+    h.state.postCollision = kind === 'collision';
+    h.state.beforeReply = (message) => {
+      if (message.method === 'skills/extraRoots/set' && !message.params.extraRoots.length)
+        h.state.lingeringExact = true;
+      if (message.method === 'skills/list' && kind === 'unreadable') {
+        if (h.state.registered) h.state.skillErrors = errors.slice(0, 1);
+        if (h.state.lingeringExact) h.state.skillErrors = errors;
+      }
+    };
+    await h.wire.initialize();
+    const commands = await h.wire.commands();
+    await h.wire.startThread({ cwd: process.cwd() });
+    assert.equal(h.state.registered, false);
+    assert.equal(
+      commands.some((command) => command.sessionSkillRelease),
+      false,
+    );
+    const replacements = h.sent.filter((message) => message.method === 'skills/extraRoots/set');
+    assert.deepEqual(
+      replacements.map((message) => message.params.extraRoots),
+      [[h.release.codexRoot], []],
+    );
+    assert.ok(h.sent.indexOf(replacements[1]) < h.sent.findIndex((message) => message.method === 'thread/start'));
+    assert.equal(
+      commands.some((command) => command.path === h.release.codexDefinition),
+      false,
+    );
+    const expectedDiagnostics =
+      kind === 'unreadable'
+        ? errors.map(({ path }) => codexWithheld('unreadable-skill', { check: path }))
+        : [codexWithheld('conflicting-skill')];
+    assert.deepEqual(h.logged, expectedDiagnostics);
+    await h.wire.prompt('$arc-sessions list sessions');
+    assert.equal(
+      h.sent
+        .find((message) => message.method === 'turn/start')
+        .params.input.some((input: any) => input.type === 'skill'),
+      false,
+    );
+    const refreshed = await h.wire.commands();
+    assert.equal(
+      refreshed.some((command) => command.path === h.release.codexDefinition),
+      false,
+    );
+    assert.deepEqual(h.logged, expectedDiagnostics);
+    h.wire.close('closed');
+  },
+);
+
+test.each([
+  ['disabled', false],
+  ['disabled', true],
+  ['unreadable', false],
+] as const)('Codex refresh withdraws its root for %s (uncertain removal: %s)', async (kind, uncertain) => {
+  const h = sessionSkillServer();
+  await h.wire.initialize();
+  await h.wire.commands();
+  await h.wire.startThread({ cwd: process.cwd() });
+  await h.wire.prompt('first work');
+  const unreadablePath = path.resolve('personal/unreadable/SKILL.md');
+  h.state.disabled = kind === 'disabled';
+  if (kind === 'unreadable') h.state.skillErrors = [{ path: unreadablePath, message: 'Skill file is unreadable' }];
+  h.state.withdrawFailure = uncertain;
+  h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
+  const second = h.wire.prompt('$arc-sessions later work');
+  if (uncertain) await assert.rejects(second, /withdrawal/);
+  else await second;
+  if (uncertain) {
+    await assert.rejects(h.wire.startThread({ cwd: process.cwd() }), /withdrawal/);
+    await assert.rejects(h.wire.compact(), /withdrawal/);
+    assert.equal(h.sent.filter((message) => message.method === 'thread/start').length, 1);
+  }
+  const turns = h.sent.filter((message) => message.method === 'turn/start');
+  assert.equal(turns.length, uncertain ? 1 : 2);
+  assert.equal(h.state.registered, uncertain);
+  if (kind === 'unreadable') assert.deepEqual(h.logged, [codexWithheld('unreadable-skill', { check: unreadablePath })]);
+  if (!uncertain)
+    assert.equal(
+      turns[1].params.input.some((entry: any) => entry.type === 'skill'),
+      false,
+    );
+  assert.equal(
+    h.events
+      .filter((event) => event.kind === 'commands')
+      .at(-1)
+      ?.commands.some((command: any) => command.sessionSkillRelease),
+    false,
+  );
+  h.wire.close('closed');
+});
 
 // Opens the command list while the first skill listing never answers, and lets later listings answer.
 async function skipSkillDiscovery(h: ReturnType<typeof sessionSkillServer>) {
@@ -435,6 +473,7 @@ test('Codex offers the owner link to its bundled definition after skill discover
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const h = sessionSkillServer();
   h.state.preexistingExact = true;
+  h.state.skillErrors = [{ path: path.resolve('personal/unreadable/SKILL.md'), message: 'Skill file is unreadable' }];
   try {
     const listed = await skipSkillDiscovery(h);
     const entry =
@@ -2231,7 +2270,15 @@ test.each([
 ])('explicit Codex skills retain native text and assets for %s', async (cwd, path) => {
   const h = harness(undefined, cwd);
   const opening = h.wire.commands();
-  reply(h, { data: [{ cwd, skills: [{ name: 'Tools:Recap', path, enabled: true }], errors: [] }] });
+  reply(h, {
+    data: [
+      {
+        cwd,
+        skills: [{ name: 'Tools:Recap', path, enabled: true }],
+        errors: [{ path: path.replace('recap', 'unreadable'), message: 'Skill file is unreadable' }],
+      },
+    ],
+  });
   await opening;
   const starting = h.wire.startThread({ cwd });
   reply(h, { thread: { id: THREAD } });
