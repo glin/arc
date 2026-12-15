@@ -1575,6 +1575,35 @@ test('the shared guarded delivery settles accepted, unknown, and refused receipt
   assert.equal(policy.messageRefusal('worker'), GUARDED_SEND_REASONS.blocked, 'an unknown tick blocks later sends');
 });
 
+test('first input rechecks the child at the native boundary and preserves uncertainty after input', async () => {
+  const { binding, child, policy } = tickFixture();
+  child.fresh = true;
+  let writes = 0;
+  vi.spyOn(child, 'guardedPrompt').mockImplementation((_text, uuid, _submitted, beforeWrite?: () => void) => {
+    const attempt = new GuardedAttempt(uuid, beforeWrite);
+    try {
+      attempt.prepareWrite();
+      writes++;
+      attempt.markWritten();
+      attempt.settle({ outcome: 'unknown', nativeTurnId: null, reason: 'Receipt unavailable.' });
+    } catch (error) {
+      attempt.settle({ outcome: 'refused', nativeTurnId: null, reason: (error as Error).message });
+    }
+    return attempt;
+  });
+  const rejected = await binding.deliverFirst('Next.', () => {
+    child.fresh = false;
+  });
+  assert.equal(rejected.outcome, 'refused');
+  assert.equal(rejected.unwritten, true);
+  assert.equal(writes, 0);
+  assert.equal(policy.messageRefusal('worker'), null);
+  child.fresh = true;
+  assert.equal((await binding.deliverFirst('Next.', () => {})).outcome, 'unknown');
+  assert.equal(writes, 1);
+  assert.equal(policy.messageRefusal('worker'), GUARDED_SEND_REASONS.blocked);
+});
+
 test('a tick waits while another delivery holds the reservation, and the write-time check refuses queued input', async () => {
   const { binding, policy, child } = tickFixture('accepted');
   const release = policy.reserve('worker')!;

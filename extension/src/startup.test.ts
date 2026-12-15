@@ -42975,6 +42975,8 @@ function agentMessageHost(agent: 'claude' | 'codex') {
       skills,
     }),
     guardedTurnEnds: () => 0,
+    readyForFirstInput: () => false,
+    untouched: () => false,
     guardedIdle: () => (busy || asks || control ? 'busy' : null),
     guardedLiveReason: () => (asks || control ? 'Waiting for pending work.' : busy ? null : 'No running work.'),
     guardedLive: (value: string, uuid: string, submitted?: (turn: number) => void, beforeWrite?: () => void) =>

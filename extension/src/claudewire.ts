@@ -635,6 +635,7 @@ export class ClaudeWire {
   private remoteFailure: { epoch: number | null; reason: string } | null = null;
   // The last session state the CLI reported. Every user-frame write clears it until the CLI reports again.
   private reportedState: 'idle' | 'running' | null = null;
+  private wroteInput = false;
   // The guarded prompt that waits for its replayed user message.
   private replayWait: {
     attempt: GuardedAttempt;
@@ -876,6 +877,10 @@ export class ClaudeWire {
   // Positive idle evidence: the CLI reported idle after the last prompt write, and no guarded prompt waits.
   idleEvidence(): boolean {
     return !this.closed && this.reportedState === 'idle' && this.replayWait === null;
+  }
+
+  untouched(): boolean {
+    return !this.closed && this.reportedState === null && this.replayWait === null && !this.wroteInput;
   }
 
   // Writes a text-only prompt with a client UUID. Only the matching replay accepts it.
@@ -2001,7 +2006,6 @@ export class ClaudeWire {
 
   // A user frame starts new input, so idle evidence from before it no longer holds.
   private write(message: Json, writeAttempted?: () => void): void {
-    if (message.type === 'user') this.reportedState = null;
     if (this.closed) {
       if (writeAttempted || (this.sessionSkills && message.type === 'user'))
         throw new Error('the agent is no longer running');
@@ -2010,6 +2014,10 @@ export class ClaudeWire {
 
     const line = JSON.stringify(message) + '\n';
     writeAttempted?.();
+    if (message.type === 'user') {
+      this.reportedState = null;
+      this.wroteInput = true;
+    }
     this.send(line);
     if (this.sessionSkills && message.type === 'user') this.firstSkillFrame = true;
   }

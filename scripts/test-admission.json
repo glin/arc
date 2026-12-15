@@ -185,9 +185,9 @@
     "matricesSha256": "c3348bf31ac40016cd5a969e725350021a35e8664ba28a1aae71c48b0a9cedc6"
   },
   "extension/src/sessionwrites.test.ts": {
-    "reason": "Authenticated window channels must preserve accepted reads, ordered writes, and ownership across native IPC. Start validation must accept supported tier values and reject malformed values. Request bindings must distinguish changed or omitted tiers while treating Fast aliases equally. Named answer modes and retained request IDs must distinguish the intended question without a new native write. A keepalive tick must settle receipts as an agent message does, wait on a held reservation, and refuse queued input at the write. Keepalive stops must bind their IDs in their own table and leave an ordinary write slot. The window keepalive ports must treat another agent's unsettled send as busy, refuse at the loop's own write check, keep the unknown-delivery block, and resolve a bare session ID to a child of either provider. These cases start no process. The rename schema accepts only its own write fields in a direct test.",
-    "cases": 39,
-    "matricesSha256": "01636a0ba948deba3962cd7614136b0a2d55cdc6aa661862c3aeae79f5c1ea7b"
+    "reason": "Authenticated window channels must preserve accepted reads, ordered writes, and ownership across native IPC. Start validation must accept supported tier values and reject malformed values. Request bindings must distinguish changed or omitted tiers while treating Fast aliases equally. Named answer modes and retained request IDs must distinguish the intended question without a new native write. A keepalive tick must settle receipts as an agent message does, wait on a held reservation, and refuse queued input at the write. Keepalive stops must bind their IDs in their own table and leave an ordinary write slot. The window keepalive ports must treat another agent's unsettled send as busy, refuse at the loop's own write check, keep the unknown-delivery block, and resolve a bare session ID to a child of either provider. These cases start no process. The rename schema accepts only its own write fields in a direct test. A first input must refuse a child that took input before the native write and retain an unknown receipt after a write.",
+    "cases": 40,
+    "matricesSha256": "f87fad5ad419cc61a0a3c48fe16a0451ef00bd90152f92306413e8a60210638a"
   },
   "extension/src/startup.browser.test.ts": {
     "reason": "Startup and restored panel rendering must preserve usable browser state and focus.",

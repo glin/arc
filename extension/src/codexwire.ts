@@ -398,6 +398,7 @@ export class CodexWire {
   private readonly activityText = new Map<string, string>();
   private nextId = 0;
   private closed = false;
+  private wroteInput = false;
   private thread: string | null = null;
   private rolloutPath: string | null = null;
   // The mode Codex resolved from command-line flags, project configuration, user
@@ -520,6 +521,17 @@ export class CodexWire {
       !this.compactionUnresolved() &&
       this.runningRootTurns.size === 0 &&
       this.endedRootTurns > 0
+    );
+  }
+
+  untouched(): boolean {
+    return (
+      !this.closed &&
+      !this.hasOpenTurns() &&
+      !this.compactionUnresolved() &&
+      this.runningRootTurns.size === 0 &&
+      this.endedRootTurns === 0 &&
+      !this.wroteInput
     );
   }
 
@@ -1235,6 +1247,8 @@ export class CodexWire {
       if (this.optionalFailure) throw this.optionalFailure;
       if (this.closed || threadId !== this.thread || this.tierStale)
         throw new Error('the Codex session changed before delivery');
+      // The native write checks for other work. This prompt's preparation ends before that check.
+      if (guard) this.pendingPrompts.delete(cancel);
       return this.startPrompt(prompt, token, threadId, model, guard, beforeWrite, writeAttempted);
     } finally {
       this.pendingPrompts.delete(cancel);
@@ -2788,6 +2802,8 @@ export class CodexWire {
         if (this.closed) throw new Error('the agent is no longer running');
         writeAttempted?.();
         if (this.closed) throw new Error('the agent is no longer running');
+        if (method === 'turn/start' || method === 'turn/steer' || method === 'thread/compact/start')
+          this.wroteInput = true;
         this.write({ id, method, params, ...(traceparent ? { trace: { traceparent } } : {}) });
       } catch (error) {
         this.take(id)?.reject(error as Error);

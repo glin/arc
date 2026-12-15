@@ -13,16 +13,23 @@ export class GuardChild {
   agent = 'claude';
   idle: string | null = null;
   turnEnds = 0;
+  fresh = false;
+  readyForFirstInput() {
+    return this.fresh && !this.exited;
+  }
+  untouched() {
+    return this.fresh && !this.exited;
+  }
   attempts: string[] = [];
   guardedTurnEnds() {
     return this.turnEnds;
   }
   // The local submission number the child assigns to its next prompt.
   submission = 7;
-  guardedPrompt(text: string, clientUuid: string, onSubmitted?: (turnId: number) => void) {
+  guardedPrompt(text: string, clientUuid: string, onSubmitted?: (turnId: number) => void, beforeWrite?: () => void) {
     this.attempts.push(text);
     onSubmitted?.(this.submission);
-    return new GuardedAttempt(clientUuid);
+    return new GuardedAttempt(clientUuid, beforeWrite);
   }
   sessionId = 'worker';
   exited = false;

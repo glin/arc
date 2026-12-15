@@ -417,6 +417,7 @@ export interface Driver {
   ): Promise<void | string>;
   // Whether the provider positively reported that nothing runs. An absent report is not idle.
   idleEvidence?(): boolean;
+  untouched?(): boolean;
   steerable?(): boolean;
   steer?(text: string, attempt: GuardedAttempt): Promise<void>;
   compact(beforeWrite?: () => void): Promise<void>;
@@ -703,6 +704,7 @@ export function claudePlan(
         prompt: async (prompt, guard, received, modelAccepted, written) =>
           wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written),
         idleEvidence: () => wire.idleEvidence(),
+        untouched: () => wire.untouched(),
         compact: async (beforeWrite) => wire.prompt(compactCommand('claude'), undefined, beforeWrite),
         compactForReader: (reader, written, text) => wire.compactForReader(reader, written, text),
         cancelCompaction: (reader) => wire.cancelCompaction(reader),
@@ -874,6 +876,7 @@ export function codexPlan(
         steerable: () => wire.steerable(),
         steer: (text, attempt) => wire.steer(text, attempt),
         idleEvidence: () => wire.idleEvidence(),
+        untouched: () => wire.untouched(),
         compact: async (beforeWrite) => {
           await wire.compact(beforeWrite);
         },
@@ -1783,6 +1786,18 @@ export class AgentSession {
   // Why this child cannot take a guarded prompt now, or null with positive idle evidence.
   // Initial `busy: false` alone is not evidence: the provider must have reported idle after its last input.
   guardedIdle(questionId?: string): string | null {
+    return this.pendingInput(questionId) ?? (this.driver.idleEvidence?.() === true ? null : 'unconfirmed');
+  }
+
+  readyForFirstInput(): boolean {
+    return this.pendingInput() === null && this.untouched();
+  }
+
+  untouched(): boolean {
+    return this.driver.untouched?.() === true;
+  }
+
+  private pendingInput(questionId?: string): string | null {
     if (this.exited || !this.ready || this.childTerminated) return 'unavailable';
     if (
       this.busy ||
@@ -1797,7 +1812,7 @@ export class AgentSession {
       this.driver.hasOpenTurns?.()
     )
       return 'busy';
-    return this.driver.idleEvidence?.() === true ? null : 'unconfirmed';
+    return null;
   }
 
   guardedQuestion(questionId: string): QuestionReply | null {
@@ -3951,7 +3966,11 @@ export class AgentHost {
   }
 
   // Returns or starts the child under `key`. A resume id reconnects the session from its saved record after a window reload.
-  async session(key: string, source: AgentPlanSource): Promise<AgentSession> {
+  async session(
+    key: string,
+    source: AgentPlanSource,
+    onStarted?: (child: AgentSession) => void,
+  ): Promise<AgentSession> {
     this.assertActive();
     const requestedRetirement = this.targetedRetirements.get(key);
     if (requestedRetirement) {
@@ -3982,7 +4001,7 @@ export class AgentHost {
       return session;
     }
 
-    const started = this.startSession(key, plan, identity, typeof source === 'function' ? source : null);
+    const started = this.startSession(key, plan, identity, typeof source === 'function' ? source : null, onStarted);
     this.starting.set(key, started);
     if (identity) {
       this.startingSessions.set(identity, started);
@@ -4004,6 +4023,7 @@ export class AgentHost {
     initialPlan: AgentPlan,
     identity: string | null,
     refreshPlan: (() => AgentPlan) | null,
+    onStarted?: (child: AgentSession) => void,
   ): Promise<AgentSession> {
     const shutdowns = new Set<Promise<void>>();
     const keyShutdown = this.retiringKeys.get(key);
@@ -4108,6 +4128,7 @@ export class AgentHost {
         (event) => this.options.onNativeObservation?.(key, event),
         this.options.readClaudeAccount ?? readClaudeAccountKey,
       );
+      onStarted?.(session);
       return session;
     };
     let opened = open(plan);
@@ -4506,6 +4527,7 @@ export class AgentHost {
     key: string,
     plan: AgentPlanSource,
     work: (session: AgentSession) => Promise<T>,
+    onStarted?: (child: AgentSession) => void,
   ): Promise<T> {
     const requestedRetirement = this.targetedRetirements.get(key);
     if (requestedRetirement) {
@@ -4515,14 +4537,14 @@ export class AgentHost {
     this.reserveOpening(key);
     let session: AgentSession | null = null;
     try {
-      session = await this.session(key, plan);
+      session = await this.session(key, plan, onStarted);
       const retirement = this.targetedRetirements.get(key);
       if (retirement) {
         this.releaseOpening(key, session);
         session = null;
         await retirement.promise;
         this.assertActive();
-        return await this.withSessionActivity(key, plan, work);
+        return await this.withSessionActivity(key, plan, work, onStarted);
       }
       const result = await this.withActivity(session.key, work);
       if (result === null) {
