@@ -5118,6 +5118,18 @@ export function projectSpendDisplayFiles(
   return indexing ? complete : resumable;
 }
 
+export function completeProjectSpendDisplayFiles(
+  current: readonly SpendFileIndex[],
+  previous: readonly SpendFileIndex[],
+): SpendFileIndex[] {
+  const fallback = new Map(previous.map((record) => [record.file, record]));
+  return current.flatMap((record) => {
+    if (record.complete !== false) return [record];
+    const complete = fallback.get(record.file);
+    return complete ? [complete] : [];
+  });
+}
+
 export function sessionLifetimeDisplayFiles(
   _indexing: boolean,
   resumable: readonly SpendFileIndex[],

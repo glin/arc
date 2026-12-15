@@ -227,6 +227,7 @@ import {
 import {
   aggregateUsageEvents,
   type UsageEvent,
+  completeProjectSpendDisplayFiles,
   projectSpendDisplayFiles,
   prepareProjectSpendViewSteps,
   truncateProjectSpendView,
@@ -29236,6 +29237,7 @@ function railPostHarness(extraMethods: string[], scope: Record<string, unknown> 
       remapReaderParents,
       readMovedOnlyFor,
       STATE_KEY: 'arc.panel',
+      completeProjectSpendDisplayFiles,
       pruneSpendFilesWithResult: (files: unknown[]) => ({
         files,
         pruned: false,
@@ -31980,6 +31982,7 @@ function spendOfferHarness(scope: Record<string, unknown> = {}, methods: string[
       ...LEDGER_SAVE_SCOPE,
       saveSpendLedger: () => {},
       discoverCodexSpendSources: () => [],
+      completeProjectSpendDisplayFiles,
       projectSpendDisplayFiles,
       projectSpendWorkspace: (folders: string[]) => folders[0] ?? null,
       MULTI_ROOT_SPEND_WORKSPACE_PREFIX: 'multi:',
@@ -39033,9 +39036,11 @@ test('a source of long lines leaves the queue front after each line, and one rec
 test('a pass that ends after a scheduled save owes the ledger the displayed files it moved', async () => {
   vi.useFakeTimers();
   try {
+    const retentionAt = Date.parse('2026-10-21T12:00:00Z');
     const written: { files: unknown[]; visible: unknown[] }[] = [];
     const provider = railPostHarness(['finishProjectSpendIndex', ...LEDGER_SAVE_METHODS], {
       ...LEDGER_SAVE_SCOPE,
+      pruneSpendFilesWithResult: (files: readonly SpendFileIndex[]) => pruneSpendFilesWithResult(files, retentionAt),
       saveSpendLedgerAsync: async (
         _storage: string,
         _workspace: string,
@@ -39063,6 +39068,7 @@ test('a pass that ends after a scheduled save owes the ledger the displayed file
     provider.projectSpendHydrated = true;
     provider.projectSpendEpoch = 0;
     provider.postProjectSpend = () => {};
+    provider.postRailIfSpendPendingMoved = () => {};
     provider.performanceCounters.recordLedgerSave = () => {};
     provider.projectSpendSaveScheduler = provider.newProjectSpendSaveScheduler();
 
@@ -39082,6 +39088,29 @@ test('a pass that ends after a scheduled save owes the ledger the displayed file
       { files: [record(2)], visible: [record(2)] },
       'the saved ledger kept the displayed files the pass replaced',
     );
+
+    const displayed = provider.projectSpendVisibleFiles;
+    const complete = displayed[0];
+    const revision = provider.projectSpendRevision;
+    const saves = written.length;
+    provider.projectSpendIndexing = true;
+    provider.finishProjectSpendIndex();
+    assert.equal(provider.projectSpendVisibleFiles, displayed, 'the unchanged pass replaced the display list');
+    assert.equal(provider.projectSpendRevision, revision, 'the unchanged pass advanced the ledger revision');
+    assert.equal(provider.projectSpendSaveScheduler.pending, false, 'the unchanged pass scheduled a save');
+
+    const missingResumable = { ...record(3), file: 'missing.jsonl', complete: false, missingAt: retentionAt };
+    provider.projectSpendFiles = [complete, missingResumable];
+    provider.projectSpendIndexing = true;
+    provider.finishProjectSpendIndex();
+
+    assert.equal(provider.projectSpendVisibleFiles.length, 1, 'pruning changed the display count');
+    assert.equal(provider.projectSpendVisibleFiles[0], complete, 'pruning replaced the displayed record');
+    assert.equal(provider.projectSpendRevision, revision + 1, 'pruning failed to advance the ledger revision');
+    assert.equal(provider.projectSpendSaveScheduler.pending, true, 'pruning failed to schedule a save');
+    await vi.advanceTimersByTimeAsync(PROJECT_SPEND_SAVE_MAX_MS);
+    assert.equal(written.length, saves + 1, 'pruning failed to produce exactly one save');
+    assert.deepEqual(written.at(-1), { files: [complete], visible: [complete] }, 'the save retained the pruned file');
   } finally {
     vi.useRealTimers();
   }
@@ -41041,6 +41070,7 @@ function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraM
     {
       prepareProjectSpendViewSteps,
       projectSpendWindows,
+      completeProjectSpendDisplayFiles,
       projectSpendDisplayFiles,
       truncateProjectSpendView,
       projectSpendHistoryCutoff,

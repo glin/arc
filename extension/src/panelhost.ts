@@ -635,6 +635,7 @@ import {
   prepareProjectSpendViewSteps,
   type ProjectSpendView,
   compressedSpendDisplayFiles,
+  completeProjectSpendDisplayFiles,
   projectSpendDisplayFiles,
   truncateProjectSpendView,
   pruneSpendFilesWithResult,
@@ -17580,19 +17581,13 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendFiles = pruned.files;
     this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
     this.spendChecks?.publish();
-    const previousDisplay = new Map(this.projectSpendVisibleFiles.map((record) => [record.file, record]));
-    const displayFiles = this.projectSpendFiles.flatMap((record) =>
-      record.complete === false
-        ? previousDisplay.has(record.file)
-          ? [previousDisplay.get(record.file)!]
-          : []
-        : [record],
-    );
+    const displayFiles = completeProjectSpendDisplayFiles(this.projectSpendFiles, this.projectSpendVisibleFiles);
     const displayMoved =
       pruned.pruned ||
       this.projectSpendVisibleFiles.length !== displayFiles.length ||
       this.projectSpendVisibleFiles.some((file, at) => file !== displayFiles[at]);
-    // Advance the ledger revision when displayed files change. Schedule persistence so repeated appends still share bounded saves.
+    // Pruning requires a ledger revision and save even when the displayed records stay the same.
+    // Schedule persistence so repeated appends still share bounded saves.
     if (displayMoved) {
       this.projectSpendVisibleFiles = displayFiles;
       this.projectSpendRevision++;
