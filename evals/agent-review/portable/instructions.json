@@ -1,7 +1,7 @@
 {
   "schema": "arc-review-instructions-v1",
   "required": [
-    "CLAUDE.md",
+    "AGENTS.md",
     "docs/architecture.md",
     "docs/components.md",
     "docs/data-sources.md",

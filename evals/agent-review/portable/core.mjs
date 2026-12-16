@@ -301,7 +301,6 @@ export function captureInstructions(checkout, extra = [], auditedBundle = null) 
     );
   }
   const names = [...manifest.required, ...extra];
-  if (auditedBundle === null && fs.existsSync(path.join(checkout, 'AGENTS.md'))) names.push('AGENTS.md');
   collisions(names);
   return names.map((name) => {
     safePath(name);

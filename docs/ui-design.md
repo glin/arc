@@ -33,7 +33,7 @@ A reader skims a breakdown before reading it. Each figure must be findable at a 
 - Keep every visible figure in a row of one kind. A cost row shows dollars and its share, and its hover gives the token count.
 - Show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`.
 
-Follow the [project UI rules](../extension/CLAUDE.md#ui-work) for text ownership, relative sizing, and shared treatments. Read production markup before reusing a CSS class.
+Follow the [project UI rules](../extension/AGENTS.md#ui-work) for text ownership, relative sizing, and shared treatments. Read production markup before reusing a CSS class.
 
 ## Choose the pattern by its job
 
@@ -66,7 +66,7 @@ Omit a redundant Close button when these dismissal routes suffice. When an expli
 
 ## State and language
 
-Use [Glossary](glossary.md) terms for regions, actions, records, and states. [Panel navigation](panel-navigation.md#context-menus-and-copy) owns menu ordering and copy. The [project UI rules](../extension/CLAUDE.md#ui-work) own hints, timestamps, compound text, and platform labels.
+Use [Glossary](glossary.md) terms for regions, actions, records, and states. [Panel navigation](panel-navigation.md#context-menus-and-copy) owns menu ordering and copy. The [project UI rules](../extension/AGENTS.md#ui-work) own hints, timestamps, compound text, and platform labels.
 
 Distinguish focus, selection, unread state, and agent state. Pair color with visible text or another recognizable cue, plus its accessible name and state. Follow [Session list and navigation](panel-accessibility.md#keyboard-and-screen-reader-contract) for keyboard reachability and focus behavior.
 
@@ -80,6 +80,6 @@ The [screenshot driver](../extension/scripts/panel-shots.ts) clears focus and ma
 
 The [tone-sheet generator](../.claude/skills/panel-mockup/tone-sheet.ts) and contrast tests share [tones.ts](../extension/src/tones.ts), so their agreement is not independent evidence. The contrast test in [panel.webview.test.ts](../extension/src/panel.webview.test.ts) models default themes and names known failures. `EXCLUDED_TONES` in `tones.ts` defines additional exclusions. Neither establishes contrast across every theme or rendered state.
 
-Follow the [test rules](../CLAUDE.md#tests) and [browser test limits](../extension/CLAUDE.md#browser-tests) for automated guards.
+Follow the [test rules](../AGENTS.md#tests) and [browser test limits](../extension/AGENTS.md#browser-tests) for automated guards.
 
 Name the reader need when proposing an exception. Do not turn a known implementation deviation into a design rule. An approved mockup carries the fidelity and approval requirements in the mockup workflow.
