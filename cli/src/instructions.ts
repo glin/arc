@@ -14,7 +14,7 @@ export interface ClaudeInstructions {
   dirs: string[];
   excludes: string[];
   userPath: string;
-  // The real path of the user file, resolved once, or null when it does not exist.
+  // The real path of the user file, resolved once, or null when it does not exist or the mode is `none`.
   userReal: string | null;
   userFile: InstructionFile | null;
   agents: (InstructionFile & { text: string })[];
@@ -103,7 +103,7 @@ const realOrNull = (file: string) => {
 export function hasProjectClaudeFile(dirs: readonly string[], userPath: string, userReal: string | null): boolean {
   return dirs.some((dir) =>
     [path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude', 'CLAUDE.md')].some(
-      (file) => statOrNull(file)?.isFile() && file !== userPath && realOrNull(file) !== userReal,
+      (file) => statOrNull(file)?.isFile() && file !== userPath && file !== userReal && realOrNull(file) !== userReal,
     ),
   );
 }
