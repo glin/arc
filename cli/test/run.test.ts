@@ -3755,25 +3755,35 @@ test('a hard-linked AGENTS.md stays out when a later lookup of the user file fai
   assert.deepEqual(selected.agents, []);
 });
 
-test('a repository rooted at the home directory keeps AGENTS.md when a second real-path lookup of the user file fails', () => {
-  const { user, cwd, folderAgents } = homeRepositoryFixture();
-  fs.writeFileSync(folderAgents, 'Folder agents.');
-  const real = fs.realpathSync.native;
-  let lookups = 0;
-  vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike, ...rest: never[]) => {
-    if (String(file) === user && lookups++ === 1) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
-    return Reflect.apply(real, fs.realpathSync, [file, ...rest]);
-  }) as typeof fs.realpathSync.native);
-  for (const mode of ['project', 'user,project'] as const) {
-    lookups = 0;
-    const selected = claudeInstructions(mode, cwd, [], path.dirname(user));
-    assert.deepEqual(
-      selected.agents.map((file) => file.path),
-      [folderAgents],
-      mode,
-    );
-  }
-});
+test.each(['plain', 'linked'] as const)(
+  'a repository rooted at the home directory keeps AGENTS.md when a second real-path lookup of the user file fails, with a %s config folder',
+  (spelling) => {
+    const { home, user, cwd, folderAgents } = homeRepositoryFixture();
+    fs.writeFileSync(folderAgents, 'Folder agents.');
+    let configDir = path.dirname(user);
+    if (spelling === 'linked') {
+      configDir = path.join(home, 'linked config');
+      fs.symlinkSync(path.dirname(user), configDir, 'junction');
+    }
+    const spellings = new Set([user, path.join(configDir, 'CLAUDE.md')]);
+    const real = fs.realpathSync.native;
+    let lookups = 0;
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike, ...rest: never[]) => {
+      if (spellings.has(String(file)) && lookups++ === 1)
+        throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      return Reflect.apply(real, fs.realpathSync, [file, ...rest]);
+    }) as typeof fs.realpathSync.native);
+    for (const mode of ['project', 'user,project'] as const) {
+      lookups = 0;
+      const selected = claudeInstructions(mode, cwd, [], configDir);
+      assert.deepEqual(
+        selected.agents.map((file) => file.path),
+        [folderAgents],
+        mode,
+      );
+    }
+  },
+);
 
 test.each(['CLAUDE.md', '.claude/CLAUDE.md'] as const)(
   'a directory named %s in the launch directory leaves AGENTS.md loading',
