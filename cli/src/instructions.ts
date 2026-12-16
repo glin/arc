@@ -14,6 +14,8 @@ export interface ClaudeInstructions {
   dirs: string[];
   excludes: string[];
   userPath: string;
+  // The real path of the user file, resolved once, or null when it does not exist.
+  userReal: string | null;
   userFile: InstructionFile | null;
   agents: (InstructionFile & { text: string })[];
 }
@@ -45,7 +47,7 @@ export function claudeInstructions(
   configDir: string,
 ): ClaudeInstructions {
   const user = path.join(configDir, 'CLAUDE.md');
-  if (mode === 'none') return { dirs: [], excludes: [], userPath: user, userFile: null, agents: [] };
+  if (mode === 'none') return { dirs: [], excludes: [], userPath: user, userReal: null, userFile: null, agents: [] };
   // A linked launch directory belongs to the repository of its target.
   const launch = fs.realpathSync.native(cwd);
   const root = repositoryRoot(launch) ?? launch;
@@ -55,8 +57,10 @@ export function claudeInstructions(
   // The user file never loads as a project file, including when the repository root is the home directory.
   const excluded = [user];
   let userIdentity: fs.BigIntStats | null = null;
+  let userReal: string | null = null;
   try {
-    excluded.push(fs.realpathSync.native(user));
+    userReal = fs.realpathSync.native(user);
+    excluded.push(userReal);
     userIdentity = fs.statSync(user, { bigint: true });
     const bytes = Number(userIdentity.size);
     if (mode === 'user,project' && bytes) userFile = { scope: 'user', path: user, bytes };
@@ -72,8 +76,9 @@ export function claudeInstructions(
     dirs,
     excludes: [...new Set([...excluded.map(literalGlob), ...rules])],
     userPath: user,
+    userReal,
     userFile,
-    agents: hasProjectClaudeFile(dirs, user) ? [] : agentsFiles(dirs, root, userIdentity),
+    agents: hasProjectClaudeFile(dirs, user, userReal) ? [] : agentsFiles(dirs, root, userIdentity),
   };
 }
 
@@ -93,12 +98,12 @@ const realOrNull = (file: string) => {
 };
 
 // A normal Claude launch reads AGENTS.md only when no project CLAUDE.md applies. The user file is never a project
-// file, also when the repository root is the home directory.
-export function hasProjectClaudeFile(dirs: readonly string[], userPath: string): boolean {
-  const user = realOrNull(userPath);
+// file, also when the repository root is the home directory. A file matches the user file by its path or by the
+// real path that selection resolved, as the Claude excludes do.
+export function hasProjectClaudeFile(dirs: readonly string[], userPath: string, userReal: string | null): boolean {
   return dirs.some((dir) =>
     [path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude', 'CLAUDE.md')].some(
-      (file) => statOrNull(file)?.isFile() && realOrNull(file) !== user,
+      (file) => statOrNull(file)?.isFile() && file !== userPath && realOrNull(file) !== userReal,
     ),
   );
 }
@@ -200,7 +205,7 @@ export async function loadedClaudeInstructions(
     if (recorded === 'unavailable') return null;
     if (recorded !== 'pending') {
       // A missing list means an empty load only when no selected directory holds a project CLAUDE.md.
-      if (!recorded.files && hasProjectClaudeFile(selected.dirs, selected.userPath)) return null;
+      if (!recorded.files && hasProjectClaudeFile(selected.dirs, selected.userPath, selected.userReal)) return null;
       return [
         ...(selected.userFile ? [selected.userFile] : []),
         ...selected.agents.map(({ scope, path: file, bytes }) => ({ scope, path: file, bytes })),
