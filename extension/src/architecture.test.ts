@@ -41,7 +41,7 @@ test('the component table has one row for every recursive component path', () =>
   );
 });
 
-// Root CLAUDE.md sends every agent to architecture.md before a change, so its length is paid on every session.
+// Root AGENTS.md sends every agent to architecture.md before a change, so its length is paid on every session.
 const ARCHITECTURE_WORD_CEILING = 1500;
 
 test('architecture.md stays short enough to read before every change', () => {

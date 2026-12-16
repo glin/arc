@@ -1584,12 +1584,11 @@ syncBuiltinESMExports();
 
     beforeAll(() => {
       archive = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-portable-archive-'));
-      const files = ['CLAUDE.md', 'scripts/register-hooks.js', 'evals/agent-review/run.mjs'];
+      const files = ['scripts/register-hooks.js', 'evals/agent-review/run.mjs'];
       const manifest = JSON.parse(
         fs.readFileSync(path.join(root, 'evals/agent-review/portable/instructions.json'), 'utf8'),
       );
       files.push(...manifest.required);
-      if (fs.existsSync(path.join(root, 'AGENTS.md'))) files.push('AGENTS.md');
       for (const relative of files) {
         const dest = path.join(archive, relative);
         fs.mkdirSync(path.dirname(dest), { recursive: true });

@@ -2,7 +2,7 @@
 
 ## Fast iteration
 
-Start with quick, named checks locally. Use the cheapest check that reaches the change, in the order `CLAUDE.md` gives. Run the relevant extension Node or browser test files directly.
+Start with quick, named checks locally. Use the cheapest check that reaches the change, in the order `AGENTS.md` gives. Run the relevant extension Node or browser test files directly.
 
 ```bash
 node extension/test.mjs node <files>

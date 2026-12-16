@@ -292,7 +292,7 @@
   "scripts/agent-review-evals.test.js": {
     "reason": "Review commands must validate real repositories, exports, sandbox receipts, and executable status boundaries.",
     "cases": 79,
-    "matricesSha256": "8feb27e65df679eb27b71d2c1b9b7bcb276ea3858697da2b254be9a7757146c9"
+    "matricesSha256": "b1146a6fabee5a719f1c69ef7b42ac8672983ba665e6104496bdf5fd20948dbb"
   },
   "scripts/check-web-demo-site.test.js": {
     "reason": "The site checker executable must reject invalid generated demo output.",
