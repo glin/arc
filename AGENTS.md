@@ -1,6 +1,10 @@
 # Arc
 
-Arc is a VS Code extension with Claude Code hooks. Read `docs/architecture.md` before changing anything. Follow its reading guide for the subsystem you change.
+Arc is a VS Code extension with Claude Code hooks.
+
+Read `docs/architecture.md` when planning, reviewing or changing component responsibilities, package boundaries, data flow or cross-subsystem behavior. Use its reading guide whenever ownership or dependencies are unclear.
+
+For work within one known subsystem, read its topic guide directly. Wording-only edits and private workflow notes need no architecture review unless they change a technical claim or implementation plan.
 
 Read `docs/glossary.md` before naming UI regions, domain objects, actions, or state. Use its terms in product copy, documentation, plans, tests, and new code.
 
