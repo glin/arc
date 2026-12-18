@@ -14,7 +14,7 @@ A saved view still shows a matching agent run with no pin or label. The counts s
 
 Use session IDs for actions and saved state. Titles are mutable display text.
 
-The shared responsive breakpoint selects the wide session list or compact navigation, independently of row count. The wide list remains available with zero or one session. Returning from narrow layout restores the selected draft. `webview/chrome.ts` owns compact controls. Its visibility must settle before the timeline measures its sticky heading offset. While the compact native picker has focus, defer option changes until blur.
+The shared responsive breakpoint selects the wide session list or compact navigation, independently of row count. The wide list remains available with zero or one session. Returning from narrow layout restores the selected draft. `webview/chrome.ts` owns compact controls. Their visibility must settle before the timeline measures its sticky heading offset from their height. The timeline measures it after each render, after the session list shows or hides, and when their size changes. While the compact native picker has focus, defer option changes until blur.
 
 ### Figures and density
 

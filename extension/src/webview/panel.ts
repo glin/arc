@@ -701,6 +701,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       if (chrome) {
         syncCompactControls(latest ? latest.sessions : [], latest ? latest.showing : null, shown);
       }
+      // The compact control bar shows or hides with the session list. Measure the heading offset
+      // before anything reads the new layout.
+      timelineRenderer?.refreshLayout();
       // Construction reports visibility before the heading owner exists.
       if (timelineRenderer && labelsChanged) {
         timelineRenderer.refreshHeadings();
