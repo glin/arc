@@ -51,9 +51,11 @@ Before committing, check changed documentation, comments, and product messages a
 
 Read `docs/development.md` before installing dependencies, repairing the panel-mockup link, linking worktree dependencies, adding or advancing a model, or profiling.
 
-Only one session at a time runs each heavy test lane, such as the browser lane, and the [suite runner](docs/development.md#machine-load) enforces it.
+Only one session at a time runs each heavy test lane, such as the browser lane, and the [suite runner](docs/development.md#machine-load) enforces it. Allow a heavy lane command's timeout to cover its admission waits and its tests. Defer other memory-intensive local work while a lane waits for memory.
 
 Follow [Fast iteration](docs/development.md#fast-iteration) for local checks and owner-authorized GitHub CI. Keep all landing and performance gates.
+
+Use only the repository's installed tools for development checks. Format with the commands in [Fast iteration](docs/development.md#fast-iteration) and [Handoff checks](docs/testing.md#handoff-checks).
 
 Use the diagnostic capture script in [Performance capture](docs/performance.md#performance-capture) for performance investigations and diagnostic requests.
 
