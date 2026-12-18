@@ -101,6 +101,12 @@ npm --prefix extension exec -- playwright-core install chromium-headless-shell
 
 The browser install writes to the per-user Playwright cache outside the repository. [Browser selection](testing.md#browser-selection) explains the channel order.
 
+The panel shots and their test write WebP files with the ImageMagick 7 `magick` command. Put `magick` on the `PATH` before running the full test suite:
+
+- macOS: `brew install imagemagick`
+- Windows: `winget install -e --id ImageMagick.ImageMagick`
+- Linux: install ImageMagick 7 from the distribution when it packages version 7, or the AppImage from the [ImageMagick download page](https://imagemagick.org/download/). An ImageMagick 6 package has no `magick` command.
+
 `npm install` reuses existing dependencies and updates the lockfile when needed. Replacing an in-use package conflicts with running tests on Windows.
 
 Type checks use `tsrs`, a Rust port of the TypeScript 7.1 beta compiler. The checks disable fast mode and ignore `TSRS_*` environment overrides. npm installs the native executable as a platform-specific optional dependency. Operating systems and CPU architectures without a published executable use TypeScript 5.9. Source analysis tools use the TypeScript 5.9 JavaScript API.
@@ -117,8 +123,6 @@ Validate the Claude plugin and marketplace before changing their packaging:
 claude plugin validate --strict ./plugins/arc-hooks
 claude plugin validate --strict .
 ```
-
-The panel shots and their test write WebP files with the ImageMagick 7 `magick` command. Put `magick` on the `PATH` before running the full test suite.
 
 ## Panel-mockup link
 
