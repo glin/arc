@@ -876,11 +876,6 @@ button.railtermmore:hover {
   margin-top: 0;
   border-top: 0;
 }
-/* The compact control bar leaves a narrow visual gap below itself. The heading's sticky line
-   includes that gap, so the first heading stays in place from its first frame. */
-.controls:not([hidden]) + .timeline-root .sessionrow {
-  top: calc(var(--session-top, 0px) + 2px);
-}
 .session:hover {
   color: var(--vscode-textLink-foreground);
 }
@@ -982,7 +977,6 @@ button.railtermmore:hover {
   align-items: center;
   gap: 4px;
   padding: 6px 6px 7px;
-  margin-bottom: 2px;
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   border-bottom: 1px solid var(--edge);
 }
