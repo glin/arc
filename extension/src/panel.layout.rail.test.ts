@@ -901,7 +901,8 @@ test('rail hints stay beside their controls without moving the row', { timeout: 
       siblingIntersects: boolean;
     };
     assert.equal(archive.hidden, false, 'hovering Archive past the delay opens no hint');
-    assert.equal(archive.title, 'Archive (Delete)');
+    const archiveKey = /^Mac/.test(await page.evaluate('navigator.platform')) ? 'Backspace' : 'Delete';
+    assert.equal(archive.title, `Archive (${archiveKey})`);
     assert.equal(archive.detail, 'Moves it to Archived. Nothing is deleted.');
     assert.ok(Math.abs(archive.left - archive.anchorLeft) <= 1, 'the hint left edge does not follow the control');
     assert.ok(
