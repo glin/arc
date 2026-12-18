@@ -969,6 +969,24 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   }
   options.list.appendChild(root);
 
+  // Session headings stick below the compact control bar. The bar shows, hides and changes height
+  // without a timeline render, so its size is observed as well as measured after each render. The
+  // offset includes the bar's padding and border, so the observer watches the border box.
+  const refreshLayout = () => {
+    const style = options.list.style;
+    if (!options.retained.isConnected) {
+      style.removeProperty('--session-top');
+      return;
+    }
+    const top = `${options.retained.getBoundingClientRect().height}px`;
+    if (style.getPropertyValue('--session-top') !== top) {
+      style.setProperty('--session-top', top);
+    }
+  };
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(refreshLayout).observe(options.retained, { box: 'border-box' });
+  }
+
   const hosts = new Map<string, CardHost>();
   const redraws: CardRedraws = new Map();
   const cardIndexes = new Map<string, number>();
@@ -1471,13 +1489,7 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
 
   return {
     element: root,
-    refreshLayout() {
-      if (options.retained.isConnected) {
-        options.list.style.setProperty('--session-top', `${options.retained.getBoundingClientRect().height}px`);
-      } else {
-        options.list.style.removeProperty('--session-top');
-      }
-    },
+    refreshLayout,
     drawRowContext,
     setShownTurns(session, open) {
       toggles.get(session)?.toggle(open);

@@ -2651,6 +2651,93 @@ test('the first session heading begins on its sticky line', { timeout: 60_000 },
   }
 });
 
+test('the session heading follows the control bar when it changes without a render', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  // The heading's distance from the bottom of a shown control bar, or from the page top. The test
+  // compares that distance across changes and never checks its size in the narrow layout.
+  // A heading the reader has scrolled past is held by sticky positioning, so its section starts above it.
+  const placed = `(() => {
+    const controls = document.querySelector('#list > .controls');
+    const row = document.querySelector('#list .sessionrow');
+    if (!controls || !row) return null;
+    const line = controls.hidden ? 0 : controls.getBoundingClientRect().bottom;
+    return {
+      shown: !controls.hidden,
+      off: row.getBoundingClientRect().top - line,
+      held: row.parentElement.getBoundingClientRect().top < row.getBoundingClientRect().top - 100,
+    };
+  })()`;
+  type Placed = { shown: boolean; off: number; held: boolean };
+  try {
+    const page = await browser.newPage();
+    const failures: string[] = [];
+    page.on('pageerror', (error) => failures.push(String(error)));
+    await page.setContent(themed(pageHtml()));
+    await page.setViewportSize({ width: RAIL_MIN_WIDTH - 60, height: 900 });
+    await page.evaluate(`window.postMessage(${JSON.stringify(renderPayload())}, '*')`);
+    await page.waitForFunction(
+      `document.querySelector('#list .sessionrow') && !document.querySelector('#list > .controls').hidden`,
+    );
+    await page.evaluate(`window.scrollTo(0, 600)`);
+    await page.waitForFunction(`window.scrollY === 600`);
+    const narrow = (await page.evaluate(placed)) as Placed | null;
+    assert.ok(narrow?.held, 'the fixture did not scroll the first heading onto its sticky line');
+    assert.ok(narrow.off >= -0.5, `the heading sits ${-narrow.off}px under the control bar after the first render`);
+
+    // Widen without another render. The session list replaces the control bar.
+    await page.setViewportSize({ width: 1350, height: 900 });
+    await page.waitForFunction(
+      `!document.querySelector('#rail').hidden && document.querySelector('#list > .controls').hidden`,
+    );
+    const wide = (await page.evaluate(placed)) as Placed;
+    assert.ok(wide.held, 'the first heading left its sticky line when the panel widened');
+    assert.ok(Math.abs(wide.off) <= 0.5, `the heading sits ${wide.off}px below the page top after the control bar hid`);
+
+    // Narrow again without another render. The control bar returns above the heading.
+    await page.setViewportSize({ width: RAIL_MIN_WIDTH - 60, height: 900 });
+    await page.waitForFunction(
+      `document.querySelector('#rail').hidden && !document.querySelector('#list > .controls').hidden`,
+    );
+    await page.evaluate(`window.scrollTo(0, 600)`);
+    await page.waitForFunction(`window.scrollY === 600`);
+    const back = (await page.evaluate(placed)) as Placed;
+    assert.ok(back.held, 'the first heading left its sticky line when the panel narrowed');
+    assert.ok(
+      Math.abs(back.off - narrow.off) <= 0.5,
+      `the heading moved from ${narrow.off}px to ${back.off}px below the control bar after it returned`,
+    );
+
+    // Grow the control bar at a constant width. Read the heading inside a ResizeObserver delivery,
+    // after the panel's own observer and before paint. Two animation frames do not ensure delivery.
+    await page.evaluate(`(() => {
+      const controls = document.querySelector('#list > .controls');
+      const before = controls.getBoundingClientRect().height;
+      const padding = Number.parseFloat(getComputedStyle(controls).paddingBottom);
+      const watch = new ResizeObserver(() => {
+        if (controls.getBoundingClientRect().height < before + 20) return;
+        watch.disconnect();
+        window.__grown = ${placed};
+      });
+      watch.observe(controls);
+      controls.style.paddingBottom = (padding + 24) + 'px';
+    })()`);
+    await page.waitForFunction('window.__grown');
+    const grown = (await page.evaluate('window.__grown')) as Placed;
+    assert.ok(grown.held, 'the first heading left its sticky line when the control bar grew');
+    assert.ok(
+      Math.abs(grown.off - narrow.off) <= 0.5,
+      `the heading moved from ${narrow.off}px to ${grown.off}px below the control bar after it grew`,
+    );
+    assert.deepEqual(failures, [], 'the panel threw while the control bar changed');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('the composer clears the status bar when the reader narrows the panel', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
