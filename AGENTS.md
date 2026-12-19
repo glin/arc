@@ -55,7 +55,7 @@ Only one session at a time runs each heavy test lane, such as the browser lane, 
 
 Follow [Fast iteration](docs/development.md#fast-iteration) for local checks and owner-authorized GitHub CI. Keep all landing and performance gates.
 
-Use only the repository's installed tools for development checks. Format with the commands in [Fast iteration](docs/development.md#fast-iteration) and [Handoff checks](docs/testing.md#handoff-checks).
+Use only the repository's installed tools for development checks. The formatter is oxfmt, not Prettier. `npx` can fetch and run a tool that the repository does not install. In a development check, never run such a tool through `npx`. Format with the commands in [Fast iteration](docs/development.md#fast-iteration) and [Handoff checks](docs/testing.md#handoff-checks).
 
 Use the diagnostic capture script in [Performance capture](docs/performance.md#performance-capture) for performance investigations and diagnostic requests.
 
