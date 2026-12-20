@@ -15,6 +15,8 @@ import {
   validClaudeCostProgress,
   CLAUDE_COST_STATE_BYTES,
 } from './claudecoststate';
+import * as claudeAccounting from './claudecoststate';
+import { ClaudeCostStateQueue } from './claudecostqueue';
 import { claudeCostState } from './turnfixtures';
 import {
   ClaudeCostStateDependencyIndex,
@@ -9445,30 +9447,24 @@ function countSpendNormalizations(action: () => void): number {
   }
 }
 
-function costStateHost(scope: Record<string, unknown> = {}) {
+function plainSpendIndexHost(makeReducer: UsageReducerFactory<ClaudeUsageReducerState>) {
   const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
   const parsed = ts.createSourceFile('panelhost.ts', source, ts.ScriptTarget.Latest, true);
   const host = parsed.statements.find(
     (node): node is ts.ClassDeclaration => ts.isClassDeclaration(node) && node.name?.text === 'PanelProvider',
   )!;
-  const methods = host.members.filter(
-    (node) =>
-      ts.isMethodDeclaration(node) &&
-      ['indexNextClaudeCostState', 'indexNextProjectSpendFile'].includes(node.name.getText(parsed)),
-  );
-  const compiled = ts.transpileModule(`return class { ${methods.map((node) => node.getText(parsed)).join('\n')} }`, {
+  const method = host.members.find(
+    (node) => ts.isMethodDeclaration(node) && node.name.getText(parsed) === 'indexNextProjectSpendFile',
+  )!;
+  const compiled = ts.transpileModule(`return class { ${method.getText(parsed)} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const values = {
     fs,
     normalizeSpendFile,
     invalidateSpendFileNormalization,
-    ClaudeCostStateDependencyIndex,
-    claudeCostStateDependencies,
-    costStateDependency,
-    costStateIdentity,
-    reconcileClaudeCostState,
-    createClaudeUsageLineReducer,
+    ClaudeCostStateQueue,
+    createClaudeUsageLineReducer: makeReducer,
     createCodexUsageLineReducer,
     fileRevisionOf,
     isCompressedRollout,
@@ -9476,21 +9472,15 @@ function costStateHost(scope: Record<string, unknown> = {}) {
     spendRecordChangesRail,
     spendRecordHoldsLongLine,
     releaseSpendHeldLine,
-    ...scope,
   };
   const Host = compileFunction(compiled, Object.keys(values))(...Object.values(values));
   return Object.assign(new Host(), {
-    claudeChildrenDiscovered: true,
-    dispatchDiscoveryPending: false,
-    projectSpendCostOwners: new Map(),
-    projectSpendCostQueue: null,
     projectSpendRevision: 0,
     projectSpendFiles: [] as SpendFileIndex[],
     sessionSpendSources: [] as SessionSpendSource[],
     invalidateProjectSpendSnapshot() {},
     scheduleProjectSpendSave() {},
     scheduleNextProjectSpendFile() {},
-    diagnostics: { warn() {} },
   });
 }
 
@@ -9534,7 +9524,7 @@ for (const pruneEmpty of [true, false]) {
       try {
         const expectedTarget = realpath(target).replace(/\\/g, '/');
         const expected = platform === 'win32' ? expectedTarget.toLowerCase() : expectedTarget;
-        const provider = costStateHost({ createClaudeUsageLineReducer: reducer });
+        const provider = plainSpendIndexHost(reducer);
         provider.projectSpendWorkspace = folder;
         provider.projectSpendStorageDir = folder;
         provider.projectSpendQueued = new Set();
@@ -9711,7 +9701,9 @@ test('cost-state invalidation bounds normalizations across 200 supplemental file
   assert.ok(calls <= sources.length * 3, `${calls} normalizations for ${sources.length} sources`);
 });
 
-test('host queue admission and child supplement reoffers bound source normalizations', () => {
+const costQueueEffects = { recordChanged() {}, sourcesChanged() {}, withheld() {} };
+
+test('Claude cost-state queue admission and child supplement reoffers bound source normalizations', () => {
   const folder = dir();
   const sources: SessionSpendSource[] = Array.from({ length: 2000 }, (_, at) => ({
     sessionId: `session-${at}`,
@@ -9726,28 +9718,25 @@ test('host queue admission and child supplement reoffers bound source normalizat
     parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude,
     parserState: { costState: { snapshots: [{}] } },
   }));
-  let reconciled = 0;
-  const provider = costStateHost({
-    reconcileClaudeCostState: (_capture: unknown, dependencies: SpendFileIndex[]) => {
-      reconciled++;
-      return {
-        complete: true,
-        progress: {},
-        supplement: { identity: costStateIdentity(dependencies.map(costStateDependency)) },
-      };
-    },
-  });
-  provider.sessionSpendSources = sources;
-  provider.projectSpendFiles = files;
-  const calls = countSpendNormalizations(() => assert.equal(provider.indexNextClaudeCostState(), true));
-  assert.equal(reconciled, 1);
+  const reconcile = vi
+    .spyOn(claudeAccounting, 'reconcileClaudeCostState')
+    .mockImplementation((_capture, dependencies) => ({
+      complete: true,
+      progress: {} as ClaudeCostProgress,
+      supplement: {
+        identity: costStateIdentity(dependencies.map(costStateDependency)),
+      } as claudeAccounting.ClaudeCostSupplement,
+    }));
+  const queue = new ClaudeCostStateQueue();
+  const calls = countSpendNormalizations(() => assert.equal(queue.advance(files, sources, costQueueEffects), true));
+  assert.equal(reconcile.mock.calls.length, 1);
   assert.ok(files[0].costStateSupplement);
-  assert.equal(provider.projectSpendCostOwners.size, 200);
-  assert.equal(provider.projectSpendCostQueue.length, 200);
+  assert.equal(queue['owners'].size, 200);
+  assert.equal(queue['pending']?.length, 200);
   assert.ok(calls <= sources.length * 3, `${calls} normalizations for ${sources.length} sources`);
 });
 
-test('host cost-state ticks match the reference through replacements and earlier-owner reoffers', () => {
+test('Claude cost-state slices match the reference through replacements and earlier-owner reoffers', () => {
   const folder = dir();
   const raw = (name: string) => path.join(folder, 'nested') + path.sep + '..' + path.sep + `${name}.jsonl`;
   const sources: SessionSpendSource[] = [
@@ -9755,79 +9744,78 @@ test('host cost-state ticks match the reference through replacements and earlier
     { sessionId: 'child', file: raw('child'), primary: true, nativeParentFile: raw('parent') },
   ];
   assert.notEqual(sources[0].file, normalizeSpendFile(sources[0].file));
-  class ReferenceIndex {
-    owners = new Map<string, SessionSpendSource>();
-    constructor(
-      private sources: readonly SessionSpendSource[],
-      private files: readonly SpendFileIndex[],
-    ) {
-      for (const source of sources) {
-        if (source.dispatchedFrom || source.dispatchedVia) continue;
-        const key = normalizeSpendFile(source.file);
-        if (!this.owners.has(key)) this.owners.set(key, source);
-      }
-    }
-    firstRecordIndex(key: string) {
-      return this.files.findIndex((file) => file.file === key);
-    }
-    dependencies(owner: SessionSpendSource) {
-      return referenceClaudeCostStateDependencies(owner, this.sources, this.files);
-    }
-  }
-  const build = (Index: typeof ClaudeCostStateDependencyIndex | typeof ReferenceIndex) => {
-    const reads: SpendFileIndex[][] = [];
-    const provider = costStateHost({
-      ClaudeCostStateDependencyIndex: Index,
-      reconcileClaudeCostState: (_capture: unknown, dependencies: SpendFileIndex[]) => {
-        reads.push(dependencies);
-        return {
-          complete: reads.length > 1,
-          progress: {},
-          ...(reads.length > 1
-            ? { supplement: { identity: costStateIdentity(dependencies.map(costStateDependency)) } }
-            : {}),
-        };
-      },
-    });
-    provider.sessionSpendSources = sources.map((source) => ({ ...source }));
-    provider.projectSpendFiles = sources.map((source) => ({
+  const build = () => {
+    const copies = sources.map((source) => ({ ...source }));
+    const files = copies.map((source) => ({
       ...dollarRecord(normalizeSpendFile(source.file), 1),
-      parserKind: 'claude',
+      parserKind: 'claude' as const,
       parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude,
       parserState: { costState: { snapshots: [{}] } },
-      costStateSupplement: { identity: 'stale' },
-    }));
-    return { provider, reads, original: [...provider.projectSpendFiles] };
+      costStateSupplement: { identity: 'stale' } as claudeAccounting.ClaudeCostSupplement,
+    })) as SpendFileIndex[];
+    return { queue: new ClaudeCostStateQueue(), files, sources: copies, reads: [] as (readonly SpendFileIndex[])[] };
   };
-  const actual = build(ClaudeCostStateDependencyIndex);
-  const expected = build(ReferenceIndex);
+  const actual = build();
+  const expected = build();
+  let current = actual;
+  const prototype = ClaudeCostStateDependencyIndex.prototype;
+  const { firstRecordIndex, dependencies } = prototype;
+  vi.spyOn(prototype, 'firstRecordIndex').mockImplementation(function (this: ClaudeCostStateDependencyIndex, key) {
+    return current === actual ? firstRecordIndex.call(this, key) : current.files.findIndex((file) => file.file === key);
+  });
+  vi.spyOn(prototype, 'dependencies').mockImplementation(function (this: ClaudeCostStateDependencyIndex, owner) {
+    return current === actual
+      ? dependencies.call(this, owner)
+      : referenceClaudeCostStateDependencies(owner, current.sources, current.files);
+  });
+  vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation((_capture, files) => {
+    current.reads.push(files);
+    const complete = current.reads.length > 1;
+    return {
+      complete,
+      progress: {} as ClaudeCostProgress,
+      ...(complete
+        ? {
+            supplement: {
+              identity: costStateIdentity(files.map(costStateDependency)),
+            } as claudeAccounting.ClaudeCostSupplement,
+          }
+        : {}),
+    };
+  });
   const checkTick = () => {
-    assert.equal(actual.provider.indexNextClaudeCostState(), expected.provider.indexNextClaudeCostState());
-    assert.deepEqual(actual.provider.projectSpendFiles, expected.provider.projectSpendFiles);
-    assert.deepEqual(actual.provider.projectSpendCostQueue, expected.provider.projectSpendCostQueue);
+    current = actual;
+    const more = actual.queue.advance(actual.files, actual.sources, costQueueEffects);
+    current = expected;
+    assert.equal(more, expected.queue.advance(expected.files, expected.sources, costQueueEffects));
+    assert.deepEqual(actual.files, expected.files);
+    assert.deepEqual(actual.queue['pending'], expected.queue['pending']);
     assert.deepEqual(actual.reads, expected.reads);
   };
+  const original = [...actual.files];
   checkTick();
-  assert.notEqual(actual.reads[0][0], actual.original[1], 'admission keeps a stale record in the dependency index');
+  assert.notEqual(actual.reads[0][0], original[1], 'admission keeps a stale record in the dependency index');
   assert.equal(actual.reads[0][0].costStateSupplement, undefined);
   const parentKey = normalizeSpendFile(sources[0].file);
   for (const state of [actual, expected]) {
-    state.provider.sessionSpendSources = sources.map((source) => ({ ...source }));
-    state.provider.projectSpendFiles[0] = {
-      ...state.provider.projectSpendFiles[0],
-      costStateSupplement: { identity: costStateIdentity(state.provider.projectSpendFiles.map(costStateDependency)) },
+    state.sources = sources.map((source) => ({ ...source }));
+    state.files[0] = {
+      ...state.files[0],
+      costStateSupplement: {
+        identity: costStateIdentity(state.files.map(costStateDependency)),
+      } as claudeAccounting.ClaudeCostSupplement,
     };
-    assert.notEqual(state.provider.projectSpendCostOwners.get(parentKey).owner, state.provider.sessionSpendSources[0]);
+    assert.notEqual(state.queue['owners'].get(parentKey)?.owner, state.sources[0]);
   }
-  const beforeReoffer = actual.provider.projectSpendFiles[0];
+  const beforeReoffer = actual.files[0];
   checkTick();
-  const replacement = actual.provider.projectSpendFiles[0];
+  const replacement = actual.files[0];
   assert.notEqual(replacement, beforeReoffer);
   assert.equal(replacement.costStateSupplement, undefined);
-  assert.deepEqual(actual.provider.projectSpendCostQueue, [parentKey]);
+  assert.deepEqual(actual.queue['pending'], [parentKey]);
   checkTick();
   assert.equal(actual.reads[2][0], replacement, 'the parent slice reads the replacement from the reoffer');
-  assert.equal(actual.reads[2][1], actual.provider.projectSpendFiles[1]);
+  assert.equal(actual.reads[2][1], actual.files[1]);
   assert.ok(actual.reads[2][1].costStateSupplement);
   checkTick();
 });

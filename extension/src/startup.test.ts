@@ -261,6 +261,7 @@ import {
   spendRecordHoldsLongLine,
   releaseSpendHeldLine,
   invalidateClaudeCostSupplements,
+  invalidateSpendFileNormalization,
   ClaudeCostStateDependencyIndex,
   claudeCostStateDependencies,
   discoverClaudeSessionSpendSources,
@@ -474,10 +475,11 @@ import type { ClaudeUsageReducerState } from './transcript';
 import {
   costStateDependency,
   costStateIdentity,
-  forkClaudeCostProgress,
   reconcileClaudeCostState,
   type ClaudeCostProgress,
 } from './claudecoststate';
+import * as claudeAccounting from './claudecoststate';
+import { ClaudeCostStateQueue } from './claudecostqueue';
 import { renderRichMarkdown } from './richtext';
 import { measurementBuildPath, removeMeasurementTree } from '../scripts/panel-startup-measure/cleanup';
 import {
@@ -6491,7 +6493,7 @@ function completeDiscoveryHarness(
       sessionNames = { observe() { return false; }, get() { return null; }, observeTurns() { return new Set(); } };
       projectSpendHydrated = true; projectSpendHydrationReady = true; projectSpendHydrationTick = null;
       projectSpendIndexing = false; projectSpendOffers = new Set(); readWindows = new Map(); history = new Map(); historyRequest = null;
-      projectSpendFiles = []; projectSpendVisibleFiles = []; projectSpendCostOwners = new Map();
+      projectSpendFiles = []; projectSpendVisibleFiles = []; claudeCostStateQueue = { advance() { return false; }, reset() {} };
       projectSpendEpoch = 0; projectSpendSnapshot = null; projectSpendTomorrow = null;
       projectSpendSnapshotDate = null; projectSpendSnapshotPrice = null;
       projectSpendRebuild = null; projectSpendBuild = null;
@@ -6531,7 +6533,6 @@ function completeDiscoveryHarness(
       postDispatchedCostsIfMoved() {}
       dispatchedCostsForTurn() { return []; }
       dispatchedDiscoveryWaiting() { return false; }
-      indexNextClaudeCostState() { return false; }
       settleRailSeed() {}
       glanceAt() { return new Map(); } dropSpentPresses() { return false; } evictCache() {} evictOverBudget() {}
       collect() { return this.drawnCards; } unreadCounts() { return new Map(); } titleFor() { return null; } fullTitleFor() { return null; }
@@ -6632,7 +6633,7 @@ function completeDiscoveryHarness(
     'SessionFactFigures',
     'isDeepStrictEqual',
     'invalidateClaudeCostSupplements',
-    'ClaudeCostStateDependencyIndex',
+    'ClaudeCostStateQueue',
     'countedDispatchedCosts',
     'heaviestModel',
     'SessionLoadingLine',
@@ -6727,7 +6728,7 @@ function completeDiscoveryHarness(
     SessionFactFigures,
     isDeepStrictEqual,
     invalidateClaudeCostSupplements,
-    ClaudeCostStateDependencyIndex,
+    ClaudeCostStateQueue,
     countedDispatchedCosts,
     heaviestModel,
     SessionLoadingLine,
@@ -29215,7 +29216,6 @@ const LEDGER_SAVE_SCOPE = {
   snapshotSpendLedger,
   spendLedgerFile,
   SPEND_LEDGER_SHUTDOWN_MS,
-  forkClaudeCostProgress,
   SpendLedgerDuplicatePath,
   streamedWriteMeter,
   meteredSlice,
@@ -32132,7 +32132,6 @@ function integrityHostHarness(scope: Record<string, unknown> = {}, extraMethods:
   provider.scheduleProjectSpendSave = () => {};
   if (!extraMethods.includes('postRailIfSpendPendingMoved')) provider.postRailIfSpendPendingMoved = () => {};
   if (!extraMethods.includes('postDispatchedCostsIfMoved')) provider.postDispatchedCostsIfMoved = () => {};
-  provider.indexNextClaudeCostState = () => false;
   return provider;
 }
 
@@ -38641,67 +38640,57 @@ test('a ledger save that a write holds writes the lists of its start while the i
       costStateSupplement: { identity: 'stale' } as never,
     });
     const missing = ledgerRecord('missing.jsonl', 5, { missingAt: 1 });
-    provider = ledgerSaveProvider(
-      storage,
-      gate,
-      ['indexNextProjectSpendFile', 'indexNextClaudeCostState', 'finishProjectSpendIndex'],
-      {
-        normalizeSpendFile,
-        spendRecordHoldsLongLine,
-        releaseSpendHeldLine,
-        spendRecordChangesRail: () => false,
-        invalidateSpendFileNormalization: () => {},
-        pruneSpendFilesWithResult,
-        createClaudeUsageLineReducer: () => null,
-        createCodexUsageLineReducer,
-        // The resumed Codex reducer reads a billing record, which adds a response to the associations of its state.
-        indexSpendFile: (
-          previous: SpendFileIndex,
-          _file: string,
-          _workspace: string,
-          makeReducer: (state: unknown) => any,
-        ) => {
-          const reducer = makeReducer(previous.parserState);
-          reducer.pushLine(
-            JSON.stringify({
-              type: 'token_usage_record',
-              timestamp: '2026-11-30T10:00:00.000Z',
-              payload: { turn_id: 'turn', response_id: 'two', usage: { input_tokens: 1, output_tokens: 1 } },
-            }),
-          );
-          return {
-            record: { ...previous, size: 20, pendingBytes: long, parserState: reducer.snapshot() },
-            stateChanged: true,
-            complete: false,
-          };
-        },
-        costStateDependency: (record: SpendFileIndex) => record.file,
-        costStateIdentity: () => 'parent',
-        ClaudeCostStateDependencyIndex: class extends ClaudeCostStateDependencyIndex {
-          override dependencies(): SpendFileIndex[] {
-            return [provider.projectSpendFiles.find((record: SpendFileIndex) => record.file === claude.file)];
-          }
-        },
-        // Reconciliation changes the progress it resumes, as the real step does.
-        reconcileClaudeCostState: (
-          _capture: unknown,
-          _files: unknown,
-          _factory: unknown,
-          restored: { offset: number },
-        ) => {
-          restored.offset = 99;
-          return { invalidated: false, complete: true, progress: restored };
-        },
+    provider = ledgerSaveProvider(storage, gate, ['indexNextProjectSpendFile', 'finishProjectSpendIndex'], {
+      normalizeSpendFile,
+      spendRecordHoldsLongLine,
+      releaseSpendHeldLine,
+      spendRecordChangesRail: () => false,
+      invalidateSpendFileNormalization: () => {},
+      pruneSpendFilesWithResult,
+      createClaudeUsageLineReducer: () => null,
+      createCodexUsageLineReducer,
+      // The resumed Codex reducer reads a billing record, which adds a response to the associations of its state.
+      indexSpendFile: (
+        previous: SpendFileIndex,
+        _file: string,
+        _workspace: string,
+        makeReducer: (state: unknown) => any,
+      ) => {
+        const reducer = makeReducer(previous.parserState);
+        reducer.pushLine(
+          JSON.stringify({
+            type: 'token_usage_record',
+            timestamp: '2026-11-30T10:00:00.000Z',
+            payload: { turn_id: 'turn', response_id: 'two', usage: { input_tokens: 1, output_tokens: 1 } },
+          }),
+        );
+        return {
+          record: { ...previous, size: 20, pendingBytes: long, parserState: reducer.snapshot() },
+          stateChanged: true,
+          complete: false,
+        };
       },
-    );
+    });
     provider.projectSpendFiles = [first, codex, holding, claude, missing];
     provider.projectSpendVisibleFiles = [first, claude, missing];
     provider.claudeSpendSources = [{ sessionId: 'claude', file: claude.file, primary: true }];
     provider.sessionSpendSources = provider.claudeSpendSources;
     provider.claudeChildrenDiscovered = true;
-    provider.projectSpendCostOwners = new Map();
-    provider.projectSpendCostQueue = null;
+    provider.claudeCostStateQueue = undefined;
+    provider.scheduleNextProjectSpendFile = () => {};
     provider.projectSpendIndexing = false;
+    vi.spyOn(claudeAccounting, 'costStateIdentity').mockReturnValue('parent');
+    vi.spyOn(ClaudeCostStateDependencyIndex.prototype, 'dependencies').mockImplementation(() => [
+      provider.projectSpendFiles.find((record: SpendFileIndex) => record.file === claude.file),
+    ]);
+    // Reconciliation changes the progress it resumes.
+    vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation(
+      (_capture, _files, _factory, restored) => {
+        assert.ok(restored);
+        restored.offset = 99;
+        return { complete: true, progress: restored };
+      },
+    );
     const expected = ledgerBytes(provider.projectSpendFiles, provider.projectSpendVisibleFiles);
     write = gate.holdWrite();
     provider.scheduleProjectSpendSave();
@@ -38712,7 +38701,8 @@ test('a ledger save that a write holds writes the lists of its start while the i
     provider.projectSpendQueue = [{ file: codex.file, agent: 'codex', primary: true }];
     provider.indexNextProjectSpendFile();
     // A changed dependency identity drops the supplement, and reconciliation resumes the progress.
-    assert.equal(provider.indexNextClaudeCostState(), true);
+    provider.projectSpendQueue = [];
+    provider.indexNextProjectSpendFile();
     // The end of the pass prunes the missing source.
     provider.finishProjectSpendIndex();
     const records = provider.projectSpendFiles as SpendFileIndex[];
@@ -39604,60 +39594,44 @@ test('a rail post words the rail again when midnight moves a running start to ye
   }
 });
 
-test('the Claude cost-state queue reads each owner dependencies once and orders owners by dependency count', () => {
-  vi.useFakeTimers();
-  try {
-    const folder = tempDir('startup-cost-order-');
-    const counts: Record<string, number> = { a: 3, b: 1, c: 2, d: 1, e: 3 };
-    const file = (name: string) => path.join(folder, `${name}.jsonl`);
-    const sources = [
-      ...Object.keys(counts).map((name) => ({
-        sessionId: name,
-        file: file(name),
-        primary: true,
-      })),
-      { sessionId: 'f', file: file('f'), primary: true, dispatchedFrom: 'a' },
-    ];
-    const reads: string[] = [];
-    let order: string[] = [];
-    const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
-      normalizeSpendFile,
-      costStateDependency: (record: SpendFileIndex) => record.file,
-      costStateIdentity: (files: string[]) => files.join('|'),
-      ClaudeCostStateDependencyIndex: class extends ClaudeCostStateDependencyIndex {
-        override dependencies(owner: SessionSpendSource): SpendFileIndex[] {
-          reads.push(owner.sessionId);
-          return Array.from({ length: counts[owner.sessionId] }, (_, at) => ({
-            file: `${owner.sessionId}-${at}`,
-          })) as SpendFileIndex[];
-        }
-      },
-      reconcileClaudeCostState: () => {
-        order = [...provider.projectSpendCostQueue];
-        return { invalidated: false, complete: false, progress: {} };
-      },
-    });
-    provider.projectSpendFiles = [...Object.keys(counts), 'f'].map((name) => ({
+const costQueueEffects = { recordChanged() {}, sourcesChanged() {}, withheld() {} };
+
+test('the Claude cost-state queue reads and orders owners by dependency count', () => {
+  const folder = tempDir('startup-cost-order-');
+  const counts: Record<string, number> = { a: 3, b: 1, c: 2, d: 1, e: 3 };
+  const file = (name: string) => path.join(folder, `${name}.jsonl`);
+  const sources = [
+    ...Object.keys(counts).map((name) => ({ sessionId: name, file: file(name), primary: true })),
+    { sessionId: 'f', file: file('f'), primary: true, dispatchedFrom: 'a' },
+  ];
+  const files = [...Object.keys(counts), 'f'].map((name) =>
+    ledgerRecord(`${name}.jsonl`, 1, {
       file: normalizeSpendFile(file(name)),
       parserState: { costState: { snapshots: [{}] } },
-    }));
-    provider.projectSpendRevision = 0;
-    provider.projectSpendCostQueue = null;
-    provider.claudeSpendSources = sources;
-    provider.scheduleProjectSpendSave = vi.fn<() => void>();
-    provider.claudeChildrenDiscovered = true;
-    assert.equal(provider.indexNextClaudeCostState(), true);
-    // The first queued owner is read once more when its slice runs.
-    assert.deepEqual(reads, ['a', 'b', 'c', 'd', 'e', 'b']);
-    const sorted = ['b', 'd', 'c', 'a', 'e'].map((name) => normalizeSpendFile(file(name)));
-    assert.deepEqual(order, sorted.slice(1));
-    assert.deepEqual(provider.projectSpendCostQueue, sorted);
-  } finally {
-    vi.useRealTimers();
-  }
+    }),
+  );
+  const reads: string[] = [];
+  vi.spyOn(ClaudeCostStateDependencyIndex.prototype, 'dependencies').mockImplementation((owner) => {
+    reads.push(owner.sessionId);
+    return Array.from({ length: counts[owner.sessionId] }, (_, at) =>
+      ledgerRecord(`${owner.sessionId}-${at}.jsonl`, 1),
+    );
+  });
+  const queue = new ClaudeCostStateQueue();
+  let order: string[] = [];
+  vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation(() => {
+    order = [...queue['pending']!];
+    return { complete: false, progress: {} as ClaudeCostProgress };
+  });
+  assert.equal(queue.advance(files, sources, costQueueEffects), true);
+  // The first queued owner is read once more when its slice runs.
+  assert.deepEqual(reads, ['a', 'b', 'c', 'd', 'e', 'b']);
+  const sorted = ['b', 'd', 'c', 'a', 'e'].map((name) => normalizeSpendFile(file(name)));
+  assert.deepEqual(order, sorted.slice(1));
+  assert.deepEqual(queue['pending'], sorted);
 });
 
-// Children c1 and c2, parents p1 and p2, grandparent g over p1, and unrelated u. p1, g and u start with current supplements.
+// Parents p1 and p2 have children c1 and c2. The grandparent g includes p1, and u has no relatives.
 function costQueueHarness() {
   const folder = tempDir('startup-cost-requeue-');
   const tree: Record<string, string[]> = {
@@ -39669,134 +39643,113 @@ function costQueueHarness() {
     u: [],
   };
   const key = (name: string) => normalizeSpendFile(path.join(folder, `${name}.jsonl`));
-  const record = (name: string) => provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === key(name));
-  const dependency = (file: SpendFileIndex, index = 0) =>
-    index > 0 ? `${file.file}:${file.costStateSupplement?.identity ?? ''}` : file.file;
-  const identity = (files: SpendFileIndex[]) => files.map(dependency).join('|');
-  const dependencies = (name: string) => [name, ...tree[name]].map(record);
-  const reads: string[] = [];
-  const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
-    normalizeSpendFile,
-    costStateDependency: dependency,
-    costStateIdentity: (files: string[]) => files.join('|'),
-    ClaudeCostStateDependencyIndex: class extends ClaudeCostStateDependencyIndex {
-      override dependencies(owner: SessionSpendSource): SpendFileIndex[] {
-        reads.push(owner.sessionId);
-        return dependencies(owner.sessionId);
-      }
-    },
-    reconcileClaudeCostState: (_capture: unknown, files: SpendFileIndex[]) => ({
-      invalidated: false,
-      complete: true,
-      progress: {},
-      supplement: { identity: identity(files) },
-    }),
-  });
-  provider.projectSpendFiles = Object.keys(tree).map((name) => ({
-    file: key(name),
-    parserState: { costState: { snapshots: [{}] } },
-  }));
-  for (const name of ['p1', 'g', 'u'])
-    record(name).costStateSupplement = {
-      identity: identity(dependencies(name)),
-    };
-  provider.projectSpendRevision = 0;
-  provider.projectSpendCostQueue = null;
-  provider.claudeSpendSources = Object.keys(tree).map((name) => ({
+  const files = Object.keys(tree).map((name) =>
+    ledgerRecord(`${name}.jsonl`, 1, { file: key(name), parserState: { costState: { snapshots: [{}] } } }),
+  );
+  const sources = Object.keys(tree).map((name) => ({
     sessionId: name,
     file: path.join(folder, `${name}.jsonl`),
     primary: true,
   }));
-  provider.scheduleProjectSpendSave = vi.fn<() => void>();
-  provider.claudeChildrenDiscovered = true;
-  return { provider, reads, key, record };
+  const record = (name: string) => files.find((file) => file.file === key(name))!;
+  const identity = (dependencies: readonly SpendFileIndex[]) =>
+    costStateIdentity(dependencies.map(costStateDependency));
+  const dependencies = (name: string) => [name, ...tree[name]].map(record);
+  const reads: string[] = [];
+  vi.spyOn(ClaudeCostStateDependencyIndex.prototype, 'dependencies').mockImplementation((owner) => {
+    reads.push(owner.sessionId);
+    return dependencies(owner.sessionId);
+  });
+  vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation((_capture, files) => ({
+    complete: true,
+    progress: {} as ClaudeCostProgress,
+    supplement: { identity: identity(files) } as claudeAccounting.ClaudeCostSupplement,
+  }));
+  for (const name of ['p1', 'g', 'u'])
+    record(name).costStateSupplement = {
+      identity: identity(dependencies(name)),
+    } as claudeAccounting.ClaudeCostSupplement;
+  const queue = new ClaudeCostStateQueue();
+  return { queue, advance: () => queue.advance(files, sources, costQueueEffects), reads, key, record };
 }
 
 test('a finished child supplement requeues only the Claude cost-state owners whose dependencies hold it', () => {
-  vi.useFakeTimers();
-  try {
-    const { provider, reads, key, record } = costQueueHarness();
-    const unrelated = record('u').costStateSupplement;
-    assert.equal(provider.indexNextClaudeCostState(), true);
-    assert.ok(record('c1').costStateSupplement);
-    assert.deepEqual(reads, ['c1', 'c2', 'p1', 'p2', 'g', 'u', 'c1', 'p1', 'g']);
-    assert.deepEqual(
-      provider.projectSpendCostQueue,
-      ['c2', 'p2', 'p1', 'g'].map((name) => key(name)),
-    );
-    assert.equal(record('p1').costStateSupplement, undefined);
-    assert.equal(record('g').costStateSupplement, undefined);
-    assert.equal(record('u').costStateSupplement, unrelated);
-  } finally {
-    vi.useRealTimers();
-  }
+  const { queue, advance, reads, key, record } = costQueueHarness();
+  const unrelated = record('u').costStateSupplement;
+  assert.equal(advance(), true);
+  assert.ok(record('c1').costStateSupplement);
+  assert.deepEqual(reads, ['c1', 'c2', 'p1', 'p2', 'g', 'u', 'c1', 'p1', 'g']);
+  assert.deepEqual(
+    queue['pending'],
+    ['c2', 'p2', 'p1', 'g'].map((name) => key(name)),
+  );
+  assert.equal(record('p1').costStateSupplement, undefined);
+  assert.equal(record('g').costStateSupplement, undefined);
+  assert.equal(record('u').costStateSupplement, unrelated);
 });
 
 test('Claude cost progress that a ledger save holds is copied once across two invalidations', () => {
-  vi.useFakeTimers();
-  try {
-    const folder = tempDir('startup-cost-fork-');
-    const file = path.join(folder, 'owner.jsonl');
-    let forks = 0;
-    const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
-      normalizeSpendFile,
-      costStateDependency: (record: SpendFileIndex) => record.file,
-      costStateIdentity: (files: string[]) => files.join('|'),
-      ClaudeCostStateDependencyIndex: class extends ClaudeCostStateDependencyIndex {
-        override dependencies(): SpendFileIndex[] {
-          return [provider.projectSpendFiles[0]];
-        }
-      },
-      // Each step of reconciliation finds a dependency that changed.
-      reconcileClaudeCostState: () => ({ invalidated: true }),
-      forkClaudeCostProgress: (progress: Parameters<typeof forkClaudeCostProgress>[0]) => {
-        forks++;
-        return forkClaudeCostProgress(progress);
-      },
-    });
-    const progress = { identity: 'older', dependencies: [], child: 0, offset: 0 };
-    provider.projectSpendFiles = [
-      {
-        ...ledgerRecord('owner.jsonl', 1),
-        file: normalizeSpendFile(file),
-        parserState: { costState: { snapshots: [{}] } },
-        costStateProgress: progress,
-      },
-    ];
-    provider.claudeSpendSources = [{ sessionId: 'owner', file, primary: true }];
-    provider.claudeChildrenDiscovered = true;
-    provider.projectSpendCostQueue = null;
-    provider.scheduleProjectSpendIndex = () => {};
-    // A running ledger save holds the progress of the record.
-    const snapshot = snapshotSpendLedger(provider.projectSpendFiles, provider.projectSpendFiles, true);
-    provider.spendLedgerSaves = { holds: (value: object) => snapshot.held.has(value) };
-    assert.equal(provider.indexNextClaudeCostState(), true);
-    assert.equal(provider.indexNextClaudeCostState(), true);
-    assert.equal(forks, 1, 'the held progress was copied more than once');
-    assert.notEqual(provider.projectSpendFiles[0].costStateProgress, progress, 'the record kept the held progress');
-  } finally {
-    vi.useRealTimers();
-  }
+  const folder = tempDir('startup-cost-fork-');
+  const file = path.join(folder, 'owner.jsonl');
+  const fork = vi.spyOn(claudeAccounting, 'forkClaudeCostProgress');
+  const progress: ClaudeCostProgress = {
+    identity: 'older',
+    dependencies: [],
+    child: 0,
+    offset: 0,
+    pending: '',
+    recorded: [],
+    estimated: [],
+    activeRecorded: [],
+    activeEstimated: [],
+    totals: {},
+    estimates: {},
+    blocked: [],
+    activeBlocked: [],
+  };
+  const files = [
+    ledgerRecord('owner.jsonl', 1, {
+      file: normalizeSpendFile(file),
+      parserState: { costState: { snapshots: [{}] } },
+      costStateProgress: progress,
+    }),
+  ];
+  vi.spyOn(ClaudeCostStateDependencyIndex.prototype, 'dependencies').mockImplementation(() => [files[0]]);
+  // Each slice of reconciliation finds a dependency that changed.
+  vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation((_capture, _files, _factory, restored) => {
+    assert.ok(restored);
+    return { invalidated: true, complete: false, progress: restored };
+  });
+  const sources = [{ sessionId: 'owner', file, primary: true }];
+  const queue = new ClaudeCostStateQueue();
+  // A running ledger save holds the progress of the record.
+  const snapshot = snapshotSpendLedger(files, files, true);
+  const promoted: string[][] = [];
+  const effects = {
+    ...costQueueEffects,
+    saves: { holds: (value: unknown) => typeof value === 'object' && !!value && snapshot.held.has(value) },
+    sourcesChanged: (files: string[]) => promoted.push(files),
+  };
+  assert.equal(queue.advance(files, sources, effects), true);
+  assert.equal(queue.advance(files, sources, effects), true);
+  assert.equal(fork.mock.calls.length, 1, 'the held progress was copied more than once');
+  assert.notEqual(files[0].costStateProgress, progress, 'the record kept the held progress');
+  assert.deepEqual(promoted, [[files[0].file], [files[0].file]]);
 });
 
 test('a queued Claude cost-state parent keeps its place when its child supplement finishes', () => {
-  vi.useFakeTimers();
-  try {
-    const { provider, reads, key } = costQueueHarness();
-    provider.indexNextClaudeCostState();
-    reads.length = 0;
-    assert.equal(provider.indexNextClaudeCostState(), true);
-    assert.deepEqual(reads, ['c2', 'p2']);
-    assert.deepEqual(
-      provider.projectSpendCostQueue,
-      ['p2', 'p1', 'g'].map((name) => key(name)),
-    );
-  } finally {
-    vi.useRealTimers();
-  }
+  const { queue, advance, reads, key } = costQueueHarness();
+  advance();
+  reads.length = 0;
+  assert.equal(advance(), true);
+  assert.deepEqual(reads, ['c2', 'p2']);
+  assert.deepEqual(
+    queue['pending'],
+    ['p2', 'p1', 'g'].map((name) => key(name)),
+  );
 });
 
-test('background spend publishes Claude usage only after native children finish indexing', async () => {
+test('background spend publishes Claude usage only after native children finish indexing', () => {
   const folder = tempDir('startup-background-cost-');
   const parent = path.join(folder, 'parent.jsonl');
   const child = path.join(folder, 'child.jsonl');
@@ -39821,29 +39774,46 @@ test('background spend publishes Claude usage only after native children finish 
       ) +
       '\n',
   );
-  const record = indexSpendFile(undefined, parent, 'workspace', createClaudeUsageLineReducer, 1, {
+  const record = indexSpendFile(undefined, parent, 'project', createClaudeUsageLineReducer, 1, {
     maxMilliseconds: Infinity,
   }).record;
-  const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
-    costStateDependency,
-    costStateIdentity,
-    reconcileClaudeCostState,
-    claudeCostStateDependencies,
-    normalizeSpendFile,
-    createClaudeUsageLineReducer,
-  });
+  const provider = spendOfferHarness(
+    {
+      normalizeSpendFile,
+      productionNormalizeFsPath: normalizeFsPath,
+      projectSpendOfferDecision,
+      spendRecordAgent,
+      spendRecordChangesRail,
+      spendRecordHoldsLongLine,
+      releaseSpendHeldLine,
+      createClaudeUsageLineReducer,
+      indexSpendFile,
+      invalidateSpendFileNormalization,
+      pruneSpendFilesWithResult,
+    },
+    ['queueProjectSpendIndex', 'indexNextProjectSpendFile', 'finishProjectSpendIndex'],
+  );
+  provider.claudeCostStateQueue = undefined;
   provider.projectSpendFiles = [record];
-  provider.projectSpendRevision = 0;
-  provider.projectSpendCostQueue = null;
-  provider.claudeSpendSources = [
-    { sessionId: 'parent', file: parent, primary: true },
-    { sessionId: 'parent', file: child, primary: false },
+  provider.claudeSpendSources = [{ sessionId: 'parent', file: parent, primary: true }];
+  provider.sessionSpendSources = [
+    ...provider.claudeSpendSources,
+    { sessionId: 'parent', file: child, primary: false, nativeParentFile: parent },
   ];
+  provider.projectSpendHistoryCutoff = () => null;
+  provider.postRailIfSpendPendingMoved = () => {};
   provider.scheduleProjectSpendSave = vi.fn<() => void>();
-  provider.claudeChildrenDiscovered = false;
-  assert.equal(provider.indexNextClaudeCostState(), false);
+  let scheduled = false;
+  provider.scheduleNextProjectSpendFile = () => {
+    scheduled = true;
+  };
+  const tick = () => {
+    scheduled = false;
+    provider.indexNextProjectSpendFile();
+  };
   provider.claudeChildrenDiscovered = true;
-  assert.equal(provider.indexNextClaudeCostState(), false);
+  tick();
+  assert.equal(scheduled, false);
   assert.equal(provider.projectSpendFiles[0].costStateSupplement, undefined);
   const answer = (input: number) => ({
     type: 'assistant',
@@ -39857,43 +39827,55 @@ test('background spend publishes Claude usage only after native children finish 
       usage: { input_tokens: input, output_tokens: 0 },
     },
   });
-  fs.writeFileSync(child, JSON.stringify(answer(20)) + '\n');
-  const factory = (state: Parameters<typeof createClaudeUsageLineReducer>[0]) =>
-    createClaudeUsageLineReducer(state, { childTranscript: true });
-  provider.projectSpendFiles.push(
-    indexSpendFile(undefined, child, 'workspace', factory, 1, {
-      maxMilliseconds: Infinity,
-    }).record,
-  );
-  provider.projectSpendCostQueue = null;
-  // A frozen clock gives each cost-state slice its whole time budget, as on an idle machine.
-  let frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-  await vi.waitFor(() => {
-    provider.indexNextClaudeCostState();
-    assert.ok(provider.projectSpendFiles[0].costStateSupplement);
-  });
-  frozen.mockRestore();
-  assert.equal(provider.projectSpendFiles[0].costStateSupplement.lifetime[0].usage.input, 80);
+  const offerChild = () =>
+    provider.queueProjectSpendIndex(new Map(), new Set([normalizeFsPath(child)]), [
+      { file: child, agent: 'claude', primary: false },
+    ]);
+  const supplement = () => provider.projectSpendFiles[0].costStateSupplement?.lifetime[0]?.usage.input;
+  const settleSupplement = (input: number) => {
+    for (let slice = 0; slice < 20; slice++) {
+      if (!scheduled || supplement() === input) break;
+      tick();
+    }
+    assert.equal(supplement(), input);
+  };
   const total = () =>
-    sessionSpendPartsBySession(provider.projectSpendFiles, provider.claudeSpendSources).parent.reduce(
+    sessionSpendPartsBySession(provider.projectSpendFiles, provider.sessionSpendSources).parent.reduce(
       (sum, part) => sum + part.bucket.usage.input,
       0,
     );
-  assert.equal(total(), 100);
-  fs.appendFileSync(child, JSON.stringify(answer(40)) + '\n');
-  provider.projectSpendFiles[1] = indexSpendFile(provider.projectSpendFiles[1], child, 'workspace', factory, 2, {
-    maxMilliseconds: Infinity,
-  }).record;
-  assert.equal(total(), 40);
-  provider.projectSpendCostQueue = null;
-  frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-  await vi.waitFor(() => {
-    provider.indexNextClaudeCostState();
-    assert.equal(provider.projectSpendFiles[0].costStateSupplement?.lifetime[0]?.usage.input, 60);
-  });
-  frozen.mockRestore();
-  assert.equal(total(), 100);
-  assert.ok(provider.scheduleProjectSpendSave.mock.calls.length > 0);
+  // A frozen clock gives each cost-state slice its full time budget.
+  const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    fs.writeFileSync(child, JSON.stringify(answer(20)) + '\n');
+    offerChild();
+    tick();
+    assert.equal(total(), 20);
+    provider.claudeChildrenDiscovered = false;
+    tick();
+    assert.equal(scheduled, false);
+    assert.equal(supplement(), undefined);
+    provider.claudeChildrenDiscovered = true;
+    provider.dispatchDiscoveryPending = true;
+    tick();
+    assert.equal(scheduled, false);
+    assert.equal(supplement(), undefined);
+    provider.dispatchDiscoveryPending = false;
+    provider.scheduleProjectSpendSave.mockClear();
+    tick();
+    settleSupplement(80);
+    assert.equal(scheduled, true, 'the supplemental pass ended before the append');
+    assert.ok(provider.scheduleProjectSpendSave.mock.calls.length > 0, 'supplemental usage did not request a save');
+    assert.equal(total(), 100);
+    fs.appendFileSync(child, JSON.stringify(answer(40)) + '\n');
+    offerChild();
+    tick();
+    assert.equal(total(), 40);
+    settleSupplement(60);
+    assert.equal(total(), 100);
+  } finally {
+    frozen.mockRestore();
+  }
 });
 
 test('native non-primary accounting owners publish before ancestors across delayed slices and persisted restart', () => {
@@ -39979,38 +39961,21 @@ test('native non-primary accounting owners publish before ancestors across delay
     )!.map((file) => file.file),
     [normalizeSpendFile(child), normalizeSpendFile(grandchild)],
   );
-  const make = (files: typeof records) => {
-    const provider = completeDiscoveryHarness(undefined, false, ['indexNextClaudeCostState'], {
-      costStateDependency,
-      costStateIdentity,
-      reconcileClaudeCostState,
-      claudeCostStateDependencies,
-      normalizeSpendFile,
-      createClaudeUsageLineReducer,
-    });
-    provider.projectSpendFiles = files;
-    provider.projectSpendRevision = 0;
-    provider.projectSpendCostQueue = null;
-    provider.claudeSpendSources = nativeSources;
-    provider.sessionSpendSources = sources;
-    provider.scheduleProjectSpendSave = vi.fn<() => void>();
-    provider.claudeChildrenDiscovered = true;
-    return provider;
-  };
-  let provider = make(records);
-  // A frozen clock gives the cost-state slice its whole time budget, as on an idle machine.
+  let files = records;
+  let currentSources: readonly SessionSpendSource[] = sources;
+  let queue = new ClaudeCostStateQueue();
+  const advance = () => queue.advance(files, currentSources, costQueueEffects);
+  // A frozen clock gives the cost-state slice its full time budget.
   const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-  assert.equal(provider.indexNextClaudeCostState(), true);
+  assert.equal(advance(), true);
   frozen.mockRestore();
-  const childRecord = provider.projectSpendFiles.find(
-    (file: SpendFileIndex) => file.file === normalizeSpendFile(child),
-  );
+  const childRecord = files.find((file) => file.file === normalizeSpendFile(child))!;
   assert.equal(childRecord.costStateSupplement, undefined);
-  assert.ok(childRecord.costStateProgress.offset > 0);
-  const rootRecord = provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(owner));
+  assert.ok(childRecord.costStateProgress && childRecord.costStateProgress.offset > 0);
+  const rootRecord = files.find((file) => file.file === normalizeSpendFile(owner))!;
   const pending = reconcileClaudeCostState(
     (rootRecord.parserState as ClaudeUsageReducerState).costState!,
-    claudeCostStateDependencies(sources[0], sources, provider.projectSpendFiles)!,
+    claudeCostStateDependencies(sources[0], sources, files)!,
     (state) =>
       createClaudeUsageLineReducer(state as ClaudeUsageReducerState, {
         childTranscript: true,
@@ -40023,61 +39988,47 @@ test('native non-primary accounting owners publish before ancestors across delay
   assert.equal(pending.progress.reason, undefined);
   rootRecord.costStateProgress = pending.progress;
   const store = tempDir('startup-native-accounting-ledger-');
-  saveSpendLedger(store, 'workspace', provider.projectSpendFiles);
+  saveSpendLedger(store, 'workspace', files);
   const persisted = loadSpendLedger(store, 'workspace');
   assert.equal(persisted.files.length, 4);
-  provider = make(persisted.files);
+  queue = new ClaudeCostStateQueue();
+  files = persisted.files;
   for (
     let turn = 0;
-    turn < 200 &&
-    !provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(owner))
-      .costStateSupplement;
+    turn < 200 && !files.find((file) => file.file === normalizeSpendFile(owner))?.costStateSupplement;
     turn++
   )
-    provider.indexNextClaudeCostState();
-  const root = provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(owner));
-  const publishedChild = provider.projectSpendFiles.find(
-    (file: SpendFileIndex) => file.file === normalizeSpendFile(child),
-  );
-  assert.equal(publishedChild.costStateSupplement.lifetime[0].usage.input, 20);
-  assert.equal(root.costStateSupplement.lifetime[0].usage.input, 50);
-  const parts = sessionSpendPartsBySession(provider.projectSpendFiles, sources).root;
+    advance();
+  const root = files.find((file) => file.file === normalizeSpendFile(owner))!;
+  const publishedChild = files.find((file) => file.file === normalizeSpendFile(child))!;
+  assert.equal(publishedChild.costStateSupplement!.lifetime[0].usage.input, 20);
+  assert.equal(root.costStateSupplement!.lifetime[0].usage.input, 50);
+  const parts = sessionSpendPartsBySession(files, sources).root;
   assert.equal(
     parts.reduce((sum, part) => sum + part.bucket.usage.input, 0),
     200,
   );
   assert.equal(root.mtimeMs, records[0].mtimeMs);
-  const previousIdentity = root.costStateSupplement.identity;
-  provider.sessionSpendSources = sources.map((source) =>
+  const previousIdentity = root.costStateSupplement!.identity;
+  currentSources = sources.map((source) =>
     source.file === grandchild ? { ...source, nativeParentFile: sibling } : source,
   );
-  provider.projectSpendFiles = invalidateClaudeCostSupplements(
-    provider.projectSpendFiles,
-    provider.sessionSpendSources,
-  );
-  provider.projectSpendCostQueue = null;
-  assert.equal(
-    provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(child))
-      .costStateSupplement,
-    undefined,
-  );
+  files = invalidateClaudeCostSupplements(files, currentSources);
+  queue.reset();
+  assert.equal(files.find((file) => file.file === normalizeSpendFile(child))?.costStateSupplement, undefined);
   for (let turn = 0; turn < 200; turn++) {
-    provider.indexNextClaudeCostState();
-    const updated = provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(owner));
-    if (updated.costStateSupplement && updated.costStateSupplement.identity !== previousIdentity) break;
+    advance();
+    const updated = files.find((file) => file.file === normalizeSpendFile(owner));
+    if (updated?.costStateSupplement && updated.costStateSupplement.identity !== previousIdentity) break;
   }
-  const updated = provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(owner));
-  assert.equal(updated.costStateSupplement.lifetime[0].usage.input, 30);
+  const updated = files.find((file) => file.file === normalizeSpendFile(owner));
+  assert.equal(updated?.costStateSupplement?.lifetime[0].usage.input, 30);
   assert.equal(
-    provider.projectSpendFiles.find((file: SpendFileIndex) => file.file === normalizeSpendFile(child))
-      .costStateSupplement.lifetime[0].usage.input,
+    files.find((file) => file.file === normalizeSpendFile(child))?.costStateSupplement?.lifetime[0].usage.input,
     40,
   );
   assert.equal(
-    sessionSpendPartsBySession(provider.projectSpendFiles, provider.sessionSpendSources).root.reduce(
-      (sum, part) => sum + part.bucket.usage.input,
-      0,
-    ),
+    sessionSpendPartsBySession(files, currentSources).root.reduce((sum, part) => sum + part.bucket.usage.input, 0),
     200,
   );
 });

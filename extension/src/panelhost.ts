@@ -119,13 +119,8 @@ import {
 } from './view/model-picks';
 import type { ClaudeForwardCheckpoint } from './claudehistory';
 import * as vscode from 'vscode';
-import {
-  costStateDependency,
-  costStateIdentity,
-  forkClaudeCostProgress,
-  reconcileClaudeCostState,
-} from './claudecoststate';
-import { ClaudeCostStateDependencyIndex, invalidateClaudeCostSupplements } from './projectspend';
+import { ClaudeCostStateQueue } from './claudecostqueue';
+import { invalidateClaudeCostSupplements } from './projectspend';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PlatformPath } from 'node:path';
@@ -201,7 +196,6 @@ import {
   humanPromptScanSteps,
   promptScanLists,
   createClaudeUsageLineReducer,
-  type ClaudeUsageReducerState,
   isInside,
   folderMatcher,
   linkLocation,
@@ -3109,11 +3103,7 @@ export class PanelProvider implements vscode.Disposable {
   private shutdownLedgerWaits?: boolean;
   private projectSpendRailOwed = false;
   private projectSpendIndexing = false;
-  private projectSpendCostQueue: string[] | null = null;
-  private projectSpendCostOwners = new Map<
-    string,
-    { owner: SessionSpendSource; length: number; files: ReadonlySet<string> }
-  >();
+  private claudeCostStateQueue?: ClaudeCostStateQueue;
   // Performance counters share measurements with diagnostics. Disabled logging skips record construction. The constructor
   // body builds them as its first statement, so a field initializer that throws leaves no garbage collection observer.
   private readonly performanceCounters: PanelPerformanceCounters;
@@ -16608,7 +16598,7 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendRevision++;
     this.projectSpendQueue = [];
     this.projectSpendQueued.clear();
-    this.projectSpendCostQueue = null;
+    this.claudeCostStateQueue?.reset();
     this.projectSpendIndexing = false;
     this.projectSpendFiles = [];
     this.projectSpendVisibleFiles = [];
@@ -17522,7 +17512,7 @@ export class PanelProvider implements vscode.Disposable {
     for (const source of sources) {
       offer(source.file, source.agent, source.primary);
     }
-    if (this.projectSpendQueue.length) this.projectSpendCostQueue = null;
+    if (this.projectSpendQueue.length) this.claudeCostStateQueue?.reset();
     if (!onlyFiles) {
       for (const record of this.projectSpendFiles) {
         if (found.has(record.file)) {
@@ -17577,9 +17567,29 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (!next) {
-      if (this.indexNextClaudeCostState()) {
-        this.scheduleNextProjectSpendFile();
-      } else this.finishProjectSpendIndex();
+      const more =
+        this.claudeChildrenDiscovered &&
+        !this.dispatchDiscoveryPending &&
+        (this.claudeCostStateQueue ??= new ClaudeCostStateQueue()).advance(
+          this.projectSpendFiles,
+          this.sessionSpendSources ?? this.claudeSpendSources,
+          {
+            coverage: this.spendChecks,
+            saves: this.spendLedgerSaves,
+            recordChanged: () => {
+              this.projectSpendRevision++;
+              this.invalidateProjectSpendSnapshot();
+              this.scheduleProjectSpendSave();
+            },
+            sourcesChanged: (files) => {
+              if (this.spendIntegrity) this.spendIntegrity.promote(files.map(normalizeFsPath));
+              else this.scheduleProjectSpendIndex(new Map(), null);
+            },
+            withheld: (file, reason) => this.diagnostics.warn('claudeCostStateWithheld', { file, reason }),
+          },
+        );
+      if (more) this.scheduleNextProjectSpendFile();
+      else this.finishProjectSpendIndex();
       return;
     }
     const key = normalizeSpendFile(next.file);
@@ -17668,112 +17678,8 @@ export class PanelProvider implements vscode.Disposable {
     this.scheduleNextProjectSpendFile();
   }
 
-  private indexNextClaudeCostState(): boolean {
-    if (!this.claudeChildrenDiscovered || this.dispatchDiscoveryPending) return false;
-    const sources = this.sessionSpendSources ?? this.claudeSpendSources;
-    const dependencyIndex = new ClaudeCostStateDependencyIndex(sources, this.projectSpendFiles);
-    // Each key keeps the first owner with that key, its dependency count, which orders the queue, and its dependency files.
-    const owners = this.projectSpendCostOwners;
-    const offer = (owner: SessionSpendSource, queue: string[]) => {
-      const key = normalizeSpendFile(owner.file);
-      const at = dependencyIndex.firstRecordIndex(key);
-      const record = this.projectSpendFiles[at];
-      const capture = (record?.parserState as ClaudeUsageReducerState | undefined)?.costState;
-      if (!record || !capture?.snapshots.length) return;
-      const dependencies = dependencyIndex.dependencies(owner);
-      if (!owners.has(key))
-        owners.set(key, {
-          owner,
-          length: dependencies?.length ?? 0,
-          files: new Set(dependencies?.map((file) => file.file)),
-        });
-      const identity = dependencies ? costStateIdentity(dependencies.map(costStateDependency)) : null;
-      if (record.costStateSupplement?.identity !== identity && record.costStateSupplement) {
-        const { costStateSupplement: _supplement, ...baseline } = record;
-        this.projectSpendFiles[at] = baseline;
-        const checked = this.spendChecks?.get(record);
-        if (checked !== undefined) this.spendChecks.set(baseline, checked);
-        this.projectSpendRevision++;
-        this.invalidateProjectSpendSnapshot();
-        this.scheduleProjectSpendSave();
-      }
-      if (
-        dependencies &&
-        record.costStateSupplement?.identity !== identity &&
-        !(record.costStateProgress?.identity === identity && record.costStateProgress.reason)
-      )
-        queue.push(key);
-    };
-    const sort = (queue: string[]) =>
-      queue.sort((left, right) => (owners.get(left)?.length ?? 0) - (owners.get(right)?.length ?? 0));
-    if (this.projectSpendCostQueue === null) {
-      this.projectSpendCostQueue = [];
-      owners.clear();
-      for (const owner of sources.filter((source) => !source.dispatchedFrom && !source.dispatchedVia))
-        offer(owner, this.projectSpendCostQueue);
-      sort(this.projectSpendCostQueue);
-    }
-    const key = this.projectSpendCostQueue.shift();
-    if (!key) return false;
-    const owner = dependencyIndex.owners.get(key);
-    const at = dependencyIndex.firstRecordIndex(key);
-    const record = this.projectSpendFiles[at];
-    const dependencies = owner && dependencyIndex.dependencies(owner);
-    const capture = (record?.parserState as ClaudeUsageReducerState | undefined)?.costState;
-    if (!dependencies || !capture) return this.projectSpendCostQueue.length > 0;
-    // Reconciliation changes the progress it resumes, so progress that a ledger save holds resumes as a copy.
-    const progress =
-      record.costStateProgress && this.spendLedgerSaves?.holds(record.costStateProgress)
-        ? forkClaudeCostProgress(record.costStateProgress)
-        : record.costStateProgress;
-    const result = reconcileClaudeCostState(
-      capture,
-      dependencies,
-      (state) =>
-        createClaudeUsageLineReducer(state as ClaudeUsageReducerState | undefined, {
-          childTranscript: true,
-          retainAllRequests: true,
-        }),
-      progress,
-    );
-    if (result.invalidated) {
-      // The record takes the copy, as it keeps progress that reconciliation changed in place when no save holds it. A later
-      // step then copies the held progress no second time.
-      if (progress !== record.costStateProgress) {
-        this.projectSpendFiles[at] = { ...record, costStateProgress: progress };
-        const checked = this.spendChecks?.get(record);
-        if (checked !== undefined) this.spendChecks.set(this.projectSpendFiles[at], checked);
-      }
-      this.projectSpendCostQueue = null;
-      if (this.spendIntegrity)
-        this.spendIntegrity.promote(dependencies.map((dependency) => normalizeFsPath(dependency.file)));
-      else this.scheduleProjectSpendIndex(new Map(), null);
-      return true;
-    }
-    this.projectSpendFiles[at] = {
-      ...record,
-      costStateProgress: result.progress,
-      ...(result.supplement ? { costStateSupplement: result.supplement } : {}),
-    };
-    const checked = this.spendChecks?.get(record);
-    if (checked !== undefined) this.spendChecks.set(this.projectSpendFiles[at], checked);
-    this.projectSpendRevision++;
-    this.invalidateProjectSpendSnapshot();
-    this.scheduleProjectSpendSave();
-    if (result.progress.reason)
-      this.diagnostics.warn('claudeCostStateWithheld', { file: key, reason: result.progress.reason });
-    if (!result.complete) this.projectSpendCostQueue.unshift(key);
-    if (result.supplement) {
-      // A finished supplement changes the dependency identity of each owner whose dependencies hold it.
-      const queue = this.projectSpendCostQueue;
-      for (const [other, entry] of owners) if (other !== key && entry.files.has(key)) offer(entry.owner, queue);
-      this.projectSpendCostQueue = sort([...new Set(queue)]);
-    }
-    return true;
-  }
-
   private finishProjectSpendIndex(): void {
-    this.projectSpendCostQueue = null;
+    this.claudeCostStateQueue?.reset();
     const pruned = pruneSpendFilesWithResult(this.projectSpendFiles);
     this.projectSpendFiles = pruned.files;
     this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
@@ -18641,7 +18547,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       this.projectSpendFiles = invalidated;
       this.projectSpendVisibleFiles = invalidatedVisible;
-      this.projectSpendCostQueue = null;
+      this.claudeCostStateQueue?.reset();
       this.projectSpendRevision++;
       this.invalidateProjectSpendSnapshot();
       this.scheduleProjectSpendSave();
