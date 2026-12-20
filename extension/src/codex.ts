@@ -6770,42 +6770,44 @@ function boundCodexTurns(state: CodexSessionParserState, maxTurns: number): void
     state.pendingClassification.splice(0, state.pendingClassification.length - limit);
   }
 
-  // A turn id can recur, so pending classifications are occurrences rather than a Set.
-  // Match each entry to the newest retained occurrence with that id. Older occurrences
-  // have crossed the delayed-classification horizon and count as ordinary turns.
-  const remainingById = new Map<string, number>();
-  for (const id of state.pendingClassification) {
-    remainingById.set(id, (remainingById.get(id) ?? 0) + 1);
-  }
-  const pendingIndexes = new Set<number>();
-  for (let index = state.turns.length - 1; index >= 0; index--) {
-    const id = state.turns[index].promptId;
-    const remaining = remainingById.get(id) ?? 0;
-    if (remaining <= 0) {
-      continue;
+  if (state.turns.length > limit) {
+    // A turn id can recur, so pending classifications are occurrences rather than a Set.
+    // Match each entry to the newest retained occurrence with that id. Older occurrences
+    // have crossed the delayed-classification horizon and count as ordinary turns.
+    const remainingById = new Map<string, number>();
+    for (const id of state.pendingClassification) {
+      remainingById.set(id, (remainingById.get(id) ?? 0) + 1);
     }
-    pendingIndexes.add(index);
-    remainingById.set(id, remaining - 1);
-  }
+    const pendingIndexes = new Set<number>();
+    for (let index = state.turns.length - 1; index >= 0; index--) {
+      const id = state.turns[index].promptId;
+      const remaining = remainingById.get(id) ?? 0;
+      if (remaining <= 0) {
+        continue;
+      }
+      pendingIndexes.add(index);
+      remainingById.set(id, remaining - 1);
+    }
 
-  const knownIndexes: number[] = [];
-  for (let index = 0; index < state.turns.length; index++) {
-    if (!pendingIndexes.has(index)) {
-      knownIndexes.push(index);
-    }
-  }
-  const remove = new Set(knownIndexes.slice(0, Math.max(0, knownIndexes.length - limit)));
-  if (remove.size) {
-    for (const index of remove) {
-      const start = state.turnMembershipStarts[index] ?? state.turnRanges[index]?.start;
-      if (start !== undefined && (state.turnLimitStart === null || start > state.turnLimitStart)) {
-        state.turnLimitStart = start;
+    const knownIndexes: number[] = [];
+    for (let index = 0; index < state.turns.length; index++) {
+      if (!pendingIndexes.has(index)) {
+        knownIndexes.push(index);
       }
     }
-    state.turns = state.turns.filter((_turn, index) => !remove.has(index));
-    state.turnRanges = state.turnRanges.filter((_range, index) => !remove.has(index));
-    state.turnMembershipStarts = state.turnMembershipStarts.filter((_start, index) => !remove.has(index));
-    state.turnLimitReached = true;
+    const remove = new Set(knownIndexes.slice(0, Math.max(0, knownIndexes.length - limit)));
+    if (remove.size) {
+      for (const index of remove) {
+        const start = state.turnMembershipStarts[index] ?? state.turnRanges[index]?.start;
+        if (start !== undefined && (state.turnLimitStart === null || start > state.turnLimitStart)) {
+          state.turnLimitStart = start;
+        }
+      }
+      state.turns = state.turns.filter((_turn, index) => !remove.has(index));
+      state.turnRanges = state.turnRanges.filter((_range, index) => !remove.has(index));
+      state.turnMembershipStarts = state.turnMembershipStarts.filter((_start, index) => !remove.has(index));
+      state.turnLimitReached = true;
+    }
   }
   if (state.compactions.length > limit) {
     const count = state.compactions.length - limit;
