@@ -66,7 +66,7 @@ Keep the native find box mounted and uncontrolled during reconciliation. Its car
 
 ### New session menu
 
-The New session menu is a dialog of native buttons. Both triggers expose `aria-haspopup`. Pinned and recent setups share one independent Tab stop. Each row contains sibling apply, Edit, and pin buttons. Tab enters from Same setup as current and leaves for Agent.
+The New session menu is a dialog of native buttons. Its triggers expose `aria-haspopup`. The empty timeline action has its own Tab stop outside the live region. Escape or pressing its expanded trigger returns focus to the action while it is present. An outside press or moving focus away leaves focus at its destination. Pinned and recent setups share one independent Tab stop. Each row contains sibling apply, Edit, and pin buttons. Tab enters from Same setup as current and leaves for Agent.
 
 Up and Down wrap between rows, retaining button kind or falling back to the pin. Home and End reach boundary rows. Left and Right stay within a row. Unavailable pinned setups disable apply. Refreshes move a disabled stop to its pin. Removed rows use the same button in the next surviving row, then the previous row. Focus never remains disabled.
 

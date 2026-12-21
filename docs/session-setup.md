@@ -4,6 +4,8 @@
 
 ## Starting the first session
 
+New session appears below the empty timeline message when discovery confirms the workspace has no sessions and Arc finishes reading saved setups. The action follows New's setup rules. Routine refreshes keep the confirmation while the same scope remains empty. A session discovered during refresh removes the action and closes its menu, even while the list keeps its previous rows. Workspace or repository scope changes also remove the action and close its menu. With no reusable setup, the menu focuses Agent so the reader can choose Claude or Codex and review the defaults. Creating the draft opens and focuses the Prompt box. Send starts the session.
+
 Opening Servers can start a provisional Claude child without creating a transcript or durable session record.
 
 After the first prompt is accepted, Arc keeps the provisional shell interactive until a complete render identifies its durable replacement. Delayed queue edits follow adoption. Delayed refusals restore text only when its revision remains unchanged.

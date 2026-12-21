@@ -38,7 +38,7 @@ export const TIMELINE_LAYOUT_WORDS = {
     cardLayout: {
       compact: 'Compact',
       'one-column': 'One column',
-      'two-columns': 'Two columns',
+      'two-columns': 'Auto',
     } satisfies Record<CardLayout, string>,
     promptPosition: {
       above: 'Above the response',
@@ -117,7 +117,7 @@ export function timelineLayout(raw: unknown): TimelineLayout {
   };
 }
 
-// Open card body parts and their layout columns. Two columns adds a record column only when hasRecord is true.
+// Open card body parts and their layout columns. Auto adds a record column only when hasRecord is true.
 export type CardBodyPart = 'prompt' | 'error' | 'response' | 'activity' | 'record';
 
 export function cardBodyColumns(layout: TimelineLayout, hasRecord: boolean): CardBodyPart[][] {

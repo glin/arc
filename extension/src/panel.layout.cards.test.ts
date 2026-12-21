@@ -4863,7 +4863,7 @@ test("every Timeline layout draws the long card's body in its own order", { time
         const expected = [
           ...(promptPosition === 'above' ? ['prompt'] : []),
           ...prose,
-          // Two columns places a below-response prompt in the prose column before the record column.
+          // Auto places a below-response prompt in the prose column before the record column.
 
           ...(cardLayout === 'two-columns' && promptPosition === 'below' ? ['prompt'] : []),
           ...(cardLayout === 'compact' ? [] : record),
@@ -5092,7 +5092,7 @@ test(
   },
 );
 
-// Two columns places records beside prose at wide widths and stacks them at narrow widths. Height budgets allow font and scrollbar variation.
+// Auto places records beside prose at wide widths and stacks them at narrow widths. Height budgets allow font and scrollbar variation.
 
 const COLUMN_BUDGET = [
   { cardLayout: 'two-columns', width: 1350, beside: true, bound: 900 },
@@ -5100,7 +5100,7 @@ const COLUMN_BUDGET = [
   { cardLayout: 'two-columns', width: 340, beside: false, bound: 2670 },
 ];
 
-test('Two columns sits the record beside the prose only where the card holds both', { timeout: 90_000 }, async (t) => {
+test('Auto sits the record beside the prose only where the card holds both', { timeout: 90_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
@@ -5108,7 +5108,7 @@ test('Two columns sits the record beside the prose only where the card holds bot
   }
   try {
     const page = await browser.newPage();
-    await page.setContent(pageHtml());
+    await page.setContent(themed(pageHtml()));
     const payload = renderPayload() as { cards: { key: string }[] };
     const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
     for (const { cardLayout, width, beside, bound } of COLUMN_BUDGET) {
@@ -5264,57 +5264,53 @@ test(
   },
 );
 
-test(
-  'Two columns on a card too narrow for both draws every section where One column does',
-  { timeout: 60_000 },
-  async (t) => {
-    const browser = await browserOrNone();
-    if (!browser) {
-      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
-      return;
-    }
-    try {
-      const page = await browser.newPage();
-      await page.setContent(pageHtml());
-      await layoutAt(page, 340);
-      const payload = renderPayload() as { cards: { key: string }[] };
-      const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
-      await showLayout(page, payload, selector, 'one-column');
-      const one = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
-        height: number;
-        parts: [string, number, number][];
-      };
-      await showLayout(page, payload, selector, 'two-columns');
-      const two = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
-        height: number;
-        parts: [string, number, number][];
-      };
-      assert.ok(
-        one.parts.some(([name]) => name.includes('recordfiles')),
-        'One column drew no Files section to compare',
-      );
-      assert.deepEqual(two, one, 'Two columns stacked at 340px puts a section somewhere One column does not');
-    } finally {
-      await browser.close();
-    }
-  },
-);
+test('Auto on a card too narrow for both draws every section where One column does', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    await page.setContent(pageHtml());
+    await layoutAt(page, 340);
+    const payload = renderPayload() as { cards: { key: string }[] };
+    const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
+    await showLayout(page, payload, selector, 'one-column');
+    const one = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
+      height: number;
+      parts: [string, number, number][];
+    };
+    await showLayout(page, payload, selector, 'two-columns');
+    const two = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
+      height: number;
+      parts: [string, number, number][];
+    };
+    assert.ok(
+      one.parts.some(([name]) => name.includes('recordfiles')),
+      'One column drew no Files section to compare',
+    );
+    assert.deepEqual(two, one, 'Auto stacked at 340px puts a section somewhere One column does not');
+  } finally {
+    await browser.close();
+  }
+});
 
-// Read the column threshold and grid rules from the panel stylesheet.
+// Read the container threshold from the panel stylesheet.
 
 const COLUMNS_RULE = `(() => {
   for (const sheet of document.styleSheets) {
     for (const rule of sheet.cssRules) {
       if (rule instanceof CSSContainerRule && rule.cssText.includes('.cardcolsgrid')) {
         const found = /min-width:\\s*([\\d.]+)em/.exec(rule.conditionText);
-        return { em: found ? Number(found[1]) : NaN, inner: [...rule.cssRules].map((inner) => inner.cssText).join(' ') };
+        return found ? Number(found[1]) : null;
       }
     }
   }
   return null;
 })()`;
 
-// Measure the card's content width in em, its font size, height, and column placement.
+// Read the card's content width and record placement.
 
 const COLUMNS_READING = `((selector) => {
   const card = document.querySelector(selector);
@@ -5325,14 +5321,11 @@ const COLUMNS_READING = `((selector) => {
   return {
     em: (card.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / px,
     px,
-    height: card.getBoundingClientRect().height,
     beside: files.left >= activity.right,
   };
 })`;
 
-// Compare forced two-column and one-column heights using the stylesheet's grid rules across widths.
-
-test('Two columns starts at the width where it stops making the long card taller', { timeout: 180_000 }, async (t) => {
+test('Auto stacks below its container threshold and splits above it', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
@@ -5340,67 +5333,26 @@ test('Two columns starts at the width where it stops making the long card taller
   }
   try {
     const page = await browser.newPage();
-    await page.setContent(pageHtml());
+    await page.setContent(themed(pageHtml()));
     await layoutAt(page, 1350);
     const payload = renderPayload() as { cards: { key: string }[] };
     const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
-    const rule = (await page.evaluate(COLUMNS_RULE)) as { em: number; inner: string } | null;
-    assert.ok(rule && Number.isFinite(rule.em), 'the stylesheet names no Two columns threshold in em');
-    type Reading = { em: number; px: number; height: number; beside: boolean };
+    const threshold = (await page.evaluate(COLUMNS_RULE)) as number | null;
+    assert.ok(threshold && Number.isFinite(threshold), 'the stylesheet names no Auto threshold in em');
+    type Reading = { em: number; px: number; beside: boolean };
     const read = async () => (await page.evaluate(`${COLUMNS_READING}(${JSON.stringify(selector)})`)) as Reading;
-    const at = async (width: number) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.evaluate(SETTLED);
-    };
-    const force = async (on: boolean) => {
-      await page.evaluate(`((css, on) => {
-        let style = document.getElementById('forcedcolumns');
-        if (!style) { style = document.createElement('style'); style.id = 'forcedcolumns'; style.textContent = css; document.head.append(style); }
-        style.disabled = !on;
-      })(${JSON.stringify(rule.inner)}, ${on})`);
-      await page.evaluate(SETTLED);
-    };
-    // Compare both layouts at the same viewport width.
-    const compare = async (width: number) => {
-      await at(width);
-      await showLayout(page, payload, selector, 'one-column');
-      const stacked = (await read()).height;
-      await showLayout(page, payload, selector, 'two-columns');
-      await force(true);
-      const reading = await read();
-      await force(false);
-      return { wins: reading.height <= stacked, em: reading.em };
-    };
-    let lo = 500;
-    let hi = 1600;
-    assert.equal((await compare(hi)).wins, true, 'two columns draw the long card taller even at 1600px');
-    assert.equal((await compare(lo)).wins, false, 'two columns draw the long card shorter even at 500px');
-    while (hi - lo > 8) {
-      const mid = Math.round((lo + hi) / 2);
-      if ((await compare(mid)).wins) {
-        hi = mid;
-      } else {
-        lo = mid;
-      }
-    }
-    const measured = (await compare(hi)).em;
-    assert.ok(
-      Math.abs(rule.em - measured) <= 1,
-      `two columns stop making the long card taller at ${measured.toFixed(2)}em, and the stylesheet starts them at ${rule.em}em`,
-    );
-
-    // Measure placement immediately below and above the stylesheet threshold.
     await showLayout(page, payload, selector, 'two-columns');
     for (const [offset, beside] of [
       [-0.5, false],
       [0.5, true],
     ] as const) {
-      const target = rule.em + offset;
-      let width = hi;
+      const target = threshold + offset;
+      let width = page.viewportSize()!.width;
       let seen = await read();
       for (let tries = 0; tries < 4 && Math.abs(seen.em - target) >= 0.1; tries += 1) {
         width = Math.round(width + (target - seen.em) * seen.px);
-        await at(width);
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(SETTLED);
         seen = await read();
       }
       assert.ok(
@@ -5410,7 +5362,7 @@ test('Two columns starts at the width where it stops making the long card taller
       assert.equal(
         seen.beside,
         beside,
-        `at ${seen.em.toFixed(2)}em the record ${seen.beside ? 'sits beside' : 'stacks under'} the prose, against a ${rule.em}em threshold`,
+        `at ${seen.em.toFixed(2)}em the record ${seen.beside ? 'sits beside' : 'stacks under'} the prose, against a ${threshold}em threshold`,
       );
     }
   } finally {

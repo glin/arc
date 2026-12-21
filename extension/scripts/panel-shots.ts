@@ -1198,9 +1198,11 @@ export function firstProjectPayload(draft: boolean): Record<string, unknown> {
     stats: Record<string, unknown>;
     projectSpend: unknown;
     usage: { composer: unknown; launcher: unknown };
+    startup?: { generation: number; complete: boolean; firstProject?: number };
   };
   payload.cards = [];
   payload.projectSpend = null;
+  payload.startup = { generation: 1, complete: true, ...(!draft ? { firstProject: 1 } : {}) };
   payload.diagnosis = {
     message: draft ? 'Start this session with a prompt.' : 'No sessions in this project yet.',
   };
@@ -1209,17 +1211,20 @@ export function firstProjectPayload(draft: boolean): Record<string, unknown> {
     payload.rail = [];
     payload.showing = null;
     payload.usage.composer = null;
-    payload.usage.launcher = sessionLauncherView(null, [], {
-      claude: COMPOSER.models,
-      codex: [
-        {
-          value: 'gpt-5.6',
-          label: 'GPT-5.6',
-          description: '',
-          efforts: [{ value: 'high', label: 'High', description: '' }],
-        },
-      ],
-    });
+    payload.usage.launcher = {
+      ...sessionLauncherView(null, [], {
+        claude: COMPOSER.models,
+        codex: [
+          {
+            value: 'gpt-5.6',
+            label: 'GPT-5.6',
+            description: '',
+            efforts: [{ value: 'high', label: 'High', description: '' }],
+          },
+        ],
+      }),
+      owner: 'project:1',
+    };
     return payload;
   }
   const now = FIXTURE_CLOCK;
@@ -1428,7 +1433,7 @@ export async function shoot(
     await page.evaluate(SETTLED);
   }
   if (shot.openCustom) {
-    await page.evaluate("window.postMessage({ type: 'openLauncher', custom: true }, '*')");
+    await page.evaluate("window.postMessage({ type: 'openLauncher', custom: true, firstProject: 1 }, '*')");
     await page.evaluate(SETTLED);
   }
   if (shot.launcherPins !== undefined) {

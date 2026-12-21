@@ -1655,7 +1655,7 @@ export function CardBodyLayout({
   part(name: CardBodyPart): ComponentChildren[];
 }) {
   const columns = cardBodyColumns(layout, hasRecord).map((names) => names.flatMap(part));
-  // Two columns places the record beside the prose on wide cards.
+  // Auto places the record beside the response on wide cards.
   // Narrow cards stack the record below Activity, as One column does.
   if (columns.length === 2) {
     return h(

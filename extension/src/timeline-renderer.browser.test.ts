@@ -6709,7 +6709,7 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
         ],
         ['One column', 'The card lists its subagents, commits and files under Activity.'],
         [
-          'Two columns',
+          'Auto',
           'The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.',
         ],
         ['Above the response', 'The prompt leads the card, clamped to two lines.'],

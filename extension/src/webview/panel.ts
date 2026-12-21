@@ -43,6 +43,7 @@ import {
   type PanelDiagnosis,
   type PanelRailCard,
   type PanelStat,
+  type PanelStartup,
   type PanelSessionAdoption,
   type PanelSessionRow,
   type PanelToHost,
@@ -58,6 +59,7 @@ import type { SavedStateService } from './state.ts';
 import { startPageUsageMetrics } from './panel-usage-metrics.ts';
 import { usagePopoverKind } from '../view/panel-usage-keys.ts';
 import { createSelectionPaint } from './selection-paint.ts';
+import type { LauncherRequest } from '../view/launcher.ts';
 
 export interface GlobalEventPort {
   document(
@@ -206,6 +208,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const activityCardIndexes = new Map<string, number>();
   let workspaceCatalogAvailable = false;
   let progressStamp: Extract<HostToPanel, { type: 'startupProgress' }> | null = null;
+  let firstProject: number | undefined;
+  let invalidatedFirstProject = 0;
   let loadingGeneration = -1;
   // A completed generation stays complete. A failure gives way to later status from its generation, such as an accepted retry.
   let loadingComplete = false;
@@ -338,6 +342,10 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
 
   // Refresh page layout and queued cards, then retain the existing roving stop or select the first reachable control.
   function finishTimelineRender() {
+    if (chrome.launcherAnchor() === history.firstProjectButton) {
+      if (history.firstProjectButton.isConnected) chrome.placeLauncher();
+      else closeLauncher(false);
+    }
     timelineRenderer.refreshLayout();
     queueLiveRenderer.update(usageState && usageState.composer);
     navigation.refreshBackToTop();
@@ -412,7 +420,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       return;
     }
     if (!drawn.length && !transient) {
-      timelineRenderer.showForeign([history.empty(diagnosis, sessions)], footers, undefined, showing);
+      const entry = firstProject !== undefined && showing === null && !kernel.readOnly;
+      timelineRenderer.showForeign(history.empty(diagnosis, sessions, entry), footers, undefined, showing);
       finishTimelineRender();
       return;
     }
@@ -754,15 +763,22 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       ? `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`
       : 'Reading sessions…';
   }
-  function applySessionLoading(stamp: {
-    generation: number;
-    complete?: boolean;
-    failed?: boolean;
-    held?: boolean;
-    completed?: number;
-    known?: number;
-  }) {
-    if (stamp.generation < loadingGeneration || (stamp.generation === loadingGeneration && loadingComplete)) return;
+  function firstProjectIn(stamp: Omit<PanelStartup, 'complete'> & { complete?: boolean }) {
+    const epoch = stamp.firstProject;
+    if (stamp.complete && !stamp.failed && typeof epoch === 'number' && epoch > invalidatedFirstProject) {
+      return epoch;
+    }
+    return undefined;
+  }
+  function redrawFirstProject() {
+    if (latest && latest.showing === null && !latest.cards.length) {
+      render(latest.cards, latest.diagnosis, latest.sessions, latest.showing, latest.olderHistory);
+    }
+  }
+  function applySessionLoading(stamp: Omit<PanelStartup, 'complete'> & { complete?: boolean }) {
+    if (stamp.generation < loadingGeneration) return;
+    firstProject = firstProjectIn(stamp);
+    if (stamp.generation === loadingGeneration && loadingComplete) return;
     if (stamp.generation > loadingGeneration) {
       loadingGeneration = stamp.generation;
       loadingComplete = false;
@@ -1082,11 +1098,26 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
   });
 
+  function startFirstProject(request?: LauncherRequest) {
+    const owner = usageState?.launcher?.owner;
+    if (!history.firstProjectButton.isConnected || firstProject === undefined || !owner) return;
+    kernel.sendToHost({
+      type: 'newSession',
+      firstProject,
+      owner,
+      ...(request === undefined ? {} : { request }),
+    });
+  }
+
   history = createHistoryOwner({
     document,
     sendToHost: kernel.sendToHost,
     hidden: sessionState.hidden,
     hiddenEmpty: ACTIONS.hiddenEmpty,
+    startFirstProject() {
+      if (chrome.launcherAnchor() === history.firstProjectButton) closeLauncher(true);
+      else startFirstProject();
+    },
     observe(_target, callback, init) {
       return typeof IntersectionObserver === 'function' ? new IntersectionObserver(callback, init) : null;
     },
@@ -1289,18 +1320,23 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           );
       },
       startupProgress: function (msg) {
+        const projectChanged = firstProjectIn(msg) !== firstProject;
         if (
           msg.generation < loadingGeneration ||
-          (msg.generation === loadingGeneration && loadingComplete) ||
+          (msg.generation === loadingGeneration &&
+            loadingComplete &&
+            !(projectChanged && (msg.complete || msg.failed))) ||
           (progressStamp &&
             (msg.generation < progressStamp.generation ||
               (msg.generation === progressStamp.generation &&
                 (msg.epoch !== progressStamp.epoch || msg.sequence <= progressStamp.sequence))))
         )
           return;
+        const before = firstProject;
         applySessionLoading(msg);
         progressStamp = msg;
-        if (msg.complete && latest) {
+        if (firstProject !== before) redrawFirstProject();
+        if (msg.complete && !msg.failed && latest) {
           latest.startup = { generation: msg.generation, complete: true };
           acknowledgePaint();
         }
@@ -1309,10 +1345,24 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           if (startupStatus.textContent !== text) startupStatus.textContent = text;
         }
       },
+      firstProjectInvalidated: function ({ epoch }) {
+        invalidatedFirstProject = Math.max(invalidatedFirstProject, epoch);
+        if (firstProject !== undefined && firstProject <= invalidatedFirstProject) {
+          firstProject = undefined;
+          redrawFirstProject();
+        }
+      },
       focusProjectSpend: function () {
         projectSpend.focus();
       },
       openLauncher: function (msg) {
+        if (msg.firstProject !== undefined) {
+          const button = history.firstProjectButton;
+          if (msg.firstProject === firstProject && button.isConnected && chrome.launcherAnchor() !== button) {
+            chrome.openLauncher(button, startFirstProject, msg.custom);
+          }
+          return;
+        }
         chrome.openLauncher(railRenderer.visible() ? railRenderer.newMenu() : chrome.compactMenu(), null, msg.custom);
       },
       savePinnedSetupResult: function (msg) {
@@ -1349,7 +1399,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         railRenderer.receiveSessionRenameResult(msg);
       },
       focusComposer: function (msg) {
+        if (msg.firstProject !== undefined && msg.firstProject <= invalidatedFirstProject) return;
         closeLauncher(false);
+        if (msg.firstProject !== undefined && composerHidden && !kernel.readOnly) setComposerHidden(false);
         composerRenderer.focus(msg.session);
       },
       contextDetail: function (msg) {

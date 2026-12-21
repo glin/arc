@@ -26,6 +26,8 @@ Card layouts and chip popovers share `DetailRowList` in [`webview/card-rows.ts`]
 
 `PromptLead`, `PromptSection`, and `PromptBlock` in [`webview/card.ts`](../extension/src/webview/card.ts) own prompt disclosures. Preserve their comment anchors when changing placement.
 
+Auto places a record beside the response when the card content is at least 74em wide. The card stacks at smaller widths and keeps a prompt set to Below the response ahead of the record. One column puts the record below Activity. Compact keeps record details in the figures' popovers.
+
 A [scheduled turn](glossary.md) replaces the `You asked` heading with `Scheduled wake`. A running scheduled turn shows `Still working.` in its heading. It is never unread and cannot be marked read, because a scheduled wake opens it and the reader's own turns carry the unread state.
 
 [Card sources](timeline.md#card-sources) owns live activity reconciliation. [Snapshots and diffs](snapshots.md#diff-selection) owns file evidence. Do not infer missing state from a figure's absence or an incomplete child record.

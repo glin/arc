@@ -189,6 +189,12 @@ body {
   color: var(--vscode-foreground);
   line-height: 1.5;
 }
+.empty:has(+ .first-project-new) {
+  padding-bottom: 0;
+}
+.first-project-new {
+  margin: 0 14px 12px;
+}
 .empty p {
   margin: 0 0 8px;
 }
@@ -1992,22 +1998,17 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .sec:first-child {
   margin-top: 0.75em;
 }
-/* Two columns: the prose on the left and the record in a 30em column on the right. The card is
-   the container, so the grid applies only where the card holds both columns, and a narrower
-   card stacks the record under Activity the way One column draws it. The width is where two
-   columns stop drawing the long fixture turn shorter than One column does, which
-   `panel.layout.cards.test.ts` measures. */
+/* Auto measures the card's content width. The split leaves roughly 40em for the response at
+   the narrowest width that places the 30em record beside it. */
 .turn:has(.cardcols) {
   container-type: inline-size;
 }
-/* Stacked, Two columns draws every section where One column does. The container is the card
-   rather than the wrapper, because a container stops the margins inside it from collapsing
-   into the body's own, and the card's padding stops that already. The first record section
-   follows Activity, so it keeps the gap of a section after another. */
+/* The card's padding already stops its margins from collapsing. Keep the container on the
+   card so the stacked sections keep their usual spacing. */
 .cardmain:not(:empty) + .cardrecord > .sec:first-child {
   margin-top: 1.4em;
 }
-@container (min-width: 49.5em) {
+@container (min-width: 74em) {
   .cardcolsgrid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 30em;

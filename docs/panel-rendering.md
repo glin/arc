@@ -60,7 +60,7 @@ Arc keeps the information it already has when a metadata, turn-start, enrichment
 
 Only a discovery or catalog refresh failure marks the work as failed. That failure hides the loading line for the current generation. If the first render has yet to arrive, the failure also clears the placeholder. All later statuses in that generation stay failed. Before the first completion, the next refresh generation can show loading again.
 
-Render and progress messages share a refresh generation. After the panel marks loading complete for a generation, it ignores delayed progress messages for that generation. Progress uses the generation string as its lifecycle epoch. Discovery checkpoints use independent epochs.
+Render and progress messages share a refresh generation. After the panel marks loading complete, newer complete or failed progress in that generation can still update New session availability. Progress uses the generation string as its lifecycle epoch. Discovery checkpoints use independent epochs.
 
 ### Source counts
 

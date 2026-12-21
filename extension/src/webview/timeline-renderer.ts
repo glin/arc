@@ -1373,7 +1373,9 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
       footer.replaceChildren(...footers);
       options.footersDrawn?.(footers);
     }
-    foreign.replaceChildren(...nodes);
+    if (nodes.length !== foreign.childNodes.length || nodes.some((node, index) => node !== foreign.childNodes[index])) {
+      foreign.replaceChildren(...nodes);
+    }
     const controls = options.rovingControls();
     const index = activeInRoot ? heldIndex : stopIndex;
     const fallback = visibleControl(priorStop)

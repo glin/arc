@@ -1205,16 +1205,20 @@ export interface RolloutStat {
   ino?: number | string;
 }
 
-export function readRolloutStat(file: string): RolloutStat | null {
+export function readRolloutStat(file: string, distinguishMissing = false): RolloutStat | null {
   try {
     const stat = fs.statSync(file, { bigint: true });
     return {
       ...revisionOf(stat),
       isFile: stat.isFile(),
     };
-  } catch {
+  } catch (error) {
+    if (distinguishMissing) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
     return null;
-  } // vanished mid-scan
+  }
 }
 
 async function readRolloutStatAsync(file: string): Promise<RolloutStat | null> {

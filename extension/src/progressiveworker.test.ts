@@ -19815,9 +19815,22 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
   const pair = compressedRolloutPair();
   const stores = { facts: path.join(pair.directory, 'facts'), openings: path.join(pair.directory, 'openings') };
   let decodes = 0;
-  const worker = new ProgressiveWorker(source, undefined, undefined, undefined, undefined, () => {
-    decodes++;
-  });
+  const scopes: import('./compressedbackfill').CompressedScope[] = [];
+  const worker = new ProgressiveWorker(
+    source,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      decodes++;
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (result) => scopes.push(result),
+  );
   try {
     const signal = new AbortController().signal;
     const listed = (await worker.run(
@@ -19826,6 +19839,7 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
         parents: [],
         repositoryRoots: [pair.directory],
         compressed: [pair.compressed],
+        compressedRevision: 12,
         compressedStores: stores,
       } as never,
       1,
@@ -19856,6 +19870,35 @@ test.skipIf(!zstdCompress)('the backfill starts only after a load names it, and 
       assert.equal(entry?.complete, true);
     });
     assert.ok(decodes > 0, 'the decode was not counted');
+    assert.deepEqual(scopes, [{ scope: JSON.stringify([pair.directory]), revision: 12, empty: false }]);
+    const elsewhere = [path.join(pair.directory, 'other-project')];
+    await worker.run(
+      {
+        kind: 'compressed-load',
+        stores,
+        backfill: { workspace: pair.directory, roots: elsewhere, launch: 'one' },
+      },
+      4,
+      signal,
+    );
+    await vi.waitFor(() =>
+      assert.deepEqual(scopes.at(-1), { scope: JSON.stringify(elsewhere), revision: 12, empty: true }),
+    );
+    const decodesBeforePolls = decodes;
+    for (const confirmation of [{ revision: 13 }, { revision: 12, empty: true }, { revision: 12, empty: false }]) {
+      await worker.run(
+        {
+          kind: 'compressed-load',
+          stores,
+          backfill: { workspace: pair.directory, roots: elsewhere, launch: 'one', confirmation },
+        },
+        4,
+        signal,
+      );
+      assert.equal(scopes.length, confirmation.empty === false ? 3 : 2);
+    }
+    assert.deepEqual(scopes.at(-1), { scope: JSON.stringify(elsewhere), revision: 12, empty: true });
+    assert.equal(decodes, decodesBeforePolls);
   } finally {
     await stopWorker(worker);
     fs.rmSync(pair.directory, { recursive: true, force: true });
@@ -20550,6 +20593,7 @@ test('the backfill waits for a saved unreadable mark before the next file', asyn
       },
       durable: async () => true,
     } as never,
+    readFirst: async () => unitOpeningLine,
     stream: async (file) => {
       started.push({ file, released });
       return file === 'unreadable.jsonl.zst' ? ({ kind: 'failed' } as never) : unitDecoded();
@@ -20697,17 +20741,11 @@ test('a replaced file restarts a failed revision with an unchanged list and root
   const harness = backfillHarness({
     exists: () => false,
     statOf: () => stat,
+    readFirst: async () => unitOpeningLine,
     stream: async () => {
       decodes++;
       return { kind: 'failed' } as never;
     },
-  });
-  harness.known.set('cut.jsonl.zst', {
-    file: 'cut.jsonl.zst',
-    pairKey: 'cut.jsonl.zst',
-    ...compressedEntryVersions(),
-    nameOnly: true,
-    opening: compressedOpening,
   });
   const fail = async (expected: number) => {
     await vi.waitFor(() => assert.equal(decodes, expected));
@@ -21450,7 +21488,7 @@ test.skipIf(!zstdCompress)('a list that arrives during the first store read repl
   assert.equal(source.split(poll).length - 1, 1, 'The store poll did not match');
   const deferred = source.replace(
     poll,
-    `while (heldCompressedNames.get(request.stores.facts)?.[0] === 'older.jsonl.zst') await new Promise((resolve) => setImmediate(resolve));${poll}`,
+    `while (heldCompressedNames.get(request.stores.facts)?.names[0] === 'older.jsonl.zst') await new Promise((resolve) => setImmediate(resolve));${poll}`,
   );
   const published: CompressedFactDisplay[] = [];
   const worker = new ProgressiveWorker(
@@ -21719,7 +21757,7 @@ async function fenceScenario(order: 'progress' | 'reply', stat: { size: number; 
     stream: async () => unitDecoded('revision-b'),
   });
   const { backfill, batches } = harness;
-  seedBody(harness, file);
+  seedBody(harness, file, stat);
   const large = (name: string) => ({
     file: `${name}.jsonl.zst`,
     pairKey: name,
@@ -21995,11 +22033,17 @@ const unitStat = { size: 10, mtimeMs: 2, dev: 1, ino: 1 };
 const unitDecoded = (hash = 'h') =>
   ({ kind: 'decoded', hash, stat: unitStat as never, frames: 1, complete: true }) as const;
 
-function seedBody(harness: ReturnType<typeof backfillHarness>, file: string): void {
+function seedBody(
+  harness: ReturnType<typeof backfillHarness>,
+  file: string,
+  stat: Pick<typeof unitStat, 'size' | 'mtimeMs'> = unitStat,
+): void {
   harness.known.set(file, {
     file,
     pairKey: file,
     ...compressedEntryVersions(),
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
     opening: compressedOpening,
   });
 }

@@ -146,6 +146,7 @@ test('setup actions preserve displayed project ownership across parsing', () => 
       owner: 'A',
     },
     { type: 'newSession', request: { kind: 'row', key: 'pin:migrated-id', values: PIN_VALUES }, owner: 'A' },
+    { type: 'newSession', owner: 'A', firstProject: 1 },
     { ...UNPIN, owner: 'A' },
     { ...PIN_SAVE, owner: 'A' },
   ]) {
@@ -157,11 +158,13 @@ test('setup actions preserve displayed project ownership across parsing', () => 
 test('startup progress accepts known-source counters and rejects invalid totals', () => {
   const message = { type: 'startupProgress', generation: 1, epoch: 'accepted', sequence: 2, completed: 3, known: 4 };
   assert.deepEqual(parseHostToPanel(message), message);
-  for (const terminal of [{ complete: true }, { failed: true }])
+  for (const terminal of [{ complete: true }, { failed: true }, { complete: true, firstProject: 1 }])
     assert.deepEqual(parseHostToPanel({ ...message, ...terminal }), { ...message, ...terminal });
   for (const changed of [
     { complete: 'true' },
     { failed: 1 },
+    { firstProject: 1 },
+    { complete: true, firstProject: 0 },
     { completed: 5 },
     { completed: -1 },
     { sequence: 1.5 },
@@ -325,6 +328,7 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
     raw: { type: 'startupProgress', generation: 1, epoch: 'epoch', sequence: 2, completed: 3, known: 4 },
     parsed: { type: 'startupProgress', generation: 1, epoch: 'epoch', sequence: 2, completed: 3, known: 4 },
   },
+  { raw: { type: 'firstProjectInvalidated', epoch: 1 }, parsed: { type: 'firstProjectInvalidated', epoch: 1 } },
   { raw: { type: 'promptRecovery', submittedPrompts: [] }, parsed: { type: 'promptRecovery', submittedPrompts: [] } },
   { raw: { type: 'requestPromptRecovery', request: 'r' }, parsed: { type: 'requestPromptRecovery', request: 'r' } },
   { raw: { type: 'contextDetail', detail: CONTEXT_DETAIL }, parsed: { type: 'contextDetail', detail: CONTEXT_DETAIL } },
@@ -826,6 +830,7 @@ function hostRecorder(seen: string[]): HostToPanelHandlers {
     render: take('render'),
     queryContext: take('queryContext'),
     startupProgress: take('startupProgress'),
+    firstProjectInvalidated: take('firstProjectInvalidated'),
   };
 }
 

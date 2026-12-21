@@ -5687,6 +5687,7 @@ test('a catalog refresh admits settled sessions without a file check after a wal
     authoritativeCatalog: null,
     repositoryScopeReady: true,
     performanceCounters: { recordWork: (name: string) => work.push(name) },
+    clearEmptyCatalog() {},
     prepareHumanPrompts: prepare,
     trackPanelAgentRunCandidates() {},
     // A walk lists every row from a fresh stat. A reused catalog returns the rows it holds.
@@ -5894,6 +5895,7 @@ test('refresh human admission shares read and source allowances and resumes canc
     refreshGeneration: 0,
     authoritativeCatalog: null,
     repositoryScopeReady: true,
+    clearEmptyCatalog() {},
     prepareHumanPrompts: prepare,
     allSessions(_reuse: boolean, deferred: boolean) {
       assert.equal(deferred, true);
@@ -39770,6 +39772,75 @@ test.each(['wide', 'narrow', 'resized', 'replaced', 'missing-wide', 'missing-nar
     assert.deepEqual(reads, [visible ? 'session-list' : 'compact'], scenario);
   },
 );
+
+test('first-project New waits for a reusable setup that loads behind a pin', () => {
+  const owner = { webview: {} };
+  const folders = ['first-folder', 'second-folder'];
+  const scope = JSON.stringify(folders);
+  const empty: unknown[] = [];
+  const setup = { agent: 'claude', model: '', effort: '', permissionMode: 'auto' } as const;
+  const profile = { ...setup, source: 'recent' } as const;
+  const pins = [{ ...setup, id: 'same' }];
+  const sent: unknown[] = [];
+  const published: unknown[] = [];
+  const requested: unknown[][] = [];
+  const provider = Object.create(PanelProvider.prototype);
+  Object.assign(provider, {
+    firstProjectEpoch: 1,
+    compressedRollouts: new Set(),
+    showing: null,
+    hostSessions: new Map(),
+    folders: () => folders,
+    repositoryScopeReady: true,
+    repositoryScopeRoots: folders,
+    authoritativeCatalog: empty,
+    authoritativeCatalogScope: scope,
+    completeCatalogScope: scope,
+    emptyCatalogScope: scope,
+    refreshGeneration: 1,
+    usagePayload: () => null,
+    post: async (message: unknown) => {
+      published.push(message);
+    },
+    sendSessionLoading: (stamp: unknown) => published.push(stamp),
+    launcherFor: () => ({
+      owner,
+      state: null,
+      view: sessionLauncherView(null, provider.recentProfiles, {}, provider.pinnedSetups),
+    }),
+    sendToHost: (host: unknown, message: unknown) => {
+      assert.equal(host, owner);
+      sent.push(message);
+      return Promise.resolve(true);
+    },
+    createDraft: (...args: unknown[]) => requested.push(args),
+  });
+  provider.setSetupProject(null, 'loading:1');
+  assert.equal(provider.sessionLoadingState(1).firstProject, undefined);
+  const waiting = { owner: 'loading:1', firstProject: provider.firstProjectEpoch };
+  assert.equal(provider.newSession(undefined, owner, waiting), false);
+  assert.deepEqual(requested, []);
+  assert.deepEqual(sent, []);
+
+  provider.setSetupProject(folders[0], 'project:1', { pins, recents: [profile] });
+  assert.deepEqual(provider.launcherFor().view.recent, []);
+  const firstProject = provider.sessionLoadingState(1).firstProject;
+  assert.equal(typeof firstProject, 'number');
+  assert.deepEqual(published.at(-1), { generation: 1, complete: true, firstProject });
+  const entry = { owner: 'project:1', firstProject };
+  assert.equal(provider.newSession(undefined, owner, { ...entry, owner: 'other' }), false);
+  assert.equal(provider.newSession(undefined, owner, { ...entry, firstProject: waiting.firstProject }), false);
+
+  assert.equal(provider.newSession(undefined, owner, entry), true);
+  const draft = provider.hostSessions.get(owner);
+  assert.equal(requested.length, 1);
+  const [[id, cwd, source, , chosen]] = requested;
+  assert.deepEqual([id, cwd, source, chosen], [draft, folders[0], null, profile]);
+  assert.deepEqual(sent, [{ type: 'focusComposer', session: draft, firstProject }]);
+
+  assert.equal(provider.newSession(undefined, owner, entry), false);
+  assert.equal(requested.length, 1, 'a second press replaced the draft');
+});
 
 test('Quick New opens New with when the current setup is unavailable and preserves its initiating host', () => {
   const owner = { webview: {} };

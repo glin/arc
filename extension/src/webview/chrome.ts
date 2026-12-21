@@ -1096,7 +1096,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       focusRequest = null;
       pendingFocus = null;
       commitLauncher({ open: false, anchor: null, action: null, choice: null, edit: null });
-      if (returnFocus && back?.focus) {
+      if (returnFocus && back?.isConnected) {
         back.focus();
       } else if (wasInside) {
         active?.blur();
@@ -1114,18 +1114,19 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
     placeLauncher,
   };
 
+  const inLauncher = (target: Node) =>
+    launcherNode?.contains(target) ||
+    launcherSnapshot.anchor?.contains(target) ||
+    (target instanceof Element && !!target.closest('.choicepop[id^="launchfield-"]'));
+
   options.events.document('pointerdown', (event) => {
-    const target = event.target as Node | null;
-    if (
-      !launcherSnapshot.open ||
-      !target ||
-      launcherNode?.contains(target) ||
-      (target instanceof Element && !!target.closest('.choicepop[id^="launchfield-"]')) ||
-      launcherSnapshot.anchor?.contains(target)
-    ) {
-      return;
-    }
-    controller.closeLauncher(false);
+    const target = event.target;
+    if (launcherSnapshot.open && target instanceof Node && !inLauncher(target)) controller.closeLauncher(false);
+  });
+  options.events.document('focusout', (event) => {
+    const next = (event as FocusEvent).relatedTarget;
+    if (launcherSnapshot.open && launcherSnapshot.action && next instanceof Node && !inLauncher(next))
+      controller.closeLauncher(false);
   });
 
   launcherRender();

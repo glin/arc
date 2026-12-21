@@ -262,6 +262,7 @@ export interface RenderMessage extends Record<string, unknown> {
 export interface PanelStartup {
   generation: number;
   complete: boolean;
+  firstProject?: number;
   failed?: boolean;
   held?: boolean;
   completed?: number;
@@ -306,12 +307,14 @@ export type HostToPanel =
       completed: number;
       known: number;
       complete?: boolean;
+      firstProject?: number;
       failed?: boolean;
       held?: boolean;
     }
+  | { type: 'firstProjectInvalidated'; epoch: number }
   | { type: 'contextDetail'; detail: ContextDetail }
   | { type: 'focusProjectSpend' }
-  | { type: 'openLauncher'; custom: boolean }
+  | { type: 'openLauncher'; custom: boolean; firstProject?: number }
   | { type: 'savePinnedSetupResult'; attempt: string; saved: boolean }
   | { type: 'labelEditor'; session: string; heading: string; rows: LabelEditorRow[] }
   | { type: 'labelsChanged'; session: string }
@@ -321,7 +324,7 @@ export type HostToPanel =
   | { type: 'openSessionRename'; session: string; title: string }
   // `request` is the id the panel sent with the rename it answers.
   | { type: 'sessionRenameResult'; session: string; request: number; title: string; error: string }
-  | { type: 'focusComposer'; session: string }
+  | { type: 'focusComposer'; session: string; firstProject?: number }
   | { type: 'pathCompletion'; session: string; request: number; token: string; caret: number; rows: PathEntry[] }
   | { type: 'insertPrompt'; session: string; text: string }
   | { type: 'fileStaging'; session: string; token: string; pending: boolean; count?: number }
@@ -373,6 +376,7 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   visibility: true,
   queryContext: true,
   startupProgress: true,
+  firstProjectInvalidated: true,
   contextDetail: true,
   focusProjectSpend: true,
   openLauncher: true,
@@ -440,7 +444,7 @@ export type PanelToHost =
   | { type: 'perf'; kind: string; ms: number }
   | { type: 'goBack' }
   | { type: 'goForward' }
-  | { type: 'newSession'; request?: LauncherRequest; owner?: string }
+  | { type: 'newSession'; request?: LauncherRequest; owner?: string; firstProject?: number }
   | { type: 'pinSetup'; request: PinSetupRequest; owner?: string }
   | { type: 'unpinSetup'; id: string; values: CompleteSetupValues; owner?: string }
   | {
@@ -771,6 +775,10 @@ function askAnswer(raw: unknown): AskAnswer | null {
   return null;
 }
 
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 export function parseHostToPanel(raw: unknown): HostToPanel | null {
   const m = record(raw);
   if (!m) {
@@ -804,6 +812,8 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return (m.complete === undefined || typeof m.complete === 'boolean') &&
         (m.failed === undefined || typeof m.failed === 'boolean') &&
         (m.held === undefined || typeof m.held === 'boolean') &&
+        (m.firstProject === undefined ||
+          (positiveInteger(m.firstProject) && m.complete === true && m.failed !== true)) &&
         Number.isSafeInteger(m.generation) &&
         Number.isSafeInteger(m.sequence) &&
         isString(m.epoch) &&
@@ -815,10 +825,17 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
         (m.known as number) >= (m.completed as number)
         ? (m as Extract<HostToPanel, { type: 'startupProgress' }>)
         : null;
+    case 'firstProjectInvalidated':
+      return positiveInteger(m.epoch) ? { type: 'firstProjectInvalidated', epoch: m.epoch } : null;
     case 'focusProjectSpend':
       return { type: 'focusProjectSpend' };
     case 'openLauncher':
-      return { type: 'openLauncher', custom: m.custom === true };
+      if (m.firstProject !== undefined && !positiveInteger(m.firstProject)) return null;
+      return {
+        type: 'openLauncher',
+        custom: m.custom === true,
+        ...(m.firstProject === undefined ? {} : { firstProject: m.firstProject }),
+      };
     case 'savePinnedSetupResult':
       return savePinAttempt(m.attempt) && typeof m.saved === 'boolean'
         ? { type: 'savePinnedSetupResult', attempt: m.attempt, saved: m.saved }
@@ -861,7 +878,13 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
           }
         : null;
     case 'focusComposer':
-      return isString(m.session) ? { type: 'focusComposer', session: m.session } : null;
+      return isString(m.session) && (m.firstProject === undefined || positiveInteger(m.firstProject))
+        ? {
+            type: 'focusComposer',
+            session: m.session,
+            ...(m.firstProject === undefined ? {} : { firstProject: m.firstProject }),
+          }
+        : null;
     case 'contextDetail':
       if (m.detail && typeof m.detail === 'object' && 'messageBreakdown' in m.detail && !validContextDetail(m.detail)) {
         const { messageBreakdown: _messageBreakdown, ...categories } = m.detail;
@@ -1234,7 +1257,11 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return { type: 'goForward' };
     case 'newSession': {
       if (m.owner !== undefined && !isString(m.owner)) return null;
-      const ownership = m.owner === undefined ? {} : { owner: m.owner };
+      if (m.firstProject !== undefined && (!positiveInteger(m.firstProject) || !m.owner)) return null;
+      const ownership = {
+        ...(m.owner === undefined ? {} : { owner: m.owner }),
+        ...(m.firstProject === undefined ? {} : { firstProject: m.firstProject }),
+      };
       // An omitted request starts the default setup. Reject a malformed request rather than starting a setup the reader did not choose.
       if (m.request === undefined) {
         return { type: 'newSession', ...ownership };
@@ -1595,6 +1622,8 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.queryContext(message);
     case 'startupProgress':
       return handlers.startupProgress(message);
+    case 'firstProjectInvalidated':
+      return handlers.firstProjectInvalidated(message);
     case 'focusProjectSpend':
       return handlers.focusProjectSpend(message);
     case 'openLauncher':

@@ -1830,6 +1830,7 @@ export class PanelProvider implements vscode.Disposable {
         this.performanceCounters?.recordWorkerWait?.(kind, postedAt, arrivedAt, bytes),
       workerStarted: () => this.performanceCounters?.recordWork('workerStarts'),
     },
+    (result) => this.acceptCompressedScope(result),
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
   private readonly commitRepositoryReplies = new Map<string, { key: string; reply: CommitRepositoryReply }>();
@@ -1944,6 +1945,7 @@ export class PanelProvider implements vscode.Disposable {
   // Compressed Codex rollouts that the walk listed or a wake batch named. A name gives a row only through a stored entry.
   private readonly compressedRollouts = new Set<string>();
   private compressedRolloutsRevision = 0;
+  private compressedScope?: import('./compressedbackfill').CompressedScope;
   // The revision and worker thread of the last `compressed` list that discovery sent.
   private compressedRolloutsSent: { worker: number | null; revision: number } | null = null;
   // The entries of the stores, by twin path. Compressed facts never enter `titles`, which the checkpoint saves.
@@ -3002,6 +3004,9 @@ export class PanelProvider implements vscode.Disposable {
   // The repository scope roots under which the published catalog was built from a complete discovery reply. A catalog reused after an
   // incomplete pass keeps the stamp it had, and a scope change clears it. The session list is complete when it equals the current roots.
   private completeCatalogScope?: string;
+  // The current scope keeps its empty proof while refreshes supply no evidence against it.
+  private emptyCatalogScope?: string;
+  private firstProjectEpoch = 1;
   // The catalog object that a complete discovery reply answered. A catalog held after an incomplete pass is another object.
   private answeredCatalog?: readonly SessionFile[];
   // Programmatic completeness belongs to the catalog membership accepted from complete discovery: each file with its device and
@@ -5860,6 +5865,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // Runs on first scope readiness and whenever the repository scope roots change.
   private repositoryScopeChanged(): void {
+    this.clearEmptyCatalog();
     this.panelAgentRunCatalog = undefined;
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'scope-changed');
     this.initialNamesChanged();
@@ -5907,6 +5913,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private workspaceFoldersChanged(): void {
+    this.clearEmptyCatalog();
     this.panelAgentRunCatalog = undefined;
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'workspace-changed');
     this.cancelProjectSpendHydration();
@@ -6464,6 +6471,7 @@ export class PanelProvider implements vscode.Disposable {
     this.compressedFirstRowRedrawOwed ||= accepted.length === 0 && rows.length > 0;
     this.catalog = { ...held, sessions };
     this.authoritativeCatalog = admitted;
+    if (admitted.length) this.clearEmptyCatalog();
     this.noteCompressedMembership(accepted, admitted, replaced, rows, scope);
     this.noteCompressedCoverage(admitted, replaced, rows);
     this.noteCompressedRowFacts(admitted, replaced, rows);
@@ -6657,20 +6665,21 @@ export class PanelProvider implements vscode.Disposable {
 
   // A request starts the backfill in the worker only after the first complete render.
   private compressedLoadRequest(stores: CompressedStorePaths) {
-    if (this.compressedRenderSeen) this.compressedBackfillSent = true;
+    const request = { kind: 'compressed-load' as const, stores, ...this.compressedResume() };
+    if (!this.compressedRenderSeen) return request;
+    this.compressedBackfillSent = true;
+    const roots = [...this.repositoryScopeRoots];
+    const scope = this.compressedScope;
+    const revision = this.compressedRolloutsRevision;
+    const empty = scope?.revision === revision && scope.scope === JSON.stringify(roots) ? scope.empty : undefined;
     return {
-      kind: 'compressed-load' as const,
-      stores,
-      ...(this.compressedRenderSeen
-        ? {
-            backfill: {
-              workspace: projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX),
-              roots: [...this.repositoryScopeRoots],
-              launch: this.compressedLaunch,
-            },
-          }
-        : {}),
-      ...this.compressedResume(),
+      ...request,
+      backfill: {
+        workspace: projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX),
+        roots,
+        launch: this.compressedLaunch,
+        ...(this.compressedRollouts.size ? { confirmation: { revision, empty } } : {}),
+      },
     };
   }
 
@@ -6936,6 +6945,7 @@ export class PanelProvider implements vscode.Disposable {
     const walked = new Set(listing.walked);
     const listed = new Set(listing.enumeration.compressed ?? []);
     const complete = listing.enumeration.status === 'complete';
+    this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration, walked);
     this.compressedWalk = { walked, listed, complete, inFolders };
     this.compressedRowsDirty = null;
     this.compressedRowsHeld?.clear();
@@ -7671,11 +7681,14 @@ export class PanelProvider implements vscode.Disposable {
     owner: string,
     entry?: { pins: PinnedSetup[]; recents: SessionProfile[] },
   ): void {
+    const ownerChanged = owner !== this.setupOwner;
+    if (ownerChanged) this.invalidateFirstProject();
     this.setupProject = project;
     this.setupOwner = owner;
     this.pinnedSetups = entry?.pins ?? [];
     this.recentProfiles = entry?.recents ?? [];
     void this.post({ type: 'usage', usage: this.usagePayload() });
+    if (ownerChanged && this.firstProject() !== undefined) this.postSessionLoading(this.refreshGeneration);
   }
 
   public setPinnedSetups(stored: unknown): void {
@@ -7851,7 +7864,7 @@ export class PanelProvider implements vscode.Disposable {
     key: string,
     values: CompleteSetupValues,
     host: PanelHost,
-    ownership: { owner?: string },
+    ownership: { owner?: string; firstProject?: number },
   ): Promise<boolean> {
     const project = this.setupProject;
     const session = this.hostSessions.get(host) ?? this.showing;
@@ -7893,10 +7906,17 @@ export class PanelProvider implements vscode.Disposable {
   public newSession(
     request?: LauncherRequest,
     host?: PanelHost,
-    ownership?: { owner?: string },
+    ownership?: { owner?: string; firstProject?: number },
     observation?: { request: number; pending: boolean },
   ): boolean {
     if (ownership && ownership.owner !== this.setupOwner) return false;
+    const firstProject = ownership?.firstProject;
+    if (
+      firstProject !== undefined &&
+      (!host || (this.hostSessions.get(host) ?? this.showing) || firstProject !== this.firstProject())
+    ) {
+      return false;
+    }
     const { owner, state, view } = this.launcherFor(host);
     const primary = view.primary;
     const inheritsCurrent = request ? request.kind === 'row' && request.key === 'current' : primary?.key === 'current';
@@ -7925,7 +7945,7 @@ export class PanelProvider implements vscode.Disposable {
         ? launcherProfile(view, { kind: 'row', key: primary.key })
         : null;
     if (!profile) {
-      const message = { type: 'openLauncher', custom: true };
+      const message = { type: 'openLauncher', custom: true, ...(firstProject === undefined ? {} : { firstProject }) };
       void (owner ? this.sendToHost(owner, message) : this.post(message));
       return false;
     }
@@ -7944,7 +7964,11 @@ export class PanelProvider implements vscode.Disposable {
       this.hostSessions.set(owner, id);
     }
     this.createDraft(id, cwd, source, Date.now(), profile);
-    const message = { type: 'focusComposer', session: id };
+    const message = {
+      type: 'focusComposer',
+      session: id,
+      ...(firstProject === undefined ? {} : { firstProject }),
+    };
     void (owner ? this.sendToHost(owner, message) : this.post(message));
     return true;
   }
@@ -13504,6 +13528,7 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (this.catalog && !selectedOnly) this.catalog = { ...this.catalog, sessions: all };
       }
+      if (!selectedOnly && all.length) this.clearEmptyCatalog();
       if (selectedOnly) {
         const admission = new Set(all.map((session) => session.file));
         const admits = (session: SessionFile): boolean =>
@@ -13591,6 +13616,7 @@ export class PanelProvider implements vscode.Disposable {
           if (this.repositoryScopeReady) this.trackPanelAgentRunCandidates(relisted);
           all = await this.prepareHumanPrompts(relisted, true, controller.signal, humanPromptWork, generation);
           if (controller.signal.aborted || generation !== this.refreshGeneration) return;
+          if (all.length) this.clearEmptyCatalog();
           if (this.catalog) this.catalog = { ...this.catalog, sessions: all };
           reuseCatalog = false;
         }
@@ -13787,6 +13813,17 @@ export class PanelProvider implements vscode.Disposable {
             if (this.dispatchedDiscoveryWaiting() !== discoveryWaiting)
               this.postDispatchedCostsIfMoved('refreshDiscovery');
           }
+        }
+        // The loading line can finish before discovery proves the admitted membership.
+        if (
+          all.length ||
+          reply?.files.size ||
+          this.enumeratedAmbiguousIds?.size ||
+          (this.membershipCoverageGap && this.membershipCoverageGap !== 'pendingSet')
+        ) {
+          this.clearEmptyCatalog();
+        } else if (settledPanelReply) {
+          this.emptyCatalogScope = catalogScope;
         }
         if (!this.codexListingSeeded) this.discoveryComplete = undefined;
         this.publishSessionQueryContext();
@@ -17974,8 +18011,17 @@ export class PanelProvider implements vscode.Disposable {
 
   // Add the compressed rollouts that a walk listed or a wake batch named. A complete walk also removes every name it no
   // longer lists. An incomplete walk removes nothing, because its unread directories can still hold a listed name.
-  private noteCompressedRollouts(names: readonly string[], walk?: SourceEnumeration): void {
-    let changed = false;
+  private noteCompressedRollouts(
+    names: readonly string[],
+    walk?: SourceEnumeration,
+    walked?: ReadonlySet<string>,
+  ): void {
+    const previous = walked && this.compressedWalk?.walked;
+    // A partial walk cannot verify that the plain twins used in this result still exist.
+    let changed =
+      walk?.status === 'incomplete' &&
+      this.compressedScope?.empty === true &&
+      this.compressedScope.revision === this.compressedRolloutsRevision;
     if (walk?.status === 'complete') {
       const listed = new Set(walk.compressed);
       for (const name of this.compressedRollouts) {
@@ -17989,9 +18035,15 @@ export class PanelProvider implements vscode.Disposable {
       if (!this.compressedRollouts.has(name)) {
         this.compressedRollouts.add(name);
         changed = true;
+      } else if (!changed && previous && walked) {
+        const plain = name.slice(0, -'.zst'.length);
+        changed = previous.has(plain) !== walked.has(plain);
       }
     }
-    if (changed) this.compressedRolloutsRevision++;
+    if (changed) {
+      this.invalidateFirstProject();
+      this.compressedRolloutsRevision++;
+    }
   }
 
   // Enumerate Claude and Codex sessions in repository scope. Accepted metadata supplies the catalog's recorded-activity order.
@@ -18335,7 +18387,6 @@ export class PanelProvider implements vscode.Disposable {
         codexEnumeration === undefined || !!this.physicalCodexEnumerations?.has(codexEnumeration);
       this.codexListingSeeded =
         slicedClaude?.seeded ?? (codexEnumeration !== undefined && codexEnumeration === this.codexColdPass?.listing);
-      this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration);
       // Only a cached file that the walk missed needs this, so a refresh with none builds no path sets.
       let physical: SessionCoverage | undefined;
       const absent = (file: string) => {
@@ -18560,13 +18611,21 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The host set of compressed rollouts, when the current worker has not answered a request that carried this revision.
-  private compressedRolloutsToSend(): { compressed?: string[]; compressedStores?: CompressedStorePaths } {
+  private compressedRolloutsToSend(): {
+    compressed?: string[];
+    compressedStores?: CompressedStorePaths;
+    compressedRevision?: number;
+  } {
     const stores = this.compressedStorePaths();
     if (!stores) return {};
     const worker = this.progressiveWorker.currentThreadId ?? null;
     const sent = this.compressedRolloutsSent;
     if (sent && sent.worker === worker && sent.revision === this.compressedRolloutsRevision) return {};
-    return { compressed: [...this.compressedRollouts], compressedStores: stores };
+    return {
+      compressed: [...this.compressedRollouts],
+      compressedStores: stores,
+      compressedRevision: this.compressedRolloutsRevision,
+    };
   }
 
   // The worker answered the request that carried the list. A superseded or cancelled request keeps the list unsent.
@@ -20102,11 +20161,68 @@ export class PanelProvider implements vscode.Disposable {
     blocker: SessionLoadingBlocker | null = this.sessionLoadingBlocker(generation),
   ) {
     const failed = this.startupFailureGeneration === generation;
+    const complete = !failed && blocker === null;
+    const firstProject = complete ? this.firstProject() : undefined;
     return {
       generation,
-      complete: !failed && blocker === null,
+      complete,
+      ...(firstProject === undefined ? {} : { firstProject }),
       ...(failed ? { failed: true } : {}),
     };
+  }
+
+  private acceptCompressedScope(result: import('./compressedbackfill').CompressedScope): void {
+    if (
+      result.revision !== this.compressedRolloutsRevision ||
+      result.scope !== JSON.stringify(this.repositoryScopeRoots)
+    )
+      return;
+    const held = this.compressedScope;
+    if (held?.scope === result.scope && held.revision === result.revision && held.empty === result.empty) return;
+    const previous = this.firstProject();
+    this.compressedScope = result;
+    if (this.firstProject() === previous) return;
+    if (previous !== undefined) this.invalidateFirstProject();
+    else this.postSessionLoading(this.refreshGeneration);
+  }
+
+  private firstProject(): number | undefined {
+    if (
+      this.authoritativeCatalog?.length !== 0 ||
+      !this.emptyCatalogScope ||
+      !this.repositoryScopeReady ||
+      this.startupFailureGeneration === this.refreshGeneration ||
+      !this.setupOwner ||
+      this.setupOwner.startsWith('loading:')
+    ) {
+      return undefined;
+    }
+    const scope = this.emptyCatalogScope;
+    if (
+      scope === this.completeCatalogScope &&
+      scope === this.authoritativeCatalogScope &&
+      scope === JSON.stringify(this.repositoryScopeRoots) &&
+      (!this.compressedRollouts.size ||
+        (this.compressedScope?.empty &&
+          this.compressedScope.scope === scope &&
+          this.compressedScope.revision === this.compressedRolloutsRevision)) &&
+      this.folders().length > 0
+    ) {
+      return this.firstProjectEpoch;
+    }
+    return undefined;
+  }
+
+  private invalidateFirstProject(): void {
+    if (!this.emptyCatalogScope) return;
+    const epoch = this.firstProjectEpoch++;
+    void this.post({ type: 'firstProjectInvalidated', epoch }).catch(() => {});
+  }
+
+  private clearEmptyCatalog(): void {
+    if (!this.emptyCatalogScope) return;
+    this.invalidateFirstProject();
+    this.emptyCatalogScope = undefined;
   }
 
   // Names the check that keeps the session list loading, or returns null when the list is complete. The list is complete once the
@@ -20140,8 +20256,8 @@ export class PanelProvider implements vscode.Disposable {
     this.diagnostics?.warn('sessionReadFailed', { read, file: session.file });
   }
 
-  private postSessionLoading(generation: number, signal: AbortSignal): void {
-    if (signal.aborted || generation !== this.refreshGeneration) return;
+  private postSessionLoading(generation: number, signal?: AbortSignal): void {
+    if (signal?.aborted || generation !== this.refreshGeneration) return;
     const found = this.sessionLoadingBlocker(generation);
     this.sendSessionLoading(
       this.sessionLoadingState(generation, found),
@@ -20153,7 +20269,7 @@ export class PanelProvider implements vscode.Disposable {
   // Posts the session-list state to every panel. A held line marks a pending state held, and a post equal to the last one is skipped.
   // Only a list complete under the roots its catalog was built for starts the hold, so an earlier scope's catalog cannot complete new roots.
   private sendSessionLoading(
-    state: { generation: number; complete: boolean; failed?: boolean },
+    state: { generation: number; complete: boolean; failed?: boolean; firstProject?: number },
     path: SessionLoadingPath,
     blocker: () => SessionLoadingBlocker,
   ): void {
@@ -20253,6 +20369,7 @@ export class PanelProvider implements vscode.Disposable {
   private failSessionLoading(generation: number, signal: AbortSignal): void {
     if (signal.aborted || generation !== this.refreshGeneration) return;
     this.startupFailureGeneration = generation;
+    this.invalidateFirstProject();
     // A work failure decides the state alone, so this walks no sessions.
     this.sendSessionLoading({ generation, complete: false, failed: true }, 'failure', () => ({ reason: 'failure' }));
   }

@@ -1619,6 +1619,10 @@ test(
       page.on('pageerror', (e) => failures.push(String(e)));
       await page.setContent(themed(pageHtml()));
 
+      const entry = page.locator('#list .first-project-new');
+      const post = (message: unknown) => page.evaluate((value) => window.postMessage(value, '*'), message);
+      const launchRequests = () =>
+        page.evaluate(() => (window as any).__posted.filter((item: any) => item.type === 'newSession'));
       for (const rowCount of [0, 1]) {
         const payload = renderPayload() as {
           cards: Record<string, unknown>[];
@@ -1627,6 +1631,7 @@ test(
           showing: string | null;
           diagnosis: { message: string } | null;
           usage: { composer: unknown; launcher: unknown };
+          startup?: { generation: number; complete: boolean; firstProject?: number };
         };
         payload.cards = [];
         payload.rail = payload.rail.slice(0, rowCount);
@@ -1637,17 +1642,23 @@ test(
         };
         if (!rowCount) {
           payload.usage.composer = null;
-          payload.usage.launcher = sessionLauncherView(null, [], {
-            claude: COMPOSER.models,
-            codex: [
-              {
-                value: 'gpt-5.6',
-                label: 'GPT-5.6',
-                description: '',
-                efforts: [{ value: 'high', label: 'High', description: '' }],
-              },
-            ],
-          });
+          payload.usage.launcher = {
+            ...sessionLauncherView(null, [], {
+              claude: COMPOSER.models,
+              codex: [
+                {
+                  value: 'gpt-5.6',
+                  label: 'GPT-5.6',
+                  description: '',
+                  efforts: [{ value: 'high', label: 'High', description: '' }],
+                },
+              ],
+            }),
+            owner: 'displayed-project',
+          };
+          payload.startup = { generation: 1, complete: false };
+        } else {
+          payload.startup = { generation: 3, complete: true };
         }
 
         await page.setViewportSize({ width: 1350, height: 900 });
@@ -1736,9 +1747,40 @@ test(
         }
 
         if (!rowCount) {
-          await page.evaluate("window.postMessage({ type: 'openLauncher', custom: true }, '*')");
+          assert.equal(await entry.count(), 0, 'an unfinished empty catalog offers New session');
+          await post({
+            type: 'startupProgress',
+            generation: 1,
+            epoch: '1',
+            sequence: 1,
+            completed: 0,
+            known: 0,
+            complete: true,
+            firstProject: 1,
+          });
+          await entry.waitFor({ timeout: 3000 });
+          assert.equal(await entry.evaluate((node) => node.tabIndex), 0, 'the action has no Tab stop');
+          await entry.focus();
+          payload.startup = { generation: 2, complete: true, firstProject: 1 };
+          await post(payload);
           await page.evaluate(SETTLED);
+          assert.equal(
+            await entry.evaluate((node) => node === document.activeElement),
+            true,
+            'a refresh took focus from New session',
+          );
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => (window as any).__posted.some((item: any) => item.type === 'newSession'));
+          assert.deepEqual((await launchRequests()).at(-1), {
+            type: 'newSession',
+            owner: 'displayed-project',
+            firstProject: 1,
+          });
+          const launcher = page.locator('#launcher');
+          const openLauncher = (firstProject: number) => post({ type: 'openLauncher', custom: true, firstProject });
+          await openLauncher(1);
           const agent = page.locator('#launcher [data-control="launch-agent"]');
+          await page.waitForFunction(() => document.activeElement?.id === 'launchfield-agent');
           assert.equal(
             await agent.getAttribute('data-value'),
             '',
@@ -1754,9 +1796,99 @@ test(
             true,
             'the setup can create a draft before an agent is chosen',
           );
+          assert.equal(
+            await entry.getAttribute('aria-expanded'),
+            'true',
+            'the menu did not open from the timeline action',
+          );
           await page.keyboard.press('Escape');
+          await page.locator('#launcher').waitFor({ state: 'hidden' });
+          assert.equal(
+            await entry.evaluate((node) => node === document.activeElement),
+            true,
+            'Escape did not restore focus to New session',
+          );
+          await entry.click();
+          await openLauncher(1);
+          for (const [value, permission] of [
+            ['claude', 'auto'],
+            ['codex', 'on-request'],
+          ]) {
+            await agent.click();
+            await page.locator(`[data-control="launch-agent:${value}"]`).click();
+            await page.waitForFunction(
+              (expected) =>
+                document.querySelector('[data-control="launch-permissions"]')?.getAttribute('data-value') === expected,
+              permission,
+              { timeout: 3000 },
+            );
+          }
+          const beforeToggle = await launchRequests();
+          await entry.press('Space');
+          await launcher.waitFor({ state: 'hidden' });
+          assert.equal(await entry.evaluate((node) => node === document.activeElement), true);
+          assert.deepEqual(await launchRequests(), beforeToggle, 'the expanded trigger asked the host again');
+
+          await entry.click();
+          await openLauncher(1);
+          await page.waitForFunction(() => document.activeElement?.id === 'launchfield-agent');
+          await agent.dispatchEvent('focusout', { relatedTarget: null });
+          assert.equal(await launcher.isVisible(), true, 'window focus loss closed the launcher');
+          const railNew = page.locator('#rail .railnew:visible');
+          await railNew.focus();
+          await launcher.waitFor({ state: 'hidden' });
+          assert.equal(await railNew.evaluate((node) => node === document.activeElement), true);
+
+          await entry.click();
+          await openLauncher(1);
+          await launcher.waitFor();
+          await post({ type: 'firstProjectInvalidated', epoch: 1 });
+          await launcher.waitFor({ state: 'hidden' });
+          await entry.waitFor({ state: 'detached' });
+          assert.equal(await railNew.isVisible(), true, 'scope invalidation removed another New control');
+          const progress = {
+            type: 'startupProgress',
+            generation: 2,
+            epoch: '2',
+            completed: 0,
+            known: 0,
+            complete: true,
+          };
+          await post({ ...progress, sequence: 2, firstProject: 1 });
+          await post({ type: 'health', sequence: 20 });
+          await page.waitForFunction(() =>
+            (window as any).__posted.some((item: any) => item.type === 'health' && item.sequence === 20),
+          );
+          assert.equal(await entry.count(), 0, 'old completion restored the action');
+
+          await post({ ...progress, sequence: 3, firstProject: 2 });
+          await entry.waitFor();
+          await openLauncher(1);
+          await post({ type: 'health', sequence: 21 });
+          await page.waitForFunction(() =>
+            (window as any).__posted.some((item: any) => item.type === 'health' && item.sequence === 21),
+          );
+          assert.equal(await launcher.isVisible(), false, 'an old reply reopened the launcher under new proof');
+          await entry.click();
+          await openLauncher(2);
+          await agent.click();
+          await page.locator('[data-control="launch-agent:codex"]').click();
+          await launcher.locator('.launchcreate').click();
+          await page.waitForFunction(() =>
+            (window as any).__posted.some((item: any) => item.type === 'newSession' && item.request),
+          );
+          assert.deepEqual((await launchRequests()).at(-1), {
+            type: 'newSession',
+            owner: 'displayed-project',
+            firstProject: 2,
+            request: { kind: 'custom', agent: 'codex', model: '', effort: '', permissionMode: 'on-request' },
+          });
+          await post({ type: 'setComposerHidden', hidden: true });
+          await post({ type: 'focusComposer', session: 's1', firstProject: 2 });
         } else {
+          await entry.waitFor({ state: 'detached' });
           const prompt = page.locator('#prompt');
+          await page.waitForFunction(() => document.activeElement?.id === 'prompt');
           await prompt.fill('kept across widths');
           await prompt.focus();
           // Count selected session identities independently of repeated matching cards.

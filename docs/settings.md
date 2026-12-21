@@ -8,7 +8,7 @@ Search for **Arc** in VS Code settings. [Development](development.md#environment
 | `arc.agentIdleMinutes` | `60` | Retires an idle child process after this many minutes. After you archive a session, Arc retires its child when the current turn and any open question or permission request settle. A background job still running in that session can end with the child. |
 | `arc.sessionCacheMiB` | `16` | Bounds memory for viewed sessions. The selected session remains loaded. |
 | `arc.projectCost.historyDays` | `0` | Limits Project cost indexing to recent source files. Zero reads all history. A period extending before the limit shows a lower bound. |
-| `arc.timeline.cardLayout` | `Two columns` | Places files, subagents, and commits in Compact, One column, or Two columns layout. |
+| `arc.timeline.cardLayout` | `Auto` | Places files, subagents, and commits in Auto, One column, or Compact layout. |
 | `arc.timeline.promptPosition` | `Below the response` | Places a turn prompt above or below its response. |
 | `arc.claudePath` | Empty | Overrides Claude CLI discovery for the next process Arc starts. |
 | `arc.codexPath` | Empty | Overrides Codex CLI discovery for the next process Arc starts. |

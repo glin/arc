@@ -483,8 +483,9 @@ export type ProgressiveRequest =
       sliceReply?: true;
       // Reads only the spend and person facts of the dispatch references of the last complete reply.
       spendOnly?: true;
-      // The complete host set of compressed rollouts, sent only when the set changed since the last send to this worker.
+      // The complete host set of compressed rollouts and its revision, sent once per revision and worker.
       compressed?: string[];
+      compressedRevision?: number;
       compressedStores?: import('./compressedstore').CompressedStorePaths;
     }
   | {
@@ -496,7 +497,12 @@ export type ProgressiveRequest =
       kind: 'compressed-load';
       stores: import('./compressedstore').CompressedStorePaths;
       // Present once the first render and the first pass ended. The worker starts the backfill on it.
-      backfill?: { workspace: string; roots: string[]; launch: string };
+      backfill?: {
+        workspace: string;
+        roots: string[];
+        launch: string;
+        confirmation?: import('./compressedbackfill').CompressedScopeConfirmation;
+      };
       // Offsets and entries that a new worker takes in place of reading the whole store.
       resume?: import('./compressedstore').CompressedLoadResume;
     }
@@ -911,6 +917,7 @@ export class ProgressiveWorker {
     private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
     // Hears the wait of each worker message and each worker start.
     private readonly timing?: WorkerTiming,
+    private readonly onCompressedScope?: (result: import('./compressedbackfill').CompressedScope) => void,
   ) {}
 
   snapshot(): {
@@ -1212,20 +1219,23 @@ export class ProgressiveWorker {
           compressedDecode?: number;
           compressedStoreWrite?: number;
           compressedFacts?: CompressedFactsBatch;
+          compressedScope?: import('./compressedbackfill').CompressedScope;
           postedAt?: number;
         }) => {
           const arrivedAt = performance.timeOrigin + performance.now();
           const kind = message.compressedFacts
             ? 'compressedFacts'
-            : message.compressedStoreWrite !== undefined
-              ? 'compressedStoreWrite'
-              : message.compressedDecode !== undefined
-                ? 'compressedDecode'
-                : message.dispatchSpend
-                  ? 'dispatchSpend'
-                  : message.repeatedCoverage !== undefined
-                    ? 'repeatedCoverage'
-                    : (this.pending.get(message.id)?.kind ?? 'unknown');
+            : message.compressedScope
+              ? 'compressedScope'
+              : message.compressedStoreWrite !== undefined
+                ? 'compressedStoreWrite'
+                : message.compressedDecode !== undefined
+                  ? 'compressedDecode'
+                  : message.dispatchSpend
+                    ? 'dispatchSpend'
+                    : message.repeatedCoverage !== undefined
+                      ? 'repeatedCoverage'
+                      : (this.pending.get(message.id)?.kind ?? 'unknown');
           // A message of a stopped worker records no wait.
           if (typeof message.postedAt === 'number' && this.worker === worker)
             this.timing?.workerWait(
@@ -1237,6 +1247,10 @@ export class ProgressiveWorker {
           this.hostStep(`workerMessage:${kind}`, () => {
             if (message.compressedFacts) {
               if (this.worker === worker) this.onCompressedFacts?.(message.compressedFacts);
+              return;
+            }
+            if (message.compressedScope) {
+              if (this.worker === worker) this.onCompressedScope?.(message.compressedScope);
               return;
             }
             if (message.compressedStoreWrite !== undefined) {

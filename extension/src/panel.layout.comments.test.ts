@@ -945,7 +945,7 @@ test('a comment on a prompt the reader sent twice marks the one they were in', {
 // Saved comments must follow prompt placement and reveal folded later prompts containing their quotes.
 
 test(
-  'saved comments draw on their lines under the default layout and under Two columns',
+  'saved comments stay on their lines in Compact and Auto with the prompt above or below',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -957,7 +957,7 @@ test(
       const page = await browser.newPage();
       const failures: string[] = [];
       page.on('pageerror', (error) => failures.push(String(error)));
-      await page.setContent(pageHtml());
+      await page.setContent(themed(pageHtml()));
       await layoutAt(page, 1350);
       const ASKED = 'Fix the scanner loop before anything else.';
       const LATER = 'Also check the lexer while you are in there.';
@@ -969,7 +969,7 @@ test(
       card.laterPrompts = [
         { text: LATER, when: '1:05 PM', absolute: 'today at 1:05 PM', label: 'Asked while this was running' },
       ];
-      // Add file rows so Two columns draws a record column.
+      // Add file rows so Auto draws a record column.
       card.files = payload.cards[LONG_TURN_INDEX].files;
       await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
       await page.evaluate(SETTLED);

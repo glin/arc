@@ -8,6 +8,7 @@ interface HistoryOptions {
   sendToHost(message: PanelToHost): void;
   hidden: ReadonlySet<string>;
   hiddenEmpty: string;
+  startFirstProject(): void;
   observe(
     target: Element,
     callback: IntersectionObserverCallback,
@@ -18,7 +19,8 @@ interface HistoryOptions {
 export interface HistoryOwner {
   footers(control: PanelOlderHistory): Node[];
   drawn(nodes: readonly Node[]): void;
-  empty(diagnosis: PanelDiagnosis | null, sessions: readonly PanelSessionRow[]): HTMLElement;
+  readonly firstProjectButton: HTMLButtonElement;
+  empty(diagnosis: PanelDiagnosis | null, sessions: readonly PanelSessionRow[], firstProject: boolean): Node[];
 }
 
 const OLDER_PREFETCH_MARGIN = '100% 0px';
@@ -26,6 +28,14 @@ const OLDER_PREFETCH_MARGIN = '100% 0px';
 export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string) =>
     element(options.document, tag, className, text);
+  const box = el('div', 'empty');
+  const message = el('p');
+  const firstProjectButton = el('button', 'launchcreate first-project-new', 'New session');
+  firstProjectButton.type = 'button';
+  firstProjectButton.setAttribute('aria-haspopup', 'dialog');
+  firstProjectButton.setAttribute('aria-controls', 'launcher');
+  firstProjectButton.setAttribute('aria-expanded', 'false');
+  firstProjectButton.addEventListener('click', options.startFirstProject);
   let footerPrint: string | null = null;
   let footerNodes: Node[] = [];
   let olderSeen: string | null = null;
@@ -108,20 +118,26 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
         watchOlder(node, controls.get(node)!);
       }
     },
-    empty(diagnosis, sessions) {
-      const box = el('div', 'empty');
+    firstProjectButton,
+    empty(diagnosis, sessions, firstProject) {
       const allHidden = sessions.length > 0 && sessions.every((session) => options.hidden.has(session.id));
       if (allHidden) {
-        box.append(el('p', '', options.hiddenEmpty));
-        return box;
+        box.removeAttribute('role');
+        box.removeAttribute('aria-live');
+        box.removeAttribute('aria-atomic');
+      } else {
+        box.setAttribute('role', 'status');
+        box.setAttribute('aria-live', 'polite');
+        box.setAttribute('aria-atomic', 'true');
       }
-      box.setAttribute('role', 'status');
-      box.setAttribute('aria-live', 'polite');
-      box.setAttribute('aria-atomic', 'true');
-      if (diagnosis) {
-        box.append(el('p', '', diagnosis.message));
+      const text = allHidden ? options.hiddenEmpty : diagnosis?.message;
+      if (text === undefined) {
+        message.remove();
+      } else {
+        if (message.textContent !== text) message.textContent = text;
+        if (!message.parentNode) box.append(message);
       }
-      return box;
+      return firstProject && diagnosis && !allHidden ? [box, firstProjectButton] : [box];
     },
   };
 }
