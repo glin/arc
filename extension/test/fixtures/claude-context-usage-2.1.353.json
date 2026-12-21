@@ -1,0 +1,175 @@
+{
+  "claudeCode": "2.1.353",
+  "reply": {
+    "categories": [
+      {
+        "id": "system_prompt",
+        "name": "System prompt",
+        "tokens": 3580,
+        "color": "promptBorder",
+        "kind": "used"
+      },
+      {
+        "id": "system_tools",
+        "name": "System tools",
+        "tokens": 17220,
+        "color": "inactive",
+        "kind": "used"
+      },
+      {
+        "id": "mcp_instructions",
+        "name": "MCP server instructions",
+        "tokens": 817,
+        "color": "green_FOR_SUBAGENTS_ONLY",
+        "kind": "used"
+      },
+      {
+        "id": "mcp_tools_deferred",
+        "name": "MCP tools (deferred)",
+        "tokens": 46130,
+        "color": "inactive",
+        "isDeferred": true,
+        "kind": "deferred"
+      },
+      {
+        "id": "system_tools_deferred",
+        "name": "System tools (deferred)",
+        "tokens": 16321,
+        "color": "inactive",
+        "isDeferred": true,
+        "kind": "deferred"
+      },
+      {
+        "id": "memory_files",
+        "name": "Memory files",
+        "tokens": 9467,
+        "color": "claude",
+        "kind": "used"
+      },
+      {
+        "id": "skills",
+        "name": "Skills",
+        "tokens": 9979,
+        "color": "warning",
+        "kind": "used"
+      },
+      {
+        "id": "messages",
+        "name": "Messages",
+        "tokens": 5090,
+        "color": "purple_FOR_SUBAGENTS_ONLY",
+        "kind": "used"
+      },
+      {
+        "id": "autocompact_buffer",
+        "name": "Autocompact buffer",
+        "tokens": 33000,
+        "color": "inactive",
+        "kind": "buffer"
+      },
+      {
+        "id": "free_space",
+        "name": "Free space",
+        "tokens": 920847,
+        "color": "promptBorder",
+        "kind": "free"
+      }
+    ],
+    "totalTokens": 46153,
+    "maxTokens": 1000000,
+    "rawMaxTokens": 1000000,
+    "autocompactSource": "settings",
+    "percentage": 5,
+    "model": "claude-haiku-5-5",
+    "autoCompactThreshold": 967000,
+    "isAutoCompactEnabled": true,
+    "messageBreakdown": {
+      "toolCallTokens": 49,
+      "toolResultTokens": 30,
+      "attachmentTokens": 44366,
+      "assistantMessageTokens": 8,
+      "userMessageTokens": 18,
+      "redirectedContextTokens": 0,
+      "unattributedTokens": 0,
+      "toolCallsByType": [
+        {
+          "name": "Read",
+          "callTokens": 49,
+          "resultTokens": 30
+        }
+      ],
+      "attachmentsByType": [
+        {
+          "name": "prompt_snapshot",
+          "tokens": 24516
+        },
+        {
+          "name": "skill_listing",
+          "tokens": 8260
+        },
+        {
+          "name": "instructions",
+          "tokens": 7127
+        },
+        {
+          "name": "deferred_tools_delta",
+          "tokens": 1827
+        },
+        {
+          "name": "agent_listing_delta",
+          "tokens": 965
+        },
+        {
+          "name": "output_style_instructions",
+          "tokens": 608
+        },
+        {
+          "name": "mcp_instructions_delta",
+          "tokens": 603
+        },
+        {
+          "name": "session_context",
+          "tokens": 101
+        },
+        {
+          "name": "environment",
+          "tokens": 89
+        },
+        {
+          "name": "model",
+          "tokens": 63
+        },
+        {
+          "name": "hook_success",
+          "tokens": 61
+        },
+        {
+          "name": "total_tokens_reminder",
+          "tokens": 46
+        },
+        {
+          "name": "auto_mode",
+          "tokens": 38
+        },
+        {
+          "name": "output_style",
+          "tokens": 32
+        },
+        {
+          "name": "credential_org",
+          "tokens": 21
+        },
+        {
+          "name": "date",
+          "tokens": 9
+        }
+      ]
+    },
+    "apiUsage": {
+      "input_tokens": 2,
+      "output_tokens": 6,
+      "cache_creation_input_tokens": 3027,
+      "cache_read_input_tokens": 43124
+    }
+  }
+}
