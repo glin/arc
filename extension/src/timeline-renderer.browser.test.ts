@@ -6704,13 +6704,13 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
       // Each row names its value and explains it on hover, in the words the Settings editor shows.
       rows: [
         [
-          'Compact',
-          "The card keeps its subagents, commits and files in the popovers under the figures in the card's top row.",
+          'Auto',
+          'The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.',
         ],
         ['One column', 'The card lists its subagents, commits and files under Activity.'],
         [
-          'Auto',
-          'The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.',
+          'Compact',
+          "The card keeps its subagents, commits and files in the popovers under the figures in the card's top row.",
         ],
         ['Above the response', 'The prompt leads the card, clamped to two lines.'],
         ['Below the response', 'The prompt follows the response, under its opening heading.'],
@@ -6720,20 +6720,24 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
     });
 
     // The arrows move within one group and wrap, and a press posts the row's value.
-    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
     assert.equal((await read()).focused, 'layout:cardLayout:compact');
+    await page.keyboard.press('ArrowDown');
+    assert.equal((await read()).focused, 'layout:cardLayout:two-columns');
+    await page.keyboard.press('ArrowDown');
+    assert.equal((await read()).focused, 'layout:cardLayout:one-column');
     await page.keyboard.press('Enter');
     await page.evaluate(SETTLED);
     const posted = await page.evaluate(`window.__posted.filter((message) => message.type === 'setLayout')`);
-    assert.deepEqual(posted, [{ type: 'setLayout', key: 'cardLayout', value: 'compact' }]);
+    assert.deepEqual(posted, [{ type: 'setLayout', key: 'cardLayout', value: 'one-column' }]);
 
     // The dialog draws the value the host confirms, not the press.
     assert.deepEqual((await read()).checked, ['layout:cardLayout:two-columns', 'layout:promptPosition:below']);
     await page.evaluate(
-      "window.postMessage({ type: 'layout', layout: { cardLayout: 'compact', promptPosition: 'above' } }, '*')",
+      "window.postMessage({ type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above' } }, '*')",
     );
     await page.evaluate(SETTLED);
-    assert.deepEqual((await read()).checked, ['layout:cardLayout:compact', 'layout:promptPosition:above']);
+    assert.deepEqual((await read()).checked, ['layout:cardLayout:one-column', 'layout:promptPosition:above']);
 
     await page.keyboard.press('Escape');
     await page.evaluate(SETTLED);

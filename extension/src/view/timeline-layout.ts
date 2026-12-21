@@ -14,7 +14,7 @@ export interface TimelineLayout {
 
 export type TimelineLayoutKey = keyof TimelineLayout;
 
-export const CARD_LAYOUTS: readonly CardLayout[] = ['compact', 'one-column', 'two-columns'];
+export const CARD_LAYOUTS: readonly CardLayout[] = ['two-columns', 'one-column', 'compact'];
 export const PROMPT_POSITIONS: readonly PromptPosition[] = ['above', 'below'];
 
 export const DEFAULT_TIMELINE_LAYOUT: TimelineLayout = { cardLayout: 'two-columns', promptPosition: 'below' };
