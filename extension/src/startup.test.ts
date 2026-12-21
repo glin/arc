@@ -4135,6 +4135,85 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
   },
 );
 
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'an archived session joins the list after its empty plain rollout is deleted',
+  async () => {
+    const harness = adoptionHarness();
+    const { provider, root, walks, files, releaseAll } = harness;
+    provider.anyVisible = () => true;
+    // Discovery sends its real request to the worker.
+    delete provider.prepareClaudeChildren;
+    const cwd = provider.folders()[0];
+    const archive = (thread: string) => {
+      const file = path.join(root, `rollout-2026-01-01T00-00-00-${thread}.jsonl.zst`);
+      const opening = { timestamp: '2026-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: thread, cwd } };
+      fs.writeFileSync(file, rolloutCompression.zstdCompressSync!(Buffer.from(`${JSON.stringify(opening)}\n`)));
+      return file;
+    };
+    const twin = archive(twinThread);
+    const plain = twin.slice(0, -'.zst'.length);
+    fs.writeFileSync(plain, '');
+    // The row of an archive with no plain rollout shows that the backfill planned the first list of names.
+    const other = archive('01a032c9-1a92-7931-845c-723117d24dbf');
+    const worker = new ProgressiveWorker(
+      titleWorkerSource,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (batch) => provider.applyCompressedBatch(batch),
+    );
+    const sent: string[][] = [];
+    provider.progressiveWorker = {
+      get currentThreadId() {
+        return worker.currentThreadId;
+      },
+      run: (request: ProgressiveRequest, ...rest: [number, AbortSignal, ((value: any) => void)?]) => {
+        if (request.kind === 'claude-children' && request.compressed) sent.push([...request.compressed].sort());
+        return worker.run(request, ...rest);
+      },
+    };
+    const listed = (expected: string[], message: string) =>
+      vi.waitFor(
+        () => {
+          for (const walk of walks) walk.release();
+          assert.ok(!provider.refreshController && !provider.pendingRefresh, 'the refresh did not end');
+          assert.deepEqual(files(), expected, message);
+        },
+        { timeout: 8_000, interval: 5 },
+      );
+    try {
+      await releaseAll(provider.refresh(true));
+      assert.deepEqual(files(), []);
+      assert.deepEqual(sent, [[twin, other]], 'the first discovery did not send both names');
+      const thread = worker.currentThreadId;
+      provider.compressedRenderSeen = true;
+      await provider.loadCompressedFacts(provider.compressedStorePaths());
+      await listed([other], 'the backfill did not list the archive with no plain rollout');
+      await releaseAll(provider.refresh(true));
+      assert.equal(sent.length, 1, 'an unchanged walk sent the names again');
+      fs.unlinkSync(plain);
+      await releaseAll(provider.refresh(true));
+      await listed([twin, other], 'the archived session stayed missing after its plain rollout left');
+      assert.deepEqual(
+        sent,
+        [
+          [twin, other],
+          [twin, other],
+        ],
+        'the deletion did not send the names once',
+      );
+      assert.equal(worker.currentThreadId, thread, 'another worker answered');
+    } finally {
+      worker.stop();
+      clearTimeout(provider.compressedFollowTimer);
+      provider.compressedFollowTimer = null;
+    }
+  },
+);
+
 test('a host that holds a compressed $10 keeps it through a later marked $8 post with no plain record', () => {
   const { provider } = adoptionHarness();
   const display = (dollars: number, more: Record<string, unknown>) => {

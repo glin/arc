@@ -6948,6 +6948,7 @@ export class PanelProvider implements vscode.Disposable {
     const walked = new Set(listing.walked);
     const listed = new Set(listing.enumeration.compressed ?? []);
     const complete = listing.enumeration.status === 'complete';
+    this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration, walked);
     this.compressedWalk = { walked, listed, complete, inFolders };
     this.compressedRowsDirty = null;
     this.compressedRowsHeld?.clear();
@@ -18162,7 +18163,14 @@ export class PanelProvider implements vscode.Disposable {
 
   // Add the compressed rollouts that a walk listed or a wake batch named. A complete walk also removes every name it no
   // longer lists. An incomplete walk removes nothing, because its unread directories can still hold a listed name.
-  private noteCompressedRollouts(names: readonly string[], walk?: SourceEnumeration): void {
+  // The backfill skips a name while its plain rollout exists, so a plain rollout that appears or leaves between two walks
+  // also makes discovery send the names again.
+  private noteCompressedRollouts(
+    names: readonly string[],
+    walk?: SourceEnumeration,
+    walked?: ReadonlySet<string>,
+  ): void {
+    const previous = walked && this.compressedWalk?.walked;
     let changed = false;
     if (walk?.status === 'complete') {
       const listed = new Set(walk.compressed);
@@ -18177,6 +18185,9 @@ export class PanelProvider implements vscode.Disposable {
       if (!this.compressedRollouts.has(name)) {
         this.compressedRollouts.add(name);
         changed = true;
+      } else if (!changed && previous && walked) {
+        const plain = name.slice(0, -'.zst'.length);
+        changed = previous.has(plain) !== walked.has(plain);
       }
     }
     if (changed) this.compressedRolloutsRevision++;
@@ -18523,7 +18534,6 @@ export class PanelProvider implements vscode.Disposable {
         codexEnumeration === undefined || !!this.physicalCodexEnumerations?.has(codexEnumeration);
       this.codexListingSeeded =
         slicedClaude?.seeded ?? (codexEnumeration !== undefined && codexEnumeration === this.codexColdPass?.listing);
-      this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration);
       // Only a cached file that the walk missed needs this, so a refresh with none builds no path sets.
       let physical: SessionCoverage | undefined;
       const absent = (file: string) => {

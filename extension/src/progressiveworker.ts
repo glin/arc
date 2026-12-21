@@ -483,7 +483,7 @@ export type ProgressiveRequest =
       sliceReply?: true;
       // Reads only the spend and person facts of the dispatch references of the last complete reply.
       spendOnly?: true;
-      // The complete host set of compressed rollouts, sent only when the set changed since the last send to this worker.
+      // The complete host set of compressed rollouts, sent once per host revision and worker.
       compressed?: string[];
       compressedStores?: import('./compressedstore').CompressedStorePaths;
     }

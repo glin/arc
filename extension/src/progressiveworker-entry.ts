@@ -1301,7 +1301,7 @@ function backfillBusy(): boolean {
 
 function startCompressedBackfill(
   stores: import('./compressedstore').CompressedStorePaths,
-  start: { workspace: string; roots: string[]; launch: string },
+  start: NonNullable<Extract<ProgressiveRequest, { kind: 'compressed-load' }>['backfill']>,
   follower: CompressedStoreFollower,
 ): void {
   let backfill = compressedBackfills.get(stores.facts);
