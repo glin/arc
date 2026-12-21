@@ -1265,13 +1265,11 @@ export class CompactHost<C extends CompactChild> {
     const heldRequests = this.requests.carriable(sessionId);
     if (rejectedTurn !== undefined) for (const held of heldRequests) held.carry?.delete(String(rejectedTurn));
     if (this.port.readerWork(sessionId) === 'pending') return;
-    let released = false;
     for (const held of heldRequests)
-      if (held.carry && !held.carry.size) {
+      if (held.carry && !held.carry.size)
         this.rebind(held.id, held.binding, { readerRevision: this.revision(sessionId) });
-        released = true;
-      }
-    if (released) queueMicrotask(() => void this.drain(sessionId));
+    // Drop and Edit can clear the last blocker of an idle session, and no later event starts its waiting work.
+    queueMicrotask(() => void this.drain(sessionId));
   }
 
   // Names the request Arc reports in reader text delivered to the session, while one is held.

@@ -1736,6 +1736,22 @@ test('reader messages that join the running Claude turn carry the request and co
   assert.deepEqual([status.state, status.turn], ['uncertain', '6']);
 });
 
+// An idle session reports nothing after the reader drops the entry that held its compaction.
+test('a request held by a queue entry runs once the reader clears that entry from an idle session', async () => {
+  const { fixture } = compactHostFixture();
+  const { host, child, state } = fixture;
+  admittedCompaction(fixture);
+  fixture.work = 'pending';
+  host.native(child, compactEvent('rootEnd'), 7);
+  state.busy = false;
+  await host.drain('self');
+  host.unsent('self');
+  assert.deepEqual([fixture.writes, compactState(host)], [0, 'queued']);
+  fixture.work = 'none';
+  host.unsent('self');
+  await vi.waitFor(() => assert.equal(fixture.writes, 1));
+});
+
 // Catches a reader message, sent or flushed from the queue after the requesting turn ended, that cancels the request
 // or lets it run before the turn that answers the message.
 test.each(['sent', 'queued'] as const)(
