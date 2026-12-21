@@ -3496,8 +3496,6 @@ import {
   queueResetSucceeded,
   queueResetFailed,
   queueSuccessorDelivery,
-  queueAttemptStarted,
-  queueAttemptFailed,
   queueBarriersReleased,
   queueSuccessorMoved,
   queueSuccessorFailed,
@@ -24605,8 +24603,7 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     'queueCanDrain',
     'queueEntryBlocksLater',
     'queueResetInFlight',
-    'queueAttemptStarted',
-    'queueAttemptFailed',
+    'queueSuccessorDelivery',
     'remoteControlRequest',
     'REMOTE_CONTROL_ARGUMENTS',
     'unsupportedPromptAsset',
@@ -24625,8 +24622,7 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     queueCanDrain,
     queueEntryBlocksLater,
     queueResetInFlight,
-    queueAttemptStarted,
-    queueAttemptFailed,
+    queueSuccessorDelivery,
     remoteControlRequest,
     REMOTE_CONTROL_ARGUMENTS,
     unsupportedPromptAsset,
@@ -33057,7 +33053,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
     'compaction routing cannot see that a queued record is already crossing the agent boundary',
   );
   sourceMatch(body, /!queueCanDrain\(next\)/, 'a restored in-flight handoff is automatically submitted again');
-  const attemptedAt = body.indexOf('queueAttemptStarted(');
+  const attemptedAt = body.indexOf("phase: 'delivery'");
   const persistedAt = body.indexOf('void this.writeDrafts()', attemptedAt);
   const handedOffAt = body.indexOf('this.send(ready, text, attempted)');
   const compactedAt = body.indexOf('this.startCompaction(ready, attempted, false, text)');
@@ -51385,9 +51381,9 @@ function remoteControlProvider() {
     `return function (text, session, revision, browserSession = session, captured, capturedAssets, capturedDraft, recoveryId) {\n${methodBody('private sendPrompt(')}\n};`,
   )({ window: { showInformationMessage() {} } }, renameRequest, remoteControlRequest);
   const drainRemoteControl = compiledProviderMethod(
-    'async function (sessionId, entry)',
-    'private async drainRemoteControl(',
-    { queueAfterAcceptedRecovery, queueAttemptStarted, queueAttemptFailed, queueWithout, mergePromptAssets },
+    'function (sessionId, entry, rest)',
+    'private drainRemoteControl(',
+    { queueAfterAcceptedRecovery, mergePromptAssets },
   );
   const flushQueue = extractedFlushQueue();
   const toggled: string[] = [];
@@ -51483,9 +51479,7 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     remoteQueued('q-next', 'after the toggle', 's2'),
   ];
   provider.flushQueue('s2');
-  await vi.waitFor(() =>
-    assert.deepEqual(toggled, ['s1', 's2'], 'a queued /remote-control did not toggle Remote Control'),
-  );
+  assert.deepEqual(toggled, ['s1', 's2'], 'a queued /remote-control did not toggle Remote Control');
   await vi.waitFor(() =>
     assert.deepEqual(delivered, ['q-next'], 'a queued Remote Control command was delivered as a prompt'),
   );
@@ -51497,7 +51491,7 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
   }).s3;
   assert.equal(provider.queues.s3.length, 1, 'the restored record did not survive loading');
   provider.flushQueue('s3');
-  await vi.waitFor(() => assert.deepEqual(toggled, ['s1', 's2', 's3'], 'a restored /rc did not toggle Remote Control'));
+  assert.deepEqual(toggled, ['s1', 's2', 's3'], 'a restored /rc did not toggle Remote Control');
   assert.deepEqual(delivered, ['q-next'], 'a restored Remote Control command was delivered as a prompt');
   assert.deepEqual(provider.queues.s3, []);
 
@@ -51526,9 +51520,7 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     })[session];
     assert.equal(provider.queues[session][0].assets.length, files.length, 'the restored files did not survive loading');
     provider.flushQueue(session);
-    await vi.waitFor(() =>
-      assert.equal(toggled.at(-1), session, `a restored /rc holding ${files[0].name} did not toggle Remote Control`),
-    );
+    assert.equal(toggled.at(-1), session, `a restored /rc holding ${files[0].name} did not toggle Remote Control`);
     assert.deepEqual(
       provider.assets[session],
       files,
@@ -51536,32 +51528,6 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     );
     assert.deepEqual(provider.queues[session], []);
   }
-});
-
-test('a queued Remote Control command toggles only after storage holds its attempt', async () => {
-  const { provider, toggled } = remoteControlProvider();
-  const stored: string[][] = [];
-  provider.writeDrafts = () => Promise.reject(new Error('storage refused'));
-  provider.queues.s1 = [remoteQueued('q-rc', '/rc', 's1')];
-  provider.flushQueue('s1');
-  await vi.waitFor(() => assert.equal(provider.queues.s1[0].reason, 'storage refused'));
-  assert.equal(provider.queues.s1[0].delivery.phase, 'recovery');
-  assert.deepEqual(toggled, []);
-
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  provider.writeDrafts = () => {
-    stored.push(normalizeQueuedSubmissions(provider.queues).s1?.map((entry) => entry.delivery.phase) ?? []);
-    return held;
-  };
-  provider.queues.s1 = [remoteQueued('q-rc', '/rc', 's1')];
-  provider.flushQueue('s1');
-  provider.flushQueue('s1');
-  assert.deepEqual([stored, toggled], [[['recovery']], []], 'a reload could run the toggle again');
-  release();
-  await vi.waitFor(() => assert.deepEqual(toggled, ['s1']));
 });
 
 test('a queued Remote Control command hands its comment claims to the prompt box', async () => {
@@ -51575,7 +51541,7 @@ test('a queued Remote Control command hands its comment claims to the prompt box
     remoteQueued('q-next', 'an unrelated prompt', 's5'),
   ];
   provider.flushQueue('s5');
-  await vi.waitFor(() => assert.deepEqual(toggled, ['s5']));
+  assert.deepEqual(toggled, ['s5']);
   await vi.waitFor(() => assert.deepEqual(delivered, ['q-next']));
   assert.deepEqual(deliveredComments['q-next'], [], 'the next queued prompt took the comments the toggle claimed');
   assert.deepEqual(provider.draftCommentIds.s5, ['own', 'moved'], 'the prompt box lost the comment claims');

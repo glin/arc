@@ -3504,18 +3504,6 @@ export function queueSuccessorFailed(
   );
 }
 
-// Mark an entry as crossing to the agent, so a reload keeps it for the reader and never submits it again.
-export function queueAttemptStarted(
-  queued: readonly QueuedSubmission[],
-  id: string,
-  owner: string,
-): QueuedSubmission[] {
-  const phase = queuedSubmission(queued, id)?.delivery?.phase;
-  if (phase === 'source-owned') return queueSourceDelivery(queued, id);
-  if (phase === 'successor-owned') return queueSuccessorDelivery(queued, id);
-  return queued.map((entry) => (entry.id === id ? { ...entry, delivery: { phase: 'delivery', owner } } : entry));
-}
-
 // Release the entries that wait behind any of these barriers.
 export function queueBarriersReleased(
   queued: readonly QueuedSubmission[],

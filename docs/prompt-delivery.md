@@ -30,7 +30,7 @@ Reload converts an in-flight reset to unknown and starts no work. A recorded suc
 
 To queue a submission, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
 
-If storage refuses a queue save, the queue still advances when the agent is ready. Arc saves each attempt before delivery. If storage refuses that save too, the entry stays unsent with the reason and offers Edit and Drop. A failed reset attempt keeps its barrier until then. Drop deletes staged files only after storage accepts the queue without them.
+If storage refuses a queue save, the queue still advances when the agent is ready. Arc saves each prompt, compaction, and reset attempt before delivery. A queued Remote Control toggle runs without a saved attempt. If storage refuses the attempt save too, the entry stays unsent with the reason and offers Edit and Drop. A failed reset attempt keeps its barrier until then. Drop deletes staged files only after storage accepts the queue without them.
 
 Persist an attempt before crossing the agent boundary. Reload converts active attempts to recovery and never resubmits them automatically because the agent can already have received them. Edit explicitly retries. Reset-recovery edits retain a hidden durable barrier until the edited draft is accepted. [Attachments](prompt-attachments.md#storage-and-acceptance) owns staged-file lifetime.
 

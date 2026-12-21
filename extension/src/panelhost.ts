@@ -463,7 +463,6 @@ import {
   queueWithout,
   queueAfterClearRecovery,
   queueAttemptFailed,
-  queueAttemptStarted,
   queueBarriersReleased,
   queueSuccessorMoved,
   queueAfterAcceptedRecovery,
@@ -476,6 +475,8 @@ import {
   queueResetInFlight,
   queueResetSucceeded,
   queueResetFailed,
+  queueSourceDelivery,
+  queueSuccessorDelivery,
   sessionRunning,
   failedCompactionDelivery,
   runningKey,
@@ -10333,7 +10334,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (remote === 'toggle') {
-      void this.drainRemoteControl(state.sessionId, next);
+      if (this.drainRemoteControl(state.sessionId, next, rest)) this.flushQueue(session);
       return;
     }
     // The agent can change after the prompt was queued, so the drain checks the files against the agent it sends to.
@@ -10383,8 +10384,14 @@ export class PanelProvider implements vscode.Disposable {
         carried.map((comment) => comment.id),
         resetId,
       );
+    } else if (next.delivery?.phase === 'source-owned') {
+      this.queues[state.sessionId] = queueSourceDelivery(state.queued, next.id);
+    } else if (next.delivery?.phase === 'successor-owned') {
+      this.queues[state.sessionId] = queueSuccessorDelivery(state.queued, next.id);
     } else {
-      this.queues[state.sessionId] = queueAttemptStarted(state.queued, next.id, state.sessionId);
+      this.queues[state.sessionId] = state.queued.map((entry) =>
+        entry.id === next.id ? { ...entry, delivery: { phase: 'delivery', owner: state.sessionId } } : entry,
+      );
     }
     const attemptQueue = this.queues[state.sessionId];
     const attempted = attemptQueue.find((entry) => entry.id === next.id) ?? next;
@@ -12475,54 +12482,28 @@ export class PanelProvider implements vscode.Disposable {
   // Removes a queued Remote Control command and runs it. Its comments and files return to the prompt box.
   // When its files do not fit beside the prompt box's files, it stays in the queue with the reason and holds
   // later entries. Answers whether the command ran.
-  private async drainRemoteControl(sessionId: string, entry: QueuedSubmission): Promise<void> {
-    const show = (queued: QueuedSubmission[]) => {
-      this.queues[sessionId] = queued;
-      void this.post({ type: 'usage', usage: this.usagePayload() });
-    };
-    const restored = (reason = entry.reason) =>
-      (this.queues[sessionId] ?? []).map((one) => (one.id === entry.id ? { ...entry, reason } : one));
-    const boxAssets = (): StoredPromptAsset[] | null => {
-      try {
-        return mergePromptAssets(this.assets[sessionId] ?? [], entry.assets);
-      } catch (error) {
-        const reason = `This prompt's files do not fit in the prompt box. ${(error as Error).message} Edit or drop this prompt.`;
-        if (entry.reason !== reason) {
-          show(restored(reason));
-          void this.writeDrafts();
-        }
-        return null;
-      }
-    };
-    if (!boxAssets()) return;
-    // A reload after the toggle must not run it again, so storage holds the attempt first.
-    this.queueHandoffs.add(entry.id);
-    this.queues[sessionId] = queueAttemptStarted(this.queues[sessionId] ?? [], entry.id, sessionId);
+  private drainRemoteControl(sessionId: string, entry: QueuedSubmission, rest: QueuedSubmission[]): boolean {
+    let assets: StoredPromptAsset[];
     try {
-      await this.writeDrafts();
+      assets = mergePromptAssets(this.assets[sessionId] ?? [], entry.assets);
     } catch (error) {
-      this.queueHandoffs.delete(entry.id);
-      const reason = error instanceof Error ? error.message : 'The waiting prompt could not be saved before delivery.';
-      show(queueAttemptFailed(this.queues[sessionId] ?? [], entry.id, sessionId, reason));
-      return;
+      const reason = `This prompt's files do not fit in the prompt box. ${(error as Error).message} Edit or drop this prompt.`;
+      if (entry.reason !== reason) {
+        this.queues[sessionId] = (this.queues[sessionId] ?? []).map((one) =>
+          one.id === entry.id ? { ...one, reason } : one,
+        );
+        void this.writeDrafts();
+        void this.post({ type: 'usage', usage: this.usagePayload() });
+      }
+      return false;
     }
-    this.queueHandoffs.delete(entry.id);
-    show(restored());
-    const exited = this.readerQueueExitHolds?.has(sessionId);
-    if (exited || !this.stateFor(sessionId)) {
-      if (!exited) this.pendingQueueDrains.add(sessionId);
-      void this.writeDrafts();
-      return;
-    }
-    const assets = boxAssets();
-    if (!assets) return;
     if (assets.length) this.assets[sessionId] = assets;
     if (entry.commentIds.length)
       this.draftCommentIds[sessionId] = [...new Set([...(this.draftCommentIds[sessionId] ?? []), ...entry.commentIds])];
-    this.queues[sessionId] = queueAfterAcceptedRecovery(queueWithout(this.queues[sessionId] ?? [], entry.id), entry);
+    this.queues[sessionId] = queueAfterAcceptedRecovery(rest, entry);
     void this.writeDrafts();
     void this.remoteControlFromComposer(sessionId);
-    this.flushQueue(sessionId);
+    return true;
   }
 
   // Remote Control starts or reuses a Claude process in this window, including an agent run.
