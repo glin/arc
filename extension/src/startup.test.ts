@@ -28,10 +28,12 @@ import {
   commentsForQueuedSubmission,
   queueCanDrain,
   queueEntryBlocksLater,
+  queueReaderWaiting,
   queueEdit,
   queuedSubmission,
   remoteControlRequest,
   sentPromptsToSave,
+  turnEndCompletesEveryPrompt,
 } from './composerview';
 import {
   normalizeQueuedSubmissions,
@@ -43248,6 +43250,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     preserveHostRead,
     queueCanDrain,
     queueEntryBlocksLater,
+    queueReaderWaiting,
     queueEdit,
     guardedSourceRevision,
     guardedSourceIdentity,
@@ -45032,7 +45035,12 @@ test('hosted child exit keeps a pending native receipt while recovering the mess
   assert.deepEqual(f.reads, [f.text]);
 });
 
-function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
+function hostedChildEvent(
+  f: ReturnType<typeof agentMessageHost>,
+  key: string,
+  event: { kind: 'sessionState' | 'turnEnd'; [detail: string]: unknown },
+  busy = false,
+) {
   const file = ts.createSourceFile(
     'extension.ts',
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
@@ -45040,7 +45048,12 @@ function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
     true,
   );
   const visit = (node: ts.Node): ts.IfStatement | undefined => {
-    if (ts.isIfStatement(node) && node.expression.getText(file) === "event.kind === 'sessionState'") return node;
+    if (
+      ts.isIfStatement(node) &&
+      node.expression.getText(file) === `event.kind === '${event.kind}'` &&
+      node.getText(file).includes('panel.flushQueue(')
+    )
+      return node;
     return ts.forEachChild(node, visit);
   };
   const branch = visit(file);
@@ -45048,14 +45061,45 @@ function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
   const compiled = transformSync(branch.getText(file), { loader: 'ts', format: 'cjs' }).code;
   const host = {
     get: (name: string) =>
-      name === f.child.key ? f.child : { state: () => ({ sessionId: 'target', exited: false, busy: false }) },
+      name === f.child.key ? f.child : { state: () => ({ sessionId: 'target', exited: false, busy }) },
   };
-  new Function('host', 'panel', 'compaction', 'key', 'event', compiled)(host, f.host, undefined, key, {
-    kind: 'sessionState',
-    state: 'idle',
-    settledTurnIds: [],
-  });
+  new Function(
+    'host',
+    'panel',
+    'compaction',
+    'key',
+    'event',
+    'agent',
+    'turnId',
+    'turnEndCompletesEveryPrompt',
+    compiled,
+  )(host, f.host, undefined, key, event, f.child.agent, 7, turnEndCompletesEveryPrompt);
 }
+
+function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
+  hostedChildEvent(f, key, { kind: 'sessionState', state: 'idle', settledTurnIds: [] });
+}
+
+test('a turn ending releases a held reader prompt only when it leaves a live child with no other work', async () => {
+  const f = agentMessageHost('codex');
+  const [reader] = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'codex',
+    owner: 'target',
+  });
+  f.host.queues.target = [reader];
+  const launch = vi.fn<(state: unknown, text: string) => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  hostedChildExit(f);
+  const ending = { kind: 'turnEnd', outcome: { status: 'ok', turns: 1 } } as const;
+  hostedChildEvent(f, 'replacement', ending, true);
+  hostedChildEvent(f, f.child.key, ending);
+  assert.deepEqual(f.host.queues.target, [reader]);
+  hostedChildEvent(f, 'replacement', ending);
+  await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+  assert.equal(launch.mock.calls[0][1], reader.text);
+});
 
 test.each(['reader Send', 'retired idle', 'replacement idle before save', 'replacement idle after save'] as const)(
   'hosted child exit leaves a reader prompt waiting for %s after an accepted agent message',

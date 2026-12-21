@@ -15721,15 +15721,6 @@ test('a queued session resumes after its workspace returns', () => {
   );
 });
 
-test('a queued handoff rechecks repository scope after its save completes', () => {
-  const drain = declarationSource(panelHostSource, 'flushQueue');
-  sourceMatch(
-    drain,
-    /void this\.writeDrafts\(\)[\s\S]*\.then\((?:async )?\(\) => \{[\s\S]*if \(!this\.stateFor\(state\.sessionId\)\)[\s\S]*queueHandoffs\.delete\(next\.id\)[\s\S]*pendingQueueDrains\.add\(state\.sessionId\)[\s\S]*phase: 'queued'[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
-    'a queued handoff saved before a workspace change can still reach the departed workspace',
-  );
-});
-
 test('the mid-turn section head is announced by what the next plain press does', () => {
   const head = declarationSource(cardSource, 'ActivitySection');
   // The accessible name joins Activity counts, filters, and the next action.
@@ -30423,7 +30414,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
   const dequeue = declarationSource(panelHostSource, 'dequeue');
   sourceMatch(
     dequeue,
-    /queueWithout\(state\.queued, id\)[\s\S]*this\.writeReaderQueue\(state\.sessionId\)\.then\(\(\) => \{[\s\S]*promptAssetsSafeToDelete/,
+    /queueWithout\(state\.queued, id\)[\s\S]*this\.writeReaderQueue\(state\.sessionId\)\.then\(\(saved\) => \{[\s\S]*if \(!saved \|\|[\s\S]*promptAssetsSafeToDelete/,
     'Drop deletes or checks a queued file before the persisted queue releases ownership',
   );
   const writeReaderQueue = declarationSource(panelHostSource, 'writeReaderQueue');
@@ -31790,6 +31781,199 @@ test.each(['admission', 'attempt'] as const)(
   },
 );
 
+// Records each request with its session. Every reset opens the next successor in order.
+function resetRequests() {
+  const { provider, writes } = queueRecoveryProvider();
+  provider.sessionRows = ['source', 'first', 'second'].map((id) => ({ id, label: id, agentKey: 'codex' }));
+  const requests: string[] = [];
+  const successors = ['first', 'second'];
+  provider.onClear = async (_agent: string, session: string, _cwd: string, name: string) => {
+    requests.push(`reset ${name || 'unnamed'}:${session}`);
+    return { delivered: true, reason: '', session: successors.shift() };
+  };
+  provider.onSendPrompt = async (_agent: string, session: string, _cwd: string, prompt: { text: string }) => {
+    requests.push(`${prompt.text}:${session}`);
+    return { delivered: true, reason: '', session };
+  };
+  return { provider, writes, requests };
+}
+
+// Refuses the numbered writeDrafts calls, counted from the next one.
+function refuseSaves(provider: Record<string, any>, ...refused: number[]) {
+  const save = provider.writeDrafts.bind(provider);
+  let count = 0;
+  provider.writeDrafts = () => (refused.includes(++count) ? Promise.reject(new Error('storage refused')) : save());
+}
+
+test.each(['admission', 'attempt'] as const)(
+  'typed /clear waits behind a Codex /new during its %s save and resets the successor',
+  async (phase) => {
+    const { provider, requests } = resetRequests();
+    const admission = holdResetQueueSave(provider, 'source', 'queued');
+    const attempt = holdResetQueueSave(provider, 'source', 'reset-in-flight');
+    try {
+      provider.sendPrompt('/new review', 'source', 1);
+      assert.ok(admission.saving());
+      if (phase === 'attempt') {
+        admission.release();
+        await vi.waitFor(() => assert.ok(attempt.saving()));
+      }
+      provider.sendPrompt('/clear', 'source', 2);
+      provider.sendPrompt('later prompt', 'source', 3);
+      await Promise.resolve();
+      assert.deepEqual([...requests], [], 'a request reached the source during the save');
+    } finally {
+      admission.release();
+      attempt.release();
+    }
+    await vi.waitFor(() =>
+      assert.deepEqual(requests, ['reset review:source', 'reset unnamed:first', 'later prompt:second']),
+    );
+    await vi.waitFor(() => assert.deepEqual(provider.queues, {}));
+  },
+);
+
+test('typed /clear after an exit waits behind the held prompt, which reaches the session it was written in', async () => {
+  const { provider, requests } = resetRequests();
+  provider.queues.source = queueSubmissionAfter([], 'reader', 'older prompt', [], [], 1, false, {
+    agent: 'codex',
+    owner: 'source',
+  });
+  await provider.recoverUnavailableAgentMessages('source', true);
+  provider.sendPrompt('/clear', 'source', 1);
+  await vi.waitFor(() => assert.deepEqual(requests, ['older prompt:source']));
+  await vi.waitFor(() => assert.equal(provider.queueHandoffs.size, 0));
+  provider.flushQueue('source', true);
+  await vi.waitFor(() => assert.deepEqual(requests, ['older prompt:source', 'reset unnamed:source']));
+});
+
+test('typed /clear runs at once past a failed prompt that waits for Edit or Drop', async () => {
+  const { provider, requests } = resetRequests();
+  const [failed] = queueSubmissionAfter([], 'failed', 'failed prompt', [], [], 1, false, {
+    agent: 'codex',
+    owner: 'source',
+  });
+  provider.queues.source = [
+    { ...failed, reason: 'refused', delivery: { phase: 'recovery', owner: 'source', reason: 'refused' } },
+  ];
+  provider.sendPrompt('/clear', 'source', 1);
+  await vi.waitFor(() => assert.deepEqual(requests, ['reset unnamed:source']));
+});
+
+test('a refused admission save of a Codex /new still runs the reset and the prompts behind it', async () => {
+  const { provider, requests } = resetRequests();
+  refuseSaves(provider, 1);
+  provider.sendPrompt('/new review', 'source', 1);
+  provider.sendPrompt('later prompt', 'source', 2);
+  await vi.waitFor(() => assert.deepEqual(requests, ['reset review:source', 'later prompt:first']));
+});
+
+test('a Codex /new whose saves are all refused shows the failure, and Drop releases the later prompt', async () => {
+  const { provider, requests } = resetRequests();
+  const save = provider.writeDrafts;
+  provider.writeDrafts = async () => {
+    throw new Error('storage refused');
+  };
+  provider.sendPrompt('/new review', 'source', 1);
+  provider.sendPrompt('later prompt', 'source', 2);
+  await vi.waitFor(() => assert.equal(provider.queues.source[0].delivery.phase, 'source-recovery'));
+  const card = composerView(provider.stateFor('source'))?.queue[0];
+  assert.deepEqual([card?.status, card?.reason], ['Send failed', 'storage refused']);
+  assert.deepEqual([...requests], []);
+
+  provider.writeDrafts = save;
+  provider.queues = normalizePanelState({ queues: provider.queues }).queues;
+  provider.dequeue(provider.queues.source[0].id, 'source');
+  await vi.waitFor(() => assert.deepEqual(requests, ['later prompt:source']));
+});
+
+test('a refused save after a reset still delivers the later prompt to the successor', async () => {
+  const { provider, requests } = resetRequests();
+  const settle = provider.finishClearSettlement;
+  provider.finishClearSettlement = (settlement: { session: string }) => {
+    if (settlement.session === 'first' && provider.clearSettlements.has('first')) refuseSaves(provider, 1);
+    settle.call(provider, settlement);
+  };
+  provider.sendPrompt('/new review', 'source', 1);
+  provider.sendPrompt('later prompt', 'source', 2);
+  await vi.waitFor(() => assert.deepEqual(requests, ['reset review:source', 'later prompt:first']));
+});
+
+test('a refused Drop save releases the later prompt and keeps the files that storage still names', async () => {
+  const { provider, requests } = resetRequests();
+  const asset = {
+    id: '12345678-1234-4123-8123-123456789abc',
+    name: 'review.png',
+    mime: 'image/png',
+    size: 4,
+    digest: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+  };
+  provider.attachmentStorageDir = tempDir('refused-drop-assets-');
+  const staged = path.join(provider.attachmentStorageDir, asset.id);
+  fs.writeFileSync(staged, 'test');
+  const owner = { agent: 'codex', owner: 'source' };
+  provider.queues.source = queueSubmissionAfter(
+    queueSubmissionAfter([], 'reset', '/new review', [], [asset], 1, false, owner),
+    'later',
+    'later prompt',
+    [],
+    [],
+    2,
+    false,
+    owner,
+  );
+  const write = vi.spyOn(provider as any, 'writeReaderQueue');
+  refuseSaves(provider, 1);
+  provider.dequeue('reset', 'source');
+  await vi.waitFor(() => assert.deepEqual(requests, ['later prompt:source']));
+  assert.equal(await write.mock.results[0].value, false);
+  assert.ok(fs.existsSync(staged));
+});
+
+test('a refused successor attempt save keeps the reset lineage, so Drop releases the later prompt', async () => {
+  const { provider, requests } = resetRequests();
+  const delivery = { phase: 'successor-owned', owner: 'first', source: 'source', successor: 'first', resetId: 'reset' };
+  const entry = { commentIds: [], assets: [], at: 1 };
+  provider.queues.first = [
+    { ...entry, id: 'reset', text: 'payload', delivery },
+    { ...entry, id: 'later', text: 'later prompt', delivery: { ...delivery, barrier: 'reset' } },
+  ];
+  refuseSaves(provider, 1);
+  provider.flushQueue('first');
+  await vi.waitFor(() => assert.equal(provider.queues.first[0].delivery.phase, 'successor-recovery'));
+  provider.dequeue('reset', 'first');
+  await vi.waitFor(() => assert.deepEqual(requests, ['later prompt:first']));
+});
+
+test.each(['Drop', 'resume'] as const)(
+  'a Codex /new whose workspace leaves during its attempt save waits for %s',
+  async (next) => {
+    const { provider, requests } = resetRequests();
+    const rows = provider.sessionRows;
+    const attempt = holdResetQueueSave(provider, 'source', 'reset-in-flight');
+    try {
+      provider.sendPrompt('/new review', 'source', 1);
+      provider.sendPrompt('later prompt', 'source', 2);
+      await vi.waitFor(() => assert.ok(attempt.saving()));
+      provider.sessionRows = [];
+    } finally {
+      attempt.release();
+    }
+    await vi.waitFor(() => assert.equal(provider.queues.source[0].delivery.phase, 'queued'));
+    assert.ok(provider.pendingQueueDrains.has('source'));
+    assert.deepEqual([...requests], [], 'a request reached the departed workspace');
+    provider.sessionRows = rows;
+    if (next === 'Drop') provider.dequeue(provider.queues.source[0].id, 'source');
+    else provider.drainPendingQueues();
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        requests,
+        next === 'Drop' ? ['later prompt:source'] : ['reset review:source', 'later prompt:first'],
+      ),
+    );
+  },
+);
+
 test('PanelProvider keeps failed resets recoverable and Drop releases only the known owner', async () => {
   const source = 'source';
   const resetId = 'reset';
@@ -32841,7 +33025,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
   );
   sourceMatch(
     dispatch,
-    /const reason =[\s\S]*delivery\.delivered[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*phase: 'recovery'/,
+    /const reason =[\s\S]*delivery\.delivered[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*queueAttemptFailed\(held, queued\.id/,
     'delivery acceptance and refusal do not choose between removing and retaining the exact queue record',
   );
   sourceMatch(
@@ -32854,7 +33038,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
   const compact = memberFrom(panelHostSource, compactAt);
   sourceMatch(
     compact,
-    /delivery\.delivered \|\| delivery\.outcome === 'canceled'[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*recover\(held, reason\)[\s\S]*await this\.writeDrafts\(\)/,
+    /delivery\.delivered \|\| delivery\.outcome === 'canceled'[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*queueAttemptFailed\(held, queued\.id, session, reason\)[\s\S]*await this\.writeDrafts\(\)/,
     'a queued compaction is not removed or retained by its exact durable record after delivery',
   );
 

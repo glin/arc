@@ -3363,6 +3363,12 @@ export function queueEntryBlocksLater(entry: QueuedSubmission): boolean {
   return entry.origin !== 'agent' || entry.delivery?.phase !== 'recovery';
 }
 
+// Whether the first waiting reader entry can still go to the agent. A failed entry waits for the reader, so it returns false.
+export function queueReaderWaiting(queued: readonly QueuedSubmission[]): boolean {
+  const next = queued.find((entry) => entry.origin !== 'agent');
+  return next !== undefined && !next.reason && queueCanDrain(next);
+}
+
 // A queued or successor-owned submission drains only without a reset barrier. A source-owned submission drains directly.
 export function queueCanDrain(entry: QueuedSubmission): boolean {
   if (!entry.delivery) {
@@ -3495,6 +3501,24 @@ export function queueSuccessorFailed(
           delivery: { ...entry.delivery, phase: 'successor-recovery', reason },
         }
       : entry,
+  );
+}
+
+// Move an attempt that did not reach the agent into recovery. A reset attempt keeps its reset, so Edit and Drop still
+// release the prompts that wait behind it.
+export function queueAttemptFailed(
+  queued: readonly QueuedSubmission[],
+  id: string,
+  owner: string,
+  reason: string,
+): QueuedSubmission[] {
+  const route = queuedSubmission(queued, id)?.delivery;
+  if (route?.phase === 'source-delivery') return queueSourceFailed(queued, id, reason);
+  if (route?.phase === 'successor-delivery') return queueSuccessorFailed(queued, id, reason);
+  if ((route?.phase === 'reset-in-flight' || route?.phase === 'queued') && route.resetId)
+    return queueResetFailed(queued, id, owner, reason, route.resetId);
+  return queued.map((entry) =>
+    entry.id === id ? { ...entry, reason, delivery: { phase: 'recovery', owner, reason } } : entry,
   );
 }
 

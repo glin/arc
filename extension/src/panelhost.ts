@@ -462,9 +462,11 @@ import {
   commentsForQueuedSubmission,
   queueWithout,
   queueAfterClearRecovery,
+  queueAttemptFailed,
   queueAfterAcceptedRecovery,
   queueCanDrain,
   queueEntryBlocksLater,
+  queueReaderWaiting,
   UNKNOWN_COMPACTION_OUTCOME,
   queueEdit,
   queueRecoverySubmission,
@@ -472,9 +474,7 @@ import {
   queueResetSucceeded,
   queueResetFailed,
   queueSourceDelivery,
-  queueSourceFailed,
   queueSuccessorDelivery,
-  queueSuccessorFailed,
   sessionRunning,
   failedCompactionDelivery,
   runningKey,
@@ -10407,7 +10407,8 @@ export class PanelProvider implements vscode.Disposable {
       .then(async () => {
         this.waitingCompactionHandoffs?.delete(next.id);
         if (waitingCompaction?.canceled) return withdraw();
-        if (this.readerQueueExitHolds?.has(session)) {
+        const exited = this.readerQueueExitHolds?.has(session);
+        if (exited || !this.stateFor(session)) {
           this.queueHandoffs.delete(next.id);
           const waiting = new Map(state.queued.map((entry) => [entry.id, entry]));
           const attemptedEntries = new Set(attemptQueue);
@@ -10424,6 +10425,10 @@ export class PanelProvider implements vscode.Disposable {
             }
             return entry;
           });
+          if (!exited) {
+            this.pendingQueueDrains.add(session);
+            return this.writeDrafts().then(() => this.flushQueue(session));
+          }
           // A replacement can resume while this save settles.
           try {
             await this.writeDrafts();
@@ -10431,14 +10436,6 @@ export class PanelProvider implements vscode.Disposable {
             // Reload can still recover the stored attempt.
           }
           return;
-        }
-        if (!this.stateFor(state.sessionId)) {
-          this.queueHandoffs.delete(next.id);
-          this.pendingQueueDrains.add(state.sessionId);
-          this.queues[state.sessionId] = (this.queues[state.sessionId] ?? []).map((entry) =>
-            entry.id === next.id ? { ...entry, delivery: { phase: 'queued', owner: state.sessionId } } : entry,
-          );
-          return this.writeDrafts().then(() => this.flushQueue(state.sessionId));
         }
         if (compaction) {
           this.startCompaction(ready, attempted, false, text);
@@ -10453,20 +10450,11 @@ export class PanelProvider implements vscode.Disposable {
         this.waitingCompactionHandoffs?.delete(next.id);
         if (waitingCompaction?.canceled && this.queueHandoffs.has(next.id)) return withdraw();
         this.queueHandoffs.delete(next.id);
-        this.queues[state.sessionId] = (this.queues[state.sessionId] ?? []).map((entry) =>
-          entry.id === next.id
-            ? {
-                ...entry,
-                reason:
-                  error instanceof Error ? error.message : 'The waiting prompt could not be saved before delivery.',
-                delivery: {
-                  phase: 'recovery',
-                  owner: state.sessionId,
-                  reason:
-                    error instanceof Error ? error.message : 'The waiting prompt could not be saved before delivery.',
-                },
-              }
-            : entry,
+        this.queues[state.sessionId] = queueAttemptFailed(
+          this.queues[state.sessionId] ?? [],
+          next.id,
+          state.sessionId,
+          error instanceof Error ? error.message : 'The waiting prompt could not be saved before delivery.',
         );
         void this.post({ type: 'usage', usage: this.usagePayload() });
         return undefined;
@@ -11171,12 +11159,20 @@ export class PanelProvider implements vscode.Disposable {
     return this.persistHostState();
   }
 
-  private async writeReaderQueue(session: string, drain = true): Promise<void> {
+  // Resolves to whether this save stored the queue. A refused save still advances the queue. Each handoff saves its own
+  // attempt before delivery, and shows the reader why when that save is refused too.
+  private async writeReaderQueue(session: string, drain = true): Promise<boolean> {
     const exitHold = this.readerQueueExitHolds?.get(session);
-    await this.writeDrafts();
+    let saved = true;
+    try {
+      await this.writeDrafts();
+    } catch {
+      saved = false;
+    }
     // A newer exit can pause the queue while this save is pending.
     const resume = exitHold !== undefined && this.readerQueueExitHolds?.get(session) === exitHold;
     if (resume || drain) this.flushQueue(session, resume);
+    return saved;
   }
 
   // Route Send through the send-or-queue rules in `composerview.ts`.
@@ -11392,7 +11388,12 @@ export class PanelProvider implements vscode.Disposable {
       }
       return;
     }
-    const clear = clearAction(state.agent, text, state.running || state.clearing || this.queueHandoffInProgress(state));
+    // A reset also waits behind an earlier reader entry, so that entry reaches the session the reader wrote it in.
+    const clear = clearAction(
+      state.agent,
+      text,
+      state.running || state.clearing || this.queueHandoffInProgress(state) || queueReaderWaiting(state.queued),
+    );
     if (clear) {
       if (this.contextSource) this.invalidateContext(state.sessionId);
       const request = clearRequest(state.agent, text);
@@ -11609,15 +11610,7 @@ export class PanelProvider implements vscode.Disposable {
           const reason = delivery.reason || 'The agent did not accept this prompt.';
           this.queues[state.sessionId] = delivery.delivered
             ? queueAfterAcceptedRecovery(queueWithout(held, queued.id), queued)
-            : queued.delivery.phase === 'source-delivery'
-              ? queueSourceFailed(held, queued.id, reason)
-              : queued.delivery.phase === 'successor-delivery'
-                ? queueSuccessorFailed(held, queued.id, reason)
-                : held.map((entry) =>
-                    entry.id === queued.id
-                      ? { ...entry, reason, delivery: { phase: 'recovery', owner: state.sessionId, reason } }
-                      : entry,
-                  );
+            : queueAttemptFailed(held, queued.id, state.sessionId, reason);
           if (!this.queues[state.sessionId].length) {
             delete this.queues[state.sessionId];
           }
@@ -11631,7 +11624,8 @@ export class PanelProvider implements vscode.Disposable {
           if (!this.queues[state.sessionId].length) {
             delete this.queues[state.sessionId];
           }
-          void this.writeDrafts().then(() => this.flushQueue(state.sessionId));
+          const flush = () => this.flushQueue(state.sessionId);
+          void this.writeDrafts().then(flush, flush);
         }
         this.dropCarriedComments(carried, delivery.delivered);
         this.dropCarriedAssets(
@@ -11884,20 +11878,10 @@ export class PanelProvider implements vscode.Disposable {
       delivery.outcome === 'unknown'
         ? UNKNOWN_COMPACTION_OUTCOME
         : delivery.reason || 'The agent did not accept this compaction request.';
-    const recover = (entries: readonly QueuedSubmission[], reason: string) =>
-      queued.delivery.phase === 'source-delivery'
-        ? queueSourceFailed(entries, queued.id, reason)
-        : queued.delivery.phase === 'successor-delivery'
-          ? queueSuccessorFailed(entries, queued.id, reason)
-          : entries.map((entry) =>
-              entry.id === queued.id
-                ? { ...entry, reason, delivery: { phase: 'recovery' as const, owner: session, reason } }
-                : entry,
-            );
     const next =
       delivery.delivered || delivery.outcome === 'canceled'
         ? queueAfterAcceptedRecovery(queueWithout(held, queued.id), queued)
-        : recover(held, reason);
+        : queueAttemptFailed(held, queued.id, session, reason);
     if (next.length) this.queues[session] = next;
     else delete this.queues[session];
     try {
@@ -11909,7 +11893,12 @@ export class PanelProvider implements vscode.Disposable {
       const remaining = queueWithout(this.queues[session] ?? [], queued.id).map((entry) =>
         after.has(entry) ? (before.get(entry.id) ?? entry) : entry,
       );
-      this.queues[session] = recover([queued, ...remaining], 'Arc did not save the waiting queue.');
+      this.queues[session] = queueAttemptFailed(
+        [queued, ...remaining],
+        queued.id,
+        session,
+        'Arc did not save the waiting queue.',
+      );
     }
   }
 
@@ -12065,7 +12054,9 @@ export class PanelProvider implements vscode.Disposable {
       const pressed = this.noteLive(failedState, 'clear', '');
       this.livePressAnswered(session, pressed, delivery);
     }
-    void this.writeDrafts().then(() => this.flushQueue(session));
+    // A refused save still advances the queue, because the next handoff saves its own attempt before delivery.
+    const flush = () => this.flushQueue(session);
+    void this.writeDrafts().then(flush, flush);
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
@@ -12173,8 +12164,9 @@ export class PanelProvider implements vscode.Disposable {
     }
     if (!(this.queues[state.sessionId] ?? []).some(queueCanDrain)) this.pendingQueueDrains.delete(state.sessionId);
     this.onReaderUnsent?.(state.sessionId);
-    void this.writeReaderQueue(state.sessionId).then(() => {
-      if (!this.attachmentStorageDir || !removed.assets.length) {
+    void this.writeReaderQueue(state.sessionId).then((saved) => {
+      // Storage still names these files after a refused save, and a reload restores the prompt with them.
+      if (!saved || !this.attachmentStorageDir || !removed.assets.length) {
         return;
       }
       const disposable = promptAssetsSafeToDelete(this.promptAssetReferences(), this.assetIdsInHandoff, removed.assets);

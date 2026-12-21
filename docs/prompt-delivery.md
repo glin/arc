@@ -14,7 +14,7 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 ## Compaction and reset
 
-Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact and typed `/compact` wait behind a queued Codex `/new`. Codex also rejects `turn/start` during other native compactions.
+Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact and typed `/compact` wait behind a queued Codex `/new`. Typed `/clear` waits behind the first waiting reader entry unless that entry failed or waits behind a failed reset. Codex also rejects `turn/start` during other native compactions.
 
 A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Drop. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Drop. A compaction with uncertain delivery stays in the queue for recovery and offers Drop. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
 
@@ -30,13 +30,20 @@ Reload converts an in-flight reset to unknown and starts no work. A recorded suc
 
 To queue a submission, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
 
+If storage refuses a queue save, the queue still advances when the agent is ready. Arc saves each attempt before delivery. If storage refuses that save too, the entry stays unsent with the reason and offers Edit and Drop. A failed reset attempt keeps its barrier until then. Drop deletes staged files only after storage accepts the queue without them.
+
 Persist an attempt before crossing the agent boundary. Reload converts active attempts to recovery and never resubmits them automatically because the agent can already have received them. Edit explicitly retries. Reset-recovery edits retain a hidden durable barrier until the edited draft is accepted. [Attachments](prompt-attachments.md#storage-and-acceptance) owns staged-file lifetime.
 
 ## Agent messages
 
 Deferred agent messages share the queue. They carry only their supplied text and leave drafts and prompt history intact. Reset and reload retain them in recovery on the original session. Later entries can pass an agent message in recovery. Reader entries, including those in recovery, keep their queue position.
 
-When Arc observes an agent exit, it moves waiting messages bound to an unavailable agent into recovery. Reader prompts, session visibility, and queue position do not block recovery. Messages with a delivery in progress settle through their existing receipts. Later entries wait while Arc saves an agent message's delivery result. A replacement agent can receive the next message if Arc queued it for that agent. An exit leaves reader prompts waiting, including any attempt Arc is saving before delivery starts. A new queued reader submission, an accepted queue edit or drop, or an idle report from a live replacement resumes delivery in queue order.
+When Arc observes an agent exit, it moves waiting messages bound to an unavailable agent into recovery. Reader prompts, session visibility, and queue position do not block recovery. Messages with a delivery in progress settle through their existing receipts. Later entries wait while Arc saves an agent message's delivery result. A replacement agent can receive the next message if Arc queued it for that agent. An exit leaves reader prompts waiting, including any attempt Arc is saving before delivery starts. These events resume delivery in queue order:
+
+- A new queued reader submission.
+- An accepted queue edit or drop.
+- An idle report from a live agent.
+- A turn ending that leaves a live agent with no running work.
 
 A reader entry, a live or recovered question, staged files, or other pending input or controls prevents a send from opening a closed session. If a reader prompt reaches the process during opening, the agent message follows the session's usual live delivery or queue rules.
 
