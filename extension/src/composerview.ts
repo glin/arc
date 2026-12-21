@@ -3504,6 +3504,40 @@ export function queueSuccessorFailed(
   );
 }
 
+// Mark an entry as crossing to the agent, so a reload keeps it for the reader and never submits it again.
+export function queueAttemptStarted(
+  queued: readonly QueuedSubmission[],
+  id: string,
+  owner: string,
+): QueuedSubmission[] {
+  const phase = queuedSubmission(queued, id)?.delivery?.phase;
+  if (phase === 'source-owned') return queueSourceDelivery(queued, id);
+  if (phase === 'successor-owned') return queueSuccessorDelivery(queued, id);
+  return queued.map((entry) => (entry.id === id ? { ...entry, delivery: { phase: 'delivery', owner } } : entry));
+}
+
+// Release the entries that wait behind any of these barriers.
+export function queueBarriersReleased(
+  queued: readonly QueuedSubmission[],
+  barriers: ReadonlySet<string>,
+  owner: string,
+): QueuedSubmission[] {
+  return queued.map((entry) => {
+    if (!entry.delivery || !('barrier' in entry.delivery) || !barriers.has(entry.delivery.barrier ?? '')) return entry;
+    const { barrier: _released, ...delivery } = entry.delivery;
+    return { ...entry, delivery: { ...delivery, owner } };
+  });
+}
+
+// Follow a further session move. A successor route that named the earlier session would read as unowned after a reload.
+export function queueSuccessorMoved(queued: readonly QueuedSubmission[], successor: string): QueuedSubmission[] {
+  return queued.map((entry) =>
+    entry.delivery && 'successor' in entry.delivery && entry.delivery.successor
+      ? { ...entry, delivery: { ...entry.delivery, owner: successor, successor } }
+      : entry,
+  );
+}
+
 // Move an attempt that did not reach the agent into recovery. A reset attempt keeps its reset, so Edit and Drop still
 // release the prompts that wait behind it.
 export function queueAttemptFailed(
@@ -3658,6 +3692,12 @@ export function queueEdit(
       next.push(replacement);
     }
   }
+  // A waiting reset leaves with its text, so nothing remains to release the entries behind it.
+  if (route?.phase === 'queued' && route.resetId)
+    return {
+      queued: queueBarriersReleased(next, new Set([route.resetId]), route.owner),
+      submission: wanted,
+    };
   return { queued: next, submission: wanted };
 }
 

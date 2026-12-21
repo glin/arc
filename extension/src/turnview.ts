@@ -612,6 +612,10 @@ export function normalizeQueuedSubmissions(raw: unknown): Record<string, QueuedS
       } else if (
         storedPhase === 'delivery' ||
         storedPhase === 'recovery' ||
+        // An attempt whose route names another session still reached the agent boundary.
+        storedPhase === 'source-delivery' ||
+        ((storedPhase === 'successor-delivery' || storedPhase === 'successor-recovery') &&
+          (successorSession !== session || !resetId)) ||
         (!legacyReset && 'attempted' in entry && entry.attempted === true)
       ) {
         delivery = {

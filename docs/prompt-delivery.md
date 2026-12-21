@@ -22,7 +22,7 @@ Clear starts no turn and draws no temporary card on success. Codex `/new` uses t
 
 To finish a reset, Arc needs the agent to accept the request and identify the successor. Claude reports acceptance first. Codex reports the successor first. When the reset succeeds, Arc moves the payload and dependent prompts before draining the successor's queue. The source session keeps its transcript, comments, labels, and session list row.
 
-Drop on a waiting Codex `/new` lets Compact and dependent prompts proceed on the source session.
+Drop or Edit on a waiting Codex `/new` lets Compact, `/clear`, and dependent prompts proceed on the source session.
 
 If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source session. Arc does the same if a queued reset with comments or files fails. In both cases, dependent prompts wait until the reader chooses Edit or Drop. Other failed resets release the source queue.
 

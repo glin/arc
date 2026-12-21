@@ -3496,6 +3496,10 @@ import {
   queueResetSucceeded,
   queueResetFailed,
   queueSuccessorDelivery,
+  queueAttemptStarted,
+  queueAttemptFailed,
+  queueBarriersReleased,
+  queueSuccessorMoved,
   queueSuccessorFailed,
   commentsForActiveSubmission,
   commentsForQueuedSubmission,
@@ -24601,7 +24605,8 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     'queueCanDrain',
     'queueEntryBlocksLater',
     'queueResetInFlight',
-    'queueSuccessorDelivery',
+    'queueAttemptStarted',
+    'queueAttemptFailed',
     'remoteControlRequest',
     'REMOTE_CONTROL_ARGUMENTS',
     'unsupportedPromptAsset',
@@ -24620,7 +24625,8 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     queueCanDrain,
     queueEntryBlocksLater,
     queueResetInFlight,
-    queueSuccessorDelivery,
+    queueAttemptStarted,
+    queueAttemptFailed,
     remoteControlRequest,
     REMOTE_CONTROL_ARGUMENTS,
     unsupportedPromptAsset,
@@ -24748,10 +24754,11 @@ test('New session keeps the initiating panel host on its provisional draft', () 
 test.each([false, true])('/clear publishes the copied setup and preserves delegated launch=%s', (agentRun) => {
   const move = new Function(
     'succeedSession',
+    'queueSuccessorMoved',
     'labelsOf',
     'setSessionLabels',
     `const SESSION_LIMIT = 1000; return function (source, successor, agent, cwd) {\n${methodBody('public noteSessionMoved(')}\n};`,
-  )(succeedSession, labelsOf, setSessionLabels) as (
+  )(succeedSession, queueSuccessorMoved, labelsOf, setSessionLabels) as (
     this: Record<string, unknown>,
     source: string,
     successor: string,
@@ -24902,10 +24909,11 @@ test.each([false, true])('/clear publishes the copied setup and preserves delega
 test("/clear does not evict the source session's own labels at a full label record", () => {
   const move = new Function(
     'succeedSession',
+    'queueSuccessorMoved',
     'labelsOf',
     'setSessionLabels',
     `return function (source, successor, agent, cwd) {\n${methodBody('public noteSessionMoved(')}\n};`,
-  )(succeedSession, labelsOf, setSessionLabels) as (
+  )(succeedSession, queueSuccessorMoved, labelsOf, setSessionLabels) as (
     this: Record<string, unknown>,
     source: string,
     successor: string,
@@ -31833,6 +31841,65 @@ test.each(['admission', 'attempt'] as const)(
   },
 );
 
+test('input around a second reset reaches its successor once, and a reload never sends an accepted prompt again', async () => {
+  const { provider, requests } = resetRequests();
+  const reset = provider.onClear;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  provider.onClear = async (...args: unknown[]) => {
+    const answer = await reset(...args);
+    if (requests.length === 2) await held;
+    return answer;
+  };
+  const send = provider.onSendPrompt;
+  const reloaded: (string | undefined)[] = [];
+  provider.onSendPrompt = async (agent: string, session: string, cwd: string, prompt: { text: string }) => {
+    const restored = normalizePanelState({ queues: provider.queues }).queues[session];
+    reloaded.push(restored?.find((entry) => entry.text === prompt.text)?.delivery.phase);
+    return send(agent, session, cwd, prompt);
+  };
+  provider.sendPrompt('/new review', 'source', 1);
+  provider.sendPrompt('/clear', 'source', 2);
+  provider.sendPrompt('before', 'source', 3);
+  try {
+    await vi.waitFor(() => assert.equal(requests.length, 2));
+    provider.sendPrompt('during', 'first', 1);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => assert.equal(requests.at(-1), 'before:second'));
+  await vi.waitFor(() => assert.equal(provider.queueHandoffs.size, 0));
+  provider.flushQueue('second');
+  await vi.waitFor(() =>
+    assert.deepEqual(requests, ['reset review:source', 'reset unnamed:first', 'before:second', 'during:second']),
+  );
+  assert.deepEqual(reloaded, ['successor-recovery', 'recovery']);
+});
+
+test.each(['source-delivery', 'successor-delivery', 'successor-recovery'])(
+  'a stored %s attempt whose route names another session returns for recovery',
+  (phase) => {
+    const delivery = { phase, owner: 'first', source: 'source', successor: 'first', resetId: 'reset' };
+    const queues = { second: [{ id: 'one', text: 'sent prompt', commentIds: [], assets: [], at: 1, delivery }] };
+    assert.equal(normalizePanelState({ queues }).queues.second[0].delivery.phase, 'recovery');
+  },
+);
+
+test('Edit on a waiting Codex /new releases the /clear behind it', async () => {
+  const { provider, requests } = resetRequests();
+  const owner = { agent: 'codex', owner: 'source' };
+  provider.queues.source = queueSubmissionAfter([], 'reset', '/new review', ['comment'], [], 1, false, owner);
+  await provider.recoverUnavailableAgentMessages('source', true);
+  provider.queues.source = queueSubmissionAfter(provider.queues.source, 'clear', '/clear', [], [], 2, false, owner);
+  const host = {};
+  provider.queuedEditOffers.set(host, { id: 'reset', session: 'source', browserSession: 'source', revision: 1 });
+  provider.queuedEditReservations.add('reset');
+  provider.acceptQueuedEdit('reset', 'source', 1, 1, true, host);
+  await vi.waitFor(() => assert.deepEqual(requests, ['reset unnamed:source']));
+});
+
 test('typed /clear after an exit waits behind the held prompt, which reaches the session it was written in', async () => {
   const { provider, requests } = resetRequests();
   provider.queues.source = queueSubmissionAfter([], 'reader', 'older prompt', [], [], 1, false, {
@@ -32383,8 +32450,17 @@ export function startClear(state: any, queued: any = null, text: string = '/clea
     'pressesAfterLocalAnswer',
     'clearRequest',
     'queueResetFailed',
+    'queueBarriersReleased',
     compiled,
-  )(module, module.exports, queueWithout, pressesAfterLocalAnswer, clearRequest, queueResetFailed);
+  )(
+    module,
+    module.exports,
+    queueWithout,
+    pressesAfterLocalAnswer,
+    clearRequest,
+    queueResetFailed,
+    queueBarriersReleased,
+  );
   return module.exports;
 }
 
@@ -32726,13 +32802,15 @@ export function startClear(state: any, queued: any = null, text: string = '/clea
     },
   ).code;
   const module = { exports: {} as Record<string, (this: Record<string, any>, ...args: any[]) => void> };
-  new Function('module', 'exports', 'queueWithout', 'clearRequest', 'queueResetFailed', compiled)(
-    module,
-    module.exports,
-    queueWithout,
-    clearRequest,
-    queueResetFailed,
-  );
+  new Function(
+    'module',
+    'exports',
+    'queueWithout',
+    'clearRequest',
+    'queueResetFailed',
+    'queueBarriersReleased',
+    compiled,
+  )(module, module.exports, queueWithout, clearRequest, queueResetFailed, queueBarriersReleased);
   const methods = module.exports;
   const { host, resolutions } = clearSettlementHost(methods as ReturnType<typeof clearSettlementMethods>);
   host.queues.source = [
@@ -32979,7 +33057,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
     'compaction routing cannot see that a queued record is already crossing the agent boundary',
   );
   sourceMatch(body, /!queueCanDrain\(next\)/, 'a restored in-flight handoff is automatically submitted again');
-  const attemptedAt = body.indexOf("phase: 'delivery'");
+  const attemptedAt = body.indexOf('queueAttemptStarted(');
   const persistedAt = body.indexOf('void this.writeDrafts()', attemptedAt);
   const handedOffAt = body.indexOf('this.send(ready, text, attempted)');
   const compactedAt = body.indexOf('this.startCompaction(ready, attempted, false, text)');
@@ -51307,9 +51385,9 @@ function remoteControlProvider() {
     `return function (text, session, revision, browserSession = session, captured, capturedAssets, capturedDraft, recoveryId) {\n${methodBody('private sendPrompt(')}\n};`,
   )({ window: { showInformationMessage() {} } }, renameRequest, remoteControlRequest);
   const drainRemoteControl = compiledProviderMethod(
-    'function (sessionId, entry, rest)',
-    'private drainRemoteControl(',
-    { queueAfterAcceptedRecovery, mergePromptAssets },
+    'async function (sessionId, entry)',
+    'private async drainRemoteControl(',
+    { queueAfterAcceptedRecovery, queueAttemptStarted, queueAttemptFailed, queueWithout, mergePromptAssets },
   );
   const flushQueue = extractedFlushQueue();
   const toggled: string[] = [];
@@ -51405,7 +51483,9 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     remoteQueued('q-next', 'after the toggle', 's2'),
   ];
   provider.flushQueue('s2');
-  assert.deepEqual(toggled, ['s1', 's2'], 'a queued /remote-control did not toggle Remote Control');
+  await vi.waitFor(() =>
+    assert.deepEqual(toggled, ['s1', 's2'], 'a queued /remote-control did not toggle Remote Control'),
+  );
   await vi.waitFor(() =>
     assert.deepEqual(delivered, ['q-next'], 'a queued Remote Control command was delivered as a prompt'),
   );
@@ -51417,7 +51497,7 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
   }).s3;
   assert.equal(provider.queues.s3.length, 1, 'the restored record did not survive loading');
   provider.flushQueue('s3');
-  assert.deepEqual(toggled, ['s1', 's2', 's3'], 'a restored /rc did not toggle Remote Control');
+  await vi.waitFor(() => assert.deepEqual(toggled, ['s1', 's2', 's3'], 'a restored /rc did not toggle Remote Control'));
   assert.deepEqual(delivered, ['q-next'], 'a restored Remote Control command was delivered as a prompt');
   assert.deepEqual(provider.queues.s3, []);
 
@@ -51446,7 +51526,9 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     })[session];
     assert.equal(provider.queues[session][0].assets.length, files.length, 'the restored files did not survive loading');
     provider.flushQueue(session);
-    assert.equal(toggled.at(-1), session, `a restored /rc holding ${files[0].name} did not toggle Remote Control`);
+    await vi.waitFor(() =>
+      assert.equal(toggled.at(-1), session, `a restored /rc holding ${files[0].name} did not toggle Remote Control`),
+    );
     assert.deepEqual(
       provider.assets[session],
       files,
@@ -51454,6 +51536,32 @@ test('Remote Control runs from a fresh submission, a queue flush, and a restored
     );
     assert.deepEqual(provider.queues[session], []);
   }
+});
+
+test('a queued Remote Control command toggles only after storage holds its attempt', async () => {
+  const { provider, toggled } = remoteControlProvider();
+  const stored: string[][] = [];
+  provider.writeDrafts = () => Promise.reject(new Error('storage refused'));
+  provider.queues.s1 = [remoteQueued('q-rc', '/rc', 's1')];
+  provider.flushQueue('s1');
+  await vi.waitFor(() => assert.equal(provider.queues.s1[0].reason, 'storage refused'));
+  assert.equal(provider.queues.s1[0].delivery.phase, 'recovery');
+  assert.deepEqual(toggled, []);
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  provider.writeDrafts = () => {
+    stored.push(normalizeQueuedSubmissions(provider.queues).s1?.map((entry) => entry.delivery.phase) ?? []);
+    return held;
+  };
+  provider.queues.s1 = [remoteQueued('q-rc', '/rc', 's1')];
+  provider.flushQueue('s1');
+  provider.flushQueue('s1');
+  assert.deepEqual([stored, toggled], [[['recovery']], []], 'a reload could run the toggle again');
+  release();
+  await vi.waitFor(() => assert.deepEqual(toggled, ['s1']));
 });
 
 test('a queued Remote Control command hands its comment claims to the prompt box', async () => {
@@ -51467,7 +51575,7 @@ test('a queued Remote Control command hands its comment claims to the prompt box
     remoteQueued('q-next', 'an unrelated prompt', 's5'),
   ];
   provider.flushQueue('s5');
-  assert.deepEqual(toggled, ['s5']);
+  await vi.waitFor(() => assert.deepEqual(toggled, ['s5']));
   await vi.waitFor(() => assert.deepEqual(delivered, ['q-next']));
   assert.deepEqual(deliveredComments['q-next'], [], 'the next queued prompt took the comments the toggle claimed');
   assert.deepEqual(provider.draftCommentIds.s5, ['own', 'moved'], 'the prompt box lost the comment claims');
