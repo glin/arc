@@ -15699,8 +15699,7 @@ test('synthetic sessions become interactive only inside the current repository s
 });
 
 test('queued delivery waits for repository discovery and retries after it completes', () => {
-  const drainAt = panelHostSource.indexOf('public flushQueue(session: string)');
-  const drain = memberFrom(panelHostSource, drainAt);
+  const drain = declarationSource(panelHostSource, 'flushQueue');
   sourceMatch(
     drain,
     /if \(!this\.repositoryScopeReady\) \{[\s\S]*this\.pendingQueueDrains\.add\(session\);[\s\S]*return;/,
@@ -15714,8 +15713,7 @@ test('queued delivery waits for repository discovery and retries after it comple
 });
 
 test('a queued session resumes after its workspace returns', () => {
-  const drainAt = panelHostSource.indexOf('public flushQueue(session: string)');
-  const drain = memberFrom(panelHostSource, drainAt);
+  const drain = declarationSource(panelHostSource, 'flushQueue');
   sourceMatch(
     drain,
     /const state = this\.stateFor\(session\);[\s\S]*if \(!state\) \{[\s\S]*this\.queues\[session\]\?\.length[\s\S]*this\.pendingQueueDrains\.add\(session\);[\s\S]*return;/,
@@ -15724,11 +15722,10 @@ test('a queued session resumes after its workspace returns', () => {
 });
 
 test('a queued handoff rechecks repository scope after its save completes', () => {
-  const drainAt = panelHostSource.indexOf('public flushQueue(session: string)');
-  const drain = memberFrom(panelHostSource, drainAt);
+  const drain = declarationSource(panelHostSource, 'flushQueue');
   sourceMatch(
     drain,
-    /void this\.writeDrafts\(\)[\s\S]*\.then\(\(\) => \{[\s\S]*if \(!this\.stateFor\(state\.sessionId\)\)[\s\S]*queueHandoffs\.delete\(next\.id\)[\s\S]*pendingQueueDrains\.add\(state\.sessionId\)[\s\S]*phase: 'queued'[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
+    /void this\.writeDrafts\(\)[\s\S]*\.then\((?:async )?\(\) => \{[\s\S]*if \(!this\.stateFor\(state\.sessionId\)\)[\s\S]*queueHandoffs\.delete\(next\.id\)[\s\S]*pendingQueueDrains\.add\(state\.sessionId\)[\s\S]*phase: 'queued'[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
     'a queued handoff saved before a workspace change can still reach the departed workspace',
   );
 });
@@ -23568,6 +23565,7 @@ test('rejected sends and queued edits reply to the retained browser identity', a
     writeDrafts() {
       return Promise.resolve();
     },
+    writeReaderQueue: extractedWriteReaderQueue(),
     flushQueue() {
       /* no next prompt remains after the accepted swap */
     },
@@ -23818,6 +23816,7 @@ test('a queued edit keeps a newer draft written from another panel', () => {
     writeDrafts() {
       return Promise.resolve();
     },
+    writeReaderQueue: extractedWriteReaderQueue(),
     flushQueue() {
       /* no later submission remains */
     },
@@ -23939,6 +23938,7 @@ test('a queued edit retains an attachment that finishes after the offer', () => 
     writeDrafts() {
       return Promise.resolve();
     },
+    writeReaderQueue: extractedWriteReaderQueue(),
     flushQueue() {
       /* no later submission remains */
     },
@@ -24034,8 +24034,8 @@ test('releasing a rejected or abandoned queued edit resumes eligible delivery', 
     writeDrafts() {
       return Promise.resolve();
     },
-    flushQueue(session: string) {
-      flushQueue.call(this, session);
+    flushQueue(session: string, resumeReader?: boolean) {
+      flushQueue.call(this, session, resumeReader);
     },
     send(_state: unknown, _text: string, queued: { id: string }) {
       delivered.push(queued.id);
@@ -24569,8 +24569,8 @@ test('removing the last comment cancels a whitespace-only queued Codex submissio
     writeDrafts() {
       return Promise.resolve();
     },
-    flushQueue(session: string) {
-      flushQueue.call(this, session);
+    flushQueue(session: string, resumeReader?: boolean) {
+      flushQueue.call(this, session, resumeReader);
     },
     send(_state: unknown, text: string) {
       delivered.push(text);
@@ -24582,15 +24582,22 @@ test('removing the last comment cancels a whitespace-only queued Codex submissio
   assert.deepEqual(provider.queues.cx, []);
 });
 
-function extractedFlushQueue(): (this: Record<string, any>, session: string) => void {
+function extractedWriteReaderQueue(): (this: Record<string, any>, session: string, drain?: boolean) => Promise<void> {
   const compiled = esbuild.transformSync(
-    `
-export function flushQueue(session: string) {
-${methodBody('public flushQueue(')}
-}`,
+    `class QueueWriter { ${declarationSource(panelHostSource, 'writeReaderQueue')} }`,
+    { loader: 'ts', target: 'esnext' },
+  ).code;
+  return new Function(`${compiled}; return new QueueWriter().writeReaderQueue;`)();
+}
+
+function extractedFlushQueue(): (this: Record<string, any>, session: string, resumeReader?: boolean) => void {
+  const compiled = esbuild.transformSync(
+    `export const flushQueue = new class { ${declarationSource(panelHostSource, 'flushQueue')} }().flushQueue;`,
     { loader: 'ts', format: 'cjs', target: 'esnext' },
   ).code;
-  const module = { exports: {} as { flushQueue: (this: Record<string, any>, session: string) => void } };
+  const module = {
+    exports: {} as { flushQueue: (this: Record<string, any>, session: string, resumeReader?: boolean) => void },
+  };
   new Function(
     'module',
     'exports',
@@ -30359,9 +30366,10 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     /panel\.releaseDeliveredPromptAssets\([\s\S]*ended, turnEndCompletesEveryPrompt\(agent \?\? ''\), turnId/,
     'turn end does not carry its exact Claude submission into attachment cleanup',
   );
+  const sessionState = statementFrom(extensionSource, extensionSource.indexOf("if (event.kind === 'sessionState')"));
   sourceMatch(
-    extensionSource,
-    /event\.kind === 'sessionState'[\s\S]*panel\.releaseDeliveredPromptAssets\(idle, false, event\.settledTurnIds\);\s*panel\.flushQueue\(idle\)/,
+    sessionState,
+    /event\.state === 'idle'[\s\S]*panel\.releaseDeliveredPromptAssets\(state\.sessionId, false, event\.settledTurnIds\);\s*panel\.flushQueue\(state\.sessionId, !state\.busy\)/,
     'a Claude idle report does not release the joined prompts it ended, or does not drain the queue',
   );
   const panelPromptAt = extensionSource.indexOf('panel.onSendPrompt = async');
@@ -30412,16 +30420,16 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     /Object\.entries\(this\.queues\)[\s\S]*submissions\.flatMap\(\(submission\) => submission\.assets\)/,
     'queued files are absent from the references that protect staged data',
   );
-  const dequeueAt = panelHostSource.indexOf('private dequeue(id: string, session: string)');
-  const dequeue = memberFrom(panelHostSource, dequeueAt);
+  const dequeue = declarationSource(panelHostSource, 'dequeue');
   sourceMatch(
     dequeue,
-    /queueWithout\(state\.queued, id\)[\s\S]*this\.writeDrafts\(\)\.then\(\(\) => \{[\s\S]*promptAssetsSafeToDelete/,
+    /queueWithout\(state\.queued, id\)[\s\S]*this\.writeReaderQueue\(state\.sessionId\)\.then\(\(\) => \{[\s\S]*promptAssetsSafeToDelete/,
     'Drop deletes or checks a queued file before the persisted queue releases ownership',
   );
+  const writeReaderQueue = declarationSource(panelHostSource, 'writeReaderQueue');
   sourceMatch(
-    dequeue,
-    /this\.writeDrafts\(\)\.then\(\(\) => \{\s*this\.flushQueue\(state\.sessionId\)/,
+    writeReaderQueue,
+    /await this\.writeDrafts\(\);[\s\S]*if \(resume \|\| drain\) this\.flushQueue\(session, resume\)/,
     'dropping an idle head record leaves every later waiting submission stranded',
   );
   const requestEditAt = panelHostSource.indexOf('private requestQueuedEdit(');
@@ -30430,7 +30438,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
   const acceptEdit = memberFrom(panelHostSource, acceptEditAt);
   sourceMatch(
     requestEdit + acceptEdit,
-    /activeAssets[\s\S]*queueSubmissionAfter\([\s\S]*queueEdit\([\s\S]*wanted\.assets[\s\S]*this\.writeDrafts\(\)/,
+    /activeAssets[\s\S]*queueSubmissionAfter\([\s\S]*queueEdit\([\s\S]*wanted\.assets[\s\S]*this\.writeReaderQueue\(state\.sessionId\)/,
     'Edit swaps only text and leaves one side owning both attachment sets',
   );
   const editRefusalAt = requestEdit.indexOf('activeHasContent && !replacement');
@@ -30451,7 +30459,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
   );
   sourceMatch(
     acceptEdit,
-    /this\.writeDrafts\(\)\.then\(\(\) => this\.flushQueue\(state\.sessionId\)\)/,
+    /this\.holdDraft\(state\.sessionId, wanted\.text, false, currentRevision\);\s*void this\.writeReaderQueue\(state\.sessionId\)/,
     'editing an idle retained head leaves every later waiting submission stranded',
   );
   sourceMatch(
@@ -31471,6 +31479,317 @@ test('PanelProvider keeps source recovery through a failed edited retry and repe
   assert.equal(provider.queues[source][2].delivery.barrier, resetId);
 });
 
+function holdResetQueueSave(
+  provider: Record<string, any>,
+  source: string,
+  phase: QueuedSubmission['delivery']['phase'],
+  ready = () => true,
+) {
+  const save = provider.writeDrafts.bind(provider);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let settled: Promise<void> | undefined;
+  provider.writeDrafts = () => {
+    const written = save() as Promise<void>;
+    const reset = provider.queues[source]?.find((entry: QueuedSubmission) => entry.text === '/new review');
+    if (settled || reset?.delivery.phase !== phase || !ready()) return written;
+    settled = written.then(() => held);
+    return settled;
+  };
+  return {
+    release,
+    saving: () => settled,
+  };
+}
+
+test.each(['accepts', 'refuses'] as const)(
+  'Compact waits behind a Codex /new whose queue save is pending when the agent %s the reset',
+  async (outcome) => {
+    const source = 'source';
+    const successor = 'successor';
+    const { provider } = queueRecoveryProvider();
+    const requests: string[] = [];
+    provider.onClear = async (_agent: string, session: string) => {
+      requests.push(`new:${session}`);
+      return outcome === 'accepts'
+        ? { delivered: true, reason: '', session: successor }
+        : { delivered: false, reason: 'The agent refused the reset.', session: source };
+    };
+    provider.onCompact = async (_agent: string, session: string) => {
+      requests.push(`compact:${session}`);
+      return { delivered: true, reason: '', outcome: 'completed' };
+    };
+
+    const admission = holdResetQueueSave(provider, source, 'queued');
+    const attempt = holdResetQueueSave(provider, source, 'reset-in-flight');
+    try {
+      provider.sendPrompt('/new review', source, 1);
+      provider.compact(source);
+      await Promise.resolve();
+      assert.deepEqual([...requests], [], 'Compact reached the source during the reset admission save');
+
+      admission.release();
+      await vi.waitFor(() => assert.ok(attempt.saving()));
+      assert.deepEqual([...requests], [], 'a request reached the agent during the reset attempt save');
+    } finally {
+      admission.release();
+      attempt.release();
+    }
+
+    if (outcome === 'accepts') {
+      await vi.waitFor(() => {
+        assert.deepEqual(requests, ['new:source', 'compact:successor']);
+        assert.deepEqual(provider.queues[successor] ?? [], []);
+      });
+    } else {
+      await vi.waitFor(() => assert.equal(provider.queues[source]?.[0]?.delivery.phase, 'source-recovery'));
+      provider.flushQueue(source);
+      assert.deepEqual(
+        provider.queues[source].map((entry: QueuedSubmission) => [entry.text, entry.delivery.phase]),
+        [
+          ['/new review', 'source-recovery'],
+          ['/compact', 'queued'],
+        ],
+      );
+      assert.deepEqual(requests, ['new:source']);
+    }
+  },
+);
+
+test.each([
+  ['button', 'accepts'],
+  ['typed', 'accepts'],
+  ['button', 'refuses'],
+  ['typed', 'refuses'],
+] as const)(
+  'after an exit, %s Compact waits behind an older prompt and a Codex /new when the agent %s the reset',
+  async (control, outcome) => {
+    const source = 'source';
+    const successor = 'successor';
+    const { provider } = queueRecoveryProvider();
+    const requests: string[] = [];
+    provider.onSendPrompt = async (_agent: string, session: string, _cwd: string, prompt: { text: string }) => {
+      requests.push(`${prompt.text}:${session}`);
+      return { delivered: true, reason: '', session };
+    };
+    provider.onClear = async (_agent: string, session: string) => {
+      requests.push(`new:${session}`);
+      return outcome === 'accepts'
+        ? { delivered: true, reason: '', session: successor }
+        : { delivered: false, reason: 'The agent refused the reset.', session: source };
+    };
+    provider.onCompact = async (_agent: string, session: string) => {
+      requests.push(`compact:${session}`);
+      return { delivered: true, reason: '', outcome: 'completed' };
+    };
+    provider.queues[source] = queueSubmissionAfter([], 'reader', 'older prompt', [], [], 1, false, {
+      agent: 'codex',
+      owner: source,
+    });
+    await provider.recoverUnavailableAgentMessages(source, true);
+    const save = provider.writeDrafts.bind(provider);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    provider.writeDrafts = async () => {
+      await save();
+      await held;
+    };
+
+    try {
+      provider.sendPrompt('/new review', source, 1);
+      if (control === 'button') provider.compact(source);
+      else provider.sendPrompt('/compact', source, 2);
+      await Promise.resolve();
+      assert.deepEqual([...requests], [], 'Compact reached the held source');
+      assert.deepEqual(
+        provider.queues[source].map((entry: QueuedSubmission) => entry.text),
+        ['older prompt', '/new review', '/compact'],
+      );
+    } finally {
+      release();
+    }
+
+    await vi.waitFor(() => {
+      assert.deepEqual(requests, ['older prompt:source']);
+      assert.equal(provider.queueHandoffs.has('reader'), false);
+    });
+    provider.flushQueue(source, true);
+    if (outcome === 'accepts') {
+      await vi.waitFor(() => {
+        assert.deepEqual(requests, ['older prompt:source', 'new:source', 'compact:successor']);
+        assert.deepEqual(provider.queues[successor] ?? [], []);
+      });
+    } else {
+      await vi.waitFor(() => assert.equal(provider.queues[source]?.[0]?.delivery.phase, 'source-recovery'));
+      provider.flushQueue(source);
+      assert.deepEqual(
+        provider.queues[source].map((entry: QueuedSubmission) => [entry.text, entry.delivery.phase]),
+        [
+          ['/new review', 'source-recovery'],
+          ['/compact', 'queued'],
+        ],
+      );
+      assert.deepEqual(requests, ['older prompt:source', 'new:source']);
+    }
+  },
+);
+
+test.each(['admission', 'attempt'] as const)(
+  'the first exit during the Codex /new %s save pauses reset and Compact until replacement idle',
+  async (phase) => {
+    const source = 'source';
+    const successor = 'successor';
+    const { provider, writes } = queueRecoveryProvider();
+    const requests: string[] = [];
+    provider.onClear = async (_agent: string, session: string) => {
+      requests.push(`new:${session}`);
+      return { delivered: true, reason: '', session: successor };
+    };
+    provider.onCompact = async (_agent: string, session: string) => {
+      requests.push(`compact:${session}`);
+      return { delivered: true, reason: '', outcome: 'completed' };
+    };
+    const admission = holdResetQueueSave(provider, source, 'queued');
+    const attempt = holdResetQueueSave(provider, source, 'reset-in-flight');
+    const restoration =
+      phase === 'attempt' ? holdResetQueueSave(provider, source, 'queued', () => attempt.saving() !== undefined) : null;
+
+    try {
+      provider.sendPrompt('/new review', source, 1);
+      const resetId = provider.queues[source][0].id;
+      provider.compact(source);
+      const compactId = provider.queues[source][1].id;
+      assert.ok(admission.saving());
+      if (phase === 'attempt') {
+        admission.release();
+        await vi.waitFor(() => assert.ok(attempt.saving()));
+      }
+      assert.deepEqual([...requests], []);
+      assert.equal(provider.stateFor(source)?.sessionId, source);
+      await provider.recoverUnavailableAgentMessages(source, true);
+      admission.release();
+      attempt.release();
+      await admission.saving();
+      await attempt.saving();
+      provider.flushQueue(source);
+      await Promise.resolve();
+      assert.deepEqual([...requests], [], 'a request reached the source after the exit');
+
+      const waiting = [
+        [resetId, '/new review', { phase: 'queued', owner: source, resetId }],
+        [compactId, '/compact', { phase: 'queued', owner: source, barrier: resetId }],
+      ];
+      const entries = (queue: QueuedSubmission[] = []) => queue.map((entry) => [entry.id, entry.text, entry.delivery]);
+      await vi.waitFor(() => {
+        const stored = writes.at(-1) as { queues: Record<string, QueuedSubmission[]> };
+        assert.deepEqual(entries(provider.queues[source]), waiting);
+        assert.deepEqual(entries(stored.queues[source]), waiting);
+      });
+      if (restoration) assert.ok(restoration.saving());
+      provider.flushQueue(source, true);
+      provider.flushQueue(source, true);
+      await vi.waitFor(() => {
+        assert.deepEqual(requests, ['new:source', 'compact:successor']);
+        assert.deepEqual(provider.queues[source] ?? [], []);
+        assert.deepEqual(provider.queues[successor] ?? [], []);
+      });
+      restoration?.release();
+      await restoration?.saving();
+      provider.flushQueue(source, true);
+      await Promise.resolve();
+      assert.deepEqual(requests, ['new:source', 'compact:successor']);
+    } finally {
+      admission.release();
+      attempt.release();
+      restoration?.release();
+    }
+  },
+);
+
+test.each(['admission', 'attempt'] as const)(
+  'Drop resumes Compact and the next prompt after an exit during the Codex /new %s save',
+  async (phase) => {
+    const source = 'source';
+    const asset = {
+      id: '12345678-1234-4123-8123-123456789abc',
+      name: 'review.png',
+      mime: 'image/png',
+      size: 4,
+      digest: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    };
+    const { provider, writes } = queueRecoveryProvider();
+    provider.attachmentStorageDir = tempDir('queued-reset-drop-assets-');
+    fs.writeFileSync(path.join(provider.attachmentStorageDir, asset.id), 'test');
+    provider.assets[source] = [asset];
+    const requests: string[] = [];
+    provider.onClear = async (_agent: string, session: string) => {
+      requests.push(`new:${session}`);
+      return { delivered: true, reason: '', session: 'successor' };
+    };
+    provider.onCompact = async (_agent: string, session: string) => {
+      requests.push(`compact:${session}`);
+      return { delivered: true, reason: '', outcome: 'completed' };
+    };
+    provider.onSendPrompt = async (_agent: string, session: string, _cwd: string, prompt: { text: string }) => {
+      requests.push(`${prompt.text}:${session}`);
+      return { delivered: true, reason: '', session };
+    };
+    const admission = holdResetQueueSave(provider, source, 'queued');
+    const attempt = holdResetQueueSave(provider, source, 'reset-in-flight');
+
+    try {
+      provider.sendPrompt('/new review', source, 1);
+      const resetId = provider.queues[source][0].id;
+      provider.compact(source);
+      provider.sendPrompt('later prompt', source, 2);
+      assert.ok(admission.saving());
+      if (phase === 'attempt') {
+        admission.release();
+        await vi.waitFor(() => assert.ok(attempt.saving()));
+      }
+      await provider.recoverUnavailableAgentMessages(source, true);
+      admission.release();
+      attempt.release();
+      await admission.saving();
+      await attempt.saving();
+      await vi.waitFor(() => {
+        const reset = composerView(provider.stateFor(source))?.queue.find((entry) => entry.id === resetId);
+        assert.equal(reset?.dropLabel, 'Drop');
+        const waiting = normalizePanelState(writes.at(-1)).queues[source];
+        assert.deepEqual(
+          waiting.map((entry) => entry.text),
+          ['/new review', '/compact', 'later prompt'],
+        );
+        assert.deepEqual(waiting[0].assets, [asset]);
+        assert.equal(waiting[0].delivery.phase, 'queued');
+      });
+      assert.deepEqual([...requests], []);
+
+      const dropSave = writes.length;
+      provider.dequeue(resetId, source);
+      await vi.waitFor(() => {
+        assert.deepEqual(requests, ['compact:source', 'later prompt:source']);
+        assert.deepEqual(provider.queues[source] ?? [], []);
+      });
+      const afterDrop = normalizePanelState(writes[dropSave]).queues[source];
+      assert.deepEqual(
+        afterDrop.map((entry) => [entry.text, entry.delivery]),
+        [
+          ['/compact', { phase: 'queued', owner: source }],
+          ['later prompt', { phase: 'queued', owner: source }],
+        ],
+      );
+    } finally {
+      admission.release();
+      attempt.release();
+    }
+  },
+);
+
 test('PanelProvider keeps failed resets recoverable and Drop releases only the known owner', async () => {
   const source = 'source';
   const resetId = 'reset';
@@ -32018,8 +32337,8 @@ test('a prompt sent during Codex clear waits for its successor and drains once',
   host.queuedEditReservations = new Set<string>();
   host.attachmentStorageDir = null;
   host.delivered = [];
-  host.flushQueue = function (session: string) {
-    flushQueue.call(this, session);
+  host.flushQueue = function (session: string, resumeReader?: boolean) {
+    flushQueue.call(this, session, resumeReader);
   };
   host.send = function (_state: unknown, _text: string, queued: { id: string }) {
     this.delivered.push(queued.id);
@@ -32119,6 +32438,7 @@ test('dropping a restored clear releases the prompts it kept off the source sess
     writeDrafts() {
       return Promise.resolve();
     },
+    writeReaderQueue: extractedWriteReaderQueue(),
     post() {
       return Promise.resolve();
     },
@@ -32393,8 +32713,8 @@ test('a queued clear removes its attempted record after the session moves', asyn
     send(_state: unknown, _text: string, queued: { id: string }) {
       delivered.push(queued.id);
     },
-    flushQueue(session: string) {
-      flushQueue.call(this, session);
+    flushQueue(session: string, resumeReader?: boolean) {
+      flushQueue.call(this, session, resumeReader);
     },
     finishClearSettlement(settlement: Record<string, any>) {
       methods.finishClearSettlement.call(this, settlement);
@@ -32439,9 +32759,7 @@ test('a Codex replacement session reaches the existing clear lineage handler', (
 });
 
 test('queued comments and prompts drain only after compaction ends', () => {
-  const at = panelHostSource.indexOf('public flushQueue(session: string)');
-  assert.notEqual(at, -1, 'the panel has no queue drain');
-  const body = memberFrom(panelHostSource, at);
+  const body = declarationSource(panelHostSource, 'flushQueue');
   sourceMatch(body, /state\.running/, 'the queue drains while compaction is still active');
   sourceMatch(
     body,
@@ -32510,7 +32828,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
   );
   sourceMatch(
     send,
-    /const queuedAssets = heldAssets[\s\S]*queueSubmissionAfter\([\s\S]*queuedAssets[\s\S]*delete this\.assets\[state\.sessionId\][\s\S]*this\.writeDrafts\(\)/,
+    /if \(meant === 'queue'\) \{\s*const queuedAssets = heldAssets[\s\S]*queueSubmissionAfter\([\s\S]*queuedAssets[\s\S]*delete this\.assets\[state\.sessionId\][\s\S]*this\.writeReaderQueue\(state\.sessionId,/,
     'queueing does not atomically transfer the staged-file descriptors out of the active draft',
   );
 
@@ -50854,6 +51172,7 @@ function remoteControlProvider() {
     writeDrafts() {
       return Promise.resolve();
     },
+    writeReaderQueue: extractedWriteReaderQueue(),
     remoteControlFromComposer(session: string) {
       toggled.push(session);
       return Promise.resolve();
@@ -50867,8 +51186,8 @@ function remoteControlProvider() {
     drainRemoteControl(...args: unknown[]) {
       return drainRemoteControl.apply(this, args);
     },
-    flushQueue(session: string) {
-      flushQueue.call(this, session);
+    flushQueue(session: string, resumeReader?: boolean) {
+      flushQueue.call(this, session, resumeReader);
     },
     send(state: { comments: { id: string }[] }, _text: string, queued: { id: string }) {
       delivered.push(queued.id);

@@ -135,6 +135,36 @@ export interface CompactObservation {
   continuation?: ContinuationObservation;
   compactGeneration?: number;
 }
+
+const PENDING_COMPACTION_OUTCOME = 'Compaction was submitted. Its native outcome is pending.';
+
+export function compactObservationAfterWindowEnd(observation: CompactObservation): CompactObservation {
+  const compact =
+    observation.state === 'queued' ||
+    observation.state === 'started' ||
+    (observation.state === 'uncertain' && observation.reason === PENDING_COMPACTION_OUTCOME)
+      ? {
+          ...observation,
+          state: 'uncertain' as const,
+          reason: 'The originating window ended. The compaction outcome is unknown.',
+          sequence: observation.sequence + 1,
+        }
+      : observation;
+  const continuation = compact.continuation;
+  if (!continuation || !['waiting', 'preparing', 'attempting'].includes(continuation.state)) return compact;
+  const attempted = continuation.state === 'attempting';
+  return {
+    ...compact,
+    continuation: {
+      ...continuation,
+      state: attempted ? 'uncertain' : 'cancelled',
+      write: attempted ? 'unknown' : 'not-written',
+      reason: 'The originating window ended. Continuation will not restart.',
+      sequence: continuation.sequence + 1,
+    },
+  };
+}
+
 interface Assignment {
   payload: CompactPayload;
   binding: Readonly<CompactBinding>;
@@ -922,7 +952,7 @@ export class CompactRequests {
           this.nativeOutcome(id, bindingCopy(assignment.binding), state, reason),
         );
         this.claiming = assignment;
-        this.change(assignment, 'uncertain', 'Compaction was submitted. Its native outcome is pending.');
+        this.change(assignment, 'uncertain', PENDING_COMPACTION_OUTCOME);
       });
     } catch (error) {
       this.prune();
@@ -1507,27 +1537,25 @@ export class CompactHost<C extends CompactChild> {
   handle(request: { method: string; params: object }): unknown {
     const params = request.params as Record<string, unknown>;
     if (request.method === 'compact-status') {
-      const current = this.requests.status(String(params.requestId));
-      if (current && !current.continuation) return current;
-      const saved = this.persistence?.read(String(params.requestId));
+      const id = String(params.requestId);
+      const current = this.requests.status(id);
+      if (current) return current.continuation ? { ...current, servedByWindow: this.activation } : current;
+      const persistence = this.persistence;
+      const initial = persistence?.read(id);
       // The owning window reads its own request. Another window needs the session's matching source identity.
-      const owned = !!current || saved?.owner === this.activation;
-      const source =
-        saved && !owned && (this.port.source ?? this.port.authority)?.(saved.binding.provider, saved.binding.sessionId);
-      if (current || (saved && (owned || (source && source === saved.binding.sourceIdentity)))) {
-        const observation = current ?? structuredClone(saved!.observation);
-        const continuation = observation.continuation!;
-        if (
-          saved &&
-          this.persistence!.ended(saved.owner) &&
-          ['waiting', 'preparing', 'attempting'].includes(continuation.state)
-        ) {
-          continuation.state = continuation.state === 'attempting' ? 'uncertain' : 'cancelled';
-          continuation.write = continuation.state === 'uncertain' ? 'unknown' : 'not-written';
-          continuation.reason = 'The originating window ended. Continuation will not restart.';
-          continuation.sequence++;
+      const canRead = (receipt: CompactReceipt) => {
+        if (receipt.owner === this.activation) return true;
+        const source = (this.port.source ?? this.port.authority)?.(receipt.binding.provider, receipt.binding.sessionId);
+        return !!source && source === receipt.binding.sourceIdentity;
+      };
+      if (initial && canRead(initial)) {
+        const ended = persistence?.ended(initial.owner);
+        const saved = ended ? persistence?.read(id) : initial;
+        if (saved && saved.owner === initial.owner && (!ended || canRead(saved))) {
+          const observation = structuredClone(saved.observation);
+          const status = ended ? compactObservationAfterWindowEnd(observation) : observation;
+          return { ...status, servedByWindow: this.activation };
         }
-        return { ...observation, servedByWindow: this.activation };
       }
       return {
         requestId: params.requestId,

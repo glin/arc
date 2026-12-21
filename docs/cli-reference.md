@@ -217,7 +217,7 @@ The command exits 0 when it prints a result. Invalid arguments, window selection
 
 `--answer-question QUESTION_ID` selects an explicit reader answer instead of ordinary delivery. Copy one complete question ID from `arc session --json`. The prompt file supplies the exact reader answer, including free text outside offered options. This flag cannot combine with `--queue` or `--observation`. The window requires `agentQuestionAnswer`. [Named question answers](window-channel.md#named-question-answers) owns admission, native receipt, and queue handling.
 
-Ordinary accepted results include `delivery`: `turn` for idle prompt receipt, `steer` for exact-turn Codex acknowledgment, or `live` for Claude UUID replay. Receipt confirms neither completed work nor Claude consumption before the original turn ends. Queue admission includes `queuedSubmissionId` after durable saving. Admission creates no parent relationship or reader ownership. A retained retry returns its original result. Changing delivery mode under that request ID refuses.
+Ordinary accepted results include `delivery`: `turn` for idle prompt receipt, `steer` for exact-turn Codex acknowledgment, or `live` for Claude UUID replay. Receipt confirms neither completed work nor Claude consumption before the original turn ends. Queue admission includes `queuedSubmissionId` after durable saving. The message can already need recovery if the agent exits while Arc saves it. In that case the result gives the recovery reason. Admission creates no parent relationship or reader ownership. A retained retry returns its original result. Changing delivery mode under that request ID refuses.
 
 With `--observation`, that requester must have started the target with `--arc-dispatch` in the same activation. Labels, parent links, and supplied IDs establish no ownership. A window without follow-up capability refuses before connection and requires a reload.
 
@@ -333,6 +333,8 @@ The window refuses without an open folder or `ARC_PERF_OUT_DIR`, and refuses a r
 ## Cost reports
 
 `cost` prints readable summaries, or one structured object with `--json`. Neither reads stdin. `schemaVersion: 3` identifies the contract. `buildCommit` identifies the bundled commit, or `unknown` without build identity. `rateNote` describes pricing.
+
+In text mode, `cost` tries to write its current phase and elapsed time to stderr every 10 seconds. Synchronous work can delay updates. Progress uses terminal stderr or a regular log file and stops if a write fails. Arc skips progress when stderr goes through a pipe. JSON mode omits progress.
 
 ### Source selection
 

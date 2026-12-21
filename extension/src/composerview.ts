@@ -3514,6 +3514,13 @@ export function queueAfterClearRecovery(
       return legacyEntry.heldForClear ? { ...legacyEntry, heldForClear: undefined } : entry;
     });
   }
+  if (route.phase === 'queued' && route.resetId) {
+    return queued.map((entry) =>
+      entry.delivery?.phase === 'queued' && entry.delivery.barrier === route.resetId
+        ? { ...entry, delivery: { ...entry.delivery, barrier: undefined } }
+        : entry,
+    );
+  }
   if (route.phase !== 'source-recovery' && route.phase !== 'unknown' && route.phase !== 'successor-recovery') {
     return [...queued];
   }

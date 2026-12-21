@@ -748,7 +748,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         panel.setClaudeEffectiveMode(event.sessionId, event.mode);
       }
       if (event.kind === 'turnEnd') {
-        const ended = host.get(key)?.state().sessionId;
+        const state = host.get(key)?.state();
+        const ended = state?.sessionId;
         if (ended) {
           // A zero-turn outcome is a locally answered command. Remove its pending card.
           if (event.outcome.turns === 0) {
@@ -759,19 +760,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             panel.noteLocalAnswer(ended, clearFailure, turnId);
           }
           panel.releaseDeliveredPromptAssets(ended, turnEndCompletesEveryPrompt(agent ?? ''), turnId);
-          panel.flushQueue(ended);
+          panel.flushQueue(ended, !state.exited && !state.busy);
           void compaction?.drain(ended);
         }
       }
-      // Claude's idle report ends the prompts that joined a running turn. The running set above
-      // already reflects the report, and the queue drains only once that set shows the session idle.
-      // That set refreshes the panel when it changes, and a repeated report changes nothing.
+      // Claude's idle report ends the prompts that joined a running turn.
+      // An idle child releases the hold on reader prompts queued before an exit.
       if (event.kind === 'sessionState') {
-        const idle = host.get(key)?.state().sessionId;
-        if (idle && event.state === 'idle') {
-          panel.releaseDeliveredPromptAssets(idle, false, event.settledTurnIds);
-          panel.flushQueue(idle);
-          void compaction?.drain(idle);
+        const state = host.get(key)?.state();
+        if (state?.sessionId && !state.exited && event.state === 'idle') {
+          panel.releaseDeliveredPromptAssets(state.sessionId, false, event.settledTurnIds);
+          panel.flushQueue(state.sessionId, !state.busy);
+          void compaction?.drain(state.sessionId);
         }
         return;
       }
@@ -779,6 +779,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     onBusyStop: hostedLink.onBusyStop,
     onStateChange: (state) => {
+      if (state.exited && state.sessionId) void panel.recoverUnavailableAgentMessages(state.sessionId, true);
       if (state.sessionId) keepalive?.onStateChange(state.sessionId);
       panel.initialNamesChanged();
       if (state.exited) panel.onDispatchExit?.(state.key);
@@ -814,7 +815,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           new Error(`${state.agent} usage refresh failed: the agent stopped before it could read usage`),
         );
       }
-      if ((!state.busy || state.exited) && state.sessionId) panel.flushAgentQueue(state.sessionId);
+      if (!state.busy && !state.exited && state.sessionId) panel.flushAgentQueue(state.sessionId);
     },
   });
   panel.onDispatchEvent = (key, event, submission) => {

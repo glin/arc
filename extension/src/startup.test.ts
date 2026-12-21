@@ -7,7 +7,8 @@ import { startingWorktree } from './repositoryscope';
 import { StartupHistory } from './diagnosticslog';
 import * as spendConsumers from './projectspend';
 import * as cardConsumers from './turncard';
-import { normalizePromptAssetBook } from './promptassets';
+import { claudePdfOverBudget, normalizePromptAssetBook, unsupportedPromptAsset } from './promptassets';
+import { readerCarry } from './compactrequest';
 import {
   GuardedSends,
   SessionWriteRequests,
@@ -21,7 +22,7 @@ import {
   payloadSha256,
   soleLiveChild,
 } from './sessionwrites';
-import { GuardedAttempt } from './agentwire';
+import { GuardedAttempt, type GuardedReceipt } from './agentwire';
 import {
   queueSubmissionAfter,
   commentsForQueuedSubmission,
@@ -29,6 +30,7 @@ import {
   queueEntryBlocksLater,
   queueEdit,
   queuedSubmission,
+  remoteControlRequest,
   sentPromptsToSave,
 } from './composerview';
 import {
@@ -387,6 +389,12 @@ import {
   adoptSessionIdentity,
   agentPromptToSend,
   commentsForActiveSubmission,
+  clearAction,
+  clearRequest,
+  compactAction,
+  compactCommand,
+  panelCommand,
+  sendAction,
   clearSubmission,
   compactSubmission,
   livePressOver,
@@ -394,6 +402,7 @@ import {
   pressesAfter,
   pressesAfterHandoff,
   pressesAfterSessionHandoff,
+  queueAfter,
   queueAfterAcceptedRecovery,
   readerCompactSubmission,
   selectedWindowContainsRecordedTurn,
@@ -43192,6 +43201,8 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'guardedTargetSource',
     'flushAgentMessage',
     'recoverAgentMessage',
+    'recoverUnavailableAgentMessages',
+    'drainPendingQueues',
     'flushQueue',
     'flushAgentQueue',
     'dequeue',
@@ -43207,6 +43218,9 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'writeDrafts',
     'persistHostState',
     'saveHostState',
+    'sendPrompt',
+    'writeReaderQueue',
+    'compact',
   ];
   const body = owner.members
     .filter((one) => one.name && names.includes(one.name.getText(file)))
@@ -43242,12 +43256,25 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     scopedLaunchCwd,
     ACTIVE_RAIL_STATUSES: new Set(['running', 'waiting', 'subagents', 'background']),
     commentsForActiveSubmission,
+    clearAction,
+    clearRequest,
+    compactAction,
+    compactCommand,
+    panelCommand,
+    sendAction,
+    renameRequest: () => null,
+    fastRequest: () => null,
     pressesAfterHandoff,
-    clearRequest: () => null,
     compactSubmission,
     clearSubmission,
+    queueAfter,
     queueAfterAcceptedRecovery,
     commentsForQueuedSubmission,
+    claudePdfOverBudget,
+    unsupportedPromptAsset,
+    readerCarry,
+    remoteControlRequest,
+    readerCompactSubmission,
     queueWithout: (entries: any[], id: string) => entries.filter((one) => one.id !== id),
     queueAfterClearRecovery: (_agent: string, entries: any[]) => entries,
     claudeBackgroundHint,
@@ -43279,6 +43306,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     agent,
     state: () => ({
       sessionId: 'target',
+      busy,
       exited,
       ready: !initializing,
       lastError: null,
@@ -43388,11 +43416,17 @@ function agentMessageHost(agent: 'claude' | 'codex') {
       clearing: false,
       asks: asks ? [{}] : [],
       draft: host.drafts.target,
+      live: [],
       assets: [],
       queued: host.queues.target ?? [],
       comments: host.saved.comments,
     }),
     composerStateFor: () => host.stateFor(),
+    queueHandoffInProgress: () => host.queueHandoffs.size > 0,
+    notePrompted: () => {},
+    releaseSubmittedCommentClaims: () => {},
+    answerOpenAsks: () => {},
+    releaseDeliveredPromptAssets: () => {},
     guardedTargetFacts: () => ({
       current: true,
       archived: false,
@@ -44655,18 +44689,7 @@ test('idle agent messages wait for production panel staging and control facts un
   }
 });
 
-test('hosted child exit leaves an ordinary reader queue entry waiting without a launch', async () => {
-  const f = agentMessageHost('claude');
-  f.host.queues.target = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
-    agent: 'claude',
-    owner: 'target',
-  });
-  let launches = 0;
-  f.host.onReaderAction = () => {};
-  f.host.onReaderDirected = () => {};
-  f.host.send = () => {
-    launches++;
-  };
+function hostedChildExit(f: ReturnType<typeof agentMessageHost>, duringCommand = false) {
   const file = ts.createSourceFile(
     'extension.ts',
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
@@ -44686,7 +44709,7 @@ test('hosted child exit leaves an ordinary reader queue entry waiting without a 
     policyMoves: new Map(),
     policies: { forgetClear: () => {} },
     compaction: undefined,
-    commandStateChanges: new Set(),
+    commandStateChanges: new Set(duringCommand ? [f.child.key] : []),
     draftMcpKeys: new Map(),
     publishCommands: () => {},
     updateAgentAffordance: () => {},
@@ -44706,16 +44729,494 @@ test('hosted child exit leaves an ordinary reader queue entry waiting without a 
   const onStateChange = new Function(...Object.keys(scope), compiled)(...Object.values(scope));
   f.exit();
   onStateChange({
-    key: 'original-child',
+    key: f.child.key,
     sessionId: 'target',
-    agent: 'claude',
-    busy: false,
+    agent: f.child.agent,
+    busy: duringCommand,
     exited: true,
   });
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(launches, 0);
+}
+
+test('hosted child exit recovers stale messages behind a reader prompt even while scope and commands are changing', async () => {
+  const f = agentMessageHost('claude');
+  const reader = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  f.host.queues.target = reader;
+  const prior = await f.host.queueAgentMessage(f.request, f.binding());
+  f.host.recoverAgentMessage('target', prior.queuedSubmissionId, 'Earlier failure.');
+  const first = await f.host.queueAgentMessage(f.request, f.binding());
+  const editing = await f.host.queueAgentMessage(f.request, f.binding());
+  f.host.queuedEditReservations.add(editing.queuedSubmissionId);
+  const replacement = await f.host.queueAgentMessage(f.request, { ...f.binding(), current: () => true });
+  f.host.repositoryScopeReady = false;
+  f.host.stateFor = () => null;
+  const post = vi.spyOn(f.host, 'post');
+
+  hostedChildExit(f, true);
+
+  assert.deepEqual(
+    f.host.queues.target.map((entry: any) => entry.delivery.phase),
+    ['queued', 'recovery', 'recovery', 'recovery', 'queued'],
+  );
+  assert.equal(f.host.queues.target[0], reader[0]);
+  assert.equal(f.host.queues.target[1].reason, 'Earlier failure.');
+  for (const entry of f.host.queues.target.slice(2, 4)) {
+    assert.match(entry.reason, /original agent/);
+    assert.equal(entry.text, f.text);
+  }
+  assert.deepEqual([...f.host.agentMessages.keys()], [replacement.queuedSubmissionId]);
+  assert.equal(f.host.queuedEditReservations.has(editing.queuedSubmissionId), true);
+  assert.equal(f.host.pendingQueueDrains.has('target'), false);
+  assert.equal(
+    f.host.stored.target.find((entry: any) => entry.id === first.queuedSubmissionId).reason,
+    f.host.queues.target[2].reason,
+  );
+  await vi.waitFor(() => assert.equal(post.mock.calls.length, 1));
+  assert.deepEqual(f.reads, []);
+});
+
+test('hosted child exit leaves an ordinary reader queue entry waiting without a launch', () => {
+  const f = agentMessageHost('claude');
+  f.host.queues.target = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  const launch = vi.fn<() => void>();
+  f.host.send = launch;
+  hostedChildExit(f);
+  f.host.drainPendingQueues();
   assert.equal(f.host.queues.target[0].delivery.phase, 'queued');
+  assert.equal(launch.mock.calls.length, 0);
+});
+
+test('hosted child exit recovers an agent message without draining the reader prompt on publication', async () => {
+  const f = agentMessageHost('claude');
+  await f.host.queueAgentMessage(f.request, f.binding());
+  f.host.queues.target = queueSubmissionAfter(f.host.queues.target, randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  const reader = f.host.queues.target[1];
+  const launch = vi.fn<() => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  hostedChildExit(f);
+  f.host.drainPendingQueues();
+  assert.equal(f.host.queues.target[0].delivery.phase, 'recovery');
+  assert.equal(f.host.queues.target[1], reader);
+  assert.equal(launch.mock.calls.length, 0);
+});
+
+test.each([
+  { exit: true, deferred: false, when: 'after hosted child exit' },
+  { exit: true, deferred: true, when: 'at publication after hosted child exit' },
+  { exit: false, deferred: false, when: 'during an ordinary queue drain' },
+])('queued agent handoff handles the next reader prompt $when', async ({ exit, deferred }) => {
+  const f = agentMessageHost('claude');
+  if (exit) await f.host.queueAgentMessage(f.request, f.binding());
+  const deliver = vi.fn<
+    (text: string, beforeWrite: () => void) => Promise<{ outcome: 'accepted'; nativeTurnId: string; reason: string }>
+  >(async (_text, beforeWrite) => {
+    beforeWrite();
+    return { outcome: 'accepted' as const, nativeTurnId: 'native-8', reason: '' };
+  });
+  const admitted = await f.host.queueAgentMessage(f.request, { ...f.binding(), current: () => true, deliver });
+  assert.equal(admitted.status, 'queued');
+  f.host.queues.target = queueSubmissionAfter(f.host.queues.target, randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  const reader = f.host.queues.target.at(-1);
+  const launch = vi.fn<() => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  if (exit) {
+    f.host.repositoryScopeReady = !deferred;
+    hostedChildExit(f);
+    if (deferred) {
+      await vi.waitFor(() => assert.equal(f.host.pendingQueueDrains.has('target'), true));
+      assert.equal(deliver.mock.calls.length, 0);
+      f.host.repositoryScopeReady = true;
+      f.host.drainPendingQueues();
+    }
+  } else {
+    f.setBusy(false);
+    f.host.flushQueue('target');
+  }
+  await vi.waitFor(() => {
+    assert.equal(f.host.agentMessages.has(admitted.queuedSubmissionId), false);
+    assert.equal(f.host.queueHandoffs.has(admitted.queuedSubmissionId), false);
+  });
+  assert.equal(deliver.mock.calls.length, 1);
+  if (exit) {
+    f.host.drainPendingQueues();
+    assert.equal(f.host.queues.target[0].delivery.phase, 'recovery');
+    assert.equal(f.host.queues.target[1], reader);
+    assert.equal(launch.mock.calls.length, 0);
+  } else await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+});
+
+test.each(['replacement idle', '/compact', '/clear', 'Compact'] as const)(
+  '%s during an agent message handoff advances the reader queue after a late refusal save',
+  async (resume) => {
+    const f = agentMessageHost('claude');
+    await f.host.queueAgentMessage(f.request, f.binding());
+    let settle!: (receipt: GuardedReceipt) => void;
+    const receipt = new Promise<GuardedReceipt>((resolve) => {
+      settle = resolve;
+    });
+    const deliver = vi.fn<(text: string, beforeWrite: () => void) => Promise<GuardedReceipt>>(
+      async (_text, beforeWrite) => {
+        beforeWrite();
+        return receipt;
+      },
+    );
+    const admitted = await f.host.queueAgentMessage(f.request, { ...f.binding(), current: () => true, deliver });
+    f.host.queues.target = queueSubmissionAfter(
+      f.host.queues.target,
+      randomUUID(),
+      'reader message',
+      [],
+      [],
+      1,
+      false,
+      {
+        agent: 'claude',
+        owner: 'target',
+      },
+    );
+    const reader = f.host.queues.target.at(-1);
+    const launch = vi.fn<(state: unknown, text: string, queued: { id: string }) => void>();
+    f.host.send = launch;
+    f.host.onReaderAction = () => {};
+    f.host.onReaderDirected = () => {};
+    let releaseSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const refuse = () => settle({ outcome: 'refused', nativeTurnId: null, reason: 'The agent refused the message.' });
+    try {
+      hostedChildExit(f);
+      await vi.waitFor(() => assert.equal(deliver.mock.calls.length, 1));
+      f.persist(async () => save);
+      if (resume === 'Compact') f.host.compact('target');
+      else if (resume !== 'replacement idle') f.host.sendPrompt(resume, 'target', 1);
+      refuse();
+      await vi.waitFor(() => assert.equal(f.host.queues.target[1].delivery.phase, 'recovery'));
+      if (resume === 'replacement idle') hostedChildIdle(f, 'replacement');
+      assert.equal(launch.mock.calls.length, 0);
+    } finally {
+      refuse();
+      f.persist(async () => {});
+      releaseSave();
+    }
+    await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+    assert.equal(launch.mock.calls[0][2].id, reader.id);
+    assert.equal(f.host.queues.target[1].id, admitted.queuedSubmissionId);
+    assert.match(f.host.queues.target[1].reason, /refused the message/);
+    assert.deepEqual(
+      f.host.queues.target.slice(3).map((entry: any) => [entry.text, entry.delivery.phase]),
+      resume === 'replacement idle' ? [] : [[resume === 'Compact' ? '/compact' : resume, 'queued']],
+    );
+  },
+);
+
+test.each(['binding', 'source'])('queued agent handoff advances after a %s refusal save fails', async (refusal) => {
+  const f = agentMessageHost('claude');
+  const reason = 'The destination changed.';
+  let refused = false;
+  const binding = { ...f.binding(), refusal: () => (refused && refusal === 'binding' ? reason : null) };
+  const admitted = await f.host.queueAgentMessage(f.request, binding, 'one', false, undefined, () =>
+    refused && refusal === 'source' ? reason : null,
+  );
+  assert.equal(admitted.status, 'queued');
+  f.host.queues.target = queueSubmissionAfter(f.host.queues.target, randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  const reader = f.host.queues.target[1];
+  const launch = vi.fn<() => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  const persist = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('storage refused')).mockResolvedValue();
+  f.persist(persist);
+  refused = true;
+  f.setBusy(false);
+  f.host.flushQueue('target');
+
+  await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+  assert.equal(f.host.stored.target[0].id, admitted.queuedSubmissionId);
+  assert.equal(f.host.stored.target[0].delivery.phase, 'recovery');
+  assert.equal(f.host.stored.target[0].reason, reason);
+  assert.equal(f.host.stored.target[1].id, reader.id);
+  assert.equal(f.host.stored.target[1].delivery.phase, 'recovery');
+  assert.equal(f.host.queues.target[1].delivery.phase, 'delivery');
+  assert.equal(f.host.pendingQueueDrains.has('target'), false);
+  assert.deepEqual(f.reads, []);
+});
+
+test('hosted child exit during admission leaves a saved message in recovery', async () => {
+  const f = agentMessageHost('claude');
+  f.host.queues.target = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  let release!: () => void;
+  f.persist(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const admission = f.host.queueAgentMessage(f.request, f.binding());
+  await vi.waitFor(() => assert.ok(release));
+
+  f.host.repositoryScopeReady = false;
+  hostedChildExit(f);
+  assert.equal(f.host.queueHandoffs.size, 1);
+
+  f.persist(async () => {});
+  release();
+  const result = await admission;
+  assert.equal(result.status, 'queued');
+  assert.match(result.reason, /original agent/);
+  assert.equal(f.host.queues.target[0].delivery.phase, 'queued');
+  assert.equal(f.host.queues.target[1].id, result.queuedSubmissionId);
+  assert.equal(f.host.queues.target[1].delivery.phase, 'recovery');
+  assert.match(f.host.stored.target[1].reason, /original agent/);
+  assert.deepEqual(f.reads, []);
+});
+
+test('hosted child exit keeps a pending native receipt while recovering the message behind it', async () => {
+  const f = agentMessageHost('claude');
+  await f.host.queueAgentMessage(f.request, f.binding());
+  await f.host.queueAgentMessage(f.request, f.binding());
+  f.host.queues.target = queueSubmissionAfter(f.host.queues.target, randomUUID(), 'reader message', [], [], 1, false, {
+    agent: 'claude',
+    owner: 'target',
+  });
+  const reader = f.host.queues.target[2];
+  const launch = vi.fn<() => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  let pending!: GuardedAttempt;
+  f.receipt((receipt) => {
+    pending = receipt;
+  });
+  f.setBusy(false);
+  f.host.flushQueue('target');
+  await vi.waitFor(() => assert.ok(pending));
+
+  hostedChildExit(f);
+  try {
+    assert.equal(f.host.queues.target[0].delivery.phase, 'delivery');
+    assert.equal(f.host.queues.target[1].delivery.phase, 'recovery');
+  } finally {
+    pending.settle({ outcome: 'accepted', nativeTurnId: 'native-7', reason: '' });
+  }
+  await vi.waitFor(() =>
+    assert.deepEqual(
+      f.host.queues.target.map((entry: any) => entry.delivery.phase),
+      ['recovery', 'queued'],
+    ),
+  );
+  f.host.drainPendingQueues();
+  assert.equal(f.host.queues.target[1], reader);
+  assert.equal(launch.mock.calls.length, 0);
+  assert.deepEqual(f.reads, [f.text]);
+});
+
+function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
+  const file = ts.createSourceFile(
+    'extension.ts',
+    fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const visit = (node: ts.Node): ts.IfStatement | undefined => {
+    if (ts.isIfStatement(node) && node.expression.getText(file) === "event.kind === 'sessionState'") return node;
+    return ts.forEachChild(node, visit);
+  };
+  const branch = visit(file);
+  assert.ok(branch);
+  const compiled = transformSync(branch.getText(file), { loader: 'ts', format: 'cjs' }).code;
+  const host = {
+    get: (name: string) =>
+      name === f.child.key ? f.child : { state: () => ({ sessionId: 'target', exited: false, busy: false }) },
+  };
+  new Function('host', 'panel', 'compaction', 'key', 'event', compiled)(host, f.host, undefined, key, {
+    kind: 'sessionState',
+    state: 'idle',
+    settledTurnIds: [],
+  });
+}
+
+test.each(['reader Send', 'retired idle', 'replacement idle before save', 'replacement idle after save'] as const)(
+  'hosted child exit leaves a reader prompt waiting for %s after an accepted agent message',
+  async (resume) => {
+    const f = agentMessageHost('claude');
+    const admitted = await f.host.queueAgentMessage(f.request, f.binding());
+    assert.equal(admitted.status, 'queued');
+    f.host.queues.target = queueSubmissionAfter(
+      f.host.queues.target,
+      randomUUID(),
+      'reader message',
+      [],
+      [],
+      1,
+      false,
+      {
+        agent: 'claude',
+        owner: 'target',
+      },
+    );
+    const reader = f.host.queues.target[1];
+    const launch = vi.fn<(state: unknown, text: string, queued: { id: string }) => void>();
+    f.host.send = launch;
+    f.host.onReaderAction = () => {};
+    f.host.onReaderDirected = () => {};
+    let release!: () => void;
+    let saving = false;
+    const saved = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.persist(async () => {
+      if (f.host.queues.target[0]?.id !== reader.id) return;
+      saving = true;
+      await saved;
+    });
+    f.setBusy(false);
+    f.host.flushQueue('target');
+    await vi.waitFor(() => assert.equal(saving, true));
+    assert.deepEqual(f.reads, [f.text]);
+
+    try {
+      f.setBusy(false);
+      hostedChildIdle(f, f.child.key);
+      hostedChildExit(f);
+      f.host.drainPendingQueues();
+      f.host.flushQueue('target');
+      assert.equal(launch.mock.calls.length, 0);
+      if (resume === 'replacement idle before save') hostedChildIdle(f, 'replacement');
+      assert.equal(launch.mock.calls.length, 0);
+    } finally {
+      f.persist(async () => {});
+      release();
+    }
+    await vi.waitFor(() => assert.equal(f.host.queueHandoffs.has(admitted.queuedSubmissionId), false));
+    f.host.drainPendingQueues();
+    if (resume !== 'replacement idle before save') {
+      assert.deepEqual(f.host.queues.target, [reader]);
+      assert.equal(launch.mock.calls.length, 0);
+      if (resume === 'reader Send') f.host.sendPrompt('later reader message', 'target', 1);
+      else hostedChildIdle(f, resume === 'retired idle' ? f.child.key : 'replacement');
+    }
+    if (resume === 'retired idle') {
+      assert.deepEqual(f.host.queues.target, [reader]);
+      return;
+    }
+    await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+    assert.equal(launch.mock.calls[0][1], reader.text);
+    assert.equal(launch.mock.calls[0][2].id, reader.id);
+    assert.deepEqual(
+      f.host.queues.target.slice(1).map((entry: any) => [entry.text, entry.delivery.phase]),
+      resume === 'reader Send' ? [['later reader message', 'queued']] : [],
+    );
+  },
+);
+
+test.each(['after exit', 'after a newer exit during its save'] as const)(
+  'Codex /new releases held reader prompts in order %s',
+  async (when) => {
+    const f = agentMessageHost('codex');
+    const [reader] = queueSubmissionAfter([], randomUUID(), 'reader message', [], [], 1, false, {
+      agent: 'codex',
+      owner: 'target',
+    });
+    f.host.queues.target = [reader];
+    const launch = vi.fn<(state: unknown, text: string, queued: { id: string }) => void>();
+    f.host.send = launch;
+    f.host.onReaderAction = () => {};
+    f.host.onReaderDirected = () => {};
+    hostedChildExit(f);
+    f.host.flushQueue('target');
+    assert.deepEqual(f.host.queues.target, [reader]);
+
+    const write = vi.spyOn(f.host, 'writeDrafts');
+    let releaseSave!: () => void;
+    const saved = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    f.persist(() => saved);
+    try {
+      f.host.sendPrompt('/new named session', 'target', 1);
+      assert.equal(write.mock.calls.length, 1);
+      assert.equal(launch.mock.calls.length, 0);
+      assert.equal(f.host.queues.target[0], reader);
+      if (when === 'after a newer exit during its save') hostedChildExit(f);
+    } finally {
+      f.persist(async () => {});
+      releaseSave();
+    }
+    await write.mock.results[0].value;
+    if (when === 'after a newer exit during its save') {
+      f.host.flushQueue('target');
+      assert.equal(f.host.queues.target[0], reader);
+      assert.equal(launch.mock.calls.length, 0);
+      hostedChildIdle(f, 'replacement');
+    }
+    await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+    assert.equal(launch.mock.calls[0][1], reader.text);
+    assert.equal(launch.mock.calls[0][2].id, reader.id);
+    assert.deepEqual(
+      f.host.queues.target.slice(1).map((entry: any) => [entry.text, entry.delivery.phase]),
+      [['/new named session', 'queued']],
+    );
+  },
+);
+
+test('the first reader Send after an exit passes recovered agent messages once its queue save finishes', async () => {
+  const f = agentMessageHost('claude');
+  const admitted = await f.host.queueAgentMessage(f.request, f.binding());
+  const launch = vi.fn<(state: unknown, text: string, queued: { id: string }) => void>();
+  f.host.send = launch;
+  f.host.onReaderAction = () => {};
+  f.host.onReaderDirected = () => {};
+  const posted = vi.spyOn(f.host, 'post');
+  hostedChildExit(f);
+  await vi.waitFor(() => assert.equal(posted.mock.calls.length, 1));
+  const [recovered] = f.host.queues.target;
+  assert.equal(recovered.id, admitted.queuedSubmissionId);
+  assert.equal(recovered.delivery.phase, 'recovery');
+  assert.equal(launch.mock.calls.length, 0);
+
+  let releaseSave!: () => void;
+  const saved = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  f.persist(() => saved);
+  try {
+    f.host.sendPrompt('reader message', 'target', 1);
+    assert.equal(launch.mock.calls.length, 0);
+    assert.equal(f.host.stored.target[1].text, 'reader message');
+    assert.equal(f.host.stored.target[1].delivery.phase, 'queued');
+  } finally {
+    f.persist(async () => {});
+    releaseSave();
+  }
+  await vi.waitFor(() => assert.equal(launch.mock.calls.length, 1));
+  f.host.flushQueue('target');
+  assert.equal(launch.mock.calls.length, 1);
+  assert.equal(launch.mock.calls[0][1], 'reader message');
+  assert.equal(launch.mock.calls[0][2].id, f.host.stored.target[1].id);
+  assert.deepEqual(f.host.queues.target[0], recovered);
+  assert.deepEqual(f.reads, []);
 });
 
 test('recovery and Drop release drain markers and unblock compaction and continuation after terminal cleanup', async () => {

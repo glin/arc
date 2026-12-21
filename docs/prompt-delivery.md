@@ -14,13 +14,15 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 ## Compaction and reset
 
-Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Codex also rejects `turn/start` during other native compactions.
+Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact and typed `/compact` wait behind a queued Codex `/new`. Codex also rejects `turn/start` during other native compactions.
 
 A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Drop. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Drop. A compaction with uncertain delivery stays in the queue for recovery and offers Drop. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
 
 Clear starts no turn and draws no temporary card on success. Codex `/new` uses the same transition and passes its optional name to the successor. Before resetting, the queue owns the command's files and comment claims. Arc captures unclaimed comments from the source session immediately before it sends the control request. These commands never become model input.
 
 To finish a reset, Arc needs the agent to accept the request and identify the successor. Claude reports acceptance first. Codex reports the successor first. When the reset succeeds, Arc moves the payload and dependent prompts before draining the successor's queue. The source session keeps its transcript, comments, labels, and session list row.
+
+Drop on a waiting Codex `/new` lets Compact and dependent prompts proceed on the source session.
 
 If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source session. Arc does the same if a queued reset with comments or files fails. In both cases, dependent prompts wait until the reader chooses Edit or Drop. Other failed resets release the source queue.
 
@@ -33,6 +35,8 @@ Persist an attempt before crossing the agent boundary. Reload converts active at
 ## Agent messages
 
 Deferred agent messages share the queue. They carry only their supplied text and leave drafts and prompt history intact. Reset and reload retain them in recovery on the original session. Later entries can pass an agent message in recovery. Reader entries, including those in recovery, keep their queue position.
+
+When Arc observes an agent exit, it moves waiting messages bound to an unavailable agent into recovery. Reader prompts, session visibility, and queue position do not block recovery. Messages with a delivery in progress settle through their existing receipts. Later entries wait while Arc saves an agent message's delivery result. A replacement agent can receive the next message if Arc queued it for that agent. An exit leaves reader prompts waiting, including any attempt Arc is saving before delivery starts. A new queued reader submission, an accepted queue edit or drop, or an idle report from a live replacement resumes delivery in queue order.
 
 A reader entry, a live or recovered question, staged files, or other pending input or controls prevents a send from opening a closed session. If a reader prompt reaches the process during opening, the agent message follows the session's usual live delivery or queue rules.
 

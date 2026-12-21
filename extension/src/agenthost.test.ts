@@ -1647,6 +1647,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
   const modes: unknown[] = [];
   const errors: string[] = [];
   const panel: any = {
+    recoverUnavailableAgentMessages: () => Promise.resolve(),
     initialNamesChanged() {},
     refreshFrom() {},
     noteSessionMoved: (source: string, next: string) => moves.push([source, next]),
@@ -7620,9 +7621,17 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
     -1,
     'only the keepalive chain replaces onReaderDirected',
   );
+  const host = statementFrom(activate, activate.indexOf('const host = new AgentHost('));
+  const stateChange = declarationSource(host, 'onStateChange');
   sourceMatch(
-    activate,
-    /onStateChange: \(state\) => \{\s*if \(state\.sessionId\) keepalive\?\.onStateChange\(state\.sessionId\);/,
+    stateChange,
+    /onStateChange: \(state\) => \{\s*if \(state\.exited && state\.sessionId\) void panel\.recoverUnavailableAgentMessages\(state\.sessionId, true\);\s*if \(state\.sessionId\) keepalive\?\.onStateChange\(state\.sessionId\);/,
+    'A known session exit must recover unavailable messages before keepalive sees the state change.',
+  );
+  sourceMatch(
+    stateChange,
+    /if \(!state\.busy && !state\.exited && state\.sessionId\) panel\.flushAgentQueue\(state\.sessionId\);/,
+    'Only a live idle session can drain the agent queue from a state change.',
   );
   const draft = statementFrom(activate, activate.indexOf('panel.onSendDraftPrompt ='));
   sourceMatch(draft, /recordGuardedStart\(guardedSends, start, liveSession, prompted\)/);

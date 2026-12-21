@@ -4,12 +4,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFileAtomically } from './atomicfile';
 import { admitToolPath } from './toolownership';
 import { revisionOf, supportedFileIdentity } from './transcript';
-import { COMPACT_LIMITS, validContinuation, type CompactPersistence, type CompactReceipt } from './compactrequest';
+import {
+  COMPACT_LIMITS,
+  compactObservationAfterWindowEnd,
+  validContinuation,
+  type CompactPersistence,
+  type CompactReceipt,
+} from './compactrequest';
 
 interface Lease {
   activation: string;
   pid: number;
 }
+const ADMITTED_RECEIPT_BYTES = 64 * 1024;
+// Settling an ended window adds fixed outcome text and a terminal time to a saved receipt.
+const SETTLED_RECEIPT_BYTES = ADMITTED_RECEIPT_BYTES + 256;
 const activationValid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
 export function dead(pid: number): boolean {
   try {
@@ -38,7 +47,7 @@ export class CompactStore implements CompactPersistence {
     if (!activationValid(activation)) throw new Error('Continuation storage is unavailable.');
     this.root = path.resolve(root);
   }
-  private readJson(file: string, limit = 65536): unknown {
+  private readJson(file: string, limit = SETTLED_RECEIPT_BYTES): unknown {
     admitToolPath(path.dirname(file));
     const before = fs.lstatSync(file, { bigint: true });
     if (
@@ -266,43 +275,32 @@ export class CompactStore implements CompactPersistence {
     const result = this.queue.then(() => {
       if (!this.owns()) throw new Error('Another window owns saved continuations.');
       const records = this.records();
-      const ended = this.endedOwners(
-        records
-          .filter(
-            ({ receipt }) =>
-              receipt.owner !== this.activation &&
-              (['waiting', 'preparing', 'attempting'].includes(receipt.observation.continuation!.state) ||
-                (reclaim && receipt.terminalAt !== null)),
-          )
-          .map(({ receipt }) => receipt.owner),
-      );
-      this.reclassify(records, ended);
+      const owners = new Set<string>();
+      const updates = [];
+      for (const { file, receipt } of records) {
+        if (receipt.owner === this.activation) continue;
+        const observation = compactObservationAfterWindowEnd(receipt.observation);
+        if (observation !== receipt.observation) {
+          updates.push({ file, receipt, observation });
+          owners.add(receipt.owner);
+        }
+        if (reclaim && receipt.terminalAt !== null) owners.add(receipt.owner);
+      }
+      const ended = this.endedOwners(owners);
+      for (const { file, receipt, observation } of updates) {
+        if (!ended.has(receipt.owner)) continue;
+        const text = JSON.stringify({ ...receipt, observation, terminalAt: receipt.terminalAt ?? this.now() });
+        if (Buffer.byteLength(text) <= SETTLED_RECEIPT_BYTES) this.replace(file, text);
+      }
       work(ended);
     });
     this.queue = result.catch(() => {});
     return result;
   }
-  private reclassify(records: ReturnType<CompactStore['records']>, ended: ReadonlySet<string>): void {
-    for (const entry of records) {
-      const continuation = entry.receipt.observation.continuation!;
-      if (
-        entry.receipt.owner === this.activation ||
-        !['waiting', 'preparing', 'attempting'].includes(continuation.state) ||
-        !ended.has(entry.receipt.owner)
-      )
-        continue;
-      continuation.state = continuation.state === 'attempting' ? 'uncertain' : 'cancelled';
-      continuation.write = continuation.state === 'uncertain' ? 'unknown' : 'not-written';
-      continuation.reason = 'The originating window ended. Continuation will not restart.';
-      continuation.sequence++;
-      entry.receipt.terminalAt = this.now();
-      this.replace(entry.file, entry.receipt);
-    }
-  }
-  private replace(file: string, receipt: CompactReceipt): void {
+  private replace(file: string, text: string): void {
     writeFileAtomically(
       file,
-      JSON.stringify(receipt),
+      text,
       (temporary, target) => {
         const fd = fs.openSync(
           temporary,
@@ -326,7 +324,7 @@ export class CompactStore implements CompactPersistence {
       if (!this.valid(receipt) || receipt.owner !== this.activation)
         throw new Error('Continuation storage is unavailable.');
       const text = JSON.stringify(receipt);
-      if (Buffer.byteLength(text) > 65536) throw new Error('The continuation is too large to save.');
+      if (Buffer.byteLength(text) > ADMITTED_RECEIPT_BYTES) throw new Error('The continuation is too large to save.');
       let records = this.records();
       for (const entry of records)
         if (
@@ -373,8 +371,8 @@ export class CompactStore implements CompactPersistence {
       )
         throw new Error('Continuation ownership changed.');
       const text = JSON.stringify(receipt);
-      if (Buffer.byteLength(text) > 65536) throw new Error('The continuation is too large to save.');
-      this.replace(file, receipt);
+      if (Buffer.byteLength(text) > ADMITTED_RECEIPT_BYTES) throw new Error('The continuation is too large to save.');
+      this.replace(file, text);
     });
   }
   release(): void {

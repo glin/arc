@@ -6,6 +6,7 @@ import {
   claudeDispatchTranscript,
   receiptDispatchFixture,
 } from '../../extension/src/turnfixtures.ts';
+import * as sessionCost from '../../extension/src/sessioncost.ts';
 import { tempDir } from '../../extension/src/temproot.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -401,6 +402,188 @@ test.each(['SIGINT', 'SIGTERM'] as const)(
     }
   },
 );
+
+function costProgressDestination(file: string, terminal = false): () => void {
+  const nativeFs: typeof fs = createRequire(import.meta.url)('node:fs');
+  const originalStat = nativeFs.fstatSync;
+  const stat = fs.statSync(file);
+  const descriptor = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
+  Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: terminal });
+  const stderrStat = vi
+    .spyOn(nativeFs, 'fstatSync')
+    .mockImplementation(((...args: Parameters<typeof fs.fstatSync>) =>
+      args[0] === 2 ? stat : originalStat(...args)) as typeof fs.fstatSync);
+  syncBuiltinESMExports();
+  return () => {
+    stderrStat.mockRestore();
+    syncBuiltinESMExports();
+    if (descriptor) Object.defineProperty(process.stderr, 'isTTY', descriptor);
+    else Reflect.deleteProperty(process.stderr, 'isTTY');
+  };
+}
+
+test.each([
+  { destination: 'log file', flags: [], calculation: 'Calculating costs with any child sessions' },
+  { destination: 'terminal', flags: ['--source-only'], calculation: 'Calculating costs for the selected file only' },
+  { destination: 'log file', flags: ['--json'], calculation: undefined },
+  { destination: 'unread progress stream', flags: [], calculation: undefined },
+])(
+  'cost progress during held lookup and calculation with $destination and flags $flags',
+  async ({ destination, flags, calculation }) => {
+    const { root, file } = fixture();
+    const args = [file, ...flags];
+    const restoreStderr = costProgressDestination(destination === 'log file' ? file : root, destination === 'terminal');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((_line, _encoding, callback) => {
+      if (destination === 'unread progress stream') return false;
+      callback?.(null);
+      return true;
+    });
+    const progressLines = () => stderr.mock.calls.map(([line]) => line);
+    let found!: () => void;
+    const lookup = new Promise<void>((resolve) => (found = resolve));
+    let calculated!: () => void;
+    const calculationWork = new Promise<void>((resolve) => (calculated = resolve));
+    let pending: Promise<string> | undefined;
+    try {
+      const quickOutput = await costOutput(args);
+      assert.deepEqual(progressLines(), []);
+
+      const find = sessionCost.findSessionTranscriptAsync;
+      const report = sessionCost.sessionCostReportAsync;
+      vi.spyOn(sessionCost, 'findSessionTranscriptAsync').mockImplementationOnce(async (...params) => {
+        await lookup;
+        return find(...params);
+      });
+      const reportCost = vi.spyOn(sessionCost, 'sessionCostReportAsync').mockImplementationOnce(async (...params) => {
+        await calculationWork;
+        return report(...params);
+      });
+      pending = costOutput(args);
+      await vi.advanceTimersByTimeAsync(9_999);
+      assert.deepEqual(progressLines(), []);
+      await vi.advanceTimersByTimeAsync(1);
+      assert.deepEqual(
+        progressLines(),
+        calculation ? ['arc cost: Locating the session file (10 seconds elapsed).\n'] : [],
+      );
+      assert.equal(reportCost.mock.calls.length, 0);
+
+      found();
+      await vi.advanceTimersByTimeAsync(20_000);
+      assert.equal(reportCost.mock.calls.length, 1);
+      const lines = calculation
+        ? [
+            'arc cost: Locating the session file (10 seconds elapsed).\n',
+            `arc cost: ${calculation} (20 seconds elapsed).\n`,
+            `arc cost: ${calculation} (30 seconds elapsed).\n`,
+          ]
+        : [];
+      assert.deepEqual(progressLines(), lines);
+
+      calculated();
+      assert.equal(await pending, quickOutput);
+      await vi.advanceTimersByTimeAsync(10_000);
+      assert.deepEqual(progressLines(), lines);
+    } finally {
+      found();
+      calculated();
+      await pending?.catch(() => {});
+      restoreStderr();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(['failure', 'cancellation'])('cost progress stops on %s', async (outcome) => {
+  const { root, file } = fixture();
+  const controller = new AbortController();
+  const reason = new Error(outcome);
+  const restoreStderr = costProgressDestination(file);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((_line, _encoding, callback) => {
+    callback?.(null);
+    return true;
+  });
+  let finish!: () => void;
+  const work = new Promise<void>((resolve) => (finish = resolve));
+  const report = vi
+    .spyOn(sessionCost, 'sessionCostReportAsync')
+    .mockImplementationOnce(async (_file, _options, signal) => {
+      await work;
+      signal?.throwIfAborted();
+      throw reason;
+    });
+  const pending = costOutput([file, '--source-only'], controller.signal);
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    assert.equal(report.mock.calls.length, 1);
+    assert.equal(stderr.mock.calls.length, 1);
+    if (outcome === 'cancellation') {
+      controller.abort(reason);
+      await vi.advanceTimersByTimeAsync(10_000);
+      assert.equal(stderr.mock.calls.length, 1);
+    }
+    finish();
+    await assert.rejects(pending, (error) => error === reason);
+    await vi.advanceTimersByTimeAsync(10_000);
+    assert.equal(stderr.mock.calls.length, 1);
+  } finally {
+    finish();
+    await pending.catch(() => {});
+    report.mockRestore();
+    restoreStderr();
+    stderr.mockRestore();
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each(['synchronous', 'asynchronous'])('cost returns its report after stderr fails (%s)', async (failure) => {
+  const { root, file } = fixture();
+  const args = [file, '--source-only'];
+  const expected = await costOutput(args);
+  const pipeError = Object.assign(new Error('Broken pipe'), { code: 'EPIPE' });
+  const errorListeners = process.stderr.listenerCount('error');
+  const restoreStderr = costProgressDestination(file);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => {
+    if (failure === 'synchronous') throw pipeError;
+    return true;
+  });
+  let resumeLookup!: () => void;
+  const held = new Promise<void>((resolve) => (resumeLookup = resolve));
+  const find = sessionCost.findSessionTranscriptAsync;
+  const lookup = vi.spyOn(sessionCost, 'findSessionTranscriptAsync').mockImplementationOnce(async (...params) => {
+    await held;
+    return find(...params);
+  });
+  const pending = costOutput(args);
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    assert.equal(stderr.mock.calls.length, 1);
+    if (failure === 'asynchronous') {
+      stderr.mock.calls[0][2]?.(pipeError);
+      await new Promise<void>((resolve) => process.nextTick(resolve));
+      process.stderr.emit('error', pipeError);
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+    assert.equal(stderr.mock.calls.length, 1);
+    resumeLookup();
+    assert.equal(await pending, expected);
+    assert.equal(process.stderr.listenerCount('error'), errorListeners);
+  } finally {
+    resumeLookup();
+    await pending.catch(() => {});
+    lookup.mockRestore();
+    restoreStderr();
+    stderr.mockRestore();
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('human cost preserves unknown totals and requested detail while JSON drops only invariant notes', async () => {
   const { root, file } = fixture();

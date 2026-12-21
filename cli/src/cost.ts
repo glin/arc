@@ -1,3 +1,4 @@
+import { fstatSync } from 'node:fs';
 import {
   findSessionTranscriptAsync,
   sessionCostReportAsync,
@@ -7,6 +8,17 @@ import {
 } from '../../extension/src/sessioncost.ts';
 
 declare const ARC_BUILD_COMMIT: string;
+
+function costProgressStream(): typeof process.stderr | undefined {
+  try {
+    const stderr = process.stderr;
+    // Pipes can block the report on Windows or keep the process alive on Unix.
+    if (stderr.isTTY || fstatSync(stderr.fd).isFile()) return stderr;
+  } catch {
+    // The report can still finish when stderr is unavailable.
+  }
+  return undefined;
+}
 
 function costJSON(report: SessionCostReport) {
   const { cacheExpiryNote: _cacheExpiryNote, ...output } = report;
@@ -163,20 +175,59 @@ export async function runCost(args: string[], signal?: AbortSignal): Promise<str
   }
   if (!target) throw new Error('Cost needs a session id or transcript path.');
   if (untilText && !byTool) throw new Error('--until-text requires --by-tool.');
-  const file = await findSessionTranscriptAsync(target, roots, sourceOnly, signal);
-  const report = await sessionCostReportAsync(
-    file,
-    {
-      since,
-      until,
-      roots,
-      byTool,
-      untilText,
-      windowAgent,
-      byModel,
-      sourceOnly,
-    },
-    signal,
-  );
-  return json ? JSON.stringify(costJSON(report)) : costText(report);
+
+  const started = performance.now();
+  let phase = 'Locating the session file';
+  let writingProgress = false;
+  const stderr = json ? undefined : costProgressStream();
+  const progress = stderr
+    ? setInterval(() => {
+        if (writingProgress) return;
+        const seconds = Math.floor((performance.now() - started) / 1_000);
+        const removeErrorListener = () => stderr.off('error', stopProgress);
+        writingProgress = true;
+        stderr.once('error', stopProgress);
+        try {
+          stderr.write(`arc cost: ${phase} (${seconds} seconds elapsed).\n`, 'utf8', (error) => {
+            if (error) {
+              stopProgress();
+              // Node can emit the write error after calling the callback.
+              setImmediate(removeErrorListener);
+              return;
+            }
+            removeErrorListener();
+            writingProgress = false;
+          });
+        } catch {
+          removeErrorListener();
+          stopProgress();
+        }
+      }, 10_000).unref()
+    : undefined;
+  const stopProgress = () => clearInterval(progress);
+  if (progress) signal?.addEventListener('abort', stopProgress, { once: true });
+  try {
+    const file = await findSessionTranscriptAsync(target, roots, sourceOnly, signal);
+    phase = sourceOnly ? 'Calculating costs for the selected file only' : 'Calculating costs with any child sessions';
+    const report = await sessionCostReportAsync(
+      file,
+      {
+        since,
+        until,
+        roots,
+        byTool,
+        untilText,
+        windowAgent,
+        byModel,
+        sourceOnly,
+      },
+      signal,
+    );
+    return json ? JSON.stringify(costJSON(report)) : costText(report);
+  } finally {
+    if (progress) {
+      stopProgress();
+      signal?.removeEventListener('abort', stopProgress);
+    }
+  }
 }

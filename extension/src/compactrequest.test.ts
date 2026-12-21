@@ -34,6 +34,7 @@ import {
   type CompactReceipt,
   type CompactBinding,
   type CompactChild,
+  type CompactObservation,
 } from './compactrequest';
 import { CompactStore } from './compactstore';
 import type { NativeEvent } from './agentwire';
@@ -893,31 +894,55 @@ test('continuation status after restart reads through current authority without 
   const { store, records } = memoryCompactionStore();
   const { fixture } = compactHostFixture('codex', store);
   await admitContinuation(fixture);
-  await finishRequest(fixture);
   const saved = structuredClone(records.get(continuationPayload.requestId)!);
-  store.ended = () => true;
-  store.save = async () => {
-    throw new Error('status must not write');
-  };
+  const save = vi.spyOn(store, 'save');
+  let ended = false;
+  store.ended = () => ended;
   const replacement = new CompactHost<CompactChild>(
     'b'.repeat(24),
     { find: () => null, withActivity: async () => null, readerWork: () => 'none', authority: () => 'source' },
     () => 0,
     store,
   );
-  for (const attempted of [false, true]) {
-    saved.observation.continuation!.state = attempted ? 'attempting' : 'waiting';
-    records.set(continuationPayload.requestId, structuredClone(saved));
-    const reply = replacement.handle({
+  const status = () =>
+    replacement.handle({
       method: 'compact-status',
       params: { requestId: continuationPayload.requestId },
-    }) as { continuation: { state: string }; servedByWindow: string };
-    assert.equal(reply.continuation.state, attempted ? 'uncertain' : 'cancelled');
-    assert.equal(reply.servedByWindow, 'b'.repeat(24));
+    }) as CompactObservation;
+  for (const [state, continuationState, afterEnd] of [
+    ['queued', 'waiting', 'uncertain'],
+    ['started', 'waiting', 'uncertain'],
+    ['completed', 'attempting', 'completed'],
+    ['cancelled', 'cancelled', 'cancelled'],
+    ['refused', 'cancelled', 'refused'],
+    ['failed', 'cancelled', 'failed'],
+    ['uncertain', 'cancelled', 'uncertain'],
+  ] as const) {
+    saved.observation.state = state;
+    saved.observation.reason = state === 'uncertain' ? 'Native compaction outcomes conflict.' : '';
+    saved.observation.continuation!.state = continuationState;
+    records.set(continuationPayload.requestId, structuredClone(saved));
+    ended = false;
+    assert.deepEqual(status(), { ...saved.observation, servedByWindow: 'b'.repeat(24) });
+    ended = true;
+    const reply = status();
+    assert.equal(reply.state, afterEnd);
+    assert.equal(reply.sequence, saved.observation.sequence + Number(afterEnd !== state));
+    if (afterEnd !== state) assert.match(reply.reason, /originating window ended/i);
+    else assert.equal(reply.reason, saved.observation.reason);
+    assert.equal(reply.continuation!.state, continuationState === 'attempting' ? 'uncertain' : 'cancelled');
+    assert.equal(
+      reply.continuation!.sequence,
+      saved.observation.continuation!.sequence + Number(continuationState !== 'cancelled'),
+    );
+    assert.equal(reply.continuation!.write, continuationState === 'attempting' ? 'unknown' : 'not-written');
+    assert.deepEqual(status(), reply);
     assert.deepEqual(records.get(continuationPayload.requestId), saved);
     await replacement.drain('self');
-    assert.deepEqual(fixture.continuationWrites, []);
   }
+  assert.equal(save.mock.calls.length, 0);
+  assert.equal(fixture.writes, 0);
+  assert.deepEqual(fixture.continuationWrites, []);
   const foreign = new CompactHost<CompactChild>(
     'c'.repeat(24),
     { find: () => null, withActivity: async () => null, readerWork: () => 'none', authority: () => 'different' },
@@ -928,6 +953,66 @@ test('continuation status after restart reads through current authority without 
     requestId: continuationPayload.requestId,
     state: 'unavailable',
   });
+});
+
+test('continuation status uses the final saved receipt when its window ends between reads', async () => {
+  const { store, records } = memoryCompactionStore();
+  const { fixture } = compactHostFixture('codex', store);
+  await admitContinuation(fixture);
+  const requestId = continuationPayload.requestId;
+  const initial = records.get(requestId)!;
+  const completed = structuredClone(initial);
+  completed.observation.state = 'completed';
+  completed.observation.reason = 'Compaction completed.';
+  completed.observation.sequence += 3;
+  completed.observation.continuation!.state = 'attempting';
+  completed.observation.continuation!.sequence += 2;
+  const activation = 'b'.repeat(24);
+  const replacement = new CompactHost<CompactChild>(
+    activation,
+    { find: () => null, withActivity: async () => null, readerWork: () => 'none', source: () => 'source' },
+    () => 0,
+    store,
+  );
+  const request = { method: 'compact-status', params: { requestId } };
+  let leaseReads = 0;
+  store.ended = (owner) => {
+    leaseReads++;
+    assert.equal(owner, initial.owner);
+    records.set(requestId, completed);
+    return true;
+  };
+  const wrongSource = new CompactHost<CompactChild>(
+    activation,
+    { find: () => null, withActivity: async () => null, readerWork: () => 'none', source: () => 'other-source' },
+    () => 0,
+    store,
+  );
+  assert.deepEqual(wrongSource.handle(request), { requestId, state: 'unavailable' });
+  assert.equal(leaseReads, 0);
+  const observed = replacement.handle(request) as CompactObservation;
+  assert.equal(leaseReads, 1);
+  assert.equal(observed.state, 'completed');
+  assert.equal(observed.sequence, completed.observation.sequence);
+  assert.equal(observed.continuation!.state, 'uncertain');
+  assert.equal(observed.continuation!.write, 'unknown');
+  assert.equal(observed.continuation!.sequence, completed.observation.continuation!.sequence + 1);
+
+  const unavailable = { requestId, state: 'unavailable' };
+  for (const final of [
+    { ...completed, owner: 'c'.repeat(24) },
+    { ...completed, binding: { ...completed.binding, sourceIdentity: 'other-source' } },
+    null,
+  ]) {
+    records.set(requestId, initial);
+    store.ended = () => {
+      if (final) records.set(requestId, final);
+      else records.delete(requestId);
+      return true;
+    };
+    assert.deepEqual(replacement.handle(request), unavailable);
+  }
+  assert.deepEqual(fixture.host.handle(request), { ...initial.observation, servedByWindow: initial.owner });
 });
 
 test('lost continuation receipt retains one possible write and never submits a replacement', async () => {
@@ -1044,8 +1129,11 @@ test('durable continuation lease rejects live or malformed owners and retains re
   const { store: captured, records } = memoryCompactionStore();
   const control = compactHostFixture('codex', captured).fixture;
   await admitContinuation(control);
-  await first.reserve(records.get(continuationPayload.requestId)!);
-  await first.save(records.get(continuationPayload.requestId)!);
+  const pending = records.get(continuationPayload.requestId)!;
+  await first.reserve(pending);
+  pending.observation.state = 'uncertain';
+  pending.observation.reason = 'Compaction was submitted. Its native outcome is pending.';
+  await first.save(pending);
   const receipt = first.read(continuationPayload.requestId)!;
   assert.equal(receipt.observation.continuation?.text, continuationText);
   const second = new CompactStore(
@@ -1060,11 +1148,27 @@ test('durable continuation lease rejects live or malformed owners and retains re
   successor.observation.requestId = successor.owner + ':aaaaaaaa-1111-2222-3333-444444444444';
   await assert.rejects(second.reserve(successor), /Another window/);
   assert.equal(second.ended(compactWindow), false);
+  const replacement = new CompactHost<CompactChild>(
+    successor.owner,
+    { find: () => null, withActivity: async () => null, readerWork: () => 'none', source: () => 'source' },
+    () => 0,
+    second,
+  );
+  const status = () =>
+    replacement.handle({ method: 'compact-status', params: { requestId: continuationPayload.requestId } });
+  assert.deepEqual(status(), { ...receipt.observation, servedByWindow: successor.owner });
   first.release();
   await vi.waitFor(() => assert.equal(second.ended(compactWindow), true));
   assert.equal(second.read(continuationPayload.requestId)?.observation.continuation?.state, 'waiting');
+  const projected = status();
   await second.reserve(successor);
-  assert.equal(second.read(continuationPayload.requestId)?.observation.continuation?.state, 'cancelled');
+  const settled = second.read(continuationPayload.requestId)!.observation;
+  assert.equal(settled.state, 'uncertain');
+  assert.match(settled.reason, /originating window ended/i);
+  assert.equal(settled.sequence, receipt.observation.sequence + 1);
+  assert.equal(settled.continuation?.state, 'cancelled');
+  assert.deepEqual(projected, { ...settled, servedByWindow: successor.owner });
+  assert.deepEqual(status(), projected);
   const corrupt = tempDir('continuation-corrupt-');
   fs.mkdirSync(path.join(corrupt, 'leases'));
   fs.writeFileSync(path.join(corrupt, 'leases', 'initial'), '');
@@ -1125,6 +1229,65 @@ test.each(['open', 'after read', 'unknown'] as const)(
   },
 );
 
+test('a successor settles a near-limit receipt, retains status, and later reclaims it', async () => {
+  const root = tempDir('continuation-store-');
+  const activation = 'b'.repeat(24);
+  const { store: captured, records } = memoryCompactionStore();
+  const { fixture } = compactHostFixture('codex', captured);
+  await admitContinuation(fixture);
+  const requestId = continuationPayload.requestId;
+  const pending = records.get(requestId)!;
+  const next = structuredClone(pending);
+  next.owner = activation;
+  next.binding.activation = activation;
+  next.observation.requestId = activation + ':aaaaaaaa-1111-2222-3333-444444444444';
+  pending.binding.authority = '';
+  pending.observation.reason = '';
+  pending.observation.continuation!.reason = '';
+  pending.binding.authority = 'x'.repeat(65536 - Buffer.byteLength(JSON.stringify(pending)));
+
+  let now = 1_800_000_000_000;
+  const first = new CompactStore(
+    root,
+    compactWindow,
+    () => now,
+    () => false,
+    1,
+  );
+  await first.reserve(pending);
+  assert.deepEqual(first.read(requestId), pending);
+  const second = new CompactStore(
+    root,
+    activation,
+    () => now,
+    (pid) => pid === 1,
+    2,
+  );
+  const replacement = new CompactHost<CompactChild>(
+    activation,
+    { find: () => null, withActivity: async () => null, readerWork: () => 'none', source: () => 'source' },
+    () => now,
+    second,
+  );
+  const status = () => replacement.handle({ method: 'compact-status', params: { requestId } });
+  const projected = status() as CompactObservation;
+  assert.equal(projected.state, 'uncertain');
+  assert.equal(projected.continuation?.state, 'cancelled');
+  await second.reserve(next);
+  assert.deepEqual(status(), projected);
+  assert.equal(second.read(requestId)?.terminalAt, now);
+  next.observation.sequence++;
+  await second.save(next);
+  assert.deepEqual(second.read(next.observation.requestId), next);
+
+  now += COMPACT_LIMITS.retentionMs;
+  next.observation.requestId = activation + ':bbbbbbbb-1111-2222-3333-444444444444';
+  await second.reserve(next);
+  const receipts = fs.readdirSync(root).filter((name) => name.endsWith('.json'));
+  assert.equal(receipts.length, 2);
+  assert.equal(second.read(requestId), null);
+});
+
 test('continuation storage opens replaced paths without blocking and refuses nonregular descriptors', () => {
   const method = declarationSource(fs.readFileSync(path.join(__dirname, 'compactstore.ts'), 'utf8'), 'readJson');
   const compiled = ts.transpileModule(`class Store { ${method} }`, {
@@ -1153,7 +1316,7 @@ test('continuation storage opens replaced paths without blocking and refuses non
       revisionOf,
       supportedFileIdentity,
     });
-    assert.throws(() => new Store().readJson('receipt.json'), /storage changed/);
+    assert.throws(() => new Store().readJson('receipt.json', 64 * 1024), /storage changed/);
     assert.equal(closed, true);
   }
 });

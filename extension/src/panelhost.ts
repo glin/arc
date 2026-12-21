@@ -2689,8 +2689,13 @@ export class PanelProvider implements vscode.Disposable {
   private waitingCompactionHandoffs?: Map<string, { session: string; canceled: boolean }>;
   private agentMessages = new Map<
     string,
-    { binding: AgentMessageBinding; sourceRefusal?: (facts: GuardedTargetFacts | null) => string | null }
+    {
+      binding: AgentMessageBinding;
+      sourceRefusal?: (facts: GuardedTargetFacts | null) => string | null;
+    }
   >();
+  private agentMessageSettlements?: Set<string>;
+  private readerQueueExitHolds?: Map<string, symbol>;
   private hostSaveGeneration = 0;
   // Queues restored from storage or paused while their session is outside repository
   // scope. Each gets one drain attempt after its row and handoff callback are available.
@@ -10012,7 +10017,7 @@ export class PanelProvider implements vscode.Disposable {
         return await this.queueAgentMessage(request, binding, live, true, snapshot, sourceRefusal);
       } finally {
         release();
-        this.flushAgentQueue(session);
+        if (binding.current()) this.flushAgentQueue(session);
       }
     }
     const state = this.stateFor(session);
@@ -10078,9 +10083,12 @@ export class PanelProvider implements vscode.Disposable {
     } finally {
       this.queueHandoffs.delete(id);
     }
-    this.pendingQueueDrains.add(session);
-    this.flushQueue(session);
-    void this.post({ type: 'usage', usage: this.usagePayload() });
+    const current = binding.current();
+    if (current) {
+      this.pendingQueueDrains.add(session);
+      this.flushQueue(session);
+      void this.post({ type: 'usage', usage: this.usagePayload() });
+    } else await this.recoverUnavailableAgentMessages(session);
     return {
       version: 1,
       status: 'queued',
@@ -10088,11 +10096,17 @@ export class PanelProvider implements vscode.Disposable {
       payloadSha256: payloadSha256(text),
       queuedSubmissionId: id,
       nativeTurnId: null,
-      reason: 'The message is queued. This confirms admission, not delivery.',
+      reason: current
+        ? 'The message is queued. This confirms admission, not delivery.'
+        : 'The original agent is no longer available. Arc kept the message for recovery.',
     };
   }
 
-  private recoverAgentMessage(session: string, id: string, reason: string): void {
+  private recoverAgentMessage(
+    session: string,
+    id: string,
+    reason = 'The original agent is no longer available.',
+  ): void {
     this.agentMessages.delete(id);
     this.queueHandoffs.delete(id);
     this.queues[session] = (this.queues[session] ?? []).map((entry) =>
@@ -10107,24 +10121,65 @@ export class PanelProvider implements vscode.Disposable {
     if (!(this.queues[session] ?? []).some(queueCanDrain)) this.pendingQueueDrains.delete(session);
   }
 
+  public async recoverUnavailableAgentMessages(session: string, exited = false): Promise<void> {
+    if (exited && this.queues[session]?.some((entry) => entry.origin !== 'agent')) {
+      (this.readerQueueExitHolds ??= new Map()).set(session, Symbol());
+      this.pendingQueueDrains.delete(session);
+    }
+    let unavailable = false;
+    let recovered = false;
+    for (const entry of this.queues[session] ?? []) {
+      if (
+        entry.origin !== 'agent' ||
+        entry.delivery.phase === 'recovery' ||
+        this.agentMessages.get(entry.id)?.binding.current()
+      )
+        continue;
+      unavailable = true;
+      if (entry.delivery.phase !== 'queued' || this.queueHandoffs.has(entry.id)) continue;
+      this.recoverAgentMessage(session, entry.id);
+      recovered = true;
+    }
+    if (unavailable) this.pendingQueueDrains.delete(session);
+    if (!recovered) return;
+    try {
+      await this.writeDrafts();
+    } catch {
+      // A saved agent message returns in recovery after reload.
+    }
+    void this.post({ type: 'usage', usage: this.usagePayload() });
+    this.flushAgentQueue(session);
+  }
+
   public flushAgentQueue(session: string): void {
     if (this.queues[session]?.find(queueEntryBlocksLater)?.origin === 'agent') this.flushQueue(session);
   }
 
   private async flushAgentMessage(session: string, next: QueuedSubmission): Promise<void> {
-    const { binding, sourceRefusal } = this.agentMessages.get(next.id) ?? {};
-    if (!binding?.current()) {
-      this.recoverAgentMessage(session, next.id, 'The original agent is no longer available.');
-      await this.writeDrafts();
-      this.flushQueue(session);
+    const message = this.agentMessages.get(next.id);
+    if (!message?.binding.current()) {
+      await this.recoverUnavailableAgentMessages(session);
       return;
     }
+    const { binding, sourceRefusal } = message;
+    const saveSettlement = async () => {
+      (this.agentMessageSettlements ??= new Set()).add(session);
+      this.pendingQueueDrains.delete(session);
+      await this.writeDrafts();
+    };
+    const drainNext = () => {
+      this.agentMessageSettlements?.delete(session);
+      this.flushQueue(session);
+    };
     const facts = this.guardedTargetFacts(session);
     const blocked = binding.refusal() ?? sourceRefusal?.(facts);
     if (blocked) {
       this.recoverAgentMessage(session, next.id, blocked);
-      await this.writeDrafts();
-      this.flushQueue(session);
+      try {
+        await saveSettlement();
+      } finally {
+        drainNext();
+      }
       return;
     }
     if (
@@ -10188,26 +10243,29 @@ export class PanelProvider implements vscode.Disposable {
           next,
         );
         this.agentMessages.delete(next.id);
-        if (!this.queues[session].length) this.pendingQueueDrains.delete(session);
       } else this.recoverAgentMessage(session, next.id, receipt.reason || 'Message delivery needs recovery.');
-      await this.writeDrafts();
+      await saveSettlement();
     } catch (error) {
       this.recoverAgentMessage(
         session,
         next.id,
         error instanceof Error ? error.message : 'Message delivery needs recovery.',
       );
-      await this.writeDrafts().catch(() => {});
+      await saveSettlement().catch(() => {});
     } finally {
-      release?.();
-      this.queueHandoffs.delete(next.id);
-      void this.post({ type: 'usage', usage: this.usagePayload() });
+      try {
+        release?.();
+        this.queueHandoffs.delete(next.id);
+        void this.post({ type: 'usage', usage: this.usagePayload() });
+      } finally {
+        drainNext();
+      }
     }
-    this.flushQueue(session);
   }
 
-  public flushQueue(session: string): void {
-    if (this.readerCompactions?.has(session)) return;
+  public flushQueue(session: string, resumeReader = false): void {
+    if (resumeReader) this.readerQueueExitHolds?.delete(session);
+    if (this.readerCompactions?.has(session) || this.agentMessageSettlements?.has(session)) return;
     // Drain the caller's session, independent of the session displayed in the prompt box.
     if (!this.repositoryScopeReady) {
       if (this.queues[session]?.length) {
@@ -10235,6 +10293,10 @@ export class PanelProvider implements vscode.Disposable {
     }
     if (next.origin === 'agent') {
       void this.flushAgentMessage(session, next).catch(() => {});
+      return;
+    }
+    if (this.readerQueueExitHolds?.has(session)) {
+      this.pendingQueueDrains.delete(session);
       return;
     }
     const rest = state.queued.filter((entry) => entry !== next);
@@ -10328,7 +10390,8 @@ export class PanelProvider implements vscode.Disposable {
         entry.id === next.id ? { ...entry, delivery: { phase: 'delivery', owner: state.sessionId } } : entry,
       );
     }
-    const attempted = this.queues[state.sessionId].find((entry) => entry.id === next.id) ?? next;
+    const attemptQueue = this.queues[state.sessionId];
+    const attempted = attemptQueue.find((entry) => entry.id === next.id) ?? next;
     const compaction = readerCompactSubmission(state.agent, text) && !carried.length && !assets.length;
     const waitingCompaction = compaction && compactSubmission(state.agent, text) ? { session, canceled: false } : null;
     if (waitingCompaction) (this.waitingCompactionHandoffs ??= new Map()).set(next.id, waitingCompaction);
@@ -10341,9 +10404,34 @@ export class PanelProvider implements vscode.Disposable {
       this.flushQueue(session);
     };
     void this.writeDrafts()
-      .then(() => {
+      .then(async () => {
         this.waitingCompactionHandoffs?.delete(next.id);
         if (waitingCompaction?.canceled) return withdraw();
+        if (this.readerQueueExitHolds?.has(session)) {
+          this.queueHandoffs.delete(next.id);
+          const waiting = new Map(state.queued.map((entry) => [entry.id, entry]));
+          const attemptedEntries = new Set(attemptQueue);
+          // A clear without a reset ID adds its barrier to later entries when its attempt starts.
+          const addedBarrier =
+            attempted.delivery.phase === 'reset-in-flight' && !('resetId' in next.delivery)
+              ? attempted.delivery.resetId
+              : undefined;
+          this.queues[session] = (this.queues[session] ?? []).map((entry) => {
+            const before = waiting.get(entry.id);
+            if (before && (entry.id === next.id || attemptedEntries.has(entry))) return before;
+            if (addedBarrier && entry.delivery.phase === 'queued' && entry.delivery.barrier === addedBarrier) {
+              return { ...entry, delivery: { ...entry.delivery, barrier: undefined } };
+            }
+            return entry;
+          });
+          // A replacement can resume while this save settles.
+          try {
+            await this.writeDrafts();
+          } catch {
+            // Reload can still recover the stored attempt.
+          }
+          return;
+        }
         if (!this.stateFor(state.sessionId)) {
           this.queueHandoffs.delete(next.id);
           this.pendingQueueDrains.add(state.sessionId);
@@ -11072,12 +11160,23 @@ export class PanelProvider implements vscode.Disposable {
 
   // A caller that already pruned the sent book against the current recorded prompts passes that book, so it is not pruned again.
   private writeDrafts(sentPrompts?: Record<string, string[]>): Promise<void> {
+    for (const session of this.readerQueueExitHolds?.keys() ?? []) {
+      if (!this.queues[session]?.some((entry) => entry.origin !== 'agent')) this.readerQueueExitHolds?.delete(session);
+    }
     this.saved.drafts = normalizeDrafts(this.drafts);
     this.saved.sentPrompts = sentPrompts ?? sentPromptsToSave(this.sentPrompts, this.promptsBySession);
     this.saved.assets = normalizePromptAssetBook(this.assets);
     this.saved.queues = normalizeQueuedSubmissions(this.queues);
     this.saved.draftCommentIds = normalizeDraftCommentIds(this.draftCommentIds);
     return this.persistHostState();
+  }
+
+  private async writeReaderQueue(session: string, drain = true): Promise<void> {
+    const exitHold = this.readerQueueExitHolds?.get(session);
+    await this.writeDrafts();
+    // A newer exit can pause the queue while this save is pending.
+    const resume = exitHold !== undefined && this.readerQueueExitHolds?.get(session) === exitHold;
+    if (resume || drain) this.flushQueue(session, resume);
   }
 
   // Route Send through the send-or-queue rules in `composerview.ts`.
@@ -11226,16 +11325,22 @@ export class PanelProvider implements vscode.Disposable {
         else delete this.assets[state.sessionId];
       }
       this.answerOpenAsks(state.sessionId, 'queue');
-      void this.writeDrafts().then(() => this.flushQueue(state.sessionId));
+      void this.writeReaderQueue(state.sessionId);
       void this.post({ type: 'usage', usage: this.usagePayload() });
       return;
     }
-    // A control turn cannot overlap the session's active turn. Classify it before the
-    // ordinary send decision because both supported agents accept a prompt while running.
+    // Compaction waits for the active turn and a waiting Codex reset. Classify it before Send
+    // because both agents accept a prompt during an active turn.
     const compaction = compactAction(
       state.agent,
       text,
-      state.running || state.clearing || this.queueHandoffInProgress(state),
+      state.running ||
+        state.clearing ||
+        this.queueHandoffInProgress(state) ||
+        (state.agent === 'codex' &&
+          state.queued.some(
+            (entry) => entry.origin !== 'agent' && entry.delivery?.phase === 'queued' && entry.delivery.resetId,
+          )),
     );
     if (compaction) {
       if (compaction === 'queue') {
@@ -11277,7 +11382,7 @@ export class PanelProvider implements vscode.Disposable {
           if (remaining.length) this.assets[state.sessionId] = remaining;
           else delete this.assets[state.sessionId];
         }
-        void this.writeDrafts();
+        void this.writeReaderQueue(state.sessionId, false);
         this.answerOpenAsks(state.sessionId, compaction);
         void this.post({ type: 'usage', usage: this.usagePayload() });
       } else {
@@ -11330,12 +11435,9 @@ export class PanelProvider implements vscode.Disposable {
           if (remaining.length) this.assets[state.sessionId] = remaining;
           else delete this.assets[state.sessionId];
         }
-        void this.writeDrafts();
+        void this.writeReaderQueue(state.sessionId, !state.running && !state.clearing);
         this.answerOpenAsks(state.sessionId, clear);
         void this.post({ type: 'usage', usage: this.usagePayload() });
-        if (!state.running && !state.clearing) {
-          this.flushQueue(state.sessionId);
-        }
       } else {
         this.holdDraft(state.sessionId, '');
         this.answerOpenAsks(state.sessionId, clear);
@@ -11381,7 +11483,12 @@ export class PanelProvider implements vscode.Disposable {
         if (remaining.length) this.assets[state.sessionId] = remaining;
         else delete this.assets[state.sessionId];
       }
-      void this.writeDrafts();
+      const drain =
+        !state.running &&
+        state.queued.length > 0 &&
+        !state.queued.some(queueEntryBlocksLater) &&
+        sendAction({ ...state, onScreen: text, queued: [] }) === 'send';
+      void this.writeReaderQueue(state.sessionId, drain);
       this.answerOpenAsks(state.sessionId, meant);
       void this.post({ type: 'usage', usage: this.usagePayload() });
       return;
@@ -11692,7 +11799,18 @@ export class PanelProvider implements vscode.Disposable {
     if (!state || !command) {
       return;
     }
-    if (compactAction(state.agent, command, state.running || this.queueHandoffInProgress(state)) === 'queue') {
+    if (
+      compactAction(
+        state.agent,
+        command,
+        state.running ||
+          this.queueHandoffInProgress(state) ||
+          (state.agent === 'codex' &&
+            state.queued.some(
+              (entry) => entry.origin !== 'agent' && entry.delivery?.phase === 'queued' && entry.delivery.resetId,
+            )),
+      ) === 'queue'
+    ) {
       // The context figure is separate from the box, so queuing its command leaves the
       // reader's draft exactly where it was.
       const queued = queueAfter(state.queued, crypto.randomUUID(), command, Date.now(), false, {
@@ -11707,7 +11825,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       this.onReaderDirected?.(state.sessionId);
       this.queues[state.sessionId] = queued;
-      void this.writeDrafts();
+      void this.writeReaderQueue(state.sessionId, false);
       void this.post({ type: 'usage', usage: this.usagePayload() });
       return;
     }
@@ -12055,8 +12173,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     if (!(this.queues[state.sessionId] ?? []).some(queueCanDrain)) this.pendingQueueDrains.delete(state.sessionId);
     this.onReaderUnsent?.(state.sessionId);
-    void this.writeDrafts().then(() => {
-      this.flushQueue(state.sessionId);
+    void this.writeReaderQueue(state.sessionId).then(() => {
       if (!this.attachmentStorageDir || !removed.assets.length) {
         return;
       }
@@ -12245,7 +12362,7 @@ export class PanelProvider implements vscode.Disposable {
       delete this.draftCommentIds[state.sessionId];
     }
     this.holdDraft(state.sessionId, wanted.text, false, currentRevision);
-    void this.writeDrafts().then(() => this.flushQueue(state.sessionId));
+    void this.writeReaderQueue(state.sessionId);
     // The browser accepted the prompt text before this composer update.
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
