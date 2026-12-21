@@ -337,6 +337,13 @@ export function sameDispatchLaunchKey(one: DispatchLaunchKey | undefined, two: D
 export interface DispatchReceiptScope {
   skip(launchId: string): boolean;
 }
+// The sessions that the records of one launch name, before any check of those records. A launch that never links names none.
+// `unsaved` is true when a verification can run now and no saved one is newer than the records.
+export interface DispatchStatedSessions {
+  requester: string | null;
+  child: string | null;
+  unsaved: boolean;
+}
 // The version of the key index file. It changes whenever a rule of `repositoryKeyRoot` or the entry format changes, so a
 // reader drops a file whose entries follow other rules.
 const KEY_INDEX_VERSION = 1;
@@ -731,6 +738,37 @@ export class DispatchReceipts {
       throw error;
     }
     return { launches: merged, added, written: true };
+  }
+  // Reads the sessions that a launch names without verifying its records. A verified link always names these sessions,
+  // because a record that fails verification gives no link. The producer writes each record once. Null stands for a launch
+  // whose records do not answer yet, so only `relationship` can classify it.
+  async statedSessions(id: string, signal?: AbortSignal): Promise<DispatchStatedSessions | null> {
+    const stat = (file: string) => fs.promises.lstat(file).catch(() => null);
+    const directory = path.join(this.root, id);
+    let changed = 0;
+    const record = async (name: string): Promise<unknown> => {
+      const file = path.join(directory, name);
+      const found = await fs.promises.lstat(file);
+      if (!found.isFile() || found.size > JSON_BYTES) throw new Error('The dispatch record is unavailable.');
+      changed = Math.max(changed, found.ctimeMs);
+      return JSON.parse(await fs.promises.readFile(file, { encoding: 'utf8', signal }));
+    };
+    try {
+      const launch = (await record('receipt.json')) as DispatchLaunch;
+      if (launch.transport !== 'standalone' || !launch.requester || !launch.standalone)
+        return { requester: null, child: null, unsaved: false };
+      const requester = launch.requester.id;
+      const child = ((await record('accepted.json')) as { sessionId?: unknown }).sessionId;
+      if (typeof requester !== 'string' || typeof child !== 'string') return null;
+      const saved = await stat(this.relationshipCacheFile(id));
+      const unsaved =
+        !(saved && saved.mtimeMs >= changed) &&
+        !!(await stat(path.join(directory, 'startup.json'))) &&
+        !!(await stat(launch.standalone.cwd));
+      return { requester, child, unsaved };
+    } catch {
+      return null;
+    }
   }
   // Callers publish completed verification separately from receipt discovery.
   checkpointRelationships(): void {

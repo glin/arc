@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { ARC_IDENTITY } from './identity';
+import { meterRead } from './readmeter';
 import { combineCacheExpirySummaries, combineCacheExpiryAmounts } from './cacheexpirysummary';
 import path from 'node:path';
-import { DispatchReceipts } from './dispatchreceipts';
+import { DISPATCH_ID, DispatchReceipts, type DispatchStatedSessions } from './dispatchreceipts';
 import { admittedDispatchReferences } from './turnrail';
 import { TOOL_KINDS, codexToolKind, toolKind, toolResultShare, type ToolResult } from './domain/tool-kinds';
 import { scanLinesIncremental } from './agentspend';
@@ -834,6 +836,48 @@ function costWindow(options: SessionCostOptions): { since: number | null; until:
   const until = windowTime(options.until, 'until');
   if (since !== null && until !== null && until < since) throw new Error('Until must be at or after since');
   return { since, until };
+}
+
+// The next JSON escape of a printable ASCII character at or after `from`, or -1. Such an escape hides its character from a
+// search of the raw bytes. Escapes of control characters, which terminal output often holds, do not count.
+function escapedAscii(bytes: Buffer, from: number): number {
+  for (let at = bytes.indexOf('\\u00', from); at >= 0; at = bytes.indexOf('\\u00', at + 1)) {
+    const digit = bytes[at + 4];
+    if (digit >= 0x32 && digit <= 0x37) return at;
+  }
+  return -1;
+}
+
+// The text that every accepted launch output in a Codex rollout holds.
+const CODEX_LAUNCH_OUTPUT = [`${ARC_IDENTITY.environmentPrefix}DISPATCH_SESSION=`, 'thread.started'];
+const CODEX_SEARCH_BYTES = 256 * 1024;
+const CODEX_SEARCH_OVERLAP = 64;
+
+// False when a complete read of the rollout finds no launch output. An unfinished read answers true, so the reference scan
+// that follows reports the failure.
+function* codexMayDispatch(file: string): CostSteps<boolean> {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.allocUnsafe(CODEX_SEARCH_OVERLAP + CODEX_SEARCH_BYTES);
+    let kept = 0;
+    for (let through = 0; through < size;) {
+      const read = meterRead(file, fs.readSync(fd, buffer, kept, CODEX_SEARCH_BYTES, null));
+      if (!read) return true;
+      through += read;
+      const text = buffer.subarray(0, kept + read);
+      if (CODEX_LAUNCH_OUTPUT.some((output) => text.includes(output)) || escapedAscii(text, 0) >= 0) return true;
+      kept = Math.min(CODEX_SEARCH_OVERLAP, text.length);
+      text.copy(buffer, 0, text.length - kept);
+      yield;
+    }
+    return false;
+  } catch {
+    return true;
+  } finally {
+    if (fd >= 0) fs.closeSync(fd);
+  }
 }
 
 export function sessionCostReport(file: string, options: SessionCostOptions = {}): SessionCostReport {
@@ -2699,6 +2743,27 @@ function* costSessionFiles(
   return sessions.sort((left, right) => right.mtimeMs - left.mtimeMs);
 }
 
+// The selected sessions and every session that a chain of `[parent, child]` edges reaches from them.
+function relatedSessions(
+  selected: ReadonlySet<string>,
+  edges: readonly (readonly [string | null, string | null])[],
+): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const [parent, child] of edges) {
+    if (parent === null || child === null) continue;
+    const held = children.get(parent);
+    if (held) held.push(child);
+    else children.set(parent, [child]);
+  }
+  const related = new Set(selected);
+  // The loop also visits the sessions that it adds.
+  for (const session of related) for (const child of children.get(session) ?? []) related.add(child);
+  return related;
+}
+
+// The launches whose identity records one discovery step reads together.
+const STATED_LAUNCH_BATCH = 64;
+
 function* sessionSourceSteps(
   file: string,
   roots: SessionRoots,
@@ -2808,10 +2873,18 @@ function* sessionSourceSteps(
   }
   const sources: SessionSource[] = [];
   const seen = new Set<string>();
+  // Transcripts share few folders, so each folder resolves once.
+  const folders = new Map<string, string>();
   const sourceKey = (file: string) => {
     let canonical = file;
     try {
-      canonical = fs.realpathSync(file);
+      const folder = path.dirname(file);
+      if (fs.lstatSync(file).isSymbolicLink()) canonical = fs.realpathSync(file);
+      else {
+        const real = folders.get(folder) ?? fs.realpathSync(folder);
+        folders.set(folder, real);
+        canonical = path.join(real, path.basename(file));
+      }
     } catch {
       /* Retain the supplied path when realpath resolution fails. */
     }
@@ -2903,6 +2976,7 @@ function* sessionSourceSteps(
         }
         throw error;
       };
+      if (!(yield* codexMayDispatch(source.file))) return [];
       const scan = yield* costRead(
         () => {
           try {
@@ -2960,12 +3034,54 @@ function* sessionSourceSteps(
   const receiptStore = new DispatchReceipts();
   let receiptRefusal: { error: unknown } | null = null;
   const receiptCompetition: { refusal: { error: unknown } | null } = { refusal: null };
+  // What each launch of the store names, read once for one discovery.
+  let statedLaunches: Map<string, DispatchStatedSessions> | null = null;
+  function* readStatedLaunches(): CostSteps<Map<string, DispatchStatedSessions>> {
+    if (statedLaunches) return statedLaunches;
+    const launches = new Map<string, DispatchStatedSessions>();
+    let ids: string[] = [];
+    try {
+      ids = fs.readdirSync(receiptStore.root).filter((name) => DISPATCH_ID.test(name));
+    } catch {
+      /* Without a listing, every launch gets a full read, which reports the refusal. */
+    }
+    for (let index = 0; index < ids.length; index += STATED_LAUNCH_BATCH) {
+      const batch = ids.slice(index, index + STATED_LAUNCH_BATCH);
+      const stated = yield* costRead(
+        // The synchronous reader verifies every launch, because its reads cannot overlap.
+        () => [],
+        () => Promise.all(batch.map((id) => receiptStore.statedSessions(id, signal))),
+      );
+      stated.forEach((launch, position) => {
+        if (launch) launches.set(batch[position], launch);
+      });
+    }
+    return (statedLaunches = launches);
+  }
+  // Verifies the launches that name a `related` session, and the launches whose records do not answer. A launch that names
+  // only other sessions holds no claim on this bill. Its first verification still runs once, because the saved result keeps
+  // its link after its working folder is removed.
   function* receiptReferencesFor(
     scoped: import('./transcript').SessionFile[],
+    related: ReadonlySet<string>,
   ): CostSteps<{ references: import('./transcript').ClaudeChildSessionReference[]; unopened: boolean }> {
     const references: import('./transcript').ClaudeChildSessionReference[] = [];
     let unopened = false;
-    const steps = receiptStore.relationships(scoped, signal);
+    const stated = yield* readStatedLaunches();
+    const known = new Set(scoped.map((entry) => entry.sessionId));
+    const unrelated = (id: string) => {
+      const launch = stated.get(id);
+      return !!launch && ![launch.requester, launch.child].some((session) => session !== null && related.has(session));
+    };
+    const skip = (id: string) => {
+      const launch = stated.get(id);
+      if (!launch || !unrelated(id)) return false;
+      const { requester, child } = launch;
+      if (!launch.unsaved || !known.has(requester!) || !known.has(child!)) return true;
+      launch.unsaved = false;
+      return false;
+    };
+    const steps = receiptStore.relationships(scoped, signal, undefined, true, { skip });
     try {
       for (;;) {
         signal?.throwIfAborted();
@@ -2975,7 +3091,7 @@ function* sessionSourceSteps(
           references.push(next.value.reference);
           receiptStore.checkpointRelationships();
         }
-        if (next.value.refusal) {
+        if (next.value.refusal && !('launchId' in next.value.refusal && unrelated(next.value.refusal.launchId))) {
           receiptRefusal ??= next.value.refusal;
           if ('launchId' in next.value.refusal || next.value.refusal.storeOpened)
             receiptCompetition.refusal ??= next.value.refusal;
@@ -3118,9 +3234,9 @@ function* sessionSourceSteps(
         if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
       }
     }
-    let receiptResult = yield* receiptReferencesFor(scoped);
-    let receiptReferences = receiptResult.references;
     const selected = new Set(sources.map((source) => source.sessionId));
+    let receiptResult = yield* receiptReferencesFor(scoped, selected);
+    let receiptReferences = receiptResult.references;
     const touchesSelected = (reference: import('./transcript').ClaudeChildSessionReference) =>
       selected.has(reference.parentSessionId) || selected.has(reference.sessionId);
     const knownTouch = receiptReferences.some(touchesSelected);
@@ -3164,7 +3280,7 @@ function* sessionSourceSteps(
         }
       }
     }
-    receiptResult = yield* receiptReferencesFor(scoped);
+    receiptResult = yield* receiptReferencesFor(scoped, selected);
     receiptReferences = receiptResult.references;
     const touches = receiptReferences.some(touchesSelected);
     if (knownTouch || touches) requireCompetition();
@@ -3189,6 +3305,23 @@ function* sessionSourceSteps(
       );
     }
     const native = nativeCodexParents();
+    const claims = resolveClaudeDispatchReferences(competing, scoped);
+    const edges = [
+      ...[...(yield* readStatedLaunches()).values()].map((launch) => [launch.requester, launch.child] as const),
+      ...[...nativeClaude, ...claims].map((edge) => [edge.parentSessionId, edge.sessionId] as const),
+      ...native.map((edge) => [edge.parentThreadId, edge.threadId] as const),
+    ];
+    // A launch that a read verifies can add a session, whose own launches then need verification.
+    for (let verified: ReadonlySet<string> = selected; ;) {
+      const related = relatedSessions(verified, [
+        ...edges,
+        ...receiptReferences.map((edge) => [edge.parentSessionId, edge.sessionId] as const),
+      ]);
+      if (related.size === verified.size) break;
+      receiptReferences = (yield* receiptReferencesFor(scoped, related)).references;
+      requireCompetition();
+      verified = related;
+    }
     receiptParents = new Map();
     const evidence = resolveClaudeDispatchReferences([...receiptReferences, ...competing], scoped);
     for (const reference of admittedDispatchReferences(evidence, nativeClaude, native)) {

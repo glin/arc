@@ -1584,6 +1584,197 @@ function write(file: string, records: object[]): string {
   return file;
 }
 
+// The synchronous report verifies every launch, so it is the reference for the launches that the cooperative report skips.
+async function sameSources(file: string, roots: { projects: string; codexSessions: string }): Promise<string[]> {
+  const cooperative = await sessionSourcesAsync(file, roots);
+  assert.deepEqual(cooperative, sessionSources(file, roots));
+  return cooperative.map((source) => source.sessionId);
+}
+
+test('cooperative receipt discovery verifies only related launches and keeps every competing claim', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  const session = (letter: string) => fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`);
+  const [found, foreign, other] = [session('d'), session('e'), session('f')];
+  fx.launch(fx.parent, fx.child);
+  // Only the child transcript names this session, and no receipt links it to the tree.
+  const claim = claudeDispatchTranscript(
+    'python dispatch.py --arc-dispatch',
+    `ARC_DISPATCH_SESSION={"agent":"claude","session_id":"${found.sessionId}"}`,
+  );
+  fs.appendFileSync(fx.child.file, claim.map((row) => JSON.stringify(row) + '\n').join(''));
+  const unrelated = fx.launch(foreign, other);
+  assert.deepEqual(await sameSources(fx.parent.file, roots), [
+    fx.parent.sessionId,
+    fx.child.sessionId,
+    found.sessionId,
+  ]);
+  const saved = path.join(fx.home, 'cache', 'dispatch-relationships', `${unrelated.launchId}.json`);
+  assert.ok(fs.existsSync(saved));
+
+  const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+  const nativeOpen = nativeFs.openSync;
+  const startup = path.join(fx.receipts.root, unrelated.launchId, 'startup.json');
+  let opened = 0;
+  const open = vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+    if (String(file) === startup) opened++;
+    return nativeOpen(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await sessionSourcesAsync(fx.parent.file, roots);
+    assert.equal(opened, 0, 'The report verified a launch between two unrelated sessions again');
+  } finally {
+    open.mockRestore();
+    syncBuiltinESMExports();
+  }
+  // A second parent claims the session that only the transcript of the child revealed.
+  fx.launch(foreign, found);
+  assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId, fx.child.sessionId]);
+});
+
+test('a cooperative report saves the first verification of an unrelated launch', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  const [requester, target] = ['d', 'e'].map((letter) =>
+    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+  );
+  const folder = directory();
+  fx.launch(requester, target, true, true, 0, folder);
+  await sessionSourcesAsync(fx.parent.file, roots);
+  fs.rmdirSync(folder);
+  assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
+});
+
+test('a cooperative report verifies an unrelated launch again after its records change', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  const [requester, target] = ['d', 'e'].map((letter) =>
+    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+  );
+  const folder = directory();
+  const { launchId } = fx.launch(requester, target, true, true, 0, folder);
+  await sessionSourcesAsync(fx.parent.file, roots);
+  // A restore rewrites file times, and the saved verification covers the earlier times.
+  const saved = path.join(fx.home, 'cache', 'dispatch-relationships', `${launchId}.json`);
+  fs.utimesSync(saved, new Date(0), new Date(0));
+  fs.utimesSync(path.join(fx.receipts.root, launchId, 'receipt.json'), new Date(0), new Date(0));
+  await sessionSourcesAsync(fx.parent.file, roots);
+  fs.rmdirSync(folder);
+  assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
+});
+
+test('a cooperative report sees a competing launch that is accepted after the identity read', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  const pending = fx.launch(fx.grandchild, fx.child, true, false);
+  assert.equal((await sessionSourcesAsync(fx.parent.file, roots)).length, 2);
+  const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+  const nativeDirectory = nativeFs.opendirSync;
+  let accepted = false;
+  const enumerate = vi.spyOn(nativeFs, 'opendirSync').mockImplementation((file, ...args) => {
+    if (String(file) === fx.receipts.root && !accepted) {
+      accepted = true;
+      fx.accept(pending.launchId);
+    }
+    return Reflect.apply(nativeDirectory, nativeFs, [file, ...args]);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await sessionSourcesAsync(fx.parent.file, roots)).length, 1);
+    assert.equal(accepted, true);
+  } finally {
+    enumerate.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a cooperative report does not load an oversized launch record', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const { launchId } = fx.launch();
+  const { receipts } = fx;
+  assert.deepEqual(await receipts.statedSessions(launchId), {
+    requester: fx.parent.sessionId,
+    child: fx.child.sessionId,
+    unsaved: true,
+  });
+  const file = path.join(fx.receipts.root, launchId, 'accepted.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8') + ' '.repeat(64 * 1024));
+  assert.equal(await receipts.statedSessions(launchId), null);
+});
+
+test.each(['plain', 'escaped', 'split'] as const)(
+  'receipt competition finds %s launch output in a Codex rollout',
+  async (form) => {
+    const fx = competingCostFixture('codex');
+    const text = fs.readFileSync(fx.competitor, 'utf8');
+    const marker = text.indexOf('ARC_DISPATCH_SESSION=');
+    assert.ok(marker > 0);
+    if (form === 'escaped')
+      fs.writeFileSync(fx.competitor, text.replace('ARC_DISPATCH_SESSION=', '\\u0041RC_DISPATCH_SESSION='));
+    if (form === 'split') {
+      // The padding row puts the marker across the end of the first 256 KiB read.
+      const row = text.lastIndexOf('\n', marker) + 1;
+      const empty = JSON.stringify({ type: 'ignored', padding: '' }).length + 1;
+      const padding = 'x'.repeat(256 * 1024 - 8 - marker - empty);
+      fs.writeFileSync(
+        fx.competitor,
+        text.slice(0, row) + JSON.stringify({ type: 'ignored', padding }) + '\n' + text.slice(row),
+      );
+      assert.equal(fs.readFileSync(fx.competitor, 'utf8').indexOf('ARC_DISPATCH_SESSION='), 256 * 1024 - 8);
+    }
+    assert.deepEqual((await sessionCostReportAsync(fx.parent.file, fx.options)).children, []);
+    fs.writeFileSync(fx.competitor, text.replace('ARC_DISPATCH_SESSION=', 'NO_DISPATCH_SESSION='));
+    assert.equal((await sessionCostReportAsync(fx.parent.file, fx.options)).children.length, 1);
+  },
+);
+
+test('receipt competition finds a native Codex launch in a Codex rollout', async () => {
+  const fx = competingCostFixture('codex', 'codex');
+  const text = fs.readFileSync(fx.competitor, 'utf8');
+  const marker = JSON.stringify(`ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${fx.child.sessionId}"}`);
+  const started = JSON.stringify(JSON.stringify({ type: 'thread.started', thread_id: fx.child.sessionId }));
+  assert.ok(text.includes(marker));
+  fs.writeFileSync(
+    fx.competitor,
+    text.replace(marker, started).replace('python dispatch.py --arc-dispatch', 'codex exec --json review'),
+  );
+  assert.deepEqual((await sessionCostReportAsync(fx.parent.file, fx.options)).children, []);
+});
+
+test('an unreadable launch between unrelated sessions does not refuse a cooperative report', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const options = { roots: { projects: fx.projects, codexSessions: fx.codexSessions } };
+  const [requester, target] = ['d', 'e'].map((letter) =>
+    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+  );
+  fx.launch();
+  const unrelated = fx.launch(requester, target);
+  const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+  const nativeOpen = nativeFs.openSync;
+  const startup = path.join(fx.receipts.root, unrelated.launchId, 'startup.json');
+  const open = vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+    if (String(file) === startup) throw Object.assign(new Error('The launch is unavailable.'), { code: 'EACCES' });
+    return nativeOpen(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await sessionCostReportAsync(fx.parent.file, options)).children.length, 1);
+    assert.throws(() => sessionCostReport(fx.parent.file, options), { code: 'EACCES' });
+  } finally {
+    open.mockRestore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await sessionCostReportAsync(requester.file, options)).children.length, 1);
+});
+
 test('per-pass pricing applies a recorded response cost once across two bands', () => {
   const file = write(
     path.join(directory(), 'recorded.jsonl'),
