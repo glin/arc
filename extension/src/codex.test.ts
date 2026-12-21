@@ -724,15 +724,28 @@ test('Codex active context explains pending tools and unmeasured results until a
     assert.ok(restored?.kind === 'codex-retained-context');
     assert.equal(restored.used, 10_150);
     assert.ok(restored.categories.some((row) => row.name === 'Tool calls'));
-    for (const invalid of [
+    records.push({ type: 'response_item', payload: { type: 'configuration_update' } });
+    const updated = structuredClone(next);
+    updated.payload.info.last_token_usage.input_tokens += 50;
+    records.push(updated);
+    const measuredAfterUpdate = await read();
+    assert.ok(measuredAfterUpdate?.kind === 'codex-retained-context');
+    assert.equal(measuredAfterUpdate.used, 10_200);
+    for (const trailing of [
       { type: 'response_item', payload: { type: 'function_call_output', call_id: 'orphan', output: 'result' } },
       { type: 'response_item', payload: { type: 'configuration_update' } },
       { type: 'response_item', payload: { type: 'message', role: 'user', content: [null] } },
       { type: 'turn_context', payload: { model: 'different' } },
       { type: 'session_meta', payload: { id: 'foreign' } },
       { type: 'event_msg', payload: { type: 'thread_rolled_back' } },
-    ])
-      assert.equal(inspectCodexContext([...records, invalid], 's1'), null);
+    ]) {
+      assert.deepEqual(
+        inspectCodexContext([...records, trailing], 's1'),
+        trailing.payload.type === 'configuration_update'
+          ? { kind: 'codex-context-unavailable', session: 's1', model: 'gpt-6.1-sol', reason: 'awaiting-measurement' }
+          : null,
+      );
+    }
   }
 });
 

@@ -52,7 +52,6 @@ export function inspectCodexContext(records: readonly unknown[], session: string
   let measured = false;
   let measurementModel = '';
   let unmeasuredInput = false;
-  let incomplete = false;
   let compacted = false;
   let signature = '';
   let basis: CodexContextEstimate['basis'] = 'request';
@@ -116,7 +115,6 @@ export function inspectCodexContext(records: readonly unknown[], session: string
       used = null;
       measured = false;
       unmeasuredInput = false;
-      incomplete = false;
       compacted = true;
       signature = '';
       const settings = object(object(payload.resume_metadata)?.previous_turn_settings);
@@ -141,7 +139,6 @@ export function inspectCodexContext(records: readonly unknown[], session: string
         measured = false;
         unmeasuredInput = true;
       }
-      if (payload.type === 'configuration_update') incomplete = true;
     } else if (record.type === 'event_msg') {
       if (payload.type === 'thread_rolled_back') return null;
       if (payload.type === 'turn_aborted') abortedThrough = items.length;
@@ -196,7 +193,7 @@ export function inspectCodexContext(records: readonly unknown[], session: string
       return null;
     }
   }
-  if (incomplete || used === null || capacity === null || !model || !contextNumber(used)) return null;
+  if (used === null || capacity === null || !model || !contextNumber(used)) return null;
   const tokens = new Map<string, number>();
   const text = (name: string, value: string) => {
     tokens.set(name, (tokens.get(name) ?? 0) + estimateTextTokens(value));
