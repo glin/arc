@@ -1,4 +1,5 @@
 import type { CacheLifetime, TurnUsage, UsageContextBand, UsageInferenceClass } from './transcript';
+import { compareVersion, parseVersion } from './domain/version';
 
 export { formatCost } from './view/cost.ts';
 
@@ -615,6 +616,15 @@ export interface ModelPricingResolution {
 const BEDROCK_MODEL = /^(?:([^.]+)\.)?openai\.(.+)$/;
 
 // https://code.claude.com/docs/en/prompt-caching#changing-effort-level
+// Bedrock keeps the cache after an effort change only from this Claude Code version.
+// A missing or malformed version establishes no retention.
+const BEDROCK_EFFORT_CACHE_FLOOR = parseVersion('2.1.347')!;
+
+function bedrockEffortKeepsCache(claudeCodeVersion: string | null): boolean {
+  const version = claudeCodeVersion === null ? null : parseVersion(claudeCodeVersion);
+  return version !== null && compareVersion(version, BEDROCK_EFFORT_CACHE_FLOOR) >= 0;
+}
+
 // Google Cloud, the apps gateway, HIPAA, and disabled experimental betas have no separate recorded signal.
 // Those undetectable routes retain the direct-model policy here.
 export function effortChangeKeepsCache(
@@ -622,8 +632,10 @@ export function effortChangeKeepsCache(
   provider: string | null,
   inferenceClass: UsageInferenceClass = null,
   bedrock = false,
+  claudeCodeVersion: string | null = null,
 ): boolean {
-  if (!model || provider !== null || bedrock || inferenceClass === 'bedrock-regional') return false;
+  if (!model || provider !== null) return false;
+  if ((bedrock || inferenceClass === 'bedrock-regional') && !bedrockEffortKeepsCache(claudeCodeVersion)) return false;
   const identity = modelForRate(model);
   const policy = MODEL_DEFINITIONS.find((row) => row.pattern.test(identity))?.effortChangeKeepsCache;
   return policy === true || (policy instanceof RegExp && policy.test(identity));

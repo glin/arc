@@ -3090,13 +3090,25 @@ test('effort cache policy distinguishes exact Claude models and detectable Bedro
       assert.equal(effortChangeKeepsCache(identity, null), keeps, identity);
       assert.equal(effortChangeKeepsCache(identity, null, 'bedrock-regional'), false);
       assert.equal(effortChangeKeepsCache(identity, null, null, true), false);
+      for (const [version, kept] of [
+        ['2.1.347', keeps],
+        ['2.2.0', keeps],
+        ['2.1.346', false],
+        ['2.1.99', false],
+        ['latest', false],
+      ] as const) {
+        assert.equal(effortChangeKeepsCache(identity, null, null, true, version), kept, `${identity} ${version}`);
+        assert.equal(effortChangeKeepsCache(identity, null, 'bedrock-regional', true, version), kept);
+        assert.equal(effortChangeKeepsCache(identity, null, null, false, version), keeps);
+      }
       if (model === 'fable-5-1' || model === 'mythos-5-1')
         assert.deepEqual(rateFor(identity), { input: 10, cacheRead: 0.25, output: 50 });
     }
   }
   assert.equal(effortChangeKeepsCache('gpt-5.6', null), false);
-  for (const model of ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])
-    assert.equal(effortChangeKeepsCache(model, 'amazon-bedrock'), false, model);
+  for (const provider of ['amazon-bedrock', 'amazon-bedrock-runtime'])
+    for (const model of ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'openai.gpt-6.2-astra'])
+      assert.equal(effortChangeKeepsCache(model, provider, null, false, '2.1.347'), false, model);
 });
 
 test('a cold Claude compaction writes the measured shared prefix without reading the expired cache', () => {

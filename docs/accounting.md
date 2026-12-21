@@ -40,7 +40,7 @@ Exported sessions carry no tool results, so an exported popover has no Tools tab
 
 ## Context evidence
 
-Context describes one request's retained input, not lifetime token volume. Preserve `contextRequest` separately from turn totals and end time. It carries the context-setting request's clock, cache lifetime, pricing identity, cached-read fact, output, and Claude effort and Bedrock identity. Claude uses the final executor pass. Earlier pass output already belongs to that pass's input. Tool results and synthetic responses can advance a turn's end without another request.
+Context describes one request's retained input, not lifetime token volume. Preserve `contextRequest` separately from turn totals and end time. It carries the context-setting request's clock, cache lifetime, pricing identity, cached-read fact, output, Claude effort, Bedrock identity, and Claude Code version. Claude uses the final executor pass. Earlier pass output already belongs to that pass's input. Tool results and synthetic responses can advance a turn's end without another request.
 
 The recorded context window takes precedence over model metadata. A newer compaction with unknown replacement context removes current context rather than reusing an older level. A later measurement restores it. Next-turn pricing requires a finished successful request or usable replacement context from a newer compaction. Open requests leave later tool input unmeasured. Add only the context-setting request's output when pricing the next request.
 

@@ -1798,6 +1798,7 @@ test('derived cache round trips a regional Bedrock request', () => {
             inferenceClass: 'bedrock-regional',
             bedrock: true,
             effort: 'high',
+            claudeCodeVersion: '2.1.347',
           },
           usageParts: [
             {
@@ -1817,6 +1818,17 @@ test('derived cache round trips a regional Bedrock request', () => {
   };
   saveClaudeCache(file, [['/session.jsonl', bedrock]]);
   assert.deepEqual(loadClaudeCache(file).titles.get('/session.jsonl'), bedrock);
+  for (const [version, kept] of [
+    [null, true],
+    [undefined, true],
+    ['', false],
+    [347, false],
+  ] as const) {
+    const entry = structuredClone(bedrock);
+    Object.assign(entry.stats!.turns[0].contextRequest!, { claudeCodeVersion: version });
+    saveClaudeCache(file, [['/session.jsonl', entry]]);
+    assert.equal(loadClaudeCache(file).titles.has('/session.jsonl'), kept, String(version));
+  }
 });
 
 // Unsupported cache versions must not supply stored Bedrock pricing.

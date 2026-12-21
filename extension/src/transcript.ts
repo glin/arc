@@ -487,6 +487,8 @@ export interface ContextRequest {
   effort?: string | null;
   // Bedrock message identity is independent of its regional pricing multiplier.
   bedrock?: boolean;
+  // The Claude Code version that recorded this request. Older saved contexts leave it unknown.
+  claudeCodeVersion?: string | null;
   // When that request was recorded. The turn's own end moves with a tool result, an
   // interruption and a background notification, so it dates the turn and not this request.
   at: number;
@@ -12695,6 +12697,7 @@ function reduceClaudeSessionLine(
     cur.contextRequest = {
       effort: usageEvent.effort,
       bedrock: typeof message.id === 'string' && message.id.startsWith(BEDROCK_MESSAGE_PREFIX),
+      claudeCodeVersion: typeof o.version === 'string' && o.version ? o.version : null,
       at: stamp(o.timestamp),
       lifetime: wrote ?? state.lastLifetime,
       inferenceClass: usageEvent.inferenceClass,

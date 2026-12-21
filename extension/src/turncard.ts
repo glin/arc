@@ -5806,6 +5806,7 @@ export function currentContextOf(
 export interface NextTurnBasis {
   effort?: string | null;
   bedrock?: boolean;
+  claudeCodeVersion?: string | null;
   tokens: number;
   outputTokens: number;
   window: number | null;
@@ -5856,6 +5857,7 @@ export function nextTurnBasisOf(
     outputTokens: compacted ? 0 : (request?.outputTokens ?? 0),
     effort: request?.effort ?? null,
     bedrock: request?.bedrock ?? false,
+    claudeCodeVersion: request?.claudeCodeVersion ?? null,
     window,
     model,
     provider: newest.provider ?? null,

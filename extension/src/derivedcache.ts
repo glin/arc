@@ -1243,6 +1243,9 @@ function contextRequest(value: unknown): boolean {
       finite(value.at) &&
       (value.effort === undefined || value.effort === null || nonEmptyText(value.effort)) &&
       (value.bedrock === undefined || typeof value.bedrock === 'boolean') &&
+      (value.claudeCodeVersion === undefined ||
+        value.claudeCodeVersion === null ||
+        nonEmptyText(value.claudeCodeVersion)) &&
       (value.lifetime === null || isCacheLifetime(value.lifetime)) &&
       (value.inferenceClass === null ||
         value.inferenceClass === 'in-region' ||

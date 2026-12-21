@@ -9091,6 +9091,50 @@ test('parsed Claude effort commands preserve the priced request and both Bedrock
   }
 });
 
+test('an effort pick on Bedrock stays warm from Claude Code 2.1.347 when the model keeps its cache', () => {
+  const figureOf = (profile: string, model: string, version?: unknown) => {
+    const reducer = createClaudeSessionReducer('bedrock-effort');
+    for (const record of [
+      { type: 'attachment', attachment: { type: 'model', identity: { modelId: profile + model } } },
+      { type: 'user', timestamp: new Date(AT).toISOString(), message: { role: 'user', content: 'Continue' } },
+      {
+        type: 'assistant',
+        timestamp: new Date(AT + 1000).toISOString(),
+        effort: 'high',
+        version,
+        message: {
+          id: 'msg_bdrk_effort',
+          role: 'assistant',
+          model,
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Finished' }],
+          usage: {
+            input_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 620000,
+            cache_creation: { ephemeral_1h_input_tokens: 620000 },
+            output_tokens: 0,
+          },
+        },
+      },
+    ])
+      reducer.pushLine(JSON.stringify(record));
+    const basis = nextTurnBasisOf(reducer.read().turns[0], null)!;
+    return composerView(composerState({ model: '', effort: '', ran: { model, effort: 'low' }, nextTurn: basis }))
+      ?.nextTurn;
+  };
+  for (const profile of ['us.anthropic.', 'global.anthropic.']) {
+    for (const version of ['2.1.347', '2.1.1000', '2.2.0', '3.0.0'])
+      assert.ok(figureOf(profile, 'claude-opus-5-5', version)?.warm, `${profile} ${version}`);
+    for (const version of ['2.1.346', '2.1.99', '1.9.999', '2.1.347-rc.1', 'latest', '', 2, null, undefined]) {
+      const figure = figureOf(profile, 'claude-opus-5-5', version);
+      assert.ok(figure?.cold, `${profile} ${version}`);
+      assert.equal(figure.warm, null, `${profile} ${version}`);
+    }
+    assert.equal(figureOf(profile, 'claude-opus-5', '2.1.347')?.warm, null, 'Opus 5 rebuilds its cache on every route');
+  }
+});
+
 test('reset retains agent messages on the original session while reader entries follow the successor', () => {
   const agent = { ...queued('  literal message  '), id: 'agent-message', origin: 'agent' as const };
   const reader = queued('reader message');

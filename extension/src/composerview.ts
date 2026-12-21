@@ -2309,7 +2309,7 @@ export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn |
     if (
       effort &&
       effort !== basis.effort &&
-      !effortChangeKeepsCache(basis.model, basis.provider, basis.inferenceClass, basis.bedrock)
+      !effortChangeKeepsCache(basis.model, basis.provider, basis.inferenceClass, basis.bedrock, basis.claudeCodeVersion)
     ) {
       return { basis: { ...basis, readBack: false }, coldOnly: 'effort-change' };
     }
