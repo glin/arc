@@ -9061,6 +9061,7 @@ export class PanelProvider implements vscode.Disposable {
     text: string,
     assets: StoredPromptAsset[] = [],
     byAgent?: true,
+    attachmentOnly?: true,
   ): number {
     // Classify the new prompt against existing activity before replacing it.
     const inFlight = this.live[state.sessionId] ?? [];
@@ -9090,6 +9091,7 @@ export class PanelProvider implements vscode.Disposable {
       failed: false,
       reason: '',
       ...(byAgent && { byAgent }),
+      ...(attachmentOnly && { attachmentOnly }),
     };
     const replaced = inFlight.find((press) => press.kind === kind);
     if (
@@ -11558,8 +11560,9 @@ export class PanelProvider implements vscode.Disposable {
       this.assetIdsInHandoff.add(asset.id);
     }
     // Live cards use the assembled prompt, including comment-only and attachment-only submissions.
-    const display = going.text || `Attached: ${going.assets.map((asset) => asset.name).join(', ')}`;
-    const pressed = this.noteLive(state, 'prompt', display, carriedAssets);
+    const attachmentOnly = going.assets.length > 0 && !going.text.trim() ? true : undefined;
+    const display = attachmentOnly ? `Attached: ${going.assets.map((asset) => asset.name).join(', ')}` : going.text;
+    const pressed = this.noteLive(state, 'prompt', display, carriedAssets, undefined, attachmentOnly);
     if (this.promptOriginHost) {
       this.livePressHosts.set(state.sessionId + '\0' + pressed, this.promptOriginHost);
     }

@@ -1306,6 +1306,25 @@ function typedMidTurn(text: string, second: number) {
   return queued({ commandMode: 'prompt', origin: { kind: 'human' }, prompt: [{ type: 'text', text }] }, second);
 }
 
+const IMAGE_BLOCK = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+const documentBlock = (title?: string) => ({
+  type: 'document',
+  source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' },
+  ...(title === undefined ? {} : { title }),
+});
+// The record Claude Code writes for a prompt that holds attachments and no words.
+function attachmentPrompt(blocks: object[], second: number, extra: Record<string, unknown> = {}) {
+  return {
+    ...userPrompt('', second, { origin: { kind: 'human' }, promptSource: 'sdk', ...extra }),
+    message: { role: 'user', content: blocks },
+  };
+}
+// The hidden record Claude Code writes after an image prompt, which names the image's source file.
+const imageCompanion = (second: number) =>
+  userPrompt('[Image: source: /tmp/pasted.png]', second, { isMeta: true, turnCompanion: true });
+const queuedAttachment = (second: number, blocks: object[] = [IMAGE_BLOCK]) =>
+  queued({ commandMode: 'prompt', origin: { kind: 'human' }, prompt: blocks }, second);
+
 function writeTranscript(lines: object[]): string {
   const dir = tempDir('tl-');
   const file = path.join(dir, 'sess.jsonl');
@@ -11603,6 +11622,133 @@ function manualCompactRecords(reverse = false): object[] {
     userPrompt('<local-command-stdout>Compacted</local-command-stdout>', 14.099, { parentUuid: 'compact-wrapped' }),
   ];
 }
+
+test('an image sent without words opens its own turn in every reader', () => {
+  const usage = { input_tokens: 100, output_tokens: 5 };
+  const records = [
+    userPrompt('start the parser work', 0),
+    assistantText('Parser started.', 1, usage, undefined, 'end_turn'),
+    attachmentPrompt([IMAGE_BLOCK], 2),
+    imageCompanion(2),
+    assistantText('**The image** shows a table.', 3, { input_tokens: 300, output_tokens: 7 }, undefined, 'end_turn'),
+  ];
+  const read = localAnswerStatuses(records, AFTER_COMMAND, true);
+  assert.deepEqual(
+    read.turns.map((turn) => [turn.prompt, turn.summary, turn.usage.input, turn.usage.output]),
+    [
+      ['start the parser work', 'Parser started.', 100, 5],
+      ['Attached: image', '**The image** shows a table.', 300, 7],
+    ],
+  );
+  assert.deepEqual(read.turns[1].promptParts, [
+    { text: 'Attached: image', attachmentOnly: true, at: ms(2), stepsBefore: 0 },
+  ]);
+  assert.equal(read.count, 2);
+  assert.deepEqual(read.starts, [ms(2), ms(2), ms(2)]);
+  const file = writeTranscript(records);
+  assert.deepEqual(readSessionTurnStarts(file).starts, [ms(0), ms(2)]);
+  const index = createClaudeUsageLineReducer();
+  const events = records.flatMap((record) => index.pushLine(JSON.stringify(record)));
+  assert.equal(index.snapshot().visibleTurns, 2);
+  assert.equal(
+    events.reduce((sum, event) => sum + event.usage.input, 0),
+    read.turns.reduce((sum, turn) => sum + turn.usage.input, 0),
+    'the turns and the session count different input',
+  );
+});
+
+test('an attachment-only prompt names its files, then counts its images', () => {
+  for (const [blocks, label] of [
+    [[IMAGE_BLOCK, IMAGE_BLOCK], 'Attached: 2 images'],
+    [[documentBlock('notes.pdf')], 'Attached: notes.pdf'],
+    [[documentBlock()], 'Attached: file'],
+    [[documentBlock(' ')], 'Attached: file'],
+    [[IMAGE_BLOCK, documentBlock('notes.pdf')], 'Attached: notes.pdf, image'],
+  ] as const) {
+    for (const captureSessionText of [false, true]) {
+      const file = writeTranscript([attachmentPrompt([...blocks], 0), assistantAnswer('Seen.', 1)]);
+      assert.deepEqual(
+        readSession(file, 'sess', { captureSessionText }).turns.map((turn) => turn.prompt),
+        [label],
+      );
+    }
+  }
+});
+
+test('hidden, returned, scheduled and interrupted attachment records open no turn', () => {
+  const toolImage = { type: 'tool_result', tool_use_id: 'tu1', content: [IMAGE_BLOCK] };
+  for (const [name, record] of [
+    ['companion', imageCompanion(2)],
+    ['tool result', attachmentPrompt([toolImage, IMAGE_BLOCK], 2)],
+    ['hidden document', attachmentPrompt([documentBlock('notes.pdf')], 2, { isMeta: true })],
+    ['wake', attachmentPrompt([IMAGE_BLOCK], 2, { isMeta: true, wakeupSource: 'loop_wakeup' })],
+    ['interruption', attachmentPrompt([{ type: 'text', text: '[Request interrupted by user]' }, IMAGE_BLOCK], 2)],
+    [
+      'harness command',
+      attachmentPrompt([{ type: 'text', text: '<command-name>/clear</command-name>' }, IMAGE_BLOCK], 2),
+    ],
+  ] as const) {
+    const records = [userPrompt('start the parser work', 0), assistantTool('Read', 1), record];
+    const file = writeTranscript(records);
+    assert.equal(readSession(file, 'sess').turns.length, 1, name);
+    assert.deepEqual(readSessionTurnStarts(file).starts, [ms(0)], name);
+    assert.equal(holdsHumanPrompt(JSON.stringify(record)), false, name);
+  }
+});
+
+test('an attachment-only prompt queued into a running turn joins You asked with its marker', () => {
+  const file = writeTranscript([
+    userPrompt('start the parser work', 0),
+    assistantTool('Read', 1),
+    queuedAttachment(2),
+    queued({ commandMode: 'prompt', origin: { kind: 'peer' }, prompt: [IMAGE_BLOCK] }, 3),
+  ]);
+  assert.deepEqual(readSession(file, 'sess').turns[0].laterPrompts, [
+    { text: 'Attached: image', attachmentOnly: true, at: ms(2), stepsBefore: 1 },
+  ]);
+});
+
+test('a session that holds only an attachment-only prompt is listed and takes no name from it', () => {
+  const image = attachmentPrompt([IMAGE_BLOCK], 0);
+  assert.equal(holdsHumanPrompt(JSON.stringify(image)), true);
+  const nameOf = (records: object[]) => readSessionMeta(writeTranscript(records)).title;
+  assert.equal(nameOf([image, assistantAnswer('Seen.', 1)]), null);
+  assert.equal(nameOf([image, assistantAnswer('Seen.', 1), userPrompt('fix the table', 2)]), 'fix the table');
+  assert.equal(
+    nameOf([image, assistantTool('Read', 1), typedMidTurn('fix the header', 2), userPrompt('fix the table', 3)]),
+    'fix the header',
+    'words queued behind the image came first',
+  );
+  const answered = [
+    userPrompt('<command-name>/usage</command-name>', 0, { uuid: 'usage' }),
+    queuedAttachment(1),
+    userPrompt('<local-command-stdout>Usage</local-command-stdout>', 2, { parentUuid: 'usage' }),
+  ];
+  assert.notEqual(nameOf(answered), 'Attached: image');
+  assert.notEqual(nameOf([...answered, image]), 'Attached: image');
+  assert.equal(nameOf([...answered, userPrompt('fix the table', 3)]), 'fix the table');
+});
+
+test("an image-only prompt from the reader marks a launched session as the reader's", () => {
+  const launched = (record: object) => [
+    { ...userPrompt('run the audit', 0), sessionKind: 'bg' },
+    { ...assistantTool('Read', 1), sessionKind: 'bg' },
+    { ...record, sessionKind: 'bg' },
+    { ...assistantAnswer('Done.', 3), sessionKind: 'bg' },
+  ];
+  for (const record of [queuedAttachment(2), attachmentPrompt([IMAGE_BLOCK], 2)]) {
+    const records = launched(record);
+    const file = writeTranscript(records);
+    assert.equal(scanForPerson(file, fs.statSync(file).size).person, true);
+    assert.equal(
+      agentRunIn(
+        records.map((one) => JSON.stringify(one)),
+        true,
+      ),
+      false,
+    );
+  }
+});
 
 test('completed manual CLI compaction removes the running command card in every reader', () => {
   const prior = [

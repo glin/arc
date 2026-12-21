@@ -23,6 +23,7 @@ import {
   type ClaudeChildSessionReference,
   normalizeSessionTitle,
   cleanPrompt,
+  promptWordsOf,
 } from './transcript';
 import {
   codexSessionsRoot,
@@ -1430,7 +1431,8 @@ export async function captureSessionExport(
         else if (turn.sessionFullTitle || turn.sessionTitle)
           session.title = turn.sessionFullTitle ?? turn.sessionTitle!;
         else if (!title)
-          session.title = normalizeSessionTitle(cleanPrompt(turn.delegation?.text || turn.prompt)) ?? session.title;
+          session.title =
+            normalizeSessionTitle(cleanPrompt(turn.delegation?.text || promptWordsOf(turn))) ?? session.title;
         const projected = projectTurn(turn, `${key}-t${session.turnCount}`, entry, omissions, key, links);
         for (const edge of relationships) {
           if (edge.from !== key) continue;

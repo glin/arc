@@ -33378,7 +33378,7 @@ test('a follow-up in an unparsed successor stays between its calls instead of in
     'pressesAfter',
     'pendingAskPosition',
     'LIVE_ACTIVITY_STALE_MS',
-    `return function (state, kind, text, assets = [], byAgent) {\n${methodBody('private noteLive(')}\n};`,
+    `return function (state, kind, text, assets = [], byAgent, attachmentOnly) {\n${methodBody('private noteLive(')}\n};`,
   )({ now: () => 5_000 }, pressIsMidTurn, pressesAfter, pendingAskPosition, 60_000);
   const prior = turn({
     startedAt: 1_000,
@@ -33472,7 +33472,7 @@ test('the panel records the press before the handoff, and says so when the promp
   );
   sourceMatch(
     body,
-    /this\.noteLive\(state, 'prompt', display, carriedAssets\)/,
+    /this\.noteLive\(state, 'prompt', display, carriedAssets,/,
     'the card is recorded from something other than what was sent',
   );
   // Settle the recorded press with its delivery answer.
@@ -35122,6 +35122,109 @@ test('the live prompt card survives stale, aborted, and superseded selected read
       0,
       'the accepted recorded follow-up left its duplicate live prompt card visible',
     );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a sent image gives way to a recorded label only when no comment went with it', () => {
+  for (const commented of [false, true]) {
+    const running = turn({ startedAt: Date.now() - 1_000, finished: false });
+    const fixture = liveProviderFixture(livePress(), running);
+    const provider = fixture.provider as any;
+    const session = provider.showing;
+    provider.live = {};
+    let handed = '';
+    provider.onSendPrompt = (_agent: string, _session: string, _cwd: string, going: { text: string }) => {
+      handed = going.text;
+      return new Promise(() => {});
+    };
+    const asset = { id: 'asset-1', name: 'diagram.png', mime: 'image/png', size: 4, digest: '0'.repeat(64) };
+    const comment = {
+      id: 'comment-1',
+      sessionId: session,
+      turnKey: `${session}:1`,
+      part: 'summary',
+      quote: '',
+      note: 'compare this with the image',
+      headline: 'Earlier turn',
+      sessionTitle: 'Session',
+      turnAt: 1,
+      at: 2,
+    };
+    fixture.call.send(
+      { ...provider.stateFor(session), running: true, assets: [asset], comments: commented ? [comment] : [] },
+      '',
+    );
+    const [sent] = provider.live[session];
+    assert.equal(sent.midTurn, true);
+    assert.equal(sent.text, commented ? handed : 'Attached: diagram.png');
+    const recorded = (ask: object) => {
+      const laterPrompts = [{ at: sent.at, stepsBefore: 0, ...ask }];
+      provider.newestBySession.set(session, { ...running, laterPrompts });
+      provider.dropSpentPresses();
+      return !provider.live[session]?.length;
+    };
+    assert.equal(recorded({ text: 'Attached: image', attachmentOnly: true }), !commented);
+    if (commented) {
+      assert.match(handed, /compare this with the image/);
+      assert.equal(recorded({ text: handed.trim() }), true);
+    }
+  }
+});
+
+test('the recorded turn of an image sent without words replaces its live card and formats the reply', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(3_000);
+  try {
+    const reply = '**Result**\n\n| Name | State |\n| --- | --- |\n| parser | ready |';
+    const press = livePress({ text: 'Attached: pasted.png', reply, attachmentOnly: true });
+    const stamped = (at: number, record: object) =>
+      JSON.stringify({ timestamp: new Date(at).toISOString(), ...record });
+    const answer = (at: number, id: string, text: string) =>
+      stamped(at, {
+        type: 'assistant',
+        requestId: id,
+        message: {
+          id,
+          role: 'assistant',
+          model: 'claude-opus-5-6',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text }],
+        },
+      });
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+    const parser = createClaudeSessionReducer(press.sessionId);
+    for (const line of [
+      stamped(press.at - 900, { type: 'user', message: { role: 'user', content: 'Earlier work' } }),
+      answer(press.at - 800, 'earlier', 'Earlier response.'),
+      stamped(press.at + 10, {
+        type: 'user',
+        origin: { kind: 'human' },
+        promptSource: 'sdk',
+        message: { role: 'user', content: [image] },
+      }),
+      stamped(press.at + 10, {
+        type: 'user',
+        isMeta: true,
+        turnCompanion: true,
+        message: { role: 'user', content: [{ type: 'text', text: '[Image: source: /tmp/pasted.png]' }] },
+      }),
+      answer(press.at + 20, 'reply', reply),
+    ])
+      parser.pushLine(line);
+    const newest = parser.finish().turns.at(-1)!;
+    const fixture = liveProviderFixture(press);
+    const provider = fixture.provider as unknown as Record<string, unknown>;
+    provider.newestBySession = new Map([[press.sessionId, newest]]);
+    fixture.call.dropSpentPresses();
+    const card = fixture.call.renderTurnCard(newest, true, 'Session', 3_000);
+    await fixture.call.post({ type: 'render', cards: [card], usage: fixture.call.usagePayload() });
+    const render = fixture.posted.at(-1)!;
+    assert.equal(fixture.usage(render).length, 0, 'the temporary card stayed beside the recorded reply');
+    const drawn = (render.cards as Array<{ prompt: string; summaryHtml: string }>)[0];
+    assert.equal(drawn.prompt, 'Attached: image');
+    assert.match(drawn.summaryHtml, /<strong>Result<[/]strong>[^]*<table/);
   } finally {
     vi.useRealTimers();
   }

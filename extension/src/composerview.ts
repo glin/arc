@@ -44,7 +44,7 @@ import { PermissionMode, type RemoteControlResult } from './claudewire';
 // on the row. Type-only imports there prevent a runtime dependency cycle.
 import { mcpMenu, mcpPick } from './mcpview';
 import { WINDOW_SUFFIX, modelWindowOf, normalizeModelIdentity, sameModelIdentity } from './domain/model-identity';
-import { AgentKind, Turn, cleanPrompt } from './transcript';
+import { AgentKind, Turn, TurnAsk, cleanPrompt } from './transcript';
 import {
   fastRequest,
   LINE_BREAK,
@@ -107,7 +107,7 @@ import { describeToolInput, firstLine } from './transcript';
 export { describeToolInput };
 import { activityDetail } from './activitydetail';
 import { USAGE_AGENT_NAMES } from './usageview';
-import type { PendingAskPosition } from './turncard';
+import { attachmentOnlyRecorded, type PendingAskPosition } from './turncard';
 import { launcherCustomRequest } from './view/launcher';
 import type {
   SessionLauncherView,
@@ -3006,13 +3006,18 @@ export function promptHistory(
   return kept;
 }
 
-// Adds what the reader said in one turn to held recall. A scheduled wake's opening text is not the reader's words.
+// Adds what the reader said in one turn to held recall. A scheduled wake's opening text and an attachment label are not the reader's words.
 export function recallPromptsOf(
   held: readonly string[],
   turn: Pick<Turn, 'prompt' | 'startedAt' | 'promptParts' | 'laterPrompts' | 'origin'>,
 ): string[] {
-  const opening = turn.origin === 'scheduled' ? [] : (turn.promptParts ?? [{ text: turn.prompt, at: turn.startedAt }]);
-  return promptsAcross(held, opening, turn.laterPrompts);
+  const opening: readonly Pick<TurnAsk, 'text' | 'at' | 'attachmentOnly'>[] =
+    turn.origin === 'scheduled' ? [] : (turn.promptParts ?? [{ text: turn.prompt, at: turn.startedAt }]);
+  return promptsAcross(
+    held,
+    opening.filter((part) => !part.attachmentOnly),
+    turn.laterPrompts.filter((ask) => !ask.attachmentOnly),
+  );
 }
 
 // Add a turn's prompts to recorded history until the limit is reached. Exclude oversized, blank, and repeated cleaned prompts.
@@ -3875,7 +3880,7 @@ export const LIVE_PRESS_LIMIT_MS = 5 * 60_000;
 // A catalog fact or a retained window from another session cannot answer this question.
 export function selectedWindowContainsRecordedTurn(
   selectedSession: string | null,
-  press: Pick<LivePress, 'kind' | 'sessionId' | 'at' | 'text'>,
+  press: Pick<LivePress, 'kind' | 'sessionId' | 'at' | 'text' | 'attachmentOnly'>,
   newestTurn: Pick<Turn, 'sessionId' | 'startedAt' | 'laterPrompts'> | null,
 ): boolean {
   if (press.kind !== 'prompt' || selectedSession !== press.sessionId || newestTurn?.sessionId !== press.sessionId) {
@@ -3884,8 +3889,13 @@ export function selectedWindowContainsRecordedTurn(
   if (newestTurn.startedAt >= press.at) {
     return true;
   }
+  if (press.attachmentOnly) {
+    return attachmentOnlyRecorded(newestTurn, press);
+  }
   const text = press.text.trim();
-  return newestTurn.laterPrompts.some((prompt) => prompt.at >= press.at && prompt.text === text);
+  return newestTurn.laterPrompts.some(
+    (prompt) => !prompt.attachmentOnly && prompt.at >= press.at && prompt.text === text,
+  );
 }
 
 // Failed deliveries retain their notices. Prompts end after a local CLI answer or an accepted recorded replacement. Session controls also expire when idle.

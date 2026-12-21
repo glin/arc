@@ -656,6 +656,21 @@ export interface TurnAsk {
   text: string;
   stepsBefore: number;
   at: number; // epoch ms of the line that carried it
+  // Present when the prompt held attachments and no words. `text` then holds a label rather than the reader's words.
+  attachmentOnly?: true;
+}
+
+// The reader's own opening words of a turn, without the labels of prompts that held attachments alone. A turn that
+// opened with attachments alone takes its first later prompt that has words.
+export function promptWordsOf(turn: Pick<Turn, 'prompt' | 'promptParts' | 'laterPrompts'>): string {
+  const parts = turn.promptParts;
+  if (!parts?.some((part) => part.attachmentOnly)) {
+    return turn.prompt;
+  }
+  const words = parts.filter((part) => !part.attachmentOnly);
+  return (words.length > 0 ? words : turn.laterPrompts.filter((ask) => !ask.attachmentOnly).slice(0, 1))
+    .map((part) => part.text)
+    .join('\n\n');
 }
 
 // The task a parent agent assigned to a delegated Codex session. Reader prompts stay in
@@ -800,7 +815,8 @@ export interface Turn {
   startedAt: number; // epoch ms of the user's prompt
   endedAt: number; // epoch ms of the last assistant activity in the turn
   processEndedAt?: number; // epoch ms when the Claude process invocation ended
-  prompt: string; // what the user typed, with IDE and command wrappers stripped
+  // What the user typed, with IDE and command wrappers stripped. A prompt without words shows its attachment label.
+  prompt: string;
   // Present only on a turn a scheduled wake opened. The prompt then holds the wake's text, not words the reader typed.
   origin?: TurnOrigin;
   delegation?: TurnDelegation;
@@ -1758,6 +1774,8 @@ function scanPromptLines(
   } = {},
 ): boolean {
   let bytes = 0;
+  // Whether the open turn began with attachments alone. Words queued into it then name the session.
+  let wordless = false;
   for (const line of text.split('\n')) {
     if (pairBytes !== Infinity) bytes += Buffer.byteLength(line) + 1;
     const withinPairWindow = bytes <= pairBytes;
@@ -1773,11 +1791,12 @@ function scanPromptLines(
       continue;
     }
     if (!o || typeof o !== 'object' || (o.isSidechain && !childTranscript)) continue;
-    if (capturePrompt && scan.command) {
+    if (capturePrompt && (scan.command || wordless)) {
       const queued = readerQueuedAsk(o);
-      if (queued) scan.queuedPrompt ??= queued.text;
+      if (queued && !queued.attachmentOnly) scan.queuedPrompt ??= queued.text;
     }
-    if (o.type === 'user' && isTypedPrompt(o, childTranscript)) {
+    const typed = o.type === 'user' ? typedPromptOf(o, childTranscript) : null;
+    if (typed) {
       if (refusePeer && (o.origin as { kind?: string } | undefined)?.kind === 'peer') {
         if (scan.command && !scan.command.withdrawn) {
           scan.found = true;
@@ -1786,19 +1805,22 @@ function scanPromptLines(
         scan.command = undefined;
         continue;
       }
+      const queuedFirst = scan.command?.withdrawn || wordless ? scan.queuedPrompt : undefined;
       if (scan.command && !scan.command.withdrawn) {
         scan.found = true;
+      } else if (capturePrompt && typed.attachmentOnly && !queuedFirst) {
+        // A label is no name, so the scan reads on for the first prompt that has words.
+        if (scan.command) scan.released = true;
+        scan.command = undefined;
+        wordless = true;
       } else {
         if (scan.command?.withdrawn) scan.released = true;
         if (capturePrompt) {
-          scan.prompt =
-            scan.command?.withdrawn && scan.queuedPrompt
-              ? scan.queuedPrompt
-              : textOf((o.message as { content?: unknown } | undefined)?.content);
+          scan.prompt = queuedFirst || textOf((o.message as { content?: unknown } | undefined)?.content);
         }
-        scan.command =
-          scan.command?.withdrawn && scan.queuedPrompt ? undefined : (promptPair(o, stamp(o.timestamp)) ?? undefined);
+        scan.command = queuedFirst ? undefined : (promptPair(o, stamp(o.timestamp)) ?? undefined);
         scan.queuedPrompt = undefined;
+        wordless = false;
         scan.found = !scan.command || !withinPairWindow;
       }
     } else if (scan.command && withinPairWindow) {
@@ -2844,7 +2866,7 @@ function personSignIn(parsed: unknown, tally: AgentRunTally): boolean {
   // Reader-queued follow-ups count as reader evidence. Peer messages and task notices do not.
   if (type === 'attachment') {
     const attachment = o.attachment as Record<string, unknown> | undefined;
-    if (!isReaderQueued(attachment) || !cleanPrompt(textOf(attachment?.prompt))) {
+    if (!isReaderQueued(attachment) || !promptContentOf(attachment?.prompt)) {
       return false;
     }
     return queuedPromptIsPerson(attachment?.origin, tally);
@@ -3207,7 +3229,7 @@ function personSpokeIn(parsed: unknown, scan: PersonScan): boolean {
   }
   if (o.type === 'attachment') {
     const attachment = o.attachment as Record<string, unknown> | undefined;
-    return isReaderQueued(attachment) && cleanPrompt(textOf(attachment?.prompt)).length > 0;
+    return isReaderQueued(attachment) && promptContentOf(attachment?.prompt) !== null;
   }
   if (o.type !== 'user') {
     return false;
@@ -6439,12 +6461,44 @@ export function isReaderQueued(attachment: Record<string, unknown> | null | unde
   return typeof kind === 'string' && kind !== 'peer';
 }
 
-// The words and time of a prompt the reader queued, or null for any other record. The full
+// What a prompt's content shows: its cleaned words, or a label for attachments sent without words. Null when it holds
+// neither. A command is not a prompt without words, because `cleanPrompt` removes the names of harness commands.
+function promptContentOf(content: unknown): Pick<TurnAsk, 'text' | 'attachmentOnly'> | null {
+  const raw = textOf(content);
+  const text = cleanPrompt(raw);
+  if (text) {
+    return { text };
+  }
+  const label = raw.includes('<command-name>') ? '' : attachmentLabelOf(content);
+  return label ? { text: label, attachmentOnly: true } : null;
+}
+
+// Names the attachments of a prompt without words. A transcript records no image name, so images are counted, last.
+function attachmentLabelOf(content: unknown): string {
+  if (!Array.isArray(content)) {
+    return '';
+  }
+  const names: string[] = [];
+  let images = 0;
+  for (const block of content as ({ type?: unknown; title?: unknown } | null)[]) {
+    if (block?.type === 'image') {
+      images += 1;
+    } else if (block?.type === 'document') {
+      names.push((typeof block.title === 'string' && block.title.replace(/\s+/g, ' ').trim()) || 'file');
+    }
+  }
+  if (images > 0) {
+    names.push(images === 1 ? 'image' : `${images} images`);
+  }
+  return names.length > 0 ? `Attached: ${names.join(', ')}` : '';
+}
+
+// The text and time of a prompt the reader queued, or null for any other record. The full
 // reader, the rail and the usage index all take a queued prompt by this one rule.
 function readerQueuedAsk(
   record: Record<string, unknown>,
   captureSessionText = false,
-): { text: string; at: number } | null {
+): Pick<TurnAsk, 'text' | 'at' | 'attachmentOnly'> | null {
   if (record.type !== 'attachment') {
     return null;
   }
@@ -6452,11 +6506,13 @@ function readerQueuedAsk(
   if (!isReaderQueued(attachment)) {
     return null;
   }
-  const raw = textOf(attachment?.prompt);
-  const text = cleanPrompt(raw);
-  return text
+  const asked = promptContentOf(attachment?.prompt);
+  return asked
     ? {
-        text: captureSessionText ? extractPrompt(raw, true) : text,
+        ...asked,
+        ...(captureSessionText && !asked.attachmentOnly
+          ? { text: extractPrompt(textOf(attachment?.prompt), true) }
+          : {}),
         at: stamp(attachment?.timestamp ?? record.timestamp),
       }
     : null;
@@ -6932,11 +6988,13 @@ export function stripCompactPreamble(text: string): string {
 
 // True for the user record Claude Code writes when a `ScheduleWakeup` timer fires. It opens a
 // scheduled turn. `turnOrigin` alone does not qualify, because only this marker names the wake.
-// The record passes the typed-prompt guards for sidechains, compaction, and empty text.
+// The record passes the typed-prompt guards for sidechains and compaction, and it holds words.
 function isClaudeLoopWake(o: Record<string, unknown>, childTranscript = false): boolean {
-  return (
-    o.isMeta === true && o.wakeupSource === 'loop_wakeup' && isTypedPrompt({ ...o, isMeta: false }, childTranscript)
-  );
+  if (o.isMeta !== true || o.wakeupSource !== 'loop_wakeup') {
+    return false;
+  }
+  const woken = typedPromptOf({ ...o, isMeta: false }, childTranscript);
+  return woken !== null && !woken.attachmentOnly;
 }
 
 // The harness records a stop as a user message. It ends the turn's work but does not
@@ -6944,24 +7002,31 @@ function isClaudeLoopWake(o: Record<string, unknown>, childTranscript = false): 
 const INTERRUPTED = /^\[Request interrupted by user/;
 
 function isTypedPrompt(o: Record<string, unknown>, childTranscript = false): boolean {
+  return typedPromptOf(o, childTranscript) !== null;
+}
+
+// The content of a user record that opens a turn, or null for a record that opens none.
+function typedPromptOf(
+  o: Record<string, unknown>,
+  childTranscript = false,
+): Pick<TurnAsk, 'text' | 'attachmentOnly'> | null {
   if ((o.isSidechain && !childTranscript) || o.isMeta || o.isCompactSummary) {
-    return false;
+    return null;
   }
   const origin = o.origin as { kind?: string } | undefined;
   if (origin && origin.kind === 'task-notification') {
-    return false;
+    return null;
   }
   const content = (o.message as { content?: unknown } | undefined)?.content;
   if (Array.isArray(content) && content.some((b) => b && (b as { type?: string }).type === 'tool_result')) {
-    return false;
+    return null;
   }
-  const raw = textOf(content);
   // The CLI's own answer to a command, such as a stderr element alone, is no prompt.
-  if (localCommandOutputOnly(raw.trim())) {
-    return false;
+  if (localCommandOutputOnly(textOf(content).trim())) {
+    return null;
   }
-  const text = cleanPrompt(raw);
-  return text.length > 0 && !INTERRUPTED.test(text);
+  const asked = promptContentOf(content);
+  return asked && !INTERRUPTED.test(asked.text) ? asked : null;
 }
 
 // Which kind of work a tool call is, for the turn's tool mix.
@@ -12031,7 +12096,7 @@ function reduceClaudeSessionLine(
       if (ask && state.cur) {
         state.curQueuedSinceOpening = true;
         setClaudeRepeatNotice(state, false);
-        state.cur.laterPrompts.push({ text: ask.text, at: ask.at, stepsBefore: state.cur.stepCount });
+        state.cur.laterPrompts.push({ ...ask, stepsBefore: state.cur.stepCount });
         if (!opts.captureSessionText && state.cur.laterPrompts.length > TURN_ASK_LIMIT) {
           state.cur.laterPrompts.shift();
         }
@@ -12231,7 +12296,8 @@ function reduceClaudeSessionLine(
   }
 
   const loopWake = isUser && isClaudeLoopWake(o, opts.childTranscript);
-  if (loopWake || (isUser && isTypedPrompt(o, opts.childTranscript))) {
+  const typed = isUser && !loopWake ? typedPromptOf(o, opts.childTranscript) : null;
+  if (loopWake || typed) {
     // A command the CLI answered by itself leaves no card. The next prompt takes over the turn
     // before that command, and the stop the answer inferred for it.
     const handing = state.curLocalAnswer && state.cur !== null && !claudeModelWorked(state.cur);
@@ -12261,7 +12327,9 @@ function reduceClaudeSessionLine(
     // Queued words wait for the next prompt the reader sends, because a wake is not theirs.
     const asked = [
       ...(loopWake ? [] : state.queued),
-      { text: opts.captureSessionText ? extractPrompt(rawText, true) : cleanPrompt(rawText), at, stepsBefore: 0 },
+      typed?.attachmentOnly
+        ? { ...typed, at, stepsBefore: 0 }
+        : { text: opts.captureSessionText ? extractPrompt(rawText, true) : cleanPrompt(rawText), at, stepsBefore: 0 },
     ];
     // `handbacks` stays for the whole session: a subagent's second completion notice can
     // arrive after the reader typed the next prompt, and it is still a repeat.

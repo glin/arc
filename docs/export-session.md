@@ -20,7 +20,7 @@ Arc calculates relative ages at capture time. They do not show whether a process
 
 The export starts no agent. [`webview/export-model.ts`](../extension/src/webview/export-model.ts)'s `EXPORT_HOST_POLICY` admits only local read-only actions. Markdown links and images remain inert. Recorded text can still contain private paths, addresses, or secrets. Review the complete directory before sharing it.
 
-Capture excludes raw tool arguments and results, hidden reasoning, patches, attachments, comments, drafts, queues, resume data, and absolute metadata paths. It reads only verified reachable sessions from configured provider roots and saved reader-started links. A reader-started relationship adds navigation without adding delegated cost.
+Capture excludes raw tool arguments and results, hidden reasoning, patches, attachments, comments, drafts, queues, resume data, and absolute metadata paths. A Claude prompt sent without words keeps its [attachment label](timeline.md), such as `Attached: image`. It reads only verified reachable sessions from configured provider roots and saved reader-started links. A reader-started relationship adds navigation without adding delegated cost.
 
 [`domain/export-limits.ts`](../extension/src/domain/export-limits.ts) owns admission limits. A capture admits at most 128 sessions, 20,000 turns, 4,096 relationships, and 1 GiB of source records. Per-source, record, and turn limits are 256 MiB, 8 MiB, and 16 MiB. If the capture exceeds a limit, Arc stops publication without shortening the recorded text. The stylesheet admits at most 2 MiB.
 

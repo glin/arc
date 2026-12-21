@@ -28,7 +28,7 @@ Arc owns per-session undo and redo because moving or assigning the text field in
 
 Recall changes displayed text separately from the retained draft. Displayed text controls Send. The retained draft survives session changes and reloads. End recall on the edit event, even when subsequent edits restore identical text. Text comparison alone cannot identify reader changes.
 
-Use `promptParts` for recorded recall. A turn can join a prompt without a response to the following prompt. Recalling that combined string resends both.
+Use `promptParts` for recorded recall. A turn can join a prompt without a response to the following prompt. Recalling that combined string resends both. Recall skips a prompt marked `attachmentOnly`, because its text is a label.
 
 Confirmed destinations own browser submissions. Before confirmation, source sessions own them. Provisional identities follow adoption. Each arrow press excludes submissions moved to another session.
 

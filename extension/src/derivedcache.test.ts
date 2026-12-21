@@ -576,6 +576,8 @@ test('the derived cache keeps complete prompt scans of the current rules version
     JSON.stringify({ ...stored, promptScans: { ...stored.promptScans, rulesVersion: PROMPT_SCAN_RULES_VERSION + 1 } }),
   );
   assert.equal(loadClaudeCache(cache).promptScans?.size, 0, 'scans of another rules version were loaded');
+  fs.writeFileSync(cache, JSON.stringify({ ...stored, promptScans: { ...stored.promptScans, rulesVersion: 1 } }));
+  assert.equal(loadClaudeCache(cache).promptScans?.size, 0, 'scans that miss attachment-only prompts were loaded');
 
   // A file that a build without saved scans wrote has no scan field. It loads its other content and no scan.
   const { promptScans: _promptScans, ...older } = stored;
@@ -1542,6 +1544,18 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch?.facts.spend.ownModelTiers,
     [{ model: 'gpt-6.1-sol', provider: 'openai', serviceTier: 'default' }],
   );
+  const beforeAttachments = JSON.parse(currentBytes);
+  beforeAttachments.metadataGenerations = { ...METADATA_GENERATIONS, claude: 76 };
+  beforeAttachments.claudeChildReferences[0].entry.dispatch.version = 6;
+  fs.writeFileSync(file, JSON.stringify(beforeAttachments));
+  const missing = loadClaudeCache(file);
+  assert.equal(missing.titles.size, 0, 'metadata that misses attachment-only prompts was loaded');
+  assert.equal(
+    missing.claudeChildReferences.get('/dispatched.jsonl')?.dispatch,
+    undefined,
+    'dispatched facts that miss attachment-only prompts were loaded',
+  );
+  saveClaudeCache(file, [['/parent.jsonl', title]], [['/dispatched.jsonl', entry('dispatched', 1)]]);
   assert.equal(fs.statSync(source).size, before.size);
   assert.equal(fs.statSync(source).mtimeMs, before.mtimeMs);
   const stored = JSON.parse(fs.readFileSync(file, 'utf8'));

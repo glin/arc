@@ -170,7 +170,7 @@ import { readModels as readCodexModels } from './codexwire.ts';
 import { UsageWriteQueue } from './usageview.ts';
 import { formatCacheSpan } from './view/time.ts';
 import { McpServer, ModelChoice, PromptEntry, QuestionAsk } from './agentwire.ts';
-import { createClaudeSessionReducer } from './transcript.ts';
+import { createClaudeSessionReducer, TURN_ASK_LIMIT } from './transcript.ts';
 import { turn as fixtureTurn } from './turnfixtures.ts';
 import { emptyUsage } from './agentspend.ts';
 import { composerRuntimeBySession, nextTurnBasisOf } from './turncard.ts';
@@ -9641,6 +9641,70 @@ test('prompt recall after a scheduled turn returns what the reader typed and nev
     ['also check the docs'],
   );
   assert.deepEqual(recallPromptsOf([], { prompt: 'a typed ask', startedAt: 1, laterPrompts: [] }), ['a typed ask']);
+});
+
+test('prompt recall never offers the label of an attachment-only prompt', () => {
+  assert.deepEqual(
+    recallPromptsOf([], {
+      prompt: 'Attached: image\n\nfix the table',
+      startedAt: 1,
+      promptParts: [
+        { text: 'Attached: image', at: 1, stepsBefore: 0, attachmentOnly: true },
+        { text: 'fix the table', at: 2, stepsBefore: 0 },
+      ],
+      laterPrompts: [{ text: 'Attached: 2 images', at: 3, stepsBefore: 0, attachmentOnly: true }],
+    }),
+    ['fix the table'],
+  );
+});
+
+test('a recorded attachment-only prompt replaces the live copy sent at or before its time', () => {
+  const sent = (at: number, over: Partial<LivePress> = {}): LivePress =>
+    press({ at: PRESS_AT + at, text: 'Attached: pasted.png', midTurn: true, attachmentOnly: true, ...over });
+  const replaced = (one: LivePress, ...times: number[]) =>
+    selectedWindowContainsRecordedTurn(one.sessionId, one, {
+      sessionId: one.sessionId,
+      startedAt: PRESS_AT,
+      laterPrompts: times.map((at) => ({
+        text: 'Attached: notes.pdf',
+        at: PRESS_AT + at,
+        stepsBefore: 0,
+        attachmentOnly: true as const,
+      })),
+    });
+  const [first] = pressesAfter([], sent(100));
+  assert.equal(replaced(first), false);
+  assert.equal(replaced(first, 50), false, 'an older attachment replaced the new copy');
+  assert.equal(replaced(first, 100), true);
+  const next = pressesAfter([first], sent(200)).at(-1)!;
+  assert.equal(replaced(next, 150), false, 'the record of the first image replaced the second');
+  assert.equal(replaced(next, 210), true, 'a cancelled image without a record held the next one');
+  const typed = sent(100, { text: 'Attached: notes.pdf', attachmentOnly: undefined });
+  assert.equal(replaced(typed, 150), false, 'an attachment label replaced words the reader typed');
+});
+
+test('each image queued past the recorded prompt limit gives way to its own record', () => {
+  const stamped = (at: number, record: object) =>
+    JSON.stringify({ timestamp: new Date(PRESS_AT + at).toISOString(), ...record });
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+  const lines = [stamped(0, { type: 'user', message: { role: 'user', content: 'Read the screenshots' } })];
+  const newest = () => {
+    const reducer = createClaudeSessionReducer('session-1');
+    for (const line of lines) reducer.pushLine(line);
+    return reducer.finish().turns.at(-1)!;
+  };
+  let held: LivePress[] = [];
+  for (let sent = 1; sent <= TURN_ASK_LIMIT + 1; sent += 1) {
+    const at = sent * 1_000;
+    held = pressesAfter(
+      held,
+      press({ at: PRESS_AT + at, text: 'Attached: pasted.png', midTurn: true, attachmentOnly: true }),
+    );
+    assert.equal(selectedWindowContainsRecordedTurn('session-1', held[0], newest()), false, `image ${sent}`);
+    const attachment = { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: [image] };
+    lines.push(stamped(at + 10, { type: 'attachment', attachment }));
+    assert.equal(selectedWindowContainsRecordedTurn('session-1', held[0], newest()), true, `image ${sent}`);
+  }
 });
 
 test('prompt recall offers each prompt of a turn that recorded two, so a press of Up sends one', () => {

@@ -789,12 +789,12 @@ export interface CarriedName {
 // in transcript.ts can change what a complete scan finds. These functions decide that answer, with the patterns and
 // constants they read: `humanPromptScanSteps`, `completeLineSteps`, `scanPromptLines`, `promptScanLists`,
 // `claudePromptScanLineMayMatter`, `claudeSessionLineMayAffectRead`, `skipsOrdinaryToolResult`, `claudeRequestMarked`,
-// `isTypedPrompt`, `cleanPrompt`, `extractPrompt`, `localCommandOutputOnly`, `textOf`, `stamp`, `promptPair`,
+// `typedPromptOf`, `promptContentOf`, `attachmentLabelOf`, `cleanPrompt`, `extractPrompt`, `localCommandOutputOnly`, `textOf`, `stamp`, `promptPair`,
 // `claudeRecordId`, `claudeCompactPrompt`, `advancePromptPair`, `readerQueuedAsk`, `isReaderQueued`, `claudeLocalAnswer`,
 // `claudeCompactAnswer`, `claudeModelWorks`, `claudeModelAnswered`, `failedATurn`, `interruptedATurn` and
 // `claudeProcessEndedAt`. The derived cache tests hash their source and fail when the hash moves without a bump.
-// Prompt rules hash at version 1: 08789871281954b0.
-export const PROMPT_SCAN_RULES_VERSION = 1;
+// Prompt rules hash at version 2: 8785c84ec1054288.
+export const PROMPT_SCAN_RULES_VERSION = 2;
 // The derived cache keeps the saved prompt scans of the most recently modified files up to this count.
 export const MAX_SAVED_PROMPT_SCANS = 10_000;
 
@@ -937,7 +937,7 @@ export const MAX_CODEX_DISPATCH_CURSOR_BYTES = 64 * 1024 * 1024;
 export { MAX_CLAUDE_CHILD_REFERENCES_PER_FILE };
 // Bump when Claude or Codex dispatched spend reading changes what it derives. A mismatch drops the saved
 // facts and keeps their rows.
-export const DISPATCH_FACTS_VERSION = 6;
+export const DISPATCH_FACTS_VERSION = 7;
 export const MAX_SAVED_DISPATCH_FACTS_BYTES = 16 * 1024 * 1024;
 
 // A dispatched session's settled spend facts at one file revision and spend tree.
@@ -1022,7 +1022,7 @@ export type MetadataGenerations = Readonly<Record<AgentKind, number>>;
 // The initial metadata budget, `INITIAL_RAIL_READ_BYTES`, spreads large workspace rebuilds across refreshes.
 // Targeted invalidation avoids a full rebuild when affected entries are identifiable at load.
 // Codex opening rows use `CODEX_META_VERSION` from codexopenings.ts and survive these generation changes.
-export const METADATA_GENERATIONS: MetadataGenerations = { claude: 76, codex: 75 };
+export const METADATA_GENERATIONS: MetadataGenerations = { claude: 77, codex: 75 };
 
 // The agent generations that each shared `metadataVersion` of `derived-session-cache-v1.json` matches.
 // Each pair names the agent generation of the stored facts.

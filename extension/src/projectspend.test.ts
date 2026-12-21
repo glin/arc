@@ -4354,6 +4354,13 @@ test('saved shared generation 65 rebuilds Claude and Codex reductions', () => {
   assert.equal(rebuiltCodex.rebuilt, true);
   assert.equal(rebuiltCodex.record.parserGeneration, PROJECT_SPEND_PARSER_GENERATIONS.codex);
   assert.deepEqual(rebuiltCodex.record.buckets, codex.buckets);
+  // Generation 71 of both agents precedes the turn that an attachment-only Claude prompt opens.
+  const beforeAttachments = reload([
+    { ...claude, parserGeneration: 71 },
+    { ...codex, parserGeneration: 71 },
+  ]);
+  assert.equal(beforeAttachments.get(claude.file)!.parserState, undefined);
+  assert.ok(beforeAttachments.get(codex.file)!.parserState, 'the Claude change dropped a Codex record');
   const current = reload([
     { ...claude, parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude },
     { ...codex, parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex },

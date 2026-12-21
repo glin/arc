@@ -1,6 +1,7 @@
 import { estimateCost } from './pricing';
+import { selectedWindowContainsRecordedTurn } from './composerview.ts';
 import { sessionCostProjection, sessionCostUsageOf } from './turncard';
-import { codexLeadingCompactionRecords } from './turnfixtures';
+import { codexLeadingCompactionRecords, livePress } from './turnfixtures';
 
 test('a leading billed compaction keeps an unknown trigger after its delayed prompt', () => {
   const { records } = codexLeadingCompactionRecords();
@@ -5737,6 +5738,34 @@ test('a selected Codex turn larger than the history ceiling opens without a read
     readCodexSession(file, 'sess', { tailBytes: found.readBytes }).turns.map((turn) => turn.prompt),
     ['the over-ceiling turn'],
   );
+});
+
+test('a Codex prompt that holds only a wrapped image opens a turn that replaces its live card', () => {
+  const records = ordinaryTurn();
+  records.splice(
+    3,
+    1,
+    item('message', 3, {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: '<image name=[Image #1] path="/tmp/pasted.png">' },
+        { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+        { type: 'input_text', text: '</image>' },
+      ],
+      internal_chat_message_metadata_passthrough: { content_item_kinds: ['user.text', 'user.image', 'user.text'] },
+    }),
+  );
+  const { turns } = readCodexSession(writeRollout(records), 'sess');
+  assert.equal(turns.length, 1);
+  assert.match(turns[0].prompt, /<image name=\[Image #1\] path="\/tmp\/pasted\.png">/);
+  const sent = livePress({
+    sessionId: 'sess',
+    agent: 'codex',
+    text: 'Attached: pasted.png',
+    attachmentOnly: true,
+    at: Date.parse((records[1] as { timestamp: string }).timestamp) - 1,
+  });
+  assert.equal(selectedWindowContainsRecordedTurn('sess', sent, turns[0]), true);
 });
 
 test('a turn asked over and over keeps the newest, the way the Claude reader does', () => {

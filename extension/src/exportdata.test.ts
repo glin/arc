@@ -42,6 +42,26 @@ const NATIVE_CODEX_ID = 'bbbbbbbb-2222-4222-8222-222222222222';
 const at = (second: number) => new Date(Date.UTC(2026, 8, 29, 12, 0, second)).toISOString();
 const record = (type: string, second: number, fields: object) => ({ type, timestamp: at(second), ...fields });
 
+test('an export takes its title from the first prompt that has words', async () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+  const [prompt, answer] = claudeTurn('image');
+  const opening = [{ ...prompt, message: { role: 'user', content: [image] } }, answer];
+  for (const [records, title] of [
+    [[...opening, ...claudeTurn('words', 2)], 'prompt words'],
+    [opening, null],
+  ] as const) {
+    const f = fixture([...records]);
+    const result = await withExportTransaction(f.output, (writer) =>
+      completeSessionExport(writer, f.options, (capture, transaction) =>
+        projectSessionSite(capture.model, transaction, { script: '', stylesheet: '' }),
+      ),
+    );
+    const [session] = Array.from((await artifactText(result.directory)).manifest.sessions);
+    if (title) assert.equal(session.title, title);
+    else assert.doesNotMatch(session.title, /Attached/);
+  }
+});
+
 test('capture preserves the leading compaction placement association', async () => {
   const f = fixture();
   const leading = codexLeadingCompactionRecords();

@@ -13072,6 +13072,27 @@ test('live activity before the turn is not attached to it', () => {
   );
 });
 
+test('a sent image without words stays on the card until its own record arrives', () => {
+  const running = turn({ startedAt: 1_000, endedAt: 9_000, finished: false });
+  const sent = { text: 'Attached: pasted.png', at: 5_000, midTurn: true, attachmentOnly: true as const };
+  const record = (at: number) => ({ text: 'Attached: image', at, stepsBefore: 0, attachmentOnly: true as const });
+  assert.deepEqual(pendingAskOf(running, sent, true), {
+    text: 'Attached: pasted.png',
+    at: 5_000,
+    stepsBefore: 0,
+    attachmentOnly: true,
+  });
+  assert.equal(pendingAskOf({ ...running, laterPrompts: [record(5_100)] }, sent, true), null);
+  const next = { ...sent, at: 6_000 };
+  assert.ok(pendingAskOf({ ...running, laterPrompts: [record(5_100)] }, next, true));
+  assert.equal(pendingAskOf({ ...running, laterPrompts: [record(6_050)] }, next, true), null);
+  const typed = { text: 'Attached: image', at: 5_000, midTurn: true };
+  assert.ok(
+    pendingAskOf({ ...running, laterPrompts: [record(5_100)] }, typed, true),
+    'an attachment label removed words the reader typed',
+  );
+});
+
 test('a prompt the panel has sent and the transcript has not caught up with is on the card', () => {
   // A submitted mid-turn prompt appears before the transcript records its matching text.
 

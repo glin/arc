@@ -5019,6 +5019,14 @@ export interface PendingAskPosition {
   stepsBefore?: number;
   turnStartedAt?: number;
   afterTurnStartedAt?: number;
+  // Present when the submission held attachments and no words. Its text then holds file names. A transcript records no
+  // image name, so time identifies the submission.
+  attachmentOnly?: true;
+}
+
+// Whether the turn records this attachment-only submission. A marked prompt recorded at or after the submission does.
+export function attachmentOnlyRecorded(turn: Pick<Turn, 'laterPrompts'>, press: { at: number }): boolean {
+  return turn.laterPrompts.some((ask) => ask.attachmentOnly && ask.at >= press.at);
 }
 
 export function pendingAskPosition(
@@ -5214,10 +5222,19 @@ export function pendingAskOf(
   if (!text) {
     return null;
   }
-  if (turn.laterPrompts.some((a) => a.text === text)) {
+  // The label of a recorded attachment-only prompt is not typed words, so it never matches a submission that has words.
+  const recorded = press.attachmentOnly
+    ? attachmentOnlyRecorded(turn, press)
+    : turn.laterPrompts.some((a) => !a.attachmentOnly && a.text === text);
+  if (recorded) {
     return null;
   }
-  return { text, at: press.at, stepsBefore: press.stepsBefore ?? turn.stepCount };
+  return {
+    text,
+    at: press.at,
+    stepsBefore: press.stepsBefore ?? turn.stepCount,
+    ...(press.attachmentOnly ? { attachmentOnly: true } : {}),
+  };
 }
 
 // Activity preview of a mid-turn prompt. You asked displays its complete text.

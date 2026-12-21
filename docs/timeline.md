@@ -26,6 +26,10 @@ Prompts queued around a withdrawn command keep an unanswered turn of their own. 
 
 A validated `cost-state` record sets `processEndedAt` from `startTime + totalDuration`. It stops unfinished work without claiming completion or interruption. It does not advance session recency. A later typed prompt starts a new turn without inheriting that process boundary.
 
+A Claude prompt that holds an `image` or `document` block and no words opens a turn, or joins You asked when it is queued into a running turn. Its text is a label. A document supplies its title, or `file` without one. An image block records no name, so images are counted last, as in `Attached: notes.pdf, 2 images`. The recorded prompt carries `attachmentOnly`. Code that needs the reader's words tests that marker and never compares the label. A scheduled wake still needs words to open a turn.
+
+A transcript records no image name, so time identifies an attachment-only submission. A prompt marked `attachmentOnly` and recorded at or after the submission replaces the temporary copy, as `attachmentOnlyRecorded` in [`turncard.ts`](../extension/src/turncard.ts) decides. When a recorded later prompt is compared with the submitted words, a marked one never matches, even if its label equals them.
+
 Claude records a queued prompt when the agent picks it up. Delivery owners must retain their own prompt until that record arrives. An unanswered queued prompt without a process boundary carries into the next turn. The unresolved final turn stays visible.
 
 `claudeLocalAnswer`, `claudeCompactAnswer`, and `reduceClaudeSessionLine` carry the command edge cases. Keep full reads, metadata, newest-turn discovery, and usage reducers consistent with those rules.
