@@ -212,9 +212,6 @@ body {
 .sessionrow {
   top: calc(var(--demo-panel-top) + var(--session-top, 0px));
 }
-.controls:not([hidden]) + .timeline-root .sessionrow {
-  top: calc(var(--demo-panel-top) + var(--session-top, 0px) + 2px);
-}
 #composer {
   left: calc(var(--demo-panel-left) + var(--list-left, 0px));
   right: var(--demo-frame-space);
