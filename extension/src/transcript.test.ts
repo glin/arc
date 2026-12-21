@@ -17266,14 +17266,18 @@ function bedrockSessionCost(text: string) {
   return { turn, cost };
 }
 
-test('a Fable 5.2 turn prices recorded usage without unavailable cost', () => {
+test.each([
+  ['claude-fable-5-2', '4.5848'],
+  ['claude-opus-5-6', '2.4189'],
+  ['claude-sonnet-5-6', '1.2094'],
+])('a %s turn prices recorded usage without unavailable cost', (model, dollars) => {
   const responses = Array.from({ length: 6 }, (_, index) => {
     const response = assistantText('Review.', index + 1, undefined, undefined, index === 5 ? 'end_turn' : 'tool_use');
     return {
       ...response,
       message: {
         ...response.message,
-        model: 'claude-fable-5-2',
+        model,
         usage: {
           input_tokens: 2,
           cache_creation_input_tokens: index === 0 ? 257_579 : 0,
@@ -17291,21 +17295,25 @@ test('a Fable 5.2 turn prices recorded usage without unavailable cost', () => {
   assert.equal(read.turns.length, 1);
   assert.equal(read.turns[0].usage.requests, 6);
   const cost = turnCost(read.turns[0]);
-  assert.equal(cost.dollars?.toFixed(4), '4.5848');
+  assert.equal(cost.dollars?.toFixed(4), dollars);
   assert.equal(cost.partial, false);
 });
 
-test('Fable 5.2 Bedrock turns use the attached profile or the regional fallback', () => {
-  const source = BEDROCK_SESSION.replaceAll('claude-opus-5-5', 'claude-fable-5-2');
-  const listPrice = 0.3112642;
+test.each([
+  ['claude-fable-5-2', 0.3112642],
+  ['claude-opus-5-6', BEDROCK_LIST_PRICE],
+  ['claude-sonnet-5-6', BEDROCK_LIST_PRICE / 2],
+])('%s Bedrock turns use the attached profile or the regional fallback', (model, listPrice) => {
+  const source = BEDROCK_SESSION.replaceAll('claude-opus-5-5', model);
   for (const [profile, multiplier, inferenceClass] of [
-    ['global.anthropic.claude-fable-5-2', 1, null],
-    ['us.anthropic.claude-fable-5-2[1m]', 1.1, 'bedrock-regional'],
-    ['anthropic.claude-fable-5-2', 1.1, 'bedrock-regional'],
+    [`global.anthropic.${model}`, 1, null],
+    [`us.anthropic.${model}[1m]`, 1.1, 'bedrock-regional'],
+    [`anthropic.${model}`, 1.1, 'bedrock-regional'],
+    [`in.anthropic.${model}`, 1.1, 'bedrock-regional'],
     [null, 1.1, 'bedrock-regional'],
   ] as const) {
     const text = profile
-      ? source.replace('us.anthropic.claude-fable-5-2[1m]', profile)
+      ? source.replace(`us.anthropic.${model}[1m]`, profile)
       : source
           .split('\n')
           .filter((line) => !line.includes('"modelId"'))
@@ -17313,7 +17321,7 @@ test('Fable 5.2 Bedrock turns use the attached profile or the regional fallback'
     const { turn, cost } = bedrockSessionCost(text);
     assert.deepEqual(
       turn.usageParts?.map((part) => [part.model, part.inferenceClass, part.usage.requests]),
-      [['claude-fable-5-2', inferenceClass, 2]],
+      [[model, inferenceClass, 2]],
     );
     assert.ok(Math.abs(cost - listPrice * multiplier) < 1e-9, `${profile}: ${cost}`);
     const total = turnCost(turn);

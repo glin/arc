@@ -355,6 +355,7 @@ const changesTurn: Turn = turn({
 });
 
 const NEXT_TURN_MODEL = 'claude-fable-5-1';
+const SCENE_MODEL = 'claude-opus-5-5';
 const nextTurn: Turn = {
   ...changesTurn,
   model: NEXT_TURN_MODEL,
@@ -2227,9 +2228,9 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     return entry;
   };
   const claudeModel = {
-    value: 'opus',
+    value: SCENE_MODEL,
     resolvedModel: selected.model ?? undefined,
-    label: catalogModel('claude', selected === nextTurn ? NEXT_TURN_MODEL : 'opus').label,
+    label: catalogModel('claude', selected === nextTurn ? NEXT_TURN_MODEL : SCENE_MODEL).label,
     description: '',
     efforts: [{ value: 'high', label: 'High', description: '' }],
   };

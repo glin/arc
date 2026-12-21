@@ -163,6 +163,14 @@ export const MODEL_DEFINITIONS: readonly ModelDefinition[] = [
   // Fast rates require an omitted provider. A recorded regional Bedrock inference class adds the regional multiplier.
   {
     effortChangeKeepsCache: true,
+    pattern: /^claude-opus-5-6(?:-\d{8})?(?:\[[^\]]+\])?$/,
+    rate: { input: 4, cacheRead: 0.2, output: 20 },
+    fast: { input: 8, cacheRead: 0.4, output: 40 },
+    cachePolicy: CLAUDE_CACHE_POLICY,
+    window: 1_000_000,
+  },
+  {
+    effortChangeKeepsCache: true,
     pattern: /^claude-opus-5-5(?:-\d{8})?(?:\[[^\]]+\])?$/,
     rate: { input: 4, cacheRead: 0.2, output: 20 },
     fast: { input: 8, cacheRead: 0.4, output: 40 },
@@ -190,6 +198,13 @@ export const MODEL_DEFINITIONS: readonly ModelDefinition[] = [
     window: 200_000,
   },
   // Sonnet definitions list supported generations explicitly. Unlisted Sonnet generations remain unpriced.
+  {
+    effortChangeKeepsCache: true,
+    pattern: /^claude-sonnet-5-6(?:-\d{8})?(?:\[[^\]]+\])?$/,
+    rate: { input: 2, cacheRead: 0.1, output: 10 },
+    cachePolicy: CLAUDE_CACHE_POLICY,
+    window: 1_000_000,
+  },
   {
     effortChangeKeepsCache: true,
     pattern: /^claude-sonnet-5-5(?:-\d{8})?(?:\[[^\]]+\])?$/,

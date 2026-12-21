@@ -7357,6 +7357,22 @@ test('an accepted Claude model pick immediately changes the next-turn price and 
   assert.equal(after.picks[0].label, 'Sonnet 5');
   assert.equal(after.nextTurn?.warm, null, 'the recorded Opus cache survived a Sonnet pick');
   assert.equal(after.nextTurn?.cold?.price, '$2.48');
+
+  // Opus 5.5 and 5.6 share their rates, so the lost cache alone changes the price.
+  const opusModels: ModelChoice[] = [
+    { value: 'opus', resolvedModel: 'claude-opus-5-6', label: 'Opus 5.6', description: '', efforts: [] },
+    { value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts: [] },
+  ];
+  const opus55 = composerState({
+    models: opusModels,
+    model: 'claude-opus-5-5',
+    ran: { model: 'claude-opus-5-5', effort: null },
+    nextTurn: { ...FLOOR_BASIS, model: 'claude-opus-5-5' },
+  });
+  assert.equal(composerView(opus55)!.nextTurn?.warm?.price, '$0.13');
+  const opus56 = composerView({ ...opus55, settings: { ...opus55.settings, selectedModel: 'opus' } })!;
+  assert.equal(opus56.nextTurn?.warm, null, 'the recorded Opus 5.5 cache survived an Opus 5.6 pick');
+  assert.equal(opus56.nextTurn?.cold?.price, '$4.96');
 });
 
 test('an explicit choice that identifies the recorded model keeps its runtime and cache facts', () => {

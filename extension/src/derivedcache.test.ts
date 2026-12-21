@@ -1065,7 +1065,11 @@ test('per-pass pricing survives a derived-cache reload with both bands and reque
   assert.deepEqual(restored.usage, facts.turns[0].usage);
 });
 
-test('a Fable 5.2 session restored from saved facts at the current generations reports a cost', () => {
+test.each([
+  ['claude-fable-5-2', 12.2],
+  ['claude-opus-5-6', 6.2],
+  ['claude-sonnet-5-6', 3.1],
+])('a %s session restored from saved facts at the current generations reports a cost', (model, dollars) => {
   const file = path.join(folder(), 'cache.json');
   const [turn] = stats.turns;
   const facts: SessionStatFacts = {
@@ -1073,17 +1077,17 @@ test('a Fable 5.2 session restored from saved facts at the current generations r
     turns: [
       {
         ...turn,
-        model: 'claude-fable-5-2',
+        model,
         usage: { ...turn.usage, requests: 2, input: 1_000_000, cacheRead: 1_000_000, output: 100_000 },
       },
     ],
   };
-  saveClaudeCache(file, [['/fable.jsonl', { ...title, stats: facts }]]);
+  saveClaudeCache(file, [['/priced.jsonl', { ...title, stats: facts }]]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).metadataGenerations, METADATA_GENERATIONS);
-  const chips = sessionStatsFromFacts(derivedTitleStats(loadClaudeCache(file).titles.get('/fable.jsonl')!));
+  const chips = sessionStatsFromFacts(derivedTitleStats(loadClaudeCache(file).titles.get('/priced.jsonl')!));
   const cost = chips.find((chip) => chip.metric === 'cost');
-  assert.ok(cost?.dollars !== undefined && Math.abs(cost.dollars - 12.2) < 1e-9, `restored cost: ${cost?.dollars}`);
-  assert.ok(!cost?.partial, 'a Fable 5.2 turn left part of its restored usage unpriced');
+  assert.ok(cost?.dollars !== undefined && Math.abs(cost.dollars - dollars) < 1e-9, `restored cost: ${cost?.dollars}`);
+  assert.ok(!cost?.partial, `a ${model} turn left part of its restored usage unpriced`);
 });
 
 test('prior derived generations drop saved figures and carry valid names for bounded rereading', () => {

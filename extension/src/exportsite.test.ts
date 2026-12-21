@@ -1415,6 +1415,15 @@ test('linked Claude usage parts retain exact dollars through exported turns', ()
   assert.equal(cost.label, toCard(original, false, 1).chips.find((stat) => stat.metric === 'cost')!.label);
   assert.ok(!cost.label.endsWith('+'));
   assert.doesNotMatch(String(cost.detail), /usage.*incomplete|may be low/i);
+  for (const [model, label] of [
+    ['claude-opus-5-6', '$4.00'],
+    ['claude-sonnet-5-6', '$2.00'],
+  ] as const) {
+    const current = turn({ agent: 'codex', usageParts: [{ ...original.usageParts![0], model }] });
+    const saved = projectTurn(current, 'current-turn', { cwd: '/project' }, [], 'session', new Map());
+    const card = exportCard(toCard(exportTurn(saved, 'codex', 'session'), false, 1));
+    assert.equal(card.chips!.find((stat) => stat.metric === 'cost')!.label, label, model);
+  }
   original.usageParts!.push({
     model: 'gpt-5.4',
     provider: 'openai',

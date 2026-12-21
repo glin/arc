@@ -303,7 +303,7 @@ test('demo selections keep available setups, cache facts, and their own prompt t
     assert.equal(compacted.cache, null);
   }
   const main = demoPayload('arc-read-state') as Payload;
-  assert.equal(main.usage.launcher.primary!.profile.model, 'opus');
+  assert.equal(main.usage.launcher.primary!.profile.model, 'claude-opus-5-5');
   assert.doesNotMatch(main.cards[0].summaryHtml, /<table>/);
   assert.deepEqual(DEMO_SESSION_IDS.filter((id) => id === 'arc-open-changes' || id === 'session-search'), []);
   const cost = demoPayload('delegated-cost') as Payload;

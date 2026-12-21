@@ -1053,66 +1053,112 @@ test('cost attributes a delayed native child once through colliding parent sessi
   }
 });
 
-test('cost scales a completed Fable 5.2 result by its regional Bedrock modelUsage identity', async () => {
-  const { root, projects, codex } = fixture();
-  try {
-    const file = path.join(codex, 'rollout-fable-parent.jsonl');
-    const records = [
-      { type: 'session_meta', payload: { id: 'fable-parent', source: 'cli', cwd: root } },
-      {
-        type: 'event_msg',
-        timestamp: '2026-09-26T00:00:00Z',
-        payload: { type: 'task_started', turn_id: 'review' },
-      },
-      { type: 'turn_context', payload: { turn_id: 'review', model: 'gpt-6-sol', effort: 'high' } },
-      {
-        type: 'event_msg',
-        timestamp: '2026-09-26T00:00:01Z',
-        payload: {
-          type: 'item_completed',
-          item: {
-            type: 'CommandExecution',
-            id: 'fable-print',
-            command: ['claude', '-p', 'review', '--output-format', 'json'],
-            parsed_cmd: [{ type: 'unknown', cmd: 'claude -p review --output-format json' }],
-            status: 'completed',
-            exit_code: 0,
-            stdout: JSON.stringify({
-              type: 'result',
-              session_id: 'printed-fable',
-              total_cost_usd: 4.5848,
-              duration_ms: 100,
-              is_error: false,
-              usage: {
-                input_tokens: 12,
-                output_tokens: 5263,
-                cache_read_input_tokens: 1264591,
-                cache_creation_input_tokens: 257579,
-              },
-              modelUsage: {
-                'us.anthropic.claude-fable-5-2[1m]': {
-                  inputTokens: 12,
-                  outputTokens: 5263,
-                  cacheReadInputTokens: 1264591,
-                  cacheCreationInputTokens: 257579,
-                  thinkingTokens: 0,
-                  costUSD: 4.5848,
-                  contextWindow: 1_000_000,
-                  canonicalModel: 'claude-fable-5-2',
-                  costBasis: 'list',
+test.each([
+  ['claude-fable-5-2', 4.5848, 5.0433],
+  ['claude-opus-5-6', 2.4189, 2.6608],
+  ['claude-sonnet-5-6', 1.2094, 1.3303],
+] as const)(
+  'cost scales a completed %s result by its regional Bedrock modelUsage identity',
+  async (model, recorded, regional) => {
+    const { root, projects, codex } = fixture();
+    try {
+      const file = path.join(codex, 'rollout-fable-parent.jsonl');
+      const records = [
+        { type: 'session_meta', payload: { id: 'fable-parent', source: 'cli', cwd: root } },
+        {
+          type: 'event_msg',
+          timestamp: '2026-09-26T00:00:00Z',
+          payload: { type: 'task_started', turn_id: 'review' },
+        },
+        { type: 'turn_context', payload: { turn_id: 'review', model: 'gpt-6-sol', effort: 'high' } },
+        {
+          type: 'event_msg',
+          timestamp: '2026-09-26T00:00:01Z',
+          payload: {
+            type: 'item_completed',
+            item: {
+              type: 'CommandExecution',
+              id: 'fable-print',
+              command: ['claude', '-p', 'review', '--output-format', 'json'],
+              parsed_cmd: [{ type: 'unknown', cmd: 'claude -p review --output-format json' }],
+              status: 'completed',
+              exit_code: 0,
+              stdout: JSON.stringify({
+                type: 'result',
+                session_id: 'printed-fable',
+                total_cost_usd: recorded,
+                duration_ms: 100,
+                is_error: false,
+                usage: {
+                  input_tokens: 12,
+                  output_tokens: 5263,
+                  cache_read_input_tokens: 1264591,
+                  cache_creation_input_tokens: 257579,
                 },
-              },
-            }),
+                modelUsage: {
+                  [`us.anthropic.${model}[1m]`]: {
+                    inputTokens: 12,
+                    outputTokens: 5263,
+                    cacheReadInputTokens: 1264591,
+                    cacheCreationInputTokens: 257579,
+                    thinkingTokens: 0,
+                    costUSD: recorded,
+                    contextWindow: 1_000_000,
+                    canonicalModel: model,
+                    costBasis: 'list',
+                  },
+                },
+              }),
+            },
           },
         },
+      ];
+      fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+      const report = JSON.parse(await runCost([file, '--projects', projects, '--codex-sessions', codex, '--by-model']));
+      assert.equal(report.children.length, 1);
+      assert.equal(report.children[0].sessionId, 'printed-fable');
+      assert.deepEqual(report.children[0].models, [model]);
+      assert.equal(report.children[0].costUsd, regional);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each([
+  ['claude-opus-5-6', 5.6],
+  ['claude-sonnet-5-6', 2.8],
+] as const)('cost prices a recorded %s request and names no unpriced model', async (model, dollars) => {
+  const { root, file } = fixture();
+  try {
+    const request = {
+      type: 'assistant',
+      timestamp: '2026-09-26T00:00:01Z',
+      message: {
+        id: 'request-1',
+        model,
+        role: 'assistant',
+        content: [],
+        usage: {
+          input_tokens: 900_000,
+          output_tokens: 100_000,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
       },
-    ];
-    fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
-    const report = JSON.parse(await runCost([file, '--projects', projects, '--codex-sessions', codex, '--by-model']));
-    assert.equal(report.children.length, 1);
-    assert.equal(report.children[0].sessionId, 'printed-fable');
-    assert.deepEqual(report.children[0].models, ['claude-fable-5-2']);
-    assert.equal(report.children[0].costUsd, 5.0433);
+    };
+    fs.writeFileSync(file, JSON.stringify(request) + '\n');
+    const report = JSON.parse(await runCost([file, '--source-only']));
+    assert.deepEqual(report.parent.unpricedModels, []);
+    assert.equal(report.parent.costUsd, dollars);
+    // A native child records no cost, so Arc prices its tokens.
+    const directory = path.join(path.dirname(file), 'session-1', 'subagents');
+    fs.mkdirSync(directory, { recursive: true });
+    const child = { ...request, message: { ...request.message, id: 'child-request' } };
+    fs.writeFileSync(path.join(directory, 'agent-a.jsonl'), JSON.stringify(child) + '\n');
+    const combined = JSON.parse(await runCost([file])).combined;
+    assert.deepEqual(combined.unpricedModels, []);
+    assert.equal(combined.costUsd, round(dollars * 2));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

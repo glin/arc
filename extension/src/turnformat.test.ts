@@ -102,6 +102,10 @@ test('a compact model name reads the model list name for Claude and GPT IDs and 
     ['gpt-6.1-sol-2026-10-01', 'GPT-6.1-Sol Listed', 'GPT-6.1-Sol'],
     ['gpt-5.1-codex-max', 'GPT-5.1-Codex-Max', 'GPT-5.1-Codex-Max'],
     ['GPT-6.1-SOL-custom', 'GPT-6.1-SOL-custom', 'GPT-6.1-SOL-custom'],
+    ['claude-opus-5-6', 'Opus 5.6', 'Opus 5.6'],
+    ['claude-opus-5-6-20261221[1m]', 'Opus 5.6', 'Opus 5.6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6', 'Sonnet 5.6'],
+    ['claude-sonnet-5-6[1m]', 'Sonnet 5.6', 'Sonnet 5.6'],
     ['claude-opus-5-5', 'Opus 5.5', 'Opus 5.5'],
     ['claude-opus-5-5-20261001', 'Opus 5.5', 'Opus 5.5'],
     ['claude-opus-5-5[1m]', 'Opus 5.5', 'Opus 5.5'],
@@ -160,6 +164,9 @@ test('Bedrock model IDs use the same compact and reading names', () => {
     ['anthropic.claude-3-5-haiku-20241022-v1:0', 'Haiku 3.5'],
     ['apac.anthropic.claude-sonnet-4-6-v1:0', 'Sonnet 4.6'],
     ['us-gov.anthropic.claude-opus-5-5[1m]', 'Opus 5.5'],
+    ['us.anthropic.claude-opus-5-6[1m]', 'Opus 5.6'],
+    ['global.anthropic.claude-sonnet-5-6', 'Sonnet 5.6'],
+    ['in.anthropic.claude-sonnet-5-6', 'Sonnet 5.6'],
   ]) {
     assert.equal(compactModel(model), name, model);
     assert.equal(friendlyModel(model), name, model);

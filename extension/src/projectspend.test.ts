@@ -1850,6 +1850,24 @@ test('an unsupported price marks only the relevant agent and combined windows un
     view.categories[1].windows.map((window) => window.display),
     ['$0.00', 'Cost unknown', 'Cost unknown'],
   );
+  for (const [model, dollars] of [
+    ['claude-opus-5-6', 4],
+    ['claude-sonnet-5-6', 2],
+  ] as const) {
+    const priced = aggregateUsageEvents([
+      event(stamp('2026-08-31T10:00:00'), {
+        model,
+        provider: null,
+        usage: { ...usage(), input: 1_000_000, output: 0 },
+      }),
+    ]);
+    const quoted = prepareProjectSpendView(
+      [{ file: 'b', workspace: 'w', size: 1, mtimeMs: 1, offset: 1, trailing: '', buckets: priced, indexedAt: 1 }],
+      (bucket) => publicProjectSpendPrice(bucket, [], stamp('2026-08-31T12:00:00')),
+      { now: stamp('2026-08-31T12:00:00') },
+    );
+    assert.equal(quoted.windows[1].dollars, dollars, model);
+  }
 });
 
 test('an unknown amount is not presented as at least zero dollars', () => {

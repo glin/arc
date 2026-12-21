@@ -45,11 +45,14 @@ const MODEL_IDS = [
   'claude-mythos-5-1',
   'claude-fable-5',
   'claude-mythos-5',
+  'claude-opus-5-6',
+  'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-7',
   'claude-opus-4-6',
   'claude-opus-4-5',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-sonnet-4-6',
@@ -120,7 +123,9 @@ const claudeSupport = (
       ? { effortChangeKeepsCache: /^claude-fable-5-2(?:-\d{8})?(?:\[[^\]]+\])?$/ }
       : models.includes('claude-fable-5-1')
         ? { effortChangeKeepsCache: /^claude-fable-5-1(?:-\d{8})?(?:\[[^\]]+\])?$/ }
-        : models.some((model) => ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'].includes(model))
+        : models.some((model) =>
+              ['opus-5-6', 'sonnet-5-6', 'opus-5-5', 'sonnet-5-5', 'haiku-5-5'].includes(model.slice('claude-'.length)),
+            )
           ? { effortChangeKeepsCache: true as const }
           : {}),
     ...(fast ? { fast } : {}),
@@ -901,6 +906,13 @@ const SUPPORT_MATRIX: { models: string[]; definition: ModelDefinition }[] = [
     1_000_000,
   ),
   claudeSupport(
+    /^claude-opus-5-6(?:-\d{8})?(?:\[[^\]]+\])?$/,
+    ['claude-opus-5-6'],
+    { input: 4, cacheRead: 0.2, output: 20 },
+    1_000_000,
+    { input: 8, cacheRead: 0.4, output: 40 },
+  ),
+  claudeSupport(
     /^claude-opus-5-5(?:-\d{8})?(?:\[[^\]]+\])?$/,
     ['claude-opus-5-5'],
     { input: 4, cacheRead: 0.2, output: 20 },
@@ -921,6 +933,12 @@ const SUPPORT_MATRIX: { models: string[]; definition: ModelDefinition }[] = [
     1_000_000,
   ),
   claudeSupport(/^claude-opus-4-5(?:-\d{8})?(?:\[[^\]]+\])?$/, ['claude-opus-4-5'], { input: 5, output: 25 }, 200_000),
+  claudeSupport(
+    /^claude-sonnet-5-6(?:-\d{8})?(?:\[[^\]]+\])?$/,
+    ['claude-sonnet-5-6'],
+    { input: 2, cacheRead: 0.1, output: 10 },
+    1_000_000,
+  ),
   claudeSupport(
     /^claude-sonnet-5-5(?:-\d{8})?(?:\[[^\]]+\])?$/,
     ['claude-sonnet-5-5'],
@@ -1230,6 +1248,8 @@ test('every supported pricing route has independently reviewed complete pricing 
 });
 
 test('a rate is found by family and generation together', () => {
+  assert.deepEqual(rateFor('claude-opus-5-6'), { input: 4, cacheRead: 0.2, output: 20 });
+  assert.deepEqual(rateFor('claude-sonnet-5-6'), { input: 2, cacheRead: 0.1, output: 10 });
   assert.deepEqual(rateFor('claude-opus-5-5'), { input: 4, cacheRead: 0.2, output: 20 });
   assert.deepEqual(rateFor('claude-opus-5'), { input: 5, output: 25 });
   assert.deepEqual(rateFor('claude-sonnet-5-5'), { input: 2, cacheRead: 0.1, output: 10 });
@@ -1245,6 +1265,10 @@ test('a dated snapshot and the long-context variant are billed as their generati
   assert.deepEqual(rateFor('claude-opus-5[1m]'), { input: 5, output: 25 });
   assert.deepEqual(rateFor('claude-opus-5-5[1m]'), { input: 4, cacheRead: 0.2, output: 20 });
   assert.deepEqual(rateFor('claude-opus-5-5-20260922'), { input: 4, cacheRead: 0.2, output: 20 });
+  for (const suffix of ['-20261221', '[1m]', '-20261221[1m]']) {
+    assert.deepEqual(rateFor('claude-opus-5-6' + suffix), { input: 4, cacheRead: 0.2, output: 20 }, suffix);
+    assert.deepEqual(rateFor('claude-sonnet-5-6' + suffix), { input: 2, cacheRead: 0.1, output: 10 }, suffix);
+  }
   assert.deepEqual(rateFor('claude-haiku-4-5-20251001'), { input: 1, output: 5 });
   assert.deepEqual(rateFor('gpt-5.5-2026-04-23'), { input: 5, cacheRead: 0.5, output: 30 });
   assert.deepEqual(rateFor('gpt-5.4-2026-03-05'), { input: 2.5, cacheRead: 0.25, output: 15 });
@@ -1264,7 +1288,10 @@ test('a model the table has never heard of has no rate, rather than its sibling 
   assert.equal(rateFor('claude-fable-5-3'), null);
   assert.equal(rateFor('claude-opus-5-1'), null);
   assert.equal(rateFor('claude-sonnet-5-1'), null);
-  assert.equal(rateFor('claude-sonnet-5-6'), null);
+  assert.equal(rateFor('claude-opus-5-7'), null);
+  assert.equal(rateFor('claude-sonnet-5-7'), null);
+  assert.equal(rateFor('claude-opus-5-66'), null);
+  assert.equal(rateFor('claude-sonnet-5-66'), null);
   assert.equal(rateFor('claude-haiku-4-5-1'), null);
   assert.equal(rateFor('gpt-5'), null);
   assert.equal(rateFor(null), null);
@@ -1985,6 +2012,8 @@ test('the cache hit rate is the read share of everything read', () => {
 test('the context window is found by family and generation together', () => {
   assert.equal(contextWindowFor('claude-fable-5'), 1_000_000);
   assert.equal(contextWindowFor('claude-mythos-5'), 1_000_000);
+  assert.equal(contextWindowFor('claude-opus-5-6'), 1_000_000);
+  assert.equal(contextWindowFor('claude-sonnet-5-6'), 1_000_000);
   assert.equal(contextWindowFor('claude-opus-5-5'), 1_000_000);
   assert.equal(contextWindowFor('claude-opus-5'), 1_000_000);
   assert.equal(contextWindowFor('claude-opus-4-8'), 1_000_000);
@@ -2383,6 +2412,7 @@ const EVERY_CLAUDE_CATEGORY = usage({
 
 test('every model that sells fast mode quotes its fast rate, cache reads and writes included', () => {
   const opus55 = { input: 8, cacheRead: 0.4, output: 40 };
+  const opus56 = { input: 8, cacheRead: 0.4, output: 40 };
   const opus5 = { input: 10, output: 50 };
   const fable52 = { input: 16, cacheRead: 0.4, output: 80 };
   for (const [model, standard, fast, rate] of [
@@ -2390,12 +2420,14 @@ test('every model that sells fast mode quotes its fast rate, cache reads and wri
     ['claude-mythos-5-2', 8 + 10 + 16 + 0.2 + 40, 16 + 20 + 32 + 0.4 + 80, fable52],
     ['claude-fable-5-2-20261109[1m]', 8 + 10 + 16 + 0.2 + 40, 16 + 20 + 32 + 0.4 + 80, fable52],
     ['claude-mythos-5-2-20261109[1m]', 8 + 10 + 16 + 0.2 + 40, 16 + 20 + 32 + 0.4 + 80, fable52],
+    ['claude-opus-5-6', 4 + 5 + 8 + 0.2 + 20, 8 + 10 + 16 + 0.4 + 40, opus56],
+    ['claude-opus-5-6-20261221[1m]', 4 + 5 + 8 + 0.2 + 20, 8 + 10 + 16 + 0.4 + 40, opus56],
     ['claude-opus-5-5', 4 + 5 + 8 + 0.2 + 20, 8 + 10 + 16 + 0.4 + 40, opus55],
     ['claude-opus-5-5-20260922[1m]', 4 + 5 + 8 + 0.2 + 20, 8 + 10 + 16 + 0.4 + 40, opus55],
     ['claude-opus-5', 5 + 6.25 + 10 + 0.5 + 25, 10 + 12.5 + 20 + 1 + 50, opus5],
     ['claude-opus-4-8', 5 + 6.25 + 10 + 0.5 + 25, 10 + 12.5 + 20 + 1 + 50, opus5],
   ] as const) {
-    const input = { usage: EVERY_CLAUDE_CATEGORY, model };
+    const input = { usage: EVERY_CLAUDE_CATEGORY, model, quotedAt: Date.parse('2026-12-21T00:00:00Z') };
     assert.ok(Math.abs(quoteUsage({ ...input, serviceTier: 'standard' })!.cost - standard) < 1e-9, model);
     const quote = quoteUsage({ ...input, serviceTier: 'fast' });
     assert.deepEqual(quote?.rate, rate, model);
@@ -2420,12 +2452,13 @@ test('a fast turn on a model with no published fast rate quotes no cost', () => 
     'claude-opus-4-6',
     'claude-opus-4-5',
     'claude-fable-5-1',
+    'claude-sonnet-5-6',
     'claude-sonnet-5-5',
     'claude-sonnet-5',
     'claude-haiku-5-5',
     'claude-haiku-4-5',
   ]) {
-    const input = { usage: usage({ input: 1_000_000 }), model };
+    const input = { usage: usage({ input: 1_000_000 }), model, quotedAt: Date.parse('2026-12-21T00:00:00Z') };
     assert.notEqual(quoteUsage({ ...input, serviceTier: 'standard' }), null, model);
     assert.equal(quoteUsage({ ...input, serviceTier: 'fast' }), null, model);
   }
@@ -2614,9 +2647,12 @@ test('the cost figures guide states the provider-specific cache multiples the pr
   };
 
   // Each Claude row names its models as "Claude Opus 5.5", which is the identity claude-opus-5-5.
-  for (const label of ['Claude Sonnet 5 and Claude Opus 5', 'Claude Opus 5.5 and Claude Sonnet 5.5']) {
+  for (const label of [
+    'Claude Sonnet 5 and Claude Opus 5',
+    'Claude Opus 5.6, Claude Sonnet 5.6, Claude Opus 5.5, and Claude Sonnet 5.5',
+  ]) {
     const cells = cellsFor(label);
-    for (const name of label.split(' and ')) {
+    for (const name of label.split(/, and |, | and /)) {
       const model = name.toLowerCase().replace(/[ .]/g, '-');
       assert.deepEqual(multiplesIn(cells[1]), [ratio(model, { cacheRead: 1_000_000 })], model);
       assert.deepEqual(
@@ -2860,19 +2896,41 @@ test('the next-turn floor and the compaction estimate carry the regional Bedrock
   assert.ok(Math.abs(bedrockCompaction - listCompaction * 1.1) < 1e-9);
 });
 
-test('Fable and Mythos 5.2 price all five categories on global and regional Bedrock routes', () => {
-  const categories: Array<[Partial<TurnUsage>, number, number]> = [
-    [{ input: 1_000_000 }, 8, 8.8],
-    [{ cacheWrite5m: 1_000_000 }, 10, 11],
-    [{ cacheWrite1h: 1_000_000 }, 16, 17.6],
-    [{ cacheRead: 1_000_000 }, 0.2, 0.22],
-    [{ output: 1_000_000 }, 40, 44],
+test('Claude rows price all five categories on global and regional Bedrock routes', () => {
+  // Input, 5-minute write, 1-hour write, cache read, and output, each as the global and regional price.
+  const fable52 = [
+    [8, 8.8],
+    [10, 11],
+    [16, 17.6],
+    [0.2, 0.22],
+    [40, 44],
   ];
-  for (const model of ['claude-fable-5-2', 'claude-mythos-5-2']) {
+  const opus56 = [
+    [4, 4.4],
+    [5, 5.5],
+    [8, 8.8],
+    [0.2, 0.22],
+    [20, 22],
+  ];
+  const sonnet56 = [
+    [2, 2.2],
+    [2.5, 2.75],
+    [4, 4.4],
+    [0.1, 0.11],
+    [10, 11],
+  ];
+  const kinds = ['input', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output'] as const;
+  for (const [model, prices] of [
+    ['claude-fable-5-2', fable52],
+    ['claude-mythos-5-2', fable52],
+    ['claude-opus-5-6', opus56],
+    ['claude-sonnet-5-6', sonnet56],
+  ] as const) {
     for (const suffix of ['', '-20261109', '[1m]', '-20261109[1m]']) {
       assert.equal(contextWindowFor(model + suffix), 1_000_000);
       assert.deepEqual(resolveModelPricing(model + suffix)?.cachePolicy, RECORDED_POLICY);
-      for (const [category, global, regional] of categories) {
+      for (const [index, kind] of kinds.entries()) {
+        const [global, regional] = prices[index];
         for (const [inferenceClass, expected] of [
           [null, global],
           ['global', global],
@@ -2880,11 +2938,12 @@ test('Fable and Mythos 5.2 price all five categories on global and regional Bedr
         ] as const) {
           const quote = quoteUsage({
             model: model + suffix,
-            usage: usage(category),
+            usage: usage({ [kind]: 1_000_000 }),
             inferenceClass,
             serviceTier: 'standard',
+            quotedAt: Date.parse('2026-12-21T00:00:00Z'),
           });
-          near(quote?.cost, expected, `${model}${suffix} ${inferenceClass} ${Object.keys(category)[0]}`);
+          near(quote?.cost, expected, `${model}${suffix} ${inferenceClass} ${kind}`);
         }
       }
     }
@@ -2900,6 +2959,22 @@ test('a Bedrock model id pays 1.1 times list on every profile but global.', () =
     ['global.anthropic.claude-fable-5-2[1m]', 'claude-fable-5-2', 1],
     ['us.anthropic.claude-mythos-5-2[1m]', 'claude-mythos-5-2', 1.1],
     ['global.anthropic.claude-mythos-5-2', 'claude-mythos-5-2', 1],
+    ['us.anthropic.claude-opus-5-6', 'claude-opus-5-6', 1.1],
+    ['us.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
+    ['in.anthropic.claude-opus-5-6', 'claude-opus-5-6', 1.1],
+    ['in.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
+    ['anthropic.claude-opus-5-6', 'claude-opus-5-6', 1.1],
+    ['anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
+    ['global.anthropic.claude-opus-5-6', 'claude-opus-5-6', 1],
+    ['global.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1],
+    ['us.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
+    ['us.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
+    ['in.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
+    ['in.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
+    ['anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
+    ['anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
+    ['global.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1],
+    ['global.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1],
     ['us.anthropic.claude-opus-5-5[1m]', 'claude-opus-5-5', 1.1],
     ['apac.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
     ['us-gov.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
@@ -2996,6 +3071,8 @@ test('Bedrock Astra prices exact routes and request thresholds without inventing
 
 test('effort cache policy distinguishes exact Claude models and detectable Bedrock routes', () => {
   for (const model of [
+    'opus-5-6',
+    'sonnet-5-6',
     'opus-5-5',
     'sonnet-5-5',
     'haiku-5-5',
@@ -3005,7 +3082,9 @@ test('effort cache policy distinguishes exact Claude models and detectable Bedro
     'mythos-5-1',
     'opus-5',
   ]) {
-    const keeps = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1'].includes(model);
+    const keeps = ['opus-5-6', 'sonnet-5-6', 'opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1'].includes(
+      model,
+    );
     for (const suffix of ['', '-20261001', '[1m]', '-20261001[1m]']) {
       const identity = 'claude-' + model + suffix;
       assert.equal(effortChangeKeepsCache(identity, null), keeps, identity);
@@ -3016,7 +3095,8 @@ test('effort cache policy distinguishes exact Claude models and detectable Bedro
     }
   }
   assert.equal(effortChangeKeepsCache('gpt-5.6', null), false);
-  assert.equal(effortChangeKeepsCache('claude-opus-5-5', 'amazon-bedrock'), false);
+  for (const model of ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])
+    assert.equal(effortChangeKeepsCache(model, 'amazon-bedrock'), false, model);
 });
 
 test('a cold Claude compaction writes the measured shared prefix without reading the expired cache', () => {
