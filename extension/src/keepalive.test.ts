@@ -356,7 +356,7 @@ test('a session without facts refuses a start', async () => {
   state.facts = null;
   const reply = await loops.start('s', HOUR);
   assert.equal(reply.status, 'refused');
-  assert.match(reply.reason, /no cache facts/);
+  assert.match(reply.reason, /no usable prompt cache information/);
 });
 
 test('each start refusal names its own reason', async () => {
@@ -619,7 +619,10 @@ test.each([null, { refusal: 'The session compacted after its last model request.
     await advance(KEEPALIVE_FACTS_WAIT_MS);
     const status = loops.status('s');
     assert.equal(status.stopReason, 'refused');
-    assert.equal(status.reason, result?.refusal ?? 'Arc found no cache facts from a request at or after the start.');
+    assert.equal(
+      status.reason,
+      result?.refusal ?? 'Arc has no prompt cache information from a request at or after the start.',
+    );
     assert.equal(status.ticks, 0);
     assert.deepEqual(state.delivered, []);
   },

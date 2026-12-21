@@ -3020,7 +3020,7 @@ test('read attachment refusal names the unreadable file', () => {
   assert.equal(attachmentRefusal('read', 'report.zip'), 'report.zip could not be read.');
   assert.equal(
     attachmentFailureNotice(new Error(attachmentRefusal('busy')), 'report.zip'),
-    'Wait for the attached files to finish staging.',
+    'Wait for the current attachments to finish.',
   );
   assert.equal(attachmentFailureNotice(new Error('disk failure'), 'report.zip'), 'report.zip could not be read.');
 });
@@ -4128,9 +4128,9 @@ test('Codex rename takes the rest of one line as the name and Claude keeps its o
 test('Send calls a Codex /rename during a session control a send, not a queued prompt', () => {
   const live = [press({ kind: 'compact', text: '' })];
   const queued = composerView(composerState({ agent: 'codex', draft: 'next step', live }));
-  assert.match(queued?.box.actionName ?? '', /after the session control/);
+  assert.match(queued?.box.actionName ?? '', /after the compaction or clear/);
   const renames = composerView(composerState({ agent: 'codex', draft: '/rename quest', live }));
-  assert.doesNotMatch(renames?.box.actionName ?? '', /after the session control/);
+  assert.doesNotMatch(renames?.box.actionName ?? '', /after the compaction or clear/);
 });
 
 test('the 28-case Codex new recovery matrix keeps one owner and the predicted targets', () => {

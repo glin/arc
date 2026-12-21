@@ -3147,7 +3147,7 @@ export function attachmentRefusal(code: string, name: string = '', size: number 
     return `Claude cannot read ${name}. It takes images, PDFs and text files.`;
   }
   if (code === 'busy') {
-    return 'Wait for the attached files to finish staging.';
+    return 'Wait for the current attachments to finish.';
   }
   if (code === 'uri') {
     return `${rejected} dropped ${rejected === 1 ? 'item was' : 'items were'} not added. Arc adds only files and folders on this computer.`;
@@ -4127,7 +4127,7 @@ function sendName(state: ComposerState, name: string, enabled: boolean): string 
     renameRequest(state.agent, state.onScreen) === null &&
     fastRequest(state.agent, state.onScreen) === null
   ) {
-    return `Queue this prompt for ${name}. Arc will send it after the session control. ${SEND_HINT}.`;
+    return `Queue this prompt for ${name}. Arc will send it after the compaction or clear. ${SEND_HINT}.`;
   }
   if (remoteControlRequest(state.agent, state.onScreen) === 'toggle') {
     return `Turn Claude Remote Control on or off for ${name}. ${SEND_HINT}.`;

@@ -241,17 +241,17 @@ Replies include `version`, `status`, `reason`, `session`, `endsAt`, `nextAt`, `t
 
 A start or stop whose reply is lost returns a transport receipt instead. It holds only `version`, `status` `unknown`, `requestId`, `window`, and `reason`. Retry only that request ID in that window.
 
-| Status    | Meaning                                                           |
-| --------- | ----------------------------------------------------------------- |
-| `running` | The loop runs.                                                    |
-| `waiting` | Arc waits for the session to turn idle and for fresh cache facts. |
-| `stopped` | The loop ended. `stopReason` and `reason` say why.                |
-| `refused` | No loop started. `reason` says why.                               |
-| `none`    | No loop ran for the session since the window loaded.              |
+| Status    | Meaning                                                                      |
+| --------- | ---------------------------------------------------------------------------- |
+| `running` | The loop runs.                                                               |
+| `waiting` | Arc waits for the session to turn idle and for new prompt cache information. |
+| `stopped` | The loop ended. `stopReason` and `reason` say why.                           |
+| `refused` | No loop started. `reason` says why.                                          |
+| `none`    | No loop ran for the session since the window loaded.                         |
 
 `nextAt` shows the next scheduled read or wake. During a facts wait, it shows the next scheduled retry even while a read is pending. During a read with no scheduled retry, it is `null`.
 
-A start refuses a session without a single live child in the window, an archived, dispatched, or blocked session, a session without cache facts, a five-minute cache, a cache after compaction, a model or effort pick after the last model request, a model without a price, a cold cache, a tick that costs more than it saves, and an `arc.agentIdleMinutes` value shorter than the time the cache stays warm after a request.
+A start refuses a session without a single live child in the window, an archived, dispatched, or blocked session, a session without usable prompt cache information, a five-minute cache, a cache after compaction, a model or effort pick after the last model request, a model without a price, a cold cache, a tick that costs more than it saves, and an `arc.agentIdleMinutes` value shorter than the time the cache stays warm after a request.
 
 | Stop reason | Cause |
 | --- | --- |
@@ -261,9 +261,9 @@ A start refuses a session without a single live child in the window, an archived
 | `owner` | Reader input reached the session. |
 | `stopped` | A `--stop` request. |
 | `unknown` | Arc cannot tell whether the session received a tick. Later sends refuse until reader input reaches the session. |
-| `refused` | The session refused a tick. A waiting loop also stops if it loses eligibility, finds no usable cache facts, or its fresh facts fail a start check. The `reason` field gives the cause. |
+| `refused` | The session refused a tick. A waiting loop also stops if it loses eligibility, finds no usable prompt cache information, or its new information fails a start check. The `reason` field gives the cause. |
 | `lost` | The session lost its live child or its eligibility. |
-| `unpaid` | Arc found no usable cache facts for the session, or a later request bought a five-minute cache. |
+| `unpaid` | Arc has no usable prompt cache information for the session, or a later request bought a five-minute cache. |
 | `unconfirmed` | The transcript does not show the model request of an accepted tick. |
 | `disposed` | The window closed or reloaded. |
 

@@ -537,9 +537,9 @@ async function applySessionRead(
       return {
         ...base,
         status: 'unknown',
-        reason: 'The read state was saved, but its publication is unknown. Preserve this request ID.',
+        reason: 'The read state was saved, but Arc cannot confirm that the panel shows it. Preserve this request ID.',
       };
-    return { ...base, status: 'refused', reason: 'Arc could not save the read state. No read change was published.' };
+    return { ...base, status: 'refused', reason: 'Arc could not save the read state. No read state changed.' };
   }
 }
 

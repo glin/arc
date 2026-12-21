@@ -215,7 +215,7 @@ const definitions: readonly Command[] = [
       output: [
         'Version 1 JSON preserves raw pages and reads, usable row references, outcomes, selection, limits, and listing status.',
         'Traversal end, discovery coverage, freshness, and turn outcomes remain separate. Source order establishes no priority.',
-        'Two concurrent turn requests and eight MiB of output bound collection. Admission expiry permits started requests to settle.',
+        'Collection runs at most two turn requests at once. An eight MiB output budget limits new requests. Requests that started before the deadline can finish.',
         'Turn replies cannot establish physical source continuity with listing rows. Costs and report policy stay with the caller.',
       ],
       refusals: [

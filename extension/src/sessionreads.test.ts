@@ -629,7 +629,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
       const refused = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
       assert.equal(refused.state, 'stale');
       assert.deepEqual(refused.turns, []);
-      assert.match(refused.notes.join(' '), /changed during qualification/);
+      assert.match(refused.notes.join(' '), /changed while Arc checked it/);
     } finally {
       writing.mockRestore();
       syncBuiltinESMExports();
@@ -739,7 +739,7 @@ function sessionSource(agent: SessionFile['agent'], file: string, directory: str
   return { agent, file, sessionId: 'known', cwd: directory, ...revisionOf(fs.statSync(file, { bigint: true })) };
 }
 
-const OPENING_UNAVAILABLE = 'The session opening is unavailable or changed during qualification. Retry the command.';
+const OPENING_UNAVAILABLE = 'The session opening is unavailable or changed while Arc checked it. Retry the command.';
 
 test('a session read refuses a Codex opening record past 128 KiB without retry advice after reading at most 128 KiB', () => {
   const directory = tempDir('session-read-');

@@ -3745,7 +3745,7 @@ export class PanelProvider implements vscode.Disposable {
     const source = this.curationTarget(sessionId);
     if (typeof source === 'string') return refuse(source);
     if (!this.sessionReadAdmitted(source))
-      return refuse('The session membership is unavailable or ambiguous. Retry after session discovery.');
+      return refuse('Arc cannot confirm that this session belongs to this window. Retry after session discovery.');
     if (source.childTranscript) return refuse('Arc cannot rename a subagent transcript.');
     if (!this.onRenameSession) return refuse('Arc cannot rename this session.');
     let refusal: string | undefined;
@@ -4109,7 +4109,7 @@ export class PanelProvider implements vscode.Disposable {
       );
       if (matches.length !== 1) throw new Error('The session ID is unknown or ambiguous in this window.');
       if (!this.sessionReadAdmitted(matches[0]))
-        throw new Error('The session membership is unavailable or ambiguous. Retry after session discovery.');
+        throw new Error('Arc cannot confirm that this session belongs to this window. Retry after session discovery.');
       return this.unreadSnapshot(this.readSource(matches[0]), scope.roots);
     }
     const index = accepted ? this.sessionPageIndexFor(accepted, roots, scope.roots) : null;
@@ -4119,7 +4119,7 @@ export class PanelProvider implements vscode.Disposable {
       const matches = index.scoped.filter((source) => source.sessionId === request.params.sessionId);
       if (matches.length !== 1) throw new Error('The session ID is unknown or ambiguous in this window.');
       if (!this.sessionReadAdmitted(matches[0]))
-        throw new Error('The session membership is unavailable or ambiguous. Retry after session discovery.');
+        throw new Error('Arc cannot confirm that this session belongs to this window. Retry after session discovery.');
       const read = boundedSessionRead(
         this.readSource(matches[0]),
         request.params.turns!,
@@ -5710,7 +5710,7 @@ export class PanelProvider implements vscode.Disposable {
         } catch {
           outcome = 'failed';
           void vscode.window.showInformationMessage(
-            'Arc: the saved prompts could not be retained. Keep this tab open and copy them before closing it.',
+            'Arc: the prompts kept in this tab could not be saved. Keep this tab open and copy them before closing it.',
           );
           this.adoptPanel(panel, 'serializer');
           return;
@@ -9671,7 +9671,7 @@ export class PanelProvider implements vscode.Disposable {
         if (blocked) return refuse(blocked);
         const queued = await this.queueAgentMessage(request, binding, live, true, undefined, sourceRefusal);
         return queued.status === 'queued'
-          ? { ...queued, reason: `The destination changed before delivery. ${queued.reason}` }
+          ? { ...queued, reason: `Arc stopped before sending this message. ${queued.reason}` }
           : queued;
       }
       return {
@@ -9886,7 +9886,7 @@ export class PanelProvider implements vscode.Disposable {
   ): string | null {
     const state = this.stateFor(session);
     const facts = this.guardedTargetFacts(session);
-    if (!state || !facts) return 'The destination session is unavailable.';
+    if (!state || !facts) return 'The target session is unavailable.';
     const waitingEntries = passRecoveredMessages ? state.queued.some(queueEntryBlocksLater) : state.queued.length > 0;
     if (!questionId && waitingEntries) return 'Earlier messages are waiting.';
     if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
@@ -10100,8 +10100,8 @@ export class PanelProvider implements vscode.Disposable {
       queuedSubmissionId: id,
       nativeTurnId: null,
       reason: current
-        ? 'The message is queued. This confirms admission, not delivery.'
-        : 'The original agent is no longer available. Arc kept the message for recovery.',
+        ? 'The message is queued. This confirms that Arc saved it, not that the session received it.'
+        : 'The original agent is no longer available. Arc kept the message and did not send it.',
     };
   }
 
@@ -10231,7 +10231,7 @@ export class PanelProvider implements vscode.Disposable {
         facts.pendingSubmissions > 0 ||
         facts.pendingControls > Number(this.pendingQueueDrains.has(session))
       )
-        throw new Error('The destination changed before this message was sent.');
+        throw new Error('Arc stopped before sending this message.');
       const withdrawn = slashSendRefusal(next.text, binding.sendTarget(), 'No message was sent.');
       if (withdrawn) throw new Error(withdrawn);
     };
@@ -10246,13 +10246,20 @@ export class PanelProvider implements vscode.Disposable {
           next,
         );
         this.agentMessages.delete(next.id);
-      } else this.recoverAgentMessage(session, next.id, receipt.reason || 'Message delivery needs recovery.');
+      } else
+        this.recoverAgentMessage(
+          session,
+          next.id,
+          receipt.reason || 'Arc could not confirm delivery. Check the session before sending this message again.',
+        );
       await saveSettlement();
     } catch (error) {
       this.recoverAgentMessage(
         session,
         next.id,
-        error instanceof Error ? error.message : 'Message delivery needs recovery.',
+        error instanceof Error
+          ? error.message
+          : 'Arc could not confirm delivery. Check the session before sending this message again.',
       );
       await saveSettlement().catch(() => {});
     } finally {
@@ -10581,7 +10588,7 @@ export class PanelProvider implements vscode.Disposable {
       throw new Error('The prompt is no longer available for attachments.');
     }
     if (!this.claimStaging(target, token)) {
-      throw new Error('Wait for the attached files to finish staging.');
+      throw new Error('Wait for the current attachments to finish.');
     }
     const operation = { browserSession, target };
     this.stagingOperations.set(token, operation);
@@ -11016,7 +11023,7 @@ export class PanelProvider implements vscode.Disposable {
       { ...attempt, owner, accepted: attempt.accepted || accepted, ownerRevision: (attempt.ownerRevision ?? 0) + 1 },
     ]).catch(() => {
       void vscode.window.showInformationMessage(
-        'Arc: the prompt remains available, but its destination could not be saved.',
+        'Arc: the prompt is still available, but Arc could not save which session it belongs to.',
       );
     });
   }
@@ -11084,7 +11091,7 @@ export class PanelProvider implements vscode.Disposable {
           attempt.source !== source ||
           attempt.revision !== revision
         )
-          throw new Error('The prompt could not be retained.');
+          throw new Error('The prompt could not be saved.');
         const retention = this.health?.begin('retention', this.healthPanel(host).id);
         try {
           await this.importPromptRecovery(validated);
@@ -11238,12 +11245,12 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (this.assetHandoffs.has(state.sessionId)) {
-      void vscode.window.showInformationMessage('Arc: wait for the attached prompt to be accepted.');
+      void vscode.window.showInformationMessage('Arc: wait for the previous send with attachments to finish.');
       void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
       return;
     }
     if (this.staging.has(state.sessionId)) {
-      void vscode.window.showInformationMessage('Arc: wait for the attached files to finish staging.');
+      void vscode.window.showInformationMessage('Arc: wait for the current attachments to finish.');
       void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
       return;
     }
@@ -11307,7 +11314,7 @@ export class PanelProvider implements vscode.Disposable {
       const queued = state.queued.map((entry) => (entry === recovery ? restored : entry));
       if (!queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue cannot retain this prompt. Drop a waiting prompt or shorten this one.',
+          'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
         );
         void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
         return;
@@ -11363,7 +11370,7 @@ export class PanelProvider implements vscode.Disposable {
               });
         if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
           void vscode.window.showInformationMessage(
-            'Arc: the queue cannot keep this compaction. Cancel a waiting compaction or drop a waiting prompt.',
+            'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or drop a waiting prompt.',
           );
           void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
           return;
@@ -11421,7 +11428,7 @@ export class PanelProvider implements vscode.Disposable {
               });
         if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
           void vscode.window.showInformationMessage(
-            'Arc: the waiting queue cannot retain this prompt. Drop a waiting prompt or shorten this one.',
+            'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
           );
           void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
           return;
@@ -11469,7 +11476,7 @@ export class PanelProvider implements vscode.Disposable {
       );
       if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue cannot retain this prompt. Drop a waiting prompt or shorten this one.',
+          'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
         );
         void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
         return;
@@ -11584,7 +11591,7 @@ export class PanelProvider implements vscode.Disposable {
         if (this.disposed) return;
         const delivery = answer ?? {
           delivered: false,
-          reason: 'No agent handoff is available. Restore this prompt and try again.',
+          reason: 'Arc could not pass this prompt to an agent. Restore this prompt and try again.',
         };
         if (delivery.delivered && (recoveryId ?? queued?.recoveryId))
           this.confirmPromptOwner(recoveryId ?? queued?.recoveryId, delivery.session || state.sessionId, true);
@@ -11595,7 +11602,8 @@ export class PanelProvider implements vscode.Disposable {
             this.adoptDraft(draft.draftId, delivery.session, draft, state.settings);
           } catch (error) {
             delivery.delivered = false;
-            delivery.reason = error instanceof Error ? error.message : 'The new session could not be adopted.';
+            delivery.reason =
+              error instanceof Error ? error.message : 'Arc could not move the draft to the new session.';
           }
           adopted = delivery.delivered;
           if (adopted) {
@@ -11816,7 +11824,7 @@ export class PanelProvider implements vscode.Disposable {
       });
       if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the queue cannot keep this compaction. Cancel a waiting compaction or drop a waiting prompt.',
+          'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or drop a waiting prompt.',
         );
         return;
       }
@@ -11965,7 +11973,7 @@ export class PanelProvider implements vscode.Disposable {
           settle(
             answer ?? {
               delivered: false,
-              reason: 'No agent handoff is available.',
+              reason: 'Arc could not pass this request to an agent.',
             },
           ),
         (error) =>
@@ -12130,7 +12138,7 @@ export class PanelProvider implements vscode.Disposable {
           settle(
             answer ?? {
               delivered: false,
-              reason: 'No agent handoff is available.',
+              reason: 'Arc could not pass this request to an agent.',
             },
           ),
         (error) =>
@@ -12228,7 +12236,7 @@ export class PanelProvider implements vscode.Disposable {
     const activeHasContent = activeText.trim().length > 0 || activeCommentIds.length > 0 || activeAssets.length > 0;
     if (activeHasContent && !replacement) {
       void vscode.window.showInformationMessage(
-        'Arc: the active draft cannot be retained while editing this waiting prompt. Shorten it and try again.',
+        'Arc: the text in the prompt box is too long to set aside while you edit this waiting prompt. Shorten it and try again.',
       );
       return;
     }

@@ -584,7 +584,7 @@ export function normalizeQueuedSubmissions(raw: unknown): Record<string, QueuedS
           owner: session,
           source: sourceSession,
           resetId: resetId || id,
-          reason: storedReason || 'The reset payload needs recovery.',
+          reason: storedReason || 'This waiting prompt needs recovery.',
         };
       } else if (storedPhase === 'draft-recovery' && resetId) {
         delivery = {
@@ -606,7 +606,9 @@ export function normalizeQueuedSubmissions(raw: unknown): Record<string, QueuedS
                 owner: session,
                 source: session,
                 resetId,
-                reason: storedReason || 'The source prompt outcome is unknown after reload.',
+                reason:
+                  storedReason ||
+                  'Arc cannot tell whether the original session received this prompt before the reload.',
               }
             : { phase: 'source-owned', owner: session, source: session, resetId };
       } else if (
@@ -639,7 +641,7 @@ export function normalizeQueuedSubmissions(raw: unknown): Record<string, QueuedS
                 source: sourceSession,
                 successor: session,
                 resetId,
-                reason: storedReason || 'The successor prompt outcome is unknown after reload.',
+                reason: storedReason || 'The prompt outcome in the new session is unknown after reload.',
               }
             : {
                 phase: restoredPhase,

@@ -628,8 +628,8 @@ export class CompactRequests {
       try {
         await this.persistence!.reserve(this.receipt(assignment));
         if (!this.readyAssignment(assignment) || !eligible(assignment.binding)) {
-          this.cancelContinuation(assignment, 'The requesting session changed before admission settled.');
-          this.change(assignment, 'cancelled', 'The requesting session changed before admission settled.');
+          this.cancelContinuation(assignment, 'Arc canceled the compaction request before it could run.');
+          this.change(assignment, 'cancelled', 'Arc canceled the compaction request before it could run.');
         } else assignment.persisted = true;
         await this.persist(assignment);
         return this.status(payload.requestId)!;

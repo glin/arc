@@ -208,11 +208,11 @@ export function resolvePromptAssets(root: string, stored: readonly StoredPromptA
 
 export function validatePromptAssetBytes(asset: PromptAsset, bytes: Uint8Array): void {
   if (bytes.byteLength !== asset.size) {
-    throw new Error(`${asset.name} does not match its saved attachment descriptor`);
+    throw new Error(`${asset.name} does not match the file that was attached`);
   }
   const digest = crypto.createHash('sha256').update(bytes).digest('hex');
   if (digest !== asset.digest) {
-    throw new Error(`${asset.name} does not match its saved attachment descriptor`);
+    throw new Error(`${asset.name} does not match the file that was attached`);
   }
 }
 
@@ -225,7 +225,7 @@ export function validateResolvedPromptAssets(assets: readonly PromptAsset[]): vo
       throw new Error(`${asset.name} is no longer available in attachment storage`);
     }
     if (!stat.isFile() || stat.size !== asset.size) {
-      throw new Error(`${asset.name} does not match its saved attachment descriptor`);
+      throw new Error(`${asset.name} does not match the file that was attached`);
     }
     validatePromptAssetBytes(asset, fs.readFileSync(asset.path));
   }

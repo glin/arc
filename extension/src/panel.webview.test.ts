@@ -4771,11 +4771,11 @@ test.each(['claude', 'codex'] as const)(
     assert.equal(f.provider.authoritativeCatalog, catalog);
     assert.equal(f.source.size < fs.statSync(f.file).size, true);
     f.provider.membershipCoverage.members.clear();
-    assert.throws(() => f.provider.readSessionRequest(request), /membership is unavailable/);
+    assert.throws(() => f.provider.readSessionRequest(request), /cannot confirm that this session belongs/);
     assert.equal(f.provider.readSynchronization().agentRead.length, 0);
     f.provider.membershipCoverage.members.add(sessionCoverageMember(f.source));
     f.provider.enumeratedAmbiguousIds = new Set(['worker']);
-    assert.throws(() => f.provider.readSessionRequest(request), /membership is unavailable or ambiguous/);
+    assert.throws(() => f.provider.readSessionRequest(request), /cannot confirm that this session belongs/);
     assert.equal(f.provider.readSynchronization().agentRead.length, 0);
     fs.unlinkSync(f.alias);
   },
@@ -33503,7 +33503,7 @@ test('a compaction records its own press, and still never travels the prompt pat
   // Settle failed compaction delivery on its own live press.
   sourceMatch(
     body,
-    /answer \?\? \{[\s\S]*reason: 'No agent handoff is available\.'/,
+    /answer \?\? \{[\s\S]*reason: 'Arc could not pass this request to an agent\.'/,
     'a missing compaction handoff has no failed delivery to draw',
   );
   sourceMatch(
@@ -44933,8 +44933,8 @@ test.each([
   ['missing', /no single session/],
   ['multiple', /no single session/],
   ['outside scope', /no single session/],
-  ['unadmitted', /membership is unavailable/],
-  ['ambiguous', /membership is unavailable/],
+  ['unadmitted', /cannot confirm that this session belongs/],
+  ['ambiguous', /cannot confirm that this session belongs/],
   ['child transcript', /subagent transcript/],
   ['unclean name', /valid session name/],
   ['no rename callback', /cannot rename/],

@@ -1013,7 +1013,7 @@ function qualifySessionReadSource(source: SessionFile, roots: readonly string[])
           }
           return null;
         });
-  if (!opening) return 'The session opening is unavailable or changed during qualification. Retry the command.';
+  if (!opening) return 'The session opening is unavailable or changed while Arc checked it. Retry the command.';
   if (performance.now() > deadline) return 'The session opening exceeded the read time limit. Retry the command.';
   if (
     (source.dev !== undefined && source.dev !== opening.revision.dev) ||
@@ -1021,7 +1021,7 @@ function qualifySessionReadSource(source: SessionFile, roots: readonly string[])
   )
     return 'The session source was replaced. Retry after session discovery.';
   if (!sessionSourceAdmitted(source, opening.revision))
-    return 'The session source revision does not match supported growth. Retry after session discovery.';
+    return 'Arc cannot confirm that the session file matches the last discovery. Retry after session discovery.';
   if (opening.value === OPENING_PAST_BOUND)
     return `The session opening exceeds the ${CODEX_OPENING_BYTES / 1024} KiB read limit. This command cannot read this session.`;
   return (
@@ -1194,7 +1194,7 @@ export function boundedSessionRead(
   source = qualified;
   if (beforeScope !== scope() || before !== revision(source.file)) {
     result.state = 'stale';
-    result.notes.push('The session or repository scope changed during qualification. Retry the command.');
+    result.notes.push('The session or repository scope changed while Arc checked it. Retry the command.');
     return result;
   }
   const read =

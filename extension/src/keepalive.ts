@@ -169,14 +169,14 @@ const STOP_TEXT: Record<KeepaliveStopReason, string> = {
     'Arc cannot tell whether the session received the last tick. Arc sends nothing more until the reader directs the session.',
   refused: 'The session refused the last tick.',
   lost: 'The session can no longer take a tick.',
-  unpaid: 'Arc found no cache facts for this session.',
+  unpaid: 'Arc has no usable prompt cache information for this session.',
   unconfirmed: 'The transcript does not show the model request of the last tick.',
   disposed: 'The Arc window closed or reloaded.',
 };
 
 const RUNNING = 'Arc sends a tick five minutes before the cache goes cold.';
-const WAITING = 'Arc waits for the session to turn idle and for fresh cache facts.';
-const NO_FRESH_FACTS = 'Arc found no cache facts from a request at or after the start.';
+const WAITING = 'Arc waits for the session to turn idle and for new prompt cache information.';
+const NO_FRESH_FACTS = 'Arc has no prompt cache information from a request at or after the start.';
 const NONE = 'No keepalive loop runs for this session.';
 const FIVE_MINUTES =
   'The cache of this session lasts five minutes. A tick every few minutes costs more than one cache rewrite.';
