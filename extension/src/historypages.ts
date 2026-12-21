@@ -455,7 +455,8 @@ export function afterHistoryPage<Cursor>(
     outcome,
   );
   const added = admitted.turns.length;
-  // One page read is contiguous, so it knows the successor of each turn it adds except its newest.
+  // One page read is contiguous, so it gives the start of the next turn for each turn it adds except its newest. Of two
+  // turns that share a start, the later one records that start.
   const following = new Map<string, number>();
   recordSuccessors(outcome.turns, new Set(admitted.turns.map(turnKey)), following);
   const pages =

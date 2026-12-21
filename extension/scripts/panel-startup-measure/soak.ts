@@ -272,7 +272,7 @@ export function hostMemory(pid: number): HostMemory | null {
   return rss > 0 ? { pid, workingSetBytes: rss * 1024, peakWorkingSetBytes: null, privateBytes: null } : null;
 }
 
-// The discovery counters every build since the comparison landed reports. A soak whose end snapshot lacks one is
+// The discovery counters that each side of a comparison must report. A soak whose end snapshot lacks one is
 // incomplete, so a missing counter never passes as within its margin.
 export const REQUIRED_DISCOVERY_MEASURES = [
   'publications',

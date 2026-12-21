@@ -8463,7 +8463,7 @@ test('a Codex parent past the quantum cap counts as deferred without an unread c
     );
     assert.ok(reply?.value.kind === 'claude-children');
     const charges = reply.value.charges!;
-    // One stat of each parent before its allowance check, the same count as before the branch counters.
+    // One stat of each parent comes before its allowance check.
     assert.equal(charges.parentChecks, 9);
     assert.equal(reply.value.complete, true);
     assert.equal(reply.value.membershipSettled, false);

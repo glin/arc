@@ -769,7 +769,7 @@ test('the session cost popover orders its warnings as wait, cache expiry, then c
   assert.deepEqual(warningKinds(heavy.name!.split('\n')), ['wait', 'cache-expiry', 'cache-write']);
 });
 
-// The restored low-cache warning marks the cached share on a section's fact line.
+// The low-cache warning marks the cached share on a section's fact line.
 test('a cost section fact line warns on a low cached share under the cache-rate rule', () => {
   const sessionFacts = (parts: SessionCostUsage[], coverage: Parameters<typeof sessionCostProjection>[1] = false) =>
     sessionCostProjection(parts, coverage).stats[0].detailList!.cost!.sections.map((section) => section.facts);
@@ -1306,7 +1306,7 @@ test('a Codex turn whose main agent spent a fifth of its cost on waits warns in 
 });
 
 // The Tools tab and the wait warning read one wait definition, so the Waits row names the
-// warning's request count. The tab merges the CLI's kinds into the board's five rows.
+// warning's request count. The tab merges the CLI's kinds into five rows.
 test('the cost popovers lead with the wait warning, and their Waits rows count the warning requests', () => {
   const payload = waitWarningPayload() as {
     cards: TurnCard[];
@@ -7503,7 +7503,7 @@ test("a compaction's cost rows add up to its figure for an exact and an estimate
   }
 });
 
-// D9 and D12: a child that used two models draws one section per model, largest first.
+// A child that used two models draws one section per model, largest first.
 test('a subagent that used two models draws one section per model, each with its dollars', () => {
   const sonnet = {
     requests: 10,
@@ -7563,7 +7563,7 @@ test('a subagent that used two models draws one section per model, each with its
   assert.deepEqual(outputRowTitle(record, /Sonnet/), ['Thinking: 4,000 tokens (20% of output), included in output']);
 });
 
-// D12: incomplete child usage keeps the cached share muted, as the Main agent section does.
+// Incomplete child usage keeps the cached share muted, as the Main agent section does.
 test('a subagent section keeps a low cached share muted while its usage is incomplete', () => {
   const usage = {
     ...emptyUsage(),
@@ -7589,7 +7589,6 @@ test('a subagent section keeps a low cached share muted while its usage is incom
   }
 });
 
-// D13: the measured speed keeps a home when its model's section has no Output row.
 test('a subagent section with no Output row carries the measured speed on its heading', () => {
   const usage = { ...emptyUsage(), requests: 4, input: 1000, output: 168 };
   const timed = (record: StatDetailList | undefined) =>
@@ -7652,7 +7651,7 @@ test('a subagent section with no Output row carries the measured speed on its he
   assert.ok(!costRecordRows(record).some((held) => held.title.includes('tok/s')));
 });
 
-// D11: a model section with a recorded list price and split usage names the dollars its rows leave out.
+// A model section with a recorded list price and split usage names the dollars its rows leave out.
 test('a subagent model section with a recorded list price and split usage says its split is incomplete', () => {
   const listed = {
     ...emptyUsage(),

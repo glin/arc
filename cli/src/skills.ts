@@ -45,7 +45,7 @@ export interface SkillOptions {
   signal: AbortSignal;
   env?: NodeJS.ProcessEnv;
   home?: string;
-  // Fixture callbacks acknowledge exact boundaries without a shipped activation route.
+  // Only tests pass this callback. The operation awaits it at each named phase.
   checkpoint?: (phase: string) => Promise<void>;
 }
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');

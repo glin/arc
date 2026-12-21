@@ -200,7 +200,7 @@ function windowInfo(value: unknown): value is WindowInfo {
   );
 }
 
-// Ordinary commands keep the attribution they always had. Only an unambiguous environment names a provider.
+// The requester is the Claude session ID, or else the Codex thread ID. Only an unambiguous environment names a provider.
 export function requesterIdentity(env: NodeJS.ProcessEnv = process.env): {
   requester: string | null;
   provider: RequesterProvider | null;
@@ -1267,9 +1267,9 @@ function providerCapable(entry: WindowInfo): boolean {
   return entry.capabilities?.includes(REQUESTER_PROVIDER_CAPABILITY) ?? false;
 }
 
-// Guarded starts carry requester identity. Dispatch fields require dispatchResults admission.
 export class WindowUnavailableError extends Error {}
 
+// Guarded starts carry requester identity. Dispatch fields require dispatchResults admission.
 export async function requestWindow(
   method: Exclude<SessionRequest['method'], 'ping'>,
   params: SessionRequest['params'],

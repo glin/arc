@@ -44,7 +44,7 @@ import { tempDir } from './temproot.ts';
 
 const encode = (zlib as { zstdCompressSync?: (input: Buffer) => Buffer }).zstdCompressSync;
 
-// The listing bounds of the design, with a test store small enough to hold one shard.
+// The directory listing bounds, for a test store small enough to hold one shard.
 const STEADY_NAMES = 72;
 const CRASH_NAMES = 91;
 

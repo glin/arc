@@ -474,7 +474,8 @@ function turnCard(
   return card;
 }
 
-// A Claude session row shows a speed as a subagent or a dispatched session, so a reader-started Claude rebuild drops the session's request timing.
+// A Claude session row shows a speed only as a subagent or a dispatched session, so a reader-started Claude row
+// drops the session's request timing.
 function linkedRowSpend(spend: AgentSpend, kind: ExportRelationship['kind'], agent: 'claude' | 'codex'): AgentSpend {
   if (kind !== 'reader-started' || agent !== 'claude') return spend;
   const kept = { ...spend };

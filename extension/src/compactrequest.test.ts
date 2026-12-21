@@ -1696,8 +1696,8 @@ test('a reader action cancels only the request it precedes and a later request o
   assert.equal(fixture.writes, 1);
 });
 
-// Catches the turn 9 loss: reader messages that join the running Claude turn advance its prompt generation,
-// so the request must follow that generation and still run after the turn that answers them.
+// Catches a request lost when reader messages join the running Claude turn and advance its prompt generation.
+// The request must follow that generation and still run after the turn that answers them.
 test('reader messages that join the running Claude turn carry the request and compaction runs after that turn', async () => {
   const { fixture } = compactHostFixture('claude');
   const { host, child, state } = fixture;
@@ -2647,7 +2647,7 @@ const claudeRootEnd: NativeEvent = {
   success: true,
 };
 
-// The owner's report: after a window reload, with the session listing stale, the session's own request was refused.
+// Catches a refusal of the session's own request after a window reload, while the session listing is stale.
 test('a token request after a window reload is queued and delivered while the listing is stale', async () => {
   const { fixture, makeChild } = compactHostFixture('claude');
   const { host, state } = fixture;
@@ -2688,7 +2688,7 @@ test('a token request after a window reload is queued and delivered while the li
   assert.equal(refreshes, 0);
 });
 
-// The owner's report: on a large catalog whose discovery never completes, an observed request was refused at admission.
+// Catches a refusal of an observed request at admission on a large catalog whose discovery never completes.
 test('an observed continuation request is admitted and delivered while discovery is incomplete', async () => {
   const { store } = memoryCompactionStore();
   const { fixture } = compactHostFixture('claude', store);
@@ -2834,7 +2834,7 @@ test('a rejected reader prompt releases held compaction while session membership
   assert.equal(refreshes, 0);
 });
 
-// The owner's failing command carried a continuation while the catalog had not published the session's row.
+// Catches a failure of a command that carries a continuation while the catalog has not published the session's row.
 test('a token continuation request is saved and delivered by the window store while the session row is unpublished', async () => {
   const root = tempDir('continuation-unpublished-');
   const store = new CompactStore(

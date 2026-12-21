@@ -2306,7 +2306,8 @@ export function claudeLoopWake(text: string, at: string, uuid: string): Record<s
   };
 }
 
-// The reported sequence: a typed prompt, a turn ended by a wakeup call, the idle wait, then a wake and a tick that ends the same way.
+// The sequence is a typed prompt, a turn ended by a wakeup call, and the idle wait. Then a wake and a tick follow,
+// and the tick ends the same way.
 export function claudeWakeupSequence(at: (second: number) => string): Record<string, unknown>[] {
   return [
     {

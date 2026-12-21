@@ -858,7 +858,6 @@ import { panelShell } from './paneldevelopment';
 // The panel presents the session list and timeline. File views read recorded edits
 // and first-touch snapshots. The webview supports variable-height turn cards.
 
-// The members of the built-in Git extension's API, version 1, that Arc reads.
 // The wall time of each part of one catalog enumeration that the counters time on their own, in milliseconds.
 // `time` adds the duration of one call to its part. A call inside another timed call adds nothing.
 // `build` adds the duration of one build section less the time that the parts inside it added. A build section inside
@@ -923,6 +922,7 @@ interface ClaudeWalk {
   agentRunOrder: number;
 }
 
+// The members of the built-in Git extension's API, version 1, that Arc reads.
 interface GitExtensionExports {
   getAPI?(version: 1): { readonly repositories: ReadonlyArray<{ readonly rootUri: vscode.Uri }> };
 }
@@ -2629,7 +2629,7 @@ export class PanelProvider implements vscode.Disposable {
     null;
   // Installs the target facts the policy reads when it admits a follow-up.
   public installGuardedFacts: ((port: GuardedFactsPort | null) => void) | null = null;
-  // Runs synchronously when directing reader input for a session arrives, before the panel knows whether it accepts it.
+  // Runs synchronously when directing reader input for a session arrives, before the panel decides whether to accept it.
   // It makes earlier follow-up observations stale and leaves the unknown-delivery block in place.
   public onReaderInput: ((session: string) => void) | null = null;
   // Runs synchronously after the panel accepts directing reader input for a session, before it queues or delivers it.
@@ -4179,7 +4179,7 @@ export class PanelProvider implements vscode.Disposable {
     let counts: Map<string, NewCount> | null | undefined;
     const project = (entry: SessionPageSource) => {
       const source = entry.session;
-      // The page serves a prefix of the limit sources after its first projection, so counts read only their metadata.
+      // The page can hold at most `limit` sources, starting at the first projected one, so the counts cover only those.
       if (counts === undefined) {
         const at = sources.indexOf(entry);
         counts = visible ? this.unreadCounts(sources.slice(at, at + limit).map(({ session }) => session)) : null;
@@ -17344,7 +17344,7 @@ export class PanelProvider implements vscode.Disposable {
     let baselineDeadline = Math.min(tomorrow.getTime(), pricingUntil);
     const cutoff = this.projectSpendHistoryCutoff(now);
     if (cutoff !== null) {
-      // The former Today cutoff also wakes dispatched cost when one elapsed day has passed.
+      // Also wake dispatched cost when the history cutoff passes the start of today or of a spend window.
       const starts = [
         midnight.getTime(),
         ...projectSpendWindows(now).flatMap((window) =>

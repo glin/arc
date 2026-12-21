@@ -5794,7 +5794,7 @@ test('cache-write warnings share cost faces and retain pinned detail through upd
       assert.equal(await cached.getAttribute('title'), `${low}\n${counts}`);
       assert.equal(await cached.locator('.sr-only').textContent(), `, warning: ${low}`);
       assert.equal(await cached.evaluate((node) => getComputedStyle(node, '::before').content), '"⚠︎" / ""');
-      // Every cost row's percent wears the quiet tone class, as the approved boards draw it.
+      // Every cost row's percent wears the quiet tone class.
       const percents = page.locator('#chippop .costrow:not(.costhead) .pct');
       assert.ok((await percents.count()) > 0);
       assert.equal(await page.locator('#chippop .costrow:not(.costhead) .pct:not(.chippopscale)').count(), 0);

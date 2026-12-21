@@ -559,7 +559,7 @@ const RETIRED_WORDS = ['agent', 'diff', 'review'];
 const RETIRED = [
   new RegExp(RETIRED_WORDS.join(''), 'i'), // one word, the way an identifier carries it
   new RegExp(RETIRED_WORDS.join('_'), 'i'), // underscored, the way an environment variable does
-  new RegExp(RETIRED_WORDS.join(' '), 'i'), // three words, the way the reader read it
+  new RegExp(RETIRED_WORDS.join(' '), 'i'), // three words, the way prose writes it
 ];
 
 const FOLDER = RETIRED_WORDS.join('-');

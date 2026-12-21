@@ -43,12 +43,12 @@ Follow the [project UI rules](../extension/AGENTS.md#ui-work) for text ownership
 | Open or close a section | Use that region's disclosure. See the section rendering in [card.ts](../extension/src/webview/card.ts). |
 | Read a figure, with detail when available | Use `StatChip` for turn-card chips and session-heading figures. Use `StaticStatChip` for session list figures and inline figures in record rows. Both live in [stat-chip.ts](../extension/src/webview/stat-chip.ts). |
 | Inspect detail near its source | Use [stat-detail.ts](../extension/src/webview/stat-detail.ts). Preserve its distinction between read-only detail and actionable content. |
-| Filter or select a view | Follow the session list patterns in [rail.ts](../extension/src/webview/rail.ts) and [Session list and navigation](rail-and-navigation.md). |
+| Filter or select a view | Follow the session list patterns in [rail.ts](../extension/src/webview/rail.ts) and [Session list](rail-and-navigation.md). |
 | Change related settings | Follow the grouped controls in [layout-dialog.ts](../extension/src/webview/layout-dialog.ts). |
 
 Links serve navigation.
 
-A read-only session list figure must not acquire an independent press target inside its row's button. A figure with available detail must retain its keyboard behavior and accessible state. [Session list and navigation](panel-accessibility.md#keyboard-and-screen-reader-contract) owns those contracts.
+A read-only session list figure must not acquire an independent press target inside its row's button. A figure with available detail must retain its keyboard behavior and accessible state. [Panel accessibility](panel-accessibility.md#keyboard-and-screen-reader-contract) owns those contracts.
 
 Use an X to close, a magnifying glass to search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icons from the accessible name.
 
@@ -68,7 +68,7 @@ Omit a redundant Close button when these dismissal routes suffice. When an expli
 
 Use [Glossary](glossary.md) terms for regions, actions, records, and states. [Panel navigation](panel-navigation.md#context-menus-and-copy) owns menu ordering and copy. The [project UI rules](../extension/AGENTS.md#ui-work) own hints, timestamps, compound text, and platform labels.
 
-Distinguish focus, selection, unread state, and agent state. Pair color with visible text or another recognizable cue, plus its accessible name and state. Follow [Session list and navigation](panel-accessibility.md#keyboard-and-screen-reader-contract) for keyboard reachability and focus behavior.
+Distinguish focus, selection, unread state, and agent state. Pair color with visible text or another recognizable cue, plus its accessible name and state. Follow [Panel accessibility](panel-accessibility.md#keyboard-and-screen-reader-contract) for keyboard reachability and focus behavior.
 
 ## Review and enforcement
 

@@ -228,7 +228,7 @@ test('Claude names the unlocated catalog of a plugin without a manifest', () => 
   assert.deepEqual(readers.strays(), []);
 });
 
-// A user-scope plugin without a manifest whose catalog entry lists two skill folders, as the owner's configuration has.
+// A user-scope plugin without a manifest whose catalog entry lists two skill folders.
 test('Claude admits its skill and hooks beside a plugin that its marketplace catalog describes', () => {
   const root = tempDir('session-skill-catalog-');
   const home = path.join(root, 'home');

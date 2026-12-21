@@ -2199,7 +2199,6 @@ export interface SessionCostTotal {
   partial: boolean;
 }
 
-// A subagent's price, with each spend part's own dollars so its model groups rank by what they cost.
 // A subagent's cost, each spend part's model and dollars, and its priced usage, which the Delegated
 // fact line and Tools rows read without pricing it again.
 type AgentCost = SessionCostTotal & {
@@ -2293,8 +2292,6 @@ function spendCost(agent: TurnAgent): AgentCost {
   return { dollars: priced ? dollars : null, partial, parts, costs, unattributed };
 }
 
-// Prices the turn and its subagents. Unknown coverage makes the priced subtotal a lower bound.
-// `agents` receives each subagent's own price, so a caller never prices a subagent twice.
 // The main agent's own price: its recorded parts when the turn has them, or an estimate from
 // its usage. `own` is null when no part of the main agent's usage has a price.
 function turnOwnCost(turn: Turn): { own: number | null; exactOwn: SessionCostTotal | null } {
@@ -2309,6 +2306,8 @@ function turnOwnCost(turn: Turn): { own: number | null; exactOwn: SessionCostTot
   };
 }
 
+// Prices the turn and its subagents. Unknown coverage makes the priced subtotal a lower bound.
+// `agents` receives each subagent's own price, so a caller never prices a subagent twice.
 export function turnCost(turn: Turn, agents?: Map<TurnAgent, AgentCost>): SessionCostTotal {
   const { own, exactOwn } = turnOwnCost(turn);
   let dollars = own ?? 0;
@@ -3881,7 +3880,7 @@ export function sessionCacheExpiryStats(facts: CacheExpiryFacts): SessionStatChi
   ];
 }
 
-// Names what started a compaction. A recorded word Arc does not know shows as recorded, capitalized.
+// Names what started a compaction. A recorded word that Arc does not recognize shows as recorded, capitalized.
 export function compactionTriggerLabel(trigger: string | null | undefined): string {
   const word = (trigger ?? '').trim();
   if (word === 'manual') {
@@ -7455,7 +7454,7 @@ export function sessionCostProjection(
   const delegatedOf = delegatedTotal.partial ? 'priced delegated work' : 'delegated work';
   // A later projection can read another clock value, so only a quoted projection defers its form.
   const onRead = overheads.costForm === 'onRead' && overheads.quotedAt !== undefined;
-  // The gate reads the row selections, so a form built on read builds no row.
+  // `formed` reads the row selections, so a form built on read builds no row.
   const usageShown = costUsageSelection(main);
   const formed = usageShown.shown.length > 0 || delegated.some((cost) => (cost.dollars ?? 0) > 0);
   if (formed && onRead) {

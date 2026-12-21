@@ -1547,7 +1547,7 @@ export interface TurnStarts {
   scheduled?: number[];
 }
 
-// The starts one window of lines holds, before the read knows whether it reached byte zero.
+// The starts one window of lines holds, without `whole`, which says whether the read reached byte zero.
 export type FoundTurnStarts = Pick<TurnStarts, 'starts' | 'scheduled'>;
 
 // Widens one tail read until it finds a turn the reader opened or reaches the ceiling.
@@ -4671,7 +4671,8 @@ export const RELATIONSHIP_QUANTUM_BYTES = 1024 * 1024;
 export const RELATIONSHIP_READ_BYTES = 256 * 1024;
 export const RELATIONSHIP_RESERVE_BYTES = 16 * 1024;
 export const RELATIONSHIP_SLICE_MS = 15;
-// The check passes before a read whose file keeps growing during its checks ends unqualified and leaves its marks to the next quantum.
+// The most check passes over the marks of one read. If all of them stop on further growth, the read stays unqualified
+// and keeps its marks.
 const RELATIONSHIP_SETTLE_PASSES = 4;
 // The marks that one read keeps. Past this count, a new mark replaces the latest one, so the first growth point always stays.
 export const RELATIONSHIP_MARKS = 8;

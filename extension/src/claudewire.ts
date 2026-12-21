@@ -926,7 +926,7 @@ export class ClaudeWire {
 
   // A replay settles the guarded attempt only for the same UUID, session, root scope, and matching text.
   // It reports a prompt's receipt for the same UUID and root scope, in the session the wire follows
-  // now, which must be the session the wire knew at the write when it knew one. A guarded prompt's
+  // now, which must match the session the wire held at the write, if it held one. A guarded prompt's
   // receipt also needs matching text.
   private replay(m: Json): void {
     if (str(m.type) !== 'user' || (m.parent_tool_use_id !== undefined && m.parent_tool_use_id !== null)) return;

@@ -1388,8 +1388,6 @@ export function renderPayload(
   };
 }
 
-// A Claude session with estimated compactions and cache expiries, and a turn that returned to an
-// expired cache. The session cost popover names both overheads, and the turn warns on its figure.
 // A Claude turn opened by a return to an expired cache, with the session facts that hold the return.
 export function cacheExpiryReturnTurn(): { turn: Turn; expiry: CacheExpiryFacts } {
   const { turn, expiry } = costOverheadsParts();
@@ -1417,6 +1415,8 @@ function fixtureTools(requests: number, kinds: [string, number, Turn['usage']][]
   };
 }
 
+// A Claude session with estimated compactions and cache expiries, and a turn that returned to an
+// expired cache. The session cost popover names both overheads, and the turn warns on its figure.
 function costOverheadsParts() {
   const usage = (over: Partial<Turn['usage']>): Turn['usage'] => ({
     requests: 1,
@@ -2119,7 +2119,7 @@ export function themed(html: string, kind: FixtureTheme = 'dark'): string {
     .replace('</head>', `<style>${tables[kind]}</style></head>`);
 }
 
-// The subagent results cases of the context chip popover, as the approved board draws them.
+// The subagent results cases of the context chip popover.
 export type SubagentContextCase =
   | 'board'
   | 'measured'
@@ -2130,7 +2130,7 @@ export type SubagentContextCase =
   | 'unattributed'
   | 'missing';
 
-// The context level every subagent results case shares, about 118k as on the board.
+// The context level every subagent results case shares.
 const SUBAGENT_CASE_CONTEXT = 117_000;
 const BOARD_SUBAGENTS = [
   { name: 'Survey every caller of renderPayload and list the fields each one reads', tokens: 6200 },

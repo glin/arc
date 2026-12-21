@@ -620,7 +620,7 @@ export class CodexWire {
     if (this.sessionSkills && !this.optionalUnsupported && !this.optionalSkipped) {
       result = await this.sessionSkillCatalog(deadline);
     } else if (this.optionalSkipped) {
-      // A skipped child never registers Arc's root, so it lists the skills Codex already knows.
+      // A skipped child never registers Arc's root, so it lists the skills Codex already has.
       // The plain listings of one refresh run share one budget, so repeated skill notifications cannot hold prompts.
       skippedBudget.deadline ??= performance.now() + CODEX_SKIPPED_LISTING_DEADLINE_MS;
       const remaining = skippedBudget.deadline - performance.now();

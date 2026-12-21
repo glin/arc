@@ -250,8 +250,8 @@ describe('Claude repeated records', () => {
     }
   });
 
-  // Claude Code gives each rewrite of a growing response its own uuid, so the local corpus holds no
-  // repeated uuid with a new timestamp. The rule still counts such a record as genuine.
+  // Claude Code gives each rewrite of a growing response its own uuid. The rule still counts a record
+  // that repeats a uuid with a new timestamp as genuine.
   test('a record classifies the same through every reader', () => {
     const original = billed('original', 10);
     const late = billed('late', 15);

@@ -945,7 +945,7 @@ test('a recovery owner on a 200-link lease chain reads initial and one lease for
     { owned: false, reads: 3, exists: 3, stats: 0 },
   );
   assert.equal(waiting.owns(), false);
-  // A released lease is taken over as before.
+  // A released lease is taken over.
   replacement.release();
   assert.equal(waiting.owns(), true);
   assert.equal(owner.owns(), false);
@@ -16199,7 +16199,7 @@ async function refusedSkillOpening(lifecycle: Parameters<typeof fakeHost>[2] = {
   return { fixture, opening, refused, withheld };
 }
 
-// The owner's managed policy sets telemetry variables and disables bypass mode. Neither restricts Arc's skill.
+// A managed policy sets telemetry variables and disables bypass mode. Neither restricts Arc's skill.
 test('a Claude session under a telemetry and bypass-mode policy opens with the session skill', async () => {
   const fixture = fakeHost();
   const { plan, withheld, plugin } = preparedSkillPlan();

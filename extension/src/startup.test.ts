@@ -36752,7 +36752,8 @@ test('a complete reply that waits only for dispatched spend publishes, and spend
   }
 });
 
-// Each moved spend-only reply used to refresh the whole catalog, and that refresh scheduled the next pass.
+// Catches a whole catalog refresh for each moved spend-only reply,
+// where each refresh schedules the next pass.
 test('moved spend-only replies within 2 s refresh the catalog once, and the reply that ends the tail refreshes it again', async () => {
   vi.useFakeTimers();
   try {
@@ -36821,8 +36822,8 @@ test('a dispatched file that moves after members settle reads its spend without 
 // file, so a case grows, shrinks or replaces it with no disk write. A refresh lists the member with its current stat, as a
 // targeted revalidation does. Each later spend-only reply carries the member's facts with five tool uses.
 // Each case that leaves the route counts the gate that failed.
-// Each append to a dispatched child used to open a discovery epoch, which scanned the receipt store and read the dispatched
-// spend of every root again.
+// Catches a discovery epoch for each append to a dispatched child. Each epoch scans the receipt store and reads the
+// dispatched spend of every root again.
 const fullPass = 'a full discovery request';
 for (const [change, subject, outcome, miss] of [
   ['grown', 'a grown dispatched member', 'one spend-only request and no discovery request, and its figure moves', null],

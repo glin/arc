@@ -28,7 +28,7 @@ const MEMORY_POLL_MS = 5_000;
 const GIB = 1024 ** 3;
 
 // Each floor is 1.5 times the lane's measured peak private working set at four workers, summed over its process tree.
-// A unit floor is at least 1 GB, and a heavy floor is at least 2 GB. The performance plan records the measurements.
+// A unit floor is at least 1 GB, and a heavy floor is at least 2 GB.
 const STATIC = Object.freeze({ floorGb: 0, lock: false });
 const unit = (floorGb) => Object.freeze({ floorGb, lock: false });
 const heavy = (floorGb) => Object.freeze({ floorGb, lock: true });

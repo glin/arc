@@ -93,7 +93,7 @@ export function pluginSpawn(starts?: ProcessStartSite): PluginSpawn {
 const setupSpawn = pluginSpawn();
 
 // The session spawner rereads the host environment and exposes only default-signal termination.
-// Setup uses its environment and launcher rules with a bounded, frozen command lifetime.
+// Setup uses the captured launch environment and configuration directory. Each command has a time limit.
 export function pluginRunner(start: PluginSpawn = setupSpawn): PluginRunner {
   return (command, signal) =>
     new Promise((resolve, reject) => {

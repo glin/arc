@@ -1944,7 +1944,7 @@ test('Claude response speed persists after a running prompt reconciles to its re
 });
 
 // Catches a final reply whose saved callback is lost after a panel refresh retires the prompt card, because the
-// selected window already shows the recorded turn. Every admitted Claude request then failed after a successful turn.
+// selected window already shows the recorded turn. Every admitted Claude request then fails after a successful turn.
 // The wire lines follow the order a Claude CLI turn sends: tool use, tool result, final text, end of turn, result.
 test('a Claude self-compaction request compacts once after its turn when the selected window already shows that turn', async () => {
   const window = 'b'.repeat(24);

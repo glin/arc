@@ -1570,7 +1570,7 @@ function railRunningStart(card: Pick<RailHintCard, 'status' | 'runningSince' | '
 // A row with a hint draws no native titles, so its hint carries what those titles held.
 // Accessible descriptions omit metadata already present in the accessible name. They retain the state explanation,
 // the running start time, the cache time left and, in a Full row, what each figure detail adds to the name.
-// description overrides detail for screen readers. Without description, detail supplies the linked description.
+// `description` overrides `detail` for screen readers. Without `description`, `detail` supplies the linked description.
 export function railCardHint(
   card: RailHintCard,
   density: RailDensity,

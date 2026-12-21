@@ -961,12 +961,12 @@ test('saving and drawing views follows the current filter', { timeout: 60_000 },
         );
       }
 
-      // Spaces alone are not a filter at all, so there is no row to refuse anything.
+      // Spaces alone are not a filter, so no save row draws.
       await box.fill('   ');
       await page.evaluate(SETTLED);
       assert.deepEqual(await read(), { drawn: false });
 
-      // One real term, and the row answers.
+      // One real term draws the save row, enabled.
       await box.fill('label:composer');
       await page.evaluate(SETTLED);
       assert.deepEqual(await read(), { drawn: true, disabled: false, name: CARD_ACTIONS.railViewSave });

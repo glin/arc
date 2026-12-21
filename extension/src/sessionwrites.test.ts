@@ -491,7 +491,7 @@ test('a slash send to a Claude session passes only for a command the session pub
     ['/review', nothingPublished, '/review'],
   ] as const)
     assert.ok(slashSendRefusal(text, target, 'No prompt was sent.')?.includes(command), `${text} passed`);
-  // Before the first init message only the command list speaks, so a skill that only init names refuses.
+  // Before the first init message only the command list holds names, so a skill that only init names refuses.
   const noSkillsYet = { ...PUBLISHED, skills: [] };
   assert.equal(slashSendRefusal('/ship', noSkillsYet, 'No prompt was sent.'), null);
   assert.ok(slashSendRefusal('/code-review', noSkillsYet, 'No prompt was sent.')?.includes('/code-review'));

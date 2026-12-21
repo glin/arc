@@ -654,8 +654,6 @@ test('performance counters correlate posts and replies for every open panel', ()
   });
 });
 
-// The saved file is the owner's measurement. Every retained counter must reach it, or the capture cannot answer the question it was taken for.
-
 test('the ledger save rows add the rounded host time, the bytes and the failures, and keep the longest slice', () => {
   const counters = caseCounters(new PanelPerformanceCounters());
   const save = (more: Partial<Omit<LedgerSaveOperation, 'id'>>) =>

@@ -1313,7 +1313,7 @@ function writeTranscript(lines: object[]): string {
   return file;
 }
 
-// A turn longer than the response-id cap still knows the response that opened it, so the
+// A turn longer than the response-id cap still keeps the response that opened it, so the
 // cache-expiry return that opened it still matches, also after a parser restore.
 test('a Claude turn keeps its opening response past the response-id cap', () => {
   const steps = Array.from({ length: 600 }, (_, index) =>

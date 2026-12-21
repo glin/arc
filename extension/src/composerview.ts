@@ -3111,7 +3111,7 @@ function composerFiles(state: ComposerState): ComposerFile[] {
 
 export type SendRefusal = 'loading' | 'unavailable' | 'sending' | 'changed' | 'unsaved' | 'failed' | 'empty';
 
-// prompt box words for a send that the host returned to the box without delivering it.
+// The prompt box words for a send that the host returned to the box without delivering it.
 const SEND_REFUSALS: Record<SendRefusal, string> = {
   loading: 'Not sent. Arc is still loading this session. Send again in a moment.',
   unavailable: 'Not sent. This session is not available in this window.',

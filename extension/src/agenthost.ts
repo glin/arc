@@ -148,11 +148,6 @@ export function unstartable(command: string, platform: string): string | null {
   );
 }
 
-// `childEnv` removes inherited Claude client variables and provider session identities before applying launch variables.
-// These variables affect request attribution, session links, generated titles, and child-session behavior.
-// Every case variant is removed, including on Windows.
-// `childEnv` sets `ELECTRON_RUN_AS_NODE` so VS Code's Electron executable can run a package script.
-// Launch variables restore package-specific settings. Claude billing selection overrides attribution for Claude children.
 // The variables that an Arc CLI launch writes for the child it starts. Standalone launches drop every inherited case variant,
 // so a standalone worker cannot target the window or compact the session that started it.
 export const LAUNCH_ENV_NAMES: readonly string[] = ['WINDOW', 'EDITOR_EXECUTABLE', 'SESSION_NONCE'].map(
@@ -182,6 +177,11 @@ export function editorExecutableValue(executable: string, platform: string): str
   return platform === 'win32' ? executable.replaceAll('\\', '/') : executable;
 }
 
+// `childEnv` removes inherited Claude client variables and provider session identities before applying launch variables.
+// These variables affect request attribution, session links, generated titles, and child-session behavior.
+// Every case variant is removed, including on Windows.
+// `childEnv` sets `ELECTRON_RUN_AS_NODE` so VS Code's Electron executable can run a package script.
+// Launch variables restore package-specific settings. Claude billing selection overrides attribution for Claude children.
 export function childEnv(
   inherited: Record<string, string | undefined>,
   wanted: Record<string, string>,
@@ -3057,10 +3057,10 @@ export async function askIdle(
   }
 }
 
-// Serializes account reads independently of the remaining catalog work.
-// Repeated requests share an answer only when they target the same owner-scoped MCP discovery.
 export const USAGE_REFRESH_DEADLINE_MS = 120_000;
 
+// Serializes account reads independently of the remaining catalog work.
+// Repeated requests share an answer only when they target the same owner-scoped MCP discovery.
 export class UsageReadQueue {
   private nextAttempt = 0;
   private nextOperation = 0;

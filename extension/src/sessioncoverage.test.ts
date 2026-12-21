@@ -213,7 +213,7 @@ function onPlatform<T>(platform: (typeof platforms)[number], run: () => T): T {
   }
 }
 
-// Reference collision check: a copy of the base function. Each presence check gets the merged enumeration and context, as in the base.
+// Reference collision check that scans the sources. Each presence check gets the merged enumeration and context.
 function scannedCollisions(
   current: readonly SessionPageSource[],
   previous: SessionCollisionEvidence | undefined,

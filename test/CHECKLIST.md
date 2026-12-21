@@ -11,7 +11,7 @@ code /tmp/arc-test                  # open it in VS Code
 
 Open **Arc: Open Arc in Editor** from the Command Palette, or press Ctrl+K A on Windows and Linux or Cmd+K A on macOS.
 
-Then start a **new** Claude Code session **inside that folder**. Any permission mode works; acceptEdits keeps the walkthrough free of approval prompts.
+Then start a **new** Claude Code session **inside that folder**. Any permission mode works. The acceptEdits mode keeps the walkthrough free of approval prompts.
 
 Paste each prompt below as its own turn and check the expected result. Prompts are written so the agent uses the stated tool path.
 
@@ -26,7 +26,7 @@ Prompt:
 Expect:
 
 - Nothing opens on its own and nothing takes focus, so you can keep typing.
-- Within a second or two the Timeline gains a card for the turn, saying 3 files. That speed is the trigger file waking the panel; the panel also polls, so a slower arrival is a lost trigger rather than a lost turn.
+- Within a second or two the Timeline gains a card for the turn, saying 3 files. That speed comes from the trigger file, which wakes the panel. The panel also polls, so a slower arrival is a lost trigger rather than a lost turn.
 - The card lists alpha.txt, beta.txt and gamma.txt.
 
 ## 2. The turn diff is drawn against the real pre-edit file
@@ -46,7 +46,7 @@ Prompt:
 
 Expect:
 
-- The new turn's card lists no files. Only changes made through the agent's file-edit tools (Edit/Write/MultiEdit/NotebookEdit) are snapshotted; shell writes, formatters and codegen are outside what the hook sees, by design.
+- The new turn's card lists no files. Only changes made through the agent's file-edit tools (Edit/Write/MultiEdit/NotebookEdit) are snapshotted. Shell writes, formatters and codegen are outside what the hook sees, by design.
 
 ## 4. Parallel-agent isolation
 
@@ -54,7 +54,7 @@ Open a second VS Code window on a separate git worktree or clone and run a secon
 
 Expect:
 
-- Each window's rail lists only the sessions whose folder matches that window's workspace. Neither window shows the other's turns.
+- Each window's session list shows only the sessions whose folder matches that window's workspace. Neither window shows the other's turns.
 - A file opened from a card in one window opens in that window, against that session's own snapshot.
 
 ## 5. Other editor themes

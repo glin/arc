@@ -1,6 +1,6 @@
 # Snapshots and diffs
 
-[Data sources](data-sources.md#snapshot-storage) owns storage paths and retention. [Development](installation.md#snapshot-installation) owns hook installation. [Session list and navigation](panel-navigation.md#files-commits-and-editor-groups) owns editor placement and ordinary file links.
+[Data sources](data-sources.md#snapshot-storage) owns storage paths and retention. [Installation](installation.md#snapshot-installation) owns hook installation. [Panel navigation](panel-navigation.md#files-commits-and-editor-groups) owns editor placement and ordinary file links.
 
 [Hook requirements](native-skills.md#snapshot-hook-requirements) describes automatic snapshot hooks for Claude sessions started through Arc. Viewing a session started elsewhere installs nothing. Continuing it through Arc checks those requirements before starting Claude. Hooks cannot recover snapshots of earlier edits.
 
