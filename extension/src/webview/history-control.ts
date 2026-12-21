@@ -30,7 +30,7 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
     element(options.document, tag, className, text);
   const box = el('div', 'empty');
   const message = el('p');
-  const firstProjectButton = el('button', 'launchcreate first-project-new', 'New session');
+  const firstProjectButton = el('button', 'first-project-new', 'New session');
   firstProjectButton.type = 'button';
   firstProjectButton.setAttribute('aria-haspopup', 'dialog');
   firstProjectButton.setAttribute('aria-controls', 'launcher');

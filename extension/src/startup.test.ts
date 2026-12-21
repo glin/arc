@@ -154,7 +154,6 @@ import {
   emptyCodexUsageReducerState,
   CodexStatCache,
   codexSessionFiles,
-  openingRecordOf,
   readRolloutStat,
   readCodexSessionTitlePair,
   coldOpeningPass,
@@ -6492,7 +6491,7 @@ function completeDiscoveryHarness(
       ${names.includes('repositoryCommits') ? '' : 'repositoryCommits = new RepositoryCommits({ run: async () => null }, () => {});'}
       _showing = null; selections = []; messages = []; partial = []; catalog = null; drawnCards = [];
       coverageRevision = 0; enumeratedAdmissionComplete = true; claudeChildren = []; compressedRollouts = new Set();
-      compressedLoadPending = false; compressedRenderSeen = false; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedScope = undefined; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
+      compressedLoadPending = false; compressedRenderSeen = false; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
       authoritativeCatalog = null; attachmentHandoffs = new Set(); titles = new Map();
       metadataRevision = 0; drawnMetadataRevision = 0; startupProgressAt = 0; firstProjectEpoch = 1;
       derivedCacheCheckpointState = { markChanged() {} };
@@ -17055,7 +17054,6 @@ test('discovery sends the compressed list only when the set changed since the la
   assert.deepEqual(provider.compressedRolloutsToSend(), {
     compressed: ['a.jsonl.zst', 'b.jsonl.zst'],
     compressedStores: stores,
-    compressedRevision: 3,
   });
   assert.deepEqual(
     provider.compressedRolloutsToSend().compressed,
@@ -18771,6 +18769,10 @@ test('a first-row merge that throws once still redraws the empty selection after
   provider.showing = null;
   provider.catalog = { ...provider.catalog, sessions: [] };
   provider.authoritativeCatalog = [];
+  provider.setupOwner = 'project:1';
+  provider.emptyCatalogScope = provider.completeCatalogScope = JSON.stringify(provider.repositoryScopeRoots);
+  const firstProject = provider.sessionLoadingState(provider.refreshGeneration).firstProject;
+  assert.equal(typeof firstProject, 'number', 'the empty list did not offer New session');
   const sessionRowOf = provider.sessionRowOf;
   let throws = 1;
   provider.sessionRowOf = function (...args: unknown[]) {
@@ -18785,6 +18787,12 @@ test('a first-row merge that throws once still redraws the empty selection after
     provider.applyCompressedBatch({ entries: [entryOf('first-row').entry], backfillMs: 0 });
     assert.equal(throws, 0, 'the merge did not reach the row builder');
     assert.equal(provider.authoritativeCatalog.length, 1, 'the merge threw before it published the first row');
+    assert.deepEqual(
+      provider.posts.filter((message: { type: string }) => message.type === 'firstProjectInvalidated'),
+      [{ type: 'firstProjectInvalidated', epoch: firstProject }],
+      'the first compressed row left New session on offer',
+    );
+    assert.equal(provider.sessionLoadingState(provider.refreshGeneration).firstProject, undefined);
     assert.deepEqual(refreshes, [], 'the merge that threw redrew the selection');
     endBatchWindow(provider);
     provider.applyCompressedBatch({ entries: [entryOf('retry-row').entry], backfillMs: 0 });
@@ -34758,12 +34766,11 @@ test('only fully admitted and settled empty workspace membership offers New sess
   }
 });
 
-test('an admitted external session expires the empty project before its relationship scan replies', async () => {
-  const { provider, healthy, catalog, discovery } = exhaustedLoadingHarness(['prepareHumanPrompts', 'newSession'], {
-    scopeInside: isInside,
-    humanPromptScanSteps,
-    promptScanLists,
-  });
+test('New session opens beside unread compressed rollouts until an external session arrives', async () => {
+  const { provider, healthy, catalog, discovery } = exhaustedLoadingHarness(
+    ['prepareHumanPrompts', 'newSession', 'noteCompressedRollouts'],
+    { scopeInside: isInside, humanPromptScanSteps, promptScanLists },
+  );
   provider.setupOwner = 'project:1';
   provider.hostSessions = new Map();
   provider.humanScans = new Map();
@@ -34774,13 +34781,23 @@ test('an admitted external session expires the empty project before its relation
     return { owner: null, state: null, view: {} };
   };
   const complete = { status: 'complete', files: [], uncertain: [] };
-  provider.sourceEnumerations = { claude: complete, codex: complete };
+  const unread = ['first', 'second'].map((name) => `rollout-${name}.jsonl.zst`);
+  const codex = { ...complete, compressed: unread };
+  provider.sourceEnumerations = { claude: complete, codex };
   provider.enumeratedMembers = new Set();
   provider.claudeParents = [];
+  provider.noteCompressedRollouts(unread, codex);
   catalog([]);
   await provider.refresh(true);
-  const firstProject = provider.messages.at(-1).startup.firstProject;
-  assert.equal(typeof firstProject, 'number');
+  const { complete: listed, firstProject } = provider.messages.at(-1).startup;
+  assert.equal(listed, true, 'unread compressed rollouts held the session list loading');
+  assert.equal(typeof firstProject, 'number', 'unread compressed rollouts withheld New session');
+  provider.noteCompressedRollouts(['rollout-later.jsonl.zst']);
+  assert.equal(
+    provider.sessionLoadingState(provider.refreshGeneration).firstProject,
+    firstProject,
+    'another compressed name withdrew New session',
+  );
   const activation = { owner: provider.setupOwner, firstProject };
   provider.newSession(undefined, host, activation);
   assert.deepEqual(provider.posts.at(-1), { type: 'openLauncher', custom: true, firstProject });
@@ -34816,201 +34833,6 @@ test('an admitted external session expires the empty project before its relation
   assert.deepEqual(provider.catalog.sessions, [], 'the partial reply released unaccepted rows');
   assert.equal(provider.messages.at(-1).startup.firstProject, undefined);
 });
-
-const compressedScopeEvidence = [
-  'inside',
-  'outside',
-  'stale outside opening',
-  'outside opening during a transient roots change',
-  'current outside opening',
-  'refused attributes',
-  'missing',
-  'plain twin',
-] as const;
-
-test.each(compressedScopeEvidence)(
-  'compressed rollout evidence settles the empty project action: %s',
-  async (evidence) => {
-    const { provider, catalog } = exhaustedLoadingHarness([
-      'acceptCompressedScope',
-      'newSession',
-      'noteCompressedRollouts',
-    ]);
-    provider.setupOwner = 'project:1';
-    provider.hostSessions = new Map();
-    provider.launcherFor = () => assert.fail('a stale press reached setup resolution');
-    provider.claudeParents = [];
-    catalog([]);
-    const twin = path.join(tempDir('first-project-compressed-'), `rollout-${twinThread}.jsonl.zst`);
-    fs.writeFileSync(twin, 'compressed');
-    const complete = { status: 'complete', files: [], uncertain: [] };
-    provider.sourceEnumerations = { claude: complete, codex: { ...complete, compressed: [twin] } };
-    provider.enumeratedMembers = new Set();
-    provider.noteCompressedRollouts([twin], provider.sourceEnumerations.codex);
-    await provider.refresh(true);
-    const stamp = provider.messages.at(-1).startup;
-    assert.equal(stamp.complete, true, 'the pending opening held the list loading');
-    assert.equal(stamp.firstProject, undefined, 'the pending opening offered New session');
-    assert.equal(
-      provider.newSession(undefined, provider.hosts[0], { owner: provider.setupOwner, firstProject: 1 }),
-      false,
-    );
-
-    const revision = provider.compressedRolloutsRevision;
-    provider.acceptCompressedScope({ empty: true, revision: revision - 1, scope: '["project"]' });
-    provider.acceptCompressedScope({ empty: true, revision, scope: '["other-project"]' });
-    assert.equal(provider.sessionLoadingState(stamp.generation).firstProject, undefined, 'a stale scope enabled New');
-
-    const cwd = evidence === 'inside' ? 'project' : 'other-project';
-    const openingLine = JSON.stringify({ type: 'session_meta', payload: { id: twinThread, cwd } });
-    const directory = tempDir('first-project-openings-');
-    const holder = new CompressedStoreHolder(directory);
-    const known = new Map();
-    const missed = evidence === 'outside opening during a transient roots change';
-    if (missed || evidence === 'stale outside opening' || evidence === 'current outside opening') {
-      const { size, mtimeMs } = readRolloutStat(twin)!;
-      const saved = {
-        file: twin,
-        pairKey: compressedPairKey(twin),
-        ...compressedEntryVersions(),
-        size,
-        mtimeMs: evidence === 'current outside opening' ? mtimeMs : mtimeMs - 1,
-        opening: openingRecordOf(openingLine),
-        threadId: twinThread,
-      };
-      known.set(twin, { ...saved, decodedLength: 10, complete: true });
-      assert.deepEqual(await holder.append([saved]), [true]);
-    }
-    if (evidence === 'missing') fs.unlinkSync(twin);
-    if (evidence === 'plain twin') fs.writeFileSync(twin.slice(0, -'.zst'.length), openingLine);
-    let finishOpening!: (line: string) => void;
-    const opening = new Promise<string>((resolve) => (finishOpening = resolve));
-    let finishBody!: (result: { kind: 'cancelled' }) => void;
-    const body = new Promise<{ kind: 'cancelled' }>((resolve) => (finishBody = resolve));
-    let openingReads = 0;
-    let bodyReads = 0;
-    const reports: boolean[] = [];
-    let retry: { delay: number; run: () => void } | undefined;
-    const backfill = new CompressedBackfill({
-      facts: holder,
-      openings: holder,
-      workspace: 'project',
-      roots: ['project'],
-      launch: 'first-project',
-      busy: () => false,
-      known: () => known,
-      inFolders: (roots) => (openingCwd) => roots.includes(openingCwd),
-      post: () => assert.fail('no body produced a facts batch'),
-      postScope: (result) => {
-        reports.push(result.empty);
-        provider.acceptCompressedScope(result);
-      },
-      schedule: (delay, run) => {
-        retry = { delay, run };
-        return () => {
-          retry = undefined;
-        };
-      },
-      readFirst: async (_file, maxBytes) => {
-        openingReads++;
-        assert.equal(maxBytes, 1024 * 1024);
-        return opening;
-      },
-      stream: async () => {
-        bodyReads++;
-        return body;
-      },
-    });
-    let refused = evidence === 'refused attributes';
-    let rolloutStats = 0;
-    const statSync = mutableFs.statSync;
-    const stats = vi.spyOn(mutableFs, 'statSync').mockImplementation(((
-      file: fs.PathLike,
-      options?: fs.StatSyncOptions,
-    ) => {
-      if (file === twin) {
-        rolloutStats++;
-        if (refused) throw Object.assign(new Error('refused stat'), { code: 'EACCES' });
-      }
-      return (statSync as any)(file, options);
-    }) as typeof fs.statSync);
-    syncBuiltinESMExports();
-    try {
-      backfill.setNames([twin], revision);
-      if (refused) {
-        await vi.waitFor(() => assert.deepEqual(reports, [false], 'refused attributes confirmed an empty project'));
-        assert.equal(provider.sessionLoadingState(stamp.generation).firstProject, undefined);
-        assert.equal(openingReads, 0);
-        assert.equal(bodyReads, 0);
-        assert.equal(retry?.delay, 600_000);
-        refused = false;
-        retry.run();
-      }
-      const needsOpening =
-        evidence !== 'missing' && evidence !== 'plain twin' && evidence !== 'current outside opening';
-      if (needsOpening) {
-        await vi.waitFor(() => assert.equal(openingReads, 1, 'backfill did not read the current opening'));
-        assert.equal(provider.sessionLoadingState(stamp.generation).firstProject, undefined);
-        if (missed) {
-          provider.clearEmptyCatalog();
-          provider.repositoryScopeRoots = ['project', 'other-project'];
-        }
-        finishOpening(openingLine);
-      }
-      if (missed) {
-        await vi.waitFor(() => assert.deepEqual(reports, [false, true]));
-        assert.equal(provider.sessionLoadingState(stamp.generation).firstProject, undefined);
-        provider.repositoryScopeRoots = ['project'];
-        await provider.refresh(true);
-        const generation = provider.refreshGeneration;
-        assert.equal(provider.sessionLoadingState(generation).firstProject, undefined, 'the report was missed');
-
-        const stores = { facts: directory, openings: directory };
-        provider.compressedStorePaths = () => stores;
-        provider.compressedRenderSeen = true;
-        provider.progressiveWorker.currentThreadId = 1;
-        provider.markCompressedRolloutsSent(revision);
-        const poll = () => {
-          assert.deepEqual(provider.compressedRolloutsToSend(), {});
-          assert.equal(provider.compressedRolloutsRevision, revision);
-          const { roots, confirmation } = provider.compressedLoadRequest(stores).backfill;
-          backfill.setRoots(roots, confirmation);
-        };
-        const statsBefore = rolloutStats;
-        poll();
-        const action = provider.sessionLoadingState(generation).firstProject;
-        assert.equal(typeof action, 'number', 'returning to the same roots left New session hidden after a poll');
-
-        // A result from an earlier revision or different roots cannot replace the current result.
-        provider.acceptCompressedScope({ empty: false, revision: revision - 1, scope: '["project"]' });
-        provider.acceptCompressedScope({ empty: false, revision, scope: '["project","other-project"]' });
-        poll();
-        assert.equal(provider.sessionLoadingState(generation).firstProject, action);
-        assert.equal(rolloutStats, statsBefore, 'reconfirming the scope planned the name again');
-      }
-      if (cwd === 'project') {
-        await vi.waitFor(() => assert.equal(bodyReads, 1, 'backfill did not accept the in-scope opening'));
-        assert.equal(provider.sessionLoadingState(stamp.generation).firstProject, undefined);
-      } else {
-        await vi.waitFor(() =>
-          assert.equal(typeof provider.posts.at(-1).firstProject, 'number', 'a settled empty scope stayed ineligible'),
-        );
-        assert.equal(provider.posts.at(-1).complete, true);
-        assert.equal(provider.compressedRollouts.size, 1);
-        assert.equal(openingReads, needsOpening ? 1 : 0);
-        assert.equal(bodyReads, 0);
-        assert.deepEqual(reports, missed ? [false, true, true] : needsOpening ? [false, true] : [true]);
-      }
-    } finally {
-      stats.mockRestore();
-      syncBuiltinESMExports();
-      backfill.dispose();
-      holder.dispose();
-      finishBody({ kind: 'cancelled' });
-      finishOpening('');
-    }
-  },
-);
 
 // Every status the host sent for one generation: relationship and loading posts, then the render stamp.
 function loadingStatuses(

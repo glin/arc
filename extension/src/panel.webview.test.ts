@@ -10854,7 +10854,7 @@ test('rail and launcher controls use the panel body typography', () => {
     'the compact rail New control no longer inherits the panel font at the quiet control size',
   );
   assert.match(
-    styleRule('.compactnew, .compactnewmenu'),
+    styleRule('.compactnew, .compactnewmenu, .first-project-new'),
     /font: inherit;/,
     'the narrow New split control no longer inherits the panel font',
   );
@@ -27615,8 +27615,8 @@ const FIGURE_SIZES = [
   '.sessionmenu { font-size: var(--t-body) }',
   '.controls select { font: inherit }',
   '.controls select { font-size: 0.92em }',
-  '.compactnew, .compactnewmenu { font: inherit }',
-  '.compactnew { font-size: var(--t-small) }',
+  '.compactnew, .compactnewmenu, .first-project-new { font: inherit }',
+  '.compactnew, .first-project-new { font-size: var(--t-small) }',
   '.compactnewmenu { font-size: var(--t-small) }',
   '.agent { font-size: var(--t-body) }',
   '.model { font-size: var(--t-body) }',
@@ -40719,7 +40719,7 @@ test('first-project New waits for a reusable setup that loads behind a pin', () 
   const provider = Object.create(PanelProvider.prototype);
   Object.assign(provider, {
     firstProjectEpoch: 1,
-    compressedRollouts: new Set(),
+    compressedRollouts: new Set(['unread.jsonl.zst']),
     showing: null,
     hostSessions: new Map(),
     folders: () => folders,

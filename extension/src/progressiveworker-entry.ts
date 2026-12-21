@@ -1254,7 +1254,7 @@ async function executeCompressedLoad(
     : undefined;
   if (held) {
     heldCompressedNames.delete(request.stores.facts);
-    noteCompressedNames(held.names, request.stores, held.revision);
+    noteCompressedNames(held, request.stores);
   }
   // A backfill that starts with this request counts its batches from zero.
   const fenced = compressedBackfills.get(request.stores.facts);
@@ -1277,7 +1277,7 @@ async function executeCompressedLoad(
     readBytes: pollRead.bytes,
     readRecords: pollRead.records,
     workerHeapMB: Math.max(workerHeapMB, heapMB()),
-    ...(held ? { heldNamesRecorded: held.names.length } : {}),
+    ...(held ? { heldNamesRecorded: held.length } : {}),
   };
 }
 
@@ -1289,7 +1289,7 @@ function heapMB(): number {
 // One backfill per store directory. A list of names that arrives before the backfill starts waits for it. The host sends
 // the backfill start after the first complete render, and the worker starts it after the follower read the store.
 const compressedBackfills = new Map<string, CompressedBackfill>();
-const heldCompressedNames = new Map<string, { names: readonly string[]; revision?: number }>();
+const heldCompressedNames = new Map<string, readonly string[]>();
 
 function readerWaits(): boolean {
   return !!activeKinds.window || !!activeKinds.page;
@@ -1301,12 +1301,12 @@ function backfillBusy(): boolean {
 
 function startCompressedBackfill(
   stores: import('./compressedstore').CompressedStorePaths,
-  start: NonNullable<Extract<ProgressiveRequest, { kind: 'compressed-load' }>['backfill']>,
+  start: { workspace: string; roots: string[]; launch: string },
   follower: CompressedStoreFollower,
 ): void {
   let backfill = compressedBackfills.get(stores.facts);
   if (backfill) {
-    backfill.setRoots(start.roots, start.confirmation);
+    backfill.setRoots(start.roots);
     return;
   }
   backfill = new CompressedBackfill({
@@ -1319,7 +1319,6 @@ function startCompressedBackfill(
     reading: readerWaits,
     known: () => follower.known(),
     inFolders: (roots) => folderMatcher([...roots]),
-    postScope: (compressedScope) => postToHost({ compressedScope }),
     post: (posted: import('./progressiveworker').CompressedFactsBatch) => {
       postToHost({ compressedFacts: posted });
       const bytes = takeCompressedWriteBytes();
@@ -1333,16 +1332,15 @@ function startCompressedBackfill(
 function noteCompressedNames(
   list: readonly string[],
   stores: import('./compressedstore').CompressedStorePaths,
-  revision?: number,
 ): 'held' | 'recorded' {
   // A list before the backfill start waits for it, and a newer list replaces the held one. The record then compares
   // the list with every name of the store that the follower read.
   const backfill = compressedBackfills.get(stores.facts);
   if (!backfill) {
-    heldCompressedNames.set(stores.facts, { names: list, revision });
+    heldCompressedNames.set(stores.facts, list);
     return 'held';
   }
-  backfill.setNames(list, revision);
+  backfill.setNames(list);
   // The record holds the worker for up to one slice, so it starts after the reply.
   setImmediate(() => {
     void recordCompressedNames(list, compressedHolder(stores.facts), {
@@ -3694,11 +3692,7 @@ async function handleMessage(message: {
         request.compressed &&
         request.compressedStores
       )
-        value.compressedNames = noteCompressedNames(
-          request.compressed,
-          request.compressedStores,
-          request.compressedRevision,
-        );
+        value.compressedNames = noteCompressedNames(request.compressed, request.compressedStores);
       if (!controller.signal.aborted) {
         if (request.kind === 'claude-children') discovery.noteReply(value);
         postToHost({

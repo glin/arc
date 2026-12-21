@@ -192,9 +192,6 @@ body {
 .empty:has(+ .first-project-new) {
   padding-bottom: 0;
 }
-.first-project-new {
-  margin: 0 14px 12px;
-}
 .empty p {
   margin: 0 0 8px;
 }
@@ -1020,7 +1017,8 @@ button.railtermmore:hover {
 /* Every box here is written in em against its own text. The control then grows with the
    editor font size the way the word inside it does. */
 .compactnew,
-.compactnewmenu {
+.compactnewmenu,
+.first-project-new {
   height: 1.968em;
   margin: 0;
   padding: 0;
@@ -1030,10 +1028,18 @@ button.railtermmore:hover {
   color: var(--vscode-foreground);
   cursor: pointer;
 }
-.compactnew {
+.compactnew,
+.first-project-new {
   padding: 0 0.537em;
   font-size: var(--t-small);
   font-weight: 600;
+}
+/* The timeline action stands alone, so it draws the frame the split control draws around its two buttons. */
+.first-project-new {
+  height: calc(1.968em + 2px);
+  margin: 0 14px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
 }
 .compactnewmenu {
   width: 1.789em;
@@ -1041,11 +1047,13 @@ button.railtermmore:hover {
   font-size: var(--t-small);
 }
 .compactnew:hover,
-.compactnewmenu:hover {
+.compactnewmenu:hover,
+.first-project-new:hover {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
 }
 .compactnew:focus-visible,
-.compactnewmenu:focus-visible {
+.compactnewmenu:focus-visible,
+.first-project-new:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -2px;
 }

@@ -337,18 +337,6 @@ export function compressedFactsFromDerivation(
 // A batch of the backfill in display form, with the active slice time since the last batch.
 export type CompressedBackfillBatch = CompressedFactsPost & { backfillMs: number };
 
-export interface CompressedScope {
-  scope: string;
-  revision: number;
-  empty: boolean;
-}
-
-export interface CompressedScopeConfirmation {
-  revision: number;
-  // The result that the host accepted for the roots in this poll, if any.
-  empty?: boolean;
-}
-
 export interface CompressedBackfillOptions {
   facts: CompressedStoreHolder;
   openings: CompressedStoreHolder;
@@ -360,7 +348,6 @@ export interface CompressedBackfillOptions {
   // True while a window or page read runs. A reader waits on that read, so no slice takes a turn ahead of it.
   reading?: () => boolean;
   post: (batch: CompressedBackfillBatch) => void;
-  postScope?: (result: CompressedScope) => void;
   // The entries of the facts store that the follower holds.
   known: () => ReadonlyMap<string, CompressedEntrySeed>;
   inFolders: (roots: readonly string[]) => (cwd: string) => boolean;
@@ -383,7 +370,6 @@ type Job = {
   file: string;
   stat: NonNullable<ReturnType<typeof readRolloutStat>>;
   added?: boolean;
-  possibleSession: boolean;
 };
 
 // One worker holds one backfill per workspace store. Each list of names replaces the set. A name that the list no longer
@@ -402,10 +388,6 @@ export class CompressedBackfill {
   private disposed = false;
   private inFolders: (cwd: string) => boolean;
   private rootsKey: string;
-  private namesRevision?: number;
-  private possibleSessions = 0;
-  private scopeResult?: CompressedScope;
-  private postedScope?: CompressedScope;
   private decoding: { file: string; controller: AbortController } | null = null;
   private readonly outbox = new Map<string, CompressedPollItem>();
   // The number of batches that the backfill posted, and for each path the number of the last batch that carried it, the
@@ -453,8 +435,7 @@ export class CompressedBackfill {
   }
 
   // Each list from the host is the complete set. A name that a later list adds goes first.
-  setNames(list: readonly string[], revision?: number): void {
-    this.namesRevision = revision;
+  setNames(list: readonly string[]): void {
     const next = new Set(list);
     if (this.names.size) for (const name of next) if (!this.names.has(name)) this.added.add(name);
     for (const name of this.added) if (!next.has(name)) this.added.delete(name);
@@ -471,20 +452,14 @@ export class CompressedBackfill {
     void this.run();
   }
 
-  // A repeated poll checks files that failed and gives the host any result it missed.
-  setRoots(roots: readonly string[], confirmation?: CompressedScopeConfirmation): void {
+  // A load repeats the roots every 10 seconds, so only a change of the roots plans again. Each repeat also checks the
+  // files that failed, because a replaced file keeps its name.
+  setRoots(roots: readonly string[]): void {
     const key = JSON.stringify(roots);
-    const posted = this.postedScope;
-    if (posted?.scope === key && confirmation?.revision === posted.revision && confirmation.empty !== posted.empty) {
-      // The current plan can still be in progress. Its result must also reach the host when it finishes.
-      this.postedScope = undefined;
-    }
     if (key === this.rootsKey) {
       if (this.failedRevisionMoved()) {
         this.dirty = true;
         void this.run();
-      } else if (!this.dirty && !this.postedScope && this.scopeResult) {
-        this.publishScope(this.scopeResult);
       }
       return;
     }
@@ -628,10 +603,7 @@ export class CompressedBackfill {
         await this.waitIdle();
         if (this.disposed) return;
         // A name that a later list dropped, or that a plain rollout replaced, is no longer backfilled.
-        if (!this.names.has(job.file) || this.exists(job.file.replace(/\.zst$/, ''))) {
-          this.excludeFromScope(job);
-          continue;
-        }
+        if (!this.names.has(job.file) || this.exists(job.file.replace(/\.zst$/, ''))) continue;
         // Another window's backfill can decode a queued body while this one waits for the store lease.
         const stored = this.factsOf(job.file);
         if (
@@ -641,7 +613,6 @@ export class CompressedBackfill {
           !stored.unreadable
         ) {
           this.added.delete(job.file);
-          if (!codexRowAdmitted(stored.opening ?? null, job.stat, this.inFolders)) this.excludeFromScope(job);
           continue;
         }
         try {
@@ -672,7 +643,6 @@ export class CompressedBackfill {
 
   private async plan(): Promise<void> {
     this.dirty = false;
-    this.scopeResult = undefined;
     if (!this.openingsLoaded) {
       const openings = await readCompressedStoreInSteps(this.options.openings.directory, this.statOf, () =>
         this.planYield(),
@@ -682,7 +652,6 @@ export class CompressedBackfill {
     }
     const [events, adopted, unplaced, placed]: Job[][] = [[], [], [], []];
     const repairs: CompressedFactEntry[] = [];
-    this.possibleSessions = 0;
     let started = this.now();
     for (const file of this.names) {
       if (this.disposed) return;
@@ -693,11 +662,9 @@ export class CompressedBackfill {
       try {
         this.planName(file, { events, adopted, unplaced, placed }, repairs);
       } catch {
-        this.possibleSessions++;
         this.replanLater();
       }
     }
-    this.reportScope();
     placed.sort((left, right) => right.stat.mtimeMs - left.stat.mtimeMs);
     this.queue = [...events, ...adopted, ...unplaced, ...placed];
     if (repairs.length) await this.appendOpenings(repairs);
@@ -711,18 +678,11 @@ export class CompressedBackfill {
     if (this.exists(file.replace(/\.zst$/, ''))) return;
     const stat = this.statOf(file, true);
     if (!stat?.isFile) return;
-    const entry = this.factsOf(file);
-    const current = entry && compressedEntryCurrent(entry, stat);
-    const decoded = current && entry.decodedLength !== undefined && !entry.unreadable;
-    const opening = decoded
-      ? (entry.opening ?? null)
-      : this.placingOpening(file, current && !entry.unreadable ? entry : undefined, stat);
-    const inScope = opening === undefined ? undefined : codexRowAdmitted(opening, stat, this.inFolders);
-    const possibleSession = inScope !== false;
-    if (possibleSession) this.possibleSessions++;
     const retry = this.retries.get(file);
     if (retry && retry.size === stat.size && retry.mtimeMs === stat.mtimeMs && retry.at > this.now()) return;
-    if (decoded) {
+    const entry = this.factsOf(file);
+    const current = entry && compressedEntryCurrent(entry, stat);
+    if (current && entry.decodedLength !== undefined && !entry.unreadable) {
       this.added.delete(file);
       this.repairOpening(file, entry, stat, repairs);
       return;
@@ -736,7 +696,7 @@ export class CompressedBackfill {
       });
       return;
     }
-    const job: Job = { kind: 'body', file, stat, possibleSession };
+    const job: Job = { kind: 'body', file, stat };
     if (this.events.delete(file) || entry?.adoptionFailed || this.staleOpens.delete(file)) {
       events.push(job);
       return;
@@ -747,29 +707,10 @@ export class CompressedBackfill {
       return;
     }
     // A name that a later list added goes first, and its opening still decides whether its folder admits it.
-    if (inScope === undefined) (added ? events : unplaced).push({ ...job, kind: 'opening', added });
-    else if (inScope) (added ? events : placed).push(job);
+    const opening = this.placingOpening(file, current && !entry.unreadable ? entry : undefined, stat);
+    if (opening === undefined) (added ? events : unplaced).push({ kind: 'opening', file, stat, added });
+    else if (codexRowAdmitted(opening, stat, this.inFolders)) (added ? events : placed).push(job);
     else this.added.delete(file);
-  }
-
-  // A scope is empty once every name has a plain twin, is absent, or has an opening that excludes it.
-  private reportScope(): void {
-    if (this.dirty || !this.options.postScope || this.namesRevision === undefined || !this.names.size || this.disposed)
-      return;
-    const result = { scope: this.rootsKey, revision: this.namesRevision, empty: this.possibleSessions === 0 };
-    this.scopeResult = result;
-    this.publishScope(result);
-  }
-
-  private publishScope(result: CompressedScope): void {
-    const posted = this.postedScope;
-    if (posted?.scope === result.scope && posted.revision === result.revision && posted.empty === result.empty) return;
-    this.postedScope = result;
-    this.options.postScope?.(result);
-  }
-
-  private excludeFromScope(job: Job): void {
-    if (job.possibleSession && --this.possibleSessions === 0) this.reportScope();
   }
 
   // A plan that could not read a name or the store runs again after the longest retry delay.
@@ -842,7 +783,6 @@ export class CompressedBackfill {
     this.unpostedMs += this.now() - started;
     if (!codexRowAdmitted(opening, job.stat, this.inFolders)) {
       this.added.delete(job.file);
-      this.excludeFromScope(job);
       return;
     }
     const body: Job = { ...job, kind: 'body' };
@@ -881,9 +821,7 @@ export class CompressedBackfill {
     this.unpostedMs += this.now() - slice.started;
     if (this.disposed || !this.names.has(job.file)) return;
     if (read.kind === 'decoded' && read.complete) {
-      const entry = compressedFactsFromDerivation(job.file, read, derivation);
-      if ((await this.publish(entry)) && !codexRowAdmitted(entry.opening ?? null, job.stat, this.inFolders))
-        this.excludeFromScope(job);
+      await this.publish(compressedFactsFromDerivation(job.file, read, derivation));
       return;
     }
     // The stream changed during the read, so the next plan reads it again from the new revision.
