@@ -76,6 +76,7 @@ export class ClaudeCostStateQueue {
         });
       const identity = dependencies ? costStateIdentity(dependencies.map(costStateDependency)) : null;
       if (record.costStateSupplement?.identity !== identity && record.costStateSupplement) {
+        if (dependencyIndex.keepsDeletedSupplement(record)) return;
         const { costStateSupplement: _supplement, ...baseline } = record;
         files[at] = baseline;
         const checked = effects.coverage?.get(record);

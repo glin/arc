@@ -296,7 +296,6 @@ export function* matchingCostSupplementSteps(
       !(
         file &&
         file.complete !== false &&
-        !file.missingAt &&
         !file.trailing &&
         !file.trailingBytes &&
         JSON.stringify(costStateDependency(file, index)) === JSON.stringify(dependency)
@@ -319,7 +318,7 @@ export interface Allocation {
   mixedProfiles?: true;
 }
 // The class of this profile, in any letter case. `claudeBedrockInferenceClass` in `transcript.ts` checks the start of the
-// model attachment's profile id with case, so it differs for an ARN and for a prefix with capital letters.
+// model attachment's profile id with case. So the two classes can differ, only for `global.` and `us-gov.`.
 function keyClass(key: string): Allocation['bedrockClass'] {
   const profile = bedrockModelOf(key)?.profile;
   if (profile === undefined || profile === 'global.') return undefined;
@@ -746,11 +745,13 @@ export function reconcileClaudeCostState(
     .sort((a, b) => a.at - b.at || a.index - b.index);
   while (progress.child < dependencies.length && remaining > 0 && !expired()) {
     const file = dependencies[progress.child];
-    if (file.complete === false || file.missingAt || file.trailing || file.trailingBytes)
-      return { progress, complete: false };
+    if (file.complete === false || file.trailing || file.trailingBytes) return { progress, complete: false };
+    // A deleted descendant is complete. Its retained record stands for its transcript, which is never read.
+    const gone = file.missingAt !== undefined;
     const childCapture = (file.parserState as { costState?: ClaudeCostCapture } | undefined)?.costState;
     // A child that waits for replacement would give this record its old totals.
     if (
+      !gone &&
       childCapture?.snapshots.length &&
       (!matchingCostSupplement(file.costStateSupplement, records) || costStateNeedsReplacement(file))
     ) {
@@ -760,17 +761,37 @@ export function reconcileClaudeCostState(
       }
       return { progress, complete: false };
     }
+    if (gone) {
+      // A slice can have read a part of the transcript before it went.
+      progress.pending = '';
+      delete progress.reducer;
+      delete progress.activeTierRequests;
+      progress.activeBlocked = [];
+      progress.activeRecorded = capture.snapshots.map(() => ({}));
+      progress.activeEstimated = capture.snapshots.map(() => ({}));
+      progress.totals = publishedTotals(file, false);
+      progress.estimates = publishedTotals(file, true);
+      // Its whole usage counts in each snapshot from the last time in its transcript on.
+      const cut = firstCut(cuts, childCapture?.at ?? file.lastTurnAt ?? file.mtimeMs);
+      if (cut !== undefined) {
+        progress.activeRecorded[cut] = publishedTotals(file, false);
+        progress.activeEstimated[cut] = publishedTotals(file, true);
+      }
+      progress.offset = file.size;
+    }
     let fd: number | undefined;
     try {
-      fd = fs.openSync(file.file, 'r');
-      const stat = revisionOf(fs.fstatSync(fd, { bigint: true }));
-      if (
-        stat.size !== file.size ||
-        stat.mtimeMs !== file.mtimeMs ||
-        (file.sourceIdentity !== undefined && file.sourceIdentity !== `${stat.dev}:${stat.ino}`)
-      ) {
-        fs.closeSync(fd);
-        return { progress, complete: false, invalidated: true };
+      if (!gone) {
+        fd = fs.openSync(file.file, 'r');
+        const stat = revisionOf(fs.fstatSync(fd, { bigint: true }));
+        if (
+          stat.size !== file.size ||
+          stat.mtimeMs !== file.mtimeMs ||
+          (file.sourceIdentity !== undefined && file.sourceIdentity !== `${stat.dev}:${stat.ino}`)
+        ) {
+          fs.closeSync(fd);
+          return { progress, complete: false, invalidated: true };
+        }
       }
     } catch {
       if (fd !== undefined) fs.closeSync(fd);
@@ -793,7 +814,7 @@ export function reconcileClaudeCostState(
         const chunk = Buffer.allocUnsafe(chunkBytes);
         const read = buffered
           ? 0
-          : meterRead(file.file, fs.readSync(fd, chunk, 0, chunk.length, progress.offset), progress.offset);
+          : meterRead(file.file, fs.readSync(fd!, chunk, 0, chunk.length, progress.offset), progress.offset);
         if (!read && !progress.pending) break;
         if (!buffered) advanced = true;
         remaining -= read;
@@ -851,7 +872,7 @@ export function reconcileClaudeCostState(
           return withhold();
       }
     } finally {
-      fs.closeSync(fd);
+      if (fd !== undefined) fs.closeSync(fd);
     }
     if (progress.reason) return { progress, complete: true };
     if (progress.offset < file.size) return { progress, complete: false };
@@ -863,7 +884,10 @@ export function reconcileClaudeCostState(
       ...differentModels(progress.estimates, publishedTotals(file, true)),
     ]);
     progress.blocked = [...blocked];
-    if (childCapture?.snapshots.length && file.costStateSupplement) {
+    const usable =
+      !gone || (matchingCostSupplement(file.costStateSupplement, records) && !costStateNeedsReplacement(file));
+    // A load from an older parser drops the parser state of a deleted descendant, which no scan restores.
+    if ((gone || childCapture?.snapshots.length) && file.costStateSupplement && usable) {
       // Project subtraction includes the child's dated supplement.
       // Lifetime subtraction includes its estimates and lifetime supplement.
       const apply = (allocation: Allocation, target: Totals[], sign: number) => {
@@ -928,6 +952,7 @@ export function reconcileClaudeCostState(
   const complete = progress.child === dependencies.length;
   if (complete)
     for (const file of dependencies) {
+      if (file.missingAt !== undefined) continue;
       try {
         const stat = revisionOf(fs.statSync(file.file, { bigint: true }));
         if (

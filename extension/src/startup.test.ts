@@ -39513,7 +39513,9 @@ test('a pass that ends after a scheduled save owes the ledger the displayed file
     assert.equal(provider.projectSpendRevision, revision, 'the unchanged pass advanced the ledger revision');
     assert.equal(provider.projectSpendSaveScheduler.pending, false, 'the unchanged pass scheduled a save');
 
-    const missingResumable = { ...record(3), file: 'missing.jsonl', complete: false, missingAt: retentionAt };
+    // An unfinished record that went missing before the 30 day window leaves.
+    const missingAt = retentionAt - 40 * 86_400_000;
+    const missingResumable = { ...record(3), file: 'missing.jsonl', complete: false, missingAt };
     provider.projectSpendFiles = [complete, missingResumable];
     provider.projectSpendIndexing = true;
     provider.finishProjectSpendIndex();

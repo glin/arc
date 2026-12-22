@@ -20,6 +20,7 @@ import {
   materializeCostAllocation,
   costStateDependency,
   costStateIdentity,
+  costStateNeedsReplacement,
   type ClaudeCostProgress,
   type ClaudeCostSupplement,
 } from './claudecoststate';
@@ -2950,6 +2951,12 @@ function unreadSpendFile(file: string): boolean {
   return file.toLowerCase().endsWith('.jsonl.zst');
 }
 
+// The transcript that holds a Claude subagent transcript in its session folder.
+function subagentOwner(file: string): string | undefined {
+  const folder = /^(.*?)[\\/]subagents[\\/]/.exec(file)?.[1];
+  return folder === undefined ? undefined : `${folder}.jsonl`;
+}
+
 export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now = Date.now()): PruneSpendFilesResult {
   const cutoff = projectSpendWindows(now)[2].startDate;
   const cutoffHour = spendHourStart(now - DAY_MILLISECONDS);
@@ -2980,15 +2987,32 @@ export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now 
       if (!datesPruned && rolling === record.rolling) return record;
       pruned = true;
       return { ...record, buckets, rolling };
-    })
-    .filter((record) => {
-      const keep = !record.missingAt || record.buckets.length > 0;
-      if (!keep) {
-        pruned = true;
-      }
-      return keep;
     });
-  return { files: retained, pruned };
+  // An unfinished record holds only the buckets it has read again, and the display list can hold its complete copy.
+  // It stays until every date that the copy can hold has left the calendar windows.
+  const counts = (record: SpendFileIndex) =>
+    !record.missingAt ||
+    record.buckets.length > 0 ||
+    (record.complete === false && localDate(record.missingAt) >= cutoff);
+  // A saved supplement counts only beside the records of all its sources. A later derivation reads the records of the
+  // deleted subagents of a transcript with recorded totals.
+  const named = new Set<string>();
+  const holders = new Set<string | undefined>();
+  for (const record of retained) {
+    if (!counts(record)) continue;
+    for (const { file } of record.costStateSupplement?.dependencies ?? []) named.add(file);
+    // The snapshots of a transcript that waits for a scan are not known yet.
+    const unread =
+      record.parserKind === 'claude' &&
+      (record.complete === false || !spendParserCurrent(record.parserKind, record.parserGeneration));
+    if (unread || (record.parserState as ClaudeUsageReducerState | undefined)?.costState?.snapshots.length)
+      holders.add(record.file);
+  }
+  const kept = retained.filter(
+    (record) => counts(record) || named.has(record.file) || holders.has(subagentOwner(record.file)),
+  );
+  if (kept.length !== retained.length) pruned = true;
+  return { files: kept, pruned };
 }
 
 export function pruneSpendFiles(files: readonly SpendFileIndex[], now = Date.now()): SpendFileIndex[] {
@@ -3987,6 +4011,8 @@ export class ClaudeCostStateDependencyIndex {
   private normalized = new Map<SessionSpendSource, string>();
   private children = new Map<string, ClaudeCostChild[]>();
   private sessionChildren = new Map<string, ClaudeCostChild[]>();
+  private listed = new Set<string>();
+  private deleted?: Map<string, string[]>;
 
   constructor(
     sources: readonly SessionSpendSource[],
@@ -3996,8 +4022,9 @@ export class ClaudeCostStateDependencyIndex {
       this.records.set(file.file, { first: this.records.get(file.file)?.first ?? at, last: at }),
     );
     sources.forEach((source, order) => {
-      if (source.dispatchedFrom || source.dispatchedVia) return;
       const file = normalizeSpendFile(source.file);
+      this.listed.add(file);
+      if (source.dispatchedFrom || source.dispatchedVia) return;
       this.normalized.set(source, file);
       if (!this.owners.has(file)) this.owners.set(file, source);
       const parent = source.nativeParentFile ? normalizeSpendFile(source.nativeParentFile) : null;
@@ -4012,6 +4039,57 @@ export class ClaudeCostStateDependencyIndex {
 
   firstRecordIndex(file: string): number {
     return this.records.get(file)?.first ?? -1;
+  }
+
+  // A deleted transcript: the index marked it missing, or no source names it any more.
+  private gone(record: SpendRecordView): boolean {
+    return record.missingAt !== undefined || !this.listed.has(record.file);
+  }
+
+  // Adds the deleted descendants whose retained records can still stand for them. Those that the record used keep
+  // their places, so a deletion alone leaves its identity. The rest are the deleted subagents of its transcript.
+  private addDeleted(keys: string[], seen: Set<string>): void {
+    const root = this.records.get(keys[0])?.last;
+    if (root === undefined) return;
+    if (!this.deleted) {
+      this.deleted = new Map();
+      for (const [file, { last }] of this.records) {
+        if (!this.gone(this.files[last])) continue;
+        const parent = subagentOwner(file);
+        if (parent === undefined) continue;
+        const children = this.deleted.get(parent) ?? [];
+        children.push(file);
+        this.deleted.set(parent, children);
+      }
+    }
+    const add = (file: string, position: number) => {
+      const at = this.records.get(file)?.last;
+      const record = at === undefined ? undefined : this.files[at];
+      if (!record || seen.has(file) || !this.gone(record)) return;
+      if (record.complete === false || record.trailing || record.trailingBytes) return;
+      // Nothing settles a deleted transcript before its missing mark, so its dependents would wait in the queue.
+      const capture = (record.parserState as ClaudeUsageReducerState | undefined)?.costState;
+      if (record.missingAt === undefined && capture?.snapshots.length && !this.keepsDeletedSupplement(record)) return;
+      seen.add(file);
+      keys.splice(position, 0, file);
+    };
+    const saved = this.files[root].costStateSupplement ?? this.files[root].costStateProgress;
+    saved?.dependencies?.forEach(({ file }, position) => add(file, position));
+    for (const file of this.deleted.get(keys[0]) ?? []) add(file, keys.length);
+  }
+
+  // Whether the settled supplement of a deleted transcript still counts. The queue cannot derive it again, so one
+  // that waits for replacement does not stay.
+  keepsDeletedSupplement(record: SpendFileIndex): boolean {
+    const supplement = record.costStateSupplement;
+    if (supplement?.dependencies?.[0]?.file !== record.file || !this.gone(record) || costStateNeedsReplacement(record))
+      return false;
+    const saved = new Map<string, SpendFileIndex>();
+    for (const { file } of supplement.dependencies) {
+      const at = this.records.get(file)?.last;
+      if (at !== undefined) saved.set(file, this.files[at]);
+    }
+    return matchingCostSupplement(supplement, saved);
   }
 
   dependencies(owner: SessionSpendSource): SpendFileIndex[] | null {
@@ -4033,19 +4111,21 @@ export class ClaudeCostStateDependencyIndex {
       else add(implicit[right++]);
     }
     for (let at = 1; at < keys.length; at++) for (const child of this.children.get(keys[at]) ?? []) add(child);
+    this.addDeleted(keys, seen);
     const dependencies = keys.map((key) => {
       const at = this.records.get(key)?.last;
       return at === undefined ? undefined : this.files[at];
     });
     if (
       dependencies.some(
-        (file) =>
+        (file, index) =>
           !file ||
           file.complete === false ||
-          file.missingAt ||
+          (index === 0 && file.missingAt) ||
           file.trailing ||
           file.trailingBytes ||
-          !spendParserCurrent(file.parserKind, file.parserGeneration),
+          // No scan can bring a deleted descendant to the current parser.
+          (!(index > 0 && this.gone(file)) && !spendParserCurrent(file.parserKind, file.parserGeneration)),
       )
     )
       return null;
@@ -4066,6 +4146,7 @@ export function invalidateClaudeCostSupplements(
     const dependencies = owner && index!.dependencies(owner);
     const identity = dependencies ? costStateIdentity(dependencies.map(costStateDependency)) : null;
     if (identity === (record.costStateSupplement?.identity ?? record.costStateProgress?.identity)) return record;
+    if (index!.keepsDeletedSupplement(record)) return record;
     const { costStateSupplement: _supplement, costStateProgress: _progress, ...baseline } = record;
     return baseline;
   });
@@ -4522,6 +4603,16 @@ export function sessionSpendPartsBySession(
   const records = new Map(files.map((record) => [normalizeWorkspace(record.file), record]));
   const costRecords = new Map(files.map((record) => [record.file, record]));
   const whole = ({ record }: { record: SpendRecordView | undefined }) => spendRecordWhole(record);
+  // A deleted subagent stays in the total of the session that holds its transcript.
+  const deleted = new Map<string, SpendRecordView[]>();
+  for (const record of files) {
+    if (record.missingAt === undefined || !spendRecordWhole(record)) continue;
+    const parent = subagentOwner(record.file);
+    if (parent === undefined) continue;
+    const children = deleted.get(parent) ?? [];
+    children.push(record);
+    deleted.set(parent, children);
+  }
   const out: Record<string, SessionSpendPart[]> = {};
   for (const [sessionId, groups] of groupedSpendSources(sources, records, (source) => source.sessionId)) {
     const found: GroupedSpendFile[] = [];
@@ -4547,6 +4638,14 @@ export function sessionSpendPartsBySession(
         found.push(...joined);
       } else {
         coverage.delegated = true;
+      }
+    }
+    const listed = new Set(found.map(({ record }) => record?.file));
+    for (const { record } of [...found]) {
+      for (const child of deleted.get(record?.file ?? '') ?? []) {
+        if (listed.has(child.file)) continue;
+        listed.add(child.file);
+        found.push({ file: child.file, record: child, primary: false });
       }
     }
     // Exclude incomplete buckets from lifetime parts and mark their coverage incomplete.
@@ -5132,8 +5231,12 @@ export function completeProjectSpendDisplayFiles(
   previous: readonly SpendFileIndex[],
 ): SpendFileIndex[] {
   const fallback = new Map(previous.map((record) => [record.file, record]));
+  // A moved transcript counts at its new path alone.
+  const present = new Set(current.filter((record) => !record.missingAt).map((record) => path.basename(record.file)));
   return current.flatMap((record) => {
     if (record.complete !== false) return [record];
+    // Only the copy can give an unfinished missing record without daily buckets a figure.
+    if (record.missingAt && !record.buckets.length && present.has(path.basename(record.file))) return [];
     const complete = fallback.get(record.file);
     return complete ? [complete] : [];
   });

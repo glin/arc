@@ -1,6 +1,6 @@
 import { codexLeadingCompactionRecords } from './turnfixtures';
 import { syncBuiltinESMExports } from 'node:module';
-import { describe, test, vi } from 'vitest';
+import { describe, test, vi, onTestFinished } from 'vitest';
 import { IntegrityScheduler } from './scheduler';
 import {
   costStateDependency,
@@ -8,6 +8,7 @@ import {
   matchingCostSupplementSteps,
   materializeCostAllocation,
   type Allocation,
+  costStateNeedsReplacement,
   reconcileClaudeCostState,
   CLAUDE_COST_STATE_SNAPSHOTS,
   CLAUDE_COST_STATE_MODELS,
@@ -6256,7 +6257,13 @@ const COMPACTION_OUTPUT = Math.round(COMPACTION_ROW.summaryChars / CLAUDE_COMPAC
 
 // Indexes a parent transcript and optional child, then projects their session cost.
 // An unterminated child has no final newline, and the export record limit lets the index accept its last record.
-function indexCompactionSession(lines: readonly object[], child?: readonly object[], unterminated = false) {
+function indexCompactionSession(
+  lines: readonly object[],
+  child?: readonly object[],
+  unterminated = false,
+  childName = 'child.jsonl',
+  sibling?: readonly object[],
+) {
   const folder = dir();
   const file = path.join(folder, 'source.jsonl');
   const write = (target: string, items: readonly object[], end = '\n') =>
@@ -6269,18 +6276,25 @@ function indexCompactionSession(lines: readonly object[], child?: readonly objec
   const records = [record];
   const sources: SessionSpendSource[] = [{ sessionId: 's', file, primary: true }];
   if (child) {
-    const childFile = path.join(folder, 'child.jsonl');
+    const childFile = path.join(folder, childName);
+    fs.mkdirSync(path.dirname(childFile), { recursive: true });
     write(childFile, child, unterminated ? '' : '\n');
     const makeChildReducer = (state: Parameters<typeof createClaudeUsageLineReducer>[0]) =>
       createClaudeUsageLineReducer(state, { childTranscript: true });
     const childBudget = unterminated ? { ...whole, exportRecordBytes: 1 << 20 } : whole;
     records.push(indexSpendFile(undefined, childFile, 'w', makeChildReducer, 1, childBudget).record);
     sources.push({ sessionId: 's', file: childFile, primary: false });
+    if (sibling) {
+      const siblingFile = path.join(path.dirname(childFile), 'agent-sibling.jsonl');
+      write(siblingFile, sibling);
+      records.push(indexSpendFile(undefined, siblingFile, 'w', makeChildReducer, 1, whole).record);
+      sources.push({ sessionId: 's', file: siblingFile, primary: false });
+    }
   }
   const parts = sessionSpendPartsBySession(records, sources).s;
   const projection = sessionCostProjection(parts.map(({ bucket, role, scopeId }) => ({ ...bucket, role, scopeId })));
   const estimates = parts.filter(({ bucket }) => bucket.compactionEstimate);
-  return { file, childFile: path.join(folder, 'child.jsonl'), record, records, sources, parts, projection, estimates };
+  return { file, childFile: path.join(folder, childName), record, records, sources, parts, projection, estimates };
 }
 
 test('per-pass pricing replaces growing child bands after a ledger reload without losing zero-request slices', () => {
@@ -8183,6 +8197,248 @@ describe('Claude background cost accounting', () => {
   const tokens = (buckets: readonly ProjectUsageBucket[], field: keyof UsageCounts = 'input') =>
     buckets.reduce((sum, bucket) => sum + (bucket.usage[field] ?? 0), 0);
 
+  const DAY = 86_400_000;
+  type HostState = { files: SpendFileIndex[]; visible: SpendFileIndex[] };
+  const effects = { recordChanged() {}, sourcesChanged() {}, withheld() {} };
+  const finishPass = ({ files, visible }: HostState, now: number): HostState => {
+    const pruned = pruneSpendFiles(files, now);
+    return { files: pruned, visible: completeProjectSpendDisplayFiles(pruned, visible) };
+  };
+  const runQueue = (files: SpendFileIndex[], sources: readonly SessionSpendSource[]) => {
+    const queue = new ClaudeCostStateQueue();
+    while (queue.advance(files, sources, effects));
+  };
+  // The host reads the changed and missing files, runs the queue and finishes the pass. The source list changes on its
+  // own, before or after that. Then the ledger saves and loads.
+  const hostPass = (state: HostState, sources: readonly SessionSpendSource[], now: number, listFirst: boolean) => {
+    const present = sources.filter((source) => fs.existsSync(source.file));
+    const listed = ({ files, visible }: HostState): HostState => ({
+      files: invalidateClaudeCostSupplements(files, present),
+      visible: invalidateClaudeCostSupplements(visible, present),
+    });
+    const indexed = (held: HostState, list: readonly SessionSpendSource[]) => {
+      // The host reads a subagent transcript as a child.
+      const files = held.files.map((record) => {
+        const childTranscript = /[\\/]subagents[\\/]/.test(record.file);
+        const reducer = (state: Parameters<typeof createClaudeUsageLineReducer>[0]) =>
+          createClaudeUsageLineReducer(state, { childTranscript });
+        return indexSpendFile(record, record.file, 'w', reducer, now).record;
+      });
+      runQueue(files, list);
+      return finishPass({ files, visible: held.visible }, now);
+    };
+    let next = listFirst ? indexed(listed(state), present) : listed(indexed(state, sources));
+    runQueue(next.files, present);
+    next = finishPass(next, now);
+    const storage = dir();
+    saveSpendLedger(storage, 'w', next.files, next.visible);
+    const ledger = loadSpendLedger(storage, 'w');
+    next = listed({
+      files: pruneSpendFiles(ledger.files, now),
+      visible: pruneSpendFiles(ledger.completeFiles, now),
+    });
+    runQueue(next.files, present);
+    return finishPass(next, now);
+  };
+  // The session total from the current sources, and the Project cost of a window that indexes nothing.
+  const shownFigures = ({ files, visible }: HostState, sources: readonly SessionSpendSource[], now: number) => ({
+    session: tokens(
+      (
+        sessionSpendPartsBySession(
+          sessionLifetimeDisplayFiles(false, files, visible),
+          sources.filter((source) => fs.existsSync(source.file)),
+        ).s ?? []
+      ).map((part) => part.bucket),
+    ),
+    // The host builds the Project cost from its visible list in every state.
+    project: prepareProjectSpendView(visible, publicProjectSpendPrice, { now })
+      .windows.slice(1)
+      .map((window) => window.dollars),
+  });
+  const orders = [
+    ['the list drops it first', true],
+    ['the index marks it first', false],
+  ] as const;
+  const nested = 'source/subagents/agent-child.jsonl';
+  const settled = (child: readonly object[] | undefined, unsettled = false, sibling?: readonly object[]) => {
+    const fixture = indexCompactionSession([answer('own', at, 30), snapshot(220)], child, false, nested, sibling);
+    // A transcript's write time is the time of its last line, which a record without parser state falls back to.
+    [child, sibling].forEach((lines, offset) => {
+      const record = lines && fixture.records[offset + 1];
+      const stamped: readonly { timestamp?: string }[] = lines ?? [];
+      const last = stamped
+        .map((line) => line.timestamp)
+        .filter(Boolean)
+        .at(-1);
+      if (!record || !last) return;
+      fs.utimesSync(record.file, new Date(last), new Date(last));
+      fixture.records[offset + 1] = { ...record, mtimeMs: fs.statSync(record.file).mtimeMs };
+    });
+    if (unsettled) return fixture;
+    // The queue also settles a child that holds its own snapshot.
+    runQueue(fixture.records, fixture.sources);
+    return fixture;
+  };
+  const childAnswer = [answer('child', at, 40, true)];
+
+  // An Arc update advances the parser generation, so the next scan rebuilds the record in slices.
+  const rebuilding = (head: readonly object[]) => {
+    const filler = { ...clock(at - 40 * DAY), text: 'x'.repeat(16_384) };
+    const fixture = indexCompactionSession([...head, filler, answer('new', at, 200)]);
+    const storage = dir();
+    const older = { ...fixture.record, parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude - 1 };
+    saveSpendLedger(storage, 'w', [older]);
+    const ledger = loadSpendLedger(storage, 'w');
+    const partial = indexSpendFile(ledger.files[0], fixture.file, 'w', createClaudeUsageLineReducer, at, {
+      maxBytes: 4096,
+      maxMilliseconds: Number.POSITIVE_INFINITY,
+    }).record;
+    assert.equal(partial.complete, false);
+    return { fixture, state: { files: [partial], visible: ledger.completeFiles } };
+  };
+  test.each(
+    orders.flatMap(([order, listFirst]) => [
+      ['usage that has left the window', order, [answer('old', at - 40 * DAY, 100)], listFirst] as const,
+      ['no usage', order, [], listFirst] as const,
+    ]),
+  )('a deleted session keeps its cost when its rebuild had read %s and %s', (_name, _order, head, listFirst) => {
+    const { fixture, state } = rebuilding(head);
+    const before = shownFigures({ files: state.visible, visible: state.visible }, fixture.sources, at);
+    fs.rmSync(fixture.file);
+    const after = hostPass(state, fixture.sources, at + DAY, listFirst);
+    assert.deepEqual(shownFigures(after, fixture.sources, at).project, before.project);
+    // The window that a finished deleted session ages out of also ends the copy.
+    const expired = hostPass(after, fixture.sources, at + 32 * DAY, listFirst);
+    assert.deepEqual([expired.files.length, expired.visible.length], [0, 0]);
+  });
+
+  test('a moved transcript does not count the copy at its old path', () => {
+    const { fixture, state } = rebuilding([]);
+    const moved = path.join(dir(), path.basename(fixture.file));
+    fs.renameSync(fixture.file, moved);
+    const found = indexSpendFile(undefined, moved, 'w', createClaudeUsageLineReducer, at).record;
+    const sources = [{ ...fixture.sources[0], file: moved }];
+    const after = hostPass({ ...state, files: [...state.files, found] }, sources, at, true);
+    assert.deepEqual(
+      shownFigures(after, sources, at).project,
+      shownFigures({ files: [found], visible: [found] }, sources, at).project,
+    );
+  });
+
+  test.each(
+    orders.flatMap(([order, listFirst]) =>
+      (
+        [
+          ['a deleted session', undefined, ['source'], ''],
+          ['a deleted session and child', childAnswer, ['source', 'child'], ''],
+          ['a deleted child without usage', [clock()], ['child'], ''],
+          ['a deleted session and child without usage', [clock()], ['source', 'child'], ''],
+          ['a deleted child', childAnswer, ['child'], ''],
+          ['a deleted child of a parent that grows', childAnswer, ['child'], 'grows'],
+          [
+            'a deleted child with old usage, of a parent that grows',
+            [answer('child', at - 40 * DAY, 40, true)],
+            ['child'],
+            'grows',
+          ],
+          [
+            'a deleted child with old usage and its own supplement, of a parent from an older parser',
+            [answer('child', at - 40 * DAY, 40, true), snapshot(100)],
+            ['child'],
+            'parser',
+          ],
+          ['an older deleted child beside a newer one', [answer('child', at - DAY, 40, true)], ['child'], 'sibling'],
+          ['a deleted child of a parent with a profile supplement', childAnswer, ['child'], 'profile'],
+          ['a deleted session that had not settled', childAnswer, ['source', 'child'], 'unsettled'],
+        ] as const
+      ).map(([name, child, gone, then]) => [name, order, child, gone, then, listFirst] as const),
+    ),
+  )('%s keeps the recorded cost when %s', (_name, _order, child, gone, then, listFirst) => {
+    const sibling = then === 'sibling' ? [answer('sibling', at, 20, true)] : undefined;
+    const fixture = settled(child, then === 'unsettled', sibling);
+    const identity = fixture.records[0].costStateSupplement?.identity;
+    let state: HostState = { files: fixture.records, visible: fixture.records };
+    const before = shownFigures(state, fixture.sources, at);
+    assert.equal(before.session, then === 'unsettled' ? 70 : 220);
+    for (const name of gone) fs.rmSync(name === 'source' ? fixture.file : fixture.childFile);
+    state = hostPass(state, fixture.sources, at + DAY, listFirst);
+    if (then === 'grows') fs.appendFileSync(fixture.file, JSON.stringify(clock()) + '\n');
+    if (then === 'profile') {
+      const [parent, ...others] = state.files;
+      const supplement = parent.costStateSupplement!;
+      const named = supplement.lifetimeAllocations.map((item) => ({
+        ...item,
+        model: `us.anthropic.${item.model}-v1:0`,
+      }));
+      state.files = [{ ...parent, costStateSupplement: { ...supplement, lifetimeAllocations: named } }, ...others];
+    }
+    // An Arc update: a newer build loads the ledger, and one pass ends before it reads the parent.
+    const generations = PROJECT_SPEND_PARSER_GENERATIONS as { claude: number };
+    const generation = generations.claude;
+    onTestFinished(() => {
+      generations.claude = generation;
+    });
+    if (then === 'parser') {
+      const storage = dir();
+      saveSpendLedger(storage, 'w', state.files, state.visible);
+      generations.claude++;
+      const ledger = loadSpendLedger(storage, 'w');
+      const present = fixture.sources.filter((source) => fs.existsSync(source.file));
+      state = finishPass(
+        {
+          files: invalidateClaudeCostSupplements(ledger.files, present),
+          visible: invalidateClaudeCostSupplements(ledger.completeFiles, present),
+        },
+        at + 2 * DAY,
+      );
+    }
+    state = hostPass(state, fixture.sources, at + 2 * DAY, listFirst);
+    const listed = !gone.some((name) => name === 'source');
+    const after = shownFigures(state, fixture.sources, at);
+    assert.deepEqual(after, listed ? before : { ...before, session: 0 }, JSON.stringify([after, before]));
+    if (then === 'sibling') assert.equal(state.files[0].costStateSupplement?.identity, identity);
+    if (then === 'profile') assert.equal(costStateNeedsReplacement(state.files[0]), false);
+    // A kept record leaves with the windows of the session that holds its supplemental usage.
+    if (!listed) {
+      const expired = hostPass(state, fixture.sources, at + 32 * DAY, listFirst);
+      assert.deepEqual([expired.files.length, expired.visible.length], [0, 0]);
+    }
+  });
+
+  // The parent holds no supplement between the scan of its growth and the next replay.
+  test('a pass before the next replay keeps a deleted subagent record that has old usage', () => {
+    const fixture = settled([answer('child', at - 40 * DAY, 40, true)]);
+    const [{ costStateSupplement: _supplement, ...parent }, child] = fixture.records;
+    const files = pruneSpendFiles([parent, { ...child, missingAt: at }], at);
+    assert.equal(files.length, 2);
+  });
+
+  test('the queue ends while a deleted child that never settled waits for its missing mark', () => {
+    const fixture = settled([answer('child', at, 40, true), snapshot(100)], true);
+    fs.rmSync(fixture.childFile);
+    const queue = new ClaudeCostStateQueue();
+    let turns = 0;
+    while (turns < 50 && queue.advance(fixture.records, fixture.sources.slice(0, 1), effects)) turns++;
+    assert.equal(turns, 1);
+  });
+
+  test('a deleted session drops a supplement that waits for replacement', () => {
+    const fixture = settled(childAnswer);
+    const [parent, child] = fixture.records;
+    const supplement = parent.costStateSupplement!;
+    const lifetimeAllocations = supplement.lifetimeAllocations.map((item) => ({
+      ...item,
+      model: `us.anthropic.${item.model}-v1:0`,
+    }));
+    const files = [{ ...parent, costStateSupplement: { ...supplement, lifetimeAllocations } }, child];
+    fs.rmSync(fixture.file);
+    const after = hostPass({ files, visible: files }, fixture.sources, at + DAY, true);
+    assert.deepEqual(
+      after.files.map((record) => record.costStateSupplement),
+      [undefined, undefined],
+    );
+  });
+
   // The clock sets the deadline on its first call and reads past it on every later call.
   const late = () => {
     let calls = 0;
@@ -9731,15 +9987,18 @@ function referenceClaudeCostStateDependencies(
     }
   }
   const dependencies = keys.map((key) => records.get(key));
+  const listed = new Set(sources.map((source) => normalizeSpendFile(source.file)));
+  // A deleted descendant stays a dependency, whatever parser read it.
   if (
     dependencies.some(
-      (file) =>
+      (file, at) =>
         !file ||
         file.complete === false ||
-        file.missingAt ||
+        (at === 0 && file.missingAt) ||
         file.trailing ||
         file.trailingBytes ||
-        !spendParserCurrent(file.parserKind, file.parserGeneration),
+        (!(at > 0 && (file.missingAt || !listed.has(file.file))) &&
+          !spendParserCurrent(file.parserKind, file.parserGeneration)),
     )
   )
     return null;
