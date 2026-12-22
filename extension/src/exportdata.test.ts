@@ -1193,6 +1193,58 @@ test('repeated Claude assistant records retain their original body exactly once 
   });
 });
 
+test('an export read in small slices prices Bedrock turns by the attachment before each page', async () => {
+  const records = Array.from({ length: 100 }, (_item, index) => {
+    const [prompt, answer] = claudeTurn(`msg_bdrk_${index}-${'x'.repeat(400)}`, index * 2);
+    const attachment = record('attachment', index * 2, {
+      attachment: { type: 'model', identity: { modelId: 'global.anthropic.claude-sonnet-4-5' } },
+    });
+    return [...(index === 50 ? [attachment] : []), prompt, answer];
+  }).flat();
+  const f = fixture(records);
+  const facts = (turn: Parameters<typeof turnCost>[0]) => ({
+    classes: turn.usageParts?.map((part) => part.inferenceClass),
+    cost: turnCost(turn),
+  });
+  const whole = readSession(f.root, 'root', { maxTurns: 100 }).turns;
+  assert.deepEqual(
+    [whole.length, whole[49].usageParts?.[0].inferenceClass, whole[50].usageParts?.[0].inferenceClass],
+    [100, 'bedrock-regional', null],
+  );
+  await withExportTransaction(f.output, async (writer) => {
+    const capture = await captureSessionExport({ ...f.options, limits: { sliceBytes: 64 * 1024 } }, writer);
+    const turns = (await readPages(capture.model, writer)).flatMap((page) => page.turns).reverse();
+    assert.deepEqual(
+      turns.map((saved) => saved.blocks[0].text),
+      whole.map((turn) => turn.prompt),
+    );
+    assert.deepEqual(
+      turns.map((saved) => facts(exportTurn(saved, 'claude', 'root'))),
+      whole.map(facts),
+    );
+  });
+});
+
+// The history before a page is larger than the page limit, so the page ends its lead before that limit.
+test('an export does not charge a response again when an earlier page holds its first record', async () => {
+  const turns = Array.from({ length: 100 }, (_item, index) => claudeTurn(`${index}-${'x'.repeat(6000)}`, index * 2));
+  const repeated = { ...turns[80][1], uuid: 'repeated', timestamp: at(180) };
+  turns[90].splice(1, 0, repeated);
+  const f = fixture(turns.flat());
+  const limits = { sliceBytes: 64 * 1024, turnBytes: 256 * 1024, pageBytes: 1024 * 1024 };
+  assert.ok(fs.statSync(f.root).size > 2 * limits.pageBytes);
+  const whole = readSession(f.root, 'root', { maxTurns: 100 }).turns;
+  assert.deepEqual(turnCost(whole[90]), turnCost(whole[89]));
+  await withExportTransaction(f.output, async (writer) => {
+    const capture = await captureSessionExport({ ...f.options, limits }, writer);
+    const saved = (await readPages(capture.model, writer)).flatMap((page) => page.turns).reverse();
+    assert.deepEqual(
+      saved.map((turn) => [turn.blocks[0].text, turnCost(exportTurn(turn, 'claude', 'root'))]),
+      whole.map((turn) => [turn.prompt, turnCost(turn)]),
+    );
+  });
+});
+
 test('graph capture closes nested native children, external dispatch, and reader links without counting reader work', async () => {
   const f = fixture();
   const nativeChildren = [f.child('child'), f.child('grandchild', 'child')];

@@ -1020,10 +1020,10 @@ import {
   readChildSpend,
   spendTokens,
 } from './agentspend.ts';
-import { estimateCost, quoteUsage } from './pricing.ts';
+import { estimateCompactionCost, estimateCost, quoteUsage } from './pricing.ts';
 import { renderInlineMarkdown } from './richtext.ts';
 import { SESSION_LINK_RESPONSE } from './turnfixtures.ts';
-import type { BackwardRangeReader, TurnCommit, TurnUsage } from './transcript.ts';
+import type { BackwardRangeReader, Compaction, Turn, TurnCommit, TurnUsage } from './transcript.ts';
 import {
   projectsRoot,
   readTurns,
@@ -3019,10 +3019,14 @@ function claudeCursorFixture(lead: object[] = []): { file: string; cursor: Claud
   return { file, cursor: first.page?.nextOlderCursor ?? null };
 }
 
-const cursorLead = Array.from({ length: 4 }, (_, index) => [
-  userPrompt(`earlier ${index}`, -10 + 2 * index),
-  assistantAnswer(`earlier ${index} done`, -9 + 2 * index),
-]).flat();
+// The first page reads back to the turn of the compaction, so its cursor stays above byte zero.
+const cursorLead = [
+  ...Array.from({ length: 4 }, (_, index) => [
+    userPrompt(`earlier ${index}`, -10 + 2 * index),
+    assistantAnswer(`earlier ${index} done`, -9 + 2 * index),
+  ]).flat(),
+  userPrompt('carried summary', -2, { isCompactSummary: true }),
+];
 
 test('an append keeps an older Claude page cursor', () => {
   const { file, cursor } = claudeCursorFixture(cursorLead);
@@ -3051,12 +3055,28 @@ test('a rewrite of the bytes at an older Claude page cursor makes it stale', () 
   assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });
 
-test('an append makes an older Claude page cursor stale', () => {
+test('an append keeps an older Claude page cursor at byte zero, and a rewrite of the first bytes makes it stale', () => {
   const { file, cursor } = claudeCursorFixture();
   assert.ok(cursor);
-  assert.equal(cursor.fragment.length, 0);
+  assert.deepEqual([cursor.end, cursor.fragment.length], [0, 0]);
   fs.appendFileSync(file, JSON.stringify(userPrompt('four', 6)) + '\n');
-  assert.equal(readClaudeHistoryPage(file, 'sess', cursor, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
+  const kept = readClaudeHistoryPage(file, 'sess', structuredClone(cursor), { chunkBytes: 64, targetTurns: 1 });
+  assert.deepEqual(
+    kept.page?.turns.map((turn) => turn.prompt),
+    ['two'],
+  );
+  const older = kept.page?.nextOlderCursor;
+  assert.ok(older);
+  fs.appendFileSync(file, JSON.stringify(assistantAnswer('four done', 7)) + '\n');
+  assert.deepEqual(
+    readClaudeHistoryPage(file, 'sess', older, { chunkBytes: 64, targetTurns: 1 }).page?.turns.map(
+      (turn) => turn.prompt,
+    ),
+    ['one'],
+  );
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, `#${text.slice(1)}${JSON.stringify(userPrompt('five', 8))}\n`);
+  assert.equal(readClaudeHistoryPage(file, 'sess', older, { chunkBytes: 64, targetTurns: 1 }).kind, 'stale');
 });
 
 test('truncation makes an older Claude page cursor stale', () => {
@@ -3257,6 +3277,300 @@ test('persistent semantic evidence scans the source at most twice before an empt
   );
 });
 
+// More bytes than a Claude page reads before its first turn, in records that no page holds.
+const PAGE_LEAD_PADDING = Array.from({ length: 144 }, () => ({ type: 'progress', payload: 'x'.repeat(64 * 1024) }));
+
+// Every page of a Claude history with its turns and compactions in file order.
+function readClaudePages(file: string, targetTurns: number) {
+  const turns: Turn[] = [];
+  const compactions: Compaction[] = [];
+  let pages = 0;
+  let cursor: ClaudeHistoryCursor | null = null;
+  do {
+    const { page }: ReturnType<typeof readClaudeHistoryPage> = readClaudeHistoryPage(file, 'sess', cursor, {
+      targetTurns,
+      chunkBytes: 64 * 1024,
+    });
+    assert.ok(page);
+    pages++;
+    turns.unshift(...page.turns);
+    compactions.unshift(...page.compactions);
+    cursor = page.nextOlderCursor;
+  } while (cursor);
+  return { turns, compactions, pages };
+}
+
+function readWholeClaude(file: string) {
+  return readSession(file, 'sess', { tailBytes: fs.statSync(file).size, maxTurns: 1000 });
+}
+
+// Finished Claude turns on Bedrock, with one model attachment before turn `attachedAt`.
+function attachedHistory(turns: number, promptBytes: number, modelId: string, attachedAt: number): object[][] {
+  return Array.from({ length: turns }, (_value, index) => {
+    const answer = assistantText(`answer ${index}`, index * 2 + 1, { input_tokens: 10, output_tokens: 5 });
+    answer.message.id = `msg_bdrk_${index}`;
+    answer.message.stop_reason = 'end_turn';
+    const attachment = { type: 'attachment', attachment: { type: 'model', identity: { modelId } } };
+    return [
+      ...(index === attachedAt ? [attachment] : []),
+      userPrompt(`prompt ${index} ${'x'.repeat(promptBytes)}`, index * 2),
+      answer,
+    ];
+  });
+}
+
+test('an older Claude page stops at its lead when a model attachment precedes it', async () => {
+  // Each chunk of the read ends a record.
+  const file = writeTranscript(attachedHistory(420, 48 * 1024, 'claude-opus-5[1m]', 230).flat());
+  const ranges: Array<[number, number]> = [];
+  const result = await readClaudeHistoryPageAsync(file, 'sess', null, {
+    targetTurns: 5,
+    chunkBytes: 64 * 1024,
+    readRange: recordingRangeReader(ranges),
+    evidenceReadRange: recordingRangeReader(ranges),
+  });
+  assert.deepEqual(
+    result.page?.turns.map((turn) => [turn.prompt.split(' x')[0], turn.modelAttachment]),
+    [415, 416, 417, 418, 419].map((index) => [`prompt ${index}`, 'claude-opus-5[1m]']),
+  );
+  const readBytes = ranges.reduce((total, [start, end]) => total + end - start, 0);
+  assert.ok(readBytes < 11 * 1024 * 1024, `the page read ${readBytes} of ${fs.statSync(file).size} bytes`);
+});
+
+test.each([
+  ['a global profile within the history', 'global.anthropic.claude-opus-5[1m]', 100],
+  ['a regional profile within the history', 'us.anthropic.claude-opus-5[1m]', 100],
+  ['a global profile at the start of the file', 'global.anthropic.claude-opus-5[1m]', 0],
+  ['a global profile of another model than the replies', 'global.anthropic.claude-sonnet-4-5', 100],
+])('older Claude pages price Bedrock turns as a whole read does with %s', (_name, modelId, attachedAt) => {
+  // One chunk of a read holds fewer turns than a page.
+  const history = attachedHistory(200, 16 * 1024, modelId, attachedAt);
+  history.splice(150, 0, PAGE_LEAD_PADDING);
+  const file = writeTranscript(history.flat());
+  const facts = (turn: Turn) => ({
+    prompt: turn.prompt,
+    attachment: turn.modelAttachment,
+    classes: turn.usageParts?.map((part) => part.inferenceClass),
+    nextTurn: turn.contextRequest?.inferenceClass,
+  });
+  const whole = readWholeClaude(file).turns;
+  assert.equal(whole.length, 200);
+  assert.equal(whole[199].usageParts?.[0].inferenceClass, modelId.startsWith('global.') ? null : 'bedrock-regional');
+  assert.deepEqual(readClaudePages(file, 5).turns.map(facts), whole.map(facts));
+});
+
+test.each([
+  ['an export', { ...EXPORT_LIMITS, sliceBytes: 1024 * 1024 }],
+  ['a panel', undefined],
+])('%s page of one short turn reads no more than its lead and one slice', (_name, exportLimits) => {
+  const mebibyte = 1024 * 1024;
+  const file = writeTranscript(attachedHistory(320, 64 * 1024, 'claude-opus-5', 150).flat());
+  let cursor: ClaudeHistoryCursor | null = null;
+  for (let index = 319; index > 312; index--) {
+    const { page }: ReturnType<typeof readClaudeHistoryPage> = readClaudeHistoryPage(file, 'sess', cursor, {
+      targetTurns: 1,
+      ...(exportLimits ? { exportLimits } : {}),
+    });
+    assert.deepEqual(
+      page?.turns.map((turn) => turn.prompt.split(' x')[0]),
+      [`prompt ${index}`],
+    );
+    cursor = page!.nextOlderCursor!;
+    const held = cursor.pageEnd - cursor.end;
+    assert.ok(held >= 7 * mebibyte && held <= 9 * mebibyte, `the page before turn ${index} holds ${held} bytes`);
+  }
+});
+
+test('an older Claude page reads nothing when the records it holds reach the turn of a compaction', () => {
+  const file = leadHistory([userPrompt('carried summary', 2, { isCompactSummary: true })], []);
+  const first = readClaudeHistoryPage(file, 'sess', null, { targetTurns: 2 }).page;
+  const ranges: Array<[number, number]> = [];
+  const second = readClaudeHistoryPage(file, 'sess', first?.nextOlderCursor, {
+    targetTurns: 2,
+    readRange: recordingRangeReader(ranges),
+  }).page;
+  assert.deepEqual(
+    second?.turns.map((turn) => turn.prompt.split(' x')[0]),
+    ['quiet 8', 'quiet 9'],
+  );
+  assert.deepEqual(ranges, []);
+});
+
+test('an export page reads the start of its file when that fits the page limit', () => {
+  const file = writeTranscript(attachedHistory(20, 1024, 'claude-opus-5', 0).flat());
+  const size = fs.statSync(file).size;
+  const exportLimits = { ...EXPORT_LIMITS, sliceBytes: Math.ceil(size * 0.6), pageBytes: Math.ceil(size * 1.1) };
+  assert.equal(readClaudeHistoryPage(file, 'sess', null, { exportLimits }).page?.nextOlderCursor?.end, 0);
+});
+
+test('a finished subagent stays finished on older pages when its launch is many turns before its completion', () => {
+  const launches = [30, 39, 41, 45].map((distance, index) => ({ launched: 130 + index, distance, id: `far${index}` }));
+  const file = writeTranscript(
+    Array.from({ length: 200 }, (_value, index) => [
+      ...(index === 60
+        ? [{ type: 'attachment', attachment: { type: 'model', identity: { modelId: 'claude-opus-5' } } }]
+        : []),
+      ...(index === 136 ? PAGE_LEAD_PADDING : []),
+      userPrompt(`prompt ${index}`, index * 10),
+      ...launches
+        .filter(({ launched }) => launched === index)
+        .flatMap(({ id }) => [
+          assistantTool('Agent', index * 10 + 1, id, { description: id, run_in_background: true }),
+          backgroundLaunch(id, `child-${id}`, index * 10 + 2),
+        ]),
+      ...launches
+        .filter(({ launched, distance }) => launched + distance === index)
+        .map(({ id }) => commandNotice(id, `child-${id}`, 'completed', index * 10 + 3)),
+      // A launch after every notice leaves an identity that must wait as long as the notices do.
+      ...(index === 178
+        ? [
+            assistantTool('Agent', index * 10 + 1, 'late', { description: 'late', run_in_background: true }),
+            backgroundLaunch('late', 'child-late', index * 10 + 2),
+          ]
+        : []),
+      assistantAnswer(`answer ${index}`, index * 10 + 4),
+    ]).flat(),
+  );
+  const whole = agentStates(readWholeClaude(file).turns);
+  assert.deepEqual(
+    whole.map((agent) => agent.status),
+    ['completed', 'completed', 'completed', 'completed', 'running'],
+  );
+  assert.deepEqual(agentStates(readClaudePages(file, 20).turns), whole);
+});
+
+const agentStates = (turns: Turn[]) =>
+  turns.flatMap((turn) => turn.agents.map(({ toolUseId, status, closedAt }) => ({ toolUseId, status, closedAt })));
+
+test('the turns after a completion on its page do not shorten the wait for its launch', () => {
+  // Turn 400 opens the first page read. Turn 10 is on the tenth page after it.
+  const file = writeTranscript(
+    Array.from({ length: 440 }, (_value, index) => [
+      ...(index === 15 ? PAGE_LEAD_PADDING : []),
+      userPrompt(`prompt ${index}`, index * 10),
+      ...(index === 10
+        ? [
+            assistantTool('Agent', index * 10 + 1, 'far', { description: 'far', run_in_background: true }),
+            backgroundLaunch('far', 'child-far', index * 10 + 2),
+          ]
+        : []),
+      ...(index === 400
+        ? [
+            commandNotice('far', 'child-far', 'completed', index * 10 + 1),
+            assistantTool('Agent', index * 10 + 2, 'late', { description: 'late', run_in_background: true }),
+            backgroundLaunch('late', 'child-late', index * 10 + 3),
+          ]
+        : []),
+      assistantAnswer(`answer ${index}`, index * 10 + 4),
+    ]).flat(),
+  );
+  const whole = agentStates(readWholeClaude(file).turns);
+  assert.deepEqual(
+    whole.map((agent) => agent.status),
+    ['completed', 'running'],
+  );
+  assert.deepEqual(agentStates(readClaudePages(file, 40).turns), whole);
+});
+
+// `opening` records, twelve quiet turns, and then `closing` records, with far more history before them. One chunk of a
+// read holds fewer than two quiet turns, so a page of two turns starts after the opening records.
+function leadHistory(opening: object[], closing: object[], usage?: Record<string, number>): string {
+  return writeTranscript([
+    { type: 'attachment', attachment: { type: 'model', identity: { modelId: 'claude-opus-5' } } },
+    userPrompt('distant', 0),
+    assistantAnswer('distant answer', 1),
+    ...PAGE_LEAD_PADDING,
+    ...opening,
+    ...Array.from({ length: 12 }, (_value, index) => [
+      userPrompt(`quiet ${index} ${'x'.repeat(32 * 1024)}`, 100 + index * 2),
+      assistantText(`quiet answer ${index}`, 101 + index * 2, usage, undefined, 'end_turn'),
+    ]).flat(),
+    ...closing,
+  ]);
+}
+
+test('an older page prices a compaction as cold when an earlier page holds the expired cache write', () => {
+  const read = { input_tokens: 5, cache_read_input_tokens: 620_000, output_tokens: 20 };
+  const write = {
+    input_tokens: 5,
+    cache_creation_input_tokens: 620_000,
+    cache_creation: { ephemeral_5m_input_tokens: 620_000, ephemeral_1h_input_tokens: 0 },
+    output_tokens: 20,
+  };
+  const file = leadHistory(
+    [userPrompt('write the cache', 2), assistantText('written', 3, write as never, undefined, 'end_turn')],
+    [
+      userPrompt('compact after a break', 130),
+      assistantText('before the break', 131, read, undefined, 'end_turn'),
+      userPrompt('carried summary', 740, { isCompactSummary: true }),
+      {
+        type: 'system',
+        timestamp: at(740),
+        compactMetadata: { trigger: 'manual', preTokens: 620_005, postTokens: 14_000, durationMs: 1000 },
+      },
+      userPrompt('go on', 750),
+      assistantText('done', 751, { input_tokens: 5, output_tokens: 20 }, undefined, 'end_turn'),
+    ],
+    read,
+  );
+  const whole = readWholeClaude(file).compactions;
+  assert.equal(whole.length, 1);
+  assert.equal(whole[0].previousRequest?.lifetime, '5m');
+  const paged = readClaudePages(file, 2);
+  assert.deepEqual(paged.compactions, whole);
+  assert.equal(estimateCompactionCost(paged.compactions[0]), estimateCompactionCost(whole[0]));
+  const unknown = { ...whole[0], previousRequest: { ...whole[0].previousRequest!, lifetime: null } };
+  assert.notEqual(estimateCompactionCost(whole[0]), estimateCompactionCost(unknown));
+});
+
+test('an older page keeps the recorded response when a completion notice repeats an earlier handback', () => {
+  const file = leadHistory(
+    [
+      userPrompt('delegate', 2),
+      assistantTool('Agent', 3, 'tu-agent', { description: 'plan recorder', subagent_type: 'general-purpose' }),
+      peerHandback(HANDBACK_FROM, 4),
+      assistantAnswer('The recorder reported.', 5),
+    ],
+    [
+      userPrompt('report the phase', 130),
+      assistantAnswer(REPORT, 131),
+      completionNotice(HANDBACK_FROM, 132),
+      assistantAnswer('Noted.', 133),
+    ],
+  );
+  assert.equal(readWholeClaude(file).turns.at(-1)?.summary, REPORT);
+  assert.equal(readClaudePages(file, 2).turns.at(-1)?.summary, REPORT);
+});
+
+test('an older page does not charge a response again when an earlier page holds its first record', () => {
+  const charged = assistantText('charged', 3, { input_tokens: 100, output_tokens: 50 }, undefined, 'end_turn');
+  const repeated = { ...structuredClone(charged), timestamp: at(131) };
+  const file = leadHistory(
+    [userPrompt('first', 2), charged],
+    [
+      userPrompt('repeat', 130),
+      repeated,
+      assistantText('fresh', 132, { input_tokens: 7, output_tokens: 3 }, undefined, 'end_turn'),
+    ],
+  );
+  const input = (turns: Turn[]) => turns.at(-1)?.usageParts?.reduce((total, part) => total + part.usage.input, 0);
+  assert.equal(input(readWholeClaude(file).turns), 7);
+  assert.equal(input(readClaudePages(file, 2).turns), 7);
+});
+
+test('an older page counts the subagent results that earlier pages put in context', () => {
+  const file = leadHistory(twoSubagentSession(), [], SUBAGENT_USAGE);
+  const whole = readWholeClaude(file).turns;
+  assert.ok(whole.at(-1)!.subagentContext!.tokens > 2000);
+  const facts = (turns: Turn[]) =>
+    turns.slice(1).map(({ prompt, subagentContext }) => ({
+      prompt,
+      tokens: subagentContext?.tokens,
+      agents: subagentContext?.agents,
+    }));
+  assert.deepEqual(facts(readClaudePages(file, 2).turns), facts(whole));
+});
+
 test('Claude pages discard ordinary tool results before retaining an older guard', () => {
   const ordinaryResults = Array.from({ length: 128 }, (_value, index) => ({
     type: 'user',
@@ -3291,10 +3605,10 @@ test('Claude pages discard ordinary tool results before retaining an older guard
 
 test('Claude page cursors expire ownerless terminal child evidence at the turn horizon', () => {
   const records: object[] = [];
-  for (let index = 0; index < 24; index += 1) {
+  for (let index = 0; index < 440; index += 1) {
     records.push(
       userPrompt(`ownerless ${index}`, index * 3),
-      assistantTool('Bash', index * 3, 'shared-task-tool', { command: 'x'.repeat(256) }),
+      assistantTool('Bash', index * 3, 'shared-task-tool', { command: 'x' }),
       {
         type: 'user',
         timestamp: at(index * 3 + 1),
@@ -3311,16 +3625,7 @@ test('Claude page cursors expire ownerless terminal child evidence at the turn h
   const retainedCounts: number[] = [];
   let cursor: ClaudeHistoryCursor | null = null;
   do {
-    const result = readClaudeHistoryPage(
-      file,
-      'sess',
-      cursor,
-      {
-        chunkBytes: 256,
-        targetTurns: 1,
-      },
-      { maxTurns: 3 },
-    );
+    const result = readClaudeHistoryPage(file, 'sess', cursor, { targetTurns: 20 });
     assert.equal(result.kind, 'page');
     if (result.kind !== 'page') {
       break;
@@ -3328,14 +3633,15 @@ test('Claude page cursors expire ownerless terminal child evidence at the turn h
     cursor = result.page.nextOlderCursor;
     if (cursor) {
       retainedCounts.push(cursor.adapterState.terminalChildren.length);
-      assert.ok((cursor.adapterState.taskIdentities?.length ?? 0) <= 3);
+      assert.ok((cursor.adapterState.taskIdentities?.length ?? 0) <= 400);
       for (const notice of cursor.adapterState.terminalChildren) {
-        assert.ok((notice.laterTaskIdentities?.length ?? 0) <= 3);
+        // A notice also keeps the later identities of its own page.
+        assert.ok((notice.laterTaskIdentities?.length ?? 0) <= 420);
       }
     }
   } while (cursor);
-  assert.ok(retainedCounts.length > 3);
-  assert.ok(Math.max(...retainedCounts) <= 3, `terminal child evidence grew to ${Math.max(...retainedCounts)}`);
+  assert.ok(retainedCounts.length > 20);
+  assert.ok(Math.max(...retainedCounts) <= 400, `terminal child evidence grew to ${Math.max(...retainedCounts)}`);
 });
 
 test('a full Claude semantic page targets twenty complete turns', () => {

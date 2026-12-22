@@ -189,8 +189,12 @@ export interface SourceHistoryCursor<State = unknown> {
   revision: FileRevision;
   end: number;
   fragment: Buffer;
+  // The first bytes of the file, for a plain cursor at byte zero, which has no fragment.
+  firstBytes?: ContentAnchor | null;
   pageEnd: number;
   heldRecords: BufferedHistoryRecord[];
+  // Where the turns and compactions in the held records start, for an adapter that reads a lead.
+  heldStarts?: { turns: number[]; compactions: number[] };
   adapterState: State;
   exportRanges?: Array<{ start: number; bytes: Buffer }>;
   // The compressed rollout that the cursor read, and the SHA-256 of its bytes. Absent for a plain file.
@@ -243,6 +247,10 @@ export interface SemanticSourceAdapter<State> {
   accepts(record: BufferedHistoryRecord): boolean;
   // The text a filtered page holds for an accepted record, at the record's own offsets. Absent holds the whole record.
   retain?(text: string): string;
+  // How far before its first turn a page starts to read, in file bytes. The read can stop before that start, once it
+  // holds the turn of the newest compaction before the page. When this is set, the search for older evidence waits for
+  // the turns of the page and for this start, because its result serves one boundary.
+  leadBytes?: number;
   parse(records: readonly BufferedHistoryRecord[], state: State): SemanticParse<State>;
   scanOlderEvidence?(
     records: readonly BufferedHistoryRecord[],
@@ -341,7 +349,12 @@ function growingRangeReader(
   revision: FileRevision,
   anchor: ContentAnchor | null,
   revisionOfFile: (file: string) => FileRevision | null,
-): { read: BackwardRangeReader; grown: (current: FileRevision) => boolean; held: () => FileRevision } {
+): {
+  read: BackwardRangeReader;
+  grown: (current: FileRevision) => boolean;
+  held: () => FileRevision;
+  anchor: () => ContentAnchor | null;
+} {
   let held = revision;
   let heldAnchor = anchor;
   const grown = (current: FileRevision): boolean => {
@@ -365,7 +378,7 @@ function growingRangeReader(
       if (!current || !grown(current)) return null;
     }
   };
-  return { read, grown, held: () => held };
+  return { read, grown, held: () => held, anchor: () => heldAnchor };
 }
 
 function anchorFor(
@@ -805,8 +818,8 @@ function* scanSemanticHistoryPage<State>(
     cursor = reset.cursor;
   }
   // A plain source page goes on when the file only grew. A cursor of an earlier read proves its growth by the bytes
-  // of its fragment. A cursor that this read made holds no bytes yet. An export and a supplied reader or revision
-  // keep the exact revision.
+  // of its fragment, or at byte zero by the first bytes of the file. A cursor that this read made holds no bytes yet.
+  // An export and a supplied reader or revision keep the exact revision.
   const continued = cursor === initial;
   const growth =
     !options.exportLimits && !options.readRange && !options.evidenceReadRange && !options.revision
@@ -817,7 +830,7 @@ function* scanSemanticHistoryPage<State>(
             ? { start: cursor.end, bytes: Buffer.alloc(0) }
             : cursor.fragment.length
               ? { start: cursor.end, bytes: Buffer.from(cursor.fragment.subarray(0, CONTENT_ANCHOR_BYTES)) }
-              : null,
+              : (cursor.firstBytes ?? null),
           revisionOfFile,
         )
       : null;
@@ -849,6 +862,25 @@ function* scanSemanticHistoryPage<State>(
   };
   let parsed: SemanticParse<State> | null = null;
   let olderEvidenceExhausted = false;
+  let leadStart = -1;
+  let leadStopped = false;
+  const completeTurns = (parse: SemanticParse<State>) => {
+    const semanticEnd = Math.min(cursor.pageEnd, parse.openRange?.start ?? cursor.pageEnd);
+    return { semanticEnd, complete: parse.turns.filter((entry) => entry.end <= semanticEnd) };
+  };
+  // Where the lead of a page starts, and whether the read holds the turn of the newest compaction before the page.
+  const leadOf = (turns: readonly number[], compactions: readonly number[]) => {
+    if (adapter.leadBytes === undefined || turns.length <= targetTurns) return null;
+    const pageStart = turns[turns.length - targetTurns];
+    const compaction = compactions.filter((start) => start < pageStart).at(-1);
+    return {
+      start: pageStart - adapter.leadBytes,
+      holdsCompactedTurn: compaction !== undefined && turns[0] <= compaction,
+    };
+  };
+  // A page whose turns and lead are in the held records needs no read.
+  const heldLead = cursor.heldStarts ? leadOf(cursor.heldStarts.turns, cursor.heldStarts.compactions) : null;
+  let heldPage = heldLead !== null && (cursor.end <= heldLead.start || heldLead.holdsCompactedTurn);
   let recoveryBytes = 0;
   const ranges = limits ? [...(cursor.exportRanges ?? [])] : [];
   let rangeBytes = ranges.reduce((total, range) => total + range.bytes.length, 0);
@@ -890,7 +922,18 @@ function* scanSemanticHistoryPage<State>(
     if (options.signal?.aborted) {
       return { kind: 'cancelled', page: null, openRange: null };
     }
-    if (byteCursor.end > 0) {
+    // A page that holds its turns ends its lead before the lead passes the page limit.
+    if (limits && adapter.leadBytes !== undefined && byteCursor.end > 0 && !heldPage) {
+      const used = Math.max(cursor.pageEnd - byteCursor.end, heldBytes + byteCursor.fragment.length);
+      if (held.length && used + Math.min(chunkBytes, byteCursor.end) > limits.pageBytes) {
+        parsed ??= adapter.parse(held, parseState);
+        leadStopped = completeTurns(parsed).complete.length > targetTurns;
+      }
+    }
+    if (heldPage) {
+      heldPage = false;
+      yield;
+    } else if (byteCursor.end > 0 && !leadStopped) {
       const batch = readPreviousLines(file, byteCursor, chunkBytes, readRange, limits?.recordBytes);
       if (!batch) {
         return { kind: 'stale', page: null, openRange: null };
@@ -923,16 +966,32 @@ function* scanSemanticHistoryPage<State>(
       yield;
     }
 
-    // Rebuild the reducer when the first relevant older batch arrives, retained input doubles, or the scan reaches byte zero.
+    // Rebuild the reducer when the first relevant older batch arrives, retained input doubles, or the scan reaches the
+    // start of the page's lead or byte zero.
     // Doubling limits repeated parsing while allowing an early stop at a nearby page boundary.
     const atBeginning = byteCursor.end === 0;
-    if (parsed === null && !atBeginning && parsedBytes > 0 && heldBytes < parsedBytes * 2) {
+    if (
+      parsed === null &&
+      !atBeginning &&
+      parsedBytes > 0 &&
+      heldBytes < parsedBytes * 2 &&
+      byteCursor.end > leadStart
+    ) {
       continue;
     }
     parsed ??= adapter.parse(held, parseState);
     parsedBytes = heldBytes;
     if (parsed.deferOlderEvidence && !atBeginning) {
       continue;
+    }
+    if (adapter.leadBytes !== undefined && !atBeginning) {
+      const lead = leadOf(
+        completeTurns(parsed).complete.map((entry) => entry.start),
+        parsed.compactions.map((entry) => entry.start),
+      );
+      if (!lead) continue;
+      leadStart = lead.start;
+      if (byteCursor.end > leadStart && !lead.holdsCompactedTurn && !leadStopped) continue;
     }
     if (!olderEvidenceExhausted && parsed.olderEvidence?.length && adapter.scanOlderEvidence) {
       let evidenceCursor: BackwardLineCursor = {
@@ -1000,12 +1059,11 @@ function* scanSemanticHistoryPage<State>(
       parseState = evidenceState;
       parsed = adapter.parse(held, parseState);
       parsedBytes = heldBytes;
-      if (!olderEvidenceExhausted) {
+      if (!olderEvidenceExhausted && parsed.olderEvidence?.length) {
         continue;
       }
     }
-    const semanticEnd = Math.min(cursor.pageEnd, parsed.openRange?.start ?? cursor.pageEnd);
-    const complete = parsed.turns.filter((entry) => entry.end <= semanticEnd);
+    const { semanticEnd, complete } = completeTurns(parsed);
     // Read one additional complete turn before publishing a page.
     // Its records establish the older boundary, including preceding turn_context and queued associations.
     if (complete.length < targetTurns + 1 && !atBeginning) {
@@ -1040,7 +1098,16 @@ function* scanSemanticHistoryPage<State>(
           fragment: Buffer.from(byteCursor.fragment),
           pageEnd: pageStart,
           heldRecords: nextHeld,
+          ...(adapter.leadBytes === undefined
+            ? {}
+            : {
+                heldStarts: {
+                  turns: complete.map((entry) => entry.start).filter((start) => start < pageStart),
+                  compactions: parsed.compactions.map((entry) => entry.start).filter((start) => start < pageStart),
+                },
+              }),
           adapterState: cloneParserState(nextAdapterState),
+          ...(growth && atBeginning ? { firstBytes: growth.anchor() } : {}),
           ...(limits
             ? { exportLimits: { ...limits }, exportRanges: ranges.filter((range) => range.start < pageStart) }
             : {}),

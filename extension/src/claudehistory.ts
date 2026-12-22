@@ -238,6 +238,11 @@ export type ClaudeHistoryCursor = SourceHistoryCursor<ClaudeBackwardState>;
 export type ClaudeHistoryPageResult = SemanticHistoryResult<ClaudeBackwardState>;
 
 const DEFAULT_TAIL_BYTES = 4 * 1024 * 1024;
+// A page's turns depend on earlier records: a cache lifetime, a subagent handback, a charged response, and the subagent
+// results in context.
+const PAGE_LEAD_BYTES = 8 * 1024 * 1024;
+// The older turns that a subagent's completion notice waits for the turn that launched the subagent.
+const CHILD_OWNER_TURNS = 400;
 
 function terminalChildEvidence(
   record: { text: string; start: number; end: number },
@@ -397,9 +402,9 @@ export async function readClaudeSessionIncrementalAsync(
 }
 
 function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdapter<ClaudeBackwardState> {
-  const terminalChildHorizon = Math.max(0, Math.floor(opts.maxTurns ?? 40));
   return {
     source: 'claude',
+    leadBytes: PAGE_LEAD_BYTES,
     initialState: (file, revision) => {
       const title = opts.captureSessionText
         ? { short: null, full: null, source: null, at: null }
@@ -444,7 +449,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       const snapshot = reducer.snapshot();
       const taskIdentities = new Map((backward.taskIdentities ?? []).map((item) => [item.start, item]));
       for (const record of records) {
-        const identity = laterTaskIdentity(record, terminalChildHorizon, opts.childTranscript === true);
+        const identity = laterTaskIdentity(record, CHILD_OWNER_TURNS, opts.childTranscript === true);
         if (identity) taskIdentities.set(identity.start, identity);
       }
       const retainedTaskIdentities = new Map(taskIdentities);
@@ -464,7 +469,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
         terminalChildren.set(`${evidence.start}:${evidence.end}`, { ...evidence, ownerStart: null });
       }
       for (const record of records) {
-        const evidence = terminalChildEvidence(record, terminalChildHorizon);
+        const evidence = terminalChildEvidence(record, CHILD_OWNER_TURNS);
         if (evidence) {
           const key = `${evidence.start}:${evidence.end}`;
           terminalChildren.set(key, { ...terminalChildren.get(key), ...evidence });
@@ -628,7 +633,9 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       };
     },
     stateForOlder: (parsed, pageStart) => {
-      const crossedTurns = parsed.turns.filter((entry) => entry.start >= pageStart).length;
+      // The turns of the page that are older than a record.
+      const crossedTurns = (record: { start: number }) =>
+        parsed.turns.filter((entry) => entry.start >= pageStart && entry.end <= record.start).length;
       const taskIdentities = parsed.adapterState.taskIdentities ?? [];
       const processBoundary = taskIdentities
         .filter((identity) => identity.start >= pageStart && claudeProcessEndedAt(identity.record) !== null)
@@ -637,7 +644,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       const retainedTaskIdentities = taskIdentities.flatMap((identity) => {
         if (identity.start < pageStart || (processBoundary !== undefined && identity.start >= processBoundary))
           return [];
-        const turnsRemaining = identity.turnsRemaining - crossedTurns;
+        const turnsRemaining = identity.turnsRemaining - crossedTurns(identity);
         if (turnsRemaining > 0) return [{ ...identity, turnsRemaining }];
         taskIdentityGapStart = Math.min(taskIdentityGapStart ?? identity.start, identity.start);
         return [];
@@ -660,7 +667,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
           });
           continue;
         }
-        const turnsRemaining = evidence.turnsRemaining - crossedTurns;
+        const turnsRemaining = evidence.turnsRemaining - crossedTurns(evidence);
         if (turnsRemaining > 0) {
           terminalChildren.push({ ...evidence, turnsRemaining });
         }
