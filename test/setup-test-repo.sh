@@ -3,11 +3,11 @@ set -euo pipefail
 # Scaffold a throwaway git repo for exercising Arc in a fresh Claude Code
 # session. Generic: not tied to any real project.
 #
-# Usage: ./test/setup-test-repo.sh [dir]      (default: /tmp/arc-test)
+# Usage: ./test/setup-test-repo.sh [dir]      (default: .tmp/arc-test in this checkout, which Git ignores)
 # Then: open <dir> in VS Code and start a new Claude Code session there. Any permission
 # mode works. The acceptEdits mode keeps the walkthrough free of approval prompts.
 
-DIR="${1:-/tmp/arc-test}"
+DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)/.tmp/arc-test}"
 rm -rf "$DIR"
 mkdir -p "$DIR"
 cd "$DIR"

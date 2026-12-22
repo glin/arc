@@ -5,11 +5,13 @@ Exercises the full UI in a real Claude Code session. For a fast, no-VS-Code sani
 ## Setup
 
 ```bash
-./test/setup-test-repo.sh ~/arc-test   # deletes ~/arc-test and creates a generic git repo there
-code ~/arc-test                        # open it in VS Code
+./test/setup-test-repo.sh   # deletes .tmp/arc-test in this checkout and creates a generic git repo there
+code .tmp/arc-test          # open it in VS Code
 ```
 
-Use a folder outside the system temporary directory. Arc leaves files under that directory out of turn cards.
+Git ignores `.tmp/`. After the walkthrough, close that window and run `rm -rf .tmp/arc-test` from this checkout.
+
+Do not move the test repo under the system temporary directory. Arc leaves files under that directory out of turn cards.
 
 Open **Arc: Open Arc in Editor** from the Command Palette, or press Ctrl+K A on Windows and Linux or Cmd+K A on macOS.
 
