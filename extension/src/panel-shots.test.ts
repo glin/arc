@@ -467,6 +467,11 @@ test('sample Project cost covers the sample sessions of the last 24 hours in eve
     assert.ok(day >= shown(id), `the ${id} sessions show ${shown(id)}, and its 24-hour figure is ${day}`);
     assert.ok(week >= day && month >= week, `a longer ${id} period costs less: ${day}, ${week}, ${month}`);
   }
+  const drawn = (dollars: number | null) => Number(formatCost(dollars)!.slice(1));
+  for (const [index, total] of sample.projectSpend.windows.entries()) {
+    const rows = sample.projectSpend.categories.map(({ windows }) => drawn(windows[index].dollars));
+    assert.equal(rows.reduce((sum, row) => sum + row, 0), drawn(total.dollars), `${total.id}: the rows do not add up to the total`);
+  }
 });
 
 test('README usage scene holds a 5h and a 7d limit for Claude and Codex', () => {

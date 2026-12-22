@@ -637,6 +637,7 @@ function spendFile(agent: 'claude' | 'codex', charges: ReturnType<typeof spendBu
 }
 
 // Day 0 covers at least the sample sessions, which all ran within 24 hours of the capture.
+// In each period, the rounded Claude and Codex figures add up to the rounded total.
 const README_PROJECT_SPEND = {
   ...prepareProjectSpendView(
     [
@@ -648,7 +649,7 @@ const README_PROJECT_SPEND = {
       spendFile('codex', [
         spendBucket('codex', 0, { input: 540_000, cacheRead: 17_500_000, output: 72_000 }, 120),
         spendBucket('codex', 2, { input: 400_000, cacheRead: 13_000_000, output: 50_000 }, 90),
-        spendBucket('codex', 12, { input: 1_000_000, cacheRead: 33_000_000, output: 130_000 }, 230),
+        spendBucket('codex', 12, { input: 1_000_000, cacheRead: 33_000_000, output: 120_000 }, 230),
       ]),
     ],
     publicProjectSpendPrice,

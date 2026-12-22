@@ -877,8 +877,12 @@ describe('read-only web demo', () => {
         // The list for this comment is taller than the space between the headings and the prompt box.
         const longNote = 'Which fixes does this row cover? '.repeat(60).trim();
         await area.fill(longNote);
+        await page.locator('.markfloat .notesave').click({ trial: true });
+        // The window becomes shorter during the edit, and the reader must still reach Save.
+        await page.setViewportSize({ width, height: 600 });
         await page.locator('.markfloat .notesave').click();
         await expect.poll(comments).toContainEqual(expect.objectContaining({ id: rowComment.id, note: longNote }));
+        await page.setViewportSize({ width, height: 850 });
         await rowMark.press('Enter');
         await page.locator(`[data-control="notedel:${rowComment.id}"]`).click();
         await expect.poll(comments).not.toContainEqual(expect.objectContaining({ id: rowComment.id }));

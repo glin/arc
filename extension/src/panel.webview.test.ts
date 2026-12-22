@@ -29613,6 +29613,131 @@ test('persisted repeated-paragraph comments retain their block across model spee
   }
 });
 
+test('a comment on a row with a session link tints the commented words', async () => {
+  const { quoteSpan, withoutMarker } = await import('./view/comments.ts');
+  type Kind = 'text' | 'link' | 'speed';
+  const code = esbuild.transformSync(
+    ['textRuns', 'wrapText', 'spansIn', 'markBlock']
+      .map((name) => `const ${declarationSource(commentsSource, name)};`)
+      .concat('return markBlock;')
+      .join('\n'),
+    { loader: 'ts' },
+  ).code;
+  // The words that saved comments tint in a row of text nodes.
+  const tinted = (
+    row: Array<[string, Kind]>,
+    comments: Array<Pick<TurnComment, 'quote' | 'matchQuote' | 'offset'>>,
+  ) => {
+    const spans: string[] = [];
+    const textNode = (data: string, kind: Kind) => {
+      const node = {
+        data,
+        get textContent() {
+          return node.data;
+        },
+        get length() {
+          return node.data.length;
+        },
+        parentElement: {
+          closest: (selector: string) =>
+            (kind === 'link' && selector.startsWith('button')) || (kind === 'speed' && selector.includes('speed')),
+        },
+        parentNode: { insertBefore() {} },
+        splitText(at: number) {
+          const rest = textNode(node.data.slice(at), kind);
+          node.data = node.data.slice(0, at);
+          nodes.splice(nodes.indexOf(node) + 1, 0, rest);
+          return rest;
+        },
+      };
+      return node;
+    };
+    const nodes: Array<ReturnType<typeof textNode>> = [];
+    nodes.push(...row.map(([data, kind]) => textNode(data, kind)));
+    const document = {
+      createTreeWalker: () => {
+        const left = nodes.slice();
+        return { nextNode: () => left.shift() ?? null };
+      },
+    };
+    const span = () => ({ dataset: {}, appendChild: (node: { data: string }) => spans.unshift(node.data) });
+    const scope = {
+      quoteSpan,
+      withoutMarker,
+      document,
+      NodeFilter: { SHOW_TEXT: 4 },
+      isUndrawnSpace: () => false,
+      el: span,
+      lineMark: () => null,
+    };
+    const mark = new Function(...Object.keys(scope), code)(...Object.values(scope));
+    const block = {
+      textContent: row.map(([data]) => data).join(''),
+      querySelector: () => row.find(([, kind]) => kind === 'speed') ?? null,
+      insertBefore() {},
+    };
+    const notes = comments.map((comment, index) => ({ id: `note-${index}`, ...comment }));
+    mark({ node: block, quote: '', offset: 0 }, notes);
+    return spans.join('');
+  };
+  const link: Array<[string, Kind]> = [
+    ['Open ', 'link'],
+    ['Check Sonnet 5.5 on views', 'link'],
+    [' session,', 'link'],
+  ];
+  const facts: Array<[string, Kind]> = [
+    [' ', 'text'],
+    ['$0.06', 'text'],
+    [' ', 'text'],
+    ['finished', 'text'],
+  ];
+  const model: Array<[string, Kind]> = [
+    [' ', 'text'],
+    ['Sonnet 5.5', 'text'],
+  ];
+  const rows: Record<string, Array<[string, Kind]>> = {
+    linked: [['✓', 'text'], [' ', 'text'], ...link, ...model, ...facts],
+    'linked with a speed': [['✓', 'text'], [' ', 'text'], ...link, ...model, [' · Fast', 'speed'], ...facts],
+    'linked with wide space': [['✓', 'text'], [' \n ', 'text'], ...link, ...model, ...facts],
+    unlinked: [['✓', 'text'], [' ', 'text'], ['Check views,', 'text'], ...model, ...facts],
+    'commit with a maker link': [
+      ['a1b2c3d', 'link'],
+      [' ', 'text'],
+      ['Fix the views', 'text'],
+      [' made by', 'text'],
+      [' ', 'text'],
+      ['Open ', 'link'],
+      ['Fix worker', 'link'],
+      [' session', 'link'],
+    ],
+  };
+  for (const [name, row] of Object.entries(rows)) {
+    const joined = (parts: Array<[string, Kind]>, ...kinds: Kind[]) =>
+      parts
+        .filter(([, kind]) => kinds.includes(kind))
+        .map(([data]) => data)
+        .join('');
+    // Offsets count link text and leave out speed text.
+    const offset = (index: number) =>
+      joined(row.slice(0, index), 'text', 'link').replace(/\s+/g, ' ').trimStart().length;
+    for (const [index, [words, kind]] of row.entries()) {
+      if (!words.trim() || kind === 'speed') continue;
+      const comment = { quote: words.trim(), offset: offset(index) };
+      assert.equal(tinted(row, [comment]), kind === 'link' ? '' : words.trim(), `${name}: ${words}`);
+    }
+    const [whole, stable] = [joined(row, 'text', 'speed'), joined(row, 'text')];
+    const wholeRow = { quote: whole.trim(), ...(whole === stable ? {} : { matchQuote: stable.trim() }), offset: 0 };
+    const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+    assert.equal(flat(tinted(row, [wholeRow])), flat(whole), `${name}: the whole row`);
+  }
+  // The selection starts at the last word of the link, and its quote holds only the words after the link.
+  const fromLink = 'Open Check Sonnet 5.5 on '.length + 2;
+  assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5 $0.06', offset: fromLink }]), 'Sonnet 5.5 $0.06');
+  const repeated = 'Open Check '.length + 2;
+  assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5', offset: repeated }]), '', 'words of the link');
+  assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5' }]), 'Sonnet 5.5', 'a saved comment without an offset');
+});
+
 test('every message in the Activity log accepts a comment mark, not only a reply', () => {
   const said = '.actrow.message[data-message]';
   const node = (...matches: string[]) =>

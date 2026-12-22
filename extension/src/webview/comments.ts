@@ -405,7 +405,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (range.startOffset === endOfStart && !at?.closest('.notesec') && !outsideCommentMarks(at)) {
       // A selection can start after the last character of the previous part.
       const first = textRuns(range.commonAncestorContainer).find(
-        ({ node }) =>
+        ({ node, control }) =>
+          !control &&
           node !== start &&
           (node !== range.endContainer || range.endOffset > 0) &&
           !!node.data.trim() &&
@@ -559,6 +560,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const placeDown = (host: HTMLElement, top: number, limits: FloatLimits) => {
     const height = host.offsetHeight || 26;
     host.style.top = `${Math.max(limits.top, Math.min(top, limits.bottom - height))}px`;
+  };
+
+  // Keep the open comment list, scrolled when it is too tall, between the panel top and the prompt box.
+  const fitMarkFloat = () => {
+    if (!markFloat || !markOpen) return;
+    const limits = listBounds();
+    markFloat.style.maxHeight = `${Math.max(0, limits.bottom - limits.top)}px`;
+    placeDown(markFloat, markFloat.getBoundingClientRect().top, limits);
   };
 
   // Place the Comment action or the saved comments above their source, or below it when they do not fit above.
@@ -823,9 +832,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     document.body.appendChild(markFloat);
     if (typeof ResizeObserver === 'function') {
       // An edit box makes the list taller, and dragging the box resizes it. A list that still fits keeps its place.
-      new ResizeObserver(() => {
-        if (markFloat && markOpen) placeDown(markFloat, markFloat.getBoundingClientRect().top, listBounds());
-      }).observe(markFloat);
+      new ResizeObserver(fitMarkFloat).observe(markFloat);
     }
     return markFloat;
   };
@@ -850,14 +857,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     root.normalize();
   };
 
-  const textRuns = (root: Node): Array<{ node: Text; from: number; to: number }> => {
-    const runs: Array<{ node: Text; from: number; to: number }> = [];
+  // Every text node under `root`. The text of a control, such as a session link, counts toward positions and takes no tint.
+  const textRuns = (root: Node): Array<{ node: Text; control: boolean }> => {
+    const runs: Array<{ node: Text; control: boolean }> = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (!parent?.closest('button:not(.head), .notesec')) {
-        runs.push({ node: node as Text, from: 0, to: node.textContent?.length ?? 0 });
-      }
+      runs.push({ node: node as Text, control: !!node.parentElement?.closest('button:not(.head), .notesec') });
     }
     return runs;
   };
@@ -866,8 +871,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const root = range.commonAncestorContainer;
     if (root instanceof Text) return [partOfNode(root.parentElement)];
     const parts: CommentPart[] = [];
-    for (const { node } of textRuns(root)) {
-      if (!range.intersectsNode(node) || outsideCommentMarks(node.parentElement)) continue;
+    for (const { node, control } of textRuns(root)) {
+      if (control || !range.intersectsNode(node) || outsideCommentMarks(node.parentElement)) continue;
       const from = node === range.startContainer ? range.startOffset : 0;
       const to = node === range.endContainer ? range.endOffset : node.length;
       if (!node.data.slice(from, to).trim()) continue;
@@ -880,12 +885,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const wrapText = (root: Element, from: number, to: number, className: string, ids = '') => {
     let at = 0;
     const wanted: Array<{ node: Text; from: number; to: number }> = [];
-    for (const run of textRuns(root)) {
-      const end = at + run.to;
+    for (const { node, control } of textRuns(root)) {
+      const end = at + node.length;
       const start = Math.max(from, at);
       const finish = Math.min(to, end);
-      if (finish > start && !isUndrawnSpace(run.node)) {
-        wanted.push({ node: run.node, from: start - at, to: finish - at });
+      if (!control && finish > start && !isUndrawnSpace(node)) {
+        wanted.push({ node, from: start - at, to: finish - at });
       }
       at = end;
     }
@@ -924,7 +929,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       take(within as Text);
     } else {
       for (const run of textRuns(within)) {
-        if (range.intersectsNode(run.node)) {
+        if (!run.control && range.intersectsNode(run.node)) {
           take(run.node);
         }
       }
@@ -1453,19 +1458,22 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   };
 
   const spansIn = (block: Element, partOffset: number) => {
+    // Saved offsets count `counted`, which leaves out generated speed text. Quotes also leave out the text of controls.
+    const counted = { text: '', positions: [] as number[] };
     const visible = { text: '', positions: [] as number[] };
     const stable = { text: '', positions: [] as number[] };
     let at = 0;
     const raw = block.textContent || '';
     const flat = raw.replace(/\s+/g, ' ').trim();
+    const runs = textRuns(block);
     const hasSpeed = !!block.querySelector('[data-comment-metadata="speed"]');
-    const mapped = flat !== raw || hasSpeed;
+    const mapped = flat !== raw || hasSpeed || runs.some(({ control }) => control);
     if (!mapped) visible.text = stable.text = flat;
-    for (const run of mapped ? textRuns(block) : []) {
-      const generated = run.node.parentElement?.closest('[data-comment-metadata="speed"]');
-      const views = generated ? [visible] : [visible, stable];
-      for (let index = 0; index < run.node.length; index++) {
-        const character = run.node.data[index];
+    for (const { node, control } of mapped ? runs : []) {
+      const generated = node.parentElement?.closest('[data-comment-metadata="speed"]');
+      const views = control ? [counted] : generated ? [visible] : [counted, visible, stable];
+      for (let index = 0; index < node.length; index++) {
+        const character = node.data[index];
         for (const view of views) {
           if (!/\s/.test(character) || (view.text && !view.text.endsWith(' '))) {
             view.positions.push(at);
@@ -1480,13 +1488,20 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return (note: QuoteAnchor) => {
       const relative = note.offset === undefined ? undefined : Math.max(0, note.offset - partOffset);
       const words = (quote: string) => withoutMarker(quote.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
-      const visibleOffset =
-        relative === undefined || !mapped
-          ? relative
-          : visible.positions.findIndex((position) => position >= (stable.positions[relative] ?? at));
-      const full = note.matchQuote === undefined ? null : quoteSpan(visible.text, words(note.quote), visibleOffset);
+      const wanted = words(note.matchQuote ?? note.quote ?? '');
+      if (mapped && relative !== undefined) {
+        // A comment on words of a control takes no tint, even when the same words follow the control.
+        const start = counted.text[relative] === ' ' ? relative + 1 : relative;
+        if (counted.text.startsWith(wanted, start) && !visible.positions.includes(counted.positions[start])) return [];
+      }
+      const offsetIn = (view: typeof counted) => {
+        if (!mapped || relative === undefined) return relative;
+        const index = view.positions.findIndex((position) => position >= (counted.positions[relative] ?? at));
+        return index < 0 ? view.text.length : index;
+      };
+      const full = note.matchQuote === undefined ? null : quoteSpan(visible.text, words(note.quote), offsetIn(visible));
       const view = full ? visible : stable;
-      const span = full ?? quoteSpan(stable.text, words(note.matchQuote ?? note.quote ?? ''), relative);
+      const span = full ?? quoteSpan(stable.text, wanted, offsetIn(stable));
       if (!span) return [];
       if (!mapped) return [span];
       if (!hasSpeed) return [{ from: view.positions[span.from], to: view.positions[span.to - 1] + 1 }];
@@ -1879,6 +1894,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (editor) {
       placeQuoteHost(editor.rect);
     }
+    fitMarkFloat();
   });
   options.events.document('contextmenu', (raw) => {
     const event = raw as MouseEvent;
