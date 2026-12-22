@@ -836,11 +836,12 @@ const definitions: readonly Command[] = [
       ],
       output: [
         'Text shows one line for each agent, window, and scope: the share used, the reset time in UTC, and the read time. A reading without a complete answer ends in incomplete. A time outside the date range prints as unknown. Store problems follow the readings.',
+        'Text and JSON leave out a reading when it, or a newer reading of its window, has reached its reset time. They also leave out a reading when a later complete answer of the same agent omits its window. That answer must hold another window from the last complete answer that had the omitted one.',
         'JSON prints schemaVersion, buildCommit, the store directory, readings with the saved field names, and problems with the file and message of each store problem. utilization is a share from 0 to 1. resetsAt is in seconds and readAt is in milliseconds since the epoch. Stdin is unused.',
       ],
       refusals: [
         'Unknown options, missing values, and an agent other than claude or codex fail.',
-        'An unreadable store folder or format file fails. A store with problems and no readable slot prints its problems and exits 1. An empty or missing store succeeds, and its text output says that no saved usage exists.',
+        'An unreadable store folder or format file fails. A store with problems and no readable slot prints its problems and exits 1. An empty or missing store succeeds, and its text output says that no saved usage exists. When every saved window is left out and the store has no problem, the text output says that no current usage exists, and the command succeeds.',
       ],
       example: 'arc usage --agent claude',
     },

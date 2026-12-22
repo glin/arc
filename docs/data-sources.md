@@ -89,7 +89,7 @@ When the host shuts down, it stops accepting usage readings before it waits for 
 
 Hosts running the legacy recorder append legacy history until they stop. The bounded recorder leaves that file unchanged. `arc usage` reads the committed prefix of each slot. The panel has no historical analysis view.
 
-Usage payloads name the plan without identifying the account or organization. Readings from accounts on the same machine can therefore mix.
+Usage payloads name the plan without identifying the account or organization. Readings from accounts on the same machine can therefore mix. A complete answer from one account can make `arc usage` leave out a window that only another account reports.
 
 ## Snapshot storage
 

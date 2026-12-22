@@ -19,22 +19,65 @@ function newer(held: UsageRecordLine | undefined, record: UsageRecordLine): bool
 
 interface SavedUsage {
   readings: UsageRecordLine[];
+  // A window of a requested agent has saved readings, and none of them is current.
+  leftOut: boolean;
   readSlots: number;
   problems: UsageReadProblem[];
 }
 
-// The newest complete reading of each agent, window, and scope, or the newest reading when none is complete.
-export async function savedUsage(home: string, agent?: string): Promise<SavedUsage> {
-  const newest = new Map<string, UsageRecordLine>();
+interface SavedWindow {
+  // The newest reading that has not reset, for complete and for incomplete.
+  kept: Map<boolean, UsageRecordLine>;
+  expiredAt: number;
+  completeAt: number;
+  // The windows of the complete answer read at `completeAt`, this one included.
+  beside: Set<string>;
+}
+
+// The current reading of each agent, window, and scope: the newest complete one, or the newest one when none is
+// complete. A reading is left out when it, or a newer reading of its window, has reached its reset time. It is also
+// left out when a newer complete answer holds a window of this window's last complete answer and omits this one.
+export async function savedUsage(home: string, now: number, agent?: string): Promise<SavedUsage> {
+  const windows = new Map<string, SavedWindow>();
+  // The complete answer under the visit. Its records are consecutive.
+  let answer = { agent: '', readAt: 0, keys: new Set<string>() };
   const { readSlots, problems } = await readUsageRecords(path.join(home, 'usage', USAGE_STORE_DIRECTORY), (record) => {
     if (!record.window || (agent && record.agent !== agent)) return;
     const key = JSON.stringify([record.agent, record.window, record.scope]);
-    if (newer(newest.get(key), record)) newest.set(key, record);
+    let held = windows.get(key);
+    if (!held) windows.set(key, (held = { kept: new Map(), expiredAt: 0, completeAt: 0, beside: new Set() }));
+    if (record.complete) {
+      if (answer.agent !== record.agent || answer.readAt !== record.readAt)
+        answer = { agent: record.agent, readAt: record.readAt, keys: new Set() };
+      answer.keys.add(key);
+      if (record.readAt >= held.completeAt) {
+        held.completeAt = record.readAt;
+        held.beside = answer.keys;
+      }
+    }
+    if (record.resetsAt !== null && record.resetsAt * 1000 <= now) {
+      held.expiredAt = Math.max(held.expiredAt, record.readAt);
+      return;
+    }
+    if (newer(held.kept.get(record.complete), record)) held.kept.set(record.complete, record);
   });
-  const readings = [...newest.values()].sort(
+  const readings: UsageRecordLine[] = [];
+  let leftOut = false;
+  for (const held of windows.values()) {
+    const omittedAt = Math.max(0, ...[...held.beside].map((key) => windows.get(key)!.completeAt));
+    const cutoff = omittedAt > held.completeAt ? omittedAt : 0;
+    let current: UsageRecordLine | undefined;
+    for (const record of held.kept.values()) {
+      if (record.readAt <= cutoff || record.readAt < held.expiredAt) continue;
+      if (newer(current, record)) current = record;
+    }
+    if (current) readings.push(current);
+    else leftOut = true;
+  }
+  readings.sort(
     (a, b) => a.agent.localeCompare(b.agent) || a.window.localeCompare(b.window) || a.scope.localeCompare(b.scope),
   );
-  return { readings, readSlots, problems };
+  return { readings, leftOut, readSlots, problems };
 }
 
 function span(ms: number): string {
@@ -106,7 +149,8 @@ export async function runUsage(
   }
   const root = path.resolve(home ?? arcHome());
   const directory = path.join(root, 'usage', USAGE_STORE_DIRECTORY);
-  const { readings, readSlots, problems } = await savedUsage(root, agent);
+  const time = now();
+  const { readings, leftOut, readSlots, problems } = await savedUsage(root, time, agent);
   const status = problems.length && !readSlots ? 1 : 0;
   if (json) {
     const output = JSON.stringify({
@@ -118,9 +162,15 @@ export async function runUsage(
     });
     return { output, status };
   }
-  const parts = readings.length ? [usageText(readings, now())] : [];
+  const parts = readings.length ? [usageText(readings, time)] : [];
   if (problems.length) parts.push(problemText(directory, problems));
-  else if (!readings.length)
-    parts.push(`No saved ${agent ? `${agent} ` : ''}usage exists in ${directory}, where Arc saves usage readings.`);
+  else if (!readings.length) {
+    const name = agent ? `${agent} ` : '';
+    parts.push(
+      leftOut
+        ? `No current ${name}usage exists in ${directory}. Arc leaves out limits that have reset or that the account no longer reports.`
+        : `No saved ${name}usage exists in ${directory}, where Arc saves usage readings.`,
+    );
+  }
   return { output: parts.join('\n\n'), status };
 }

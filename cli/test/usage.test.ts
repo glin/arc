@@ -11,8 +11,8 @@ const NOW = Date.UTC(2026, 10, 6, 12, 0, 0);
 const RESETS = NOW / 1000 + 2 * 86_400 + 3 * 3_600;
 const MINUTE = 60_000;
 
-function limit(window: string, utilization: number, scope = ''): RateLimit {
-  return { window, utilization, resetsAtSeconds: RESETS, status: '', group: 'weekly', scope };
+function limit(window: string, utilization: number, scope = '', resetsAtSeconds: number | null = RESETS): RateLimit {
+  return { window, utilization, resetsAtSeconds, status: '', group: 'weekly', scope };
 }
 
 function reading(readAt: number, complete: boolean, limits: RateLimit[]): UsageReading {
@@ -20,8 +20,7 @@ function reading(readAt: number, complete: boolean, limits: RateLimit[]): UsageR
 }
 
 // Each drain appends its own gzip member, so the store holds several members per day.
-async function home(entries: [agent: string, reading: UsageReading][]): Promise<string> {
-  const root = tempDir('cli-usage-');
+async function home(entries: [agent: string, reading: UsageReading][], root = tempDir('cli-usage-')): Promise<string> {
   for (const [agent, value] of entries) {
     const recorder = new UsageRecorder(path.join(root, 'usage', USAGE_STORE_DIRECTORY), { now: () => NOW });
     recorder.record(agent, value);
@@ -197,4 +196,90 @@ test('usage JSON keeps the saved record fields with a schema version and build c
       status: '',
     },
   ]);
+});
+
+const HOUR = 60 * MINUTE;
+const windowsOf = (output: string) => JSON.parse(output).readings.map((value: { window: string }) => value.window);
+
+test('usage leaves out a window that reset or that newer answers of the same form omit', async () => {
+  const reset = (NOW - HOUR) / 1000;
+  const weekly = [limit('weekly_all', 0.5), limit('weekly_scoped', 0.1, 'Fable')];
+  const root = await home([
+    ['claude', reading(NOW - 5 * HOUR, true, [limit('session', 1, '', reset), ...weekly])],
+    ['claude', reading(NOW - 4 * HOUR, false, [limit('five_hour', 0.8, '', reset)])],
+    ['claude', reading(NOW - 3 * HOUR, true, weekly)],
+    ['claude', reading(NOW - 2 * HOUR, true, weekly)],
+  ]);
+  assert.deepEqual(windowsOf(await usage(root, '--json')), ['weekly_all', 'weekly_scoped']);
+  assert.doesNotMatch(await usage(root), /session|five_hour/);
+
+  // Before the reset time, the newer answers alone leave the session window out.
+  const before = async () => windowsOf((await runUsage(['--home', root, '--json'], () => NOW - 90 * MINUTE)).output);
+  assert.deepEqual(await before(), ['five_hour', 'weekly_all', 'weekly_scoped']);
+  await home([['claude', reading(NOW - 100 * MINUTE, false, [limit('session', 0.2, '', reset)])]], root);
+  assert.deepEqual(await before(), ['five_hour', 'session', 'weekly_all', 'weekly_scoped']);
+});
+
+test('usage keeps windows that a newer answer of another form does not cover', async () => {
+  const root = await home([
+    ['claude', reading(NOW - 3 * HOUR, true, [limit('weekly_all', 0.5), limit('weekly_scoped', 0.1, 'Fable')])],
+    ['claude', reading(NOW - 2 * HOUR, false, [limit('seven_day_overage_included', 0.3)])],
+    ['claude', reading(NOW - HOUR, true, [limit('seven_day', 0.6)])],
+  ]);
+  assert.deepEqual(windowsOf(await usage(root, '--json')), [
+    'seven_day',
+    'seven_day_overage_included',
+    'weekly_all',
+    'weekly_scoped',
+  ]);
+});
+
+test('usage chooses among the readings of a window that are still current', async () => {
+  const passed = (NOW - MINUTE) / 1000;
+  const one = (minutes: number, complete: boolean, window: string, used: number, resets: number | null) =>
+    ['claude', reading(NOW - minutes * MINUTE, complete, [limit(window, used, '', resets)])] as [string, UsageReading];
+  const root = await home([
+    one(60, true, 'ended', 0, null),
+    one(50, true, 'ended', 1, passed),
+    one(40, true, 'no_reset', 0.1, null),
+    one(30, false, 'no_reset', 0.2, null),
+    one(25, true, 'next_period', 1, passed),
+    one(20, false, 'next_period', 0.3, RESETS),
+    one(10, true, 'resets_now', 0.4, NOW / 1000),
+    one(8, true, 'older_resets_later', 1, RESETS),
+    one(5, true, 'older_resets_later', 0.05, passed),
+  ]);
+  const { readings } = JSON.parse(await usage(root, '--json'));
+  assert.deepEqual(
+    readings.map((value: { window: string; utilization: number }) => [value.window, value.utilization]),
+    [
+      ['next_period', 0.3],
+      ['no_reset', 0.1],
+    ],
+  );
+  assert.match(await usage(root), /^claude +no_reset +10% +unknown /m);
+});
+
+test('usage says that no current usage exists when it leaves out every window', async () => {
+  const passed = (NOW - MINUTE) / 1000;
+  const old = ['claude', reading(NOW - DAY, true, [limit('seven_day', 0.5, '', passed)])] as [string, UsageReading];
+  const root = await home([old]);
+  const left = 'Arc leaves out limits that have reset or that the account no longer reports.';
+  assert.equal(await usage(root), `No current usage exists in ${storeOf(root)}. ${left}`);
+  assert.equal(await usage(root, '--agent', 'claude'), `No current claude usage exists in ${storeOf(root)}. ${left}`);
+  assert.match(await usage(root, '--agent', 'codex'), /^No saved codex usage exists in /);
+  const json = await run(root, '--json');
+  assert.equal(json.status, 0);
+  assert.deepEqual(JSON.parse(json.output).readings, []);
+
+  const cap = { usedMinor: 1, limitMinor: 2, utilization: 0.5, exponent: 2, currency: 'USD' };
+  const capOnly = await home([['claude', { ...reading(NOW - MINUTE, true, []), spend: cap }]]);
+  assert.match(await usage(capOnly), /^No saved usage exists in /);
+
+  await home([['claude', reading(NOW - MINUTE, true, [limit('seven_day', 0.5, '', passed)])]], root);
+  fs.rmSync(path.join(storeOf(root), `${slotOf(NOW - DAY)}.gz`));
+  assert.equal(
+    await usage(root),
+    `Problems in ${storeOf(root)}:\n  ${slotOf(NOW - DAY)}.gz: Unreadable usage payload.`,
+  );
 });
