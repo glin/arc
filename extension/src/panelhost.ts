@@ -98,6 +98,7 @@ import {
   sessionReadStatus,
   observeSessionRun,
   observeSessionExit,
+  runningChildRecorded,
   sessionExitMatches,
   sessionSourceAdmitted,
   type HostedSessionObservation,
@@ -386,6 +387,7 @@ import {
   SessionStatChip,
   cacheExpiryReturnCount,
   composerRuntimeBySession,
+  type LastReply,
   countedDispatchedCosts,
   dispatchedRowReferences,
   receiptSpans,
@@ -497,6 +499,7 @@ import {
   replyAfterCommentary,
   LIVE_REPLY_POST_MS,
   LIVE_PRESS_LIMIT_MS,
+  type ChildModel,
   ComposerState,
   SessionSettingBook,
   SessionSettingSelection,
@@ -7516,6 +7519,8 @@ export class PanelProvider implements vscode.Disposable {
         ...pick,
         confirmedModel: runtime?.confirmedModel ?? null,
         confirmedModelAttachment: runtime?.confirmedModelAttachment ?? null,
+        childModel: this.childModel?.(row.agentKey, row.id, runtime?.lastReply ?? null, pick.modelPickedAt) ?? null,
+        answeredTurnStartedAt: runtime?.lastReply?.turnStartedAt,
         confirmedEffort: runtime?.confirmedEffort ?? null,
         confirmedServiceTier: runtime?.confirmedServiceTier ?? null,
         confirmedProvider: runtime?.confirmedProvider ?? null,
@@ -7538,6 +7543,25 @@ export class PanelProvider implements vscode.Disposable {
         : (this.automaticCompactions?.get(row.id) ?? null),
       asks: this.asks.filter((entry) => entry.session === row.id).map((entry) => entry.ask),
     };
+  }
+
+  // The model that the session's own Claude child recorded, when the reader picked none after it. Codex sends its
+  // selected model with each turn, so a Codex session has no such model.
+  private childModel(
+    agent: AgentKind,
+    session: string,
+    reply: LastReply | null,
+    modelPickedAt: number | undefined,
+  ): ChildModel | null {
+    if (agent !== 'claude' || !reply) return null;
+    const key = runningKey(agent, session);
+    const recorded = runningChildRecorded(
+      reply,
+      this.hostedObservations?.get(key),
+      this.sessionRunWitnesses?.get(key),
+      modelPickedAt,
+    );
+    return recorded ? { model: reply.model, attachment: reply.attachment } : null;
   }
 
   // Update account figures without reading transcripts.
@@ -9983,7 +10007,17 @@ export class PanelProvider implements vscode.Disposable {
     const prospective = prospectiveNextTurn({
       ...state,
       nextTurn: runtime?.nextTurn ?? null,
-      settings: { ...state.settings, confirmedEffort: runtime?.confirmedEffort ?? null },
+      settings: {
+        ...state.settings,
+        childModel: this.childModel(
+          state.agent,
+          state.sessionId,
+          runtime?.lastReply ?? null,
+          state.settings.modelPickedAt,
+        ),
+        answeredTurnStartedAt: runtime?.lastReply?.turnStartedAt,
+        confirmedEffort: runtime?.confirmedEffort ?? null,
+      },
     });
     if (prospective?.coldOnly)
       return {

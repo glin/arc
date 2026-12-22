@@ -23,7 +23,7 @@ import {
   type FileRevision,
   type SessionRead,
 } from './transcript.ts';
-import { currentContextOf } from './turncard.ts';
+import { currentContextOf, turnConfirmsPick, type LastReply } from './turncard.ts';
 import type { RailStatus, SessionParentEdge } from './turnrail.ts';
 import { liveBackgroundCommands, sessionStatusOf } from './turnrail.ts';
 import type { SessionStatus } from './domain/session-query.ts';
@@ -245,6 +245,24 @@ export function observeSessionExit(
     owned.dev === revision.dev &&
     owned.ino === revision.ino;
   return { ...witness, exitObserved: true, exit: valid ? { at: now, revision } : undefined };
+}
+
+// Whether the child that owns the session now recorded this reply, with no model pick after the reply's turn began.
+// An idle child still owns its session.
+export function runningChildRecorded(
+  reply: LastReply,
+  observation: HostedSessionObservation | undefined,
+  witness: SessionRunWitness | undefined,
+  modelPickedAt: number | undefined,
+): boolean {
+  return (
+    observation !== undefined &&
+    !observation.exited &&
+    witness?.token === observation.token &&
+    witness.startedAt !== undefined &&
+    reply.at >= witness.startedAt &&
+    (modelPickedAt === undefined || turnConfirmsPick(reply.turnStartedAt, modelPickedAt))
+  );
 }
 
 export function sessionExitMatches(

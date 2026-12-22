@@ -5819,6 +5819,22 @@ export function nextTurnBasisOf(
   };
 }
 
+// The model that a session's newest answered turn recorded.
+export interface LastReply {
+  model: string;
+  // The model attachment that names the same model with its window, or null when the transcript has none.
+  attachment: string | null;
+  // When the turn's last model request was recorded.
+  at: number;
+  turnStartedAt: number;
+}
+
+// Whether an answered turn began after a model pick. A reply can answer a request that preceded a pick made during its
+// turn, so that turn confirms no pick.
+export function turnConfirmsPick(turnStartedAt: number | undefined, modelPickedAt: number): boolean {
+  return turnStartedAt !== undefined && turnStartedAt > modelPickedAt;
+}
+
 export interface ComposerRuntimeFacts {
   confirmedModel: string | null;
   confirmedModelAttachment: string | null;
@@ -5828,6 +5844,8 @@ export interface ComposerRuntimeFacts {
   confirmedEffort: string | null;
   context: CurrentContextSelection | null;
   nextTurn: NextTurnBasis | null;
+  // The newest turn with a recorded model request. A turn that waits for its first answer leaves this at the turn before it.
+  lastReply: LastReply | null;
 }
 
 // Select the newest turn with runtime evidence, skipping only finished failures with no model, effort, context, or usage facts.
@@ -5861,7 +5879,16 @@ export function composerRuntimeBySession(
             !spentTokens(turn.usage)
           ),
       ) ?? null;
+    const answered = ordered.find((turn) => turn.model && turn.contextRequest);
     result.set(sessionId, {
+      lastReply: answered
+        ? {
+            model: answered.model!,
+            attachment: answered.modelAttachment ?? null,
+            at: answered.contextRequest!.at,
+            turnStartedAt: answered.startedAt,
+          }
+        : null,
       confirmedModel:
         newest?.model ??
         (newest?.agent === 'codex' && newest.interrupted

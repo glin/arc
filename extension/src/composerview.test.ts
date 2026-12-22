@@ -7375,6 +7375,73 @@ test('an accepted Claude model pick immediately changes the next-turn price and 
   assert.equal(opus56.nextTurn?.cold?.price, '$4.96');
 });
 
+test("a running child's model names the prompt box, the live card and the price when the alias row names another", () => {
+  const efforts = [{ value: 'high', label: 'high', description: '' }];
+  const catalog = (id: string, label: string): ModelChoice[] => [
+    { value: 'default', resolvedModel: id, label: 'Default (recommended)', description: '', efforts },
+    { value: 'opus', resolvedModel: id, label, description: `${label} for complex work`, efforts },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', label: 'Sonnet 5.6', description: '', efforts },
+  ];
+  const lists = {
+    '5.5': catalog('claude-opus-5-5', 'Opus 5.5'),
+    '5.6': catalog('claude-opus-5-6', 'Opus 5.6'),
+  };
+  for (const [list, ran, ranLabel] of [
+    ['5.5', 'claude-opus-5-6', 'Opus 5.6'],
+    ['5.6', 'claude-opus-5-5', 'Opus 5.5'],
+  ] as const) {
+    const at = `list ${list}, child on ${ran}`;
+    const listed = `Opus ${list}`;
+    const base = composerState({
+      models: lists[list],
+      model: 'opus',
+      ran: { model: ran, effort: 'high' },
+      nextTurn: { ...FLOOR_BASIS, tokens: 334_000, model: ran },
+      live: [press({ text: 'Go on' })],
+    });
+    // The applied default names the same row, so the default marker cannot bring the row's label back.
+    base.defaults = {
+      base: { status: 'ready', model: `claude-opus-${list.replace('.', '-')}`, effort: '', reason: '' },
+    };
+    const child = { model: ran, attachment: `${ran}[1m]` };
+    const running = { ...base, settings: { ...base.settings, childModel: child } };
+    const facts = (state: ComposerState) => {
+      const view = composerView(state)!;
+      const model = view.picks.find((item) => item.control === 'model')!;
+      return [model.label, view.live[0].model, view.nextTurn?.warm?.price ?? `${view.nextTurn?.cold?.price} uncached`];
+    };
+    assert.deepEqual(facts(running), [ranLabel, ranLabel, '$0.07'], at);
+    const [shownModel, shownEffort] = ['model', 'effort'].map((control) => {
+      const item = composerView(running)!.picks.find((one) => one.control === control)!;
+      return `${item.label} ${item.name} ${item.detail}`;
+    });
+    assert.ok(!shownModel.includes(listed), `${at}: ${shownModel}`);
+    // The alias row supplies the effort levels, so the effort copy names that row.
+    assert.ok(shownEffort.includes(listed) && !shownEffort.includes(ranLabel), `${at}: ${shownEffort}`);
+    assert.ok(pickMenu('effort', running)!.head.includes(listed), at);
+    // The saved selection stays the alias in the open menu, in a setup that inherits it, and at launch.
+    const menu = pickMenu('model', running)!;
+    assert.deepEqual(
+      menu.items.filter((item) => item.checked).map((item) => item.value),
+      ['opus'],
+      at,
+    );
+    assert.equal(sessionLauncherView(running, [], { claude: lists[list] }).primary?.profile.model, 'opus', at);
+    assert.equal(pickMenu('effort', running)!.model, 'opus', at);
+    // A turn in progress has no confirmed model until its first answer. The child still runs the same one.
+    const unanswered = { ...running, settings: { ...running.settings, confirmedModel: null }, nextTurn: null };
+    assert.deepEqual(facts(unanswered).slice(0, 2), [ranLabel, ranLabel], `${at}, before the turn's first answer`);
+    // A pick that no child has run yet leaves its pending mark once the child records a model.
+    const settled = { ...running, settings: { ...running.settings, pendingModel: 'opus' } };
+    assert.ok(!composerView(settled)!.picks[0].name.includes('selected for the next turn'), at);
+    // Without a child's own model, the alias row names the next turn and a changed model loses the cache.
+    assert.deepEqual(facts(base), [listed, listed, '$2.68 uncached'], `${at}, no running child`);
+    const switched = { ...base, settings: { ...base.settings, selectedModel: 'sonnet' } };
+    assert.equal(facts(switched)[0], 'Sonnet 5.6', at);
+    assert.ok(facts(switched)[2].endsWith('uncached'), `${at}: a model switch kept the cache`);
+  }
+});
+
 test('an explicit choice that identifies the recorded model keeps its runtime and cache facts', () => {
   const state = composerState({
     models: PRICE_MODELS,
@@ -8159,6 +8226,19 @@ test('a saved pick on the recorded model keeps the next-turn cache warm with or 
   const aliasOnly = CLAUDE_CATALOG.map(({ resolvedModel: _resolved, ...rest }) => rest);
   assert.equal(prospectiveNextTurn({ ...state('opus'), models: aliasOnly })?.coldOnly, null);
   assert.equal(prospectiveNextTurn({ ...state('claude-opus-5'), models: aliasOnly })?.coldOnly, 'model-change');
+  // Without a row, a pick on another model gives no estimate. A launch value that nobody changed keeps it.
+  const unlisted = (model: string, settings: Partial<ComposerState['settings']> = {}) => {
+    const base = { ...state(model), models: [] };
+    const shown = { ...base, settings: { ...base.settings, ...settings } };
+    return [prospectiveNextTurn(shown)?.coldOnly, composerView(shown)!.nextTurn === null];
+  };
+  assert.deepEqual(unlisted('opus'), [null, false]);
+  assert.deepEqual(unlisted('sonnet', { modelPickedAt: 1 }), ['unlisted-model', true], 'an unlisted pick read as warm');
+  assert.equal(unlisted('sonnet', { modelPickedAt: 1, answeredTurnStartedAt: 1 })[0], 'unlisted-model');
+  assert.deepEqual(unlisted('sonnet', { modelPickedAt: 1, answeredTurnStartedAt: 2 }), [null, false]);
+  assert.deepEqual(unlisted('claude-opus-5-5', { modelPickedAt: 1 }), [null, false]);
+  const childModel = { model: 'claude-opus-5-5', attachment: null };
+  assert.deepEqual(unlisted('opus', { modelPickedAt: 1, childModel }), [null, false]);
 });
 
 test('concrete default rows preserve saved bytes and restore inheritance only after a change', () => {

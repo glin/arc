@@ -3804,12 +3804,14 @@ export interface ModelChange {
 // Live Claude sessions leave no pending model. Codex and sessions without a live child retain a pending model.
 // An effort drop clears pending effort and requests a live-child notification.
 // Surviving effort retains its existing pending state.
+// A Claude change records when it was accepted, so an earlier turn's model never answers for it.
 export function modelChange(
   agent: AgentName,
   model: string,
   held: string,
   list: ModelList | null,
   live: boolean,
+  at: number = Date.now(),
 ): ModelChange {
   const effort = pickedEffort(held, list, model);
   const settings: Partial<SessionSettingSelection> = {
@@ -3817,6 +3819,7 @@ export function modelChange(
     selectedEffort: effort,
     effortModel: effort ? model : '',
     pendingModel: agent === 'codex' || !live ? model || null : null,
+    ...(agent === 'claude' ? { modelPickedAt: at } : {}),
   };
   if (!effort) {
     settings.pendingEffort = null;

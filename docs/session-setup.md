@@ -28,6 +28,8 @@ Setup fields use the shared [combobox contract](panel-accessibility.md#keyboard-
 
 Catalogs belong to agents. Selected and pending choices belong to sessions. Recorded turns settle pending choices. Claude effort commands that start turns wait for running work to finish.
 
+A Claude launch alias such as `opus` names the model that the installed CLI gives it, so a running child and the model list can disagree after a CLI update. While a child of this window runs, idle or busy, the last model that it recorded names the Model control and the live card and prices the next turn. A fallback model counts as recorded. The saved selection, the selected menu row, effort choices, and inherited setups keep the alias. A model pick ends this until a turn that starts after the pick records a model. The alias resolves from the model list when the child exits, and until a new child records a model. A turn that starts after a pick and records a model confirms that pick, also after the child exits. An unconfirmed Claude pick that differs from the recorded model and has no row in the model list gives no next-turn price, and keepalive refuses it. Codex sends its selected model with each turn, so its selection always applies.
+
 Codex presets map approval policy, approval reviewer, and sandbox policy. Without an Arc choice, Codex configuration and folder trust decide effective values. Thread and turn sandbox spellings differ. Preserve the wire adapter's translation.
 
 A stopped Codex turn without a model displays the session's last reported model. That identity supplies no effort, context, or price. Newer reported models and existing selected or pending choices retain precedence.

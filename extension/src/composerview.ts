@@ -107,7 +107,7 @@ import { describeToolInput, firstLine } from './transcript';
 export { describeToolInput };
 import { activityDetail } from './activitydetail';
 import { USAGE_AGENT_NAMES } from './usageview';
-import { attachmentOnlyRecorded, type PendingAskPosition } from './turncard';
+import { attachmentOnlyRecorded, turnConfirmsPick, type PendingAskPosition } from './turncard';
 import { launcherCustomRequest } from './view/launcher';
 import type {
   SessionLauncherView,
@@ -544,6 +544,14 @@ export interface SessionSettingSelection {
   effortModel: string;
   pendingModel: string | null;
   pendingEffort: string | null;
+  // When the reader's last Claude model pick was accepted.
+  modelPickedAt?: number;
+}
+
+// A model by its recorded API id, with the model attachment that names its window when the transcript has one.
+export interface ChildModel {
+  model: string;
+  attachment: string | null;
 }
 
 export interface AppliedSessionSettings extends SessionSettingSelection {
@@ -551,6 +559,11 @@ export interface AppliedSessionSettings extends SessionSettingSelection {
   confirmedModel: string | null;
   // The model attachment that names the same model with its window, when the transcript has one.
   confirmedModelAttachment?: string | null;
+  // The model that the session's running Claude child recorded, when no model pick followed it. The child keeps this
+  // model while it runs, whatever its launch alias names in the model list.
+  childModel?: ChildModel | null;
+  // When the session's newest answered turn began.
+  answeredTurnStartedAt?: number;
   confirmedEffort: string | null;
   confirmedServiceTier?: string | null;
   confirmedProvider?: string | null;
@@ -1304,6 +1317,30 @@ export function modelAttached(models: readonly ModelChoice[], attached: string |
 function recordedModel(state: ComposerState): ModelChoice | null {
   const attached = state.settings.confirmedModelAttachment;
   return attached ? modelAttached(state.models, attached) : modelRan(state.models, state.settings.confirmedModel);
+}
+
+// Whether a catalog row runs a recorded model.
+function choiceRuns(models: readonly ModelChoice[], choice: ModelChoice, recorded: string | null): boolean {
+  return choice.resolvedModel
+    ? sameModelIdentity(choice.resolvedModel, recorded)
+    : modelRan(models, recorded)?.value === choice.value;
+}
+
+// The running child's model when the selected catalog row names another one. A Claude CLI update can move an alias to
+// a newer model, so the row and the child can differ in either direction.
+function childModelBesideRow(state: ComposerState): ChildModel | null {
+  const child = state.settings.childModel;
+  if (!child) return null;
+  const chosen = chosenModel(state.models, state.settings.selectedModel);
+  return chosen && choiceRuns(state.models, chosen, child.model) ? null : child;
+}
+
+// The same state with the given child model as its recorded model.
+function stateOnChildModel(state: ComposerState, child: ChildModel): ComposerState {
+  return {
+    ...state,
+    settings: { ...state.settings, confirmedModel: child.model, confirmedModelAttachment: child.attachment },
+  };
 }
 
 // Use the selected catalog model, then the recorded model. The recorded fallback supplies effort choices without creating a selection.
@@ -2222,23 +2259,36 @@ function nextTurnFaces(
 
 interface ProspectiveNextTurn {
   basis: NextTurnBasis;
-  coldOnly: 'model-change' | 'effort-change' | null;
+  // `unlisted-model` is a Claude pick that no later turn confirmed. It differs from the recorded model and has no catalog
+  // row, so no model prices the turn.
+  coldOnly: 'model-change' | 'effort-change' | 'unlisted-model' | null;
 }
 
+// The running child's model prices the next turn, then the selected model.
 // A changed model replaces pricing identity and clears cache state. Effort changes retain the recorded model and write tier.
 export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn | null {
   const recorded = state.nextTurn;
   if (!recorded) return null;
   const basis =
     state.settings.serviceTier === undefined ? recorded : { ...recorded, serviceTier: state.settings.serviceTier };
-  const selected = chosenModel(state.models, state.settings.selectedModel);
-  const unchanged =
-    !selected ||
-    (selected.resolvedModel
-      ? sameModelIdentity(selected.resolvedModel, basis.model)
-      : modelRan(state.models, basis.model)?.value === selected.value);
-  if (selected && !unchanged) {
-    const model = selected.resolvedModel ?? selected.value;
+  const child = state.settings.childModel;
+  const selected = child ? null : chosenModel(state.models, state.settings.selectedModel);
+  // A pick without a row names no known model. A model that came only from the launch is no pick, and only a Claude pick
+  // records its time.
+  if (
+    state.settings.modelPickedAt !== undefined &&
+    !turnConfirmsPick(state.settings.answeredTurnStartedAt, state.settings.modelPickedAt) &&
+    !child &&
+    !selected &&
+    state.settings.selectedModel &&
+    !sameModelIdentity(state.settings.selectedModel, basis.model)
+  )
+    return { basis: { ...basis, model: null, readBack: false }, coldOnly: 'unlisted-model' };
+  const unchanged = child
+    ? sameModelIdentity(child.model, basis.model)
+    : !selected || choiceRuns(state.models, selected, basis.model);
+  if (!unchanged) {
+    const model = child ? (child.attachment ?? child.model) : (selected!.resolvedModel ?? selected!.value);
     return {
       basis: { ...basis, model, window: contextWindowFor(model, basis.provider), tier: null, readBack: false },
       coldOnly: 'model-change',
@@ -2567,18 +2617,22 @@ function recordedModelName(state: ComposerState, labels: ModelLabels): string {
 function modelPick(state: ComposerState, name: string, labels: ModelLabels): ComposerPick {
   const selected = state.settings.selectedModel;
   const chosen = chosenModel(state.models, selected);
+  // The running child's model replaces a selected row that names another one, and nothing then waits for the next turn.
+  const child = childModelBesideRow(state);
+  const evidence = child ? stateOnChildModel(state, child) : state;
+  const pending = !child && modelPending(state);
   // Resolve the label from the selected or recorded model, then the catalog fallback. Empty selections need `||` to reach a nonempty label.
-  const pending = modelPending(state);
-  const confirmedChoice = recordedModel(state);
-  const readConfirmed = !selected || (!pending && state.settings.pendingModel !== null);
+  const confirmedChoice = recordedModel(evidence);
+  const readConfirmed = child !== null || !selected || (!pending && state.settings.pendingModel !== null);
   const running = readConfirmed ? confirmedChoice : null;
-  const recorded = readConfirmed ? recordedModelName(state, labels) : '';
+  const recorded = readConfirmed ? recordedModelName(evidence, labels) : '';
   // An unconfirmed selection keeps its own label, including a stored value absent from the catalog.
   const baseLabel =
     (readConfirmed ? running?.label || recorded : chosen?.label || selected) ||
     modelLabel(state.models, selected, state.defaults);
   const projected = modelPicks(state.models, state.defaults, true).find(
-    (item) => item.aliases.includes(selected) || item.identity === (running?.resolvedModel || running?.value),
+    (item) =>
+      (!child && item.aliases.includes(selected)) || item.identity === (running?.resolvedModel || running?.value),
   );
   // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model id, or keeps the `default` label.
   const foldedDefault = !readConfirmed && chosen?.value === 'default' && projected?.aliases.includes(selected);
@@ -2622,11 +2676,13 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
       : `Model: ${label}${application}. ${speedDetail}${speedDetail ? ' ' : ''}` +
         'Press to run this session on another model.',
     detail:
-      !pending && read
+      !pending && read && !(child && selected)
         ? tierPending
           ? speedDetail
           : `What the last turn in this session ran on. ${speedDetail}${speedDetail ? ' ' : ''}Nothing has been picked for it yet.`
-        : [speedDetail, chosen?.description || `Which model ${name} runs this session on`].filter(Boolean).join(' '),
+        : [speedDetail, (child ? running : chosen)?.description || `Which model ${name} runs this session on`]
+            .filter(Boolean)
+            .join(' '),
     disabled: waiting,
     // Model controls use no caution styling.
     caution: false,
@@ -4028,9 +4084,10 @@ function liveCard(
             : liveStatus(press.kind, which, name, waiting);
   const failed = press.failed;
   const tone = which === 'sent' ? 'running' : which;
-  // Prefer the selected model, then the confirmed model. Without either, leave the model label empty.
+  // Prefer the running child's model when the selected row names another one, then the selected model, then the
+  // confirmed model. Without any, leave the model label empty.
   // A picker alias names the current selection here, so the model list name applies to it.
-  const identity = state.settings.selectedModel || state.settings.confirmedModel;
+  const identity = childModelBesideRow(state)?.model || state.settings.selectedModel || state.settings.confirmedModel;
   const model = (identity && labels.get(normalizeModelIdentity(identity))) || (compactModel(identity, labels) ?? '');
   const confirmed = Boolean(
     identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),

@@ -2443,6 +2443,7 @@ import {
   claudeRenamePlan,
   codexPlan,
   AgentHost,
+  modelChange,
   renameAgentSession,
 } from './agenthost.ts';
 import { hostedPanelLink } from './hostedpanel.ts';
@@ -30017,6 +30018,165 @@ test('a restored Claude session enables its model picker when the catalog arrive
   assert.equal(model?.label, 'Opus 5');
   assert.equal(model?.disabled, false);
 });
+
+test('a Claude child that outlives a model list change keeps its own model in the prompt box until the reader picks', () => {
+  const start = Date.UTC(2026, 9, 1, 10, 0, 0);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const reducer = createClaudeSessionReducer('kept');
+    const turns = (at: number, id: string, model: string | null) => {
+      const timestamp = (offset: number) => new Date(at + offset).toISOString();
+      const content = [{ type: 'text', text: id }];
+      const written = { ephemeral_1h_input_tokens: 10 };
+      const usage = { cache_read_input_tokens: 333_990, cache_creation: written, output_tokens: 0 };
+      const records = [
+        { type: 'user', promptId: id, timestamp: timestamp(0), message: { role: 'user', content } },
+        ...(model
+          ? [
+              {
+                type: 'assistant',
+                timestamp: timestamp(1000),
+                message: { role: 'assistant', id: `m-${id}`, model, stop_reason: 'end_turn', content, usage },
+              },
+            ]
+          : []),
+      ];
+      for (const record of records) reducer.pushLine(JSON.stringify(record));
+      provider.composerRuntime = composerRuntimeBySession(reducer.read().turns, new Map());
+    };
+    const efforts = [{ value: 'high', label: 'high', description: '' }];
+    const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+      picks: {},
+      newDrafts: {},
+      sessionOrigins: {},
+      drafts: {},
+      boxText: {},
+      sentPrompts: {},
+      attachmentNotices: {},
+      draftCommentIds: {},
+      queues: {},
+      history: new Map(),
+      cache: new Map(),
+      promptsBySession: new Map(),
+      running: new Set(),
+      runningSinceKeys: new Map(),
+      exitedSinceKeys: new Map(),
+      exitedNow: new Set(),
+      saved: { comments: [] },
+      askLevels: {},
+      skillLists: {},
+      mcpServers: {},
+      live: {},
+      asks: [],
+      models: {
+        claude: [
+          { value: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts },
+          { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', label: 'Sonnet 5.5', description: '', efforts },
+        ],
+        codex: [{ value: 'gpt-6-astra', label: 'GPT-6 Astra', description: '', efforts }],
+      },
+      promptAssets: () => [],
+      ownCwdForSession: () => null,
+      claudeCommandsFor: () => [],
+      commandsFor: () => [],
+      admittedRunSource: () => undefined,
+      clearReopenedStop: () => {},
+      markStartedPresses: () => {},
+      dropSpentPresses: () => {},
+      refreshFrom: () => {},
+      usagePayload: () => ({}),
+      post: async () => {},
+    });
+    const publish = (at: number, token: number, busy: boolean, exited = false, agent = 'claude') => {
+      clock.mockReturnValue(at);
+      const key = `${agent}:kept`;
+      const hosted = [{ key, token, busy, exited }];
+      provider.setRunning(busy ? [key] : [], hosted);
+      provider.setExited(exited ? [key] : [], hosted);
+    };
+    // Settings reach the panel through the same change and publication that an accepted pick uses.
+    const pick = (at: number, model: string, live = true, agent: 'claude' | 'codex' = 'claude') => {
+      const { settings } = modelChange(agent, model, '', null, live, at);
+      provider.setPicks({ kept: { ...sessionSettings(provider.picks, 'kept'), ...settings } });
+    };
+    const shown = (agentKey = 'claude') => {
+      const view = composerView(provider.stateForRow({ id: 'kept', label: 'Kept', agentKey }))!;
+      const price = view.nextTurn?.warm ? 'warm' : view.nextTurn ? 'uncached' : 'none';
+      return [view.picks.find((item) => item.control === 'model')!.label, price];
+    };
+    const keepaliveRefused = () => {
+      const state = provider.stateForRow({ id: 'kept', label: 'Kept', agentKey: 'claude' });
+      const source = { sessionId: 'kept', file: 'kept.jsonl' };
+      return 'refusal' in provider.keepaliveFactsFromRead(state, source, {}, reducer.read());
+    };
+    provider.setPicks({ kept: sessionSettingsForProfile(OPUS_LAUNCH) });
+    publish(start, 1, true);
+    assert.deepEqual(shown(), ['Opus 5.5', 'none'], 'the alias names the model before the first answer');
+    turns(start, 'one', 'claude-opus-5-6');
+    assert.deepEqual(shown(), ['Opus 5.6', 'warm'], 'the busy child names its own model');
+    publish(start + 2_000, 1, false);
+    assert.deepEqual(shown(), ['Opus 5.6', 'warm'], 'an idle child still owns its session');
+    assert.equal(keepaliveRefused(), false, 'keepalive read the model list change as a model change');
+    turns(start + 3_000, 'two', null);
+    assert.deepEqual(shown(), ['Opus 5.6', 'none'], 'an unanswered prompt dropped the model of the child');
+    turns(start + 4_000, 'three', 'claude-opus-5-6');
+
+    pick(start + 6_000, 'sonnet');
+    assert.deepEqual(shown(), ['Sonnet 5.5', 'uncached'], 'a switch reads as a model change');
+    assert.equal(keepaliveRefused(), true, 'keepalive missed a model switch');
+    const listed = provider.models;
+    provider.models = { ...listed, claude: [] };
+    assert.deepEqual([shown()[1], keepaliveRefused()], ['none', true], 'a dropped model list hid the switch');
+    provider.models = listed;
+    pick(start + 7_000, 'opus');
+    assert.deepEqual(shown(), ['Opus 5.5', 'uncached'], 'a switch back to the alias reads as a model change');
+    turns(start + 8_000, 'four', 'claude-opus-5-6');
+    assert.deepEqual(shown(), ['Opus 5.6', 'warm'], 'the next answered turn settles the pick');
+    // The answer of this turn can belong to a request that the child sent before the pick.
+    pick(start + 8_500, 'sonnet');
+    assert.deepEqual(shown(), ['Sonnet 5.5', 'uncached'], 'a request in flight hid a later pick');
+    pick(start + 8_600, 'opus');
+    turns(start + 10_000, 'five', 'claude-opus-5-6');
+
+    publish(start + 12_000, 1, false, true);
+    assert.deepEqual(shown(), ['Opus 5.5', 'uncached'], 'the alias resolves again after the child exits');
+    provider.models = { ...listed, claude: [] };
+    assert.deepEqual([shown()[1], keepaliveRefused()], ['warm', false], 'a confirmed pick lost its price');
+    pick(start + 12_500, 'sonnet', false);
+    assert.deepEqual([shown()[1], keepaliveRefused()], ['none', true], 'an exited child hid an unconfirmed pick');
+    pick(start + 8_600, 'opus');
+    provider.models = listed;
+    publish(start + 13_000, 2, false);
+    assert.deepEqual(shown(), ['Opus 5.5', 'uncached'], 'a new child has recorded nothing yet');
+    publish(start + 14_000, 2, true);
+    assert.deepEqual(shown(), ['Opus 5.5', 'uncached'], 'a new child answers for no earlier turn');
+    turns(start + 14_000, 'six', 'claude-opus-5-6');
+    assert.deepEqual(shown(), ['Opus 5.6', 'warm'], 'the new child names its own model');
+    provider.setRunning([], []);
+    assert.deepEqual(shown(), ['Opus 5.5', 'uncached'], 'no child of this window owns the session');
+
+    // Codex sends its selected model with each turn, so its selection keeps the prompt box.
+    provider.setPicks({});
+    pick(start + 20_000, 'gpt-6-astra', true, 'codex');
+    assert.equal('modelPickedAt' in provider.picks.kept, false);
+    publish(start + 21_000, 3, true, false, 'codex');
+    provider.composerRuntime.get('kept').lastReply.at = start + 22_000;
+    provider.composerRuntime.get('kept').lastReply.turnStartedAt = start + 21_500;
+    assert.deepEqual(shown('codex'), ['GPT-6 Astra', 'uncached']);
+    provider.models = { ...listed, codex: [] };
+    assert.equal(shown('codex')[1], 'warm', 'a dropped Codex model list removed the recorded price');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+const OPUS_LAUNCH: SessionProfile = {
+  agent: 'claude',
+  model: 'opus',
+  effort: '',
+  permissionMode: '',
+  source: 'custom',
+};
 
 test('the composer current context is selected against the newest compaction', () => {
   const at = panelHostSource.indexOf('private stateForRow(');

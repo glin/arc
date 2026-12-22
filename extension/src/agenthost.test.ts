@@ -2554,7 +2554,7 @@ test('a Claude effort pick waiting when the child exits reaches nothing', async 
 });
 
 test('a model change keeps a level the new model offers and drops one it does not', () => {
-  const kept = modelChange('claude', 'opus', 'high', A_MODEL_LIST, true);
+  const kept = modelChange('claude', 'opus', 'high', A_MODEL_LIST, true, 7);
   assert.equal(kept.effort, 'high');
   assert.equal(kept.tellChild, false, 'the child already runs at the level that survived');
   assert.deepEqual(
@@ -2564,11 +2564,12 @@ test('a model change keeps a level the new model offers and drops one it does no
       selectedEffort: 'high',
       effortModel: 'opus',
       pendingModel: null,
+      modelPickedAt: 7,
     },
     'a level the change did not move was stored with a standing it had not earned',
   );
 
-  const dropped = modelChange('claude', 'opus', 'low', A_MODEL_LIST, true);
+  const dropped = modelChange('claude', 'opus', 'low', A_MODEL_LIST, true, 7);
   assert.equal(dropped.effort, '', 'the new model offers no low level');
   assert.equal(dropped.tellChild, true, 'the child kept a pick waiting under a level the new model has no name for');
   assert.deepEqual(dropped.settings, {
@@ -2577,6 +2578,7 @@ test('a model change keeps a level the new model offers and drops one it does no
     effortModel: '',
     pendingModel: null,
     pendingEffort: null,
+    modelPickedAt: 7,
   });
 
   const noChild = modelChange('claude', 'opus', 'low', A_MODEL_LIST, false);
