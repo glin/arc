@@ -262,11 +262,11 @@ test('a store modified inside the write margin gives no revision until it ages',
   assert.notEqual(receipts.storeRevision(mtimeMs + 2_001), absent);
 });
 
-// A completed scan follows a moved store root by its entry names. So each write of a root entry creates the entry, as an
-// exclusive file or a new directory. A rewrite in place, a rename or copy over an entry and a removal keep the names. The
-// scan reads each module that names the store root. It follows an alias of the root or of an entry through a declaration,
-// and a join, resolve or dirname with one name. It misses a path that a string concatenation, a function argument or a
-// property builds.
+// A completed scan follows a moved store root by its entry names. So each write of a root entry creates the entry, as
+// an exclusive file, a new directory or a hard link, which fails on a name that exists. A rewrite in place, a rename or
+// copy over an entry and a removal keep the names. The scan reads each module that names the store root. It follows an
+// alias of the root or of an entry through a declaration, and a join, resolve or dirname with one name. It misses a
+// path that a string concatenation, a function argument or a property builds.
 test('each write of a store root entry creates the entry, through any sync, callback or promise write and any root alias', () => {
   const repository = path.join(__dirname, '..', '..');
   const join = String.raw`\bpaths?\.(?:join|resolve)\(\s*`;
@@ -349,7 +349,9 @@ test('each write of a store root entry creates the entry, through any sync, call
         call === 'open'
           ? /['"]wx['"]|O_EXCL/.test(flags)
           : call === 'writeFile' && /\bflag\s*:\s*(?:['"]wx['"]|[^,}]*O_EXCL)/.test(flags);
-      if (['mkdir', 'exclusive', 'mark'].includes(call) || exclusiveCreate) creators.push(`${file} ${call}`);
+      const linkedCreate = call === 'link' && !rootPath.test(args[0]);
+      if (['mkdir', 'exclusive', 'mark'].includes(call) || exclusiveCreate || linkedCreate)
+        creators.push(`${file} ${call}`);
       else refused.push(`${file}: ${match[0]}${args.join(', ').slice(0, 100)})`);
     }
   }
@@ -2156,10 +2158,10 @@ function hosted(
 }
 function failWitness(receipts: DispatchReceipts, id: string) {
   const witness = path.join(receipts.root, `${id}.accepted.json`);
-  const write = fs.writeFileSync;
-  vi.spyOn(fs, 'writeFileSync').mockImplementation((file, ...args) => {
-    if (String(file) === witness) throw new Error('witness storage unavailable');
-    return (write as any)(file, ...args);
+  const link = fs.linkSync;
+  vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+    if (String(to) === witness) throw new Error('witness storage unavailable');
+    link(from, to);
   });
   syncBuiltinESMExports();
   return witness;
@@ -3426,6 +3428,52 @@ test.each(['retry', 'conflict', 'replacement', 'redirect'] as const)(
     assert.doesNotThrow(() => reopened.bind(launch.launchId, binding));
     assert.ok(fs.existsSync(witness));
     assert.doesNotThrow(() => reopened.bind(launch.launchId, binding));
+  },
+);
+
+// The second reader runs between the creation and the content of each file that the binding writes, and after each link.
+test.each(['removed', 'held'] as const)(
+  'a second reader during the accepted binding gets the session or null while the temporary witness is %s',
+  (temporary) => {
+    const { home, receipts, standalone } = standaloneFixture();
+    const id = standalone.launchId;
+    const reader = new DispatchReceipts(home);
+    const reads: unknown[] = [];
+    const observe = () => {
+      try {
+        reads.push(reader.standaloneSession(id));
+      } catch (error) {
+        reads.push(error);
+      }
+    };
+    const { writeFileSync: write, linkSync: link, unlinkSync: unlink } = fs;
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((file, text, options) => {
+      if (typeof file !== 'string') return write(file, text, options);
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try {
+        observe();
+        write(fd, text);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+    vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      link(from, to);
+      observe();
+    });
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      if (temporary === 'held' && String(file).includes('.witness.'))
+        throw Object.assign(new Error('The file is in use.'), { code: 'EPERM' });
+      unlink(file);
+    });
+    syncBuiltinESMExports();
+    assert.equal(receipts.standaloneSession(id, session), session);
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    assert.deepEqual([...new Set(reads)], [null, session]);
+    assert.equal(reader.standaloneSession(id), session);
+    const kept = fs.readdirSync(path.join(receipts.root, id)).filter((name) => name.endsWith('.pending'));
+    assert.equal(kept.length, temporary === 'held' ? 1 : 0);
   },
 );
 

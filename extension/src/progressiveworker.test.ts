@@ -3223,24 +3223,27 @@ test('root moves less than 2 s apart list the store once for each request and re
   }
 });
 
-// The writer creates a witness name and then writes its content. The test empties the witness after the binding and
-// restores it with no new root name.
-test('a witness that a follow read before its content completed links at the next quiet follow', async () => {
+// The writer creates an anchor name and then writes its content. An older version or a process that ended leaves an empty
+// witness. The test empties the entry after the binding and restores it with no new root name.
+test.each([
+  ['a witness', '.accepted.json'],
+  ['an anchor', '.json'],
+])('%s that a follow read before its content completed links at the next quiet follow', async (_entry, suffix) => {
   const { fx, worker, host, pass, once, settle, age } = await receiptWalkHarness();
   try {
     fx.launch(fx.parent, fx.child);
     const waiting = fx.launch(fx.parent, fx.grandchild, true, false);
     await settle();
     fx.accept(waiting.launchId, fx.grandchild);
-    const witness = path.join(fx.receipts.root, `${waiting.launchId}.accepted.json`);
-    const content = fs.readFileSync(witness);
-    fs.writeFileSync(witness, '');
+    const entry = path.join(fx.receipts.root, `${waiting.launchId}${suffix}`);
+    const content = fs.readFileSync(entry);
+    fs.writeFileSync(entry, '');
     age();
     const partial = await once();
     assert.ok(partial?.kind === 'claude-children');
     assert.equal(linkedParent(partial, fx.grandchild.sessionId), undefined);
     assert.equal(partial.receiptRevision, undefined, 'a reply with an owed launch reported a store revision');
-    fs.writeFileSync(witness, content);
+    fs.writeFileSync(entry, content);
     age();
     const completed = await receiptCounted(host, pass);
     assert.equal(linkedParent(completed.value, fx.grandchild.sessionId), fx.parent.sessionId);

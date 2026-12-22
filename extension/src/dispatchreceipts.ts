@@ -2485,7 +2485,19 @@ export class DispatchReceipts {
       }
       if (read(file) !== text || !equalIdentity(intent.identity, identity(file)))
         throw new Error('The accepted dispatch turn was replaced.');
-      exclusive(witnessFile, JSON.stringify({ launchId: id, identity: intent.identity, sha256: intent.sha256 }));
+      // A reader without the lock parses the witness as soon as its name exists. The link gives the name to a complete
+      // file and fails when the name exists.
+      const complete = this.file(id, `${kind}.witness.${randomUUID()}.pending`);
+      try {
+        exclusive(complete, JSON.stringify({ launchId: id, identity: intent.identity, sha256: intent.sha256 }));
+        fs.linkSync(complete, witnessFile);
+      } finally {
+        try {
+          fs.unlinkSync(complete);
+        } catch {
+          /* No reader uses this name, so a file that stays changes no result. */
+        }
+      }
       if (fs.existsSync(prepared)) fs.unlinkSync(prepared);
     });
   }
