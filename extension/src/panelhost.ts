@@ -616,6 +616,7 @@ import {
 } from './richtext';
 import {
   SessionSpendSource,
+  NewSessionSpendSources,
   SessionSpendSourceIndex,
   SpendFileIndex,
   type SpendRecordView,
@@ -1945,6 +1946,7 @@ export class PanelProvider implements vscode.Disposable {
   // The record that this activation last wrote to `SAVED_SPEND_SOURCES_FILE`, with the source list it came from.
   private writtenSpendSources?: { sources: readonly SessionSpendSource[]; record: SavedSpendSources };
   private readonly sessionSpendSourceIndex = new SessionSpendSourceIndex();
+  private readonly newSessionSpendSources = new NewSessionSpendSources();
   private readonly subagentDirectories = new SubagentDirectoryCache();
   private readonly codexStats = new CodexStatCache();
   // Compressed Codex rollouts that the walk listed or a wake batch named. A name gives a row only through a stored entry.
@@ -3096,6 +3098,7 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendBuild: Generator<void, ProjectSpendView> | null = null;
   private projectSpendRollingRefresh = false;
   private lifetimeFigures = new SessionFiguresCache<SessionPricedFigures, LifetimeFigures, SessionHeldFigures>();
+  private discoveredCardFigures?: typeof this.lifetimeFigures;
   private dispatchedCardPrints = new Map<string, string>();
   // The cache-expiry warning each drawn turn card shows, by card key.
   private cacheExpiryCardPrints = new Map<string, string>();
@@ -5056,7 +5059,8 @@ export class PanelProvider implements vscode.Disposable {
   private startPolling(): void {
     this.watching = true;
     this.spendIntegrity?.start();
-    if (this.projectSpendQueue?.length && !this.projectSpendTick) this.scheduleNextProjectSpendFile();
+    if ((this.projectSpendQueue?.length || this.projectSpendIndexing) && !this.projectSpendTick)
+      this.scheduleNextProjectSpendFile();
     if (this.poll) {
       return;
     }
@@ -5889,6 +5893,7 @@ export class PanelProvider implements vscode.Disposable {
     this.selectionWork = null;
     // Admitted saved sources and the sources of a settled reply belong to the previous roots.
     if (this.savedRowSources) this.savedRowSources = null;
+    this.newSessionSpendSources.reset();
     this.settledSpendSources = undefined;
     // A catalog completed under the previous roots never completes the new ones, even when the roots later return to it.
     this.discoveryComplete = undefined;
@@ -5961,6 +5966,7 @@ export class PanelProvider implements vscode.Disposable {
     this.enumeratedSpendSources = undefined;
     // The saved sources belong to the folders that the host admitted them for.
     this.savedRowSources = null;
+    this.newSessionSpendSources.reset();
     this.settledSpendSources = undefined;
     // Cancel catalog work started for different workspace folders.
     this.abandonCatalogRefresh();
@@ -14114,6 +14120,7 @@ export class PanelProvider implements vscode.Disposable {
                 .map((session) => [session.file, { mtimeMs: session.mtimeMs, size: session.size }]),
             )
           : trustedListedRevisions(all, this.catalogWalked, this.showing);
+        this.offerNewSessionSpendSources(all);
         this.updateProjectSpendIntegrity?.(all);
         if (this.watching) {
           unwatched = this.watchDirectories(watchDirs(all, this.spendIntegrity?.warmFiles()));
@@ -16096,11 +16103,33 @@ export class PanelProvider implements vscode.Disposable {
     return picked;
   }
 
-  // The sources of the session figures. Before the first complete discovery reply, they are the admitted saved sources.
-  // Project cost, its index order, cost-state indexing and dispatch ownership read `sessionSpendSources` alone.
+  // The session figures combine admitted saved or discovered sources with new sessions awaiting discovery.
+  // Project cost, cost-state indexing, and dispatch ownership use discovered session sources for relationships.
   private rowSpendSources(): readonly SessionSpendSource[] {
     if (this.savedRowSources === undefined) this.savedRowSources = this.admitSavedSpendSources();
-    return this.savedRowSources ?? this.sessionSpendSources;
+    const base = this.savedRowSources ?? this.sessionSpendSources;
+    return this.newSessionSpendSources.offered.length ? this.newSessionSpendSources.merged(base) : base;
+  }
+
+  private offerNewSessionSpendSources(rows: readonly SessionFile[]): void {
+    const offered = this.newSessionSpendSources;
+    if (offered.settled) return;
+    const before = offered.offered;
+    const next = offered.list(
+      rows,
+      () => {
+        const saved = this.savedSpendSources;
+        const refusal = savedSpendSourcesRefusal(
+          saved,
+          this.savedSpendSourcesRefused,
+          JSON.stringify(this.repositoryScopeRoots),
+          discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+        );
+        return refusal === null ? new Set(saved!.sources.map((source) => source.sessionId)) : null;
+      },
+      this.enumeratedSpendSources?.children ?? this.codexSubagents,
+    );
+    if (next !== before && next.length) this.performanceCounters.recordWork('newSessionSpend:offered', next.length);
   }
 
   // The saved sources of each session whose files kept their identity, once the walk of the current scope and the spend index
@@ -16163,22 +16192,31 @@ export class PanelProvider implements vscode.Disposable {
     return admitted.sources;
   }
 
-  // The lifetime figures that turn cards read. While the saved sources draw the rows, cards read none, as they read none
-  // before the first complete discovery reply.
+  // Turn cards read lifetime figures after the first complete reply retires the saved sources.
   private cardLifetimeFigures(): LifetimeFigures {
-    const figures = this.lifetimeFiguresBySession();
-    if (!this.savedRowSources) return figures;
-    return { stats: {}, costs: {}, contextDetails: {}, cacheExpiryCounts: {}, cacheExpiryFacts: {}, dispatched: {} };
+    if (!this.claudeChildrenDiscovered || this.savedRowSources)
+      return { stats: {}, costs: {}, contextDetails: {}, cacheExpiryCounts: {}, cacheExpiryFacts: {}, dispatched: {} };
+    if (!this.newSessionSpendSources.offered.length) {
+      this.discoveredCardFigures = undefined;
+      return this.lifetimeFiguresBySession();
+    }
+    return this.lifetimeFiguresBySession(
+      this.sessionSpendSources,
+      (this.discoveredCardFigures ??= new SessionFiguresCache()),
+    );
   }
 
-  private lifetimeFiguresBySession(): LifetimeFigures {
+  private lifetimeFiguresBySession(
+    sources?: readonly SessionSpendSource[],
+    cache = this.lifetimeFigures,
+  ): LifetimeFigures {
     return this.hostStep('lifetimeFigures', () => {
       const labels: ModelLabels | undefined = this.modelLabels;
       const quotedAt = Date.now();
       // Cache lifetime figures by session sources, displayed records, pending-source state, and model display names.
-      return this.lifetimeFigures.read(
+      return cache.read(
         this.lifetimeDisplayFiles(quotedAt),
-        this.rowSpendSources(),
+        sources ?? this.rowSpendSources(),
         (sessionId, files, sources, pending, quotedAt): SessionPricedFigures | undefined => {
           // The contributions are priced here, once per change, so a card draw only looks them up.
           const contributions = sources.some((source) => source.dispatchedVia !== undefined)
@@ -16208,8 +16246,10 @@ export class PanelProvider implements vscode.Disposable {
             : undefined;
           const coverage = new Map<string, SessionSpendCoverage>();
           const indexed = sessionSpendPartsBySession(files, sources, undefined, pending, coverage)[sessionId];
-          const turns = sessionTurnStatsBySession(files, sources)[sessionId];
-          const cache = sessionCacheFactsBySession(files, sources)[sessionId];
+          const unsettled = sources.some((source) => source.unsettled);
+          const turnStats = sessionTurnStatsBySession(files, sources)[sessionId];
+          const turns = unsettled && turnStats ? { ...turnStats, compactionCount: null } : turnStats;
+          const cache = unsettled ? undefined : sessionCacheFactsBySession(files, sources)[sessionId];
           if (!indexed && !turns && !cache) {
             return dispatched ? { dispatched } : undefined;
           }
@@ -17625,9 +17665,9 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // Every source a spend offer would read, taken from the lists the last listing wrote.
+  // Project spend reads listed files and newly offered session files.
   private projectSpendSources(): { file: string; agent: AgentKind; primary?: boolean }[] {
-    return [
+    const sources: { file: string; agent: AgentKind; primary?: boolean }[] = [
       ...this.claudeSpendSources.map((source) => ({
         file: source.file,
         agent: 'claude' as const,
@@ -17639,6 +17679,19 @@ export class PanelProvider implements vscode.Disposable {
         primary: undefined,
       })),
     ];
+    const offered = this.newSessionSpendSources.offered;
+    if (!offered.length) return sources;
+    const present = new Set(sources.map(({ file }) => normalizeFsPath(file)));
+    for (const {
+      source: { file },
+      agent,
+    } of offered) {
+      const key = normalizeFsPath(file);
+      if (present.has(key)) continue;
+      present.add(key);
+      sources.push({ file, agent, primary: agent === 'claude' ? true : undefined });
+    }
+    return sources;
   }
 
   // Cancel deferred source offers when their workspace or panel lifetime ends.
@@ -17714,6 +17767,10 @@ export class PanelProvider implements vscode.Disposable {
     if (!this.projectSpendQueue.length && !this.projectSpendIndexing) {
       return;
     }
+    this.startProjectSpendIndex();
+  }
+
+  private startProjectSpendIndex(): void {
     if (this.projectSpendTick) {
       return;
     }
@@ -19179,7 +19236,10 @@ export class PanelProvider implements vscode.Disposable {
       settled: membersSettled,
     };
     this.settledDiscovery = undefined;
+    const offeredBefore = this.newSessionSpendSources.offered;
     this.updateSessionSpendSources(codex, sessions);
+    if (membersSettled) this.newSessionSpendSources.settle();
+    else this.offerNewSessionSpendSources(sessions);
     if (membersSettled) {
       // The stats of the files come from the rows that the host held for this reply: the census and walk rows of its request,
       // and the rows that it settled. The derived cache write builds the record from them.
@@ -19194,6 +19254,21 @@ export class PanelProvider implements vscode.Disposable {
     }
     if (this.catalog) {
       this.catalog = { ...this.catalog, sessions };
+    }
+    if (offeredBefore.length && offeredBefore !== this.newSessionSpendSources.offered) {
+      this.postRail(true, 'discoverySpendSources', undefined, false);
+      if (
+        membersSettled &&
+        offeredBefore.some(({ agent }) => agent === 'claude') &&
+        this.projectSpendWorkspace &&
+        this.projectSpendStorageDir
+      ) {
+        this.claudeCostStateQueue?.reset();
+        if (!this.projectSpendIndexing) {
+          if (this.anyVisible()) this.startProjectSpendIndex();
+          else this.projectSpendIndexing = true;
+        }
+      }
     }
     if (this.dispatchedDiscoveryWaiting() !== discoveryWaiting) this.postDispatchedCostsIfMoved('childrenComplete');
     const walked = new Set(sessions.map((session) => session.file));

@@ -37,6 +37,7 @@ import { readCompressedFirstRecord, streamCompressedRollout } from './compressed
 import {
   compressedSpendDisplayFiles,
   indexSpendFile,
+  NewSessionSpendSources,
   PROJECT_SPEND_PARSER_GENERATIONS,
   spendRecordTotal,
   type SpendFileIndex,
@@ -2813,7 +2814,10 @@ async function receiptDiscoveryHost(
   const { PanelProvider } = await import('./panelhost.js');
   const host = Object.create(PanelProvider.prototype) as Record<string, any>;
   Object.defineProperty(host, 'loadingLine', { value: loadingLine });
+  const newSessionSpendSources = new NewSessionSpendSources();
+  newSessionSpendSources.settle();
   Object.assign(host, {
+    newSessionSpendSources,
     progressiveWorker: worker,
     refreshGeneration: 0,
     repositoryScopeRoots: roots,

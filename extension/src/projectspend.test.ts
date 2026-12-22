@@ -82,6 +82,7 @@ import {
   spendLedgerPieces,
   SpendLedgerDuplicatePath,
   SpendLedgerSaveQueue,
+  NewSessionSpendSources,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
   sessionRailFactsBySession,
@@ -4751,6 +4752,75 @@ test('a Claude subagent listing is read again when its directory time moves', ()
     ['one.jsonl', 'parent.jsonl', 'three.jsonl', 'two.jsonl'],
     'a listing read inside the settle window hid a transcript added in the same clock tick',
   );
+});
+
+test('early spend offers keep their identity and leave each listed session with one set of sources', () => {
+  const index = new NewSessionSpendSources();
+  const row = (sessionId: string, file = `/work/${sessionId}.jsonl`, agent: 'claude' | 'codex' = 'claude') => ({
+    sessionId,
+    file,
+    agent,
+  });
+  const main = row('main');
+  const codex = row('codex', '/work/codex.jsonl', 'codex');
+  const native = { ...row('native'), childTranscript: true };
+  const codexChild = row('codex-child', 'C:/Work/Child.jsonl', 'codex');
+  const rows = [
+    row('saved'),
+    main,
+    codex,
+    native,
+    codexChild,
+    row('compressed', '/work/rollout.jsonl.zst', 'codex'),
+    row('duplicate'),
+    row('duplicate', '/other/duplicate.jsonl', 'codex'),
+  ];
+  const known = vi.fn<() => ReadonlySet<string>>(() => new Set(['saved']));
+  const excluded = [{ file: 'c:/work/child.jsonl' }];
+  const offered = index.list(rows, known, excluded);
+  const mainSource = { sessionId: main.sessionId, file: main.file, primary: true };
+  const codexSource = { sessionId: codex.sessionId, file: codex.file, primary: true };
+  assert.deepEqual(
+    offered,
+    [
+      { source: { ...mainSource, unsettled: true }, agent: 'claude' },
+      { source: { ...codexSource, unsettled: true }, agent: 'codex' },
+    ],
+    'only unique main records qualify for an early source',
+  );
+  assert.equal(index.list([...rows].reverse(), known, excluded), offered, 'the same offer changed identity');
+  assert.equal(known.mock.calls.length, 1);
+
+  const discovered = { ...mainSource, file: '/work/discovered-main.jsonl' };
+  const child = { sessionId: main.sessionId, file: native.file, primary: false };
+  const unrelated = { sessionId: 'saved', file: '/work/saved.jsonl', primary: true };
+  const base = [discovered, child, unrelated];
+  const merged = index.merged(base);
+  assert.deepEqual(
+    merged,
+    [{ ...discovered, unsettled: true }, { ...child, unsettled: true }, unrelated, { ...codexSource, unsettled: true }],
+    'the merge added a second source for the discovered session',
+  );
+  assert.equal(index.merged(base), merged, 'the same merge changed identity');
+  assert.equal(index.list([{ ...main, childTranscript: true }], known, []).length, 0);
+  assert.equal(index.merged(base), base);
+
+  index.reset();
+  assert.deepEqual(
+    index.list([main, codex, row('old')], () => null, []).map(({ source }) => source.sessionId),
+    ['main', 'codex'],
+    'the new scope treated earlier offers as old rows',
+  );
+  index.reset();
+  assert.deepEqual(
+    index.list([main, codex], () => new Set(['main']), []).map(({ source }) => source.sessionId),
+    ['codex'],
+    'the remembered offers overrode the saved set',
+  );
+  index.settle();
+  index.reset();
+  assert.equal(index.list(rows, known, excluded).length, 0);
+  assert.equal(index.merged(base), base);
 });
 
 test('session spend sources are built again when a listed file or a parent link changes', () => {

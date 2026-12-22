@@ -3202,6 +3202,7 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
     enumeratedMembers: new Set(sessions.map(sessionCoverageMember)),
     authoritativeCatalog: sessions,
     prepareClaudeChildren: async () => true,
+    codexSubagents: [],
     activityFor: (session: any) => session.mtimeMs,
     performanceCounters: {
       recordWork() {},
@@ -3640,6 +3641,7 @@ import {
   saveSpendLedger,
   normalizeSpendFile,
   normalizeWorkspace,
+  NewSessionSpendSources,
   SessionSpendSourceIndex,
   SessionFiguresCache,
 } from './projectspend.ts';
@@ -4855,6 +4857,7 @@ function cachedLinksReadFixture(opening: string, agentId: boolean) {
     claudeChildren: [],
     claudeChildReferences: [],
     claudeChildrenDiscovered: false,
+    newSessionSpendSources: new NewSessionSpendSources(),
     cachedLinksOffered: false,
     codexSubagents: [],
     savedLinks: {
@@ -14260,6 +14263,8 @@ test('a compressed row shows the cost of its stored spend record', () => {
     claudeChildren: [],
     codexSubagents: [],
     subagentDirectories: { files: () => [] },
+    claudeChildrenDiscovered: true,
+    newSessionSpendSources: new NewSessionSpendSources(),
     sessionSpendSourceIndex: new SessionSpendSourceIndex(),
     sessionSpendSources: [],
     projectSpendRevision: 0,
@@ -14350,6 +14355,8 @@ test('a session list post carries the cost form of the shown session only', () =
     claudeChildren: [],
     codexSubagents: [],
     subagentDirectories: { files: () => [] },
+    claudeChildrenDiscovered: true,
+    newSessionSpendSources: new NewSessionSpendSources(),
     sessionSpendSourceIndex: new SessionSpendSourceIndex(),
     sessionSpendSources: [],
     projectSpendRevision: 0,
@@ -14625,6 +14632,8 @@ test("the host counts a dispatched session in its parent's cost once and files i
       })),
       codexSubagents: [],
       subagentDirectories: { files: () => [] },
+      claudeChildrenDiscovered: true,
+      newSessionSpendSources: new NewSessionSpendSources(),
       sessionSpendSourceIndex: new SessionSpendSourceIndex(),
       sessionSpendSources: [],
       projectSpendRevision: 0,
@@ -27283,7 +27292,7 @@ test('a rail card wears the status that needs attention', () => {
   const lifetimeBody = memberFrom(panelHostSource, panelHostSource.indexOf('private lifetimeFiguresBySession('));
   sourceMatch(
     lifetimeBody,
-    /this\.lifetimeFigures\.read\(\s*this\.lifetimeDisplayFiles\(quotedAt\),\s*this\.rowSpendSources\(\),/,
+    /cache\.read\(\s*this\.lifetimeDisplayFiles\(quotedAt\),\s*sources \?\? this\.rowSpendSources\(\),/,
     'each rail sender recalculates every lifetime fact for the same records',
   );
   const displayed = memberFrom(panelHostSource, panelHostSource.indexOf('private lifetimeDisplayFiles('));
@@ -34322,6 +34331,7 @@ function liveProviderFixture(press: LivePress, newest = turn({ startedAt: press.
   Object.assign(provider, {
     remoteControl: new Map(),
     remoteControlDrafts: new Map(),
+    newSessionSpendSources: new NewSessionSpendSources(),
     // The fixture ledger supplies no dispatched cost contribution.
     lifetimeFigures: new SessionFiguresCache(),
     sessionSpendSources: [],
@@ -46750,6 +46760,8 @@ test('a drawn Claude card redraws with its cache-expiry warning when the session
     sessionNames: new SessionNames(),
     hosts: [{ webview: {} }],
     projectSpendHydrated: true,
+    claudeChildrenDiscovered: true,
+    newSessionSpendSources: new NewSessionSpendSources(),
     lifetimeFiguresBySession: () => ({ cacheExpiryFacts: facts }),
     dispatchedTurnCosts: () => dispatched,
     dispatchedCostsForTurn: (_turn: unknown, costs: () => unknown) => {
@@ -46848,6 +46860,8 @@ test('one spend update checks each child file once and publishes dispatched cost
     projectSpendIndexing: false,
     railPendingAnswers: null,
     lifetimeFigures: { pendingMoved: () => false },
+    claudeChildrenDiscovered: true,
+    newSessionSpendSources: new NewSessionSpendSources(),
     lifetimeFiguresBySession: () => ({ cacheExpiryFacts: facts }),
     dispatchedTurnCosts: () => ({}),
     dispatchedCostsForTurn: () => [],
@@ -46979,6 +46993,8 @@ test('native child coverage moves an existing warning between drawn parents afte
     sessionOutcomes: new Map(),
     hosts: [{ webview: {} }],
     projectSpendHydrated: true,
+    claudeChildrenDiscovered: true,
+    newSessionSpendSources: new NewSessionSpendSources(),
     lifetimeFiguresBySession: () => ({ cacheExpiryFacts: sources }),
     dispatchedTurnCosts: () => ({}),
     dispatchedCostsForTurn: () => [],
@@ -47044,6 +47060,8 @@ test('a child-only warning survives quiet expiry, exit, completion and saved-sou
         sessionOutcomes: new Map([[turn.sessionId, outcome]]),
         hosts: [{ webview: {} }],
         projectSpendHydrated: true,
+        claudeChildrenDiscovered: true,
+        newSessionSpendSources: new NewSessionSpendSources(),
         lifetimeFiguresBySession: () => ({ cacheExpiryFacts: sources }),
         dispatchedTurnCosts: () => ({}),
         dispatchedCostsForTurn: () => [],
@@ -47151,6 +47169,8 @@ test('simultaneous live activity scans native child returns once and preserves u
       hosts: [],
       cards: turns.map((turn) => ({ kind: 'turn', key: turnKey(turn), sessionTitle: 'Parent' })),
       projectSpendHydrated: true,
+      claudeChildrenDiscovered: true,
+      newSessionSpendSources: new NewSessionSpendSources(),
       lifetimeFiguresBySession: () => ({ cacheExpiryFacts: sources }),
       dispatchedTurnCosts: () => ({}),
       dispatchedCostsForTurn: () => [],
@@ -49189,6 +49209,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
     },
     refreshGeneration: 1,
     repositoryScopeRoots: roots,
+    newSessionSpendSources: new NewSessionSpendSources(),
     claudeParents: sources,
     catalog: { sessions: sources },
     claudeChildReferenceEntries: new Map(),

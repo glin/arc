@@ -2,6 +2,7 @@ import { test, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, METADATA_EXHAUSTED_RULE } from './derivedcache';
 import { discoveryCompatibility } from './progressiveworker';
+import { NewSessionSpendSources } from './projectspend';
 import { normalizeFsPath, type SessionFile } from './transcript';
 import assert from 'node:assert/strict';
 import { browserOrNone, SETTLED } from '../test/browser';
@@ -418,6 +419,7 @@ test.for([
     };
     const messages: any[] = [];
     Object.assign(provider, {
+      newSessionSpendSources: new NewSessionSpendSources(),
       refreshGeneration: 7,
       authoritativeCatalog: [session],
       catalog: { sessions: [session] },
@@ -708,6 +710,7 @@ test('exhausted sources complete the session list through repeated full source c
       position: 1,
     });
     Object.assign(provider, {
+      newSessionSpendSources: new NewSessionSpendSources(),
       refreshGeneration: 6,
       authoritativeCatalog: sessions,
       catalog: { sessions },

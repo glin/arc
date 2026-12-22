@@ -71,7 +71,7 @@ import {
   observeSessionRun,
   sessionSourceAdmitted,
 } from './sessionreads';
-import { listingQueryError, panelAgentRun, sameSessionQueryContext } from './domain/session-query';
+import { listingQueryError, matchSessions, panelAgentRun, sameSessionQueryContext } from './domain/session-query';
 import * as crypto from 'node:crypto';
 import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
@@ -284,7 +284,9 @@ import {
   type SpendFileIndex,
   type SpendRecordView,
   type SessionSpendSource,
+  NewSessionSpendSources,
   SessionSpendSourceIndex,
+  discoverCodexSpendSources,
   indexSpendFile,
   normalizeSpendFile,
   normalizeWorkspace,
@@ -5945,6 +5947,9 @@ function raceHarnessFault<T>(provider: object, wait: Promise<T>): Promise<T> {
 }
 
 function guardedHarness<T extends object>(provider: T): T {
+  const newSessionSpendSources = new NewSessionSpendSources();
+  newSessionSpendSources.settle();
+  Object.assign(provider, { newSessionSpendSources });
   const members = (panelProviderMembers ??= panelProviderMemberNames());
   let fault: Error | null = null;
   let notify!: (error: Error) => void;
@@ -5981,6 +5986,9 @@ function guardedHarness<T extends object>(provider: T): T {
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
+  if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
+  if (out.includes('queueProjectSpendIndex') || out.includes('prepareClaudeChildren'))
+    out.push('startProjectSpendIndex');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
   if (out.includes('disposeOwned'))
     out.push(
@@ -6657,7 +6665,7 @@ function completeDiscoveryHarness(
           sessions: this.sessionRows, counts: counts ?? new Map(), newest: new Map(), statuses: statuses ?? new Map(),
           runningSince: this.runningSince(), openChildren: new Map(), backgroundCommands: new Map(), hidden: new Set(this.hidden), showing: this.showing, pinnedTop: new Set(this.pinnedTop),
           unsent: new Map(), parsedStats: {}, metadataStats: this.metadataStatsBySession, lifetimeStats: lifetime.stats,
-          lifetimeContextDetails: lifetime.contextDetails, lifetimeCosts: lifetime.costs, labels: this.saved.labels ?? {},
+          lifetimeContextDetails: lifetime.contextDetails, lifetimeCosts: lifetime.costs, lifetimeCacheExpiry: lifetime.cacheExpiryCounts, labels: this.saved.labels ?? {},
           caches: {}, views: this.saved.views ?? [], railFilters: this.saved.railFilters ?? [], now: Date.now(),
         };
       }
@@ -25505,13 +25513,15 @@ function savedFiguresRecord(
   file: string,
   revision: { size: number; mtimeMs: number; dev?: number | string; ino?: number | string },
   dollars = 2,
+  agent: 'claude' | 'codex' = 'claude',
 ) {
+  const claude = agent === 'claude';
   const buckets = aggregateUsageEvents([
     {
       timestamp: revision.mtimeMs,
-      agent: 'Claude',
-      provider: 'anthropic',
-      model: 'claude-opus-4-1',
+      agent: claude ? 'Claude' : 'Codex',
+      provider: claude ? 'anthropic' : 'openai',
+      model: claude ? 'claude-opus-4-1' : 'gpt-5',
       contextWindow: null,
       billingClass: 'metered',
       inferenceClass: null,
@@ -25539,8 +25549,8 @@ function savedFiguresRecord(
     newestTurnStartedAt: 2,
     outcome: null,
     cacheExpiry: null,
-    parserKind: 'claude' as const,
-    parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude,
+    parserKind: agent,
+    parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS[agent],
     indexedAt: 1,
     complete: true,
   };
@@ -25548,7 +25558,11 @@ function savedFiguresRecord(
 
 // A warm start whose spend index holds a complete record of the walked Claude parent, and whose derived cache holds the
 // spend sources that the last settled reply saved for it. The discovery reply waits until `answer` runs.
-function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: Record<string, unknown> = {}) {
+function savedFiguresHarness(
+  change: (fixture: any) => void = () => {},
+  scope: Record<string, unknown> = {},
+  methods: string[] = [],
+) {
   const harness = cachedLinksHarness(change, {
     methods: [
       'lifetimeFiguresBySession',
@@ -25558,8 +25572,13 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
       'updateSessionSpendSources',
       'writeSettledSpendSources',
       'cardLifetimeFigures',
+      'postRail',
+      'projectSpendSources',
+      'scheduleProjectSpendIndex',
+      'queueProjectSpendIndex',
       'workspaceFoldersChanged',
       'repositoryScopeChanged',
+      ...methods,
     ],
     scope: {
       discoverClaudeSessionSpendSources: (parents: SessionFile[]) =>
@@ -25567,6 +25586,7 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
           .filter((parent) => parent.childTranscript !== true)
           .map((parent) => ({ sessionId: parent.sessionId, file: parent.file, primary: true })),
       sessionLifetimeDisplayFiles,
+      SessionFiguresCache,
       sessionSpendPartsBySession,
       sessionTurnStatsBySession: spendConsumers.sessionTurnStatsBySession,
       sessionCacheFactsBySession: spendConsumers.sessionCacheFactsBySession,
@@ -25579,6 +25599,8 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
       sessionCompactionContextDetail: cardConsumers.sessionCompactionContextDetail,
       priceDispatchedParts: cardConsumers.priceDispatchedParts,
       normalizeWorkspace,
+      discoverCodexSpendSources,
+      projectSpendOfferDecision,
       normalizeSpendFile,
       admittedSpendSources,
       savedSpendSourcesRefusal,
@@ -25602,7 +25624,23 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
   const native: SessionSpendSource[] = [];
   Object.assign(provider, {
     lifetimeFigures: new SessionFiguresCache(),
+    newSessionSpendSources: new NewSessionSpendSources(),
+    claudeSpendSources: [],
+    codexSpendSources: [],
+    codexSubagents: [],
+    projectSpendOffers: new Set(),
+    projectSpendQueue: [],
+    projectSpendQueued: new Set(),
+    projectSpendRevision: 0,
+    projectSpendWorkspace: 'project',
+    projectSpendStorageDir: 'storage',
+    projectSpendHistoryCutoff: () => null,
+    invalidateProjectSpendSnapshot() {},
+    postProjectSpend() {},
+    postRailIfSpendPendingMoved() {},
+    scheduleNextProjectSpendFile() {},
     sessionSpendSources: [],
+    subagentDirectories: { files: () => [], sweep() {} },
     sessionSpendSourceIndex: new SessionSpendSourceIndex({
       claude: () => native,
       codex: spendConsumers.discoverCodexSessionSpendSources,
@@ -25619,8 +25657,8 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
       harness.requests.push(request);
       answer = (value) => resolve({ generation, value });
     });
-  // A complete reply that settles membership and lists the walked parents with no relationship.
-  const settle = async () => {
+  // By default, the complete reply settles membership and lists the walked parents with no relationships.
+  const settle = async (reply: object = {}, accepted?: () => void) => {
     await vi.runOnlyPendingTimersAsync();
     assert.equal(harness.requests.length, 1, 'the continuation sent no discovery request');
     const request = harness.requests[0];
@@ -25636,8 +25674,11 @@ function savedFiguresHarness(change: (fixture: any) => void = () => {}, scope: R
       children: [],
       referenceEntries: [],
       receiptStore: 'store-1',
+      ...reply,
     });
-    await vi.waitFor(() => assert.ok(provider.completeCatalogScope, 'the follow-up refresh accepted no settled reply'));
+    await vi.waitFor(
+      accepted ?? (() => assert.ok(provider.completeCatalogScope, 'the follow-up refresh accepted no settled reply')),
+    );
   };
   return { ...harness, record, saved, settle, native };
 }
@@ -25656,6 +25697,31 @@ function postedFigures(provider: any, sessionId: string): string[] {
   return (posted?.stats[sessionId] ?? []).map((chip: { metric?: string }) => chip.metric);
 }
 
+function lastSpendList(provider: any) {
+  const rows = new RowDeltaReceiver();
+  let last: ReturnType<typeof railPayload> | undefined;
+  for (const message of provider.messages) {
+    if (message.type !== 'render' && message.type !== 'rail') continue;
+    last = rows.expand(message);
+    assert.ok(last, 'the session list update did not apply');
+  }
+  return last;
+}
+
+function postedSpendCost(message: ReturnType<typeof lastSpendList>, sessionId: string) {
+  return message?.stats[sessionId]?.find((chip) => chip.metric === 'cost');
+}
+
+function spendListBeforeDiscoveryRefresh(provider: any) {
+  let posted: ReturnType<typeof lastSpendList>;
+  const refreshFrom = provider.refreshFrom.bind(provider);
+  provider.refreshFrom = (reason: string, ...args: unknown[]) => {
+    if (reason === 'dispatch-discovery') posted = lastSpendList(provider);
+    return refreshFrom(reason, ...args);
+  };
+  return () => posted;
+}
+
 test('a warm start over an unchanged parent posts its saved turn count and cost while the discovery reply waits', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -25666,6 +25732,405 @@ test('a warm start over an unchanged parent posts its saved turn count and cost 
     const figures = postedFigures(provider, claude.sessionId);
     assert.ok(figures.includes('turns'), `the row posted no turn count: ${figures.join(', ')}`);
     assert.ok(figures.includes('cost'), `the row posted no cost: ${figures.join(', ')}`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['claude', 'codex'] as const)(
+  'a new %s session posts its cost and turn count while discovery waits',
+  async (agent) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, other, claudeWalk, codexWalk, work, now } = savedFiguresHarness();
+      codexWalk.length = 0;
+      if (agent === 'codex') {
+        claudeWalk.pop();
+        codexWalk.push({ ...other, agent });
+      }
+      provider.showing = other.sessionId;
+      provider.useSpendOfferGate(() => true);
+      provider.useSpendSignature(() => 'new session');
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      assert.ok(!provider.claudeChildrenDiscovered);
+      assert.equal(postedSpendCost(lastSpendList(provider), other.sessionId), undefined);
+      await vi.runOnlyPendingTimersAsync();
+      const source = { file: other.file, agent, primary: agent === 'claude' ? true : undefined };
+      assert.deepEqual(provider.projectSpendQueue, [source], 'the missing file did not reach the ledger queue');
+      assert.equal(work.get('newSessionSpend:offered'), 1, 'the new source was not counted once');
+
+      const record = savedFiguresRecord(other.file, other, 2, agent);
+      provider.projectSpendFiles.push(record);
+      provider.projectSpendVisibleFiles = [...provider.projectSpendVisibleFiles, record];
+      provider.projectSpendRevision++;
+      provider.projectSpendIndexing = false;
+      provider.postRail(true, 'testLedgerPublication');
+      const message = lastSpendList(provider);
+      const cost = postedSpendCost(message, other.sessionId);
+      assert.equal(cost?.dollars, 2, 'the new session row posted no cost before discovery completed');
+      assert.equal(cost.partial, true);
+      assert.equal(cost.label, '$2.00+');
+      const chips = message?.stats[other.sessionId];
+      assert.ok(chips);
+      assert.equal(chips.find((chip) => chip.metric === 'turns')?.label, '3 turns');
+      assert.deepEqual(provider.lifetimeFiguresBySession().stats[other.sessionId], chips);
+      assert.deepEqual(provider.cardLifetimeFigures().stats, {}, 'turn cards read early lifetime figures');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['unsettled', 'settled without a link', 'settled with a dispatch link'] as const)(
+  'a complete discovery reply replaces the early source when %s',
+  async (state) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const settled = state !== 'unsettled';
+      const dispatch = state === 'settled with a dispatch link';
+      const { provider, claude, other, now, settle, work } = savedFiguresHarness((fixture) => {
+        fixture.saved.references = [];
+        fixture.saved.children = [];
+      });
+      provider.showing = other.sessionId;
+      provider.useRefreshGate(refreshWanted);
+      provider.useListingSignature(listingSignature);
+      const cacheExpiry = spendConsumers.emptyCacheExpiryLedger();
+      cacheExpiry.facts.counts['5m'] = 1;
+      cacheExpiry.compactions.push({
+        ordinal: 1,
+        at: null,
+        trigger: 'manual',
+        contextBefore: null,
+        contextAfter: null,
+        requestsAfter: 0,
+        firstRequestAfter: null,
+        requestUsage: null,
+        requestModel: null,
+        requestProvider: null,
+        requestServiceTier: null,
+        requestContextWindow: null,
+      });
+      const record: SpendFileIndex = {
+        ...savedFiguresRecord(other.file, other, 3),
+        compactionCount: 1,
+        cacheExpiry,
+      };
+      provider.projectSpendFiles.push(record);
+      provider.projectSpendVisibleFiles.push(record);
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      const early = lastSpendList(provider);
+      assert.ok(early);
+      assert.equal(postedSpendCost(early, other.sessionId)?.label, '$3.00+');
+      assert.equal(postedSpendCost(early, claude.sessionId)?.dollars, 2);
+      const checkCache = (message: NonNullable<ReturnType<typeof lastSpendList>>, visible: boolean) => {
+        const row = message.rail.find(({ id }) => id === other.sessionId);
+        assert.ok(row, 'the new session has no posted row');
+        assert.equal(row.cacheExpiryCount, visible ? 1 : null, 'the row exposed an unsettled cache-expiry count');
+        const chips = message.stats[other.sessionId];
+        assert.equal(
+          chips.some((chip) => chip.metric === 'cache-expiry'),
+          visible,
+          'the header exposed an unsettled cache-expiry figure',
+        );
+        assert.equal(
+          chips
+            .find((chip) => chip.metric === 'turns')
+            ?.detailList?.entries.some(({ label }) => label === 'Compactions'),
+          visible,
+          'the turns figure exposed an unsettled compaction count',
+        );
+        assert.equal(
+          provider.lifetimeFiguresBySession().contextDetails[other.sessionId]?.entries[0].label,
+          visible ? 'Latest compaction' : undefined,
+          'the header exposed unsettled compaction context',
+        );
+        assert.deepEqual(matchSessions([row], 'cache-expiry:<1'), []);
+        assert.deepEqual(matchSessions([row], 'cache-expiry:<2'), visible ? [row] : []);
+      };
+      // The unsettled case checks cache facts before and after complete discovery.
+      if (!settled) checkCache(early, false);
+      const oldSignature = provider.lastSignature;
+      const beforeFollowUp = spendListBeforeDiscoveryRefresh(provider);
+      const reference = {
+        kind: 'dispatch',
+        agent: 'claude',
+        parentSessionId: claude.sessionId,
+        sessionId: other.sessionId,
+        file: other.file,
+        toolUseIds: [],
+      };
+      await settle(
+        { membershipSettled: settled, continuation: !settled, references: dispatch ? [reference] : [] },
+        () => {
+          assert.ok(provider.claudeChildrenDiscovered, 'the complete reply did not apply');
+          if (settled) assert.ok(provider.completeCatalogScope, 'the settled catalog was not accepted');
+        },
+      );
+      assert.deepEqual(
+        provider.rowSpendSources().filter((source: SessionSpendSource) => source.sessionId === other.sessionId),
+        [{ sessionId: other.sessionId, file: other.file, primary: true, ...(!settled && { unsettled: true }) }],
+        'the complete reply did not replace the early source',
+      );
+      const current = lastSpendList(provider);
+      assert.ok(current);
+      const row = current.rail.find(({ id }) => id === other.sessionId);
+      assert.deepEqual(
+        [row?.costDollars, row?.costAtLeast],
+        [3, !settled],
+        'the posted row cost did not follow membership settlement',
+      );
+      const cost = postedSpendCost(current, other.sessionId);
+      assert.equal(cost?.dollars, 3);
+      assert.equal(cost.partial, !settled, 'the posted cost did not follow membership settlement');
+      assert.equal(cost.label, settled ? '$3.00' : '$3.00+');
+      assert.equal(provider.cardLifetimeFigures().costs[other.sessionId].partial, false);
+      checkCache(current, settled);
+      if (state === 'settled without a link') {
+        assert.equal(provider.lastSignature, oldSignature, 'the follow-up changed the listing signature');
+        assert.equal(
+          postedSpendCost(beforeFollowUp(), other.sessionId)?.label,
+          '$3.00',
+          'the header kept the mark until the follow-up',
+        );
+        assert.deepEqual(
+          beforeFollowUp()?.rail.map(({ id }) => id),
+          early.rail.map(({ id }) => id),
+        );
+        assert.equal(work.get('railPost:discoverySpendSources'), 1);
+      }
+      if (dispatch) {
+        const attributed = provider
+          .rowSpendSources()
+          .filter((source: SessionSpendSource) => source.sessionId === claude.sessionId && source.file === other.file);
+        assert.equal(attributed.length, 1, 'the parent did not receive the dispatched file exactly once');
+        assert.equal(provider.lifetimeFiguresBySession().costs[claude.sessionId].dollars, 5);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([true, false])(
+  'a complete reply with membership settled %s replaces the early figure with native child spend',
+  async (settled) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, claude, other, child, claudeWalk, codexWalk, now, settle, work } = savedFiguresHarness(
+        (fixture) => {
+          fixture.saved.references = [];
+          fixture.saved.children = [];
+        },
+      );
+      provider.sessionSpendSourceIndex = new SessionSpendSourceIndex();
+      const record = savedFiguresRecord(other.file, other, 3);
+      provider.projectSpendFiles.push(record);
+      provider.projectSpendVisibleFiles.push(record);
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      assert.equal(postedSpendCost(lastSpendList(provider), other.sessionId)?.dollars, 3);
+      const earlyRows = lastSpendList(provider)?.rail.map(({ id }) => id);
+      claudeWalk.pop();
+      // The next discovery request uses the listing that no longer counts this file as a main source.
+      provider.enumeratedSpendSources = {
+        ...provider.enumeratedSpendSources,
+        claude: provider.enumeratedSpendSources.claude.filter(
+          (source: SessionSpendSource) => source.file !== other.file,
+        ),
+      };
+      const nativeChild = { ...other, parentSessionId: claude.sessionId, childTranscript: true, toolUseIds: [] };
+      const newChild = { ...child, parentSessionId: claude.sessionId, childTranscript: true, toolUseIds: [] };
+      const beforeFollowUp = spendListBeforeDiscoveryRefresh(provider);
+      await settle(
+        {
+          membershipSettled: settled,
+          continuation: !settled,
+          roots: [...claudeWalk, ...codexWalk],
+          children: [nativeChild, newChild],
+        },
+        () => {
+          assert.ok(provider.claudeChildrenDiscovered, 'the complete reply did not apply');
+          assert.ok(
+            provider.authoritativeCatalog.some(({ sessionId }: SessionFile) => sessionId === child.sessionId),
+            'the follow-up did not accept the new child',
+          );
+        },
+      );
+      assert.deepEqual(
+        beforeFollowUp()?.rail.map(({ id }) => id),
+        earlyRows,
+        'the post drew rows before the host accepted them',
+      );
+      assert.equal(
+        postedSpendCost(beforeFollowUp(), other.sessionId)?.label,
+        '$3.00',
+        'the post kept the early figure of the native child',
+      );
+      assert.equal(work.get('railPost:discoverySpendSources'), 1);
+      const shown = lastSpendList(provider);
+      assert.ok(
+        shown?.rail.some(({ id }) => id === other.sessionId),
+        'the native child was absent from the posted rows',
+      );
+      assert.equal(postedSpendCost(shown, other.sessionId)?.label, '$3.00');
+      assert.equal(postedSpendCost(shown, claude.sessionId)?.dollars, 5);
+      assert.deepEqual(
+        provider.rowSpendSources().filter((source: SessionSpendSource) => source.file === other.file),
+        [
+          { sessionId: other.sessionId, file: other.file, primary: true, nativeParentFile: claude.file },
+          { sessionId: claude.sessionId, file: other.file, primary: false, nativeParentFile: claude.file },
+        ],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(['with idle indexing', 'with indexing during prompt admission'])(
+  'settled discovery counts the Claude supplement of an early file after its spend queue drained %s',
+  async (state) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, claude, other, now, settle } = savedFiguresHarness(
+        undefined,
+        {
+          spendRecordAgent,
+          spendRecordChangesRail,
+          spendRecordHoldsLongLine,
+          releaseSpendHeldLine,
+          createClaudeUsageLineReducer,
+          indexSpendFile,
+          invalidateSpendFileNormalization,
+          pruneSpendFilesWithResult,
+          completeProjectSpendDisplayFiles,
+        },
+        ['scheduleNextProjectSpendFile', 'indexNextProjectSpendFile', 'finishProjectSpendIndex'],
+      );
+      delete provider.scheduleNextProjectSpendFile;
+      const model = 'claude-haiku-4-5';
+      const timestamp = new Date(now).toISOString();
+      const running = state === 'with indexing during prompt admission';
+      const directory = tempDir('early-claude-spend-');
+      const writeTranscript = (session: SessionFile, inputTokens: number) => {
+        const file = path.join(directory, `${session.sessionId}.jsonl`);
+        fs.writeFileSync(
+          file,
+          `${[
+            { type: 'progress', timestamp },
+            claudeCostState(
+              { [model]: { inputTokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+              1,
+              session.sessionId,
+            ),
+          ]
+            .map((entry) => JSON.stringify(entry))
+            .join('\n')}\n`,
+        );
+        fs.utimesSync(file, now / 1000, now / 1000);
+        Object.assign(session, { file, ...fileRevisionOf(fs.statSync(file, { bigint: true })) });
+        return file;
+      };
+      const file = writeTranscript(other, 100);
+      if (running) writeTranscript(claude, 50);
+      provider.claudeCostStateQueue = new ClaudeCostStateQueue();
+      provider.scheduleProjectSpendSave = () => {};
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      const offered = provider.projectSpendSources().filter((source: { file: string }) => source.file === file);
+      assert.deepEqual(offered, [{ file, agent: 'claude', primary: true }]);
+      const listed = new Map([[file, other]]);
+      if (running) {
+        listed.set(claude.file, claude);
+        offered.push({ file: claude.file, agent: 'claude', primary: true });
+        provider.sessionSpendSources = [{ sessionId: claude.sessionId, file: claude.file, primary: true }];
+      }
+      provider.queueProjectSpendIndex(listed, new Set([...listed.keys()].map(normalizeFsPath)), offered);
+      await vi.waitFor(() =>
+        assert.ok(
+          !provider.projectSpendIndexing &&
+            provider.projectSpendFiles.some((record: SpendFileIndex) => record.file === normalizeSpendFile(file)),
+          'the early indexing pass did not drain',
+        ),
+      );
+      const supplementInput = (source: string) => {
+        const record = (provider.projectSpendFiles as SpendFileIndex[]).find(
+          (entry) => entry.file === normalizeSpendFile(source),
+        );
+        return record?.costStateSupplement?.lifetime[0]?.usage.input;
+      };
+      assert.equal(provider.projectSpendQueue.length, 0);
+      assert.equal(supplementInput(file), undefined);
+      const reconcile = vi.spyOn(claudeAccounting, 'reconcileClaudeCostState');
+      try {
+        const scheduleNext = provider.scheduleNextProjectSpendFile.bind(provider);
+        if (running) {
+          const prepare = provider.prepareHumanPrompts.bind(provider);
+          provider.prepareHumanPrompts = async (...args: unknown[]) => {
+            if (provider.claudeChildrenDiscovered && !provider.projectSpendIndexing) {
+              // Run one slice while admission awaits. Hold the next slice until the reply applies.
+              await Promise.resolve();
+              provider.scheduleNextProjectSpendFile = () => {};
+              provider.startProjectSpendIndex();
+              provider.indexNextProjectSpendFile();
+            }
+            return prepare(...args);
+          };
+        }
+        await settle({ children: provider.savedLinks.children, references: provider.savedLinks.references });
+        if (running) {
+          assert.ok(provider.projectSpendIndexing, 'the pass ended before the settled reply applied');
+          assert.equal(supplementInput(claude.file), 50, 'the pass selected no owner during prompt admission');
+          assert.equal(supplementInput(file), undefined, 'the pass selected the early session before settlement');
+          provider.scheduleNextProjectSpendFile = scheduleNext;
+          provider.scheduleNextProjectSpendFile();
+        }
+        await vi.waitFor(() => assert.ok(!provider.projectSpendIndexing, 'the supplement pass did not finish'));
+        assert.equal(supplementInput(file), 100, 'settlement left the early Claude supplement uncounted');
+        if (running) assert.equal(supplementInput(claude.file), 50);
+        assert.equal(reconcile.mock.calls.length, running ? 2 : 1);
+      } finally {
+        reconcile.mockRestore();
+      }
+      assert.equal(provider.projectSpendQueue.length, 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a start without a usable saved set offers only sessions from later lists', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, claude, other, claudeWalk, now } = savedFiguresHarness();
+    provider.savedSpendSources = undefined;
+    claudeWalk.pop();
+    const record = savedFiguresRecord(other.file, other);
+    provider.projectSpendFiles.push(record);
+    provider.projectSpendVisibleFiles.push(record);
+    vi.setSystemTime(now);
+    await provider.refresh(true);
+    assert.equal(postedSpendCost(lastSpendList(provider), claude.sessionId), undefined);
+    claudeWalk.push(other);
+    provider.awaitingSessionRecords[other.sessionId] = {
+      sessionId: other.sessionId,
+      agent: other.agent,
+      cwd: 'project',
+      createdAt: now,
+    };
+    provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number) => ({
+      generation,
+      value: partialLinksReply(request),
+    });
+    await provider.refresh(true);
+    assert.equal(provider.dispatchDiscoveryPending, true);
+    assert.ok(!provider.claudeChildrenDiscovered);
+    const message = lastSpendList(provider);
+    assert.equal(postedSpendCost(message, claude.sessionId), undefined);
+    assert.equal(postedSpendCost(message, other.sessionId)?.dollars, 2, 'the later session had no early cost');
   } finally {
     vi.useRealTimers();
   }
@@ -25778,7 +26243,11 @@ test('the reply replaces the saved sources, draws a new session and posts no fig
     vi.setSystemTime(now);
     await provider.refresh(true);
     assert.ok(postedFigures(provider, claude.sessionId).includes('cost'), 'the saved cost was not posted');
-    assert.deepEqual(postedFigures(provider, other.sessionId), [], 'a session without saved sources drew a figure');
+    assert.deepEqual(
+      postedFigures(provider, other.sessionId),
+      ['cost', 'turns'],
+      'the new session drew no early figures',
+    );
     const before = provider.messages.length;
     const saved = provider.messages.findLast((message: any) => message.stats?.[claude.sessionId]).stats[
       claude.sessionId
@@ -25893,15 +26362,17 @@ test('a child file that the saved sources do not hold refuses its parent and the
 test('a workspace folder change drops the admitted saved sources and the sources that the settled reply took', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    const { provider, claude, now } = savedFiguresHarness();
+    const { provider, claude, other, now } = savedFiguresHarness();
     vi.setSystemTime(now);
     await provider.refresh(true);
     assert.ok(provider.savedRowSources?.length, 'the saved sources were not admitted');
+    assert.ok(provider.newSessionSpendSources.offered.some(({ source }: any) => source.sessionId === other.sessionId));
     provider.settledSpendSources = { scope: '[]', sources: [], rows: [], saved: false };
     // The folder change reaches the panels and starts a refresh, which this test leaves out.
     Object.assign(provider, { allowThemeFiles() {}, refreshFrom() {} });
     provider.workspaceFoldersChanged();
     assert.equal(provider.savedRowSources, null, 'the folder change kept the admitted saved sources');
+    assert.deepEqual(provider.newSessionSpendSources.offered, [], 'the folder change kept the new source');
     assert.equal(provider.settledSpendSources, undefined, 'the folder change kept the sources of the settled reply');
     assert.equal(provider.lifetimeFiguresBySession().stats[claude.sessionId], undefined);
   } finally {
@@ -25909,45 +26380,54 @@ test('a workspace folder change drops the admitted saved sources and the sources
   }
 });
 
-test('a complete reply that the host drops after it sets the discovered flag still retires the saved sources', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  try {
-    const { provider, claude, requests, now } = savedFiguresHarness();
-    vi.setSystemTime(now);
-    await provider.refresh(true);
-    assert.ok(postedFigures(provider, claude.sessionId).includes('cost'), 'the saved cost was not posted');
-    // Another refresh starts while the reply waits for prompt admission, so the host drops the reply.
-    provider.prepareHumanPrompts = async () => {
-      provider.refreshGeneration++;
-      return [];
-    };
-    provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
-      requests.push(request);
-      return Promise.resolve({
-        generation,
-        value: {
-          compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
-          kind: 'claude-children',
-          roots: request.kind === 'claude-children' ? request.parents : [],
-          complete: true,
-          continuation: false,
-          membershipSettled: true,
-          references: [],
-          dispatchFacts: [],
-          children: [],
-          referenceEntries: [],
-          receiptStore: 'store-1',
-        },
-      });
-    };
-    await vi.runOnlyPendingTimersAsync();
-    await vi.waitFor(() => assert.ok(provider.claudeChildrenDiscovered, 'no complete reply arrived'));
-    assert.equal(provider.sessionSpendSources.length, 0, 'the host applied the reply it should drop');
-    assert.equal(provider.savedRowSources, null, 'a dropped complete reply left the saved sources in place');
-  } finally {
-    vi.useRealTimers();
-  }
-});
+test.each([true, false])(
+  'a dropped complete reply with an early offer %s keeps saved figures out of turn cards',
+  async (offer) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, claude, claudeWalk, codexWalk, requests, now } = savedFiguresHarness();
+      if (!offer) claudeWalk.pop();
+      codexWalk.length = 0;
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      assert.ok(postedFigures(provider, claude.sessionId).includes('cost'), 'the saved cost was not posted');
+      assert.equal(provider.newSessionSpendSources.offered.length > 0, offer);
+      // Another refresh starts while the reply waits for prompt admission, so the host drops the reply.
+      let duringAdmission: unknown;
+      provider.prepareHumanPrompts = async () => {
+        if (duringAdmission === undefined) duringAdmission = provider.cardLifetimeFigures().stats;
+        provider.refreshGeneration++;
+        return [];
+      };
+      provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
+        requests.push(request);
+        return Promise.resolve({
+          generation,
+          value: {
+            compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+            kind: 'claude-children',
+            roots: request.kind === 'claude-children' ? request.parents : [],
+            complete: true,
+            continuation: false,
+            membershipSettled: true,
+            references: [],
+            dispatchFacts: [],
+            children: [],
+            referenceEntries: [],
+            receiptStore: 'store-1',
+          },
+        });
+      };
+      await vi.runOnlyPendingTimersAsync();
+      await vi.waitFor(() => assert.ok(provider.claudeChildrenDiscovered, 'no complete reply arrived'));
+      assert.equal(provider.sessionSpendSources.length, 0, 'the host applied the reply it should drop');
+      assert.equal(provider.savedRowSources, null, 'a dropped complete reply left the saved sources in place');
+      assert.deepEqual(duringAdmission, {}, 'turn cards read saved figures while prompt admission waited');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('turn cards read no figure from the saved sources while they draw the rows', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -32340,6 +32820,7 @@ test.each(['stat', 'open', 'read'])(
       ],
     );
     provider.lifetimeFigures = new SessionFiguresCache();
+    provider.claudeChildrenDiscovered = true;
     provider.sessionSpendSources = [
       { sessionId: 'session-a', file, primary: true },
       {

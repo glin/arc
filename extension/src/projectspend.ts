@@ -63,6 +63,7 @@ import {
 import type { CodexUsageReducerState } from './codex';
 import type {
   CacheLifetime,
+  AgentKind,
   ClaudeUsageReducerState,
   CompactionSignal,
   CompactionRetraction,
@@ -77,6 +78,7 @@ import type {
 import { finishWalk, normalizeFsPath, type WalkSteps } from './transcript';
 import { ExportLimitError } from './exportlimits';
 import { addUsage as addPricedUsage, addUsageTools, addUsageWaits, usageTokens } from './agentspend';
+import { isCompressedRollout } from './compressedrollouts';
 
 export interface UsageCounts {
   requests?: number;
@@ -607,6 +609,7 @@ function sameSessionSources(held: readonly SessionSpendSource[], next: readonly 
           source.sessionId === next[at].sessionId &&
           source.file === next[at].file &&
           source.primary === next[at].primary &&
+          source.unsettled === next[at].unsettled &&
           source.dispatchedFrom === next[at].dispatchedFrom &&
           source.dispatchedVia === next[at].dispatchedVia &&
           source.dispatchedPrimary === next[at].dispatchedPrimary,
@@ -3959,6 +3962,7 @@ export interface SessionSpendSource {
   sessionId: string;
   file: string;
   primary?: boolean;
+  unsettled?: true;
   // Dispatched session whose own source was propagated to an ancestor.
   // The receiving session does not need to be its direct dispatcher.
   dispatchedFrom?: string;
@@ -4467,6 +4471,88 @@ export interface SessionSpendDiscovery {
   codex: typeof discoverCodexSessionSpendSources;
 }
 
+type NewSessionSpendRow = SpendSessionFile & { agent: AgentKind; childTranscript?: boolean };
+type OfferedSessionSpendSource = { source: SessionSpendSource; agent: AgentKind };
+
+export class NewSessionSpendSources {
+  offered: readonly OfferedSessionSpendSource[] = [];
+  private baseline?: ReadonlySet<string>;
+  private readonly offeredIds = new Set<string>();
+  private joined?: { base: readonly SessionSpendSource[]; sources: readonly SessionSpendSource[] };
+  private complete = false;
+
+  get settled(): boolean {
+    return this.complete;
+  }
+
+  list(
+    rows: readonly NewSessionSpendRow[],
+    known: () => ReadonlySet<string> | null,
+    excludedFiles: readonly SpendSubagentFile[],
+  ): readonly OfferedSessionSpendSource[] {
+    if (this.complete) return this.offered;
+    const baseline = (this.baseline ??=
+      known() ?? new Set(rows.map(({ sessionId }) => sessionId).filter((id) => !this.offeredIds.has(id))));
+    const excluded = new Set(excludedFiles.map(({ file }) => normalizeFsPath(file)));
+    const unique = new Map<string, NewSessionSpendRow | null>();
+    for (const row of rows) {
+      if (!baseline.has(row.sessionId)) unique.set(row.sessionId, unique.has(row.sessionId) ? null : row);
+    }
+    const next: OfferedSessionSpendSource[] = [];
+    for (const row of unique.values()) {
+      if (!row || row.childTranscript === true || isCompressedRollout(row.file)) continue;
+      if (excluded.has(normalizeFsPath(row.file))) continue;
+      next.push({
+        source: { sessionId: row.sessionId, file: row.file, primary: true, unsettled: true },
+        agent: row.agent,
+      });
+    }
+    if (next.length === this.offered.length) {
+      const previous = new Map(this.offered.map((entry) => [entry.source.sessionId, entry]));
+      if (
+        next.every(({ source, agent }) => {
+          const entry = previous.get(source.sessionId);
+          return entry?.source.file === source.file && entry.agent === agent;
+        })
+      )
+        return this.offered;
+    }
+    for (const { source } of next) this.offeredIds.add(source.sessionId);
+    this.offered = next;
+    this.joined = undefined;
+    return next;
+  }
+
+  merged(base: readonly SessionSpendSource[]): readonly SessionSpendSource[] {
+    if (!this.offered.length) return base;
+    if (this.joined?.base === base) return this.joined.sources;
+    const offered = new Set(this.offered.map(({ source }) => source.sessionId));
+    const present = new Set<string>();
+    const sources = base.map((source): SessionSpendSource => {
+      if (!offered.has(source.sessionId)) return source;
+      present.add(source.sessionId);
+      return { ...source, unsettled: true };
+    });
+    for (const { source } of this.offered) {
+      if (!present.has(source.sessionId)) sources.push(source);
+    }
+    this.joined = { base, sources };
+    return sources;
+  }
+
+  settle(): void {
+    this.complete = true;
+    this.offeredIds.clear();
+    this.reset();
+  }
+
+  reset(): void {
+    this.baseline = undefined;
+    this.offered = [];
+    this.joined = undefined;
+  }
+}
+
 // Caches spend sources by sorted session, parent, and child-listing facts.
 // Input order does not affect the key. revision changes only when the resulting sources change.
 export class SessionSpendSourceIndex {
@@ -4614,9 +4700,18 @@ export function sessionSpendPartsBySession(
     deleted.set(parent, children);
   }
   const out: Record<string, SessionSpendPart[]> = {};
-  for (const [sessionId, groups] of groupedSpendSources(sources, records, (source) => source.sessionId)) {
+  let unsettled: Set<string> | undefined;
+  const bySession = groupedSpendSources(sources, records, (source) => {
+    if (source.unsettled) (unsettled ??= new Set()).add(source.sessionId);
+    return source.sessionId;
+  });
+  for (const [sessionId, groups] of bySession) {
     const found: GroupedSpendFile[] = [];
-    const coverage: SessionSpendCoverage = { main: false, delegated: false, delegatedScopeIds: new Set() };
+    const coverage: SessionSpendCoverage = {
+      main: false,
+      delegated: unsettled?.has(sessionId) ?? false,
+      delegatedScopeIds: new Set(),
+    };
     const missing = (file: GroupedSpendFile) => {
       if (file.primary) {
         coverage.main = true;
