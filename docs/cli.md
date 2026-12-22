@@ -130,7 +130,7 @@ arc archive SESSION_ID --dry-run --window WINDOW_ID
 arc unarchive SESSION_ID --window WINDOW_ID
 ```
 
-Archive removes the pin. Unarchive leaves the session unpinned. `--force` admits running, Needs input, completed unread, and unavailable-state sessions. It still refuses known `subagents` or `background` work. Unknown state can conceal background work. Forced archive keeps the current turn and any open question.
+Archive removes the pin. Unarchive leaves the session unpinned. `--force` admits running, Needs input, completed unread, and unavailable-state sessions. It still refuses known `subagents` or `background` work. Archive can end background work in a session that this window still runs. It refuses such a session without `--force` when Arc has a record of open background work, when the run status is unknown, or when the facts are not current. Unknown state in any other session can also conceal background work. Forced archive keeps the current turn and any open question.
 
 ### Uncertain writes
 

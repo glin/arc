@@ -12,6 +12,7 @@ import { sessionAttention, type SessionListingRow } from './sessionreads.ts';
 import { requestWindow, requesterIdentity } from './sessionrequests.ts';
 import {
   ARCHIVE_COMPLETION_UNAVAILABLE,
+  ARCHIVE_HOSTED_WORK_UNKNOWN,
   GUARDED_SEND_REASONS,
   slashSendRefusal,
   SessionReadObservations,
@@ -20,6 +21,7 @@ import {
   validSessionWrite,
   sessionWriteBinding,
   archiveRefusal,
+  hostedBackgroundOf,
   guardedChannelSend,
   guardedDeliveryPort,
   guardedRefusal,
@@ -40,6 +42,8 @@ import { parseSessionRequest, WindowChannel } from './sessionrequests.ts';
 import { reply, request, createWindowFixtures } from '../test/window-channel';
 
 import { GuardChild, guardFixture, guardedRequest } from '../test/guarded-send';
+
+const HOSTED_BACKGROUND = ['none', 'live', 'pending'] as const;
 
 const sockets: Duplex[] = [];
 
@@ -296,71 +300,87 @@ test('the 257th guarded send refuses while a start still admits', async () => {
   });
 });
 
-test('archive requires force for live work, completed unread work, and unavailable state', () => {
-  const row = { facts: 'current', runStatus: 'done', attention: 'idle' } as SessionListingRow;
-  assert.equal(archiveRefusal(row, false), null);
-  assert.equal(archiveRefusal({ ...row, runStatus: 'none' }, false), null);
-  assert.match(
-    archiveRefusal({ ...row, attention: 'unread' }, false)!,
-    /^The completed session is unread\. Use --force only when the reader asked to archive this session or its finished set\.$/,
-  );
-  assert.equal(archiveRefusal({ ...row, attention: 'unread' }, true), null);
-  const active = [
-    ...(['running', 'waiting'] as const).map((runStatus) => ({ runStatus })),
-    ...(['running', 'input'] as const).map((attention) => ({ attention })),
-  ];
-  for (const live of active) {
-    assert.match(
-      archiveRefusal({ ...row, ...live }, false)!,
-      /^The session is running or needs input\. Use --force only when the reader asked to archive this session\.$/,
-    );
-    for (const facts of ['current', 'stale', 'unparsed'] as const)
-      for (const attention of ['idle', 'unread', 'unknown'] as const)
-        assert.equal(archiveRefusal({ ...row, attention, ...live, facts }, true), null, JSON.stringify(live));
-  }
-  const HIDDEN_ATTENTION_REFUSAL =
+test('archive without force refuses by status, attention, facts and the hosted child, and force admits every one', () => {
+  const RUNNING =
+    'The session is running or needs input. Use --force only when the reader asked to archive this session.';
+  const UNREAD =
+    'The completed session is unread. Use --force only when the reader asked to archive this session or its finished set.';
+  const HIDDEN =
     'The Arc panel is hidden, so Arc cannot see whether the session needs input. Show Arc and retry. Use --force only when the reader asked to archive this session or its finished set.';
-  // An unavailable completion grants force for the single session only, after the reader confirms no subagent or long background command runs.
-  assert.equal(
-    ARCHIVE_COMPLETION_UNAVAILABLE,
-    'Arc cannot tell whether the session finished. Ask the reader to show Arc, then list the session again. Use --force only when the reader asked to archive this session and confirmed it runs no subagent or long background command.',
-  );
-  assert.doesNotMatch(ARCHIVE_COMPLETION_UNAVAILABLE, /finished set/);
-  const unavailable = [
-    ...(['stale', 'unparsed'] as const).flatMap((facts) =>
-      (['done', 'none', 'unknown'] as const).map((runStatus) => ({ facts, runStatus })),
-    ),
-    { attention: 'unknown' as const },
-    { runStatus: 'unknown' as const },
-    { runStatus: 'unknown' as const, attention: 'unread' as const },
-    { runStatus: 'unknown' as const, attention: 'unknown' as const },
+  // The unavailable text grants force for a named session only, so it never offers a finished set.
+  const UNAVAILABLE =
+    'Arc cannot tell whether the session finished. Use --force when the reader asked to archive this session.';
+  const HOSTED =
+    'Arc still runs this session and cannot tell whether background work in it ended. Archiving can end that work. Use --force only when the reader confirmed that the work can end.';
+  assert.deepEqual([ARCHIVE_COMPLETION_UNAVAILABLE, ARCHIVE_HOSTED_WORK_UNKNOWN], [UNAVAILABLE, HOSTED]);
+  const attentions = ['idle', 'unread', 'unknown', 'running', 'input'] as const;
+  const finished = [null, UNREAD, HIDDEN, RUNNING, RUNNING];
+  const unavailable = [UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, RUNNING, RUNNING];
+  const active = [RUNNING, RUNNING, RUNNING, RUNNING, RUNNING];
+  // Each row holds the refusals without a hosted child, in the order of `attentions`.
+  const table = [
+    ...(['done', 'none', 'failed', 'interrupted', 'stopped'] as const).flatMap((runStatus) => [
+      { runStatus, facts: 'current' as const, refusals: finished },
+      { runStatus, facts: 'stale' as const, refusals: unavailable },
+      { runStatus, facts: 'unparsed' as const, refusals: unavailable },
+    ]),
+    ...(['current', 'stale', 'unparsed'] as const).flatMap((facts) => [
+      { runStatus: 'unknown' as const, facts, refusals: unavailable },
+      { runStatus: 'running' as const, facts, refusals: active },
+      { runStatus: 'waiting' as const, facts, refusals: active },
+    ]),
   ];
-  for (const state of unavailable) {
-    const label = JSON.stringify(state);
-    assert.equal(
-      archiveRefusal({ ...row, ...state }, false),
-      Object.keys(state).join() === 'attention' ? HIDDEN_ATTENTION_REFUSAL : ARCHIVE_COMPLETION_UNAVAILABLE,
-      label,
-    );
-    assert.equal(archiveRefusal({ ...row, ...state }, true), null, label);
-  }
+  for (const { runStatus, facts, refusals } of table)
+    for (const [index, attention] of attentions.entries()) {
+      const row = { facts, runStatus, attention } as SessionListingRow;
+      const none = refusals[index];
+      const label = JSON.stringify(row);
+      assert.equal(archiveRefusal(row, false, 'none'), none, label);
+      assert.equal(archiveRefusal(row, false, 'live'), none === UNAVAILABLE ? HOSTED : none, label);
+      assert.equal(archiveRefusal(row, false, 'pending'), HOSTED, label);
+      for (const hosted of HOSTED_BACKGROUND) assert.equal(archiveRefusal(row, true, hosted), null, label + hosted);
+    }
+});
+
+test('hosted background work reads the live children of the exact session, and pending work wins', () => {
+  const child = (sessionId: string | null, state: { exited?: boolean; backgroundPending?: boolean } = {}) => ({
+    sessionId,
+    exited: false,
+    ...state,
+  });
+  const claude = { agent: 'claude', ...child('one') };
+  const codex = { agent: 'codex', ...child('one') };
+  const pending = { agent: 'claude', ...child('one', { backgroundPending: true }) };
+  for (const [states, expected] of [
+    [[], 'none'],
+    [[pending], 'pending'],
+    [[claude], 'live'],
+    [[codex], 'live'],
+    [[codex, pending], 'pending'],
+    [[pending, codex], 'pending'],
+    [[child('one', { exited: true, backgroundPending: true })], 'none'],
+    [[child('one', { exited: true, backgroundPending: true }), codex], 'live'],
+    [[child('two', { backgroundPending: true }), child(null, { backgroundPending: true })], 'none'],
+  ] as const)
+    assert.equal(hostedBackgroundOf(states, 'one'), expected, JSON.stringify(states));
 });
 
 test('archive refuses background subagents and background commands with and without force, and never suggests force', () => {
   for (const runStatus of ['subagents', 'background'] as const)
     for (const visible of [true, false])
       for (const facts of ['current', 'stale', 'unparsed'] as const)
-        for (const force of [false, true]) {
-          const attention = sessionAttention(visible, runStatus, false);
-          const reason = archiveRefusal({ facts, runStatus, attention } as SessionListingRow, force);
-          const label = JSON.stringify({ runStatus, attention, facts, force });
-          assert.match(
-            reason ?? '',
-            /^Arc cannot tell whether background work in the session ended, and archive can end it\. Once the reader confirms the work ended, archive the session from Arc's session list\.$/,
-            label,
-          );
-          assert.doesNotMatch(reason ?? '', /--force/, label);
-        }
+        for (const force of [false, true])
+          for (const hosted of HOSTED_BACKGROUND) {
+            const attention = sessionAttention(visible, runStatus, false);
+            const reason = archiveRefusal({ facts, runStatus, attention } as SessionListingRow, force, hosted);
+            const label = JSON.stringify({ runStatus, attention, facts, force, hosted });
+            assert.match(
+              reason ?? '',
+              /^Arc cannot tell whether background work in the session ended, and archive can end it\. Once the reader confirms the work ended, archive the session from Arc's session list\.$/,
+              label,
+            );
+            assert.doesNotMatch(reason ?? '', /--force/, label);
+          }
 });
 
 test(

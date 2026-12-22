@@ -7610,6 +7610,11 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
     activate,
     /panel\.onArchivedSessionsChange = \(sessions\) => \{\s*compaction\?\.archived\(sessions\);\s*const archived = new Set\(sessions\);/,
   );
+  sourceMatch(
+    activate,
+    /panel\.hostedBackground = \(sessionId\) => hostedBackgroundOf\(host\.states\(\), sessionId\);/,
+    'An archive request must see the background work of the children this window runs.',
+  );
   assert.ok(intervention >= 0, 'activate wraps the directing reader callbacks');
   for (const name of ['onSendPrompt', 'onCompact', 'onClear', 'onStopTurn', 'onAnswerAsk']) {
     const assigned = activate.lastIndexOf(`panel.${name} =`);

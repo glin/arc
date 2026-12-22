@@ -765,8 +765,8 @@ const definitions: readonly Command[] = [
   curation(
     'archive',
     'Archive one session and remove its pin.',
-    'Running, Needs input, completed unread, hidden, or unavailable state requires --force. Known subagents or background work refuses even with force.',
-    [['--force', 'Admit the listed attention and running-state refusals only with explicit reader authority.']],
+    'Running, Needs input, completed unread, hidden, or unavailable state requires --force. A session that this window still runs also requires it when Arc has a record of open background work, the run status is unknown, or the facts are not current. A run status of subagents or background refuses even with force.',
+    [['--force', 'Admit the refusals that require --force, only with explicit reader authority.']],
   ),
   curation(
     'unarchive',

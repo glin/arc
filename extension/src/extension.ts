@@ -157,6 +157,7 @@ import {
   guardedDeliveryPort,
   guardedFactsWithCompaction,
   guardedPanelPorts,
+  hostedBackgroundOf,
   recordGuardedStart,
   soleLiveChild,
   runGuardedSend,
@@ -867,6 +868,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   panel.onBackgroundWorkDetected = (session, commands, children) =>
     host.retainBackgroundWork(session.agent, session.sessionId, commands, children);
+  panel.hostedBackground = (sessionId) => hostedBackgroundOf(host.states(), sessionId);
   panel.onArchivedSessionsChange = (sessions) => {
     compaction?.archived(sessions);
     const archived = new Set(sessions);

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { LauncherRequest } from './view/launcher';
 import type { SessionListingRow } from './sessionreads';
 import type { GuardedAttempt, GuardedReceipt, PromptEntry } from './agentwire';
-import type { AgentHost, AgentName, AgentPlanSource, AgentSession } from './agenthost';
+import type { AgentHost, AgentName, AgentPlanSource, AgentSession, SessionState } from './agenthost';
 import type { ClaudeWriters } from './claudewriters';
 import type { QuestionReply } from './codexreply';
 import { SESSION_NAME_LIMIT } from './sessionrename';
@@ -317,7 +317,25 @@ export class SessionWriteRequests {
 }
 
 export const ARCHIVE_COMPLETION_UNAVAILABLE =
-  'Arc cannot tell whether the session finished. Ask the reader to show Arc, then list the session again. Use --force only when the reader asked to archive this session and confirmed it runs no subagent or long background command.';
+  'Arc cannot tell whether the session finished. Use --force when the reader asked to archive this session.';
+
+export const ARCHIVE_HOSTED_WORK_UNKNOWN =
+  'Arc still runs this session and cannot tell whether background work in it ended. Archiving can end that work. Use --force only when the reader confirmed that the work can end.';
+
+// What the window's live child of a session says about background work.
+// `pending` means an identified background launch has no recorded end. `live` means the child records no such launch,
+// which does not rule out work: Codex children record none, and a Claude child misses a subagent that a message resumed.
+export type HostedBackground = 'pending' | 'live' | 'none';
+
+// Matches the session ID without the agent, as archive retirement does.
+export function hostedBackgroundOf(
+  states: readonly Pick<SessionState, 'sessionId' | 'exited' | 'backgroundPending'>[],
+  sessionId: string,
+): HostedBackground {
+  const live = states.filter((state) => !state.exited && state.sessionId === sessionId);
+  if (live.some((state) => state.backgroundPending)) return 'pending';
+  return live.length ? 'live' : 'none';
+}
 
 // Current no-turn rows use the same archive checks as completed turns.
 // Rows listed as subagents or background refuse archive even with force. The listing reports them while Arc has
@@ -326,14 +344,20 @@ export const ARCHIVE_COMPLETION_UNAVAILABLE =
 // Known running or Needs input evidence admits a forced archive whatever the transcript facts say.
 // Force also admits a session whose state is unavailable, as archiving from the rail does.
 // Archive keeps the current turn and open asks, and retirement waits for both to settle.
-export function archiveRefusal(row: SessionListingRow, force: boolean): string | null {
+// Retirement ignores pending background work, so without force that work refuses even a finished session. After
+// `/clear` a child can hold work of the earlier session while the new transcript reads as finished.
+export function archiveRefusal(row: SessionListingRow, force: boolean, hosted: HostedBackground): string | null {
   if (row.runStatus === 'subagents' || row.runStatus === 'background')
     return "Arc cannot tell whether background work in the session ended, and archive can end it. Once the reader confirms the work ended, archive the session from Arc's session list.";
+  if (hosted === 'pending' && !force) return ARCHIVE_HOSTED_WORK_UNKNOWN;
   if (['running', 'waiting'].includes(row.runStatus) || ['running', 'input'].includes(row.attention))
     return force
       ? null
       : 'The session is running or needs input. Use --force only when the reader asked to archive this session.';
-  if (row.facts !== 'current' || row.runStatus === 'unknown') return force ? null : ARCHIVE_COMPLETION_UNAVAILABLE;
+  if (row.facts !== 'current' || row.runStatus === 'unknown') {
+    if (force) return null;
+    return hosted === 'live' ? ARCHIVE_HOSTED_WORK_UNKNOWN : ARCHIVE_COMPLETION_UNAVAILABLE;
+  }
   if (row.attention === 'unknown')
     return force
       ? null

@@ -57,6 +57,7 @@ import {
   payloadSha256,
   sentence,
   type AgentMessageBinding,
+  type HostedBackground,
   type MessageOpening,
   guardedStartContext,
   type AttributedRequest,
@@ -2646,6 +2647,8 @@ export class PanelProvider implements vscode.Disposable {
   public messageOpening: MessageOpening | null = null;
   public onSessionQuestions: ((agent: string, session: string) => readonly Ask[] | null) | null = null;
   public onArchivedSessionsChange: ((sessions: ReadonlySet<string>) => void) | null = null;
+  // Background work in the children that this window runs for a session. An unassigned port reads as no child.
+  public hostedBackground: ((sessionId: string) => HostedBackground) | null = null;
   public onBackgroundWorkDetected:
     | ((
         session: SessionFile,
@@ -3795,7 +3798,7 @@ export class PanelProvider implements vscode.Disposable {
       const row = listing.sessions.find((row) => row.source === key);
       if (force) evaluatedRunStatus = row?.runStatus;
       reason = row
-        ? archiveRefusal(row, force!)
+        ? archiveRefusal(row, force!, this.hostedBackground?.(source.sessionId) ?? 'none')
         : 'Arc has no listing for that session. List the session again and retry.';
     }
     if (action === 'pin' && this.hidden.has(session!)) reason = 'Unarchive the session before pinning it.';

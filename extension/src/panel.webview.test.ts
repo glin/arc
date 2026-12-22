@@ -6364,6 +6364,27 @@ test('current whole-file facts archive a listed session with no turn, refuse una
     assert.deepEqual(saves, []);
     assert.deepEqual([row().runStatus, row().attention, row().facts], [runStatus, 'running', 'current']);
   }
+  // A closed subagent leaves the completion unknown. Only a child of this window makes the refusal ask about its work.
+  entry.outcome = { ...finished, closedChildren: ['child'] };
+  for (const [hosted, refusal] of [
+    [
+      undefined,
+      'Arc cannot tell whether the session finished. Use --force when the reader asked to archive this session.',
+    ],
+    [
+      'live',
+      'Arc still runs this session and cannot tell whether background work in it ended. Archiving can end that work. Use --force only when the reader confirmed that the work can end.',
+    ],
+  ] as const) {
+    if (hosted) provider.hostedBackground = (sessionId: string) => (sessionId === 'empty' ? hosted : 'none');
+    assert.deepEqual([row().runStatus, row().attention, row().facts], ['unknown', 'unknown', 'current']);
+    const refused = await provider.handleSessionRequest({ ...request, params: { ...request.params, dryRun: true } });
+    assert.deepEqual([refused.status, refused.reason], ['refused', refusal]);
+    assert.equal(provider.hidden.has('empty'), false);
+    assert.equal((await provider.handleSessionRequest(forced)).status, 'applied');
+    assert.equal(provider.hidden.has('empty'), true);
+    await provider.handleSessionRequest({ ...request, params: { ...request.params, action: 'unarchive' } });
+  }
 });
 
 test('window session reads leave reader state and live capabilities unchanged and reject unknown IDs', () => {
