@@ -15877,10 +15877,12 @@ test('a pass that restarts for new roots waits for the paint of the new list', a
   seed('seeded');
   await provider.refresh(true);
   assert.ok(provider.codexColdPass, 'the pass finished before the roots changed');
+  assert.ok(provider.coldPassPaintWait, 'the first list armed no paint limit');
   provider.coldPassPaintLimitReached = true;
   provider.abandonCatalogRefresh(true);
   assert.ok(provider.codexColdReads, 'the canceled pass left no reads to run again');
   assert.equal(provider.coldPassPaintLimitReached, false, 'the limit of the earlier list released the new pass');
+  assert.equal(provider.coldPassPaintWait, null, 'the timer of the earlier list stayed armed for the new pass');
   release();
 });
 

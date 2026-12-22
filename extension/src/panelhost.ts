@@ -15643,14 +15643,15 @@ export class PanelProvider implements vscode.Disposable {
       this.codexColdPass = null;
       this.codexPriming = null;
       this.codexColdReads = cold.reads;
-      // The next list has its own paint to wait for.
-      this.coldPassPaintLimitReached = false;
       cold.controller.abort();
     }
     const finished = this.finishedColdPass;
     if (finished) {
       this.finishedColdPass = null;
       this.codexColdReads ??= finished.reads;
+    }
+    if (cold || finished) {
+      // The next list has its own paint to wait for.
       if (this.coldPassPaintWait) clearTimeout(this.coldPassPaintWait);
       this.coldPassPaintWait = null;
       this.coldPassPaintLimitReached = false;
