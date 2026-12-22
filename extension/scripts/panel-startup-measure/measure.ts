@@ -1268,9 +1268,9 @@ async function soak(minutes: number, launch: Launch): Promise<{ complete: boolea
   return { complete: true, note: null };
 }
 
-// A non-urgent derived-cache save waits up to five minutes after the last save, as `DERIVED_CACHE_CHECKPOINT_MS` in
-// `panelhost.ts` sets. The warm-up stays open past that point, so its store holds what it learned.
-export const WARM_UP_OPEN_MS = 5.5 * 60_000;
+// The first limited derived-cache save waits up to two minutes. An ordinary save waits up to five more minutes.
+// The warm-up stays open past both intervals so the measured launch reads the store it fills.
+export const WARM_UP_OPEN_MS = 7.5 * 60_000;
 
 // A `--warm-until` hold starts a read at this interval. Without `--warm-cap-minutes`, it fails the run this long after
 // the warm-up launch.

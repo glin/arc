@@ -62,10 +62,9 @@ jobs:
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # At the `ci` scale, each run of a build counts its idle minutes and three parts, each rounded up to whole minutes.
-      # The warm-up stays open 6 minutes, `WARM_UP_OPEN_MS` in `measure.ts`. A warm-up that writes no key index of the
-      # launches of other repositories waits 5 minutes more, up to `KEY_INDEX_WAIT_MS`. The build, the launches and the
-      # editor stops take 5 minutes. The job has 240 minutes. The estimated runs take at most 200 of them. The estimate
-      # counts the other 40 for setup and publication, and the job does not keep that time free.
+      # The warm-up counts 8 minutes for `WARM_UP_OPEN_MS` in `measure.ts`. The estimate allows 5 more minutes for the
+      # warm-up to write the key index, and 5 for the build, launches and editor stops. The job has 240 minutes.
+      # The estimated runs take at most 200 minutes. The estimate allows 40 for setup and publication without reserving it.
       # At the `owner` scale, each run counts its idle minutes and 30. The 30 minutes are the warm-up limit of 20 that
       # the Compare step names, and 10 for the build, launches and editor stops. The job has 360 minutes. The estimated
       # runs take at most 300 of them. The estimate counts the other 60 for generation, setup and publication, and the
@@ -94,7 +93,7 @@ jobs:
             minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 30)))
             limit=300
           else
-            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 6 + 5 + 5)))
+            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 8 + 5 + 5)))
             limit=200
           fi
           if [ "$minutes" -gt "$limit" ]; then

@@ -13878,7 +13878,7 @@ test('derived session caches load, trim against the walk, and checkpoint after f
   );
   sourceMatch(
     checkpointBody,
-    /nextDelay\(Date\.now\(\), DERIVED_CACHE_CHECKPOINT_MS\)/,
+    /nextDelay\(now, DERIVED_CACHE_CHECKPOINT_MS, DERIVED_CACHE_LIMITED_CHECKPOINT_MS\)/,
     'later metadata changes are not offered another bounded checkpoint',
   );
   sourceMatch(
@@ -13920,15 +13920,15 @@ test('derived session caches load, trim against the walk, and checkpoint after f
   );
   sourceMatch(
     listing,
-    /if \(this\.codexMetas\.revision !== codexRevision\) \{ this\.derivedCacheCheckpointState\.markChanged\(true\); \}/,
-    'new Codex opening metadata never makes the durable cache dirty',
+    /if \(this\.codexMetas\.revision !== codexRevision\) \{ this\.derivedCacheCheckpointState\.markChanged\('limited'\); \}/,
+    'new Codex openings bypass the limited checkpoint interval',
   );
   const metadataAt = panelHostSource.indexOf('private async prepareMetadata(');
   assert.notEqual(metadataAt, -1, 'panelhost.ts no longer prepares worker metadata');
   const metadata = memberFrom(panelHostSource, metadataAt);
   sourceMatch(
     metadata,
-    /const carried = carryDerivedTitleFacts\(previous, entry, session\);\s*this\.storeTitleEntry\(session\.file, carried\);[\s\S]*markChanged\(previous === undefined\)/,
+    /const carried = carryDerivedTitleFacts\(previous, entry, session\);\s*this\.storeTitleEntry\(session\.file, carried\);[\s\S]*markChanged\(previous === undefined \? 'limited' : false\)/,
     'accepted worker metadata never makes the durable cache dirty',
   );
   const evictAt = panelHostSource.indexOf('private evictCache(keep: SessionFile[], known: SessionFile[]): void {');

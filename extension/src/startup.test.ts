@@ -2943,7 +2943,7 @@ test('a warm-up hold fails at the limit that the run names', async () => {
   assert.equal(hold.reached, false);
   assert.equal(clock - launchedAt, capMs, 'the hold did not end at the named limit');
   assert.equal(hold.reads, 2);
-  assert.match(hold.note ?? '', /within 6 min of its launch/);
+  assert.match(hold.note ?? '', /within 8 min of its launch/);
   assert.equal(readOptions(['--fixture', 'f', '--warm-cap-minutes', '45']).warmCapMinutes, 45);
   assert.equal(readOptions(['--fixture', 'f']).warmCapMinutes, WARM_UNTIL_CAP_MS / 60_000);
 });
@@ -2959,7 +2959,7 @@ test('the warm-up stays open for its open time and stops with a note when its ed
     },
   };
   assert.equal(await keepWarmUpOpen({ ...options, failure: () => null, failedAt: () => null }), null);
-  assert.equal(clock - launchedAt, WARM_UP_OPEN_MS);
+  assert.equal(clock - launchedAt, 7.5 * 60_000, 'the warm-up closed before the ordinary cache save had time to run');
   clock = launchedAt;
   const exited = 'The editor exited with 1 before the run finished.';
   // The launcher exits `exitMs` after the launch, and the first check after that sees the failure.
@@ -3027,11 +3027,11 @@ test('--warm-cap-minutes refuses a value that does not bound the hold', () => {
     }
     return written.join('');
   };
-  for (const value of ['1', '5.5']) assert.match(refusal(value), /--warm-cap-minutes .*above 5\.5/);
+  for (const value of ['1', '7.5']) assert.match(refusal(value), /--warm-cap-minutes .*above 7\.5/);
   for (const value of ['1441', '1e300', '1e308', 'Infinity'])
-    assert.match(refusal(value), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
-  assert.match(refusal(), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
-  assert.equal(readOptions(['--fixture', 'f', '--warm-cap-minutes', '5.6']).warmCapMinutes, 5.6);
+    assert.match(refusal(value), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
+  assert.match(refusal(), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
+  assert.equal(readOptions(['--fixture', 'f', '--warm-cap-minutes', '7.6']).warmCapMinutes, 7.6);
   assert.equal(readOptions(['--fixture', 'f', '--warm-cap-minutes', '1440']).warmCapMinutes, 1440);
 });
 
@@ -3054,11 +3054,11 @@ test('a comparison refuses a warm-up limit before any build starts', async () =>
         installed: () => null,
       },
     );
-  await assert.rejects(compare('--warm-cap-minutes'), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
-  await assert.rejects(compare('--warm-cap-minutes', '5.5'), /--warm-cap-minutes .*above 5\.5/);
-  await assert.rejects(compare('--warm-cap-minutes', '1441'), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
-  await assert.rejects(compare('--warm-cap-minutes', '1e300'), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
-  await assert.rejects(compare('--warm-cap-minutes', '1e308'), /--warm-cap-minutes .*above 5\.5.*at most 1440/);
+  await assert.rejects(compare('--warm-cap-minutes'), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
+  await assert.rejects(compare('--warm-cap-minutes', '7.5'), /--warm-cap-minutes .*above 7\.5/);
+  await assert.rejects(compare('--warm-cap-minutes', '1441'), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
+  await assert.rejects(compare('--warm-cap-minutes', '1e300'), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
+  await assert.rejects(compare('--warm-cap-minutes', '1e308'), /--warm-cap-minutes .*above 7\.5.*at most 1440/);
   assert.equal(launches, 0, 'a build started for a limit that the runner refuses');
 });
 
@@ -5950,7 +5950,7 @@ function raceHarnessFault<T>(provider: object, wait: Promise<T>): Promise<T> {
 function guardedHarness<T extends object>(provider: T): T {
   const newSessionSpendSources = new NewSessionSpendSources();
   newSessionSpendSources.settle();
-  Object.assign(provider, { newSessionSpendSources });
+  Object.assign(provider, { newSessionSpendSources, writtenSpendSources: undefined });
   const members = (panelProviderMembers ??= panelProviderMemberNames());
   let fault: Error | null = null;
   let notify!: (error: Error) => void;
@@ -12617,6 +12617,7 @@ function titlePublicationHarness(
       shownTurnStarts,
       withoutHeldStarts,
       DERIVED_CACHE_CHECKPOINT_MS: 5 * 60 * 1000,
+      DERIVED_CACHE_LIMITED_CHECKPOINT_MS: 2 * 60 * 1000,
       ...real.scope,
     },
     real.railCacheMark,
@@ -12636,6 +12637,8 @@ function titlePublicationHarness(
     progressiveWorker: { run },
     derivedCacheFile: cacheFile,
     derivedCacheCheckpointState: new DerivedCacheCheckpointState(Date.now()),
+    derivedCacheCheckpointTick: null,
+    derivedCacheCheckpointDueAt: 0,
     lifetimeRailFacts: () => ({}),
     // A settled reply takes these sources for the next derived cache write.
     sessionSpendSources: [],
@@ -12731,6 +12734,7 @@ test('a recovered Codex title reaches the rail when later enrichment fails', asy
       return Promise.reject(new Error('record temporarily unavailable'));
     return worker.run(request, generation, signal);
   };
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const provider = titlePublicationHarness([selected, session], run, path.join(directory, 'cache.json'));
   provider._showing = selected.sessionId;
   const drawnName = () => {
@@ -12751,7 +12755,8 @@ test('a recovered Codex title reaches the rail when later enrichment fails', asy
       'accepted metadata never replaced the rail identity label',
     );
     assert.equal(provider.spendOffers.length, 1, 'title publication restarted unchanged spend sources');
-    await vi.waitFor(() => assert.ok(fs.existsSync(provider.derivedCacheFile)));
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    assert.ok(fs.existsSync(provider.derivedCacheFile));
     const restarted = titlePublicationHarness([selected, session], run, provider.derivedCacheFile);
     restarted._showing = selected.sessionId;
     await restarted.refresh(true);
@@ -12763,6 +12768,7 @@ test('a recovered Codex title reaches the rail when later enrichment fails', asy
     provider.abandonCatalogRefresh();
     if (provider.derivedCacheCheckpointTick) clearTimeout(provider.derivedCacheCheckpointTick);
     worker.stop();
+    vi.useRealTimers();
   }
 });
 
@@ -13465,7 +13471,7 @@ test('the first rail gives back the prompt head a titled session did not read', 
 
 // The fixture cache uses a different VERSION and retains Codex, Claude, and child names beyond the first metadata pass.
 
-function bumpedDerivedCache() {
+function bumpedDerivedCache(aheadCount = 100) {
   const cacheFile = path.join(tempDir('derived-names-'), 'derived-session-cache.json');
   const codex = {
     file: 'fixture/codex.jsonl',
@@ -13495,7 +13501,7 @@ function bumpedDerivedCache() {
     dev: 1,
     ino: 2,
   };
-  const ahead = Array.from({ length: 100 }, (_unused, index) => ({
+  const ahead = Array.from({ length: aheadCount }, (_unused, index) => ({
     file: `ahead-${index}.jsonl`,
     sessionId: `ahead-${index}`,
     agent: 'codex' as const,
@@ -13574,6 +13580,41 @@ function bumpedDerivedCache() {
     run,
   };
 }
+
+test('a first scan after a derived cache version bump writes at most once in two minutes', async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  try {
+    const batchSize = Math.floor(INITIAL_RAIL_READ_BYTES / metadataReadBudget({ agent: 'codex', size: 1024 * 1024 }));
+    const { cacheFile, catalog, reads, run } = bumpedDerivedCache(2 * batchSize + 1);
+    const provider = titlePublicationHarness(
+      catalog.map((session) => ({ ...session, activity: 1 })),
+      (request: ProgressiveRequest, generation: number) =>
+        request.kind === 'metadata' ? run(request, generation) : Promise.resolve(null),
+      cacheFile,
+    );
+    const marks = vi.spyOn(provider.derivedCacheCheckpointState, 'markChanged');
+    let writes = 0;
+    provider.performanceCounters.hostStep = <T>(name: string, run: () => T): T => {
+      const result = run();
+      if (name === 'derivedCacheWrite') writes++;
+      return result;
+    };
+    assert.equal(provider.titles.size, 0, 'the old titles entered the first scan');
+
+    for (const elapsed of [0, 40_000, 80_000]) {
+      const previousReads = reads.length;
+      await provider.refresh(true, true);
+      assert.ok(reads.length > previousReads, `the refresh at ${elapsed} ms read no titles`);
+      await vi.advanceTimersByTimeAsync(40_000);
+    }
+    assert.equal(new Set(reads).size, catalog.length, 'the refreshes left titles unread');
+
+    const urgentMarks = marks.mock.calls.filter(([mark]) => mark === true).length;
+    assert.ok(writes <= 1, `the first scan wrote ${writes} times in two minutes (${urgentMarks} urgent marks)`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test('a bounded pass after a derived cache version bump keeps the stored names of the rows it skips until their reread', async () => {
   const { cacheFile, codex, claude, catalog, reads, run } = bumpedDerivedCache();
@@ -25655,11 +25696,10 @@ function savedFiguresHarness(
       answer = (value) => resolve({ generation, value });
     });
   // By default, the complete reply settles membership and lists the walked parents with no relationships.
-  const settle = async (reply: object = {}, accepted?: () => void) => {
-    await vi.runOnlyPendingTimersAsync();
-    assert.equal(harness.requests.length, 1, 'the continuation sent no discovery request');
-    const request = harness.requests[0];
-    answer?.({
+  const answerDiscovery = (reply: object = {}) => {
+    const request = harness.requests.at(-1);
+    assert.ok(answer && request, 'no discovery request is waiting');
+    answer({
       compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
       kind: 'claude-children',
       roots: request.kind === 'claude-children' ? request.parents : [],
@@ -25673,11 +25713,16 @@ function savedFiguresHarness(
       receiptStore: 'store-1',
       ...reply,
     });
+  };
+  const settle = async (reply: object = {}, accepted?: () => void) => {
+    await vi.runOnlyPendingTimersAsync();
+    assert.equal(harness.requests.length, 1, 'the continuation sent no discovery request');
+    answerDiscovery(reply);
     await vi.waitFor(
       accepted ?? (() => assert.ok(provider.completeCatalogScope, 'the follow-up refresh accepted no settled reply')),
     );
   };
-  return { ...harness, record, saved, settle, native };
+  return { ...harness, record, saved, settle, native, answerDiscovery };
 }
 
 // The file stats that the capture of the last settled reply saves.
@@ -41608,6 +41653,7 @@ function derivedCacheMigrationHarness(
     export class Harness {
       disposed = false; cacheShutdownFlushing = false; codexOpenings = undefined; workspaceCache = undefined;
       derivedCacheCheckpointState = new DerivedCacheCheckpointState(Date.now()); derivedCacheCheckpointTick = null;
+      derivedCacheCheckpointDueAt = 0;
       derivedMigrationPending = false; derivedMigrationNeedsOpenings = false; derivedMigrationRetries = 0;
       titles = new Map(); carriedNames = new Map(); claudeChildReferenceEntries = new Map(); discoveryCheckpoint;
       commitRepositories = new CommitRepositories({ run: async () => null }, () => {});
@@ -41626,6 +41672,7 @@ function derivedCacheMigrationHarness(
     timedHostStep,
     DerivedCacheCheckpointState,
     DERIVED_CACHE_CHECKPOINT_MS: 5 * 60 * 1000,
+    DERIVED_CACHE_LIMITED_CHECKPOINT_MS: 2 * 60 * 1000,
     CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
     METADATA_GENERATIONS,
     loadDerivedCache,
@@ -41644,6 +41691,53 @@ function derivedCacheMigrationHarness(
   new Function('module', 'exports', ...Object.keys(scope), compiled)(module, module.exports, ...Object.values(scope));
   return new module.exports.Harness(files);
 }
+
+test('a limited cache save replaces a later checkpoint and keeps its earlier due time', async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  try {
+    const root = tempDir('limited-cache-checkpoint-');
+    const host = derivedCacheMigrationHarness(activationCacheFiles(root));
+    const write = vi.spyOn(host, 'writeDerivedCache');
+    host.derivedCacheCheckpointState.markChanged();
+    host.checkpointDerivedCache();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    host.derivedCacheCheckpointState.markChanged('limited');
+    host.checkpointDerivedCache();
+    host.checkpointDerivedCache(true);
+
+    await vi.advanceTimersByTimeAsync(89_999);
+    assert.equal(write.mock.calls.length, 0, 'the cache saved before the limited checkpoint was due');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(write.mock.calls.length, 1, 'the cache did not save at the limited due time');
+
+    host.derivedCacheCheckpointState.markChanged();
+    host.checkpointDerivedCache();
+    vi.setSystemTime(Date.now() + 5 * 60 * 1000 + 1);
+    assert.equal(write.mock.calls.length, 1, 'the clock change ran the waiting timer');
+
+    host.derivedCacheCheckpointState.markChanged(true);
+    host.checkpointDerivedCache();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(write.mock.calls.length, 2, 'the urgent cache save waited after the clock moved forward');
+
+    host.derivedCacheCheckpointState.markChanged();
+    host.checkpointDerivedCache();
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.setSystemTime(Date.now() - 60 * 60 * 1000);
+    host.derivedCacheCheckpointState.markChanged('limited');
+    host.checkpointDerivedCache();
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000 - 1);
+    assert.equal(write.mock.calls.length, 2, 'the cache saved before the limited interval after the clock moved back');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(write.mock.calls.length, 3, 'the cache did not save within two minutes after the clock moved back');
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    assert.equal(write.mock.calls.length, 3, 'the replaced ordinary timer saved the cache again');
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test('a settled reply saves its sources once in their own file, and the next activation admits them from it', async () => {
   const root = tempDir('saved-spend-cycle-');
@@ -41683,6 +41777,125 @@ test('a settled reply saves its sources once in their own file, and the next act
     vi.useRealTimers();
   }
 });
+
+test.each([
+  ['refused sources', JSON.stringify(['old-project'])],
+  ['valid sources', JSON.stringify(['project'])],
+])(
+  'the first settled reply saves spend sources immediately with %s',
+  async (loaded, scope) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, claude, now, saved, work, requests, answerDiscovery } = savedFiguresHarness((fixture) => {
+        fixture.saved.references = [];
+        fixture.saved.children = [];
+      });
+      provider.useRefreshGate(refreshWanted);
+      provider.useListingSignature(listingSignature);
+      const stages = vi.spyOn(provider.performanceCounters, 'recordRefreshStage');
+      const refreshFrom = vi.spyOn(provider, 'refreshFrom');
+      const waitForReply = { timeout: 500, interval: 1 };
+      vi.setSystemTime(now);
+      const root = tempDir('saved-spend-first-reply-');
+      const files = activationCacheFiles(root);
+      assert.ok(files.derivedCacheFile);
+      saveDerivedCache(files.derivedCacheFile, []);
+      saveSavedSpendSources(path.join(root, SAVED_SPEND_SOURCES_FILE), { ...saved, scope });
+      const first = derivedCacheMigrationHarness(files);
+      Object.assign(provider, {
+        ...files,
+        savedSpendSources: first.savedSpendSources,
+        savedSpendSourcesRefused: first.savedSpendSourcesRefused,
+        derivedCacheCheckpointState: first.derivedCacheCheckpointState,
+        derivedCacheCheckpointTick: null,
+        disposed: false,
+        workspaceCache: undefined,
+        derivedMigrationPending: false,
+        derivedMigrationNeedsOpenings: false,
+        commitRepositories: first.commitRepositories,
+        checkpointDerivedCache: first.checkpointDerivedCache,
+        writeDerivedCache: first.writeDerivedCache,
+        spendSourcesFile: first.spendSourcesFile,
+      });
+      const write = vi.spyOn(provider, 'writeDerivedCache');
+      provider.derivedCacheCheckpointState.markChanged('limited');
+      await within(provider.refresh(true), 'the first list did not finish');
+      assert.equal(requests.length, 0, 'the first list waited for discovery');
+      assert.equal(write.mock.calls.length, 0, 'the cache saved before the first reply');
+      const refused = loaded === 'refused sources';
+      if (refused)
+        assert.equal(work.get('savedSpendSources:refused:scope'), 1, 'the first list admitted the old scope');
+      assert.equal(postedSpendCost(lastSpendList(provider), claude.sessionId)?.dollars, refused ? undefined : 2);
+
+      await vi.waitFor(
+        () => assert.equal(requests.length, 1, 'the first discovery request did not arrive'),
+        waitForReply,
+      );
+      answerDiscovery({ complete: false, membershipSettled: false, continuation: true });
+      await vi.waitFor(
+        () => assert.equal(requests.length, 2, 'the partial reply did not continue discovery'),
+        waitForReply,
+      );
+      assert.ok(provider.discoveryContinuation, 'the second discovery request came from a refresh');
+      assert.equal(provider.settledSpendSources, undefined, 'the partial reply settled the sources');
+      assert.equal(write.mock.calls.length, 0, 'the cache saved after the partial reply');
+      stages.mockClear();
+      answerDiscovery();
+      await vi.waitFor(() => {
+        assert.ok(provider.settledSpendSources, 'the continuation accepted no settled reply');
+        assert.equal(provider.refreshController, null, 'the follow-up refresh did not finish');
+      }, waitForReply);
+      assert.deepEqual(refreshFrom.mock.calls, [['dispatch-discovery', false, true]]);
+      assert.deepEqual(
+        stages.mock.calls,
+        [['started'], ['unchanged']],
+        'the follow-up refresh did not take the unchanged branch',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const writeCounts = [write.mock.calls.length];
+
+      if (refused) {
+        const next = derivedCacheMigrationHarness(files);
+        const restarted = savedFiguresHarness();
+        restarted.provider.savedSpendSources = next.savedSpendSources;
+        await within(restarted.provider.refresh(true), 'the next list did not finish');
+        assert.equal(restarted.requests.length, 0, 'the next activation received its discovery reply');
+        assert.equal(
+          postedSpendCost(lastSpendList(restarted.provider), claude.sessionId)?.dollars,
+          2,
+          'the next list posted no saved cost',
+        );
+      }
+
+      for (const requestCount of [3, 4]) {
+        const previous = provider.settledSpendSources;
+        void provider.refresh(true);
+        await vi.waitFor(
+          () => assert.equal(requests.length, requestCount, 'the refresh sent no discovery request'),
+          waitForReply,
+        );
+        answerDiscovery();
+        await vi.waitFor(() => {
+          assert.ok(
+            provider.settledSpendSources && provider.settledSpendSources !== previous,
+            'the refresh accepted no settled reply',
+          );
+          assert.equal(provider.refreshController, null, 'the refresh did not finish');
+        }, waitForReply);
+        await vi.advanceTimersByTimeAsync(0);
+        writeCounts.push(write.mock.calls.length);
+      }
+      assert.deepEqual(
+        writeCounts,
+        [1, 1, 1],
+        'the settled replies did not write the cache exactly once at the first reply',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+  5_000,
+);
 
 test('settled replies that change no stat write the saved sources once, and one after a file grew writes them again', () => {
   const root = tempDir('saved-spend-quiet-');

@@ -1222,20 +1222,37 @@ test('complete persisted rail facts suppress another discovery pass', () => {
 
 test('a later cache entry checkpoints even when the first render changed nothing', () => {
   const checkpoint = new DerivedCacheCheckpointState(1_000);
-  assert.equal(checkpoint.nextDelay(1_000, 30_000), null);
+  const delayAt = (now: number) => checkpoint.nextDelay(now, 30_000, 12_000);
+  assert.equal(delayAt(1_000), null);
 
   checkpoint.markChanged(true);
-  assert.equal(checkpoint.nextDelay(1_001, 30_000), 0, 'a new entry waits behind the ordinary update interval');
+  assert.equal(delayAt(1_001), 0, 'an urgent change waits behind the ordinary interval');
   checkpoint.markSaved(1_001);
-  assert.equal(checkpoint.nextDelay(1_001, 30_000), null);
+  assert.equal(delayAt(1_001), null);
 
   checkpoint.markChanged();
-  assert.equal(
-    checkpoint.nextDelay(2_001, 30_000),
-    29_000,
-    'an ordinary revision update bypassed the checkpoint interval',
+  assert.equal(delayAt(2_001), 29_000, 'an ordinary revision update bypassed the checkpoint interval');
+  assert.equal(delayAt(31_001), 0);
+  const ordinaryDelayAfterRollback = delayAt(1_000);
+
+  checkpoint.markChanged('limited');
+  checkpoint.markChanged();
+  assert.deepEqual(
+    { ordinary: ordinaryDelayAfterRollback, limited: delayAt(1_000) },
+    { ordinary: 30_000, limited: 12_000 },
+    'a backward clock change extended the checkpoint intervals',
   );
-  assert.equal(checkpoint.nextDelay(31_001, 30_000), 0);
+  assert.equal(delayAt(2_001), 11_000, 'a plain mark hides the earlier limited save');
+  assert.equal(delayAt(13_001), 0, 'a limited save waits past its due time');
+  assert.equal(delayAt(13_002), 0);
+
+  checkpoint.markChanged(true);
+  checkpoint.markChanged('limited');
+  assert.equal(delayAt(2_001), 0, 'a limited mark delays an urgent save');
+  checkpoint.markSaved(2_001);
+  assert.equal(delayAt(2_001), null);
+  checkpoint.markChanged();
+  assert.equal(delayAt(2_001), 30_000, 'a saved limited mark shortens the next plain save');
 });
 
 test('generation 61 discards mixed-tier normal and held context facts and persists inferred lifetime', () => {

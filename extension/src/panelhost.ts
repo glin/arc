@@ -1082,6 +1082,7 @@ const PATCH_BUDGET_BYTES = 8 * 1024 * 1024;
 const ACTION_READ_DEADLINE_MS = 5_000;
 const TRANSCRIPT_WAKE_MAX_MS = 1_000;
 const DERIVED_CACHE_CHECKPOINT_MS = 5 * 60 * 1000;
+const DERIVED_CACHE_LIMITED_CHECKPOINT_MS = 2 * 60 * 1000;
 
 // Read the editor's mouse-navigation setting for the webview. The workbench's
 // mouse listener does not receive events inside this frame.
@@ -2136,6 +2137,7 @@ export class PanelProvider implements vscode.Disposable {
   private sessionNames = new SessionNames();
   // Defer the first metadata checkpoint until after rendering. Later checkpoints use a bounded rate, with a final write during disposal.
   private derivedCacheCheckpointTick: ReturnType<typeof setTimeout> | null = null;
+  private derivedCacheCheckpointDueAt = 0;
   private derivedCacheCheckpointState = new DerivedCacheCheckpointState(Date.now());
   private derivedMigrationPending = false;
   private derivedMigrationRetries = 0;
@@ -15849,18 +15851,23 @@ export class PanelProvider implements vscode.Disposable {
     if (!this.derivedCacheFile && !this.codexOpeningsFile) {
       return;
     }
+    const now = Date.now();
     const delay = migrationRetry
       ? DERIVED_CACHE_CHECKPOINT_MS
-      : this.derivedCacheCheckpointState.nextDelay(Date.now(), DERIVED_CACHE_CHECKPOINT_MS);
+      : this.derivedCacheCheckpointState.nextDelay(
+          now,
+          DERIVED_CACHE_CHECKPOINT_MS,
+          DERIVED_CACHE_LIMITED_CHECKPOINT_MS,
+        );
     if (delay === null) {
       return;
     }
+    const dueAt = now + delay;
     if (this.derivedCacheCheckpointTick) {
-      if (delay !== 0) {
-        return;
-      }
+      if (delay !== 0 && dueAt >= this.derivedCacheCheckpointDueAt) return;
       clearTimeout(this.derivedCacheCheckpointTick);
     }
+    this.derivedCacheCheckpointDueAt = dueAt;
     this.derivedCacheCheckpointTick = setTimeout(() => {
       this.derivedCacheCheckpointTick = null;
       if (this.writeDerivedCache()) {
@@ -18788,7 +18795,7 @@ export class PanelProvider implements vscode.Disposable {
           : [...new Set([...listing.walked, ...this.codexMetas.keys()])],
       );
       if (this.codexMetas.revision !== codexRevision) {
-        this.derivedCacheCheckpointState.markChanged(true);
+        this.derivedCacheCheckpointState.markChanged('limited');
       }
       this.enumeratedSpendSources =
         heldClaude && this.enumeratedSpendSources
@@ -19420,7 +19427,10 @@ export class PanelProvider implements vscode.Disposable {
         saved: false,
       };
       this.savedSpendSources = undefined;
-      this.derivedCacheCheckpointState.markChanged();
+      this.derivedCacheCheckpointState.markChanged(
+        this.writtenSpendSources?.record.scope !== this.settledSpendSources.scope,
+      );
+      this.checkpointDerivedCache();
     }
     if (this.catalog) {
       this.catalog = { ...this.catalog, sessions };
@@ -20314,7 +20324,7 @@ export class PanelProvider implements vscode.Disposable {
       // The read's own name replaces the one a version bump carried.
       this.carriedNames.delete(session.file);
       this.observeStoredEntry(session, carried);
-      this.derivedCacheCheckpointState.markChanged(previous === undefined);
+      this.derivedCacheCheckpointState.markChanged(previous === undefined ? 'limited' : false);
     }
     return true;
   }

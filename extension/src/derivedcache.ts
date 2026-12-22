@@ -1045,6 +1045,7 @@ export class DerivedCacheCheckpointState {
   private generation = 0;
   private savedGeneration = 0;
   private urgentGeneration = 0;
+  private limitedGeneration = 0;
 
   constructor(private savedAt: number) {}
 
@@ -1052,21 +1053,24 @@ export class DerivedCacheCheckpointState {
     return this.generation !== this.savedGeneration;
   }
 
-  markChanged(urgent = false): void {
+  markChanged(priority: boolean | 'limited' = false): void {
     this.generation += 1;
-    if (urgent) {
+    if (priority === true) {
       this.urgentGeneration = this.generation;
+    } else if (priority === 'limited') {
+      this.limitedGeneration = this.generation;
     }
   }
 
-  nextDelay(now: number, interval: number): number | null {
+  nextDelay(now: number, interval: number, limitedInterval: number): number | null {
     if (!this.dirty) {
       return null;
     }
     if (this.urgentGeneration > this.savedGeneration) {
       return 0;
     }
-    return Math.max(0, this.savedAt + interval - now);
+    const checkpointInterval = this.limitedGeneration > this.savedGeneration ? limitedInterval : interval;
+    return Math.min(checkpointInterval, Math.max(0, this.savedAt + checkpointInterval - now));
   }
 
   markSaved(at: number): void {
