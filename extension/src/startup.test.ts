@@ -39036,12 +39036,26 @@ test('a ledger save that a write holds writes the lists of its start while the i
       parserState: { ...emptyCodexUsageReducerState(), recentResponseUsage: [{ responseId: 'one', turnId: 'turn' }] },
     });
     const holding = ledgerRecord('holding.jsonl', 3, { complete: false, pendingBytes: long });
-    const progress = { identity: 'parent', recorded: [{}], offset: 1 } as unknown as ClaudeCostProgress;
+    const progress: ClaudeCostProgress = {
+      identity: 'parent',
+      dependencies: [],
+      child: 0,
+      offset: 1,
+      pending: '',
+      recorded: [{}],
+      estimated: [{}],
+      activeRecorded: [{}],
+      activeEstimated: [{}],
+      totals: {},
+      estimates: {},
+      blocked: [],
+      activeBlocked: [],
+    };
     const claude = ledgerRecord('claude.jsonl', 4, {
       parserKind: 'claude',
       parserState: { costState: { snapshots: [{ at: 1 }] } },
       costStateProgress: progress,
-      costStateSupplement: { identity: 'stale' } as never,
+      costStateSupplement: { identity: 'stale', lifetimeAllocations: [], datedAllocations: [] } as never,
     });
     const missing = ledgerRecord('missing.jsonl', 5, { missingAt: 1 });
     provider = ledgerSaveProvider(storage, gate, ['indexNextProjectSpendFile', 'finishProjectSpendIndex'], {
@@ -40060,6 +40074,12 @@ function costQueueHarness() {
     costStateIdentity(dependencies.map(costStateDependency));
   const dependencies = (name: string) => [name, ...tree[name]].map(record);
   const reads: string[] = [];
+  const supplement = (names: readonly SpendFileIndex[]) =>
+    ({
+      identity: identity(names),
+      lifetimeAllocations: [],
+      datedAllocations: [],
+    }) as unknown as claudeAccounting.ClaudeCostSupplement;
   vi.spyOn(ClaudeCostStateDependencyIndex.prototype, 'dependencies').mockImplementation((owner) => {
     reads.push(owner.sessionId);
     return dependencies(owner.sessionId);
@@ -40067,12 +40087,9 @@ function costQueueHarness() {
   vi.spyOn(claudeAccounting, 'reconcileClaudeCostState').mockImplementation((_capture, files) => ({
     complete: true,
     progress: {} as ClaudeCostProgress,
-    supplement: { identity: identity(files) } as claudeAccounting.ClaudeCostSupplement,
+    supplement: supplement(files),
   }));
-  for (const name of ['p1', 'g', 'u'])
-    record(name).costStateSupplement = {
-      identity: identity(dependencies(name)),
-    } as claudeAccounting.ClaudeCostSupplement;
+  for (const name of ['p1', 'g', 'u']) record(name).costStateSupplement = supplement(dependencies(name));
   const queue = new ClaudeCostStateQueue();
   return { queue, advance: () => queue.advance(files, sources, costQueueEffects), reads, key, record };
 }
@@ -40135,6 +40152,8 @@ test('Claude cost progress that a ledger save holds is copied once across two in
     sourcesChanged: (files: string[]) => promoted.push(files),
   };
   assert.equal(queue.advance(files, sources, effects), true);
+  // The queue leaves the owner out until its record changes.
+  files[0] = { ...files[0], size: files[0].size + 1 };
   assert.equal(queue.advance(files, sources, effects), true);
   assert.equal(fork.mock.calls.length, 1, 'the held progress was copied more than once');
   assert.notEqual(files[0].costStateProgress, progress, 'the record kept the held progress');

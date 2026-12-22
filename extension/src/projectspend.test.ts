@@ -17,6 +17,8 @@ import {
 } from './claudecoststate';
 import * as claudeAccounting from './claudecoststate';
 import { ClaudeCostStateQueue } from './claudecostqueue';
+import * as modelIdentity from './domain/model-identity';
+import { costModelIdentity, normalizeModelIdentity } from './domain/model-identity';
 import { claudeCostState } from './turnfixtures';
 import {
   ClaudeCostStateDependencyIndex,
@@ -8872,6 +8874,159 @@ describe('Claude background cost accounting', () => {
     assert.equal(tokens(corrected.dated), 1);
   });
 
+  test('a child compaction between parent snapshots saves no negative estimate', () => {
+    const lines = claudeCompactionTranscript(COMPACTION_ROW) as { subtype?: string; timestamp: string }[];
+    const buckets = indexCompactionSession(lines).record.lifetimeBuckets!;
+    const total = cli(
+      tokens(buckets),
+      tokens(buckets, 'output'),
+      tokens(buckets, 'cacheRead'),
+      tokens(buckets, 'cacheWrite5m') + tokens(buckets, 'cacheWrite1h'),
+    );
+    const boundary = lines.findIndex((line) => line.subtype === 'compact_boundary');
+    const between = clock(Date.parse(lines[boundary - 1].timestamp) + 1);
+    const after = clock(Date.parse(lines[boundary].timestamp) + 1000);
+    for (const profile of ['', 'us.anthropic.']) {
+      const state = claudeCostState({ [profile + COMPACTION_ROW.model]: total });
+      const child = [...lines.slice(0, boundary), state, ...lines.slice(boundary), state];
+      for (const parent of [
+        [between, state],
+        [between, state, after, state],
+      ]) {
+        const fixture = indexCompactionSession(parent, child);
+        const own = reconcileClaudeCostState(
+          (fixture.records[1].parserState as ClaudeUsageReducerState).costState!,
+          [fixture.records[1]],
+          createClaudeUsageLineReducer as never,
+        );
+        fixture.records[1] = { ...fixture.records[1], costStateProgress: own.progress };
+        fixture.records[1].costStateSupplement = own.supplement;
+        const result = replay(fixture);
+        // The validator is the one that older builds run.
+        assert.equal(validClaudeCostProgress(result.progress), true);
+        // The counters hold the recorded and estimated usage, so the parent adds nothing.
+        assert.deepEqual(result.supplement!.lifetime, []);
+
+        // An older build saves the negative estimate. The record loads, keeps its figures, and starts over.
+        const older = structuredClone(result.progress);
+        older.estimated[0] = { [COMPACTION_ROW.model]: { input: -1 } };
+        const storage = dir();
+        saveSpendLedger(storage, 'w', [{ ...fixture.records[0], costStateProgress: older }, fixture.records[1]]);
+        const [loaded] = loadSpendLedger(storage, 'w').files;
+        assert.ok(loaded, 'the saved ledger was rejected on load');
+        assert.deepEqual(loaded.costStateSupplement!.lifetime, []);
+        assert.equal(claudeAccounting.costStateNeedsReplacement(loaded), true);
+        assert.deepEqual(replay(fixture, {}, loaded.costStateProgress).supplement, result.supplement);
+      }
+    }
+  });
+
+  test('a repaired grandchild starts each ancestor over, also when the window closes between replacements', () => {
+    const lines = claudeCompactionTranscript(COMPACTION_ROW) as { subtype?: string; timestamp: string }[];
+    const buckets = indexCompactionSession(lines).record.lifetimeBuckets!;
+    const usage = (gap: number) =>
+      claudeCostState({
+        [COMPACTION_ROW.model]: cli(
+          tokens(buckets) + gap,
+          tokens(buckets, 'output'),
+          tokens(buckets, 'cacheRead'),
+          tokens(buckets, 'cacheWrite5m') + tokens(buckets, 'cacheWrite1h'),
+        ),
+      });
+    const boundary = lines.findIndex((line) => line.subtype === 'compact_boundary');
+    const between = clock(Date.parse(lines[boundary - 1].timestamp) + 1);
+    const after = clock(Date.parse(lines[boundary].timestamp) + 1000);
+    // The grandchild compacts between the two snapshots of the middle session. The top counter holds 50000 more.
+    const fixture = indexCompactionSession([after, usage(50_000)], [between, usage(0), after, usage(0)]);
+    const grandchildFile = path.join(path.dirname(fixture.file), 'grandchild.jsonl');
+    const grandchild = [...lines.slice(0, boundary), usage(0), ...lines.slice(boundary), usage(0)];
+    fs.writeFileSync(grandchildFile, grandchild.map((line) => JSON.stringify(line)).join('\n') + '\n');
+    const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) =>
+      createClaudeUsageLineReducer(state, { childTranscript: true });
+    const whole = { maxMilliseconds: Number.POSITIVE_INFINITY };
+    fixture.records.push(indexSpendFile(undefined, grandchildFile, 'w', claude, 1, whole).record);
+    fixture.sources[1].nativeParentFile = fixture.file;
+    fixture.sources.push({ sessionId: 's', file: grandchildFile, primary: false, nativeParentFile: fixture.childFile });
+    const lifetime = (files: SpendFileIndex[]) =>
+      sessionCostProjection(
+        sessionSpendPartsBySession(files, fixture.sources).s.map(({ bucket, role, scopeId }) => ({
+          ...bucket,
+          role,
+          scopeId,
+        })),
+      ).total;
+    const fresh = structuredClone(fixture.records);
+    drainCostQueue(fresh, fixture.sources);
+    const truth = lifetime(fresh);
+
+    // An older build adds a child's estimate without a floor, so its middle session saves a negative estimate. Its
+    // supplements then differ from the true ones by the grandchild's compaction, which the middle session holds and the
+    // top session lacks.
+    const older = structuredClone(fresh);
+    const taken = older[2].costStateSupplement!.datedAllocations.reduce((sum, item) => sum + item.usage.output!, 0);
+    assert.ok(taken > 0);
+    older[1].costStateProgress!.estimated[0] = { [COMPACTION_ROW.model]: { output: -taken } };
+    const shift = (record: SpendFileIndex, output: number) => {
+      const supplement = record.costStateSupplement!;
+      const extra = { ...supplement.lifetimeAllocations[0], at, model: COMPACTION_ROW.model, tier: null };
+      supplement.lifetimeAllocations = [...supplement.lifetimeAllocations, { ...extra, usage: { output } }];
+      supplement.lifetime = supplement.lifetimeAllocations.map(claudeAccounting.materializeCostAllocation);
+    };
+    shift(older[1], taken * 2);
+    const top = older[0].costStateSupplement!;
+    top.lifetimeAllocations = top.lifetimeAllocations.map((item) => ({
+      ...item,
+      usage: { ...item.usage, input: item.usage.input! - 20_000 },
+    }));
+    top.lifetime = top.lifetimeAllocations.map(claudeAccounting.materializeCostAllocation);
+
+    const storage = dir();
+    const reopen = (files: SpendFileIndex[]) => {
+      saveSpendLedger(storage, 'w', files);
+      const loaded = loadSpendLedger(storage, 'w').files;
+      assert.equal(loaded.length, 3, 'the saved ledger was rejected on load');
+      return loaded;
+    };
+    let files = reopen(older);
+    // Each turn is followed by a closed window.
+    for (let turns = 0; new ClaudeCostStateQueue().advance(files, fixture.sources, costQueueEffects); turns++) {
+      assert.ok(turns < 50, 'the queue never finishes');
+      files = reopen(files);
+      const shown = lifetime(files);
+      assert.ok(shown.partial || shown.dollars! >= truth.dollars! - 1e-9, `${shown.dollars} ${truth.dollars}`);
+    }
+    assert.equal(lifetime(files).dollars, truth.dollars);
+    assert.deepEqual(lifetime(files), truth);
+  });
+
+  test('a resumed progress with a profile name in its replay totals starts over', () => {
+    const profile = 'us.anthropic.' + model;
+    const request = (id: string, time: number) => {
+      const record = answer(id, time, 100, true);
+      record.message.model = profile;
+      return record;
+    };
+    const fixture = indexCompactionSession(
+      [clock(), snapshot(120)],
+      [request('first', at + 1000), request('second', at + 2000)],
+    );
+    // An older build reads the first request and stops. Its totals then hold the only profile name.
+    const older = [
+      vi.spyOn(modelIdentity, 'costModelIdentity').mockImplementation(normalizeModelIdentity),
+      vi.spyOn(modelIdentity, 'bedrockModelOf').mockReturnValue(null),
+    ];
+    const line = fs.readFileSync(fixture.childFile, 'utf8').indexOf('\n') + 1;
+    const stopped = replay(fixture, { maxBytes: line }).progress;
+    for (const spy of older) spy.mockRestore();
+    assert.deepEqual(Object.keys(stopped.totals), [profile]);
+    const storage = dir();
+    saveSpendLedger(storage, 'w', [{ ...fixture.records[0], costStateProgress: stopped }, fixture.records[1]]);
+    const [loaded] = loadSpendLedger(storage, 'w').files;
+    const resumed = replay(fixture, {}, loaded.costStateProgress);
+    assert.deepEqual(resumed.progress.blocked, []);
+    assert.deepEqual(resumed.supplement, replay(fixture).supplement);
+  });
+
   test('a same-day child cut excludes later usage and preserves signed revision timestamps', () => {
     const fixture = indexCompactionSession(
       [clock(at), snapshot(120), clock(at + 2000), snapshot(340)],
@@ -10222,4 +10377,332 @@ test('a ledger that an older build saves before it rebuilds keeps the cost of a 
   assert.equal(later.changed, false);
   saveSpendLedger(storage, 'w', [reread.record, later.record]);
   assert.deepEqual(loadSpendLedger(storage, 'w').files[1].lifetimeBuckets, lost.lifetimeBuckets);
+});
+
+// Indexes a session and reconciles its own cost-state counters, as the supplemental queue does.
+function reconciledBedrockSession(session: string) {
+  const file = path.join(dir(), 'bedrock.jsonl');
+  fs.writeFileSync(file, session);
+  const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+  const indexed = indexSpendFile(undefined, file, 'w', claude, 1).record;
+  const capture = (indexed.parserState as ClaudeUsageReducerState).costState!;
+  const result = reconcileClaudeCostState(capture, [indexed], claude as never);
+  assert.equal(result.complete, true);
+  return { ...indexed, costStateProgress: result.progress, costStateSupplement: result.supplement! };
+}
+
+const bedrockSession = () =>
+  fs.readFileSync(path.join(__dirname, '..', '..', 'test', 'fixtures', 'bedrock-tool-calls.jsonl'), 'utf8');
+
+test('a Bedrock session does not count its cost-state usage a second time', () => {
+  const record = reconciledBedrockSession(bedrockSession());
+  const { costStateSupplement: supplement, ...recorded } = record;
+  assert.deepEqual(familyFigures([record]), familyFigures([recorded]));
+  assert.deepEqual([supplement.lifetime, supplement.dated], [[], []]);
+});
+
+// The fixture's session with its counters spread over `keys`, and 1000 output tokens that no request records.
+function bedrockGapSession(keys: readonly string[]): string {
+  return bedrockSession()
+    .split('\n')
+    .map((line) => {
+      if (!line.startsWith('{"type":"cost-state"')) return line;
+      const state = JSON.parse(line) as { modelUsage: Record<string, Record<string, number>> };
+      const [counters] = Object.values(state.modelUsage);
+      state.modelUsage = Object.fromEntries(
+        keys.map((key, at) => [
+          key,
+          Object.fromEntries(
+            Object.entries(counters).map(([field, count]) => [
+              field,
+              Math.floor(count / keys.length) +
+                (at === 0 ? (count % keys.length) + (field === 'outputTokens' ? 1000 : 0) : 0),
+            ]),
+          ),
+        ]),
+      );
+      return JSON.stringify(state);
+    })
+    .join('\n');
+}
+
+test('a Bedrock cost-state gap takes the class of the profile that its key names', () => {
+  const cases: [string[], string | null, boolean][] = [
+    [['us.anthropic.claude-opus-5-5[1m]'], 'bedrock-regional', false],
+    [['us-gov.anthropic.claude-opus-5-5'], 'bedrock-govcloud', false],
+    [['global.anthropic.claude-opus-5-5'], null, false],
+    [['anthropic.claude-opus-5-5'], 'bedrock-regional', false],
+    [['claude-opus-5-5'], null, false],
+    [['us.anthropic.claude-opus-5-5-v1:0'], 'bedrock-regional', false],
+    [['arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-opus-5-5'], 'bedrock-regional', false],
+    [['us.anthropic.claude-opus-5-5', 'us.anthropic.claude-opus-5-5-20260101-v1:0'], 'bedrock-regional', false],
+    [['us.anthropic.claude-opus-5-5', 'eu.anthropic.claude-opus-5-5'], 'bedrock-regional', false],
+    // A gap across classes has no price.
+    [['us.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5'], null, true],
+  ];
+  for (const [keys, inferenceClass, incomplete] of cases) {
+    const { lifetime, dated } = reconciledBedrockSession(bedrockGapSession(keys)).costStateSupplement;
+    for (const buckets of [lifetime, dated])
+      assert.deepEqual(
+        buckets.map((bucket) => [
+          bucket.model,
+          bucket.inferenceClass,
+          bucket.incomplete,
+          bucket.usage.input,
+          bucket.usage.output,
+          bucket.usage.cacheRead,
+        ]),
+        [['claude-opus-5-5', inferenceClass, incomplete, 0, 1000, 0]],
+        keys.join(' '),
+      );
+  }
+});
+
+test('a saved Bedrock supplement keeps its class in a form that older builds accept', () => {
+  for (const profile of ['us', 'us-gov']) {
+    const record = reconciledBedrockSession(bedrockGapSession([`${profile}.anthropic.claude-opus-5-5`]));
+    const storage = dir();
+    saveSpendLedger(storage, 'w', [record]);
+    const text = fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8');
+    const saved = JSON.parse(text).files[0].costStateSupplement;
+    // An older build rebuilds these buckets from the allocations, without a class.
+    assert.deepEqual(saved.lifetime, JSON.parse(JSON.stringify(saved.lifetimeAllocations.map(plainAllocationBucket))));
+    const [loaded] = loadSpendLedger(storage, 'w').files;
+    assert.deepEqual(loaded.costStateSupplement, JSON.parse(JSON.stringify(record.costStateSupplement)));
+    // A loaded record has its own key order, so the two texts compare as values.
+    saveSpendLedger(storage, 'w', [loaded]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8')), JSON.parse(text));
+  }
+});
+
+const plainAllocationBucket = ({ bedrockClass: _class, ...allocation }: claudeAccounting.Allocation) =>
+  materializeCostAllocation(allocation);
+
+test('a Bedrock counter key matches the recorded model in each form, and other ids stay as before', () => {
+  const haiku = 'claude-haiku-4-5';
+  for (const [key, model] of [
+    ['us.anthropic.claude-haiku-4-5-20251001-v1:0', haiku],
+    ['anthropic.claude-haiku-4-5-v1:0', haiku],
+    ['arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0', haiku],
+    // An application inference profile names no model, and an id without a profile keeps its suffix.
+    ['arn:aws:bedrock:us-east-1:1:application-inference-profile/ab12', null],
+    ['claude-haiku-4-5-v1:0', null],
+  ] as const)
+    assert.equal(costModelIdentity(key), model ?? normalizeModelIdentity(key), key);
+});
+
+test('a Bedrock cost-state gap ignores a profile counter that did not grow', () => {
+  const session = bedrockGapSession(['us.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5']);
+  const line = session.split('\n').find((text) => text.startsWith('{"type":"cost-state"'))!;
+  const state = JSON.parse(line) as { modelUsage: Record<string, Record<string, number>> };
+  state.modelUsage['us.anthropic.claude-opus-5-5'].outputTokens += 500;
+  const { lifetime } = reconciledBedrockSession(`${session.trimEnd()}\n${JSON.stringify(state)}\n`).costStateSupplement;
+  assert.deepEqual(
+    lifetime.map((bucket) => [bucket.inferenceClass, bucket.incomplete, bucket.usage.output]),
+    [
+      [null, true, 1000],
+      ['bedrock-regional', false, 500],
+    ],
+  );
+});
+
+test('a Bedrock supplement never makes the saved ledger unreadable', () => {
+  const record = reconciledBedrockSession(bedrockGapSession(['us.anthropic.claude-opus-5-5']));
+  const storage = dir();
+  const reload = (changed: SpendFileIndex) => {
+    saveSpendLedger(storage, 'w', [changed]);
+    const [loaded] = loadSpendLedger(storage, 'w').files;
+    assert.ok(loaded, 'the saved ledger was rejected on load');
+    return loaded.costStateSupplement!;
+  };
+  // A class from a later build has no price here.
+  const later = structuredClone(record);
+  for (const item of later.costStateSupplement.lifetimeAllocations) item.bedrockClass = 'bedrock-new' as never;
+  later.costStateSupplement.lifetime = later.costStateSupplement.lifetimeAllocations.map(plainAllocationBucket);
+  assert.equal(reload(later).lifetime[0].incomplete, true);
+  // A counter key with the name of the record's field stays a counter.
+  const named = structuredClone(record);
+  const capture = (named.parserState as ClaudeUsageReducerState).costState!;
+  capture.snapshots[0].models.costStateSupplement = { output: 1 };
+  assert.ok(reload(named).lifetime.length);
+  // Two counters whose sum passes the safe integer limit.
+  const huge = bedrockGapSession(['us.anthropic.claude-opus-5-5', 'eu.anthropic.claude-opus-5-5']).replace(
+    /"outputTokens":\d+/g,
+    `"outputTokens":${Number.MAX_SAFE_INTEGER}`,
+  );
+  reload(reconciledBedrockSession(huge));
+});
+
+// A parent and its native child, each with its own cost-state counters. The `gaps` are output tokens that no request
+// records, and the parent's counter also holds all of the child's usage.
+function bedrockFamily(parentGap: number, childGap: number) {
+  const folder = dir();
+  const session = (gap: number, requests: number) =>
+    bedrockSession()
+      .split('\n')
+      .map((line) => {
+        if (!line.startsWith('{"type":"cost-state"')) return line;
+        const state = JSON.parse(line) as { modelUsage: Record<string, Record<string, number>> };
+        for (const counters of Object.values(state.modelUsage)) {
+          for (const field of Object.keys(counters)) counters[field] *= requests;
+          counters.outputTokens += gap;
+        }
+        return JSON.stringify(state);
+      })
+      .join('\n');
+  const parent = path.join(folder, 'parent.jsonl');
+  const child = path.join(folder, 'child.jsonl');
+  fs.writeFileSync(parent, session(parentGap + childGap, 2));
+  fs.writeFileSync(child, session(childGap, 1).replaceAll('msg_bdrk_', 'msg_bdrk_child'));
+  const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+  const sources: SessionSpendSource[] = [
+    { sessionId: 's', file: parent, primary: true },
+    { sessionId: 's', file: child, primary: false, nativeParentFile: parent },
+  ];
+  const files = sources.map((source) => indexSpendFile(undefined, source.file, 'w', claude, 1).record);
+  return { sources, files };
+}
+
+// Runs the supplemental queue until it has no work, and returns its number of turns.
+function drainCostQueue(files: SpendFileIndex[], sources: SessionSpendSource[], queue = new ClaudeCostStateQueue()) {
+  let turns = 0;
+  while (turns < 50 && queue.advance(files, sources, costQueueEffects)) turns++;
+  assert.ok(turns < 50, 'the queue never finishes');
+  return turns;
+}
+
+const familyFigures = (files: SpendFileIndex[]) =>
+  prepareProjectSpendView(files, publicProjectSpendPrice, { now: stamp('2026-09-24T12:00:00Z') }).windows.map(
+    (window) => window.display,
+  );
+
+test('an update keeps a doubled Bedrock figure until the queue replaces it with the true one', () => {
+  for (const [parentGap, childGap] of [
+    [2000, 1000],
+    [3000, 5000],
+  ]) {
+    const { sources, files } = bedrockFamily(parentGap, childGap);
+    const fresh = structuredClone(files);
+    drainCostQueue(fresh, sources);
+    // An older build compares each counter key with its profile prefix.
+    const older = [
+      vi.spyOn(modelIdentity, 'costModelIdentity').mockImplementation(normalizeModelIdentity),
+      vi.spyOn(modelIdentity, 'bedrockModelOf').mockReturnValue(null),
+    ];
+    drainCostQueue(files, sources);
+    const doubled = familyFigures(files);
+    const storage = dir();
+    saveSpendLedger(storage, 'w', files);
+    for (const spy of older) spy.mockRestore();
+    assert.ok(doubled[0].startsWith('At least'), doubled[0]);
+
+    const loaded = loadSpendLedger(storage, 'w').files;
+    assert.deepEqual(familyFigures(loaded), doubled);
+    const truth = familyFigures(fresh);
+    // The parent waits for its child, whose saved totals are not replaced yet.
+    const [parent] = loaded;
+    const capture = (parent.parserState as ClaudeUsageReducerState).costState!;
+    const early = reconcileClaudeCostState(
+      capture,
+      loaded,
+      (state) => createClaudeUsageLineReducer(state as ClaudeUsageReducerState | undefined),
+      parent.costStateProgress && structuredClone(parent.costStateProgress),
+    );
+    assert.equal(early.complete, false);
+    const dollars = (display: string) => Number(display.slice(display.indexOf('$') + 1));
+    const queue = new ClaudeCostStateQueue();
+    for (let turns = 0; turns < 50 && queue.advance(loaded, sources, costQueueEffects); turns++) {
+      const [shown] = familyFigures(loaded);
+      assert.ok(shown.startsWith('At least') || dollars(shown) >= dollars(truth[0]), shown);
+    }
+    assert.deepEqual(familyFigures(loaded), truth, `${parentGap} ${childGap}`);
+    assert.equal(drainCostQueue(loaded, sources), 0);
+  }
+});
+
+test('the cost-state queue leaves an owner whose file differs from its record until a record changes', () => {
+  for (const changed of [0, 1]) {
+    const { sources, files } = bedrockFamily(2000, 1000);
+    // The history limit skips the source, so its record stays as it is.
+    fs.utimesSync(sources[changed].file, new Date(1), new Date(1));
+    const queue = new ClaudeCostStateQueue();
+    assert.ok(drainCostQueue(files, sources, queue) <= 3);
+    assert.equal(drainCostQueue(files, sources, queue), 0);
+    // A later pass does not try a file that differs from its record.
+    queue.reset();
+    assert.equal(drainCostQueue(files, sources, queue), 0);
+    const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+    files[changed] = indexSpendFile(files[changed], sources[changed].file, 'w', claude, 2).record;
+    // The host resets the queue when the index changes a record.
+    queue.reset();
+    drainCostQueue(files, sources, queue);
+    assert.ok(files[0].costStateSupplement);
+    // Another workspace offers none of these records.
+    fs.utimesSync(sources[changed].file, new Date(2), new Date(2));
+    delete files[0].costStateSupplement;
+    queue.reset();
+    drainCostQueue(files, sources, queue);
+    queue.reset();
+    assert.equal(drainCostQueue(files, sources, queue), 0);
+    // An empty offer forgets the owner, so the same record is tried again.
+    queue.reset();
+    drainCostQueue([], [], queue);
+    queue.reset();
+    assert.ok(drainCostQueue(files, sources, queue) > 0);
+  }
+});
+
+const withoutSupplement = (record: SpendFileIndex): SpendFileIndex => {
+  const bare = { ...record };
+  delete bare.costStateSupplement;
+  return bare;
+};
+
+test('the cost-state queue tries a file that fails to open again in later passes, a limited number of times', () => {
+  const { sources, files } = bedrockFamily(2000, 1000);
+  const fresh = structuredClone(files);
+  drainCostQueue(fresh, sources);
+  const truth = familyFigures(fresh);
+  const older = [
+    vi.spyOn(modelIdentity, 'costModelIdentity').mockImplementation(normalizeModelIdentity),
+    vi.spyOn(modelIdentity, 'bedrockModelOf').mockReturnValue(null),
+  ];
+  drainCostQueue(files, sources);
+  for (const spy of older) spy.mockRestore();
+  const dollars = (display: string) => Number(display.slice(display.indexOf('$') + 1));
+  const open = fs.openSync;
+  let failures = 0;
+  let opens = 0;
+  const spy = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+    if (String(file).endsWith('child.jsonl') && (opens++, failures-- > 0)) throw new Error('EBUSY');
+    return open(file, flags, mode);
+  });
+  try {
+    // A saved double count and a record with no supplement yet both recover in the next pass.
+    for (const records of [structuredClone(files), files.map(withoutSupplement)]) {
+      const queue = new ClaudeCostStateQueue();
+      failures = 1;
+      for (let turns = 0; turns < 50 && queue.advance(records, sources, costQueueEffects); turns++) {
+        const [shown] = familyFigures(records);
+        if (records[0].costStateSupplement)
+          assert.ok(shown.startsWith('At least') || dollars(shown) >= dollars(truth[0]), shown);
+      }
+      assert.notDeepEqual(familyFigures(records), truth);
+      queue.reset();
+      drainCostQueue(records, sources, queue);
+      assert.deepEqual(familyFigures(records), truth);
+    }
+    const [, child] = structuredClone(files);
+    const records = [files[0], child].map(withoutSupplement);
+    const queue = new ClaudeCostStateQueue();
+    failures = Infinity;
+    opens = 0;
+    for (let pass = 0; pass < 10; pass++) {
+      queue.reset();
+      drainCostQueue(records, sources, queue);
+    }
+    assert.equal(opens, 4);
+  } finally {
+    spy.mockRestore();
+  }
 });

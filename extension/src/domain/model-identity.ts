@@ -42,7 +42,29 @@ export function sameModelIdentity(a: string | null | undefined, b: string | null
 }
 
 // A deployment suffix that sameModelIdentity keeps, such as Bedrock's `-v1:0` or Vertex's `@20250805`.
-const DEPLOYMENT_SUFFIX = /^(?:-v\d+(?::\d+)?|@[\w-]+)$/;
+const BEDROCK_VERSION = '-v\\d+(?::\\d+)?';
+const DEPLOYMENT_SUFFIX = new RegExp(`^(?:${BEDROCK_VERSION}|@[\\w-]+)$`);
+const BEDROCK_VERSION_TAIL = new RegExp(`${BEDROCK_VERSION}$`);
+
+// The part of a Bedrock ARN before the id that it holds.
+const BEDROCK_ARN = /^arn:aws[a-z-]*:bedrock:[^/]*\//;
+
+// The profile and the model that a Bedrock id names, from the id or from an ARN that holds it. The model has the form
+// in which a Bedrock session records its requests. Null for any other id, and for an ARN that holds no model name.
+export function bedrockModelOf(id: string): { profile: string; model: string } | null {
+  const bare = id.toLowerCase().replace(WINDOW_SUFFIX, '').trim().replace(BEDROCK_ARN, '');
+  const prefix = BEDROCK_PREFIX.exec(bare)?.[0];
+  if (!prefix) return null;
+  return {
+    profile: prefix.slice(0, -'anthropic.'.length),
+    model: normalizeModelIdentity(bare.slice(prefix.length).replace(BEDROCK_VERSION_TAIL, '')),
+  };
+}
+
+// The identity under which cost-state counters and recorded requests compare.
+export function costModelIdentity(id: string): string {
+  return bedrockModelOf(id)?.model ?? normalizeModelIdentity(id);
+}
 
 // Whether `resolved` names the model `id` names with a deployment suffix after it.
 export function namesDeploymentOf(resolved: string | null | undefined, id: string | null | undefined): boolean {

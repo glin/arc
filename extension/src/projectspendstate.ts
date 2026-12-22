@@ -3,10 +3,14 @@ import { CODEX_USAGE_ASSOCIATION_LIMIT, type CodexUsageReducerState } from './co
 import {
   costStateIdentity,
   validClaudeCostCapture,
+  restartedCostProgress,
   validClaudeCostProgress,
   validCostStateDependencies,
   validCostStateAllocations,
   validCostStateMaterialization,
+  loadedCostSupplement,
+  storedCostSupplement,
+  hasClass,
   type ClaudeCostSupplement,
 } from './claudecoststate';
 import { validClaudeRepeatedState } from './clauderepeated';
@@ -1444,15 +1448,15 @@ function spendRecord(
   }
   const breakdown = parseSpendBreakdown(value);
   if (!breakdown) return null;
+  const costStateProgress = restartedCostProgress(value.costStateProgress) ?? value.costStateProgress;
   if (
-    value.costStateProgress !== undefined &&
-    (!validClaudeCostProgress(value.costStateProgress) ||
-      !validBase64(value.costStateProgress.pending) ||
-      Buffer.from(value.costStateProgress.pending, 'base64').length > value.costStateProgress.offset ||
-      (value.costStateProgress.child < value.costStateProgress.dependencies.length &&
-        value.costStateProgress.offset > value.costStateProgress.dependencies[value.costStateProgress.child].size) ||
-      (value.costStateProgress.reducer !== undefined &&
-        !claudeState(value.costStateProgress.reducer, Number.POSITIVE_INFINITY)))
+    costStateProgress !== undefined &&
+    (!validClaudeCostProgress(costStateProgress) ||
+      !validBase64(costStateProgress.pending) ||
+      Buffer.from(costStateProgress.pending, 'base64').length > costStateProgress.offset ||
+      (costStateProgress.child < costStateProgress.dependencies.length &&
+        costStateProgress.offset > costStateProgress.dependencies[costStateProgress.child].size) ||
+      (costStateProgress.reducer !== undefined && !claudeState(costStateProgress.reducer, Number.POSITIVE_INFINITY)))
   )
     return null;
   let parsedCostSupplement: ClaudeCostSupplement | undefined;
@@ -1487,6 +1491,7 @@ function spendRecord(
       datedAllocations: supplement.datedAllocations,
     };
     if (!validCostStateMaterialization(parsedCostSupplement)) return null;
+    parsedCostSupplement = loadedCostSupplement(parsedCostSupplement);
   }
   const expiry =
     value.cacheExpiry === undefined || value.cacheExpiry === null
@@ -1536,7 +1541,7 @@ function spendRecord(
   }
   const parserKind = value.parserKind;
   // An older build saves a newer record without its parser state and under its newer generation. Such a record takes a
-  // generation that no parser has. The index reads a source that it offers again.
+  // generation that no parser has. The index reads that source again unless the history limit skips it.
   const parserCurrent = currentParser(parserKind, value.parserGeneration);
   const stateLost = parserKind !== undefined && value.parserState === undefined && parserCurrent;
   const current = !stateLost && parserCurrent;
@@ -1558,7 +1563,7 @@ function spendRecord(
     trailing: value.trailing,
     ...(value.trailingBytes === undefined ? {} : { trailingBytes: value.trailingBytes }),
     ...breakdown,
-    ...(value.costStateProgress === undefined ? {} : { costStateProgress: value.costStateProgress }),
+    ...(costStateProgress === undefined ? {} : { costStateProgress }),
     ...(parsedCostSupplement === undefined ? {} : { costStateSupplement: parsedCostSupplement }),
     ...(value.turnCount === undefined ? {} : { turnCount: value.turnCount }),
     ...(value.compactionCount === undefined ? {} : { compactionCount: value.compactionCount }),
@@ -1591,9 +1596,14 @@ const STORED_GOVCLOUD_BASIS = 'bedrock-govcloud';
 
 // The JSON text of one ledger record in the form that older builds accept.
 export function storedSpendText(record: SpendFileIndex): string {
-  const text = JSON.stringify(record);
+  const supplement = record.costStateSupplement;
+  const stored =
+    supplement && [...supplement.lifetimeAllocations, ...supplement.datedAllocations].some(hasClass)
+      ? { ...record, costStateSupplement: storedCostSupplement(supplement) }
+      : record;
+  const text = JSON.stringify(stored);
   if (!text.includes('"inferenceClass":"bedrock-govcloud"')) return text;
-  return JSON.stringify(record, (_key, value) =>
+  return JSON.stringify(stored, (_key, value) =>
     value?.inferenceClass === 'bedrock-govcloud'
       ? { ...value, inferenceClass: 'bedrock-regional', reportedCostBasis: STORED_GOVCLOUD_BASIS }
       : value,
@@ -1616,8 +1626,8 @@ function restoreGovcloudClass(value: unknown): void {
 export function restoreSavedSpend(ledger: unknown, json: string): void {
   if (json.includes(`"reportedCostBasis":"${STORED_GOVCLOUD_BASIS}"`)) restoreGovcloudClass(ledger);
   if (!record(ledger) || !holdsBareBedrockBasis(json)) return;
-  // A record with a bare Bedrock basis takes a generation that no parser has. The index reads a source that it offers
-  // again. Until then the record keeps its totals, without its supplemental usage.
+  // A record with a bare Bedrock basis takes a generation that no parser has. The index reads that source again unless
+  // the history limit skips it. Until then the record keeps its totals, without its supplemental usage.
   for (const list of [ledger.files, ledger.displayFiles, ledger.completeFiles])
     if (Array.isArray(list))
       for (const item of list)

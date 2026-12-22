@@ -2,7 +2,7 @@ import { revisionOf } from './filerevision';
 import fs from 'node:fs';
 import { meterRead } from './readmeter';
 import { createHash } from 'node:crypto';
-import { normalizeModelIdentity } from './domain/model-identity';
+import { bedrockModelOf, costModelIdentity, normalizeModelIdentity } from './domain/model-identity';
 import { BACKGROUND_SCAN_BYTES, BACKGROUND_SCAN_MILLISECONDS, retainedParserPayloadScan } from './parserstate';
 import { insideClaudeRepeated } from './clauderepeated';
 import { hasRequestContextPricing } from './pricing';
@@ -109,6 +109,8 @@ export interface ClaudeCostProgress {
   activeTierRequests?: TierRequests;
   resourceBytes?: number;
   reason?: string;
+  // Set while a reconciliation replaces totals that an earlier build saved.
+  replaces?: true;
 }
 
 const copy = <T>(value: T): T => structuredClone(value);
@@ -310,6 +312,18 @@ export interface Allocation {
   model: string;
   tier: '5m' | '1h' | null;
   usage: CostStateCounters;
+  // The class of the Bedrock profile that the counter key names.
+  bedrockClass?: 'bedrock-regional' | 'bedrock-govcloud';
+  // The usage has no price. The gap spans counter keys of different classes, or a descendant's saved totals wait for a
+  // replacement.
+  mixedProfiles?: true;
+}
+// The class of this profile, in any letter case. `claudeBedrockInferenceClass` in `transcript.ts` checks the start of the
+// model attachment's profile id with case, so it differs for an ARN and for a prefix with capital letters.
+function keyClass(key: string): Allocation['bedrockClass'] {
+  const profile = bedrockModelOf(key)?.profile;
+  if (profile === undefined || profile === 'global.') return undefined;
+  return profile === 'us-gov.' ? 'bedrock-govcloud' : 'bedrock-regional';
 }
 function allocations(
   capture: ClaudeCostCapture,
@@ -322,27 +336,41 @@ function allocations(
   const result: Allocation[] = [];
   const previous: Totals = {};
   const lineage = capture.snapshots[0]?.startTime;
+  const identities = new Map<string, string>();
+  const byModel = <T>(values: Readonly<Record<string, T>> | undefined) => {
+    const grouped = new Map<string, [string, T][]>();
+    for (const [key, value] of Object.entries(values ?? {})) {
+      let model = identities.get(key);
+      if (model === undefined) identities.set(key, (model = costModelIdentity(key)));
+      const entries = grouped.get(model);
+      if (entries) entries.push([key, value]);
+      else grouped.set(model, [[key, value]]);
+    }
+    return grouped;
+  };
   for (let cut = 0; cut < capture.snapshots.length; cut++) {
     const snapshot = capture.snapshots[cut];
     if (snapshot.startTime !== lineage) break;
-    const aliases = new Map<string, string[]>();
-    for (const raw of Object.keys(snapshot.models)) {
-      const model = normalizeModelIdentity(raw);
-      aliases.set(model, [...(aliases.get(model) ?? []), raw]);
-    }
-    for (const [model, raw] of aliases) {
-      if (blocked.has(model) || raw.length !== 1) continue;
+    const ownRecorded = byModel(snapshot.recorded);
+    const childRecorded = byModel(recorded[cut]);
+    const ownEstimated = byModel(snapshot.estimated);
+    const childEstimated = byModel(estimated[cut]);
+    const ownEvidence = byModel(snapshot.tierEvidence);
+    const childEvidence = byModel(tiers[cut]);
+    const ownTiers = byModel(snapshot.tiers);
+    // Keys of one model under different profiles add up.
+    for (const [model, entries] of byModel(snapshot.models)) {
+      if (blocked.has(model)) continue;
       const usage: CostStateCounters = {};
       for (const field of FIELDS) {
-        const cli = snapshot.models[raw[0]][field];
-        const basis = (snapshot.recorded[model]?.[field] ?? 0) + (recorded[cut]?.[model]?.[field] ?? 0);
-        if (cli === undefined || basis > cli) continue;
-        const gap = Math.max(
-          0,
-          cli -
-            basis -
-            (lifetime ? (snapshot.estimated[model]?.[field] ?? 0) + (estimated[cut]?.[model]?.[field] ?? 0) : 0),
-        );
+        const counts = entries.flatMap(([, value]) => value[field] ?? []);
+        const cli = counts.length ? counts.reduce((sum, count) => sum + count, 0) : undefined;
+        const total = (totals: Map<string, [string, CostStateCounters][]>) =>
+          totals.get(model)?.reduce((sum, [, item]) => sum + (item[field] ?? 0), 0) ?? 0;
+        const basis = total(ownRecorded) + total(childRecorded);
+        // A saved count past the safe integer limit would reject the whole ledger.
+        if (cli === undefined || !Number.isSafeInteger(cli) || basis > cli) continue;
+        const gap = Math.max(0, cli - basis - (lifetime ? total(ownEstimated) + total(childEstimated) : 0));
         const delta = gap - (previous[model]?.[field] ?? 0);
         if (delta > 0) usage[field] = delta;
         else if (delta < 0) {
@@ -357,14 +385,30 @@ function allocations(
         }
         (previous[model] ??= {})[field] = gap;
       }
-      const ownTier = snapshot.tierEvidence?.[model];
-      const childTier = tiers[cut]?.[model];
-      const latest = childTier ? combineTier(ownTier, childTier) : ownTier;
-      result.push({ at: snapshot.at, model, tier: latest ? latest.tier : (snapshot.tiers[model] ?? '5m'), usage });
+      const evidence = [...(ownEvidence.get(model) ?? []), ...(childEvidence.get(model) ?? [])];
+      const latest = evidence.reduce<TierEvidence | undefined>((held, [, item]) => combineTier(held, item), undefined);
+      const tier = latest ? latest.tier : (ownTiers.get(model)?.[0][1] ?? '5m');
+      // A counter that did not grow took no part in a new gap.
+      const before = capture.snapshots[cut - 1]?.models;
+      const grown = entries.filter(([key, value]) =>
+        FIELDS.some((field) => (value[field] ?? 0) > (before?.[key]?.[field] ?? 0)),
+      );
+      const classes = new Set((grown.length ? grown : entries).map(([key]) => keyClass(key)));
+      const [bedrockClass] = classes;
+      result.push({
+        at: snapshot.at,
+        model,
+        tier,
+        usage,
+        ...(classes.size > 1 ? { mixedProfiles: true as const } : bedrockClass ? { bedrockClass } : {}),
+      });
     }
   }
   return result.filter((item) => FIELDS.some((field) => (item.usage[field] ?? 0) > 0));
 }
+// A later build can save a class that this one does not know. Its usage then has no price.
+const knownClass = ({ bedrockClass }: Allocation) =>
+  bedrockClass === undefined || bedrockClass === 'bedrock-regional' || bedrockClass === 'bedrock-govcloud';
 export function materializeCostAllocation(item: Allocation): ProjectUsageBucket {
   const date = new Date(item.at ?? 0);
   const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -376,13 +420,17 @@ export function materializeCostAllocation(item: Allocation): ProjectUsageBucket 
     contextWindow: null,
     contextBand: null,
     billingClass: 'unknown',
-    inferenceClass: null,
+    inferenceClass: knownClass(item) ? (item.bedrockClass ?? null) : null,
     serviceTier: null,
     reportedCost: null,
     usageOrigin: 'claude-cost-state',
     requestCountExact: false,
     requests: 0,
-    incomplete: hasRequestContextPricing(item.model, null) || (item.tier === null && (item.usage.cacheWrite ?? 0) > 0),
+    incomplete:
+      item.mixedProfiles === true ||
+      !knownClass(item) ||
+      hasRequestContextPricing(item.model, null) ||
+      (item.tier === null && (item.usage.cacheWrite ?? 0) > 0),
     usage: {
       requests: 0,
       input: item.usage.input ?? 0,
@@ -399,7 +447,7 @@ function materialize(values: readonly Allocation[], dated: boolean): ProjectUsag
   const buckets = values.filter((item) => !dated || item.at !== null).map(materializeCostAllocation);
   const grouped = new Map<string, ProjectUsageBucket>();
   for (const bucket of buckets) {
-    const key = JSON.stringify([bucket.localDate, bucket.model, bucket.incomplete]);
+    const key = JSON.stringify([bucket.localDate, bucket.model, bucket.inferenceClass, bucket.incomplete]);
     const previous = grouped.get(key);
     if (!previous) grouped.set(key, bucket);
     else
@@ -407,6 +455,111 @@ function materialize(values: readonly Allocation[], dated: boolean): ProjectUsag
         previous.usage[field] += bucket.usage[field];
   }
   return [...grouped.values()];
+}
+const withoutProfile = ({ bedrockClass: _class, mixedProfiles: _mixed, ...allocation }: Allocation): Allocation =>
+  allocation;
+// The saved form of a supplement. An older build rebuilds its buckets from the allocations and rejects the whole ledger
+// when they differ, so the saved buckets hold no class. The allocations keep it, and a load restores the buckets.
+export function storedCostSupplement(supplement: ClaudeCostSupplement): ClaudeCostSupplement {
+  return {
+    ...supplement,
+    lifetime: materialize(supplement.lifetimeAllocations.map(withoutProfile), false),
+    dated: materialize(supplement.datedAllocations.map(withoutProfile), true),
+  };
+}
+// The supplement that a saved one holds.
+export function loadedCostSupplement(saved: ClaudeCostSupplement): ClaudeCostSupplement {
+  if (![...saved.lifetimeAllocations, ...saved.datedAllocations].some(hasClass)) return saved;
+  return {
+    ...saved,
+    lifetime: materialize(saved.lifetimeAllocations, false),
+    dated: materialize(saved.datedAllocations, true),
+  };
+}
+export const hasClass = (item: Allocation): boolean => !!(item.bedrockClass || item.mixedProfiles);
+
+const namesProfile = (model: string) => bedrockModelOf(model) !== null;
+// This build writes no profile name, so an object that holds none stays that way.
+const withoutProfileNames = new WeakSet();
+function holdsProfileName(value: object, scan: () => boolean): boolean {
+  if (withoutProfileNames.has(value)) return false;
+  const found = scan();
+  if (!found) withoutProfileNames.add(value);
+  return found;
+}
+// Saved totals under a Bedrock name come from a build that compared counter keys with their profile prefix.
+function scanProgress(progress: ClaudeCostProgress): boolean {
+  const totals = [
+    progress.recorded,
+    progress.estimated,
+    progress.activeRecorded,
+    progress.activeEstimated,
+    [progress.totals, progress.estimates],
+  ];
+  // The tier maps are not here. This build also keys them by the recorded name, and groups those keys when it reads them.
+  return (
+    totals.some((cuts) => cuts.some((cut) => Object.keys(cut).some(namesProfile))) ||
+    progress.blocked.some(namesProfile) ||
+    progress.activeBlocked.some(namesProfile)
+  );
+}
+// Only a finished progress is remembered as clean, because a later slice can add totals to an unfinished one.
+const staleProgress = (progress: ClaudeCostProgress): boolean =>
+  progress.child === progress.dependencies.length
+    ? holdsProfileName(progress, () => scanProgress(progress))
+    : scanProgress(progress);
+// Whether the supplemental queue must replace what a record holds. The record keeps its figures until then.
+export function costStateNeedsReplacement(
+  record: Pick<SpendFileIndex, 'costStateSupplement' | 'costStateProgress'>,
+): boolean {
+  const { costStateSupplement: supplement, costStateProgress: progress } = record;
+  return (
+    !!(
+      supplement &&
+      holdsProfileName(supplement, () =>
+        [...supplement.lifetimeAllocations, ...supplement.datedAllocations].some((item) => namesProfile(item.model)),
+      )
+    ) || !!(progress && (staleProgress(progress) || (supplement && progress.replaces)))
+  );
+}
+// A record that subtracted the old totals of a descendant in `replaced` starts over, also when its identity still
+// matches. Its supplement has no price until then, because that subtraction can leave it too low.
+export function restartedCostAncestor(record: SpendFileIndex, replaced: ReadonlySet<string>): SpendFileIndex {
+  const { costStateSupplement: supplement, costStateProgress: progress } = record;
+  const saved = progress ?? supplement;
+  if (!saved || progress?.reason || !saved.dependencies.some((item, at) => at > 0 && replaced.has(item.file)))
+    return record;
+  const snapshots = (record.parserState as { costState?: ClaudeCostCapture } | undefined)?.costState?.snapshots.length;
+  const restart = !progress?.replaces;
+  const priced =
+    supplement &&
+    [...supplement.lifetimeAllocations, ...supplement.datedAllocations].some((item) => !item.mixedProfiles);
+  if (!snapshots || (!restart && !priced)) return record;
+  const unpriced = (items: Allocation[]) => items.map((item) => ({ ...item, mixedProfiles: true as const }));
+  const lifetimeAllocations = priced ? unpriced(supplement.lifetimeAllocations) : [];
+  const datedAllocations = priced ? unpriced(supplement.datedAllocations) : [];
+  return {
+    ...record,
+    ...(restart
+      ? {
+          costStateProgress: {
+            ...freshProgress(saved.identity, saved.dependencies, snapshots),
+            replaces: true as const,
+          },
+        }
+      : {}),
+    ...(priced
+      ? {
+          costStateSupplement: {
+            ...supplement,
+            lifetimeAllocations,
+            datedAllocations,
+            lifetime: materialize(lifetimeAllocations, false),
+            dated: materialize(datedAllocations, true),
+          },
+        }
+      : {}),
+  };
 }
 export function deriveClaudeCostSupplement(
   capture: ClaudeCostCapture,
@@ -416,13 +569,14 @@ export function deriveClaudeCostSupplement(
     const seen = new Set<string>();
     for (const raw of Object.keys(snapshot.models)) {
       const model = normalizeModelIdentity(raw);
-      if (seen.has(model) && !progress.blocked.includes(model)) progress.blocked.push(model);
+      const held = costModelIdentity(raw);
+      if (seen.has(model) && !progress.blocked.includes(held)) progress.blocked.push(held);
       seen.add(model);
     }
   }
   if (progress.dependencies.length > 1 && capture.snapshots.some((snapshot) => snapshot.at === null)) {
     for (const model of new Set(
-      capture.snapshots.flatMap((snapshot) => Object.keys(snapshot.models).map(normalizeModelIdentity)),
+      capture.snapshots.flatMap((snapshot) => Object.keys(snapshot.models).map(costModelIdentity)),
     ))
       if (!progress.blocked.includes(model)) progress.blocked.push(model);
   }
@@ -473,7 +627,7 @@ function publishedTotals(file: SpendFileIndex, estimated: boolean): Totals {
       !!bucket.compactionEstimate !== estimated
     )
       continue;
-    add(totals, normalizeModelIdentity(bucket.model), counters(bucket.usage));
+    add(totals, costModelIdentity(bucket.model), counters(bucket.usage));
   }
   return totals;
 }
@@ -494,38 +648,56 @@ export function forkClaudeCostProgress(progress: ClaudeCostProgress): ClaudeCost
   return fork;
 }
 
+function freshProgress(identity: string, dependencies: CostStateDependency[], snapshots: number): ClaudeCostProgress {
+  const cuts = () => Array.from({ length: snapshots }, () => ({}));
+  return {
+    identity,
+    dependencies,
+    child: 1,
+    offset: 0,
+    pending: '',
+    recorded: cuts(),
+    estimated: cuts(),
+    activeRecorded: cuts(),
+    activeEstimated: cuts(),
+    totals: {},
+    estimates: {},
+    blocked: [],
+    activeBlocked: [],
+    tiers: cuts(),
+    activeTiers: cuts(),
+  };
+}
+
 export function reconcileClaudeCostState(
   capture: ClaudeCostCapture,
   dependencies: readonly SpendFileIndex[],
   factory: (state: unknown) => UsageLineReducer,
   restored?: ClaudeCostProgress,
   budget: SpendIndexBudget & { maxWorkingSetBytes?: number } = {},
-): { progress: ClaudeCostProgress; supplement?: ClaudeCostSupplement; complete: boolean; invalidated?: boolean } {
+): {
+  progress: ClaudeCostProgress;
+  supplement?: ClaudeCostSupplement;
+  complete: boolean;
+  invalidated?: boolean;
+  // A read threw, so a later try on the same records can succeed.
+  failed?: boolean;
+} {
   const clock = budget.now ?? Date.now;
   const records = new Map(dependencies.map((file) => [file.file, file]));
   const deadline = clock() + (budget.maxMilliseconds ?? BACKGROUND_SCAN_MILLISECONDS);
   let remaining = budget.maxBytes ?? BACKGROUND_SCAN_BYTES;
   const frozen = dependencies.map(costStateDependency);
   const identity = costStateIdentity(frozen);
+  const current = restored?.identity === identity && restored.recorded.length === capture.snapshots.length;
+  const stale = current && staleProgress(restored);
   const progress: ClaudeCostProgress =
-    restored?.identity === identity && restored.recorded.length === capture.snapshots.length
+    current && !stale
       ? restored
       : {
-          identity,
-          dependencies: frozen,
-          child: 1,
-          offset: 0,
-          pending: '',
-          recorded: capture.snapshots.map(() => ({})),
-          estimated: capture.snapshots.map(() => ({})),
-          activeRecorded: capture.snapshots.map(() => ({})),
-          activeEstimated: capture.snapshots.map(() => ({})),
-          totals: {},
-          estimates: {},
-          blocked: [],
-          activeBlocked: [],
-          tiers: capture.snapshots.map(() => ({})),
-          activeTiers: capture.snapshots.map(() => ({})),
+          ...freshProgress(identity, frozen, capture.snapshots.length),
+          // The record's supplement stays until the reconciliation that starts over publishes.
+          ...(stale ? { replaces: true as const } : {}),
         };
   if (capture.reason) progress.reason = capture.reason;
   if (progress.reason) return { progress, complete: true };
@@ -577,7 +749,11 @@ export function reconcileClaudeCostState(
     if (file.complete === false || file.missingAt || file.trailing || file.trailingBytes)
       return { progress, complete: false };
     const childCapture = (file.parserState as { costState?: ClaudeCostCapture } | undefined)?.costState;
-    if (childCapture?.snapshots.length && !matchingCostSupplement(file.costStateSupplement, records)) {
+    // A child that waits for replacement would give this record its old totals.
+    if (
+      childCapture?.snapshots.length &&
+      (!matchingCostSupplement(file.costStateSupplement, records) || costStateNeedsReplacement(file))
+    ) {
       if (file.costStateProgress?.reason) {
         progress.reason = 'native child accounting withheld';
         return { progress, complete: true };
@@ -598,7 +774,7 @@ export function reconcileClaudeCostState(
       }
     } catch {
       if (fd !== undefined) fs.closeSync(fd);
-      return { progress, complete: false, invalidated: true };
+      return { progress, complete: false, invalidated: true, failed: true };
     }
     const reducer = factory(progress.reducer);
     try {
@@ -655,7 +831,7 @@ export function reconcileClaudeCostState(
           if (progress.resourceBytes > maxWorkingSet) return withhold();
           for (const event of reducer.pushLine(line)) {
             if (!event.model || event.linkedSessionId || event.linkedInvocationId) continue;
-            const model = normalizeModelIdentity(event.model);
+            const model = costModelIdentity(event.model);
             if (!(event.timestamp > 0) && !progress.activeBlocked.includes(model)) progress.activeBlocked.push(model);
             const usage = counters(event.usage);
             add(event.compactionEstimate ? progress.estimates : progress.totals, model, usage);
@@ -727,7 +903,14 @@ export function reconcileClaudeCostState(
       for (const [model, usage] of Object.entries(progress.activeRecorded[cut.index])) add(recorded, model, usage);
       for (const [model, usage] of Object.entries(progress.activeEstimated[cut.index])) add(estimated, model, usage);
       for (const [model, usage] of Object.entries(recorded)) add(progress.recorded[cut.index], model, usage);
-      for (const [model, usage] of Object.entries(estimated)) add(progress.estimated[cut.index], model, usage);
+      // A child's estimate that is dated after this cut can take back its earlier lifetime gap and leave its dated gap.
+      // The child used that gap by this cut, so its lifetime usage here is at least its recorded usage.
+      for (const [model, usage] of Object.entries(estimated))
+        add(
+          progress.estimated[cut.index],
+          model,
+          Object.fromEntries(FIELDS.map((field) => [field, Math.max(0, usage[field] ?? 0)])),
+        );
     }
     progress.child++;
     advanced = true;
@@ -754,9 +937,10 @@ export function reconcileClaudeCostState(
         )
           return { progress, complete: false, invalidated: true };
       } catch {
-        return { progress, complete: false, invalidated: true };
+        return { progress, complete: false, invalidated: true, failed: true };
       }
     }
+  if (complete) delete progress.replaces;
   return { progress, complete, ...(complete ? { supplement: deriveClaudeCostSupplement(capture, progress) } : {}) };
 }
 
@@ -902,10 +1086,18 @@ export function validCostStateMaterialization(supplement: ClaudeCostSupplement):
         ])
         .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
     );
+  const stored = storedCostSupplement(supplement);
   return (
-    identity(supplement.lifetime) === identity(materialize(supplement.lifetimeAllocations, false)) &&
-    identity(supplement.dated) === identity(materialize(supplement.datedAllocations, true))
+    identity(supplement.lifetime) === identity(stored.lifetime) && identity(supplement.dated) === identity(stored.dated)
   );
+}
+// An older build can save a negative estimate, which no build loads. Progress derives from the transcripts, so it starts
+// over. The mark keeps the record's supplement until the queue replaces it.
+export function restartedCostProgress(value: unknown): ClaudeCostProgress | undefined {
+  if (!object(value) || !Array.isArray(value.estimated) || validClaudeCostProgress(value)) return undefined;
+  const repaired = { ...value, estimated: value.estimated.map(() => ({})) };
+  if (!validClaudeCostProgress(repaired)) return undefined;
+  return { ...freshProgress(repaired.identity, repaired.dependencies, repaired.estimated.length), replaces: true };
 }
 export function validClaudeCostProgress(value: unknown): value is ClaudeCostProgress {
   if (
