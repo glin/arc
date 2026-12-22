@@ -5,9 +5,11 @@ Exercises the full UI in a real Claude Code session. For a fast, no-VS-Code sani
 ## Setup
 
 ```bash
-./test/setup-test-repo.sh           # creates /tmp/arc-test (a generic git repo)
-code /tmp/arc-test                  # open it in VS Code
+./test/setup-test-repo.sh ~/arc-test   # deletes ~/arc-test and creates a generic git repo there
+code ~/arc-test                        # open it in VS Code
 ```
+
+Use a folder outside the system temporary directory. Arc leaves files under that directory out of turn cards.
 
 Open **Arc: Open Arc in Editor** from the Command Palette, or press Ctrl+K A on Windows and Linux or Cmd+K A on macOS.
 
@@ -38,7 +40,7 @@ Expect:
 - One multi-file diff with all three files, alpha.txt and beta.txt modified and gamma.txt new.
 - The title reads `3 may include earlier edits` and says nothing about hunks. The snapshot the hook took just before the edit is the left-hand side, so the diff is the exact before-and-after rather than a reconstruction from the transcript.
 
-## 3. Shell changes are not captured
+## 3. A shell change comes from the transcript
 
 Prompt:
 
@@ -46,7 +48,8 @@ Prompt:
 
 Expect:
 
-- The new turn's card lists no files. Only changes made through the agent's file-edit tools (Edit/Write/MultiEdit/NotebookEdit) are snapshotted. Shell writes, formatters and codegen are outside what the hook sees, by design.
+- The new turn's card lists beta.txt when Claude Code records the change of the Bash command in its transcript.
+- The card lists no files when the transcript holds no change for the command. The hook snapshots only changes made through the file-edit tools (Edit/Write/MultiEdit/NotebookEdit).
 
 ## 4. Parallel-agent isolation
 

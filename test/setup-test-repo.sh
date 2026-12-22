@@ -4,8 +4,8 @@ set -euo pipefail
 # session. Generic: not tied to any real project.
 #
 # Usage: ./test/setup-test-repo.sh [dir]      (default: /tmp/arc-test)
-# Then: open <dir> in VS Code and start a NEW Claude Code session there. Any permission
-# mode works; acceptEdits keeps the walkthrough free of approval prompts.
+# Then: open <dir> in VS Code and start a new Claude Code session there. Any permission
+# mode works. The acceptEdits mode keeps the walkthrough free of approval prompts.
 
 DIR="${1:-/tmp/arc-test}"
 rm -rf "$DIR"
