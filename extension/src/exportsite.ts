@@ -23,6 +23,7 @@ import {
   toCard,
   toCompactionCard,
   orderTimelineEntries,
+  isUnsettled,
   sessionStats,
   sessionCostProjection,
   dispatchedAgentCard,
@@ -722,6 +723,9 @@ type ExportTimelineEntry = {
   at: number;
   turnId?: string;
   preparesTurnId?: string;
+  endedAt?: number;
+  unsettled?: boolean;
+  trigger?: string;
 } & ({ turn: ExportTurn } | { compaction: ExportCompaction });
 
 // One-page lookahead carries linked boundaries across adjacent semantic pages.
@@ -739,12 +743,15 @@ async function* orderedExportEntries(
         sessionId: session.key,
         at: turn.startedAt,
         turnId: turn.nativeTurnId,
+        endedAt: turn.endedAt,
+        unsettled: isUnsettled(turn),
         turn,
       })),
       ...page.compactions.map((compaction) => ({
         sessionId: session.key,
         at: compaction.at,
         preparesTurnId: compaction.preparesTurnId,
+        trigger: compaction.trigger,
         compaction,
       })),
     ];

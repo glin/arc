@@ -585,6 +585,8 @@ export interface TurnCard {
   startedAt: number;
   endedAt: number;
   processEndedAt?: number;
+  // Present on a turn that has not finished, failed or been interrupted. The timeline order reads it.
+  unsettled?: true;
   toolMix: string;
   toolTally: ToolTallyRow[];
   agents: AgentCard[];
@@ -3991,6 +3993,8 @@ export interface CompactionCard {
   sessionId: string;
   sessionTitle: string | null;
   at: number;
+  // The recorded trigger, which the timeline order reads.
+  trigger: string;
   statusWord: string; // what the glyph's hover says, since the glyph says nothing
   relative: string;
   absolute: string;
@@ -4189,33 +4193,76 @@ function compactionChips(c: Compaction, labels?: ModelLabels): StatChip[] {
   return chips;
 }
 
-// Keep recorded clocks while placing a preparatory boundary below its prompt in newest-first order.
+// A turn that has not finished, failed or been interrupted. The timeline order reads it.
+export function isUnsettled(turn: Pick<Turn, 'finished' | 'error' | 'interrupted'>): boolean {
+  return !(turn.finished || turn.error || turn.interrupted);
+}
+
+// Orders entries newest first by `at`, which is a turn's start and a compaction's finish. An entry with `endedAt` is a
+// turn. A compaction goes below the turn that holds it: the newest turn of its session that started by then and ended
+// later. An unsettled turn also holds a later automatic compaction, unless its process ended first. That turn moves to
+// the place of its newest held compaction. A preparatory compaction goes below the turn whose ID it names, and does not
+// move it.
 export function orderTimelineEntries<
   T extends {
     sessionId: string;
     at: number;
     turnId?: string;
     preparesTurnId?: string;
+    endedAt?: number;
+    processEndedAt?: number;
+    unsettled?: boolean;
+    trigger?: string;
   },
 >(entries: readonly T[]): T[] {
   const sorted = [...entries].sort((left, right) => right.at - left.at);
-  const turns = new Set(
-    sorted.filter((item) => item.turnId !== undefined).map((item) => JSON.stringify([item.sessionId, item.turnId])),
-  );
-  const linked = new Map<string, T[]>();
-  const ordinary: T[] = [];
-  for (const entry of sorted) {
-    const key = JSON.stringify([entry.sessionId, entry.preparesTurnId]);
-    if (entry.preparesTurnId !== undefined && turns.has(key)) {
-      const group = linked.get(key) ?? [];
-      group.push(entry);
-      linked.set(key, group);
-    } else ordinary.push(entry);
+  const sessions = new Map<string, T[]>();
+  const identified = new Map<string, T>();
+  for (const turn of sorted) {
+    if (turn.endedAt === undefined && turn.turnId === undefined) continue;
+    const key = JSON.stringify([turn.sessionId, turn.turnId]);
+    if (turn.turnId !== undefined && !identified.has(key)) identified.set(key, turn);
+    if (turn.endedAt === undefined) continue;
+    const turns = sessions.get(turn.sessionId);
+    if (turns) turns.push(turn);
+    else sessions.set(turn.sessionId, [turn]);
   }
-  return ordinary.flatMap((entry) => [
-    entry,
-    ...(entry.turnId === undefined ? [] : (linked.get(JSON.stringify([entry.sessionId, entry.turnId])) ?? [])),
-  ]);
+  // Each owner is one entry, because several turns can share an ID and an exported Claude turn has none.
+  const groups = new Map<T, T[]>();
+  const members = new Set<T>();
+  // The entry whose place each moved turn takes.
+  const places = new Map<T, T>();
+  for (const entry of sorted) {
+    let owner =
+      entry.preparesTurnId === undefined
+        ? undefined
+        : identified.get(JSON.stringify([entry.sessionId, entry.preparesTurnId]));
+    if (!owner && entry.endedAt === undefined) {
+      const turn = sessions.get(entry.sessionId)?.find((candidate) => candidate.at <= entry.at);
+      const held =
+        turn !== undefined &&
+        (entry.at < turn.endedAt! ||
+          (turn.unsettled === true &&
+            entry.trigger === 'auto' &&
+            (turn.processEndedAt === undefined || turn.processEndedAt > entry.at)));
+      if (held) {
+        owner = turn;
+        if (!places.has(turn)) places.set(turn, entry);
+      }
+    }
+    if (!owner) continue;
+    members.add(entry);
+    const group = groups.get(owner);
+    if (group) group.push(entry);
+    else groups.set(owner, [entry]);
+  }
+  const moved = new Map([...places].map(([turn, place]) => [place, turn]));
+  const drawn = (turn: T) => [turn, ...(groups.get(turn) ?? [])];
+  return sorted.flatMap((entry) => {
+    const turn = moved.get(entry);
+    if (turn) return drawn(turn);
+    return members.has(entry) || places.has(entry) ? [] : drawn(entry);
+  });
 }
 
 export function toCompactionCard(c: Compaction, now: number = Date.now(), labels?: ModelLabels): CompactionCard {
@@ -4253,6 +4300,7 @@ export function toCompactionCard(c: Compaction, now: number = Date.now(), labels
     sessionId: c.sessionId,
     sessionTitle: null,
     at: c.at,
+    trigger: c.trigger,
     statusWord: 'compaction',
     relative,
     absolute: formatWhen(c.at, now),
@@ -5637,6 +5685,7 @@ export function toCard(
     promptId: turn.promptId,
     endedAt: turn.endedAt,
     ...(turn.processEndedAt !== undefined ? { processEndedAt: turn.processEndedAt } : {}),
+    ...(isUnsettled(turn) ? { unsettled: true as const } : {}),
     agent: AGENT_NAMES[turn.agent],
     headingAgent: turn.agent === 'codex' && model ? null : AGENT_NAMES[turn.agent],
     model,

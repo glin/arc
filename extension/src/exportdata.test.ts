@@ -815,6 +815,35 @@ test('capture preserves literal admitted prompts and hand-back reports through g
   assert.ok(artifact.text.indexOf(report) < artifact.text.indexOf('Report delivered.'));
 });
 
+test('the saved site places an automatic compaction below the unfinished turn it followed', async () => {
+  const [prompt, reply] = claudeTurn('one', 0, false) as { message: object }[];
+  const records = [
+    prompt,
+    {
+      ...reply,
+      message: {
+        ...reply.message,
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'a' } }],
+      },
+    },
+    record('system', 2, { subtype: 'compact_boundary', uuid: 'boundary', compactMetadata: { trigger: 'auto' } }),
+    record('user', 2, { isCompactSummary: true, message: { role: 'user', content: 'Summary.' } }),
+    ...claudeTurn('two', 10),
+  ];
+  const f = fixture(records);
+  const result = await withExportTransaction(f.output, (writer) =>
+    completeSessionExport(writer, f.options, (capture, transaction) =>
+      projectSessionSite(capture.model, transaction, { script: '', stylesheet: '' }),
+    ),
+  );
+  const { manifest } = await artifactText(result.directory);
+  assert.deepEqual(
+    manifest.sessions[0].pages.flatMap((page) => [...page.keys]),
+    ['s1-t1', 's1-t2', 's1-c1'],
+  );
+});
+
 test('capture carries indexed Codex names and prompt fallback through the manifest', async () => {
   const f = fixture();
   const turns = codexTurn(CODEX_ID);

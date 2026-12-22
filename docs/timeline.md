@@ -116,8 +116,19 @@ A kept compaction's first prompt can name `compactMetadata.preservedSegment.tail
 
 The timeline retains readable summaries independently of usage revocation. Compactions remain ordered boundaries among turns. Readable carried-over text stays collapsed. An encrypted replacement without a recorded size remains unreadable with unknown size. A boundary without a body stays visible without an expansion control.
 
+### Compaction placement
+
+The timeline shows the newest work first. A turn takes its place by its start, and a compaction by its finish. These rules place a compaction below a turn of its own session, for both providers.
+
+- A compaction goes below the turn that holds it. That turn is the newest one that started at or before the compaction finished. It holds the compaction when it ended later.
+- A turn that has not finished, failed, or been interrupted also holds a later automatic compaction. It does not hold one that finishes at or after the end of its process. A manual compaction runs between turns, so only a later turn end holds it.
+- A turn takes the place of its newest held compaction. Several compactions in one turn follow it, newest first.
+- A Codex preparatory compaction goes below the turn that it prepares. The hold rules do not apply to it, so it does not move the turn.
+
+Other compactions keep timestamp order. Recorded clocks, durations, card keys, read state, and comment anchors retain their own values. `orderTimelineEntries` in [`turncard.ts`](../extension/src/turncard.ts) applies these rules to the panel and saved-session HTML. A saved session records no process end, so an unfinished turn has no process-end limit there.
+
 ### Codex compactions
 
 Codex trigger classification follows [Provider operations](session-compaction.md#provider-operations). [Accounting](accounting.md#accounting-contracts) owns compaction request usage and context figures.
 
-A Codex compaction recorded before its native turn's first prompt carries that turn's exact identity as a placement association. In newest-first order, the turn appears above its preparatory compaction. Compactions during ordinary work keep timestamp order. Missing membership supplies no placement association. Recorded clocks, durations, card keys, read state, and comment anchors retain their own values. `orderTimelineEntries` in [`turncard.ts`](../extension/src/turncard.ts) applies this rule to the panel and saved-session HTML.
+A Codex compaction recorded before its native turn's first prompt carries that turn's exact identity as a placement association. [Compaction placement](#compaction-placement) uses that association. Missing membership supplies no placement association.

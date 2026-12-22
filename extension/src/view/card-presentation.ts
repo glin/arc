@@ -58,6 +58,8 @@ export const CARD_CONTENT_FIELDS: readonly string[] = [
   'startedAt',
   'endedAt',
   'at',
+  'trigger',
+  'unsettled',
   'toolMix',
   'agents',
   'dispatched',

@@ -1241,6 +1241,34 @@ test('nested child artifacts and unavailable or unfinished figures retain their 
   }
 });
 
+test('an exported compaction that finished inside a Claude turn is placed below that turn', async () => {
+  const writer = await ExportTransaction.create(tempDir('arc-site-held-compaction-'));
+  try {
+    const model = await sessionSiteFixture(writer);
+    const session = model.sessions[0];
+    const at = model.capturedAt - 600_000;
+    const turns = [
+      ['later', at + 200_000, at + 210_000],
+      ['holder', at, at + 100_000],
+    ] as const;
+    session.pages = [
+      await writer.spool({
+        key: 'page',
+        session: session.key,
+        turns: turns.map(([key, startedAt, endedAt]) =>
+          projectTurn(turn({ startedAt, endedAt }), key, {}, [], session.key, new Map()),
+        ),
+        compactions: [projectCompaction(compaction({ at: at + 50_000, trigger: 'manual' }), 'held')],
+      }),
+    ];
+    await projectSessionSite(model, writer, { script: '', stylesheet: '' });
+    const { manifest } = exportedSiteData((await writer.publish(async () => {})).directory);
+    assert.deepEqual(manifest.sessions[0].pages[0].keys, ['later', 'holder', 'held']);
+  } finally {
+    await writer.dispose();
+  }
+});
+
 test('serialized compactions keep their timestamp and only recorded summaries', async () => {
   const writer = await ExportTransaction.create(tempDir('arc-site-compaction-'));
   try {

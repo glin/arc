@@ -13,7 +13,7 @@ import {
   type NativeChildCacheFacts,
   withDispatchedSpendSources,
 } from './projectspend.ts';
-import { dispatchedParents, sessionParentIndex } from './turnrail.ts';
+import { dispatchedParents, groupBySession, sessionParentIndex } from './turnrail.ts';
 import {
   afterHistoryPage,
   followingStart,
@@ -23,6 +23,166 @@ import {
 } from './historypages.ts';
 import { turnCacheExpiryWarning, turnFileContributors, type CacheExpiryWarning } from './turncard.ts';
 import { AGENT_NAMES, orderTimelineEntries } from './turncard.ts';
+
+// Draws turns and compactions the way the panel hands them to the timeline order.
+function drawnTimeline(turns: readonly Turn[], compactions: readonly Compaction[]) {
+  return [
+    ...turns.map((value) => ({ ...toCard(value, true, value.endedAt), at: value.startedAt, turnId: value.promptId })),
+    ...compactions.map((value) => ({
+      ...toCompactionCard(value, value.at),
+      at: value.at,
+      preparesTurnId: value.preparesTurnId,
+    })),
+  ];
+}
+
+test('a compaction that finished inside a turn is placed below that turn', () => {
+  const clock = (time: string) => `2026-12-22T${time}Z`;
+  const user = (uuid: string, timestamp: string, content: string, extra: object = {}) => ({
+    type: 'user',
+    uuid,
+    timestamp,
+    message: { role: 'user', content },
+    ...extra,
+  });
+  const reply = (id: string, timestamp: string) => ({
+    type: 'assistant',
+    uuid: id,
+    timestamp,
+    message: {
+      id,
+      model: 'claude-opus-5-6',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'done' }],
+      usage: { input_tokens: 2, output_tokens: 10 },
+    },
+  });
+  const records = [
+    user('prompt', '2026-12-21T23:57:25.694Z', 'Fix it'),
+    reply('answer', '2026-12-21T23:58:00.000Z'),
+    {
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'boundary',
+      timestamp: clock('01:44:54.703'),
+      compactMetadata: { trigger: 'manual', preTokens: 1000, postTokens: 100 },
+    },
+    user('summary', clock('01:44:54.677'), 'Summary.', { isCompactSummary: true }),
+    user('command', clock('01:44:25.999'), '<command-name>/compact</command-name>'),
+    user('stdout', clock('01:44:25.999'), '<local-command-stdout>Compacted</local-command-stdout>'),
+    user('notice', clock('01:44:54.809'), '<task-notification><task-id>a1</task-id></task-notification>'),
+    reply('last', clock('01:44:58.661')),
+  ];
+  const file = path.join(tempDir('compaction-inside-turn-'), 'session.jsonl');
+  fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const read = readSession(file, 'inside');
+  assert.equal(read.turns.length, 1);
+  assert.equal(read.compactions.length, 1);
+  const [subject] = read.turns;
+  const boundary = read.compactions[0];
+  assert.ok(subject.startedAt < boundary.at && boundary.at < subject.endedAt);
+  // A second session's turn starts between the first turn's prompt and the compaction.
+  const between = Date.parse(clock('01:00:00.000'));
+  const other = { ...subject, sessionId: 'other', startedAt: between, endedAt: between + 1000 };
+  const ordered = orderTimelineEntries(drawnTimeline([subject, other], [boundary]));
+  const expected = [turnKey(subject), `inside:compact:${boundary.at}`, turnKey(other)];
+  assert.deepEqual(
+    ordered.map((card) => card.key),
+    expected,
+  );
+  assert.deepEqual(
+    groupBySession(ordered).map((card) => card.key),
+    expected,
+  );
+});
+
+type OrderTurn = Partial<Turn> & { startedAt: number; endedAt: number };
+
+const orderTurn = (over: OrderTurn): Turn => turn({ sessionId: 'one', finished: true, ...over });
+const orderCompaction = (at: number, trigger = 'auto', over: Partial<Compaction> = {}): Compaction =>
+  compaction({ sessionId: 'one', at, trigger, ...over });
+
+// The drawn keys, as `session:start` for a turn and `session:compact:finish` for a compaction.
+const drawnKeys = (turns: readonly OrderTurn[], compactions: readonly Compaction[]) =>
+  orderTimelineEntries(drawnTimeline(turns.map(orderTurn), compactions)).map((card) => card.key);
+
+test('a manual compaction after a turn ended stays above it, however the turn ended', () => {
+  for (const ended of [
+    { finished: true },
+    { finished: false, interrupted: true },
+    { finished: false, error: 'API error' },
+    { finished: false },
+    { finished: false, processEndedAt: 25 },
+  ]) {
+    assert.deepEqual(
+      drawnKeys([{ startedAt: 10, endedAt: 20, ...ended }], [orderCompaction(30, 'manual')]),
+      ['one:compact:30', 'one:10'],
+      JSON.stringify(ended),
+    );
+  }
+});
+
+test('an open turn holds an automatic compaction until its process ends', () => {
+  const open = { startedAt: 10, endedAt: 20, finished: false };
+  const boundary = orderCompaction(30);
+  assert.deepEqual(drawnKeys([open], [boundary]), ['one:10', 'one:compact:30']);
+  assert.deepEqual(drawnKeys([{ ...open, processEndedAt: 40 }], [boundary]), ['one:10', 'one:compact:30']);
+  assert.deepEqual(drawnKeys([{ ...open, processEndedAt: 30 }], [boundary]), ['one:compact:30', 'one:10']);
+  assert.deepEqual(drawnKeys([open, { startedAt: 50, endedAt: 60 }], [boundary]), [
+    'one:50',
+    'one:10',
+    'one:compact:30',
+  ]);
+  for (const closed of [{ finished: true }, { interrupted: true }, { error: 'API error' }]) {
+    assert.deepEqual(drawnKeys([{ ...open, ...closed }], [boundary]), ['one:compact:30', 'one:10']);
+  }
+  assert.deepEqual(drawnKeys([open], [orderCompaction(30, '')]), ['one:compact:30', 'one:10']);
+});
+
+test('every compaction a turn holds is drawn once below it, newest first', () => {
+  const span = { startedAt: 10, endedAt: 100 };
+  assert.deepEqual(drawnKeys([span], [orderCompaction(30), orderCompaction(50)]), [
+    'one:10',
+    'one:compact:50',
+    'one:compact:30',
+  ]);
+  const linked = orderCompaction(5, 'auto', { preparesTurnId: 'native' });
+  assert.deepEqual(drawnKeys([{ ...span, promptId: 'native' }], [linked, orderCompaction(50)]), [
+    'one:10',
+    'one:compact:50',
+    'one:compact:5',
+  ]);
+  const heldLink = orderCompaction(30, 'auto', { preparesTurnId: 'native' });
+  assert.deepEqual(drawnKeys([{ ...span, promptId: 'native' }], [heldLink]), ['one:10', 'one:compact:30']);
+});
+
+test('a turn that moves takes the place of its newest held compaction', () => {
+  const turns = [
+    { startedAt: 10, endedAt: 100 },
+    { startedAt: 40, endedAt: 45, sessionId: 'two' },
+  ];
+  assert.deepEqual(drawnKeys(turns, [orderCompaction(30), orderCompaction(50)]), [
+    'one:10',
+    'one:compact:50',
+    'one:compact:30',
+    'two:40',
+  ]);
+});
+
+test('turns that share a prompt ID keep a compaction on the turn that holds it', () => {
+  const turns = [
+    { startedAt: 10, endedAt: 40, promptId: '' },
+    { startedAt: 50, endedAt: 60, promptId: '' },
+  ];
+  assert.deepEqual(drawnKeys(turns, [orderCompaction(30)]), ['one:50', 'one:10', 'one:compact:30']);
+});
+
+test('only a turn of the same session holds a compaction, from its start up to its end', () => {
+  const span = { startedAt: 10, endedAt: 40 };
+  assert.deepEqual(drawnKeys([{ ...span, sessionId: 'two' }], [orderCompaction(30)]), ['one:compact:30', 'two:10']);
+  assert.deepEqual(drawnKeys([span], [orderCompaction(10)]), ['one:10', 'one:compact:10']);
+  assert.deepEqual(drawnKeys([span], [orderCompaction(40)]), ['one:compact:40', 'one:10']);
+});
 
 test('linked preparatory compactions change placement while card identity and clocks stay intact', () => {
   const comment = { text: 'Keep this comment' };
@@ -9901,7 +10061,7 @@ test("every field a card carries is either compared or the clock's, and none is 
   // Turn and compaction payload fields belong to exactly one content or time list.
 
   const turnPayload = {
-    ...toCard(turn({ summary: 'Ran `npm test` and it passed.', origin: 'scheduled' }), true, NOW),
+    ...toCard(turn({ summary: 'Ran `npm test` and it passed.', origin: 'scheduled', finished: false }), true, NOW),
     summaryHtml: '<p>s</p>',
     at: 1,
     dispatched: [],
