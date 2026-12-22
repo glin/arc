@@ -1655,6 +1655,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
     refreshFrom() {},
     noteSessionMoved: (source: string, next: string) => moves.push([source, next]),
     noteRemoteControlOff() {},
+    noteResponseEnded() {},
     setCodexEffectiveMode: (...args: unknown[]) => modes.push(args),
   };
   const at = source.indexOf("      if (event.kind === 'session') {\n        const policy =");
@@ -2916,6 +2917,98 @@ test('a prompt that joins a running Claude turn ends when Claude reports idle', 
   child.say(COMPLETED_RESULT);
   child.say(sessionState('idle'));
   assert.equal(session.state().busy, false);
+});
+
+const FAILED_RESULT =
+  JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'failed' }) + '\n';
+
+const settledOutcomes = (events: SessionEvent[]) =>
+  events.flatMap((entry) =>
+    entry.event.kind === 'sessionState' && entry.event.state === 'idle' ? [entry.event.settledOutcomes] : [],
+  );
+
+test.each([
+  { status: 'ok', result: COMPLETED_RESULT },
+  { status: 'error', result: FAILED_RESULT },
+])('a joined prompt settles at idle with the $status status of the result it shared', async ({ status, result }) => {
+  const { child, session, events } = await claudeSessionOpen();
+  await session.prompt('first');
+  child.say(sessionState('running'));
+  const joined = await session.prompt('joined');
+  child.say(result);
+  child.say(sessionState('idle'));
+  assert.deepEqual(settledOutcomes(events), [[{ turnId: joined, status }]]);
+});
+
+test('a joined prompt keeps the failure it shared when Claude then finishes a turn of its own before idle', async () => {
+  const { child, session, events } = await claudeSessionOpen();
+  await session.prompt('first');
+  child.say(sessionState('running'));
+  const joined = await session.prompt('joined');
+  child.say(FAILED_RESULT);
+  child.say(
+    JSON.stringify({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      session_id: 'sess-1',
+      uuid: 'own-work',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'own', name: 'Bash', caller: { type: 'direct' }, input: { command: 'ls' } }],
+      },
+    }) + '\n',
+  );
+  child.say(COMPLETED_RESULT);
+  assert.equal(session.startedByAgent(turnEnds(events).at(-1)!), true);
+  child.say(sessionState('idle'));
+  assert.deepEqual(settledOutcomes(events), [[{ turnId: joined, status: 'error' }]]);
+});
+
+test('one zero-turn result that names two prompts ends each of them once', async () => {
+  const { child, session, events } = await claudeSessionOpen();
+  const first = await session.prompt('first', undefined, undefined, () => {});
+  child.say(sessionState('running'));
+  const second = await session.prompt('second', undefined, undefined, () => {});
+  const named = child
+    .sent()
+    .filter((line) => line.type === 'user')
+    .map((line) => line.uuid);
+  child.say(
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      terminal_reason: 'completed',
+      result: '',
+      num_turns: 0,
+      user_message_uuids: named,
+    }) + '\n',
+  );
+  assert.deepEqual(turnEnds(events), [first, second]);
+  child.say(sessionState('idle'));
+  assert.deepEqual(idleReports(events), [[]]);
+  assert.deepEqual(settledOutcomes(events), [undefined]);
+  assert.equal(session.state().busy, false);
+});
+
+test('a child that exits names the accepted prompts it left unanswered', async () => {
+  const running = await claudeSessionOpen();
+  const answered = await running.session.prompt('first');
+  running.child.say(sessionState('running'));
+  const joined = await running.session.prompt('joined');
+  assert.equal(running.session.state().unansweredTurnIds, undefined);
+  running.child.say(COMPLETED_RESULT);
+  assert.deepEqual(turnEnds(running.events), [answered]);
+  running.child.exit(1);
+  await vi.waitFor(() => assert.equal(running.states.at(-1)?.exited, true));
+  assert.deepEqual(running.states.at(-1)?.unansweredTurnIds, [joined]);
+
+  const idle = await claudeSessionOpen();
+  await idle.session.prompt('first');
+  idle.child.say(COMPLETED_RESULT);
+  idle.child.exit(0);
+  await vi.waitFor(() => assert.equal(idle.states.at(-1)?.exited, true));
+  assert.equal(idle.states.at(-1)?.unansweredTurnIds, undefined);
 });
 
 test('a turn Claude starts by itself keeps the session busy until Claude reports idle', async () => {

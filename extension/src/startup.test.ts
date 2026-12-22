@@ -8,7 +8,7 @@ import { StartupHistory } from './diagnosticslog';
 import * as spendConsumers from './projectspend';
 import * as cardConsumers from './turncard';
 import { claudePdfOverBudget, normalizePromptAssetBook, unsupportedPromptAsset } from './promptassets';
-import { readerCarry } from './compactrequest';
+import { CompactHost, readerCarry, type CompactChild } from './compactrequest';
 import {
   GuardedSends,
   SessionWriteRequests,
@@ -403,6 +403,7 @@ import {
   pressIsMidTurn,
   pressesAfter,
   pressesAfterHandoff,
+  pressesAfterLocalAnswer,
   pressesAfterSessionHandoff,
   queueAfter,
   queueAfterAcceptedRecovery,
@@ -43263,6 +43264,9 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'releaseStaging',
     'livePressAnswered',
     'forgetLivePress',
+    'noteResponseEnded',
+    'responsePress',
+    'noteLocalAnswer',
     'requestQueuedEdit',
     'acceptQueuedEdit',
     'releaseQueuedEditOffer',
@@ -43318,6 +43322,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     renameRequest: () => null,
     fastRequest: () => null,
     pressesAfterHandoff,
+    pressesAfterLocalAnswer,
     compactSubmission,
     clearSubmission,
     queueAfter,
@@ -43446,7 +43451,11 @@ function agentMessageHost(agent: 'claude' | 'codex') {
       host.drafts[session] = text;
     },
     sendToHost: async () => true,
+    pendingResponseOwners: new Map(),
+    pendingResponsePosts: new Map(),
     postAcceptedResponses: () => {},
+    postReply: () => {},
+    refreshFrom: () => {},
     markStartedPresses: () => {},
     dropSpentPresses: () => {},
     attachmentStorageDir: null,
@@ -43525,8 +43534,10 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     setBusy: (value: boolean) => {
       busy = value;
     },
+    // Stands for a newly opened child, so an earlier exit no longer applies.
     fresh: () => {
       busy = false;
+      exited = false;
       fresh = true;
     },
     setInitializing: (value: boolean) => {
@@ -44742,7 +44753,11 @@ test('idle agent messages wait for production panel staging and control facts un
   }
 });
 
-function hostedChildExit(f: ReturnType<typeof agentMessageHost>, duringCommand = false) {
+function hostedChildExit(
+  f: ReturnType<typeof agentMessageHost>,
+  duringCommand = false,
+  unansweredTurnIds?: readonly number[],
+) {
   const file = ts.createSourceFile(
     'extension.ts',
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
@@ -44787,6 +44802,7 @@ function hostedChildExit(f: ReturnType<typeof agentMessageHost>, duringCommand =
     agent: f.child.agent,
     busy: duringCommand,
     exited: true,
+    unansweredTurnIds,
   });
 }
 
@@ -45090,6 +45106,7 @@ function hostedChildEvent(
   key: string,
   event: { kind: 'sessionState' | 'turnEnd'; [detail: string]: unknown },
   busy = false,
+  { turnId = 7, compaction }: { turnId?: number; compaction?: CompactHost<CompactChild> } = {},
 ) {
   const file = ts.createSourceFile(
     'extension.ts',
@@ -45123,12 +45140,149 @@ function hostedChildEvent(
     'turnId',
     'turnEndCompletesEveryPrompt',
     compiled,
-  )(host, f.host, undefined, key, event, f.child.agent, 7, turnEndCompletesEveryPrompt);
+  )(host, f.host, compaction, key, event, f.child.agent, turnId, turnEndCompletesEveryPrompt);
 }
 
 function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {
   hostedChildEvent(f, key, { kind: 'sessionState', state: 'idle', settledTurnIds: [] });
 }
+
+// A host whose production submission count reads accepted, unfinished prompt cards. The fixture never sweeps cards,
+// as the panel does not for a session it does not display.
+function hostWithOpenCards(...turnIds: number[]) {
+  const f = openableAgentMessageHost('claude');
+  delete f.host.guardedTargetFacts;
+  f.host.readScopeKey = () => 'scope';
+  f.host.railStatuses = () => ({ statuses: new Map() });
+  f.host.live.target = turnIds.map((turnId): LivePress => ({
+    sessionId: 'target',
+    agent: 'claude',
+    kind: 'prompt',
+    text: `prompt ${turnId}`,
+    at: turnId,
+    reply: '',
+    turnId,
+    midTurn: true,
+    ran: true,
+    started: true,
+    failed: false,
+    reason: '',
+  }));
+  assert.equal(f.host.guardedTargetFacts('target').pendingSubmissions, turnIds.length);
+  return f;
+}
+
+const joinedIdle = (turnId: number, status: 'ok' | 'error') => ({
+  kind: 'sessionState' as const,
+  state: 'idle',
+  settledTurnIds: [turnId],
+  settledOutcomes: [{ turnId, status }],
+});
+
+test('an idle report ends the card of a joined prompt and sends the waiting agent message once', async () => {
+  const f = hostWithOpenCards(8);
+  assert.equal((await f.host.queueAgentMessage(f.request, f.binding())).status, 'queued');
+  f.setBusy(false);
+  hostedChildEvent(f, f.child.key, joinedIdle(8, 'error'));
+  await vi.waitFor(() => assert.deepEqual(f.reads, [f.text]));
+  await vi.waitFor(() => assert.equal(f.host.queueHandoffs.size, 0));
+  assert.deepEqual(f.host.queues.target, []);
+  assert.deepEqual(
+    f.host.live.target.map((press: LivePress) => [press.turnId, press.completed, press.outcome]),
+    [[8, true, 'error']],
+  );
+  f.setBusy(false);
+  hostedChildIdle(f, f.child.key);
+  assert.deepEqual(f.reads, [f.text]);
+});
+
+test('a self-compaction behind a joined prompt runs after the waiting agent message ends its own turn', async () => {
+  const f = hostWithOpenCards(8);
+  const compact = vi.fn<CompactChild['compact']>(async (beforeWrite) => beforeWrite());
+  const child: CompactChild = {
+    ...f.child,
+    state: () => ({ ...f.child.state(), asks: [] }),
+    compactionUnresolved: () => false,
+    compact,
+  };
+  const window = 'a'.repeat(24);
+  const compaction = new CompactHost<CompactChild>(window, {
+    find: () => child,
+    findToken: () => child,
+    withActivity: async (live, work) => {
+      await work(live);
+      return true;
+    },
+    readerWork: (session) => f.host.readerWork(session),
+  });
+  onTestFinished(() => compaction.dispose());
+  await f.host.queueAgentMessage(f.request, f.binding());
+  const requestId = `${window}:${randomUUID()}`;
+  const admitted = compaction.handle({
+    method: 'compact-request',
+    params: { requestId, window, self: true, afterTurn: true, token: 'b'.repeat(32) },
+  }) as { state: string };
+  assert.equal(admitted.state, 'queued');
+  compaction.native(
+    child,
+    {
+      kind: 'rootEnd',
+      provider: 'claude',
+      sessionId: 'target',
+      turnId: null,
+      generation: 1,
+      evidence: {},
+      success: true,
+    },
+    7,
+  );
+  f.setBusy(false);
+  hostedChildEvent(f, f.child.key, joinedIdle(8, 'ok'), false, { compaction });
+  await vi.waitFor(() => assert.deepEqual(f.reads, [f.text]));
+  await vi.waitFor(() => assert.equal(f.host.readerWork('target'), 'none'));
+  assert.equal(compact.mock.calls.length, 0, 'the compaction ran during the turn of the agent message');
+  f.setBusy(false);
+  hostedChildEvent(f, f.child.key, { kind: 'turnEnd', outcome: { status: 'ok', turns: 1 } }, false, { compaction });
+  await vi.waitFor(() => assert.equal(compact.mock.calls.length, 1));
+  assert.deepEqual(f.reads, [f.text]);
+});
+
+test('the endings of two prompts from one zero-turn result leave no open card and send the waiting agent message once', async () => {
+  const f = hostWithOpenCards(8, 9);
+  await f.host.queueAgentMessage(f.request, f.binding());
+  f.setBusy(false);
+  const ending = { kind: 'turnEnd', outcome: { status: 'ok', turns: 0 } } as const;
+  hostedChildEvent(f, f.child.key, ending, false, { turnId: 8 });
+  assert.deepEqual(
+    f.host.live.target.map((press: LivePress) => press.turnId),
+    [9],
+  );
+  hostedChildEvent(f, f.child.key, ending, false, { turnId: 9 });
+  assert.equal(f.host.live.target, undefined);
+  await vi.waitFor(() => assert.deepEqual(f.reads, [f.text]));
+  await vi.waitFor(() => assert.equal(f.host.queueHandoffs.size, 0));
+  assert.deepEqual(f.host.queues.target, []);
+  assert.deepEqual(f.reads, [f.text]);
+});
+
+test.each([
+  { duringCommand: false, when: 'with no command change pending' },
+  { duringCommand: true, when: 'during a command change' },
+])(
+  'hosted child exit $when ends an unanswered prompt card and lets a send open the session',
+  async ({ duringCommand }) => {
+    const f = hostWithOpenCards(8);
+    hostedChildExit(f, duringCommand, [8]);
+    assert.deepEqual(
+      f.host.live.target.map((press: LivePress) => [press.completed, press.outcome]),
+      [[true, 'interrupted']],
+    );
+    assert.equal(f.host.guardedTargetFacts('target').pendingSubmissions, 0);
+    assert.equal((await f.send()).status, 'accepted');
+    assert.equal(f.opens.length, 1);
+    assert.deepEqual(f.reads, [f.text]);
+  },
+);
 
 test('a turn ending releases a held reader prompt only when it leaves a live child with no other work', async () => {
   const f = agentMessageHost('codex');

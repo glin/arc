@@ -70,6 +70,8 @@ import {
   GuardedAttempt,
   type CompactionOutcome,
   type ReaderCompaction,
+  type SettledOutcome,
+  type TurnOutcome,
 } from './agentwire';
 import {
   AskMode,
@@ -374,6 +376,9 @@ export interface SessionState {
   lastError: string | null;
   ready: boolean;
   exited: boolean;
+  // The accepted prompts for which Arc had recorded no ending when the child exited. When Codex prompts share
+  // one native turn, its ending is recorded for one of them, so the others stay listed after that turn ends.
+  unansweredTurnIds?: readonly number[];
   backgroundPending?: boolean;
   // The process id of the child that writes the transcript. A wrapper launch reports none.
   pid?: number;
@@ -1446,6 +1451,7 @@ export class AgentSession {
   private readonly nativeTurnOwners = new Map<string, number>();
   private readonly nativeToolOwners = new Map<string, { owner: number; background: boolean }>();
   private readonly respondingTurns = new Set<number>();
+  private unansweredTurnIds: readonly number[] = [];
   private readonly responseOwners = new Map<string, number>();
   private readonly responseRateOwners = new Map<string, number>();
   private readonly pendingResponses: WireEvent[] = [];
@@ -1464,6 +1470,9 @@ export class AgentSession {
   // An idle report settles joined turns only after their model work ends.
   private turnEndings = 0;
   private readonly openedAtEnding = new WeakMap<{ id: number }, number>();
+  // The status of the first model ending after each turn opened. Claude can start and end its own turn
+  // before it reports idle, and that later ending says nothing about the prompts settled there.
+  private readonly endingStatus = new WeakMap<{ id: number }, TurnOutcome['status']>();
   private interruptedTurnEnds = 0;
   private stoppedSubmission: { id: number; generation: number | null } | null = null;
   // When the Stop that owes that ending was accepted, so an ending that never came stops
@@ -1607,6 +1616,7 @@ export class AgentSession {
       lastError: this.lastError,
       ready: this.ready,
       exited: this.exited,
+      ...(this.unansweredTurnIds.length ? { unansweredTurnIds: this.unansweredTurnIds } : {}),
       ...([...this.background.values()].some((work) => work.pending) ? { backgroundPending: true } : {}),
       ...(this.wrapper ? { wrapper: true } : this.child?.pid !== undefined ? { pid: this.child.pid } : {}),
     };
@@ -2395,15 +2405,16 @@ export class AgentSession {
   // nothing. The aborted `result` of a Stop does not count, because nothing joins a stopped
   // turn. Prompts still being prepared have not reached the child and stay open. A Stop ending
   // still owed can no longer arrive, because the CLI writes it before `idle`.
-  private settleIdle(): number[] {
-    const settled: number[] = [];
+  private settleIdle(): SettledOutcome[] {
+    const settled: SettledOutcome[] = [];
     for (const turn of this.openTurns) {
       if (this.readerCompactionTurns.has(turn)) continue;
-      if ((this.openedAtEnding.get(turn) ?? this.turnEndings) >= this.turnEndings) continue;
+      const status = this.endingStatus.get(turn);
+      if (status === undefined) continue;
       this.openTurns.delete(turn);
-      settled.push(turn.id);
+      this.respondingTurns.delete(turn.id);
+      settled.push({ turnId: turn.id, status });
     }
-    for (const id of settled) this.respondingTurns.delete(id);
     if (!this.agentTurn) this.agentRunning = false;
     this.interruptedTurnEnds = 0;
     this.stoppedSubmission = null;
@@ -2596,9 +2607,14 @@ export class AgentSession {
         return;
       }
       // Before the report, so that nothing reading this session sees it idle with a pick still waiting.
-      const settledTurnIds = this.settleIdle();
+      const settledOutcomes = this.settleIdle();
       this.drainHeldEffort();
-      this.report({ kind: 'sessionState', state: 'idle', settledTurnIds });
+      this.report({
+        kind: 'sessionState',
+        state: 'idle',
+        settledTurnIds: settledOutcomes.map((one) => one.turnId),
+        ...(settledOutcomes.length ? { settledOutcomes } : {}),
+      });
       this.changed();
       return;
     }
@@ -2690,6 +2706,8 @@ export class AgentSession {
       return;
     }
     let endedTurnId: number | undefined;
+    // The other prompts that one zero-turn result named.
+    const alsoEnded: number[] = [];
     let dispatchTurnId: number | undefined;
     let inputOnly = false;
     if (event.kind === 'delta' || event.kind === 'text' || event.kind === 'turnEnd') {
@@ -2754,7 +2772,8 @@ export class AgentSession {
         inputOnly = !ownsWork || [...this.openTurns, ...this.preparingTurns].some((turn) => !inputs.includes(turn));
         if (ownsWork) this.resultSeen = true;
         for (const turn of inputs) {
-          endedTurnId ??= turn.id;
+          if (endedTurnId === undefined) endedTurnId = turn.id;
+          else alsoEnded.push(turn.id);
           this.settledInputs.add(turn);
           this.openTurns.delete(turn);
           this.respondingTurns.delete(turn.id);
@@ -2785,7 +2804,11 @@ export class AgentSession {
                 this.readerCompactionTurns.has(turn) === Boolean(event.readerCompaction),
             )
           : (this.liveClaudeTurn() ?? [...this.openTurns].find((turn) => !this.readerCompactionTurns.has(turn)));
-        if (!event.localCommand && (this.agentTurn || !first || !this.commandTurns.has(first))) this.turnEndings += 1;
+        if (!event.localCommand && (this.agentTurn || !first || !this.commandTurns.has(first))) {
+          this.turnEndings += 1;
+          for (const turn of this.openTurns)
+            if (!this.endingStatus.has(turn)) this.endingStatus.set(turn, event.outcome.status);
+        }
         if (!event.localCommand) this.resultSeen = true;
         if (this.agentTurn && !event.localCommand) {
           endedTurnId = this.agentTurn.id;
@@ -2815,6 +2838,7 @@ export class AgentSession {
       this.drainHeldEffort();
     }
     this.report(event, endedTurnId, dispatchTurnId);
+    for (const turnId of alsoEnded) this.report(event, turnId);
     this.changed();
   }
 
@@ -2828,6 +2852,7 @@ export class AgentSession {
     this.agentTurn = null;
     this.nativeTurnOwners.clear();
     this.nativeToolOwners.clear();
+    this.unansweredTurnIds = [...this.respondingTurns];
     this.respondingTurns.clear();
     this.responseOwners.clear();
     this.responseRateOwners.clear();

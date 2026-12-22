@@ -49,7 +49,7 @@ A reader entry, a live or recovered question, staged files, or other pending inp
 
 ## Pending cards
 
-[`webview/queue-live.ts`](../extension/src/webview/queue-live.ts) renders waiting and live cards. [`composerview.ts`](../extension/src/composerview.ts)'s `livePressOver` owns removal.
+[`webview/queue-live.ts`](../extension/src/webview/queue-live.ts) renders waiting and live cards. [`composerview.ts`](../extension/src/composerview.ts)'s `livePressOver` owns removal. [Native turn and compaction contracts](session-compaction.md#native-turn-and-compaction-contracts) describes when a joined or unanswered prompt's card ends.
 
 Prompt cards leave only when an accepted selected window contains their recorded turn or the CLI answers a command without a turn. The match trims the live follow-up text because Arc trims the saved prompt when reading it. Stale, aborted, and superseded reads must retain streamed responses. Unknown-delivery explanations must not suggest retrying because receipt remains uncertain.
 

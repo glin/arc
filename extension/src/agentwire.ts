@@ -107,6 +107,11 @@ export interface TurnOutcome {
   deniedTools: string[];
 }
 
+export interface SettledOutcome {
+  turnId: number;
+  status: TurnOutcome['status'];
+}
+
 // One account rate limit, with utilization expressed as a fraction from 0 to 1.
 // `group` identifies the reset window, such as session or weekly. Empty means the agent supplied no group.
 // `scope` identifies a model-specific limit. Empty means the limit covers all models.
@@ -282,8 +287,14 @@ export type WireEvent =
     }
   // Claude's own report that it started work or has nothing left to do. A prompt that joins a
   // running turn gets no `result` of its own, so only `idle` shows that its work is over.
-  // The wire emits it without `settledTurnIds`. The host adds the prompt and command turns the report closed.
-  | { kind: 'sessionState'; state: 'idle' | 'running'; settledTurnIds?: readonly number[] }
+  // The wire emits it without the settled fields. The host adds the prompt and command turns the report closed,
+  // and the status of the model ending each one shared. It omits `settledOutcomes` when the report closed none.
+  | {
+      kind: 'sessionState';
+      state: 'idle' | 'running';
+      settledTurnIds?: readonly number[];
+      settledOutcomes?: readonly SettledOutcome[];
+    }
   | { kind: 'rateLimit'; limit: RateLimit | null; creditResetsAtSeconds: number | null }
   // Claude Remote Control state on one child. The event carries no session link.
   | { kind: 'remoteControl'; state: 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain' }

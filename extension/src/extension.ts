@@ -774,6 +774,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (event.kind === 'sessionState') {
         const state = host.get(key)?.state();
         if (state?.sessionId && !state.exited && event.state === 'idle') {
+          for (const { turnId: settled, status } of event.settledOutcomes ?? [])
+            panel.noteResponseEnded(
+              state.sessionId,
+              { status, text: '', costUsd: null, turns: null, deniedTools: [] },
+              settled,
+            );
           panel.releaseDeliveredPromptAssets(state.sessionId, false, event.settledTurnIds);
           panel.flushQueue(state.sessionId, !state.busy);
           void compaction?.drain(state.sessionId);
@@ -786,6 +792,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     onStateChange: (state) => {
       if (state.exited && state.sessionId) void panel.recoverUnavailableAgentMessages(state.sessionId, true);
       if (state.sessionId) keepalive?.onStateChange(state.sessionId);
+      // A pending command change returns early below, and an exit must end these cards either way.
+      if (state.sessionId)
+        for (const turnId of state.unansweredTurnIds ?? [])
+          panel.noteResponseEnded(
+            state.sessionId,
+            { status: 'interrupted', text: '', costUsd: null, turns: null, deniedTools: [] },
+            turnId,
+          );
       panel.initialNamesChanged();
       if (state.exited) panel.onDispatchExit?.(state.key);
       if (state.exited) {
