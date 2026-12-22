@@ -2984,6 +2984,8 @@ export class PanelProvider implements vscode.Disposable {
     sessions: SessionFile[];
     parents: SessionFile[];
     claudeAgentRunOrder?: number;
+    // Whether the walk read every folder of both stores and the opening of every Claude transcript.
+    complete?: boolean;
   } | null = null;
   private unknownPathClassifier: { inputs: readonly unknown[]; shapeOf: (file: string) => UnknownPathShape } | null =
     null;
@@ -18676,6 +18678,10 @@ export class PanelProvider implements vscode.Disposable {
       sessions: walkedSessions,
       parents: this.claudeParents,
       claudeAgentRunOrder,
+      complete:
+        sourceEnumerations.claude.status === 'complete' &&
+        sourceEnumerations.codex.status === 'complete' &&
+        !claudeOpeningUnavailable,
     };
     if (heldClaude) {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
@@ -19295,6 +19301,12 @@ export class PanelProvider implements vscode.Disposable {
   private publishesWalkedRows(): boolean {
     if (!this.catalog || !this.cachedLinksOffered || this.cachedLinks) return false;
     const rows = this.catalog.sessions.filter((session) => session.childTranscript !== true);
+    if (!rows.length && this.codexListingSeeded) {
+      // Saved openings prove no empty project. Without a list to paint, the walk of the cold pass has no paint to wait for.
+      this.coldPassPaintLimitReached = true;
+      this.listFinishedColdPass();
+      return false;
+    }
     this.catalog = { ...this.catalog, sessions: rows };
     return true;
   }
@@ -20350,13 +20362,14 @@ export class PanelProvider implements vscode.Disposable {
     return null;
   }
 
-  // Whether the published list is empty and a walk of both stores found no transcript under the current roots. The rest of
-  // discovery only links transcripts that the walk found, so it can add no row to this list.
+  // Whether the published list is empty and a complete walk of both stores found no parent transcript under the current roots.
+  // The scan of dispatched sessions only links transcripts that a walk finds. An unread compressed rollout can still add a row.
   private walkedNoTranscripts(): boolean {
     return (
       this.authoritativeCatalog?.length === 0 &&
       this.authoritativeCatalogScope === JSON.stringify(this.repositoryScopeRoots) &&
       this.walkedCatalog?.scope === this.authoritativeCatalogScope &&
+      this.walkedCatalog?.complete === true &&
       !this.codexListingSeeded &&
       !this.claudeParents?.length
     );

@@ -34869,6 +34869,105 @@ test.each([
   }
 });
 
+test.each([
+  [
+    'an unread folder',
+    {
+      enumerateSessionFilesFor: () => ({
+        sessions: [],
+        files: [],
+        status: 'incomplete',
+        uncertain: ['projects/project'],
+      }),
+    },
+    () => {},
+  ],
+  [
+    'a transcript without a prompt',
+    {},
+    ({ provider, claude, claudeWalk }: any) => {
+      claudeWalk.push(claude);
+      provider.hasHumanPrompt = () => false;
+      provider.prepareHumanPrompts = async () => [];
+    },
+  ],
+] as const)('%s keeps an empty list loading until discovery replies', async (_name, scope, arrange) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const harness = cachedLinksHarness(
+      (fixture: any): void => {
+        fixture.census = [];
+        fixture.saved = undefined;
+        fixture.reply = partialLinksReply;
+      },
+      { scope },
+    );
+    vi.setSystemTime(harness.now);
+    harness.claudeWalk.length = 0;
+    harness.codexWalk.length = 0;
+    arrange(harness);
+    const { provider } = harness;
+    provider.showing = null;
+    provider.setupOwner = 'project:1';
+    await provider.refresh(true);
+    const { startup, sessions } = provider.messages.at(-1);
+    assert.deepEqual(sessions, []);
+    assert.equal(startup.complete, false, 'the list finished although a session can still arrive');
+    assert.equal(typeof startup.firstProject, 'number', 'the empty message stood without New session');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('saved openings without a session here list the finished walk before the project reads as empty', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, claudeWalk, codex, codexWalk, now } = cachedLinksHarness(
+      (fixture: any): void => {
+        fixture.census = [];
+        fixture.saved = undefined;
+        fixture.reply = partialLinksReply;
+      },
+      { methods: ['listFinishedColdPass', 'noteColdPassNamedPaths', 'relistHeldCodex', 'armColdPassPaintLimit'] },
+    );
+    vi.setSystemTime(now);
+    claudeWalk.length = 0;
+    codexWalk.length = 0;
+    provider.showing = null;
+    provider.setupOwner = 'project:1';
+    provider.anyVisible = () => true;
+    provider.maybeStartCompressedLoad = () => {};
+    const requests: string[] = [];
+    provider.refreshFrom = (reason: string) => requests.push(reason);
+    provider.codexColdPass = { listing: { status: 'incomplete', files: [], uncertain: ['sessions'] } };
+    await provider.refresh(true);
+    assert.equal(provider.authoritativeCatalog, null, 'saved openings published an empty project');
+    assert.equal(provider.messages.length, 0);
+
+    // The pass finds a rollout that no saved opening names.
+    codexWalk.push(codex);
+    provider.codexColdPass = null;
+    provider.finishedColdPass = {
+      enumeration: { status: 'complete', files: [codex.file], uncertain: [] },
+      root: 'sessions',
+      startedAt: now,
+      walkGeneration: Infinity,
+    };
+    provider.listFinishedColdPass();
+    assert.deepEqual(requests, ['cold-pass'], 'the finished walk waited for a paint of a list that never published');
+    await provider.refresh(false, true);
+    assert.deepEqual(
+      provider.authoritativeCatalog.map((session: SessionFile) => session.sessionId),
+      [codex.sessionId],
+    );
+    assert.equal(provider.messages.at(-1).startup.firstProject, undefined);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 test('New session opens beside unread compressed rollouts until an external session arrives', async () => {
   const { provider, healthy, catalog, discovery, settled } = exhaustedLoadingHarness(
     ['prepareHumanPrompts', 'newSession', 'noteCompressedRollouts'],
