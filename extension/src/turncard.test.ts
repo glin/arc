@@ -141,10 +141,13 @@ test('an open turn holds an automatic compaction until its process ends', () => 
 
 test('every compaction a turn holds is drawn once below it, newest first', () => {
   const span = { startedAt: 10, endedAt: 100 };
-  assert.deepEqual(drawnKeys([span], [orderCompaction(30), orderCompaction(50)]), [
+  // The turn takes the place of its newest held compaction, ahead of a turn that started after it.
+  const later = { startedAt: 40, endedAt: 45, sessionId: 'two' };
+  assert.deepEqual(drawnKeys([span, later], [orderCompaction(30), orderCompaction(50)]), [
     'one:10',
     'one:compact:50',
     'one:compact:30',
+    'two:40',
   ]);
   const linked = orderCompaction(5, 'auto', { preparesTurnId: 'native' });
   assert.deepEqual(drawnKeys([{ ...span, promptId: 'native' }], [linked, orderCompaction(50)]), [
@@ -154,19 +157,6 @@ test('every compaction a turn holds is drawn once below it, newest first', () =>
   ]);
   const heldLink = orderCompaction(30, 'auto', { preparesTurnId: 'native' });
   assert.deepEqual(drawnKeys([{ ...span, promptId: 'native' }], [heldLink]), ['one:10', 'one:compact:30']);
-});
-
-test('a turn that moves takes the place of its newest held compaction', () => {
-  const turns = [
-    { startedAt: 10, endedAt: 100 },
-    { startedAt: 40, endedAt: 45, sessionId: 'two' },
-  ];
-  assert.deepEqual(drawnKeys(turns, [orderCompaction(30), orderCompaction(50)]), [
-    'one:10',
-    'one:compact:50',
-    'one:compact:30',
-    'two:40',
-  ]);
 });
 
 test('turns that share a prompt ID keep a compaction on the turn that holds it', () => {
@@ -1928,37 +1918,37 @@ test('a Claude turn header reads the model name with and without a model list', 
 });
 
 // Two Bedrock Runtime profiles of one model publish separate labels, and the global one can come first.
-test('a US Bedrock turn header reads the label of its own profile when the Global profile is listed first', () => {
-  const labels = modelLabels([
+test('a Bedrock turn header reads the label of its own profile when the Global profile is listed first', () => {
+  for (const [listed, expected] of [
     [
-      { value: 'global.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (Global)' },
-      { value: 'us.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (US)' },
+      [
+        { value: 'global.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (Global)' },
+        { value: 'us.openai.gpt-6.3-astra', label: 'GPT-6.3 Astra (US)' },
+      ],
+      [
+        ['us.openai.gpt-6.3-astra', 'GPT-6.3 Astra (US)'],
+        ['global.openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
+        ['openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
+      ],
     ],
-  ]);
-  const expected = [
-    ['us.openai.gpt-6.3-astra', 'GPT-6.3 Astra (US)'],
-    ['global.openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
-    ['openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)'],
-  ];
-  for (const [model, name] of expected)
-    assert.equal(toCard(turn({ model }), true, NOW, [], null, false, new Set(), [], null, labels).model, name, model);
-});
-
-test('a Claude Bedrock turn header reads the label of its own profile through the deployment suffix', () => {
-  const labels = modelLabels([
+    // A Claude model ID reads its label through the deployment suffix.
     [
-      { value: 'global.anthropic.claude-opus-5-5', label: 'Opus 5.5 (Global)' },
-      { value: 'us.anthropic.claude-opus-5-5', label: 'Opus 5.5 (US)' },
+      [
+        { value: 'global.anthropic.claude-opus-5-5', label: 'Opus 5.5 (Global)' },
+        { value: 'us.anthropic.claude-opus-5-5', label: 'Opus 5.5 (US)' },
+      ],
+      [
+        ['us.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (US)'],
+        ['us.anthropic.claude-opus-5-5-20261001-v1:0', 'Opus 5.5 (US)'],
+        ['global.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
+        ['anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
+      ],
     ],
-  ]);
-  const expected = [
-    ['us.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (US)'],
-    ['us.anthropic.claude-opus-5-5-20261001-v1:0', 'Opus 5.5 (US)'],
-    ['global.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
-    ['anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (Global)'],
-  ];
-  for (const [model, name] of expected)
-    assert.equal(toCard(turn({ model }), true, NOW, [], null, false, new Set(), [], null, labels).model, name, model);
+  ] as const) {
+    const labels = modelLabels([[...listed]]);
+    for (const [model, name] of expected)
+      assert.equal(toCard(turn({ model }), true, NOW, [], null, false, new Set(), [], null, labels).model, name, model);
+  }
   const older = new Map([['us.anthropic.claude-opus-5-5-v1:0', 'Opus 5.5 (US)']]);
   assert.equal(friendlyModel('us.anthropic.claude-opus-5-5-v1:0', older), 'Opus 5.5 (US)');
 });
@@ -8810,9 +8800,16 @@ const outputSpeedTitle = (row: ReturnType<typeof toCard>['agents'][number], metr
   return typeof line === 'object' && 'text' in line && line.text === '100.0 tok/s' ? line.title : undefined;
 };
 
-test('a Claude subagent row shows the output speed its own request records measure', () => {
-  const row = toCard(timedAgentTurn('claude-haiku-4-5').turn, false, NOW).agents[0];
-  assert.equal(outputSpeedTitle(row, 'cost'), childRequestTitle('claude-haiku-4-5'));
+test.each([
+  ['claude-haiku-4-5', 'cost'],
+  ['claude-unpriced-9', 'rate'],
+] as const)('a %s subagent row names request time in its speed figure', (model, metric) => {
+  const row = toCard(timedAgentTurn(model).turn, false, NOW).agents[0];
+  assert.equal(
+    row.figures.some((figure) => figure.metric === 'cost'),
+    metric === 'cost',
+  );
+  assert.equal(outputSpeedTitle(row, metric), childRequestTitle(model));
 });
 
 test('a Claude subagent row drops its output speed once the subagent times a second model', () => {
@@ -8828,12 +8825,6 @@ test('a Claude subagent row drops its output speed once the subagent times a sec
   const row = toCard(turn, false, NOW).agents[0];
   assert.ok(row.figures.some((figure) => figure.metric === 'cost'));
   assert.doesNotMatch(JSON.stringify(row), /tok\/s/);
-});
-
-test('an unpriced Claude subagent row names request time in its speed figure', () => {
-  const row = toCard(timedAgentTurn('claude-unpriced-9').turn, false, NOW).agents[0];
-  assert.ok(!row.figures.some((figure) => figure.metric === 'cost'));
-  assert.equal(outputSpeedTitle(row, 'rate'), childRequestTitle('claude-unpriced-9'));
 });
 
 const OUTPUT_RATE = { output: 3_300, milliseconds: 100_000 };
@@ -14714,16 +14705,14 @@ test.each(['claude', 'codex'] as const)(
       receiptCards([receiptLink(agent, RECEIPT_STARTS[0] + 1), receiptLink(agent, RECEIPT_STARTS[1] + 1)]),
       [NO_CARD, NO_CARD, NO_CARD],
     );
+    // Receipts that name two parents for one session are ambiguous.
+    const conflicting = [
+      receiptLink(agent, RECEIPT_STARTS[1] + 1),
+      receiptLink(agent, RECEIPT_STARTS[1] + 1, { parentSessionId: 'other' }),
+    ];
+    assert.deepEqual(receiptCards(conflicting), [NO_CARD, NO_CARD, NO_CARD]);
   },
 );
-
-test.each(['claude', 'codex'] as const)('a receipt-only %s session with conflicting parents is on no card', (agent) => {
-  const references = [
-    receiptLink(agent, RECEIPT_STARTS[1] + 1),
-    receiptLink(agent, RECEIPT_STARTS[1] + 1, { parentSessionId: 'other' }),
-  ];
-  assert.deepEqual(receiptCards(references), [NO_CARD, NO_CARD, NO_CARD]);
-});
 
 test.each(['claude', 'codex'] as const)(
   'a receipt-only %s session reserved while two turns share a start is on no card',

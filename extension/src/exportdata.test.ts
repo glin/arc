@@ -1998,24 +1998,31 @@ test('capturing a Codex parent includes its recorded background review on the ow
   }
 });
 
-test('export captures the label of each Bedrock profile that it shows, including one that only a compaction names', async () => {
+test.each([
+  { id: { response_id: 'compact' }, names: ['us', 'global'], kind: 'with' },
+  { id: {}, names: ['global', 'us'], kind: 'without' },
+] as const)('export captures the label of a profile that only a compaction $kind a response ID names', async (row) => {
   const us = 'us.openai.gpt-6.3-astra';
   const global = 'global.openai.gpt-6.3-astra';
+  const [turnModel, compactionModel] = row.names.map((name) => ({ us, global })[name]);
   const f = fixture();
-  const records = JSON.parse(JSON.stringify(codexTurn('parent')).replaceAll('gpt-5.4', us)) as object[];
+  const records = JSON.parse(JSON.stringify(codexTurn('parent')).replaceAll('gpt-5.4', turnModel)) as object[];
   records.splice(
     records.length - 1,
     0,
     record('compacted', 1, {
       payload: {
         latest_token_usage_record: {
-          response_id: 'compact',
+          ...row.id,
           usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 0, total_tokens: 1000 },
         },
       },
     }),
     record('event_msg', 1, {
-      payload: { type: 'thread_settings_applied', thread_settings: { model: global, model_provider_id: 'openai' } },
+      payload: {
+        type: 'thread_settings_applied',
+        thread_settings: { model: compactionModel, model_provider_id: 'openai' },
+      },
     }),
   );
   const root = f.codexSession(CODEX_ID, undefined, records);
@@ -2033,61 +2040,17 @@ test('export captures the label of each Bedrock profile that it shows, including
     const pages = await Promise.all(capture.model.sessions[0].pages.map((key) => writer.readSpool<ExportPage>(key)));
     assert.deepEqual(
       pages.flatMap((page) => page.turns.map((turn) => turn.model)),
-      [us],
+      [turnModel],
     );
     assert.deepEqual(
       pages.flatMap((page) => page.compactions.map((compaction) => compaction.model)),
-      [global],
+      [compactionModel],
     );
     assert.deepEqual(capture.model.modelLabels, {
       'gpt-6.3-astra': 'GPT-6.3 Astra (Global)',
       [global]: 'GPT-6.3 Astra (Global)',
       [us]: 'GPT-6.3 Astra (US)',
     });
-  });
-});
-
-test('export captures the label of a profile that only a compaction without a response ID names', async () => {
-  const us = 'us.openai.gpt-6.3-astra';
-  const global = 'global.openai.gpt-6.3-astra';
-  const f = fixture();
-  const records = JSON.parse(JSON.stringify(codexTurn('parent')).replaceAll('gpt-5.4', global)) as object[];
-  records.splice(
-    records.length - 1,
-    0,
-    record('compacted', 1, {
-      payload: {
-        latest_token_usage_record: {
-          usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 0, total_tokens: 1000 },
-        },
-      },
-    }),
-    record('event_msg', 1, {
-      payload: { type: 'thread_settings_applied', thread_settings: { model: us, model_provider_id: 'openai' } },
-    }),
-  );
-  const root = f.codexSession(CODEX_ID, undefined, records);
-  const options = {
-    ...f.options,
-    root: { ...f.options.root, agent: 'codex' as const, file: root, sessionId: CODEX_ID },
-    modelLabels: {
-      'gpt-6.3-astra': 'GPT-6.3 Astra (Global)',
-      [global]: 'GPT-6.3 Astra (Global)',
-      [us]: 'GPT-6.3 Astra (US)',
-    },
-  };
-  await withExportTransaction(f.output, async (writer) => {
-    const capture = await captureSessionExport(options, writer);
-    const pages = await Promise.all(capture.model.sessions[0].pages.map((key) => writer.readSpool<ExportPage>(key)));
-    assert.deepEqual(
-      pages.flatMap((page) => page.turns.map((turn) => turn.model)),
-      [global],
-    );
-    assert.deepEqual(
-      pages.flatMap((page) => page.compactions.map((compaction) => compaction.model)),
-      [us],
-    );
-    assert.deepEqual(capture.model.modelLabels, options.modelLabels);
   });
 });
 

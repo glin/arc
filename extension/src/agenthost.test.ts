@@ -2928,41 +2928,39 @@ const settledOutcomes = (events: SessionEvent[]) =>
   );
 
 test.each([
-  { status: 'ok', result: COMPLETED_RESULT },
-  { status: 'error', result: FAILED_RESULT },
-])('a joined prompt settles at idle with the $status status of the result it shared', async ({ status, result }) => {
-  const { child, session, events } = await claudeSessionOpen();
-  await session.prompt('first');
-  child.say(sessionState('running'));
-  const joined = await session.prompt('joined');
-  child.say(result);
-  child.say(sessionState('idle'));
-  assert.deepEqual(settledOutcomes(events), [[{ turnId: joined, status }]]);
-});
-
-test('a joined prompt keeps the failure it shared when Claude then finishes a turn of its own before idle', async () => {
-  const { child, session, events } = await claudeSessionOpen();
-  await session.prompt('first');
-  child.say(sessionState('running'));
-  const joined = await session.prompt('joined');
-  child.say(FAILED_RESULT);
-  child.say(
-    JSON.stringify({
-      type: 'assistant',
-      parent_tool_use_id: null,
-      session_id: 'sess-1',
-      uuid: 'own-work',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'tool_use', id: 'own', name: 'Bash', caller: { type: 'direct' }, input: { command: 'ls' } }],
-      },
-    }) + '\n',
-  );
-  child.say(COMPLETED_RESULT);
-  assert.equal(session.startedByAgent(turnEnds(events).at(-1)!), true);
-  child.say(sessionState('idle'));
-  assert.deepEqual(settledOutcomes(events), [[{ turnId: joined, status: 'error' }]]);
-});
+  { status: 'ok', result: COMPLETED_RESULT, ownTurn: false },
+  { status: 'error', result: FAILED_RESULT, ownTurn: false },
+  { status: 'error', result: FAILED_RESULT, ownTurn: true },
+])(
+  'a joined prompt settles at idle with the $status status of its result, after a turn of its own: $ownTurn',
+  async ({ status, result, ownTurn }) => {
+    const { child, session, events } = await claudeSessionOpen();
+    await session.prompt('first');
+    child.say(sessionState('running'));
+    const joined = await session.prompt('joined');
+    child.say(result);
+    if (ownTurn) {
+      child.say(
+        JSON.stringify({
+          type: 'assistant',
+          parent_tool_use_id: null,
+          session_id: 'sess-1',
+          uuid: 'own-work',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'own', name: 'Bash', caller: { type: 'direct' }, input: { command: 'ls' } },
+            ],
+          },
+        }) + '\n',
+      );
+      child.say(COMPLETED_RESULT);
+      assert.equal(session.startedByAgent(turnEnds(events).at(-1)!), true);
+    }
+    child.say(sessionState('idle'));
+    assert.deepEqual(settledOutcomes(events), [[{ turnId: joined, status }]]);
+  },
+);
 
 test('one zero-turn result that names two prompts ends each of them once', async () => {
   const { child, session, events } = await claudeSessionOpen();

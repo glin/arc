@@ -45,7 +45,12 @@ test.skipIf(!encode)('the first record of a compressed rollout decodes alone, wi
     'an unterminated first record was read',
   );
   assert.equal(await readCompressedFirstRecord(write('empty.jsonl.zst', encode!(Buffer.alloc(0))), 1024), null);
-  assert.equal(await readCompressedFirstRecord(write('plain.jsonl.zst', Buffer.from(`${opening}\n`)), 1024), null);
+  const broken: { failed?: boolean } = {};
+  assert.equal(
+    await readCompressedFirstRecord(write('plain.jsonl.zst', Buffer.from(`${opening}\n`)), 1024, broken),
+    null,
+  );
+  assert.equal(broken.failed, true, 'a zstd error read as a rollout without an opening');
   await assert.rejects(readCompressedFirstRecord(path.join(root, 'missing.jsonl.zst'), 1024), { code: 'ENOENT' });
 });
 

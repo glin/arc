@@ -14385,6 +14385,9 @@ function stagedRefreshHarness(scope: Record<string, unknown> = {}) {
 
 test('a catalog refresh that sends a discovery request and renders records each stage once', async () => {
   const { provider, refreshes, stages } = stagedRefreshHarness();
+  const second = { webview: { postMessage: () => Promise.resolve(true) }, active: () => false, visible: () => true };
+  provider.hosts = [...provider.hosts, second];
+  provider.readyHosts = new Set(provider.hosts);
   await provider.refresh(true);
   assert.deepEqual(
     stages(),
@@ -14395,7 +14398,8 @@ test('a catalog refresh that sends a discovery request and renders records each 
       'refresh-stage:enrichment': [5],
       'refresh-stage:held-sweep': [2],
       'refresh-stage:metadata': [7],
-      'refresh-stage:post': [3],
+      // One row holds the posts of both panels.
+      'refresh-stage:post': [6],
     },
     'a stage was not recorded once, or its time went to another stage',
   );
@@ -14412,15 +14416,6 @@ test('a catalog refresh that sends a discovery request and renders records each 
   await provider.refresh(true, false, false, true);
   assert.ok(refreshes.has('catalog-enumeration'), 'the selected-only refresh did not run');
   assert.deepEqual(stages(), {}, 'a selected-only refresh recorded a stage');
-});
-
-test('a refresh that posts to two panels records one post row that holds both posts', async () => {
-  const { provider, stages } = stagedRefreshHarness();
-  const second = { webview: { postMessage: () => Promise.resolve(true) }, active: () => false, visible: () => true };
-  provider.hosts = [...provider.hosts, second];
-  provider.readyHosts = new Set(provider.hosts);
-  await provider.refresh(true);
-  assert.deepEqual(stages()['refresh-stage:post'], [6], 'the post row did not add the post of each panel once');
 });
 
 test('a refresh that returns after its discovery wait records only the stages that it finished', async () => {
@@ -25890,25 +25885,6 @@ test('a child file that the saved sources do not hold refuses its parent and the
   }
 });
 
-test('a workspace folder change drops the admitted saved sources and the sources that the settled reply took', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  try {
-    const { provider, claude, now } = savedFiguresHarness();
-    vi.setSystemTime(now);
-    await provider.refresh(true);
-    assert.ok(provider.savedRowSources?.length, 'the saved sources were not admitted');
-    provider.settledSpendSources = { scope: '[]', sources: [], rows: [], saved: false };
-    // The folder change reaches the panels and starts a refresh, which this test leaves out.
-    Object.assign(provider, { allowThemeFiles() {}, refreshFrom() {} });
-    provider.workspaceFoldersChanged();
-    assert.equal(provider.savedRowSources, null, 'the folder change kept the admitted saved sources');
-    assert.equal(provider.settledSpendSources, undefined, 'the folder change kept the sources of the settled reply');
-    assert.equal(provider.lifetimeFiguresBySession().stats[claude.sessionId], undefined);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test('a complete reply that the host drops after it sets the discovered flag still retires the saved sources', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -26160,19 +26136,33 @@ test('the rows keep the saved figures while a complete reply waits for prompt ad
   }
 });
 
-test('a repository scope change with the same folders drops the admitted saved sources and the settled capture', async () => {
+test.each([
+  {
+    change: 'workspace folder change',
+    // The folder change reaches the panels and starts a refresh, which this test leaves out.
+    stubs: () => ({ allowThemeFiles() {}, refreshFrom() {} }),
+    apply: 'workspaceFoldersChanged' as const,
+  },
+  {
+    change: 'repository scope change with the same folders',
+    // The scope change reaches names and starts a refresh, which this test leaves out.
+    stubs: () => ({ initialNamesChanged() {}, refreshFrom() {}, selectionWorks: new Map() }),
+    apply: 'repositoryScopeChanged' as const,
+  },
+])('a $change drops the admitted saved sources and the settled capture', async ({ stubs, apply }) => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    const { provider, now } = savedFiguresHarness();
+    const { provider, claude, now } = savedFiguresHarness();
     vi.setSystemTime(now);
     await provider.refresh(true);
     assert.ok(provider.savedRowSources?.length, 'the saved sources were not admitted');
     provider.settledSpendSources = { scope: '[]', sources: [], rows: [], saved: false };
-    // The scope change reaches names and starts a refresh, which this test leaves out.
-    Object.assign(provider, { initialNamesChanged() {}, refreshFrom() {}, selectionWorks: new Map() });
-    provider.repositoryScopeChanged();
-    assert.equal(provider.savedRowSources, null, 'the scope change kept the admitted saved sources');
-    assert.equal(provider.settledSpendSources, undefined, 'the scope change kept the sources of the settled reply');
+    Object.assign(provider, stubs());
+    provider[apply]();
+    assert.equal(provider.savedRowSources, null, 'the change kept the admitted saved sources');
+    assert.equal(provider.settledSpendSources, undefined, 'the change kept the sources of the settled reply');
+    if (apply === 'workspaceFoldersChanged')
+      assert.equal(provider.lifetimeFiguresBySession().stats[claude.sessionId], undefined);
   } finally {
     vi.useRealTimers();
   }

@@ -6107,34 +6107,6 @@ test('returning to a draft unfolds the later prompt it quotes', async (t) => {
   }
 });
 
-test('a draft on part of a word returns to the selected occurrence', async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('Edge or Chrome is required');
-    return;
-  }
-  const page = await browser.newPage();
-  try {
-    await page.setContent(themed(pageHtml()));
-    const { payload, second } = twoSessionViews();
-    const card = payload.cards[0];
-    card.summaryHtml = '<p>First session switch</p><p>Second session switch</p>';
-    await post(page, payload);
-    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
-    await selectCommentText(page, '.turn .summary p:nth-child(2)', undefined, 'Second s'.length);
-    const area = page.locator('.quoteslot .notearea');
-    await area.fill('Draft about the second switch.');
-    await post(page, { ...payload, cards: [second], showing: 's2' });
-    await post(page, payload);
-
-    await area.waitFor({ timeout: 5_000 });
-    assert.equal(await area.inputValue(), 'Draft about the second switch.');
-    assert.equal(await page.locator('.turn .summary p:nth-child(2) .csel').textContent(), 'ession switch');
-  } finally {
-    await browser.close();
-  }
-});
-
 const tableRows =
   '<table><thead><tr><th>Drafts</th><th>Status</th></tr></thead>' +
   '<tbody><tr><td>First</td><td>Open</td></tr><tr><td>Second</td><td>Waiting</td></tr></tbody></table>';
@@ -6178,6 +6150,24 @@ for (const selection of [
     within: 'p',
     following: 's wait.',
   },
+  {
+    name: 'part of a word in its second occurrence',
+    html: '<p>First session switch</p><p>Second session switch</p>',
+    start: 'p:nth-child(2)',
+    from: 'Second s'.length,
+    highlights: ['ession switch'],
+    within: 'p:nth-child(2)',
+  },
+  {
+    name: 'a selection that starts inside inline code and ends beyond it',
+    html: '<p>Use <code>before session</code><span> switch works.</span></p>',
+    start: 'code',
+    end: 'p > span',
+    from: 'before '.length,
+    highlights: ['session switch works.'],
+    joined: true,
+    within: 'p',
+  },
 ]) {
   test(`switching sessions restores a draft for ${selection.name}`, async (t) => {
     const browser = await browserOrNone();
@@ -6213,7 +6203,9 @@ for (const selection of [
       await area.waitFor({ timeout: 5_000 });
       assert.equal(await area.inputValue(), 'Keep this comment draft.');
       const highlights = page.locator(`${summary} ${selection.within} .csel`);
-      assert.deepEqual(await highlights.allTextContents(), selection.highlights);
+      const texts = await highlights.allTextContents();
+      // A selection across elements draws one highlight in each, and only their joined text is stated.
+      assert.deepEqual(selection.joined ? [texts.join('')] : texts, selection.highlights);
       if (selection.following !== undefined) {
         assert.equal(await highlights.evaluate((span) => span.nextSibling?.textContent), selection.following);
       }
@@ -6222,34 +6214,6 @@ for (const selection of [
     }
   });
 }
-
-test('a draft starting inside inline code restores the selection beyond the code span', async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('Edge or Chrome is required');
-    return;
-  }
-  const page = await browser.newPage();
-  try {
-    await page.setContent(themed(pageHtml()));
-    const { payload, second } = twoSessionViews();
-    const card = payload.cards[0];
-    card.summaryHtml = '<p>Use <code>before session</code><span> switch works.</span></p>';
-    await post(page, payload);
-    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
-    await selectCommentText(page, '.turn .summary code', '.turn .summary p > span', 'before '.length);
-    const area = page.locator('.quoteslot .notearea');
-    await area.fill('Draft about inline code.');
-    await post(page, { ...payload, cards: [second], showing: 's2' });
-    await post(page, payload);
-
-    await area.waitFor({ timeout: 5_000 });
-    assert.equal(await area.inputValue(), 'Draft about inline code.');
-    assert.equal((await page.locator('.turn .summary .csel').allTextContents()).join(''), 'session switch works.');
-  } finally {
-    await browser.close();
-  }
-});
 
 test('a draft starting at the end of the prompt follows its response into an earlier answer', async (t) => {
   const browser = await browserOrNone();

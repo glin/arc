@@ -64,15 +64,21 @@ test('temporary-directory timing retains environment redirection and restoration
   const saved = new Map(keys.map((key) => [key, process.env[key]]));
   const artifacts = path.join(root, 'observations');
   let teardown: (() => void) | undefined;
+  const target = path.join(root, 'target');
+  const link = path.join(root, 'link');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
   try {
     Object.assign(process.env, {
       ARC_TEST_OBSERVATIONS_DIR: artifacts,
       ARC_TEST_OBSERVATION_RUN_ID: 'outer',
-      [MACHINE_TEMP]: root,
+      [MACHINE_TEMP]: link,
     });
     teardown = await setup();
     const redirected = process.env[RUN_TEMP];
     assert.ok(redirected);
+    assert.equal(path.dirname(path.dirname(redirected)), fs.realpathSync(target));
+    assert.equal(process.env[MACHINE_TEMP], link);
     teardown();
     teardown = undefined;
     const events = fs
@@ -81,7 +87,7 @@ test('temporary-directory timing retains environment redirection and restoration
       .split('\n')
       .map((line) => JSON.parse(line));
     const prepared = events.find((event) => event.phase === 'prepare' && event.event === 'end');
-    assert.equal(prepared.machineTemp, root);
+    assert.equal(prepared.machineTemp, link);
     assert.equal(prepared.runTemp, redirected);
     for (const key of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(prepared.coordination.variables[key], redirected);
     const cleanup = events.find((event) => event.phase === 'cleanup' && event.event === 'end');
@@ -90,6 +96,8 @@ test('temporary-directory timing retains environment redirection and restoration
     assert.equal(events[0].parentRunId, 'outer');
     assert.equal(events.at(-1).outcome, 'success');
     assert.equal(fs.existsSync(redirected), false);
+    // Setup creates an absent machine temporary directory.
+    process.env[MACHINE_TEMP] = path.join(root, 'absent');
     // Teardown restores an absent, empty, or populated Arc home.
     for (const prior of [undefined, '', path.join(root, 'developer-arc')]) {
       if (prior === undefined) delete process.env.ARC_HOME;

@@ -2451,78 +2451,47 @@ test(
   },
 );
 
-test(
-  'choosing a window that counts 0 with no held lens removes Active and hands focus on',
-  { timeout: 60_000 },
-  async (t) => {
-    const browser = await browserOrNone();
-    if (!browser) {
-      t.skip('no installed Edge or Chrome, so the Active window menu was not measured');
-      return;
-    }
-    try {
-      const page = await browser.newPage();
-      const failures: string[] = [];
-      page.on('pageerror', (error) => failures.push(String(error)));
-      await openPage(page, activeWindowPayload([5, 20, 40]), FIXTURE_CLOCK, {
-        railQuickFilters: ['active'],
-        railActiveWindow: '6h',
-      });
-      await pressActiveWindowCaret(page);
-      const row = page.locator('[data-control="railactivewindow:1h"]');
+test.for([
+  { outcome: 'removes an unheld Active and hands focus on', held: false },
+  { outcome: 'keeps a held Active and returns focus to the caret', held: true },
+])('choosing a window that counts 0 $outcome', { timeout: 60_000 }, async ({ held }, t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no installed Edge or Chrome, so the Active window menu was not measured');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const failures: string[] = [];
+    page.on('pageerror', (error) => failures.push(String(error)));
+    await openPage(page, activeWindowPayload([5, 20, 40]), FIXTURE_CLOCK, {
+      ...(held ? { railFilter: 'active:6h -is:archived -is:agentrun', railFilterId: ALL_RAIL_FILTER_ID } : {}),
+      railQuickFilters: ['active'],
+      railActiveWindow: '6h',
+    });
+    await pressActiveWindowCaret(page);
+    const row = page.locator('[data-control="railactivewindow:1h"]');
+    const active = page.locator('[data-control="railcount:active"]');
+    const focused = () => page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.tagName`);
+    if (held) {
+      await row.click();
+      await page.waitForFunction(`document.querySelector('#railactivewindowpop').hidden`);
+      assert.equal(await active.locator('.railcountfig').textContent(), '0');
+      assert.equal(await active.getAttribute('aria-pressed'), 'true');
+      assert.equal(await focused(), 'railactivewindow', 'focus did not return to the caret');
+    } else {
       assert.equal(await row.locator('.railcountfig').textContent(), '0');
       await row.click();
       await page.waitForFunction(`!document.querySelector('[data-control="railactivewindow"]')`);
-      assert.equal(await page.locator('[data-control="railcount:active"]').count(), 0, 'Active stayed at zero');
+      assert.equal(await active.count(), 0, 'Active stayed at zero');
       assert.equal(await page.locator('#railactivewindowpop').isHidden(), true, 'the menu stayed open');
-      assert.equal(
-        await page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.tagName`),
-        'railfilters',
-        'focus did not reach the funnel',
-      );
-      assert.deepEqual(failures, []);
-    } finally {
-      await browser.close();
+      assert.equal(await focused(), 'railfilters', 'focus did not reach the funnel');
     }
-  },
-);
-
-test(
-  'choosing a window that counts 0 with a held lens keeps Active and returns focus to the caret',
-  { timeout: 60_000 },
-  async (t) => {
-    const browser = await browserOrNone();
-    if (!browser) {
-      t.skip('no installed Edge or Chrome, so the Active window menu was not measured');
-      return;
-    }
-    try {
-      const page = await browser.newPage();
-      const failures: string[] = [];
-      page.on('pageerror', (error) => failures.push(String(error)));
-      await openPage(page, activeWindowPayload([5, 20, 40]), FIXTURE_CLOCK, {
-        railFilter: 'active:6h -is:archived -is:agentrun',
-        railFilterId: ALL_RAIL_FILTER_ID,
-        railQuickFilters: ['active'],
-        railActiveWindow: '6h',
-      });
-      await pressActiveWindowCaret(page);
-      await page.locator('[data-control="railactivewindow:1h"]').click();
-      await page.waitForFunction(`document.querySelector('#railactivewindowpop').hidden`);
-      const active = page.locator('[data-control="railcount:active"]');
-      assert.equal(await active.locator('.railcountfig').textContent(), '0');
-      assert.equal(await active.getAttribute('aria-pressed'), 'true');
-      assert.equal(
-        await page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.tagName`),
-        'railactivewindow',
-        'focus did not return to the caret',
-      );
-      assert.deepEqual(failures, []);
-    } finally {
-      await browser.close();
-    }
-  },
-);
+    assert.deepEqual(failures, []);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('focus leaving the Active window menu closes it and stays on the destination', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();

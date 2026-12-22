@@ -9298,16 +9298,21 @@ test('persistent is refused under both Amazon Bedrock providers and the saved li
     path.join(home, 'models_cache.json'),
     cachedList({ 'gpt-6.3-astra': ['low', 'persistent'], 'openai.gpt-6.3-astra': ['low', 'persistent'] }),
   );
-  for (const provider of ['amazon-bedrock', 'amazon-bedrock-runtime'])
+  // A quoted model_provider key selects the provider like a bare key.
+  for (const [key, provider, named] of [
+    ['model_provider', 'amazon-bedrock', 'openai.gpt-6.3-astra'],
+    ['model_provider', 'amazon-bedrock-runtime', 'gpt-6.3-astra'],
+    ['"model_provider"', 'amazon-bedrock-runtime', 'gpt-6.3-astra'],
+    ["'model_provider'", 'amazon-bedrock-runtime', 'gpt-6.3-astra'],
+  ])
     for (const catalog of [false, true]) {
       fs.writeFileSync(
         path.join(home, 'config.toml'),
-        `${catalog ? 'model_catalog_json = "catalog.json"\n' : ''}model_provider = "${provider}"`,
+        `${catalog ? 'model_catalog_json = "catalog.json"\n' : ''}${key} = "${provider}"`,
       );
-      assert.throws(
-        () => parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'persistent'), env),
-        /^Error: Effort persistent is unavailable for [\w.-]*gpt-6\.3-astra\.$/,
-      );
+      assert.throws(() => parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'persistent'), env), {
+        message: `Effort persistent is unavailable for ${named}.`,
+      });
       assert.ok(
         parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'high'), env).options.model.endsWith('gpt-6.3-astra'),
       );
@@ -9331,18 +9336,6 @@ test('a Codex launch ignores the saved model list when the launch does not use i
   for (const config of ['model_provider = "openai"', '[profiles.x]\nmodel_catalog_json = "catalog.json"']) {
     fs.writeFileSync(path.join(home, 'config.toml'), config);
     assert.throws(launch, /Effort persistent is unavailable for gpt-6\.2-astra/, config);
-  }
-});
-
-test('a quoted model_provider key selects the provider like a bare key', () => {
-  const { home, args } = fixture();
-  const env = { CODEX_BIN: 'owned-codex', CODEX_HOME: home };
-  for (const key of ['"model_provider"', "'model_provider'"]) {
-    fs.writeFileSync(path.join(home, 'config.toml'), `${key} = "amazon-bedrock-runtime"`);
-    assert.throws(
-      () => parseRun(withModelAndEffort(args, 'gpt-6.3-astra', 'persistent'), env),
-      /Effort persistent is unavailable for gpt-6\.3-astra\./,
-    );
   }
 });
 

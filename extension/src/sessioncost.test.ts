@@ -1634,38 +1634,29 @@ test('cooperative receipt discovery verifies only related launches and keeps eve
   assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId, fx.child.sessionId]);
 });
 
-test('a cooperative report saves the first verification of an unrelated launch', async () => {
-  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
-  vi.stubEnv('ARC_HOME', fx.home);
-  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
-  const [requester, target] = ['d', 'e'].map((letter) =>
-    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
-  );
-  const folder = directory();
-  fx.launch(requester, target, true, true, 0, folder);
-  await sessionSourcesAsync(fx.parent.file, roots);
-  fs.rmdirSync(folder);
-  assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
-});
-
-test('a cooperative report verifies an unrelated launch again after its records change', async () => {
-  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
-  vi.stubEnv('ARC_HOME', fx.home);
-  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
-  const [requester, target] = ['d', 'e'].map((letter) =>
-    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
-  );
-  const folder = directory();
-  const { launchId } = fx.launch(requester, target, true, true, 0, folder);
-  await sessionSourcesAsync(fx.parent.file, roots);
-  // A restore rewrites file times, and the saved verification covers the earlier times.
-  const saved = path.join(fx.home, 'cache', 'dispatch-relationships', `${launchId}.json`);
-  fs.utimesSync(saved, new Date(0), new Date(0));
-  fs.utimesSync(path.join(fx.receipts.root, launchId, 'receipt.json'), new Date(0), new Date(0));
-  await sessionSourcesAsync(fx.parent.file, roots);
-  fs.rmdirSync(folder);
-  assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
-});
+test.each(['first verification', 'changed records'])(
+  'a cooperative report saves the verification of an unrelated launch after its %s',
+  async (state) => {
+    const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+    vi.stubEnv('ARC_HOME', fx.home);
+    const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+    const [requester, target] = ['d', 'e'].map((letter) =>
+      fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+    );
+    const folder = directory();
+    const { launchId } = fx.launch(requester, target, true, true, 0, folder);
+    await sessionSourcesAsync(fx.parent.file, roots);
+    if (state === 'changed records') {
+      // A restore rewrites file times, and the saved verification covers the earlier times.
+      const saved = path.join(fx.home, 'cache', 'dispatch-relationships', `${launchId}.json`);
+      fs.utimesSync(saved, new Date(0), new Date(0));
+      fs.utimesSync(path.join(fx.receipts.root, launchId, 'receipt.json'), new Date(0), new Date(0));
+      await sessionSourcesAsync(fx.parent.file, roots);
+    }
+    fs.rmdirSync(folder);
+    assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
+  },
+);
 
 test('a cooperative report sees a competing launch that is accepted after the identity read', async () => {
   const fx = receiptDispatchFixture(directory(), 'claude', 'claude');

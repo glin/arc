@@ -2531,13 +2531,25 @@ test('an in-region request carries the in-region multiplier on top of the fast r
   assert.ok(Math.abs(quote!.cost - (8.8 + 0.44 + 44)) < 1e-9);
 });
 
-test('a configured rate refuses a fast turn unless it names the fast tier', () => {
-  const input = { usage: usage({ input: 1_000_000 }), model: 'claude-opus-5-5' };
-  const override = { rate: { input: 3, output: 15 }, source: 'workspace agreement', effectiveDate: '2026-08-31' };
-  assert.equal(quoteUsage({ ...input, override })?.cost, 3);
-  assert.equal(quoteUsage({ ...input, serviceTier: 'standard', override })?.cost, 3);
-  assert.equal(quoteUsage({ ...input, serviceTier: 'fast', override }), null);
-  assert.equal(quoteUsage({ ...input, serviceTier: 'fast', override: { ...override, serviceTier: 'fast' } })?.cost, 3);
+test('configured prices require the matching canonical tier and retain recorded-charge precedence', () => {
+  const claude = { usage: usage({ input: 1_000_000 }), model: 'claude-opus-5-5' };
+  const agreed = { rate: { input: 3, output: 15 }, source: 'workspace agreement', effectiveDate: '2026-08-31' };
+  assert.equal(quoteUsage({ ...claude, override: agreed })?.cost, 3);
+  assert.equal(quoteUsage({ ...claude, serviceTier: 'standard', override: agreed })?.cost, 3);
+  assert.equal(quoteUsage({ ...claude, serviceTier: 'fast', override: agreed }), null);
+  assert.equal(quoteUsage({ ...claude, serviceTier: 'fast', override: { ...agreed, serviceTier: 'fast' } })?.cost, 3);
+
+  const openai = { model: 'gpt-6-astra', provider: 'openai', requestTokens: 1000, usage: claude.usage };
+  const override = { rate: { input: 3, output: 7 }, source: 'configured', effectiveDate: '2026-10-01' };
+  for (const tier of ['priority', 'fast', 'ultrafast', 'flex', 'batch']) {
+    assert.equal(quoteUsage({ ...openai, serviceTier: tier, override }), null);
+    assert.equal(quoteUsage({ ...openai, serviceTier: tier, override, reportedCost: 0.25 })?.cost, 0.25);
+  }
+  assert.equal(
+    quoteUsage({ ...openai, serviceTier: 'priority', override: { ...override, serviceTier: 'fast' } })?.cost,
+    3,
+  );
+  assert.equal(quoteUsage({ ...openai, serviceTier: 'default', override: { ...override, serviceTier: 'fast' } }), null);
 });
 
 test('a recorded cost outranks a fast-mode price, because it is what the session actually paid', () => {
@@ -3258,20 +3270,6 @@ test('every direct OpenAI model has an independent tier and request-band decisio
   } finally {
     vi.restoreAllMocks();
   }
-});
-
-test('configured prices require the matching canonical tier and retain recorded-charge precedence', () => {
-  const input = { model: 'gpt-6-astra', provider: 'openai', requestTokens: 1000, usage: usage({ input: 1000000 }) };
-  const override = { rate: { input: 3, output: 7 }, source: 'configured', effectiveDate: '2026-10-01' };
-  for (const tier of ['priority', 'fast', 'ultrafast', 'flex', 'batch']) {
-    assert.equal(quoteUsage({ ...input, serviceTier: tier, override }), null);
-    assert.equal(quoteUsage({ ...input, serviceTier: tier, override, reportedCost: 0.25 })?.cost, 0.25);
-  }
-  assert.equal(
-    quoteUsage({ ...input, serviceTier: 'priority', override: { ...override, serviceTier: 'fast' } })?.cost,
-    3,
-  );
-  assert.equal(quoteUsage({ ...input, serviceTier: 'default', override: { ...override, serviceTier: 'fast' } }), null);
 });
 
 test('every required model retains independent production and expected support', () => {

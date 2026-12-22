@@ -2158,20 +2158,10 @@ test.each(['interrupt reply', 'installed history'] as const)(
   },
 );
 
-test('a Codex compaction start refusal conflicts with an attributed native ending', async () => {
-  const h = harness();
-  const { start, recordStart, begin, end } = await readerCodexCompaction(h);
-  const { compacting, trace } = start();
-  recordStart(TURN, trace);
-  begin(TURN);
-  refuseLast(h, 'Compaction request refused');
-  await Promise.resolve();
-  end(TURN, 'completed');
-  assert.equal(await compacting, 'unknown');
-  assert.equal(h.wire.hasOpenTurns(), false);
-});
-
-test('a Codex compaction start refusal wins over completion in the same stdout batch', async () => {
+test.each([
+  { when: 'in the same stdout batch', between: () => undefined },
+  { when: 'after a microtask', between: () => Promise.resolve() },
+])('a Codex compaction start refusal wins over a completion that arrives $when', async ({ between }) => {
   const h = harness();
   const { start, recordStart, begin, end } = await readerCodexCompaction(h);
   const { compacting, trace } = start();
@@ -2179,8 +2169,11 @@ test('a Codex compaction start refusal wins over completion in the same stdout b
   begin(TURN);
   // The stdout reader forwards each line of a chunk before yielding to promise callbacks.
   refuseLast(h, 'Compaction request refused');
+  const gap = between();
+  if (gap) await gap;
   end(TURN, 'completed');
   assert.equal(await compacting, 'unknown');
+  assert.equal(h.wire.hasOpenTurns(), false);
 });
 
 test('compaction without a session is refused before anything reaches the server', async () => {
