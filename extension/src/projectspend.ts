@@ -50,9 +50,15 @@ import {
   hasRequestContextPricing,
   quoteUsage,
   publicPricingValidUntil,
-  BEDROCK_LIST_COST_BASIS,
+  recordedListMultiplier,
 } from './pricing';
-import { parseSpendLedger, projectUsageKey, rollingSpend } from './projectspendstate';
+import {
+  parseSpendLedger,
+  projectUsageKey,
+  restoreSavedSpend,
+  rollingSpend,
+  storedSpendText,
+} from './projectspendstate';
 import type { CodexUsageReducerState } from './codex';
 import type {
   CacheLifetime,
@@ -97,7 +103,7 @@ export interface UsageEvent {
   // bucket after several requests have been combined.
   contextBand?: 'short' | 'long' | null;
   billingClass: 'metered' | 'subscription' | 'unknown';
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+  inferenceClass: UsageInferenceClass;
   serviceTier: string | null;
   effort?: string | null;
   toolListVersion?: number | null;
@@ -145,7 +151,7 @@ export interface ProjectUsageBucket {
   contextWindow: number | null;
   contextBand: 'short' | 'long' | null;
   billingClass: 'metered' | 'subscription' | 'unknown';
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+  inferenceClass: UsageInferenceClass;
   serviceTier: string | null;
   // Sum of provider-reported costs for this bucket. Null means no reported amount.
   reportedCost: number | null;
@@ -645,7 +651,7 @@ export function projectSpendSaveRetryDelay(retries: number): number | null {
 // Saved source records require a rebuild when the parser generation of their agent differs.
 // Increase an agent's generation when a stored field of its records changes the conclusions consumers draw from it.
 // Increase both generations for a change that alters both agents' records.
-export const PROJECT_SPEND_PARSER_GENERATIONS: Readonly<Record<'claude' | 'codex', number>> = { claude: 72, codex: 71 };
+export const PROJECT_SPEND_PARSER_GENERATIONS: Readonly<Record<'claude' | 'codex', number>> = { claude: 73, codex: 71 };
 
 // Earlier shared generations whose records of one agent match that agent's generation.
 // Each mapping names the agent generation of the stored facts.
@@ -934,13 +940,13 @@ export function modelPricingOverrideFor(
 
 // Names where a recorded cost came from, or null for a basis that is not a recorded price.
 function recordedCostSource(basis: string | null | undefined): string | null {
-  if (basis === 'list') {
-    return 'Claude CLI recorded list price';
+  const multiplier = recordedListMultiplier(basis);
+  if (multiplier === undefined) {
+    return null;
   }
-  if (basis === BEDROCK_LIST_COST_BASIS) {
-    return 'Claude CLI recorded list price, times 1.1 for Amazon Bedrock';
-  }
-  return null;
+  return multiplier === 1
+    ? 'Claude CLI recorded list price'
+    : `Claude CLI recorded list price, times ${multiplier} for Amazon Bedrock`;
 }
 
 export function publicProjectSpendPrice(
@@ -1269,7 +1275,7 @@ export interface CacheExpiryCarry {
   serviceTier: string | null;
   effort?: string | null;
   toolListVersion?: number | null;
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+  inferenceClass: UsageInferenceClass;
   compactionsBefore: number;
   // Final-pass context, or aggregate input when the event supplies no separate measurement.
   inputTokens: number;
@@ -3037,6 +3043,7 @@ export function loadSpendLedger(
   try {
     const text = readTextWithSize(spendLedgerFile(storageDirectory, workspace), read);
     const parsed: unknown = JSON.parse(text);
+    restoreSavedSpend(parsed, text);
     const ledger = parseSpendLedger(parsed, normalizeWorkspace(workspace), spendParserCurrent, normalizeWorkspace);
     if (!ledger) {
       throw new Error('invalid ledger');
@@ -3156,7 +3163,7 @@ export function* spendLedgerPieces(
       `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
       `,"files":[`
   );
-  for (let at = 0; at < present.length; at++) yield (at ? ',' : '') + JSON.stringify(checkpoint(present[at]));
+  for (let at = 0; at < present.length; at++) yield (at ? ',' : '') + storedSpendText(checkpoint(present[at]));
   yield '],"displayFiles":[';
   // Store display records as indexes when they match files by identity or by normalized path and serialized content.
   // Write differing records in full.
@@ -3169,9 +3176,11 @@ export function* spendLedgerPieces(
       continue;
     }
     const found = samePath.get(paths.get(record.file)!);
-    const text = JSON.stringify(checkpoint(record));
+    const text = storedSpendText(checkpoint(record));
     const same =
-      found !== undefined && sameScalars(present[found], record) && JSON.stringify(checkpoint(present[found])) === text;
+      found !== undefined &&
+      sameScalars(present[found], record) &&
+      storedSpendText(checkpoint(present[found])) === text;
     yield separator + (same ? String(found) : text);
   }
   yield ']}';

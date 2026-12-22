@@ -33,13 +33,20 @@ import {
   RETAINED_COMPACTIONS,
   RETAINED_REQUESTS,
 } from './parserstate';
-import { CLAUDE_TOOL_CALL_LIMIT, validClaudeTaskCompletions, validClaudeTaskEvidence } from './transcript';
+import { holdsBareBedrockBasis } from './pricing';
+import {
+  CLAUDE_TOOL_CALL_LIMIT,
+  isUsageInferenceClass,
+  validClaudeTaskCompletions,
+  validClaudeTaskEvidence,
+} from './transcript';
 import type {
   ClaudePreviousTurn,
   ClaudeUsageReducerState,
   TurnOutcome,
   TurnUsage,
   UsageEvent as TranscriptUsageEvent,
+  UsageInferenceClass,
   UsageOrigin,
 } from './transcript';
 
@@ -328,11 +335,7 @@ function transcriptUsageEvent(value: unknown, expectedAgent: 'claude' | 'codex')
     (value.finalPassCacheRead === undefined || nonNegativeInteger(value.finalPassCacheRead)) &&
     (value.contextBand === null || value.contextBand === 'short' || value.contextBand === 'long') &&
     (value.billingClass === 'metered' || value.billingClass === 'subscription' || value.billingClass === 'unknown') &&
-    (value.inferenceClass === null ||
-      value.inferenceClass === 'in-region' ||
-      value.inferenceClass === 'geo' ||
-      value.inferenceClass === 'global' ||
-      value.inferenceClass === 'bedrock-regional') &&
+    isUsageInferenceClass(value.inferenceClass) &&
     nullableText(value.serviceTier) &&
     (value.reportedCost === null || nonNegative(value.reportedCost)) &&
     (value.reportedCostBasis === undefined || nullableText(value.reportedCostBasis)) &&
@@ -427,11 +430,7 @@ function lastClaudeRequest(value: unknown): boolean {
       (value.at === null || timestamp(value.at)) &&
       (value.lifetime === null || value.lifetime === '5m' || value.lifetime === '30m' || value.lifetime === '1h') &&
       nullableText(value.model) &&
-      (value.inferenceClass === null ||
-        value.inferenceClass === 'in-region' ||
-        value.inferenceClass === 'geo' ||
-        value.inferenceClass === 'global' ||
-        value.inferenceClass === 'bedrock-regional') &&
+      isUsageInferenceClass(value.inferenceClass) &&
       nullableText(value.serviceTier))
   );
 }
@@ -802,7 +801,7 @@ interface UsageIdentity {
   contextWindow: number | null;
   contextBand?: 'short' | 'long' | null;
   billingClass: 'metered' | 'subscription' | 'unknown';
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+  inferenceClass: UsageInferenceClass;
   serviceTier: string | null;
   reportedCost: number | null;
   reportedCostBasis?: string | null;
@@ -847,13 +846,7 @@ function bucket(value: unknown): ProjectUsageBucket | null {
     !(value.contextWindow === null || nonNegativeInteger(value.contextWindow)) ||
     !(value.contextBand === null || value.contextBand === 'short' || value.contextBand === 'long') ||
     !(value.billingClass === 'metered' || value.billingClass === 'subscription' || value.billingClass === 'unknown') ||
-    !(
-      value.inferenceClass === null ||
-      value.inferenceClass === 'in-region' ||
-      value.inferenceClass === 'geo' ||
-      value.inferenceClass === 'global' ||
-      value.inferenceClass === 'bedrock-regional'
-    ) ||
+    !isUsageInferenceClass(value.inferenceClass) ||
     !nullableText(value.serviceTier) ||
     !(value.reportedCost === null || nonNegative(value.reportedCost)) ||
     (value.reportedCostBasis !== undefined && !nullableText(value.reportedCostBasis)) ||
@@ -994,13 +987,7 @@ function cacheExpiryCarry(value: unknown): CacheExpiryCarry | null {
       value.toolListVersion === null ||
       nonNegativeInteger(value.toolListVersion)
     ) ||
-    !(
-      value.inferenceClass === null ||
-      value.inferenceClass === 'in-region' ||
-      value.inferenceClass === 'geo' ||
-      value.inferenceClass === 'global' ||
-      value.inferenceClass === 'bedrock-regional'
-    ) ||
+    !isUsageInferenceClass(value.inferenceClass) ||
     !nonNegativeInteger(value.compactionsBefore) ||
     !nonNegativeInteger(value.inputTokens) ||
     typeof value.incomplete !== 'boolean'
@@ -1597,6 +1584,47 @@ function spendRecord(
     ...(value.pendingBytes === undefined ? {} : { pendingBytes: value.pendingBytes }),
     ...(value.missingAt === undefined ? {} : { missingAt: value.missingAt }),
   };
+}
+
+// An older build that shares the ledger refuses all of it when one record holds a class that the build does not know.
+// The ledger then holds a GovCloud class as the regional one, with this text as the cost basis. Those builds accept
+// any basis text and price the usage by its class. A usage key includes the basis, so the GovCloud and regional
+// buckets of one day stay apart there.
+const STORED_GOVCLOUD_BASIS = 'bedrock-govcloud';
+
+// The JSON text of one ledger record in the form that older builds accept.
+export function storedSpendText(record: SpendFileIndex): string {
+  const text = JSON.stringify(record);
+  if (!text.includes('"inferenceClass":"bedrock-govcloud"')) return text;
+  return JSON.stringify(record, (_key, value) =>
+    value?.inferenceClass === 'bedrock-govcloud'
+      ? { ...value, inferenceClass: 'bedrock-regional', reportedCostBasis: STORED_GOVCLOUD_BASIS }
+      : value,
+  );
+}
+
+function restoreGovcloudClass(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  const held = value as Record<string, unknown>;
+  if (held.inferenceClass === 'bedrock-regional' && held.reportedCostBasis === STORED_GOVCLOUD_BASIS) {
+    held.inferenceClass = 'bedrock-govcloud';
+    // Only a usage bucket has a date, and only a bucket without a recorded cost basis writes null for it.
+    if (held.localDate === undefined) delete held.reportedCostBasis;
+    else held.reportedCostBasis = null;
+  }
+  for (const item of Object.values(held)) restoreGovcloudClass(item);
+}
+
+// Prepares a parsed ledger for `parseSpendLedger`. `json` is its text, which tells whether any record needs the work.
+export function restoreSavedSpend(ledger: unknown, json: string): void {
+  if (json.includes(`"reportedCostBasis":"${STORED_GOVCLOUD_BASIS}"`)) restoreGovcloudClass(ledger);
+  if (!record(ledger) || !holdsBareBedrockBasis(json)) return;
+  // A record with a bare Bedrock basis takes a generation that no parser has, so the index reads its source again.
+  // It keeps its figures until then, and for good when its source is deleted.
+  for (const list of [ledger.files, ledger.displayFiles, ledger.completeFiles])
+    if (Array.isArray(list))
+      for (const item of list)
+        if (record(item) && holdsBareBedrockBasis(JSON.stringify(item))) item.parserGeneration = 0;
 }
 
 export function parseSpendLedger(

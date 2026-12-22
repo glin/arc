@@ -4,7 +4,7 @@
 
 `clientCostUsd` is null for a scope when one recorded `modelUsage` cost spans the parent and child. `expiryReturns`, `returnInputTokens`, and `returnInputUsd` are null when the stream has no visible turn boundaries. A visible turn with no expiry gives zero.
 
-The rates below were read from `extension/src/pricing.ts` on 2026-09-25. Dollars are per million tokens. Opus 5.5 uses $4 uncached input, $5 five-minute writes, $8 one-hour writes, $0.20 cache reads, and $20 output. Sonnet 5 uses $2 uncached input and $10 output. A regional Bedrock Claude profile multiplies the Opus estimate by 1.1. A global profile uses 1.0. Claude CLI's `modelUsage[*].costUSD` remains the recorded list-price cost in both cases.
+The rates below were read from `extension/src/pricing.ts` on 2026-09-25. Dollars are per million tokens. Opus 5.5 uses $4 uncached input, $5 five-minute writes, $8 one-hour writes, $0.20 cache reads, and $20 output. Sonnet 5 uses $2 uncached input and $10 output. A regional Bedrock Claude profile outside GovCloud multiplies the Opus estimate by 1.1. A global profile uses 1.0. Claude CLI's `modelUsage[*].costUSD` remains the recorded list-price cost in both cases.
 
 | Fixture | Hand calculation |
 | --- | --- |

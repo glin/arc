@@ -24,6 +24,7 @@ import {
   invalidateClaudeCostSupplements,
 } from './projectspend';
 import assert from 'node:assert';
+import { parseSpendLedger } from './projectspendstate';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
@@ -36,6 +37,7 @@ import {
   PROJECT_SPEND_SAVE_MS,
   PROJECT_SPEND_HELD_LINE_BYTES,
   PROJECT_SPEND_PARSER_GENERATIONS,
+  spendLedgerFile,
   spendParserCurrent,
   spendRecordHoldsLongLine,
   releaseSpendHeldLine,
@@ -7685,6 +7687,160 @@ test('a Bedrock session keeps its profile and its regional charge through a save
   );
   const dollars = publicProjectSpendPrice(loaded.buckets[0])?.dollars ?? Number.NaN;
   assert.ok(Math.abs(dollars - 0.1585482 * 1.1) < 1e-9, `priced at ${dollars}`);
+});
+
+test('an older build accepts a ledger with GovCloud spend, and this build restores the exact class', () => {
+  const folder = dir();
+  const file = path.join(folder, 'switched.jsonl');
+  const session = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'test', 'fixtures', 'bedrock-tool-calls.jsonl'),
+    'utf8',
+  );
+  // One session with a commercial profile and then a GovCloud one, so one day holds both classes of one model.
+  const govcloud = session
+    .replaceAll('us.anthropic.', 'us-gov.anthropic.')
+    .replaceAll('msg_bdrk_', 'msg_bdrk_gov')
+    .replaceAll('uid":"', 'uid":"gov');
+  fs.writeFileSync(file, session + govcloud);
+  const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+  const indexed = indexSpendFile(undefined, file, 'w', claude, 1).record;
+  assert.deepEqual(indexed.buckets.map((bucket) => bucket.inferenceClass).sort(), [
+    'bedrock-govcloud',
+    'bedrock-regional',
+  ]);
+  const deleted = { ...indexed, file: path.join(folder, 'deleted.jsonl'), missingAt: 2 };
+  const storage = dir();
+  saveSpendLedger(storage, 'w', [indexed, deleted]);
+  const text = fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8');
+  // The classes that a build without the GovCloud class accepts. It rejects the ledger for any other.
+  const older = new Set<unknown>([null, 'in-region', 'geo', 'global', 'bedrock-regional']);
+  const classes: unknown[] = [];
+  const parsed = JSON.parse(text, (key, value) => {
+    if (key === 'inferenceClass') classes.push(value);
+    return value;
+  });
+  assert.ok(classes.length >= 8, 'the ledger held too few classes to check');
+  assert.deepEqual(
+    classes.filter((value) => !older.has(value)),
+    [],
+  );
+  // Without the restore step, the loader applies the other rules of that build, such as one bucket for one usage key.
+  const read = parseSpendLedger(parsed, normalizeWorkspace('w'), spendParserCurrent, normalizeWorkspace);
+  assert.equal(read?.files.length, 2, 'an older build rejects the ledger');
+  const loaded = loadSpendLedger(storage, 'w').files;
+  assert.equal(loaded.length, 2);
+  for (const record of loaded)
+    for (const field of ['buckets', 'lifetimeBuckets', 'rolling', 'cacheExpiry', 'parserState'] as const)
+      assert.deepEqual(record[field], JSON.parse(JSON.stringify(indexed[field])), field);
+});
+
+test('a GovCloud cost saved at the regional price rebuilds at 1.2 times list', () => {
+  const folder = dir();
+  const claudeFile = path.join(folder, 'govcloud.jsonl');
+  const session = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'test', 'fixtures', 'bedrock-tool-calls.jsonl'),
+    'utf8',
+  );
+  fs.writeFileSync(claudeFile, session.replace('us.anthropic.', 'us-gov.anthropic.'));
+  const codexFile = path.join(folder, 'codex.jsonl');
+  const result = {
+    type: 'result',
+    is_error: false,
+    session_id: '4ad8b9ff-2c40-4a47-9a7d-3b0d9c0f5d11',
+    duration_ms: 1000,
+    total_cost_usd: 0.5,
+    usage: {
+      input_tokens: 20,
+      cache_creation_input_tokens: 100,
+      cache_read_input_tokens: 300,
+      output_tokens: 40,
+      cache_creation: { ephemeral_1h_input_tokens: 80, ephemeral_5m_input_tokens: 20 },
+    },
+    modelUsage: {
+      'us-gov.anthropic.claude-opus-5-5': {
+        inputTokens: 20,
+        outputTokens: 40,
+        cacheReadInputTokens: 300,
+        cacheCreationInputTokens: 100,
+        thinkingTokens: 12,
+        costUSD: 0.5,
+        contextWindow: 1_000_000,
+        canonicalModel: 'claude-opus-5-5',
+        costBasis: 'list',
+      },
+    },
+  };
+  const at = '2026-12-21T10:00:00.000Z';
+  fs.writeFileSync(
+    codexFile,
+    [
+      { type: 'session_meta', timestamp: at, payload: { id: 'codex', model_provider: 'openai' } },
+      { type: 'event_msg', timestamp: at, payload: { type: 'task_started', turn_id: 'turn' } },
+      {
+        type: 'event_msg',
+        timestamp: at,
+        payload: {
+          type: 'item_completed',
+          turn_id: 'turn',
+          item: {
+            type: 'CommandExecution',
+            id: 'govcloud-child',
+            command: ['powershell.exe', '-Command', 'claude -p Review --output-format json'],
+            parsed_cmd: [{ type: 'unknown', cmd: 'claude -p Review --output-format json' }],
+            status: 'completed',
+            exit_code: 0,
+            stdout: JSON.stringify(result),
+          },
+        },
+      },
+    ]
+      .map((record) => JSON.stringify(record))
+      .join('\n') + '\n',
+  );
+  const storage = dir();
+  const priced = (record: SpendFileIndex) =>
+    record.buckets.reduce((sum, bucket) => sum + (publicProjectSpendPrice(bucket)?.dollars ?? 0), 0);
+  const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+  for (const [file, factory, list] of [
+    [claudeFile, claude as UsageReducerFactory, 0.1585482],
+    [codexFile, createCodexUsageLineReducer as UsageReducerFactory, 0.5],
+  ] as const) {
+    const current = indexSpendFile(undefined, file, 'w', factory, 1).record;
+    assert.ok(Math.abs(priced(current) - list * 1.2) < 1e-9, `${file} priced at ${priced(current)}`);
+    // Claude generation 72 held the regional class. Codex generation 71 held 1.1 times the cost that Claude Code
+    // recorded under the bare basis.
+    const regional = current.buckets.map((bucket) => ({
+      ...bucket,
+      ...(bucket.reportedCost === null
+        ? { inferenceClass: 'bedrock-regional' as const }
+        : { reportedCost: list * 1.1, reportedCostBasis: 'bedrock-list' }),
+    }));
+    const parserGeneration = current.parserKind === 'claude' ? 72 : 71;
+    saveSpendLedger(storage, 'w', [{ ...current, parserGeneration, buckets: regional, lifetimeBuckets: regional }]);
+    const saved = loadSpendLedger(storage, 'w').files[0];
+    assert.ok(Math.abs(priced(saved) - list * 1.1) < 1e-9);
+    // The record of a deleted source has no better figure, so it keeps this one.
+    fs.renameSync(file, `${file}.gone`);
+    const deleted = indexSpendFile(saved, file, 'w', factory, 2).record;
+    fs.renameSync(`${file}.gone`, file);
+    assert.ok(Math.abs(priced(deleted) - list * 1.1) < 1e-9);
+    const rebuilt = indexSpendFile(saved, file, 'w', factory, 2);
+    assert.equal(rebuilt.rebuilt, true, file);
+    saveSpendLedger(storage, 'w', [rebuilt.record]);
+    const restored = loadSpendLedger(storage, 'w').files[0];
+    assert.ok(Math.abs(priced(restored) - list * 1.2) < 1e-9, `${file} restored at ${priced(restored)}`);
+    assert.equal(indexSpendFile(restored, file, 'w', factory, 3).rebuilt, false);
+  }
+  // A Codex record of the same generation without that basis stays, also when it holds a commercial Bedrock result.
+  fs.writeFileSync(codexFile, fs.readFileSync(codexFile, 'utf8').replaceAll('us-gov.', 'us.'));
+  const commercial = indexSpendFile(undefined, codexFile, 'w', createCodexUsageLineReducer as UsageReducerFactory, 1);
+  assert.ok(Math.abs(priced(commercial.record) - 0.55) < 1e-9);
+  saveSpendLedger(storage, 'w', [commercial.record]);
+  const [kept] = loadSpendLedger(storage, 'w').files;
+  assert.equal(
+    indexSpendFile(kept, codexFile, 'w', createCodexUsageLineReducer as UsageReducerFactory, 2).rebuilt,
+    false,
+  );
 });
 
 test('newline followed by NUL padding indexes an appended line the same after a rebuild', () => {

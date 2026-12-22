@@ -123,11 +123,11 @@ import {
   UNNAMED_TOOL,
 } from './childartifacts';
 import {
-  BEDROCK_LIST_COST_BASIS,
   bedrockClaudeListMultiplier,
   cacheLifetimeFor,
   contextBandForRequest,
   BEDROCK_PROVIDERS,
+  listCostBasis,
   resolveModelPricing,
 } from './pricing';
 import {
@@ -4769,14 +4769,14 @@ export function claudeCommandResult(payload: Record<string, unknown>): ClaudeCom
     }
     recordedTotal += recordedCost;
     // Claude Code records list price. The result's model key names the Bedrock inference
-    // profile, and Bedrock bills every profile except `global.` at 1.1 times list. A scaled cost
-    // takes its own basis, so the text beside it can say what it holds.
+    // profile, and `bedrockClaudeListMultiplier` holds what Bedrock bills on it. The basis of a
+    // scaled cost names the multiplier, so the text beside it can say what it holds.
     const multiplier = bedrockClaudeListMultiplier(key, model);
     parsedModels.push({
       model,
       contextWindow,
       recordedCost: recordedCost * multiplier,
-      costBasis: multiplier === 1 ? costBasis : BEDROCK_LIST_COST_BASIS,
+      costBasis: listCostBasis(multiplier),
       usage: {
         requests: 1,
         input,

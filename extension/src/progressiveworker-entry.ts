@@ -2542,6 +2542,7 @@ async function execute(
     return {
       kind: 'metadata',
       coverage: meta.coverage,
+      ...(claude?.fullHead ? { fullHead: true } : {}),
       entry: {
         sourceIdentity: { dev: session.dev ?? -1, ino: session.ino ?? -1 },
         mtimeMs: session.mtimeMs,

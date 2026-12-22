@@ -18,6 +18,7 @@ import type { SessionSpendSource } from './projectspend';
 import {
   agentRunOfScan,
   isCacheLifetime,
+  isUsageInferenceClass,
   MAX_CLAUDE_CHILD_REFERENCES_PER_FILE,
   normalizeFsPath,
   sameSessionRevision,
@@ -937,7 +938,7 @@ export const MAX_CODEX_DISPATCH_CURSOR_BYTES = 64 * 1024 * 1024;
 export { MAX_CLAUDE_CHILD_REFERENCES_PER_FILE };
 // Bump when Claude or Codex dispatched spend reading changes what it derives. A mismatch drops the saved
 // facts and keeps their rows.
-export const DISPATCH_FACTS_VERSION = 7;
+export const DISPATCH_FACTS_VERSION = 8;
 export const MAX_SAVED_DISPATCH_FACTS_BYTES = 16 * 1024 * 1024;
 
 // A dispatched session's settled spend facts at one file revision and spend tree.
@@ -1022,7 +1023,7 @@ export type MetadataGenerations = Readonly<Record<AgentKind, number>>;
 // The initial metadata budget, `INITIAL_RAIL_READ_BYTES`, spreads large workspace rebuilds across refreshes.
 // Targeted invalidation avoids a full rebuild when affected entries are identifiable at load.
 // Codex opening rows use `CODEX_META_VERSION` from codexopenings.ts and survive these generation changes.
-export const METADATA_GENERATIONS: MetadataGenerations = { claude: 77, codex: 75 };
+export const METADATA_GENERATIONS: MetadataGenerations = { claude: 78, codex: 75 };
 
 // The agent generations that each shared `metadataVersion` of `derived-session-cache-v1.json` matches.
 // Each pair names the agent generation of the stored facts.
@@ -1247,11 +1248,7 @@ function contextRequest(value: unknown): boolean {
         value.claudeCodeVersion === null ||
         nonEmptyText(value.claudeCodeVersion)) &&
       (value.lifetime === null || isCacheLifetime(value.lifetime)) &&
-      (value.inferenceClass === null ||
-        value.inferenceClass === 'in-region' ||
-        value.inferenceClass === 'geo' ||
-        value.inferenceClass === 'global' ||
-        value.inferenceClass === 'bedrock-regional') &&
+      isUsageInferenceClass(value.inferenceClass) &&
       (value.serviceTier === null || nonEmptyText(value.serviceTier)) &&
       typeof value.readBack === 'boolean' &&
       nonNegative(value.outputTokens))
@@ -1367,11 +1364,7 @@ function usageParts(value: unknown): boolean {
         (part.provider === null || nonEmptyText(part.provider)) &&
         nullableFinite(part.contextWindow) &&
         (part.contextBand === null || part.contextBand === 'short' || part.contextBand === 'long') &&
-        (part.inferenceClass === null ||
-          part.inferenceClass === 'in-region' ||
-          part.inferenceClass === 'geo' ||
-          part.inferenceClass === 'global' ||
-          part.inferenceClass === 'bedrock-regional') &&
+        isUsageInferenceClass(part.inferenceClass) &&
         (part.serviceTier === null || nonEmptyText(part.serviceTier)) &&
         (part.unclassifiedCacheWrite === undefined || nonNegative(part.unclassifiedCacheWrite)) &&
         (part.incomplete === undefined || typeof part.incomplete === 'boolean') &&

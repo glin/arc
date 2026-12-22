@@ -8,11 +8,13 @@ import { openingRecordOf, readRolloutStat, ROLLOUT_NAME, type CodexSessionMeta }
 import { hashCompressedRollout, readCompressedFirstRecord, sameStat } from './compressedrollouts';
 import type { DerivedTitleEntry } from './derivedcache';
 import { METADATA_GENERATIONS } from './derivedcache';
+import { holdsBareBedrockBasis, nameBareBedrockBasis } from './pricing';
 import {
   keepHigherSpend,
   normalizeWorkspace,
   PROJECT_SPEND_PARSER_GENERATIONS,
   spendDisplayRecord,
+  spendParserCurrent,
   type SpendDisplayRecord,
   type SpendFileIndex,
 } from './projectspend';
@@ -170,7 +172,7 @@ export interface CompressedAdoptionInput {
   plainMtimeMs: number;
   title?: DerivedTitleEntry;
   opening?: CodexSessionMeta | null;
-  // The plain spend record, when it is complete.
+  // The plain spend record, when it is complete. A record of an older generation holds figures to read again.
   spend?: SpendFileIndex;
 }
 
@@ -205,8 +207,8 @@ export function sessionKeyOf(file: string, opening: CodexSessionMeta | null | un
 }
 
 // Take the facts of a plain rollout for its twin. The twin's first line must be an opening of the same thread, the
-// times must be equal and the plain spend record must be complete. The twin's stat is one revision across the header
-// read and the hash. Anything else discards the plain facts, and the entry marks the twin for the backfill.
+// times must be equal and the plain spend record must be complete and current. The twin's stat is one revision across
+// the header read and the hash. Anything else discards the plain facts, and the entry marks the twin for the backfill.
 export async function adoptCompressedTwin(
   input: CompressedAdoptionInput,
   hash: typeof hashCompressedRollout = hashCompressedRollout,
@@ -240,7 +242,8 @@ export async function adoptCompressedTwin(
     threadId !== expected ||
     stat.mtimeMs !== input.plainMtimeMs ||
     !input.spend ||
-    input.spend.complete === false
+    input.spend.complete === false ||
+    !spendParserCurrent(input.spend.parserKind, input.spend.parserGeneration)
   )
     return failed();
   const hashed = await hash(input.twin);
@@ -315,7 +318,11 @@ export function withKeptUndercount<Entry extends CompressedFactEntry | Compresse
 ): Entry {
   if (!previous?.spend || !next.undercount || !next.spend) return next;
   const spend = keepHigherSpend(previous.spend, next.spend);
-  return spend === previous.spend ? { ...next, spend, undercount: true } : next;
+  if (spend !== previous.spend) return next;
+  // A kept record that holds a bare Bedrock basis names its 1.1, so no load reads the rollout again for that basis.
+  const text = JSON.stringify(spend);
+  const named = holdsBareBedrockBasis(text) ? JSON.parse(nameBareBedrockBasis(text)) : spend;
+  return { ...next, spend: named, undercount: true };
 }
 
 // The version stamps of a new entry, as of this build.
@@ -459,6 +466,8 @@ function eachReadableLine(file: string, line: (text: Buffer, offset: number) => 
 function parseEntry(text: string): CompressedFactEntry | null {
   try {
     const value = JSON.parse(text) as Partial<CompressedFactEntry>;
+    // Spend with a bare Bedrock basis matches no generation, so the backfill reads the rollout again.
+    if (holdsBareBedrockBasis(text)) value.spendGeneration = 0;
     return typeof value.file === 'string' && typeof value.factsVersion === 'number' && typeof value.pairKey === 'string'
       ? (value as CompressedFactEntry)
       : null;

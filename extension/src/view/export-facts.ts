@@ -156,6 +156,7 @@ const VALUES: Record<string, string> = {
   geo: 'Geographic region',
   global: 'Global',
   'bedrock-regional': 'Amazon Bedrock regional',
+  'bedrock-govcloud': 'Amazon Bedrock regional',
   short: 'Short context',
   long: 'Long context',
 };

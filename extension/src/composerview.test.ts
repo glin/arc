@@ -9021,8 +9021,13 @@ test('a named default effort pick keeps equal request effort warm and prices dif
   assert.equal(composerView({ ...state, nextTurn: { ...state.nextTurn!, effort: 'low' } })?.nextTurn?.warm, null);
 });
 
-test('parsed Claude effort commands preserve the priced request and both Bedrock routes price the effort pick cold', () => {
-  for (const profile of [null, 'us.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5']) {
+test('parsed Claude effort commands preserve the priced request and every Bedrock route prices the effort pick cold', () => {
+  for (const [profile, price] of [
+    [null, '$6.20'],
+    ['us.anthropic.claude-opus-5-5', '$5.46'],
+    ['us-gov.anthropic.claude-opus-5-5', '$5.96'],
+    ['global.anthropic.claude-opus-5-5', '$4.96'],
+  ] as const) {
     const model = profile ? 'claude-opus-5-5' : 'claude-opus-5';
     const reducer = createClaudeSessionReducer('effort-price');
     if (profile)
@@ -9078,7 +9083,7 @@ test('parsed Claude effort commands preserve the priced request and both Bedrock
     const figure = composerView(state)?.nextTurn;
     assert.equal(figure?.warm, null, String(profile));
     assert.equal(figure?.coldAt, null);
-    assert.equal(figure?.cold?.price, profile?.startsWith('global.') ? '$4.96' : profile ? '$5.46' : '$6.20');
+    assert.equal(figure?.cold?.price, price);
     const newer = {
       ...response,
       effort: undefined,
@@ -9123,7 +9128,7 @@ test('an effort pick on Bedrock stays warm from Claude Code 2.1.347 when the mod
     return composerView(composerState({ model: '', effort: '', ran: { model, effort: 'low' }, nextTurn: basis }))
       ?.nextTurn;
   };
-  for (const profile of ['us.anthropic.', 'global.anthropic.']) {
+  for (const profile of ['us.anthropic.', 'us-gov.anthropic.', 'global.anthropic.']) {
     for (const version of ['2.1.347', '2.1.1000', '2.2.0', '3.0.0'])
       assert.ok(figureOf(profile, 'claude-opus-5-5', version)?.warm, `${profile} ${version}`);
     for (const version of ['2.1.346', '2.1.99', '1.9.999', '2.1.347-rc.1', 'latest', '', 2, null, undefined]) {

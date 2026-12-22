@@ -3,6 +3,7 @@ export interface ExportIdentity {
   sessionId: string;
   parentSessionId?: string;
 }
+export type ExportInferenceClass = 'in-region' | 'geo' | 'global' | 'bedrock-regional' | 'bedrock-govcloud' | null;
 export interface ExportReaderLink {
   parent: ExportIdentity;
   child: ExportIdentity;
@@ -57,7 +58,7 @@ export interface ExportCostPart {
   provider: string | null;
   contextWindow: number | null;
   contextBand: 'short' | 'long' | null;
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null | undefined;
+  inferenceClass: ExportInferenceClass | undefined;
   serviceTier: string | null;
   recordedCost: number | null;
   costBasis: string | null;
@@ -115,7 +116,7 @@ export interface ExportTurn {
     request: {
       at: number;
       lifetime: string | null;
-      inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null | undefined;
+      inferenceClass: ExportInferenceClass | undefined;
       serviceTier: string | null;
       readBack: boolean;
       outputTokens: number;
@@ -224,14 +225,14 @@ export interface ExportCompaction {
     cacheWrite: number | null;
     at: number | null;
     lifetime: string | null;
-    inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null | undefined;
+    inferenceClass: ExportInferenceClass | undefined;
     serviceTier: string | null;
   } | null;
   summaryChars: number | null;
   postCompactionCacheRead?: number | null;
   retainedContext: { tokens: number; window: number | null } | null;
   contextWindow: number | null;
-  inferenceClass: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null | undefined;
+  inferenceClass: ExportInferenceClass | undefined;
   serviceTier: string | null;
 }
 export interface ExportPage {

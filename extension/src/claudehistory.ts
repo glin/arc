@@ -46,6 +46,8 @@ export interface ClaudeAttachmentRecovery {
   cursor: BackwardLineCursor;
   status: 'pending' | 'complete';
   identity: string | null;
+  // The model id of the attachment, whatever model answered after it. Only an attachment names a profile.
+  profile: string | null;
   model: string | null;
   incompatible: boolean;
 }
@@ -70,6 +72,7 @@ function inspectAttachmentEvidence(state: ClaudeAttachmentRecovery, text: string
       if (state.model && !sameModelIdentity(state.model, evidence.identity)) state.incompatible = true;
       state.model ??= evidence.identity;
     } else {
+      state.profile = evidence.identity;
       state.identity =
         !state.incompatible && (!state.model || sameModelIdentity(evidence.identity, state.model))
           ? evidence.identity
@@ -135,10 +138,12 @@ function attachmentRecovery(
     cursor: { revision, end: boundary, fragment: Buffer.from(fragment) },
     status: boundary === 0 ? 'complete' : 'pending',
     identity: null,
+    profile: null,
     model: null,
     incompatible: false,
   };
 }
+
 export interface ClaudeBackwardState {
   revision: FileRevision;
   titleRecord: ClaudeSessionParserState['titleRecord'];
@@ -322,7 +327,7 @@ export async function readClaudeSessionIncrementalAsync(
   opts: ReadOptions = {},
   work: ForwardReadOptions & { attachmentBudget?: AttachmentRecoveryBudget } = {},
 ): Promise<IncrementalSessionResult<ClaudeSessionParserState> & { recoveryBytes?: number; recoveryPending?: boolean }> {
-  const repeated = withClaudeRepeated(file, opts);
+  const repeated = { ...withClaudeRepeated(file, opts), modelProfileBefore: () => null };
   const result = await readForwardSessionAsync(
     file,
     'claude',
@@ -377,7 +382,7 @@ export async function readClaudeSessionIncrementalAsync(
     recovery.cursor.fragment = Buffer.alloc(0);
     next.skippedFragment = Buffer.alloc(0);
     const reducer = createClaudeSessionReducer(sessionId, repeated, next.parserState);
-    reducer.recoverAttachment(recovery.identity);
+    reducer.recoverAttachment(recovery.identity, recovery.profile);
     next.parserState = reducer.snapshot();
     if (next.lineFragment.length)
       reducer.pushLine({
@@ -431,6 +436,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
         ...(classify ? { repeatedRecord: () => false } : {}),
         maxTurns: Number.MAX_SAFE_INTEGER,
         recoveredModelAttachment: evidence?.status === 'complete' ? evidence.identity : null,
+        recoveredModelProfile: evidence?.status === 'complete' ? evidence.profile : null,
       });
       for (const record of records) {
         reducer.pushLine(record);

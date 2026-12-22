@@ -37,6 +37,7 @@ import {
   localDate,
   normalizeSpendFile,
   prepareProjectSpendView,
+  PROJECT_SPEND_PARSER_GENERATIONS,
   spendRecordTotal,
   type SpendFileIndex,
 } from './projectspend.ts';
@@ -1804,6 +1805,31 @@ test('a load batch holds at most 4 MiB of posted JSON, or one larger item alone'
   }
 });
 
+test('a load makes only the entry with a bare Bedrock basis stale and keeps its facts', async () => {
+  const stat = { size: 100, mtimeMs: 1_000 };
+  const spend = (dollars: number, reportedCostBasis: string) =>
+    ({ file: 'x', buckets: [{ requests: 1, reportedCost: dollars, reportedCostBasis }] }) as unknown as SpendFileIndex;
+  const { directory, make } = storeFixture('store-bare-basis');
+  const holder = make();
+  await holder.append([
+    entry('bare', { spend: spend(0.55, 'bedrock-list') }),
+    entry('regional', { spend: spend(0.55, 'bedrock-list-1.1') }),
+    entry('list', { spend: spend(0.5, 'list') }),
+    entry('plain', { carriedName: { label: '"costBasis":"bedrock-list"', fullLabel: 'Name' } }),
+  ]);
+  holder.dispose();
+  const { entries } = readCompressedStore(directory);
+  assert.deepEqual(
+    ['bare', 'regional', 'list', 'plain'].map((file) => compressedEntryCurrent(entries.get(file)!, stat)),
+    [false, true, true, true],
+  );
+  assert.equal(entries.get('bare')?.spend?.buckets[0].reportedCost, 0.55, 'the stale entry lost its figure');
+  // A marked decode that keeps the higher total stores no bare basis, so the next load reads the rollout no more.
+  const kept = withKeptUndercount(entries.get('bare'), entry('bare', { spend: spend(0.1, 'list'), undercount: true }));
+  assert.equal(kept.spend?.buckets[0].reportedCost, 0.55);
+  assert.equal(kept.spend?.buckets[0].reportedCostBasis, 'bedrock-list-1.1');
+});
+
 test('a marked derivation never replaces a higher spend record and takes the mark', () => {
   const spend = (dollars: number) =>
     ({
@@ -1908,7 +1934,13 @@ function twinFixture(name: string, firstLine: string, plainThread = THREAD) {
 const opening = (id: string) =>
   `${JSON.stringify({ type: 'session_meta', timestamp: '2026-08-25T12:00:00Z', payload: { id, cwd: 'c:/repo' } })}\n`;
 const meta = (id: string) => ({ sessionId: id, cwd: 'c:/repo' }) as CompressedFactEntry['opening'];
-const completeSpend = { file: 'x', complete: true, buckets: [] } as unknown as SpendFileIndex;
+const completeSpend = {
+  file: 'x',
+  complete: true,
+  buckets: [],
+  parserKind: 'codex',
+  parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex,
+} as unknown as SpendFileIndex;
 
 test.skipIf(!encode)('an adopted twin takes the plain title, opening and spend record with a hash', async () => {
   const { plain, twin, mtimeMs } = twinFixture('adopt-ok', opening(THREAD));
@@ -1941,6 +1973,7 @@ for (const [name, firstLine, plainThread, mtimeShift, spendRecord] of [
   ['with no newline within 1 MiB', 'x'.repeat(1024 * 1024 + 8), THREAD, 0, completeSpend],
   ['of a different time', opening(THREAD), THREAD, 1, completeSpend],
   ['with an incomplete plain record', opening(THREAD), THREAD, 0, { ...completeSpend, complete: false }],
+  ['with a plain record of another generation', opening(THREAD), THREAD, 0, { ...completeSpend, parserGeneration: 0 }],
 ] as const) {
   test.skipIf(!encode)(`a twin ${name} keeps no plain fact and marks the backfill`, async () => {
     const { plain, twin, mtimeMs } = twinFixture(`adopt-${name.replace(/\W/g, '-')}`, firstLine, plainThread);

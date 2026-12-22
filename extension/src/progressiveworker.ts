@@ -4,7 +4,7 @@ import { CODEX_META_VERSION, CODEX_OPENINGS_LOCK_STALE_MS } from './codexopening
 import { brotliDecompressSync } from 'node:zlib';
 import { CODEX_TITLE_BYTES, type CodexSessionMeta, type CodexSubagentFile } from './codex';
 import type { ClaudeChildReferenceCacheEntry, DerivedTitleEntry } from './derivedcache';
-import { HEAD_KEY_BYTES, SESSION_HEAD_BYTES } from './transcript';
+import { HEAD_KEY_BYTES, SESSION_HEAD_BYTES, type MetadataCoverage } from './transcript';
 import { heldClaudeRepeatedMap } from './clauderepeated';
 import type { ClaudeForwardCheckpoint, ClaudeHistoryCursor } from './claudehistory';
 import type { CodexForwardCheckpoint, CodexHistoryCursor } from './codexhistory';
@@ -641,7 +641,7 @@ export type ProgressiveValue =
   // `completed` and `known` count sources as the host counts a checkpoint. `receiptEntries` counts the receipt entries that
   // the request checked, and no visible text reads it.
   | { kind: 'discovery-status'; completed: number; known: number; receiptEntries: number }
-  | { kind: 'metadata'; entry: DerivedTitleEntry; coverage?: import('./transcript').MetadataCoverage }
+  | { kind: 'metadata'; entry: DerivedTitleEntry; coverage?: MetadataCoverage; fullHead?: true }
   | {
       kind: 'metadata-recovery';
       status: 'pending' | 'complete' | 'exhausted';

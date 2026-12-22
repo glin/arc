@@ -17456,6 +17456,8 @@ test.each([
     [`us.anthropic.${model}[1m]`, 1.1, 'bedrock-regional'],
     [`anthropic.${model}`, 1.1, 'bedrock-regional'],
     [`in.anthropic.${model}`, 1.1, 'bedrock-regional'],
+    [`us-gov.anthropic.${model}`, 1.2, 'bedrock-govcloud'],
+    [`us-gov.anthropic.${model}[1m]`, 1.2, 'bedrock-govcloud'],
     [null, 1.1, 'bedrock-regional'],
   ] as const) {
     const text = profile
@@ -17485,7 +17487,7 @@ test('a Bedrock session prices each response once at 1.1 times list on a regiona
   assert.ok(Math.abs(cost - BEDROCK_LIST_PRICE * 1.1) < 1e-9, `priced at ${cost}`);
 });
 
-test('every Bedrock profile but global. pays 1.1 times list, and a session with no profile does too', () => {
+test('a commercial Bedrock profile pays 1.1 times list except on global., and a session with no profile does too', () => {
   const profiles: Array<[string, number]> = [
     ['global.anthropic.claude-opus-5-5[1m]', 1],
     ['apac.anthropic.claude-opus-5-5', 1.1],
@@ -17500,6 +17502,16 @@ test('every Bedrock profile but global. pays 1.1 times list, and a session with 
     .filter((line) => !line.includes('"modelId"'))
     .join('\n');
   assert.ok(Math.abs(bedrockSessionCost(unnamed).cost - BEDROCK_LIST_PRICE * 1.1) < 1e-9);
+});
+
+test('a GovCloud profile of a model that AWS does not list there keeps the regional charge', () => {
+  const text = (profile: string) =>
+    BEDROCK_SESSION.replace('us.anthropic.claude-opus-5-5[1m]', `${profile}.anthropic.claude-opus-4-7`).replaceAll(
+      'claude-opus-5-5',
+      'claude-opus-4-7',
+    );
+  const list = bedrockSessionCost(text('global')).cost;
+  assert.ok(Math.abs(bedrockSessionCost(text('us-gov')).cost - list * 1.1) < 1e-9);
 });
 
 test('a Bedrock request read as in-region pays the regional charge once', () => {
@@ -17519,11 +17531,15 @@ test('a global. Bedrock request read as in-region still pays list', () => {
   assert.ok(Math.abs(cost - BEDROCK_LIST_PRICE) < 1e-9, `priced at ${cost}`);
 });
 
-test('the next-turn price and the compaction estimate carry the Bedrock class', () => {
-  const { turn } = bedrockSessionCost(BEDROCK_SESSION);
-  assert.equal(turn.contextRequest?.inferenceClass, 'bedrock-regional');
+test.each([
+  ['us', 'bedrock-regional'],
+  ['us-gov', 'bedrock-govcloud'],
+])('the next-turn price and the compaction estimate carry the Bedrock class of a %s. profile', (prefix, expected) => {
+  const session = BEDROCK_SESSION.replace('us.anthropic.', `${prefix}.anthropic.`);
+  const { turn } = bedrockSessionCost(session);
+  assert.equal(turn.contextRequest?.inferenceClass, expected);
   const reducer = createClaudeUsageLineReducer();
-  for (const line of BEDROCK_SESSION.trim().split('\n')) {
+  for (const line of session.trim().split('\n')) {
     reducer.pushLine(line);
   }
   const boundary = {
@@ -17541,7 +17557,7 @@ test('the next-turn price and the compaction estimate carry the Bedrock class', 
   reducer.pushLine(JSON.stringify(boundary));
   const [estimate] = reducer.pushLine(JSON.stringify(summary));
   assert.equal(estimate?.compactionEstimate, true);
-  assert.equal(estimate?.inferenceClass, 'bedrock-regional');
+  assert.equal(estimate?.inferenceClass, expected);
 });
 
 test('a Bedrock request pays by the newest model attachment, across a model switch and a restored state', () => {
@@ -17590,6 +17606,7 @@ test('a Bedrock subagent prices by the model attachment in its own transcript', 
     return spend.models.flatMap((model) => (model.usageParts ?? []).map((part) => part.inferenceClass));
   };
   assert.deepEqual(classes(BEDROCK_SESSION), ['bedrock-regional']);
+  assert.deepEqual(classes(BEDROCK_SESSION.replace('us.anthropic.', 'us-gov.anthropic.')), ['bedrock-govcloud']);
   assert.deepEqual(
     classes(BEDROCK_SESSION.replace('us.anthropic.claude-opus-5-5[1m]', 'global.anthropic.claude-opus-5-5')),
     [null],
@@ -17725,7 +17742,7 @@ test('an invalid model attachment cannot restore stale composer evidence', () =>
     reply.message.model = 'claude-opus-5-5';
     reducer.pushLine(JSON.stringify(reply));
     assert.equal(reducer.read().turns[0].modelAttachment, undefined, invalidation);
-    assert.equal(reducer.snapshot().usageState.modelProfile, 'claude-opus-5-5[1m]');
+    assert.equal(reducer.snapshot().usageState.modelProfile, invalidation === 'skipped' ? null : 'claude-opus-5-5[1m]');
   }
 });
 

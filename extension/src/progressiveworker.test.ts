@@ -1,5 +1,5 @@
 // @module-tag subprocess
-import { revisionOf } from './transcript';
+import { HEAD_KEY_BYTES, readSessionMeta, revisionOf, SESSION_HEAD_BYTES } from './transcript';
 import { beforeAll, test, vi, onTestFinished } from 'vitest';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -34,7 +34,13 @@ import {
   RolloutDerivation,
 } from './compressedbackfill.ts';
 import { readCompressedFirstRecord, streamCompressedRollout } from './compressedrollouts.ts';
-import { compressedSpendDisplayFiles, indexSpendFile, spendRecordTotal, type SpendFileIndex } from './projectspend.ts';
+import {
+  compressedSpendDisplayFiles,
+  indexSpendFile,
+  PROJECT_SPEND_PARSER_GENERATIONS,
+  spendRecordTotal,
+  type SpendFileIndex,
+} from './projectspend.ts';
 import * as path from 'node:path';
 import { buildSync } from 'esbuild';
 import { once } from 'node:events';
@@ -77,7 +83,9 @@ import {
 } from './codex';
 import { readRolloutStat, scanCodexDispatchReferences } from './codex';
 import { railCacheMarkOf, sessionParentIndex, agentRunAnswer } from './turnrail';
-import { logOf, toCard, turnCost } from './turncard';
+import { logOf, nextTurnBasisOf, sessionStatsFromFacts, toCard, turnCost } from './turncard';
+import { closeReadWindow, openReadWindow } from './readmeter';
+import { quoteUsage } from './pricing';
 import { codexAgentSpendVersion, codexSpendIndex, type CodexSubagentFile } from './codex';
 import { agentSpendDependencyKey } from './transcript';
 import { writtenKeyPath } from './repositorykey';
@@ -16211,7 +16219,6 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
         recoveredModelAttachment: identity,
       });
       assert.equal(supplied.read?.turns[0].modelAttachment ?? null, identity);
-      assert.deepEqual(supplied.read?.turns[0].usageParts, result.read.turns[0].usageParts);
       const initialUsageParts = structuredClone(result.read.turns[0].usageParts);
       const initialCost = turnCost(result.read.turns[0]);
       let recoveryBytes = result.recoveryBytes ?? 0;
@@ -16230,9 +16237,18 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       assert.equal(result.recoveryPending, false);
       assert.ok(result.read && result.checkpoint);
       assert.equal(result.read.turns[0].modelAttachment ?? null, identity);
-      assert.deepEqual(result.read.turns[0].usageParts, initialUsageParts);
-      assert.deepEqual(turnCost(result.read.turns[0]), initialCost);
-      assert.ok(result.read.turns[0].usageParts?.every((part) => part.inferenceClass === 'bedrock-regional'));
+      const inferenceClass = identity?.startsWith('us-gov.')
+        ? 'bedrock-govcloud'
+        : identity
+          ? null
+          : 'bedrock-regional';
+      assert.deepEqual(
+        result.read.turns[0].usageParts,
+        initialUsageParts?.map((part) => ({ ...part, inferenceClass })),
+      );
+      // The window shows the regional price until the recovery names the profile.
+      const multiplier = identity?.startsWith('us-gov.') ? 1.2 / 1.1 : identity ? 1 / 1.1 : 1;
+      assert.ok(Math.abs(turnCost(result.read.turns[0]).dollars! - initialCost.dollars! * multiplier) < 1e-9);
       assert.ok(recoveryBytes > 1024 * 1024);
       const cached = await readClaudeSessionIncrementalAsync(
         file,
@@ -16252,8 +16268,8 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       assert.ok(appended.read && appended.checkpoint);
       assert.equal(appended.recoveryPending, false);
       assert.equal(appended.read.turns.at(-1)?.modelAttachment ?? null, identity);
-      assert.ok(appended.read.turns.at(-1)?.usageParts?.every((part) => part.inferenceClass === 'bedrock-regional'));
-      assert.equal(appended.checkpoint.parserState.usageState.modelProfile ?? null, null);
+      assert.ok(appended.read.turns.at(-1)?.usageParts?.every((part) => part.inferenceClass === inferenceClass));
+      assert.equal(appended.checkpoint.parserState.usageState.modelProfile ?? null, identity);
       const state = (appended.checkpoint as ClaudeForwardCheckpoint).attachmentRecovery!;
       const replaced = fs.readFileSync(file);
       replaced[0] = replaced[0] === 123 ? 32 : 123;
@@ -16332,6 +16348,201 @@ test.each([false, true])(
           ]
         : [['older', 'claude-opus-5-5[1m]']],
     );
+  },
+);
+
+// A session of one-million-token Bedrock requests at list price 4 dollars each, longer than the window of its reads.
+const bedrockWindow = (name: string) => {
+  const file = path.join(tempDir(name), 'session.jsonl');
+  const lines = (records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+  const attachment = (modelId: string) => ({
+    type: 'attachment',
+    attachment: { type: 'model', identity: { modelId } },
+  });
+  const prompt = (at: number) => ({
+    type: 'user',
+    timestamp: timestamp(at),
+    message: { role: 'user', content: `Go ${at}` },
+  });
+  const reply = (at: number, stop: string | null = 'end_turn') => ({
+    type: 'assistant',
+    timestamp: timestamp(at),
+    message: {
+      role: 'assistant',
+      id: `msg_bdrk_${at}`,
+      model: 'claude-opus-5-5',
+      stop_reason: stop,
+      content: [{ type: 'text', text: `Reply ${at}` }],
+      usage: { input_tokens: 1_000_000, output_tokens: 0 },
+    },
+  });
+  const filler = lines(Array.from({ length: 4 }, () => ({ type: 'ignored', text: 'x'.repeat(16384) })));
+  const read = async (tail: string, checkpoint?: ClaudeForwardCheckpoint) => {
+    const result = await readClaudeSessionIncrementalAsync(
+      file,
+      'session',
+      checkpoint && throughStructuredClone(checkpoint),
+      { tailBytes: Buffer.byteLength(tail) + 1 },
+      { attachmentBudget: { maxBytes: Infinity, maxMilliseconds: Infinity } },
+    );
+    assert.ok(result.read && result.checkpoint);
+    assert.equal(result.recoveryPending, false);
+    return { ...result, read: result.read, checkpoint: result.checkpoint as ClaudeForwardCheckpoint };
+  };
+  const dollars = (turns: Turn[]) => turns.map((turn) => Number(turnCost(turn).dollars?.toFixed(6)));
+  return { file, lines, attachment, prompt, reply, filler, read, dollars };
+};
+
+test.each([
+  ['us-gov.', 1.2, 'bedrock-govcloud'],
+  ['global.', 1, null],
+  ['us.', 1.1, 'bedrock-regional'],
+] as const)(
+  'a window that starts after a %s model attachment prices its turns and the next turn by it',
+  async (prefix, multiplier, inferenceClass) => {
+    const { file, lines, attachment, prompt, reply, filler, read, dollars } = bedrockWindow('profile-window-');
+    const profile = `${prefix}anthropic.claude-opus-5-5`;
+    const tail = lines([prompt(1), reply(2)]);
+    fs.writeFileSync(file, lines([attachment(profile)]) + filler + tail);
+    const { read: session } = await read(tail);
+    const expected = Number((4 * multiplier).toFixed(6));
+    assert.deepEqual(dollars(session.turns), [expected]);
+    const basis = nextTurnBasisOf(session.turns[0], null)!;
+    assert.equal(basis.inferenceClass, inferenceClass);
+    const nextTurn = quoteUsage({
+      model: basis.model,
+      inferenceClass: basis.inferenceClass,
+      usage: { ...session.turns[0].usage, input: basis.tokens },
+    });
+    assert.ok(Math.abs(nextTurn!.cost - expected) < 1e-9);
+    const page = await readClaudeHistoryPageAsync(file, 'session', null, { targetTurns: 1, chunkBytes: 80 });
+    assert.deepEqual(dollars(page.page!.turns), [expected]);
+    const supplied = readClaudeSessionIncremental(file, 'session', undefined, {
+      tailBytes: Buffer.byteLength(tail) + 1,
+      recoveredModelAttachment: profile,
+    });
+    assert.deepEqual(dollars(supplied.read!.turns), [expected]);
+  },
+);
+
+const LIST_TAIL_BYTES = 8192;
+const listModel = (prefix: string) => `${prefix}anthropic.claude-opus-5-5`;
+const listTitle = { type: 'custom-title', customTitle: 'Named session', sessionId: 'session' };
+
+// The records of a session list read: `head`, then `gap` bytes of filler, then `tail` at the end of its window.
+const listSession = (name: string) => {
+  const window = bedrockWindow(name);
+  const { file, lines, prompt, reply } = window;
+  const cached = (at: number, facts: object = {}) => {
+    const record = reply(at);
+    return {
+      ...record,
+      ...facts,
+      message: { ...record.message, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 } },
+    };
+  };
+  const plain = (at: number) => ({ ...cached(at), message: { ...cached(at).message, id: `msg_${at}` } });
+  const write = (head: unknown[], tail: unknown[], gap = 256 * 1024) => {
+    const padding = (bytes: number) => lines([{ type: 'ignored', text: 'x'.repeat(bytes) }]);
+    const end = lines(tail);
+    // The window starts inside this record, so the tail begins at the next one.
+    fs.writeFileSync(file, lines(head) + padding(gap) + padding(LIST_TAIL_BYTES - Buffer.byteLength(end)) + end);
+  };
+  return { ...window, prompt, cached, plain, write };
+};
+
+test('a session list read prices a tail by the model attachment in the head of the file', async () => {
+  const { file, attachment, prompt, cached, plain, write } = listSession('profile-list-');
+  const nameless = { type: 'attachment', attachment: { type: 'model', identity: { modelId: null } } };
+  const govcloud = attachment(listModel('us-gov.'));
+  const other = {
+    ...plain(0),
+    modelId: listModel('us-gov.'),
+    message: { ...plain(0).message, model: listModel('us-gov.') },
+  };
+  const turn = [prompt(1), cached(2)];
+  const worker = new ProgressiveWorker(source);
+  const figure = async () => {
+    const stat = revisionOf(fs.statSync(file, { bigint: true }));
+    const session = { file, sessionId: 'session', agent: 'claude' as const, size: stat.size, mtimeMs: stat.mtimeMs };
+    const request = { kind: 'metadata' as const, session, tailBytes: LIST_TAIL_BYTES };
+    const result = await worker.run(request, 1, new AbortController().signal);
+    assert.ok(result?.value.kind === 'metadata');
+    const context = sessionStatsFromFacts(result.value.entry.stats).find((chip) => chip.metric === 'context');
+    const reads = context!.detailList!.entries.find((entry) => entry.label === 'Latest turn cached input reads')!;
+    return { cost: /\$[\d.]+/.exec(String(reads.value))?.[0], fullHead: result.value.fullHead === true };
+  };
+  try {
+    for (const [name, head, tail, cost, gap] of [
+      ['a GovCloud profile', [govcloud], turn, '$0.24'],
+      ['a global profile', [attachment(listModel('global.'))], turn, '$0.20'],
+      ['a commercial profile', [attachment(listModel('us.'))], turn, '$0.22'],
+      ['the newest of two', [attachment(listModel('us.')), govcloud, nameless], turn, '$0.24'],
+      ['a nameless attachment in the tail', [govcloud], [prompt(1), nameless, cached(2)], '$0.24'],
+      ['a later profile inside both windows', [govcloud], [...turn, attachment(listModel('us.'))], '$0.24', 1024],
+      ['a head without an attachment', [prompt(0)], turn, '$0.22'],
+      ['an assistant identity in the head', [other], turn, '$0.22'],
+      ['a child attachment in the head', [{ ...govcloud, isSidechain: true }], turn, '$0.22'],
+    ] as [string, unknown[], unknown[], string, number?][]) {
+      write(head, tail, gap);
+      assert.deepEqual(await figure(), { cost, fullHead: true }, name);
+      write(head, [...tail, listTitle], gap);
+      assert.deepEqual(await figure(), { cost, fullHead: true }, `${name}, with a recorded title`);
+    }
+  } finally {
+    worker.stop();
+  }
+});
+
+test('a session list read takes the whole head of a titled session only for a Bedrock request without a profile', () => {
+  const { file, attachment, prompt, cached, plain, write } = listSession('profile-list-reads-');
+  const govcloud = attachment(listModel('us-gov.'));
+  const headBytes = (tail: unknown[]) => {
+    write([govcloud], tail);
+    const meter = openReadWindow();
+    const meta = readSessionMeta(file, LIST_TAIL_BYTES, 'session');
+    return { bytes: closeReadWindow(meter).bytes - LIST_TAIL_BYTES, fullHead: meta.fullHead === true };
+  };
+  const fingerprint = { bytes: HEAD_KEY_BYTES, fullHead: false };
+  assert.deepEqual(headBytes([prompt(1), plain(2), listTitle]), fingerprint);
+  assert.deepEqual(headBytes([prompt(1), govcloud, cached(2), listTitle]), fingerprint);
+  assert.deepEqual(headBytes([prompt(1), plain(2), cached(3, { isSidechain: true }), listTitle]), fingerprint);
+  assert.deepEqual(headBytes([prompt(1), plain(2)]), { bytes: SESSION_HEAD_BYTES, fullHead: false });
+  assert.deepEqual(headBytes([prompt(1), cached(2), listTitle]), { bytes: SESSION_HEAD_BYTES, fullHead: true });
+  assert.deepEqual(headBytes([prompt(1), cached(2)]), { bytes: SESSION_HEAD_BYTES, fullHead: true });
+});
+
+test('a recovered GovCloud profile prices only the requests before the attachment of the window', async () => {
+  const { file, lines, attachment, prompt, reply, filler, read, dollars } = bedrockWindow('profile-mixed-');
+  const tail = lines([prompt(1), reply(2, 'tool_use'), attachment('us.anthropic.claude-opus-5-5'), reply(3)]);
+  fs.writeFileSync(file, lines([attachment('us-gov.anthropic.claude-opus-5-5')]) + filler + tail);
+  assert.deepEqual(dollars((await read(tail)).read.turns), [9.2]);
+  // A model that answered before the window names no profile, and it leaves the attachment's profile in force.
+  const other = { ...reply(0), message: { ...reply(0).message, model: 'claude-sonnet-5-5' } };
+  const plain = lines([prompt(1), reply(2)]);
+  fs.writeFileSync(file, lines([attachment('us-gov.anthropic.claude-opus-5-5'), other]) + filler + plain);
+  assert.deepEqual(dollars((await read(plain)).read.turns), [4.8]);
+  fs.writeFileSync(file, lines([other]) + filler + plain);
+  assert.deepEqual(dollars((await read(plain)).read.turns), [4.4]);
+});
+
+test.each([
+  ['a commercial profile', 'us.anthropic.claude-opus-5-5', 4.4],
+  ['no other profile', null, 4.8],
+] as const)(
+  'an append whose skipped bytes hold %s prices its turn by the newest attachment',
+  async (_name, next, expected) => {
+    const { file, lines, attachment, prompt, reply, filler, read, dollars } = bedrockWindow('profile-gap-');
+    const opening = lines([attachment('us-gov.anthropic.claude-opus-5-5'), prompt(1), reply(2)]);
+    fs.writeFileSync(file, opening);
+    const tail = lines([prompt(3), reply(4)]);
+    const options = opening + tail;
+    const first = await read(options);
+    assert.deepEqual(dollars(first.read.turns), [4.8]);
+    fs.appendFileSync(file, (next ? lines([attachment(next)]) : '') + filler + tail);
+    const appended = await read(options, first.checkpoint);
+    assert.equal(appended.kind, 'appended', 'the read did not cross a gap');
+    assert.equal(dollars(appended.read.turns).at(-1), expected);
   },
 );
 
@@ -19306,7 +19517,14 @@ test('worker requests outside the opening path refuse a compressed rollout', asy
   }
 });
 
-const compressedSpend = { file: 'x', complete: true, buckets: [], lifetimeBuckets: [] } as never;
+const compressedSpend = {
+  file: 'x',
+  complete: true,
+  buckets: [],
+  lifetimeBuckets: [],
+  parserKind: 'codex',
+  parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex,
+} as never;
 
 test.skipIf(!zstdCompress)(
   'the worker counts every decoder before it decodes, and a plain read counts none',
@@ -19884,6 +20102,7 @@ function markedFact(name: string, bytes: number, state: object = {}): Compressed
       lifetimeBuckets: [],
       indexedAt: 1,
       parserKind: 'codex',
+      parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex,
       parserState: {
         recentRequestEvents: Array.from({ length: Math.ceil(bytes / event.length) }, () => event),
         pendingOwnership: { turn: true },

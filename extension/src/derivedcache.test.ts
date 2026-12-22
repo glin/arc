@@ -1532,6 +1532,11 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     dispatch('dispatched', 1),
   );
   const currentBytes = fs.readFileSync(file, 'utf8');
+  // Version 7 saved a GovCloud child under the regional class.
+  const beforeGovCloud = JSON.parse(currentBytes);
+  beforeGovCloud.claudeChildReferences[0].entry.dispatch.version = 7;
+  fs.writeFileSync(file, JSON.stringify(beforeGovCloud));
+  assert.equal(loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch, undefined);
   const parentCache = JSON.parse(currentBytes);
   parentCache.metadataGenerations = { claude: 71, codex: 71 };
   parentCache.claudeChildReferences[0].entry.dispatch.version = 3;
@@ -1783,53 +1788,61 @@ test('derived cache round trips subagent wait usage and drops an impossible time
   assert.equal(loadClaudeCache(file).titles.get('/session.jsonl'), undefined);
 });
 
-test('derived cache round trips a regional Bedrock request', () => {
-  const file = path.join(folder(), 'cache.json');
-  const turn = stats.turns[0];
-  const bedrock: DerivedTitleEntry = {
-    ...title,
-    stats: {
-      turns: [
-        {
-          ...turn,
-          model: 'claude-opus-5-5',
-          contextRequest: {
-            ...turn.contextRequest!,
-            inferenceClass: 'bedrock-regional',
-            bedrock: true,
-            effort: 'high',
-            claudeCodeVersion: '2.1.347',
-          },
-          usageParts: [
-            {
-              model: 'claude-opus-5-5',
-              provider: null,
-              contextWindow: null,
-              contextBand: null,
-              inferenceClass: 'bedrock-regional',
-              serviceTier: 'standard',
-              usage: { ...turn.usage, requests: 1 },
+test.each(['bedrock-regional', 'bedrock-govcloud'] as const)(
+  'derived cache round trips a %s request',
+  (inferenceClass) => {
+    const file = path.join(folder(), 'cache.json');
+    const turn = stats.turns[0];
+    const bedrock: DerivedTitleEntry = {
+      ...title,
+      stats: {
+        turns: [
+          {
+            ...turn,
+            model: 'claude-opus-5-5',
+            contextRequest: {
+              ...turn.contextRequest!,
+              inferenceClass,
+              bedrock: true,
+              effort: 'high',
+              claudeCodeVersion: '2.1.347',
             },
-          ],
-        },
-      ],
-      compactions: [],
-    },
-  };
-  saveClaudeCache(file, [['/session.jsonl', bedrock]]);
-  assert.deepEqual(loadClaudeCache(file).titles.get('/session.jsonl'), bedrock);
-  for (const [version, kept] of [
-    [null, true],
-    [undefined, true],
-    ['', false],
-    [347, false],
-  ] as const) {
-    const entry = structuredClone(bedrock);
-    Object.assign(entry.stats!.turns[0].contextRequest!, { claudeCodeVersion: version });
-    saveClaudeCache(file, [['/session.jsonl', entry]]);
-    assert.equal(loadClaudeCache(file).titles.has('/session.jsonl'), kept, String(version));
-  }
-});
+            usageParts: [
+              {
+                model: 'claude-opus-5-5',
+                provider: null,
+                contextWindow: null,
+                contextBand: null,
+                inferenceClass,
+                serviceTier: 'standard',
+                usage: { ...turn.usage, requests: 1 },
+              },
+            ],
+          },
+        ],
+        compactions: [],
+      },
+    };
+    saveClaudeCache(file, [['/session.jsonl', bedrock]]);
+    assert.deepEqual(loadClaudeCache(file).titles.get('/session.jsonl'), bedrock);
+    // Claude generation 77 saved a GovCloud request under the regional class.
+    const earlier = JSON.parse(fs.readFileSync(file, 'utf8'));
+    earlier.metadataGenerations = { claude: 77, codex: 75 };
+    fs.writeFileSync(file, JSON.stringify(earlier));
+    assert.equal(loadClaudeCache(file).titles.size, 0, 'a saved regional class outlived the GovCloud price');
+    for (const [version, kept] of [
+      [null, true],
+      [undefined, true],
+      ['', false],
+      [347, false],
+    ] as const) {
+      const entry = structuredClone(bedrock);
+      Object.assign(entry.stats!.turns[0].contextRequest!, { claudeCodeVersion: version });
+      saveClaudeCache(file, [['/session.jsonl', entry]]);
+      assert.equal(loadClaudeCache(file).titles.has('/session.jsonl'), kept, String(version));
+    }
+  },
+);
 
 // Unsupported cache versions must not supply stored Bedrock pricing.
 test('a derived cache from before the Bedrock charge serves no list-priced Bedrock parse', () => {

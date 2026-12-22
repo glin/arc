@@ -22,7 +22,6 @@ import {
   type SessionTurnStats,
 } from './projectspend';
 import {
-  BEDROCK_LIST_COST_BASIS,
   CacheTier,
   CompactionEstimate,
   UsagePriceContext,
@@ -35,8 +34,10 @@ import {
   estimateCost,
   formatCost,
   hasRequestContextPricing,
+  listCostBasis,
   quoteUsage,
   recordedCostBasis,
+  recordedListMultiplier,
   usesStandardPublicRate,
 } from './pricing';
 import {
@@ -3001,13 +3002,16 @@ function costEntry(
 
 // The line that says where a recorded total came from, or null for a basis the card does not show.
 function recordedCostNote(basis: string | undefined): string | null {
-  if (basis === 'list') {
-    return 'Total recorded by Claude CLI at list price';
+  if (!basis) {
+    return null;
   }
-  if (basis === BEDROCK_LIST_COST_BASIS) {
-    return 'Total recorded by Claude CLI at list price, times 1.1 for Amazon Bedrock';
+  const multiplier = recordedListMultiplier(basis);
+  if (multiplier === undefined) {
+    return null;
   }
-  return null;
+  return multiplier === 1
+    ? 'Total recorded by Claude CLI at list price'
+    : `Total recorded by Claude CLI at list price, times ${multiplier} for Amazon Bedrock`;
 }
 
 function exactCostEntry(
@@ -3041,10 +3045,11 @@ function autoReviewCostEntry(
     }
   }
   const lines = pricedUsageCategoryLines(costs, finished, incomplete);
-  for (const basis of ['list', BEDROCK_LIST_COST_BASIS]) {
-    if (costs.some((cost) => cost.part.costBasis === basis && cost.part.recordedCost !== undefined)) {
-      lines.push(recordedCostNote(basis)!);
-    }
+  const recorded = costs.flatMap(({ part }) =>
+    part.recordedCost === undefined ? [] : (recordedListMultiplier(part.costBasis) ?? []),
+  );
+  for (const multiplier of [...new Set(recorded)].sort((left, right) => left - right)) {
+    lines.push(recordedCostNote(listCostBasis(multiplier))!);
   }
   lines.push(...[...reasons].sort().map(sentenceCaseReason));
   const identity = autoReviewUsageIdentity(provider).label;
@@ -6021,7 +6026,7 @@ export interface SessionCostUsage {
   provider: string | null;
   contextWindow: number | null;
   contextBand?: 'short' | 'long' | null;
-  inferenceClass?: 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+  inferenceClass?: UsageInferenceClass;
   serviceTier?: string | null;
   recordedCost?: number;
   costBasis?: string;

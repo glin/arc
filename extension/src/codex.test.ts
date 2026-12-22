@@ -2633,7 +2633,7 @@ test('cache creation shared by several Claude models remains unclassified', () =
   );
 });
 
-test('a Claude child on a regional Bedrock profile pays 1.1 times the list price it recorded', () => {
+test('a Claude child on a Bedrock profile pays the profile multiple of the list price it recorded', () => {
   const bedrockResult = (profile: string) =>
     claudePrintResult({
       total_cost_usd: 0.5,
@@ -2658,6 +2658,7 @@ test('a Claude child on a regional Bedrock profile pays 1.1 times the list price
     )?.models.map((part) => part.recordedCost);
   assert.deepEqual(recorded('us.anthropic.claude-opus-5-5[1m]'), [0.55]);
   assert.deepEqual(recorded('apac.anthropic.claude-opus-5-5'), [0.55]);
+  assert.deepEqual(recorded('us-gov.anthropic.claude-opus-5-5'), [0.6]);
   assert.deepEqual(recorded('global.anthropic.claude-opus-5-5'), [0.5]);
   assert.deepEqual(recorded('claude-opus-5-5'), [0.5]);
 
@@ -2669,10 +2670,18 @@ test('a Claude child on a regional Bedrock profile pays 1.1 times the list price
     ).turns;
     return { dollars: turnCost(turn).dollars, detail: costDetail(turn).join('\n') };
   };
-  const bedrock = card('us-gov.anthropic.claude-opus-5-5');
-  assert.ok(Math.abs((bedrock.dollars ?? Number.NaN) - 0.55) < 1e-9, `priced at ${bedrock.dollars}`);
-  assert.match(bedrock.detail, /: \$0\.55/);
-  assert.match(bedrock.detail, /Total recorded by Claude CLI at list price, times 1\.1 for Amazon Bedrock/);
+  for (const [profile, dollars, multiplier] of [
+    ['apac', 0.55, '1.1'],
+    ['us-gov', 0.6, '1.2'],
+  ] as const) {
+    const bedrock = card(`${profile}.anthropic.claude-opus-5-5`);
+    assert.ok(Math.abs((bedrock.dollars ?? Number.NaN) - dollars) < 1e-9, `priced at ${bedrock.dollars}`);
+    assert.ok(bedrock.detail.includes(`: $${dollars.toFixed(2)}`), bedrock.detail);
+    assert.match(
+      bedrock.detail,
+      new RegExp(`^\\s*Total recorded by Claude CLI at list price, times ${multiplier} for Amazon Bedrock$`, 'm'),
+    );
+  }
   const firstParty = card('claude-opus-5-5');
   assert.equal(firstParty.dollars, 0.5);
   assert.match(firstParty.detail, /^\s*Total recorded by Claude CLI at list price$/m);
@@ -2689,9 +2698,14 @@ test('a Claude child on a regional Bedrock profile pays 1.1 times the list price
     });
     return publicProjectSpendPrice(aggregateUsageEvents(event ? [event] : [])[0]);
   };
-  const bedrockSpend = spend('us.anthropic.claude-opus-5-5[1m]');
-  assert.ok(Math.abs((bedrockSpend?.dollars ?? Number.NaN) - 0.55) < 1e-9, `priced at ${bedrockSpend?.dollars}`);
-  assert.equal(bedrockSpend?.source, 'Claude CLI recorded list price, times 1.1 for Amazon Bedrock');
+  for (const [profile, dollars, multiplier] of [
+    ['us', 0.55, '1.1'],
+    ['us-gov', 0.6, '1.2'],
+  ] as const) {
+    const bedrockSpend = spend(`${profile}.anthropic.claude-opus-5-5[1m]`);
+    assert.ok(Math.abs((bedrockSpend?.dollars ?? Number.NaN) - dollars) < 1e-9, `priced at ${bedrockSpend?.dollars}`);
+    assert.equal(bedrockSpend?.source, `Claude CLI recorded list price, times ${multiplier} for Amazon Bedrock`);
+  }
   assert.deepEqual(
     [spend('claude-opus-5-5')?.dollars, spend('claude-opus-5-5')?.source],
     [0.5, 'Claude CLI recorded list price'],

@@ -20054,7 +20054,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       const entry = result.value.entry;
       // Return unused title-head budget after a metadata read so the next session can use it.
-      remaining += unreadHeadBytes(session, entry);
+      if (!result.value.fullHead) remaining += unreadHeadBytes(session, entry);
       const carried = carryDerivedTitleFacts(previous, entry, session);
       this.storeTitleEntry(session.file, carried);
       if (!previous || shownTitleFacts(previous, session) !== shownTitleFacts(carried, session))

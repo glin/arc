@@ -25,6 +25,9 @@ import {
   quoteUsage,
   contextBandForRequest,
   bedrockClaudeListMultiplier,
+  listCostBasis,
+  recordedCostBasis,
+  recordedListMultiplier,
   resolveModelPricing,
   MODEL_DEFINITIONS,
   MODEL_RATE_ALIASES,
@@ -885,6 +888,32 @@ const bedrockSupport = (effectiveDate: string, profileEffectiveDate?: string, mo
   ...(profileEffectiveDate ? { profileEffectiveDate } : {}),
   ...(model ? { model } : {}),
 });
+// The Claude models that the AWS AmazonBedrockFoundationModels price list names in both GovCloud regions, and those it omits.
+const GOVCLOUD_PRICED = [
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-mythos-5-2',
+  'claude-opus-5-6',
+  'claude-opus-5-5',
+  'claude-opus-5',
+  'claude-opus-4-8',
+  'claude-sonnet-5-6',
+  'claude-sonnet-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-5',
+  'claude-haiku-5-5',
+];
+const GOVCLOUD_UNLISTED = [
+  'claude-fable-5',
+  'claude-mythos-5',
+  'claude-mythos-5-1',
+  'claude-opus-4-7',
+  'claude-opus-4-6',
+  'claude-opus-4-5',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5',
+];
+
 const SUPPORT_MATRIX: { models: string[]; definition: ModelDefinition }[] = [
   claudeSupport(
     /^claude-(fable|mythos)-5-2(?:-\d{8})?(?:\[[^\]]+\])?$/,
@@ -1201,10 +1230,19 @@ test('every supported pricing route has independently reviewed complete pricing 
         assert.deepEqual(resolved.cachePolicy, definition.cachePolicy, model);
         assert.equal(resolved.window, definition.window, model);
         if (!definition.providers) {
-          for (const inferenceClass of [null, 'global', 'in-region', 'bedrock-regional'] as const) {
+          assert.ok(
+            GOVCLOUD_PRICED.includes(model) !== GOVCLOUD_UNLISTED.includes(model),
+            `${model} has no single GovCloud price decision`,
+          );
+          for (const inferenceClass of [null, 'global', 'in-region', 'bedrock-regional', 'bedrock-govcloud'] as const) {
             const route = resolveModelPricing(model, provider, inferenceClass);
             assert.deepEqual(route?.cachePolicy, RECORDED_POLICY, model);
-            const multiplier = inferenceClass === 'in-region' || inferenceClass === 'bedrock-regional' ? 1.1 : 1;
+            const multiplier =
+              inferenceClass === null || inferenceClass === 'global'
+                ? 1
+                : inferenceClass === 'bedrock-govcloud' && GOVCLOUD_PRICED.includes(model)
+                  ? 1.2
+                  : 1.1;
             for (const serviceTier of ['standard', 'fast']) {
               const quote = quoteUsage({ model, provider, inferenceClass, serviceTier, usage: usage({ input: 1000 }) });
               const rate = serviceTier === 'fast' ? definition.fast : definition.rate;
@@ -2950,7 +2988,7 @@ test('Claude rows price all five categories on global and regional Bedrock route
   }
 });
 
-test('a Bedrock model id pays 1.1 times list on every profile but global.', () => {
+test('a Bedrock model id pays list on global., 1.2 times list on a listed us-gov. profile, and 1.1 times list elsewhere', () => {
   const cases: Array<[string, string | null, number]> = [
     ['us.anthropic.claude-fable-5-2', 'claude-fable-5-2', 1.1],
     ['us.anthropic.claude-fable-5-2[1m]', 'claude-fable-5-2', 1.1],
@@ -2977,13 +3015,35 @@ test('a Bedrock model id pays 1.1 times list on every profile but global.', () =
     ['global.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1],
     ['us.anthropic.claude-opus-5-5[1m]', 'claude-opus-5-5', 1.1],
     ['apac.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
-    ['us-gov.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
+    ...GOVCLOUD_PRICED.flatMap((model): Array<[string, string, number]> => [
+      [`us-gov.anthropic.${model}`, model, 1.2],
+      [`us-gov.anthropic.${model}-20261221-v1:0`, `${model}-20261221`, 1.2],
+    ]),
+    ...GOVCLOUD_UNLISTED.map((model): [string, string, number] => [`us-gov.anthropic.${model}`, model, 1.1]),
+    ['us-gov.anthropic.claude-opus-5-5[1m]', 'claude-opus-5-5[1m]', 1.2],
     ['anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
     ['global.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1],
     ['claude-opus-5-5', 'claude-opus-5-5', 1],
   ];
   for (const [modelId, model, multiplier] of cases) {
     assert.equal(bedrockClaudeListMultiplier(modelId, model), multiplier, modelId);
+    assert.equal(recordedListMultiplier(listCostBasis(multiplier)), multiplier, modelId);
+  }
+});
+
+test('a recorded cost basis names a multiplier that Arc writes, and any other text names no recorded price', () => {
+  assert.equal(recordedListMultiplier('bedrock-list'), 1.1);
+  for (const basis of [
+    'bedrock-list-0',
+    'bedrock-list-1',
+    'bedrock-list-1.3',
+    'bedrock-govcloud',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(recordedListMultiplier(basis), undefined, String(basis));
+    assert.equal(recordedCostBasis(basis), false, String(basis));
   }
 });
 
@@ -3099,6 +3159,7 @@ test('effort cache policy distinguishes exact Claude models and detectable Bedro
       ] as const) {
         assert.equal(effortChangeKeepsCache(identity, null, null, true, version), kept, `${identity} ${version}`);
         assert.equal(effortChangeKeepsCache(identity, null, 'bedrock-regional', true, version), kept);
+        assert.equal(effortChangeKeepsCache(identity, null, 'bedrock-govcloud', false, version), kept);
         assert.equal(effortChangeKeepsCache(identity, null, null, false, version), keeps);
       }
       if (model === 'fable-5-1' || model === 'mythos-5-1')

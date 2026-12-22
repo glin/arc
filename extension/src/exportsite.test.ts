@@ -1931,6 +1931,8 @@ test('readable exported facts preserve literal source values that match classifi
   assert.equal(exportFactValue('role', 'main'), 'Main agent');
   assert.equal(exportFactValue('ownership', 'navigation'), 'Navigation only, no delegated cost');
   assert.equal(exportFactValue('origin', 'claude-advisor'), 'claude-advisor');
+  for (const inferenceClass of ['bedrock-regional', 'bedrock-govcloud'])
+    assert.equal(exportFactValue('inferenceClass', inferenceClass), 'Amazon Bedrock regional');
   assert.match(exportFactValue('dollars', 1.23456789), /1\.23456789 USD/);
 });
 

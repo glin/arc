@@ -506,9 +506,16 @@ export interface ContextRequest {
 }
 
 export type UsageBillingClass = 'metered' | 'subscription' | 'unknown';
-// `bedrock-regional` marks a Claude request on an Amazon Bedrock inference profile other than
-// `global.`, which Bedrock bills at 1.1 times list.
-export type UsageInferenceClass = 'in-region' | 'geo' | 'global' | 'bedrock-regional' | null;
+// `bedrock-govcloud` marks a Claude request on a `us-gov.` Amazon Bedrock inference profile.
+// `bedrock-regional` marks one on any other profile except `global.`, or on an unknown profile.
+// `pricing.ts` holds what each costs.
+const USAGE_INFERENCE_CLASSES = ['in-region', 'geo', 'global', 'bedrock-regional', 'bedrock-govcloud'] as const;
+export type UsageInferenceClass = (typeof USAGE_INFERENCE_CLASSES)[number] | null;
+
+// Checks a saved inference class. A class that this refuses drops the saved facts that hold it.
+export function isUsageInferenceClass(value: unknown): value is UsageInferenceClass {
+  return value === null || (USAGE_INFERENCE_CLASSES as readonly unknown[]).includes(value);
+}
 
 // One recorded model request before it is grouped into a turn or a child-agent row.
 export interface UsageEvent {
@@ -2149,11 +2156,12 @@ function sessionTitleOf(
   file: string,
   read: TailRead,
   childTranscript: boolean,
+  fullHead?: ReturnType<typeof headOf>,
 ): { title: SessionTitle; headKey?: string; withdrawnPrompt?: boolean } {
   const recorded = recordedTitlePairIn(read.lines, read.offset);
   const head = read.whole
     ? { lines: read.lines, ...(read.lines.length > 1 ? { key: headKeyOf(read.lines[0]) } : {}) }
-    : headOf(file, recorded.short ? HEAD_KEY_BYTES : SESSION_HEAD_BYTES);
+    : (fullHead ?? headOf(file, recorded.short ? HEAD_KEY_BYTES : SESSION_HEAD_BYTES));
   if (recorded.short) {
     return { title: recorded, headKey: head.key };
   }
@@ -2163,6 +2171,24 @@ function sessionTitleOf(
     headKey: head.key,
     ...(prompt.withdrawnPrompt ? { withdrawnPrompt: true } : {}),
   };
+}
+
+// The id that the newest `model` attachment names in the head lines that start before byte `end`.
+function modelProfileIn(lines: string[], end: number, childTranscript: boolean): string | null {
+  let profile: string | null = null;
+  let start = 0;
+  for (const line of lines) {
+    if (start >= end) break;
+    start += Buffer.byteLength(line) + 1;
+    if (!line.includes(MODEL_ATTACHMENT_MARK)) continue;
+    try {
+      const evidence = claudeModelEvidence(JSON.parse(line), childTranscript);
+      if (evidence?.kind === 'attachment') profile = evidence.identity ?? profile;
+    } catch {
+      /* a malformed line names no profile */
+    }
+  }
+  return profile;
 }
 
 // Newest usable timestamp in the tail, or null when none exists.
@@ -2686,6 +2712,8 @@ export interface SessionMeta {
   titleAt?: number;
   // The fingerprint of the file's first record, when a read held all of it.
   headKey?: string;
+  // Set when the price of a Bedrock request needed the whole head window. No head bytes then stay unread.
+  fullHead?: true;
   activityMs: number | null;
   agentRun: boolean | null;
   outcome: TurnOutcome | null;
@@ -2697,6 +2725,7 @@ export interface SessionMeta {
 }
 
 // Reads metadata and optional stats through a shared tail window. A separate head read supplies title fallback and fingerprinting when needed.
+// It also supplies the model profile of the Bedrock requests that no attachment in the tail precedes.
 export function readSessionMeta(
   file: string,
   bytes = 256 * 1024,
@@ -2705,7 +2734,14 @@ export function readSessionMeta(
 ): SessionMeta {
   const read = tailOf(file, bytes);
   read.lines = blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes);
-  const { title, headKey, withdrawnPrompt } = sessionTitleOf(file, read, childTranscript);
+  let fullHead: ReturnType<typeof headOf> | undefined;
+  const modelProfileBefore = () => {
+    fullHead = headOf(file, SESSION_HEAD_BYTES);
+    return modelProfileIn(fullHead.lines, read.offset ?? 0, childTranscript);
+  };
+  const opts = { maxTurns: 40, childTranscript, ...(read.whole ? {} : { modelProfileBefore }) };
+  const stats = sessionId ? sessionStatFactsOf(readSessionLines(read.lines, sessionId, opts, read.readBytes)) : null;
+  const { title, headKey, withdrawnPrompt } = sessionTitleOf(file, read, childTranscript, fullHead);
   const tail = outcomeIn(read.lines, childTranscript);
   return {
     ...(read.success ? { coverage: { whole: read.whole, windowBytes: bytes } } : {}),
@@ -2719,13 +2755,8 @@ export function readSessionMeta(
     agentRun: childTranscript ? true : agentRunIn(read.lines, read.whole),
     outcome: tail.outcome,
     ...(!tail.outcome && tail.backgroundCommands.length > 0 ? { backgroundCommands: tail.backgroundCommands } : {}),
-    ...(sessionId
-      ? {
-          stats: sessionStatFactsOf(
-            readSessionLines(read.lines, sessionId, { maxTurns: 40, childTranscript }, read.readBytes),
-          ),
-        }
-      : {}),
+    ...(fullHead ? { fullHead: true } : {}),
+    ...(sessionId ? { stats } : {}),
   };
 }
 
@@ -8631,6 +8662,13 @@ export interface ReadOptions {
   captureRepeated?: Pick<import('./clauderepeated').ClaudeRepeatedState, 'runs'>;
   exportTurnBytes?: number;
   recoveredModelAttachment?: string | null;
+  // The model id of the newest `model` attachment before the window. Its prefix prices the Bedrock requests
+  // that precede the window's own attachment.
+  recoveredModelProfile?: string | null;
+  // Supplies the profile of the Bedrock requests that no attachment in the window precedes. When it is set,
+  // the reducer keeps those requests apart until `recoverAttachment` names their profile. A read that
+  // finishes with such requests calls it once for them. A null result gives the regional estimate.
+  modelProfileBefore?: () => string | null;
   tailBytes?: number;
   maxTurns?: number;
   // Prepare newest-turn backward recovery for selected reads. Other reads retain their ordinary tail.
@@ -9638,13 +9676,24 @@ function claudeInferenceClass(value: unknown): UsageInferenceClass {
 // Message-ID prefix identifying a Claude request billed through Amazon Bedrock.
 const BEDROCK_MESSAGE_PREFIX = 'msg_bdrk_';
 
+// The class of a Bedrock request while the session reader still looks for its profile before the window.
+// It exists only in `ClaudeSessionParserState`, and every read replaces it. A class of its own keeps these requests
+// apart from later requests of a known profile in the same turn.
+const UNKNOWN_BEDROCK_PROFILE = 'bedrock-unknown-profile' as 'bedrock-regional';
+
+function claudeBedrockInferenceClass(profile: string | null | undefined): UsageInferenceClass {
+  if (profile?.startsWith('global.')) return null;
+  return profile?.startsWith('us-gov.') ? 'bedrock-govcloud' : 'bedrock-regional';
+}
+
 function claudeRequestInferenceClass(
   messageId: string | null,
   profile: string | null | undefined,
   geo: unknown,
+  awaitsProfile = false,
 ): UsageInferenceClass {
   if (messageId?.startsWith(BEDROCK_MESSAGE_PREFIX)) {
-    return profile?.startsWith('global.') ? null : 'bedrock-regional';
+    return awaitsProfile && !profile ? UNKNOWN_BEDROCK_PROFILE : claudeBedrockInferenceClass(profile);
   }
   return claudeInferenceClass(geo);
 }
@@ -9700,6 +9749,8 @@ export interface ClaudeUsageReadOptions {
   // repeats it as its output grows. The child reader takes every record and keeps the last
   // one for each request.
   emitRepeats?: boolean;
+  // Keeps the Bedrock requests of an unknown profile apart, as `ReadOptions.modelProfileBefore` describes.
+  awaitsProfile?: boolean;
 }
 
 interface ClaudeRequestMessage {
@@ -9777,7 +9828,12 @@ export function reduceClaudeUsageRecordEvents(
   }
   const response = claudeResponseUsage(usage);
   const counted = response.executor;
-  const inferenceClass = claudeRequestInferenceClass(messageId, state.modelProfile, usage.inference_geo);
+  const inferenceClass = claudeRequestInferenceClass(
+    messageId,
+    state.modelProfile,
+    usage.inference_geo,
+    opts.awaitsProfile,
+  );
   const serviceTier = claudeServiceTier(usage);
   const model = typeof message.model === 'string' && message.model ? message.model : null;
   const bands = response.passes.map((pass) => contextBandForRequest(model, null, requestInputTokens(pass)));
@@ -11108,7 +11164,9 @@ export interface ClaudeSessionReducer {
   pushLine(line: string | ParserLine): void;
   trimBefore(offset: number): boolean | void;
   skipped(): void;
-  recoverAttachment(identity: string | null): void;
+  // `identity` is the attachment that matches the models before the window. `profile` is the id of the newest
+  // attachment there, whatever its model.
+  recoverAttachment(identity: string | null, profile?: string | null): void;
   snapshot(): ClaudeSessionParserState;
   read(readBytes?: number): SessionRead;
   // Finalizes and returns the reducer's owned state without cloning.
@@ -11121,6 +11179,7 @@ export interface ClaudeSessionReducer {
 function emptyClaudeSessionParserState(opts: ReadOptions): ClaudeSessionParserState {
   const suppliedTitle = normalizeSessionTitle(opts.sessionTitle);
   const suppliedFullTitle = normalizeFullSessionTitle(opts.sessionTitle);
+  const recoveredProfile = opts.recoveredModelProfile ?? opts.recoveredModelAttachment;
   return {
     version: 13,
     subagents: emptySubagentContext(),
@@ -11162,7 +11221,10 @@ function emptyClaudeSessionParserState(opts: ReadOptions): ClaudeSessionParserSt
     lastResultAt: 0,
     lastResultCallAt: 0,
     wrote: new Set(),
-    usageState: emptyClaudeUsageReducerState(),
+    usageState: {
+      ...emptyClaudeUsageReducerState(),
+      ...(recoveredProfile ? { modelProfile: recoveredProfile } : {}),
+    },
     requestTimes: new Map(),
     responseTimings: new Map(),
     cur: null,
@@ -12652,11 +12714,10 @@ function reduceClaudeSessionLine(
   } else if (message.stop_reason) {
     cur.finished = finishedATurn(o);
   }
-  const [usageEvent, ...advisorEvents] = reduceClaudeUsageRecordEvents(
-    state.usageState,
-    o,
-    opts.childTranscript ? { countSidechain: true, emitRepeats: true } : {},
-  );
+  const [usageEvent, ...advisorEvents] = reduceClaudeUsageRecordEvents(state.usageState, o, {
+    ...(opts.childTranscript ? { countSidechain: true, emitRepeats: true } : {}),
+    awaitsProfile: opts.modelProfileBefore !== undefined,
+  });
   if (usageEvent) {
     // Cache-expiry matching reads `responseIds`, so a child read keeps its timed responses apart.
     if (typeof message.id === 'string' && message.id && message.id.length <= 512) {
@@ -13497,7 +13558,34 @@ function consumeClaudeResponseTimings(state: ClaudeSessionParserState, turn: Tur
   }
 }
 
+// Gives the Bedrock requests of an unknown profile the class of `profile`, in every place the state holds one.
+// Parts of one turn that then have equal pricing facts merge, as they do in a read that knew the profile.
+// It asks for the profile once, and only when the state holds such a request.
+function settleClaudeProfile(state: ClaudeSessionParserState, profile?: () => string | null): void {
+  let inferenceClass: UsageInferenceClass | undefined;
+  const settle = (held: { inferenceClass?: UsageInferenceClass } | null | undefined): boolean => {
+    if (held?.inferenceClass !== UNKNOWN_BEDROCK_PROFILE) return false;
+    if (inferenceClass === undefined) inferenceClass = claudeBedrockInferenceClass(profile?.());
+    held.inferenceClass = inferenceClass;
+    return true;
+  };
+  for (const turn of [...state.turns, state.cur, state.pending.held, state.curCarried?.turn]) {
+    settle(turn?.contextRequest);
+    // Every part settles before any merge, so the list is mapped in full first.
+    if (turn?.usageParts?.map(settle).includes(true)) {
+      const parts: TurnUsagePart[] = [];
+      for (const part of turn.usageParts) addPricedUsagePart(parts, part);
+      turn.usageParts = parts;
+    }
+  }
+  for (const compaction of state.compactions) settle(compaction.previousRequest);
+  settle(state.lastContextRequest);
+  settle(state.usageState.lastRequest);
+  Object.values(state.usageState.requestEvents ?? {}).forEach(settle);
+}
+
 function finishClaudeSession(state: ClaudeSessionParserState, opts: ReadOptions, readBytes: number): SessionRead {
+  settleClaudeProfile(state, opts.modelProfileBefore);
   const maxTurns = opts.maxTurns ?? 40;
   closeClaudeTurn(state, maxTurns);
   if (state.pending.held) {
@@ -13626,9 +13714,14 @@ export function createClaudeSessionReducer(
     skipped: () => {
       skipSubagentContext(state.subagents);
       state.modelAttachment = null;
+      // The skipped bytes can hold another profile, so neither side of the gap prices from the other.
+      settleClaudeProfile(state);
+      state.usageState.modelProfile = null;
       state.attachmentBoundary = { open: true, model: null, turns: [] };
     },
-    recoverAttachment: (identity) => {
+    recoverAttachment: (identity, profile = identity) => {
+      settleClaudeProfile(state, () => profile);
+      state.usageState.modelProfile ||= profile;
       const boundary = state.attachmentBoundary;
       const starts = new Set(boundary.turns);
       const apply = (turn: Turn | SourcedBuilding, start: number) => {

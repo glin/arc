@@ -29995,7 +29995,8 @@ test('initial session listing keeps every metadata read within 64 MiB before the
   );
   assert.equal(
     reader
-      .replace('sessionTitleOf(file, read, childTranscript)', '')
+      .replace('sessionTitleOf(file, read, childTranscript, fullHead)', '')
+      .replace('headOf(file, SESSION_HEAD_BYTES)', '')
       // The repeated-record map extends by at most the window's own bytes.
       .replace('blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes)', '')
       .match(/\bfile\b/g)?.length ?? 0,

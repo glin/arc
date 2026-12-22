@@ -4763,6 +4763,7 @@ test('model rows keep absent identity distinct and normalized missing counters e
     .map((line) => JSON.parse(line));
   for (const [profile, expected] of [
     ['us.', 0.1744],
+    ['us-gov.', 0.1903],
     ['global.', 0.1585],
   ] as const) {
     const text = JSON.stringify(bedrockRecords).replaceAll('us.anthropic.', `${profile}anthropic.`);

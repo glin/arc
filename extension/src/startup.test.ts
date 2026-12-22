@@ -13392,6 +13392,7 @@ test('the first rail gives back the prompt head a titled session did not read', 
     mtimeMs: 1,
   }));
   let reads = 0;
+  let fullHead = false;
   const provider = metadataHarness(async (_request, generation) => {
     reads++;
     return {
@@ -13400,6 +13401,7 @@ test('the first rail gives back the prompt head a titled session did not read', 
       value: {
         kind: 'metadata',
         coverage: { whole: true, windowBytes: 16 * 1024 * 1024 },
+        ...(fullHead ? { fullHead } : {}),
         entry: {
           size,
           mtimeMs: 1,
@@ -13428,6 +13430,15 @@ test('the first rail gives back the prompt head a titled session did not read', 
     reads,
     Math.floor((INITIAL_RAIL_READ_BYTES - charge) / net) + 1,
     'the first rail read a number of large titled sessions the 64 MiB budget does not buy',
+  );
+  fullHead = true;
+  reads = 0;
+  provider.titles.clear();
+  assert.equal(await provider.prepareMetadata(sessions, 1, new AbortController().signal), true);
+  assert.equal(
+    reads,
+    Math.floor(INITIAL_RAIL_READ_BYTES / charge),
+    'a titled session was refunded a head that it read for a price',
   );
   assert.equal(
     unreadHeadBytes({ agent: 'claude', size }, { nameSource: 'prompt' }),
@@ -16639,6 +16650,8 @@ async function adoptedPair(extraScope: Record<string, unknown> = {}, extraMethod
       ...snapshotSpendFile(7, '2026-10-21', 7),
       file: normalizeSpendFile(plain),
       workspace: normalizeWorkspace('project'),
+      parserKind: 'codex',
+      parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex,
     },
   ];
   const body = fs.readFileSync(plain);

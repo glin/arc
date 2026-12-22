@@ -161,7 +161,7 @@ export const MODEL_DEFINITIONS: readonly ModelDefinition[] = [
     window: 1_000_000,
   },
   // https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing
-  // Fast rates require an omitted provider. A recorded regional Bedrock inference class adds the regional multiplier.
+  // Fast rates require an omitted provider. A recorded regional or GovCloud Bedrock inference class adds its multiplier.
   {
     effortChangeKeepsCache: true,
     pattern: /^claude-opus-5-6(?:-\d{8})?(?:\[[^\]]+\])?$/,
@@ -635,7 +635,8 @@ export function effortChangeKeepsCache(
   claudeCodeVersion: string | null = null,
 ): boolean {
   if (!model || provider !== null) return false;
-  if ((bedrock || inferenceClass === 'bedrock-regional') && !bedrockEffortKeepsCache(claudeCodeVersion)) return false;
+  if ((bedrock || CLAUDE_BEDROCK_CLASSES.has(inferenceClass)) && !bedrockEffortKeepsCache(claudeCodeVersion))
+    return false;
   const identity = modelForRate(model);
   const policy = MODEL_DEFINITIONS.find((row) => row.pattern.test(identity))?.effortChangeKeepsCache;
   return policy === true || (policy instanceof RegExp && policy.test(identity));
@@ -684,7 +685,7 @@ export function resolveModelPricing(
     return null;
   }
   const support = bedrock ? row.bedrock : undefined;
-  const claudeBedrock = !row.providers && inferenceClass === 'bedrock-regional';
+  const claudeBedrock = !row.providers && CLAUDE_BEDROCK_CLASSES.has(inferenceClass);
   const resolvedClass = support ? (prefix === 'global' ? 'global' : prefix ? 'geo' : 'in-region') : inferenceClass;
   const cachePolicy = support ? support.cachePolicy : row.cachePolicy;
   return {
@@ -702,7 +703,7 @@ export function resolveModelPricing(
         ? 1
         : support.regionalMultiplier
       : modernClaude(model) && (resolvedClass === 'in-region' || claudeBedrock)
-        ? 1.1
+        ? regionalClaudeMultiplier(model, inferenceClass === 'bedrock-govcloud')
         : 1,
     effectiveDate: support
       ? (prefix && support.profileEffectiveDate) || support.effectiveDate
@@ -714,22 +715,62 @@ function modernClaude(model: string | null): boolean {
   return model !== null && /^claude-(?:fable|mythos|opus|sonnet|haiku)-(?:5|4-[5678])\b/.test(model);
 }
 
+// The Claude models that the AWS AmazonBedrockFoundationModels price list names in the GovCloud regions.
+// Each costs 1.2 times its global price there, in every token category.
+const GOVCLOUD_CLAUDE =
+  /^claude-(?:fable-5-[12]|mythos-5-2|opus-(?:5(?:-[56])?|4-8)|sonnet-(?:5(?:-[56])?|4-5)|haiku-5-5)(?:-\d{8})?(?:\[[^\]]+\])?$/;
+
+const CLAUDE_BEDROCK_CLASSES: ReadonlySet<UsageInferenceClass> = new Set(['bedrock-regional', 'bedrock-govcloud']);
+
+// The multiple of list price that a modern Claude model costs in one region or on a profile other than `global.`.
+function regionalClaudeMultiplier(model: string | null, govcloud: boolean): number {
+  return govcloud && model !== null && GOVCLOUD_CLAUDE.test(model) ? 1.2 : 1.1;
+}
+
 // Bedrock Claude IDs identify inference profiles, including bare anthropic IDs.
-// Supported modern Claude models use a 1.1 multiplier outside the global profile.
 const BEDROCK_CLAUDE_ID = /^(?:([^.]+)\.)?anthropic\.claude-/;
 
 export function bedrockClaudeListMultiplier(modelId: string, model: string | null): number {
   const match = BEDROCK_CLAUDE_ID.exec(modelId);
-  return match && match[1] !== 'global' && modernClaude(model) ? 1.1 : 1;
+  return match && match[1] !== 'global' && modernClaude(model)
+    ? regionalClaudeMultiplier(model, match[1] === 'us-gov')
+    : 1;
 }
 
 // Claude CLI records list-price cost under the list basis.
-// Codex-launched Claude children with regional Bedrock pricing carry the multiplied cost under this basis.
-export const BEDROCK_LIST_COST_BASIS = 'bedrock-list';
+// Codex-launched Claude children on a Bedrock profile carry the multiplied cost under a Bedrock basis.
+// That basis names its multiplier. Facts saved before it did so hold the bare name, which means 1.1.
+const RECORDED_LIST_MULTIPLIERS: ReadonlyMap<string, number> = new Map([
+  ['list', 1],
+  ['bedrock-list', 1.1],
+  ['bedrock-list-1.1', 1.1],
+  ['bedrock-list-1.2', 1.2],
+]);
+
+export function listCostBasis(multiplier: number): string {
+  return multiplier === 1 ? 'list' : `bedrock-list-${multiplier}`;
+}
+
+// Whether the JSON text of saved facts holds a cost with the bare basis. That cost can belong to a GovCloud profile,
+// which costs 1.2, so its source needs another read. Quotes inside a JSON string are escaped and never match.
+const BARE_BEDROCK_BASIS = /"(costBasis|reportedCostBasis)":"bedrock-list"/;
+
+export function holdsBareBedrockBasis(json: string): boolean {
+  return BARE_BEDROCK_BASIS.test(json);
+}
+
+export function nameBareBedrockBasis(json: string): string {
+  return json.replace(new RegExp(BARE_BEDROCK_BASIS, 'g'), `"$1":"${listCostBasis(1.1)}"`);
+}
+
+// The multiple of the recorded list cost that a basis holds, or undefined for a basis that is not a recorded price.
+export function recordedListMultiplier(basis: string | null | undefined): number | undefined {
+  return basis ? RECORDED_LIST_MULTIPLIERS.get(basis) : undefined;
+}
 
 // Accept recorded list costs and costs that include the Bedrock multiplier.
 export function recordedCostBasis(basis: string | null | undefined): boolean {
-  return basis === 'list' || basis === BEDROCK_LIST_COST_BASIS;
+  return !!basis && recordedListMultiplier(basis) !== undefined;
 }
 
 function multiplied(rate: Rate, multiplier: number): Rate {
@@ -833,7 +874,7 @@ function publicRateFor(
     return null;
   }
   const contextRate = fast && row.fast ? row.fast : longContextRate(row, band);
-  // Modern Claude in-region and regional Bedrock requests receive one 1.1 multiplier, selected by their inference class.
+  // Modern Claude in-region and Bedrock requests receive one multiplier, selected by their inference class.
   const tierRate =
     row.serviceTierRates?.[serviceTier ?? '']?.[band ?? 'short'] ??
     (tierMultiplier === undefined ? contextRate : multiplied(contextRate, tierMultiplier));
