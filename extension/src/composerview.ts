@@ -1510,8 +1510,8 @@ function launchProfileRow(
   return { key, label, detail, name, profile: { ...profile } };
 }
 
-// Inherit the model and supported effort. Use the agent's preselected permission when none is stored. Preserve an explicit default as an empty value.
-function inheritedProfile(state: ComposerState): SessionProfile {
+// Inherit the model and supported effort. While the agent's catalog is pending, a model without a row keeps its effort. Use the agent's preselected permission when none is stored. Preserve an explicit default as an empty value.
+function inheritedProfile(state: ComposerState, modelsPending: boolean): SessionProfile {
   const stored = state.askMode;
   const model = state.profile ? state.profile.model : (settledValue(state) ?? state.settings.selectedModel);
   const effort = state.settings.selectedEffort || state.settings.confirmedEffort || '';
@@ -1521,7 +1521,9 @@ function inheritedProfile(state: ComposerState): SessionProfile {
     effort:
       !model && !state.profile && !state.settings.selectedEffort
         ? ''
-        : pickedProfileEffort(state.models, model, effort, state.defaults),
+        : modelsPending && !resolvedChoice(state.models, model, state.defaults)
+          ? effort
+          : pickedProfileEffort(state.models, model, effort, state.defaults),
     permissionMode:
       stored === undefined
         ? defaultAskMode(state.agent).value
@@ -1544,7 +1546,14 @@ export function sessionLauncherView(
 ): SessionLauncherView {
   const agents = launchAgents(models, defaults, pending);
   const inherited = current
-    ? launchProfileRow('current', 'inherited', inheritedProfile(current), models, null, current.defaults)
+    ? launchProfileRow(
+        'current',
+        'inherited',
+        inheritedProfile(current, pending.includes(current.agent)),
+        models,
+        null,
+        current.defaults,
+      )
     : null;
   const recentRow = (profile: SessionProfile, index: number) =>
     launchProfileRow(
@@ -4563,14 +4572,50 @@ function directLaunch(machine: Machine, command: string): Launch {
 function configuredCodexLaunch(machine: Machine, set: string): Launch {
   if (machine.platform === 'win32' || set.startsWith('/')) return directLaunch(machine, set);
   const unclassified: Launch = { command: set, leadingArgs: [], problem: null, env: {}, wrapper: true };
-  if (set.includes('/')) return unclassified;
-  for (const entry of machine.pathEnv.split(':')) {
-    if (!entry.startsWith('/')) return unclassified;
-    const found = entry === '/' ? `/${set}` : join(machine.platform, [entry.replace(/\/+$/, ''), set]);
-    if (machine.canExecute(found))
-      return { command: set, leadingArgs: [], problem: null, env: {}, ...codexLauncherMark(machine, found) };
+  const found = set.includes('/') ? null : bareCommandFile(machine, set);
+  return found
+    ? { command: set, leadingArgs: [], problem: null, env: {}, ...codexLauncherMark(machine, found) }
+    : unclassified;
+}
+
+// The file on PATH that starts for a bare command name, or null when no entry holds one. On macOS and Linux an entry
+// relative to the child's folder ends the search.
+function bareCommandFile(machine: Machine, name: string): string | null {
+  if (machine.platform !== 'win32') {
+    for (const entry of machine.pathEnv.split(':')) {
+      if (!entry.startsWith('/')) return null;
+      const found = entry === '/' ? `/${name}` : join(machine.platform, [entry.replace(/\/+$/, ''), name]);
+      if (machine.canExecute(found)) return found;
+    }
+    return null;
   }
-  return unclassified;
+  for (const raw of machine.pathEnv.split(';')) {
+    const dir = raw
+      .trim()
+      .replace(/^"|"$/g, '')
+      .replace(/[\\/]+$/, '');
+    const found = dir && windowsProgram(machine, join(machine.platform, [dir, name]), name.includes('.'));
+    if (found) return found;
+  }
+  return null;
+}
+
+// The file that Windows starts for a path. It adds `.com` or `.exe` when the path itself names no file.
+function windowsProgram(machine: Machine, path: string, exact = true): string | undefined {
+  return [...(exact ? [path] : []), `${path}.com`, `${path}.exe`].find((one) => machine.canExecute(one));
+}
+
+// The file that a launch starts from, or null when Arc cannot tell. A package script that Node runs is that file. A
+// relative path belongs to `cwd`, the folder that the child starts in.
+export function launchFile(machine: Machine, launch: Launch, cwd: string | null): string | null {
+  if (launch.problem) return null;
+  const named = (launch.command === machine.node && launch.leadingArgs[0]) || launch.command;
+  const windows = machine.platform === 'win32';
+  if (!(windows ? /[\\/:]/ : /\//).test(named)) return bareCommandFile(machine, named);
+  const rooted = windows ? /^(?:[a-z]:)?[\\/]/i.test(named) : named.startsWith('/');
+  if (!rooted && (!cwd || (windows && named.includes(':')))) return null;
+  const file = rooted ? named : join(machine.platform, [cwd!, named]);
+  return windows ? (windowsProgram(machine, file) ?? null) : file;
 }
 
 // Resolve Windows batch shims to a package script launched under Node. Batch files cannot be spawned directly without a shell.

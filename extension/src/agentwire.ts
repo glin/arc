@@ -136,6 +136,21 @@ export interface SpendCap {
 export interface ModelList {
   models: ModelChoice[];
   readAt: number;
+  // The CLI file that gave this list, when it is known.
+  cliFile?: CliFile;
+}
+
+// The file that an agent launch starts from. A package script that Node runs is its own file.
+export interface CliFile {
+  // The path with its links followed.
+  path: string;
+  size: number;
+  modifiedAt: number;
+}
+
+// Whether two readings name one unchanged file. An unknown file matches nothing.
+export function sameCliFile(one: CliFile | null | undefined, other: CliFile | null | undefined): boolean {
+  return !!one && !!other && one.path === other.path && one.size === other.size && one.modifiedAt === other.modifiedAt;
 }
 
 // One MCP server reported by an agent.

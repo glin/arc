@@ -31,6 +31,7 @@ import {
   SAVED_DEFAULTS_LIMIT,
   SavedDefaults,
   saveCatalog,
+  forgetCatalog,
   savedCatalogs,
   type SavedStateStorage,
   SessionEvent,
@@ -160,6 +161,8 @@ import { tempDir } from './temproot.ts';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
 import { QuestionEvidenceReader } from './questionrecords';
 import { askCard, queueEntryBlocksLater, queueSubmissionAfter } from './composerview';
+import { ModelListReads } from './climodels';
+import type { CliFile } from './agentwire';
 import { normalizeQueuedSubmissions } from './turnview';
 import { asyncQuestionId, buildQuestionReply } from './codexreply';
 import { launchPolicy, type LaunchPolicy } from './launchpolicy.ts';
@@ -10191,15 +10194,156 @@ test('a catalog answer that arrives after a CLI path change is not saved under t
   );
   // Every catalog answer carries the path its read started under, and the save compares it with the configured path.
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const notes = [...source.matchAll(/models\.note\(([^)]*)\)/g)];
+  assert.doesNotMatch(source, /\bmodels\.note(?:Silent)?\(/, 'a catalog answer skips the CLI file check');
+  const reads = fs.readFileSync(path.join(__dirname, 'climodels.ts'), 'utf8');
+  const notes = [...reads.matchAll(/models\.note\(([^)]*)\)/g)];
   assert.ok(notes.length > 0);
   for (const [call, args] of notes)
     assert.equal(
       args.split(',').length,
-      3,
-      `a catalog answer is noted without the path its read started under: ${call}`,
+      4,
+      `a catalog answer is noted without the path and file its read started under: ${call}`,
     );
   assert.match(source, /saveCatalog\(context\.globalState, agent, readPath, cliPath\(agent\), list\)/);
+});
+
+const CLI_ONE = { path: '/Opt/cli-1', size: 1, modifiedAt: 1 };
+const CLI_TWO = { path: '/Opt/cli-1', size: 1, modifiedAt: 2 };
+const CLI_THREE = { path: '/Opt/cli-3', size: 1, modifiedAt: 2 };
+
+for (const agent of ['claude', 'codex'] as const)
+  test(`${agent} accepts models only from the CLI file that its next child starts from`, async () => {
+    let file: CliFile | null = CLI_ONE;
+    let plans = true;
+    let changed = 0;
+    const asks: { file: CliFile | null | undefined; settle: (list: ModelList | null) => void }[] = [];
+    const list = (value: string): ModelList => ({ ...A_MODEL_LIST, models: [{ ...A_MODEL_LIST.models[0], value }] });
+    const book = new ModelBook();
+    const launch = agent === 'claude' ? CLAUDE : CODEX;
+    const reads: ModelListReads = new ModelListReads(book, {
+      file: () => file,
+      plan: () => {
+        if (!plans) return null;
+        const started = { ...launch, cliFile: file };
+        reads.see(agent, file);
+        return agent === 'claude'
+          ? claudeIdlePlan(started, WS)
+          : codexIdlePlan(started, { cwd: WS, clientInfo: { name: 'arc-test', title: 'Arc test', version: '1' } });
+      },
+      ask: (plan) => new Promise((settle) => asks.push({ file: plan.cliFile, settle })),
+      readPath: () => '',
+      changed: () => changed++,
+      publish: () => published(),
+    });
+    let published = () => {};
+    // One request, and whether it reads the list itself.
+    const asksOnRequest = (now = 0) => {
+      reads.check(agent);
+      return reads.wants(agent, now, false);
+    };
+    const shown = () => book.lists()[agent]?.map((one) => one.value);
+    const answer = async (index: number, reply: ModelList | null) => {
+      const taken = new Promise<void>((resolve) => (published = resolve));
+      asks[index].settle(reply);
+      await taken;
+    };
+
+    void reads.read(agent);
+    void reads.read(agent);
+    assert.equal(asks.length, 1, 'two requests for one file started two children');
+    await answer(0, list('one'));
+    assert.deepEqual(shown(), ['one']);
+
+    // Two replacements in a row. Each late reply of an older file is discarded, whatever it says.
+    file = CLI_TWO;
+    assert.equal(asksOnRequest(), false, 'the changed file is already being read');
+    assert.equal(reads.serves(agent, CLI_ONE), false, 'an old child can answer for the new file');
+    assert.equal(reads.serves(agent, CLI_TWO), true);
+    assert.deepEqual([shown(), changed, asks.length], [undefined, 1, 2]);
+    file = CLI_THREE;
+    reads.see(agent, file);
+    assert.deepEqual([changed, asks.length, asks[2].file], [2, 3, CLI_THREE]);
+    await answer(1, list('two'));
+    assert.equal(shown(), undefined, 'a late list replaced the file that it did not come from');
+    reads.answer(agent, null, '', CLI_ONE);
+    assert.equal(asksOnRequest(), false);
+    await answer(2, list('three'));
+    assert.deepEqual([shown(), asks.length], [['three'], 3]);
+
+    // The file changes while its read runs, and nothing else checks it before the reply.
+    void reads.read(agent);
+    file = CLI_ONE;
+    await answer(3, list('three again'));
+    assert.deepEqual([shown(), asks.length, asks[4].file], [undefined, 5, CLI_ONE]);
+    // A failed read keeps saved launch values. The same file is read once more after the refresh interval.
+    await answer(4, null);
+    const due = Date.now() + USAGE_FRESH_MS;
+    assert.equal(book.pending(agent), true, 'a failed read of a new CLI rejected saved values');
+    assert.deepEqual([asksOnRequest(), asks.length], [false, 5]);
+    assert.deepEqual([asksOnRequest(due), asksOnRequest(due), asks.length], [false, false, 6]);
+    await answer(5, list('four'));
+    assert.deepEqual([shown(), book.pending(agent)], [['four'], false], 'the failure outlived its cause');
+    // An agent that still holds a list keeps it, and its failure stays suppressed.
+    reads.answer(agent, null, '', CLI_ONE);
+    assert.deepEqual([asksOnRequest(due), asks.length, shown()], [false, 6, ['four']]);
+    file = CLI_TWO;
+    assert.equal(asksOnRequest(), false);
+    assert.equal(asks.length, 7, 'a new file kept the failure of the older one');
+
+    // The file is missing for a moment during an update. The same file returns.
+    file = null;
+    await answer(6, null);
+    assert.deepEqual([asksOnRequest(), asks.length], [false, 7], 'a missing file started another child');
+    plans = false;
+    await reads.read(agent);
+    plans = true;
+    file = CLI_TWO;
+    assert.deepEqual([asksOnRequest(), asks.length], [false, 8], 'the failure outlived the update');
+    await answer(7, list('back'));
+
+    // A list from an older or unknown file neither replaces the current list nor starts another child.
+    reads.answer(agent, list('late'), '', CLI_ONE);
+    assert.equal(reads.serves(agent, null), false, 'a child of an unknown file can answer for a known one');
+    reads.answer(agent, list('unknown'), '', null);
+    assert.deepEqual([shown(), asks.length], [['back'], 8]);
+    file = null;
+    assert.equal(asksOnRequest(), false);
+    assert.deepEqual(shown(), ['back'], 'an unknown file dropped the list');
+    // While the file stays unknown, any child can answer.
+    assert.equal(reads.serves(agent, null), true);
+    reads.answer(agent, list('unknown'), '', null);
+    assert.deepEqual([shown(), asks.length], [['unknown'], 8]);
+  });
+
+test('a saved catalog from another CLI file is dropped, and one without a recorded file waits for the first read', async () => {
+  const storage = memoryState();
+  const saves: Promise<void>[] = [];
+  const open = () =>
+    new ModelBook(
+      savedCatalogs(storage, () => 'cli', ['claude']),
+      (agent, list, readPath) => saves.push(saveCatalog(storage, agent, readPath, 'cli', list)),
+      (agent, file) => saves.push(forgetCatalog(storage, agent, file)),
+    );
+  open().note('claude', A_MODEL_LIST, 'cli', CLI_ONE);
+  await Promise.all(saves);
+  const same = open();
+  assert.equal(same.see('claude', CLI_ONE), false);
+  assert.deepEqual(same.lists(), { claude: A_MODEL_LIST.models });
+  const updated = open();
+  const secondWindow = open();
+  assert.equal(updated.see('claude', CLI_TWO), true);
+  assert.deepEqual([updated.lists(), updated.pending('claude')], [{}, true]);
+  await Promise.all(saves);
+  assert.deepEqual(storage.keys(), []);
+  updated.note('claude', A_MODEL_LIST, 'cli', CLI_TWO);
+  assert.equal(secondWindow.see('claude', CLI_TWO), true);
+  await Promise.all(saves);
+  assert.deepEqual(open().lists(), { claude: A_MODEL_LIST.models }, 'a second window removed it');
+  await storage.update('arc.savedModelCatalog.v1:claude', { cliPath: 'cli', list: A_MODEL_LIST });
+  const earlier = open();
+  assert.equal(earlier.see('claude', CLI_TWO), false);
+  assert.deepEqual(earlier.lists(), { claude: A_MODEL_LIST.models });
+  assert.deepEqual(earlier.toAsk(['claude'], 0, false), ['claude']);
 });
 
 test('a rejected saved-state write is logged, never rejects, and leaves the fresh catalog drawn', async () => {
@@ -10287,6 +10431,17 @@ const SOME_SERVERS: McpServer[] = [
   },
 ];
 
+// Model reads of an agent whose CLI file is unknown.
+const unknownFileReads = (models: ModelBook, publish: () => void) =>
+  new ModelListReads(models, {
+    file: () => null,
+    plan: () => null,
+    ask: async () => null,
+    readPath: () => '',
+    changed() {},
+    publish,
+  });
+
 function idleMcpDiscovery(
   agent: 'claude' | 'codex',
   cwd: string,
@@ -10317,6 +10472,7 @@ function idleMcpDiscovery(
     mcp,
     usageReads,
     models,
+    modelReads: unknownFileReads(models, () => publications.push('models')),
     askIdle: (...[plan, spawner, deadline, publish, admit, discovery, force]: Parameters<typeof askIdle>) =>
       askIdle(plan, spawner, deadline, publish, admit, discovery, force, { readClaudeAccount: () => account.key }),
     askIdleMcp: (...[plan, spawner, deadline, settle]: Parameters<typeof askIdleMcp>) =>

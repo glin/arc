@@ -23,6 +23,7 @@ import { discoveryCompatibility } from './progressiveworker';
 import { sessionPageSources } from './sessionreads';
 import { sessionCoverageMember, reconcileSessionCollisions } from './sessioncoverage';
 import { runningKey } from './composerview';
+import { ModelListReads, type ModelListSteps } from './climodels';
 import { HostReadPersistence, preserveHostRead, ReadPublicationError } from './domain/read.ts';
 import { launchPolicy } from './launchpolicy';
 import { LaunchPolicyStore } from './launchpolicystore';
@@ -2429,6 +2430,7 @@ test('visibility revisions belong to one panel lifetime', () => {
 import type { PromptDelivery } from './composerview.ts';
 import {
   ModelBook,
+  MODELS_FRESH_MS,
   SavedDefaults,
   UsageReadQueue,
   McpBook,
@@ -17711,6 +17713,7 @@ function wireDefaultMetadata(context: any, panel: any, environment: Record<strin
     workspaceCwd: () => '/workspace',
     USAGE_AGENT_ORDER,
     publishCommands() {},
+    launchFor: (agent: string) => (agent === 'claude' ? environment.claudeLaunch : (environment.codexLaunch as any))(),
     ...environment,
   };
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
@@ -19053,7 +19056,11 @@ function usageWatchers() {
 function catalogRefreshFixture(
   book = catalogUsageBook(),
   discoverCommands: (agent: string, cwd: string, force: boolean, owner: string) => Promise<void> = async () => {},
-  options: { realIdle?: typeof askIdle; spawner?: import('./agenthost').Spawner } = {},
+  options: {
+    realIdle?: typeof askIdle;
+    spawner?: import('./agenthost').Spawner;
+    modelSteps?: Partial<ModelListSteps>;
+  } = {},
 ) {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const statements = [
@@ -19087,6 +19094,7 @@ function catalogRefreshFixture(
     holdModels: null as Promise<unknown> | null,
     answer: null as object | 'unavailable' | null,
     cwd: 'C:/workspace' as string | null,
+    cliFile: null as import('./agentwire').CliFile | null,
   };
   const accountFor = (agent: string, key: string) =>
     control.accounts.get(key) ?? { folder: 'default', key: catalogUsageKeys[agent] ?? null };
@@ -19149,6 +19157,19 @@ function catalogRefreshFixture(
   };
   const scope = {
     models,
+    modelReads: new ModelListReads(models, {
+      file: () => null,
+      plan: () => null,
+      ask: async () => null,
+      readPath: () => '',
+      changed() {},
+      publish: () =>
+        publications.push({
+          catalogs: models.lists(),
+          pending: USAGE_AGENT_ORDER.filter((agent) => models.pending(agent)),
+        }),
+      ...options.modelSteps,
+    }),
     USAGE_AGENT_ORDER,
     mcp,
     liveMcpTarget,
@@ -19200,6 +19221,7 @@ function catalogRefreshFixture(
           agent: control.agent,
           cwd: 'C:/workspace',
           usageSource: sourceOf(key),
+          cliFile: control.cliFile,
           usageIdentity: async () => accountFor(control.agent, key),
           usageSupported: async () => {
             control.discoveryCount++;
@@ -19469,6 +19491,77 @@ test('deferred supported refresh selects a fresh source when an obsolete sibling
     fixture.usageReads.dispose();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test('a child that outlives a CLI update never answers for the models of the new file', async () => {
+  const before = { path: '/opt/codex', size: 1, modifiedAt: 1 };
+  const after = { ...before, modifiedAt: 2 };
+  let file = before;
+  const idle: unknown[] = [];
+  const fixture = catalogRefreshFixture(catalogUsageBook(), undefined, {
+    modelSteps: {
+      file: () => file,
+      plan: () => ({ cliFile: file }) as AgentPlan,
+      ask: async (plan) => {
+        idle.push(plan.cliFile);
+        return { readAt: Date.now(), models: [] };
+      },
+    },
+  });
+  Object.assign(fixture.control, { live: true, cliFile: before });
+  await fixture.readLive('live', false);
+  assert.deepEqual([fixture.modelCalls, idle], [['live'], []], 'a child of the installed file answers');
+  file = after;
+  await fixture.readLive('live', false);
+  await vi.waitFor(() => assert.ok(fixture.models.get('codex')));
+  assert.deepEqual([fixture.modelCalls, idle], [['live'], [after]]);
+  const first = fixture.models.get('codex');
+  await fixture.readLive('live', true);
+  assert.deepEqual([fixture.modelCalls, idle], [['live'], [after, after]], 'an explicit refresh asked the old child');
+  fixture.control.cliFile = null;
+  await vi.waitFor(() => assert.notEqual(fixture.models.get('codex'), first));
+  const answered = fixture.models.get('codex');
+  await fixture.readLive('live', true);
+  assert.deepEqual([fixture.modelCalls, idle.length], [['live'], 3], 'a child of an unknown file answered');
+  await vi.waitFor(() => assert.notEqual(fixture.models.get('codex'), answered));
+
+  // The account read of an explicit refresh waits for the busy child. The model read does not.
+  fixture.control.ownerBusy = true;
+  file = { ...before, modifiedAt: 3 };
+  void fixture.ask('codex', true);
+  await vi.waitFor(() => assert.deepEqual(fixture.models.get('codex')?.cliFile, file));
+  assert.deepEqual([fixture.modelCalls, idle.at(-1), fixture.calls.includes('catalog')], [['live'], file, false]);
+  fixture.usageReads.dispose();
+});
+
+test('a late account read without models leaves the separate model read successful', async () => {
+  const before = { path: '/opt/codex', size: 1, modifiedAt: 1 };
+  for (const outcome of ['missing', 'failed']) {
+    let file = before;
+    let asked = 0;
+    const fixture = catalogRefreshFixture(catalogUsageBook(), undefined, {
+      modelSteps: {
+        file: () => file,
+        plan: () => ({ cliFile: file }) as AgentPlan,
+        ask: async () => ({ readAt: Date.now(), models: [] }),
+      },
+      realIdle: async () => {
+        asked++;
+        await vi.waitFor(() => assert.deepEqual(fixture.models.get('codex')?.cliFile, file));
+        if (outcome === 'failed') throw new Error('read failed');
+        return { usage: null, usageFailure: '', models: null, commands: [], commandOutcome: 'unanswered' };
+      },
+    });
+    Object.assign(fixture.control, { live: true, cliFile: before });
+    await fixture.readLive('live', false);
+    fixture.control.live = false;
+    file = { ...before, modifiedAt: 2 };
+    await fixture.ask('codex', true).catch(() => {});
+    assert.equal(asked, 1);
+    const later = Date.now() + 2 * MODELS_FRESH_MS;
+    assert.deepEqual(fixture.models.toAsk(['codex'], later, false), ['codex'], `${outcome}: later model reads stopped`);
+    fixture.usageReads.dispose();
   }
 });
 

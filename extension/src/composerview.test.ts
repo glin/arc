@@ -1,4 +1,8 @@
-import { pickedEffort } from './agenthost';
+import { claudeIdlePlan, claudePlan, ModelBook, pickedEffort, pickedModel, type AgentPlan } from './agenthost';
+import { cliFile, ModelListReads } from './climodels';
+import { transformSync } from 'esbuild';
+import { runInNewContext } from 'node:vm';
+import { statementFrom } from '../test/source-contract.ts';
 import { recallPromptsOf } from './composerview.ts';
 import {
   modelPicks,
@@ -683,6 +687,72 @@ test('a Codex package script on macOS or Linux, named by the reader or linked fr
     codexLaunch('', linked('linux', { '/opt/Npm/bin/codex': mixed.replace('/Codex.js', '/codex.js') }, '/opt/Npm/bin')),
     direct('/opt/Npm/bin/codex', false),
   );
+});
+
+// A CLI update can replace the program behind an unchanged setting, so each launch names the file that it reaches.
+test('a launch names the file that an update replaces, with its links followed', () => {
+  const HOME_CLAUDE = '/home/g/.local/bin/claude';
+  const VERSION = '/home/g/.local/share/Claude/versions/2.1.4';
+  const CODEX_SCRIPT = '/opt/Npm/lib/node_modules/@openai/codex/bin/codex.js';
+  const on = (platform: string, files: string[], pathEnv = '', links: Record<string, string> = {}): Machine => {
+    // Windows and macOS find a file whatever its case, and Linux needs the exact name.
+    const fold = (p: string) => (platform === 'linux' ? p : p.toLowerCase());
+    const has = (p: string) => [...files, ...Object.keys(links)].find((file) => fold(file) === fold(p));
+    return {
+      ...machine(platform, [], 'x64', '', '', pathEnv),
+      exists: (p) => has(p) !== undefined,
+      canExecute: (p) => has(p) !== undefined,
+      realPath: (p) => links[has(p) ?? p] ?? has(p) ?? p,
+    };
+  };
+  const named = (agent: 'claude' | 'codex', set: string, on: Machine, cwd: string | null = null) => {
+    const launch = agent === 'claude' ? claudeLaunch(set, on) : codexLaunch(set, on);
+    return cliFile(on, launch, cwd, (file) => {
+      if (!on.exists(file)) throw new Error('ENOENT');
+      return { size: 7, mtimeMs: 9 };
+    })?.path;
+  };
+  const script = `${NPM_ROOT}\\@anthropic-ai\\claude-code\\cli.js`;
+  const npm = 'C:\\Users\\g\\AppData\\Roaming\\npm';
+  const native = `${npm}\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`;
+  const codexScript = `${CODEX_ROOT}\\bin\\codex.js`;
+  const win = (files: string[], pathEnv = '', links = {}) => on('win32', files, pathEnv, links);
+  assert.equal(named('claude', 'c:\\tools\\CLAUDE.exe', win(['C:\\Tools\\claude.exe'])), 'C:\\Tools\\claude.exe');
+  assert.equal(named('claude', 'C:\\Tools\\claude', win(['C:\\Tools\\claude.exe'])), 'C:\\Tools\\claude.exe');
+  assert.equal(named('claude', `${npm}\\claude.cmd`, win([script])), script);
+  assert.equal(named('codex', `${npm}\\codex.cmd`, win([codexScript])), codexScript);
+  assert.equal(named('codex', `${npm}\\codex.cmd`, win([codexScript, native])), native);
+  assert.equal(named('claude', `${npm}\\claude.cmd`, win([`${npm}\\claude.cmd`])), undefined);
+  assert.equal(named('claude', 'claude', win(['D:\\Bin\\claude.exe'], '"C:\\Empty";d:\\bin\\')), 'D:\\Bin\\claude.exe');
+  assert.equal(named('claude', 'claude', win(['D:\\Bin\\claude.exe'], 'C:\\Empty')), undefined);
+  assert.equal(
+    named('claude', 'tools\\claude.exe', win(['C:\\Repo\\tools\\claude.exe']), 'C:\\Repo'),
+    'C:\\Repo\\tools\\claude.exe',
+  );
+  assert.equal(named('claude', 'D:claude.exe', win(['D:claude.exe']), 'C:\\Repo'), undefined);
+  assert.equal(
+    named(
+      'claude',
+      'C:\\Links\\claude.exe',
+      win(['D:\\V2\\claude.exe'], '', { 'C:\\Links\\claude.exe': 'D:\\V2\\claude.exe' }),
+    ),
+    'D:\\V2\\claude.exe',
+  );
+  for (const platform of ['darwin', 'linux']) {
+    const linked = { [HOME_CLAUDE]: VERSION, '/opt/Npm/bin/codex': CODEX_SCRIPT };
+    const posix = on(platform, [VERSION, CODEX_SCRIPT], '/opt/Npm/bin:/usr/bin', linked);
+    assert.equal(named('claude', '', posix), VERSION, platform);
+    assert.equal(named('codex', '', posix), CODEX_SCRIPT, platform);
+    assert.equal(named('codex', 'codex', posix), CODEX_SCRIPT, platform);
+    assert.equal(named('codex', CODEX_SCRIPT, posix), CODEX_SCRIPT, platform);
+    assert.equal(named('claude', 'claude', posix), undefined, platform);
+    assert.equal(named('codex', 'codex', on(platform, ['/usr/bin/codex'], 'bin:/usr/bin')), undefined, platform);
+    const local = on(platform, ['/Repo/tools/claude']);
+    assert.equal(named('claude', 'tools/claude', local, '/Repo'), '/Repo/tools/claude', platform);
+    assert.equal(named('claude', 'tools/claude', local), undefined, platform);
+    const mixed = named('claude', '/USR/bin/Claude', on(platform, ['/usr/bin/claude']));
+    assert.equal(mixed, platform === 'darwin' ? '/usr/bin/claude' : undefined, platform);
+  }
 });
 
 test('the Codex program is started itself, not through the launcher that would spawn it', () => {
@@ -7373,6 +7443,91 @@ test('an accepted Claude model pick immediately changes the next-turn price and 
   const opus56 = composerView({ ...opus55, settings: { ...opus55.settings, selectedModel: 'opus' } })!;
   assert.equal(opus56.nextTurn?.warm, null, 'the recorded Opus 5.5 cache survived an Opus 5.6 pick');
   assert.equal(opus56.nextTurn?.cold?.price, '$4.96');
+});
+
+// The CLI moves its `opus` alias under a model list that Arc already holds.
+test('replacing the CLI file reads the model list again before the next launch is named and priced', async () => {
+  const CLI = 'C:\\Users\\g\\.local\\bin\\claude.exe';
+  const disk = new Map([[CLI, { size: 10, mtimeMs: 1, release: '5.5' }]]);
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const forgotten: string[] = [];
+  const models = new ModelBook({}, undefined, (agent) => forgotten.push(agent));
+  let defaultsReads = 0;
+  const starts: string[] = [];
+  const efforts = [{ value: 'high', label: 'high', description: '' }];
+  const scope = {
+    models,
+    ModelListReads,
+    claudeLaunch,
+    codexLaunch,
+    sessionSkillSelection: undefined,
+    thisMachine: () => machine('win32', [...disk.keys()]),
+    cliFile: (on: Machine, launch: Parameters<typeof cliFile>[1], cwd: string | null) =>
+      cliFile(on, launch, cwd, (file) => disk.get(file)!),
+    readSetting: () => CLI,
+    cliPath: () => CLI,
+    workspaceCwd: () => 'C:\\Repo',
+    usageCwd: 'C:\\Repo',
+    commandConfigurations: {},
+    claudeIdlePlan,
+    codexIdlePlan: () => assert.fail('no Codex child starts'),
+    CLIENT_INFO: {},
+    spawner: undefined,
+    invalidatePreparedDefaults: () => defaultsReads++,
+    publishPicks() {},
+    askIdleModels: async (plan: AgentPlan) => {
+      const { release } = disk.get(plan.command)!;
+      starts.push(release);
+      const id = `claude-opus-${release.replace('.', '-')}`;
+      return {
+        readAt: 1,
+        models: [{ value: 'opus', resolvedModel: id, label: `Opus ${release}`, description: '', efforts }],
+      };
+    },
+  };
+  const names = ['const launchNow =', 'const modelReads =', 'const launchFor =', 'const idlePlanFor ='];
+  const statements = names.map((name) => statementFrom(source, source.indexOf(name)));
+  const code = transformSync(`${statements.join('\n')}\nreturn { modelReads, launchFor };`, { loader: 'ts' }).code;
+  const arc = runInNewContext(`(() => {${code}})()`, scope) as {
+    modelReads: ModelListReads;
+    launchFor(agent: 'claude'): Parameters<typeof claudePlan>[0];
+  };
+  // The next launch of a session that opus 5.6 answered before its child exited.
+  const shown = () => {
+    const state = composerState({
+      models: models.lists().claude ?? [],
+      model: 'opus',
+      ran: { model: 'claude-opus-5-6', effort: 'high' },
+      nextTurn: { ...FLOOR_BASIS, tokens: 334_000, model: 'claude-opus-5-6' },
+    });
+    const view = composerView(state)!;
+    const launch = claudePlan(arc.launchFor('claude'), {
+      cwd: 'C:\\Repo',
+      model: pickedModel('opus', models.get('claude')),
+    });
+    return [
+      view.picks.find((item) => item.control === 'model')!.label,
+      launch.args[launch.args.indexOf('--model') + 1],
+      view.nextTurn?.warm?.price ?? `${view.nextTurn?.cold?.price} uncached`,
+    ];
+  };
+  await arc.modelReads.read('claude');
+  assert.deepEqual(shown(), ['Opus 5.5', 'opus', '$2.68 uncached']);
+  arc.launchFor('claude');
+  assert.equal(arc.modelReads.wants('claude', 2, false), false);
+  assert.deepEqual([starts, defaultsReads], [['5.5'], 0], 'an unchanged file started another read');
+
+  disk.set(CLI, { size: 10, mtimeMs: 2, release: '5.6' });
+  arc.launchFor('claude');
+  assert.equal(models.pending('claude'), true);
+  const unlisted = composerState({ models: [], model: 'opus', effort: 'high' });
+  const inherited = (pending: string[]) =>
+    sessionLauncherView(unlisted, [], {}, [], {}, pending).inherited!.profile.effort;
+  assert.deepEqual([inherited(['claude']), inherited([])], ['high', ''], 'an inherited setup lost its effort');
+  assert.equal(pickedModel('opus', models.get('claude')), 'opus', 'the new read lost the saved launch value');
+  await vi.waitFor(() => assert.ok(models.get('claude')));
+  assert.deepEqual(shown(), ['Opus 5.6', 'opus', '$0.07']);
+  assert.deepEqual([starts, defaultsReads, forgotten], [['5.5', '5.6'], 1, ['claude']]);
 });
 
 test("a running child's model names the prompt box, the live card and the price when the alias row names another", () => {

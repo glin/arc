@@ -27,6 +27,7 @@ import {
   type AccountUsageRead,
   type UsageAccount,
 } from './usageaccount';
+import { USAGE_FRESH_MS } from './usageview';
 import { defaultsKey } from './configwatch';
 import { commandConfiguration, commandScope } from './commandcatalog';
 import { parseEnv } from 'node:util';
@@ -59,8 +60,10 @@ import {
   Ask,
   AskAnswer,
   McpServer,
+  type CliFile,
   ModelChoice,
   ModelList,
+  sameCliFile,
   PromptEntry,
   UsageReadResult,
   AgentPromptInput,
@@ -492,6 +495,8 @@ export interface AgentPlan {
   // The command starts another process that writes the transcript, or Arc cannot tell which program it names. Either
   // way the child's process id is not known to be the agent's.
   wrapper?: boolean;
+  // The CLI file that the child starts from, or null when it is unknown.
+  cliFile?: CliFile | null;
   prepare?(): AgentPlan;
   // The same launch without Arc's session plugins, for a child that refused them while running.
   withoutSessionComponents?(): AgentPlan;
@@ -523,6 +528,7 @@ export interface Launch {
   env: Record<string, string>;
   // The command starts another process that writes the transcript, or Arc cannot tell which program it names.
   wrapper?: boolean;
+  cliFile?: CliFile | null;
 }
 
 // Returns the provider-specific permission fields selected by the reader.
@@ -673,6 +679,7 @@ export function claudePlan(
     sessionId: options.resume ?? options.sessionId ?? null,
     command: launch.command,
     ...(launch.wrapper ? { wrapper: true } : {}),
+    ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [
       ...(prepared?.args ?? [...launch.leadingArgs, ...spawnArgs(options, { ...process.env, ...launch.env })]),
       ...(prepared?.release && prepared.components?.skill ? ['--plugin-dir', prepared.release.claudePlugin] : []),
@@ -832,6 +839,7 @@ export function codexPlan(
     sessionId: options.resume ?? null,
     command: launch.command,
     ...(launch.wrapper ? { wrapper: true } : {}),
+    ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -947,6 +955,7 @@ export async function checkCodexServiceTier(
     sessionId: null,
     command: launch.command,
     ...(launch.wrapper ? { wrapper: true } : {}),
+    ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -1005,6 +1014,7 @@ export function codexIdlePlan(
     sessionId: null,
     command: launch.command,
     ...(launch.wrapper ? { wrapper: true } : {}),
+    ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -1070,6 +1080,7 @@ export function codexRenamePlan(
     sessionId: options.threadId,
     command: launch.command,
     ...(launch.wrapper ? { wrapper: true } : {}),
+    ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: launch.env,
@@ -1396,6 +1407,8 @@ export class AgentSession {
   readonly agent: AgentName;
   readonly cwd: string;
   readonly policy: LaunchPolicy | undefined;
+  // The CLI file that this child started from, or null when it is unknown.
+  readonly cliFile: CliFile | null;
   readonly driver: Driver;
 
   private child?: ChildLike;
@@ -1493,6 +1506,7 @@ export class AgentSession {
     this.key = key;
     this.agent = plan.agent;
     this.wrapper = plan.wrapper === true;
+    this.cliFile = plan.cliFile ?? null;
     this.cwd = plan.cwd;
     this.commandScope = commandScope(plan.agent, plan.cwd, plan.commandConfiguration);
     this.policy = plan.policy;
@@ -3057,6 +3071,11 @@ export async function askIdle(
   }
 }
 
+// Reads an agent's models through one idle child, without an account usage request.
+export async function askIdleModels(plan: AgentPlan, spawner: Spawner): Promise<ModelList | null> {
+  return (await askIdle(plan, spawner, undefined, undefined, undefined, () => false)).models;
+}
+
 export const USAGE_REFRESH_DEADLINE_MS = 120_000;
 
 // Serializes account reads independently of the remaining catalog work.
@@ -3350,27 +3369,65 @@ export const MODELS_FRESH_MS = 12 * 60 * 60 * 1000;
 export class ModelBook {
   private readonly byAgent = new Map<string, ModelList>();
   private readonly carried: Map<string, ModelList>;
-  // Agents whose catalog read failed. An explicit refresh clears this suppression.
-  private readonly silent = new Set<string>();
+  // Agents whose catalog read failed, with the time and the CLI file that failed or null when it was unknown or missing.
+  // An explicit refresh or another file clears this suppression. It expires for an agent whose catalog was dropped.
+  private readonly silent = new Map<string, { file: CliFile | null; at: number }>();
+  // The last known CLI file of each agent. Catalogs and failures from another file are refused.
+  private readonly files = new Map<string, CliFile>();
+  // Agents whose catalog a changed CLI file dropped, until another catalog answers.
+  private readonly replaced = new Set<string>();
 
   constructor(
     seed: Readonly<Record<string, ModelList>> = {},
     private readonly save: (agent: string, list: ModelList, readPath?: string) => void = () => {},
+    private readonly forget: (agent: string, file: CliFile) => void = () => {},
   ) {
     this.carried = new Map(Object.entries(seed));
+    for (const [agent, list] of this.carried) if (list.cliFile) this.files.set(agent, list.cliFile);
   }
 
-  // `readPath` is the CLI path setting when the read that answered `list` started.
-  note(agent: string, list: ModelList, readPath?: string): void {
-    this.byAgent.set(agent, list);
+  // Records the CLI file that the agent's next child starts from, and returns whether it replaced another known file.
+  // A replaced file drops the catalog, its saved copy, and the failure suppression. An unknown file changes nothing.
+  see(agent: string, file: CliFile | null): boolean {
+    if (!file) return false;
+    if (!sameCliFile(this.silent.get(agent)?.file, file)) this.silent.delete(agent);
+    const replaced = this.obsolete(agent, file);
+    this.files.set(agent, file);
+    if (!replaced) return false;
+    if (this.byAgent.delete(agent) || this.carried.has(agent)) this.replaced.add(agent);
+    this.carried.delete(agent);
+    this.forget(agent, file);
+    return true;
+  }
+
+  private obsolete(agent: string, file: CliFile | null | undefined): boolean {
+    const known = this.files.get(agent);
+    return !!known && !!file && !sameCliFile(known, file);
+  }
+
+  // `readPath` is the CLI path setting when the read that answered `list` started, and `file` the CLI file that the
+  // answering child started from. An answer from a replaced file is refused.
+  note(agent: string, list: ModelList, readPath?: string, file?: CliFile | null): boolean {
+    if (this.obsolete(agent, file)) return false;
+    const held = file ? { ...list, cliFile: file } : list;
+    this.byAgent.set(agent, held);
     this.carried.delete(agent);
     this.silent.delete(agent);
-    this.save(agent, list, readPath);
+    this.replaced.delete(agent);
+    this.save(agent, held, readPath);
+    return true;
   }
 
-  // Suppress automatic retries while retaining the existing catalog.
-  noteSilent(agent: string): void {
-    this.silent.add(agent);
+  // Suppress automatic retries while retaining the existing catalog. `file` is the CLI file that the failed child started
+  // from, and `current` the file at the failure. A file that is missing then allows a retry when it returns.
+  noteSilent(agent: string, file: CliFile | null = null, current: CliFile | null = file): void {
+    if (this.obsolete(agent, file)) return;
+    this.silent.set(agent, { file: current && file, at: Date.now() });
+  }
+
+  // Whether a changed CLI file dropped the agent's catalog and no other catalog answered yet.
+  dropped(agent: string): boolean {
+    return this.replaced.has(agent);
   }
 
   // Drop a carried catalog, as when its CLI path changes.
@@ -3383,9 +3440,11 @@ export class ModelBook {
     return this.byAgent.get(agent) ?? null;
   }
 
-  // An agent without a fresh catalog is pending while a read can still answer or a carried catalog stands in.
+  // An agent without a fresh catalog is pending while a read can still answer or a carried catalog stands in. It is also
+  // pending after a changed CLI file dropped its catalog, so a failed read rejects no saved value.
   pending(agent: string): boolean {
-    return !this.byAgent.has(agent) && (this.carried.has(agent) || !this.silent.has(agent));
+    if (this.byAgent.has(agent)) return false;
+    return this.carried.has(agent) || this.replaced.has(agent) || !this.silent.has(agent);
   }
 
   // Every list the fields draw from, keyed by agent. A fresh catalog wins over a carried one.
@@ -3397,14 +3456,16 @@ export class ModelBook {
   }
 
   // Selects agents whose catalogs need a refresh. Force clears failure suppression and bypasses the age check.
-  // A carried catalog never counts as read, so the first request of each run reads the CLI.
+  // A carried catalog never counts as read, so the first request of each run reads the CLI. An agent whose catalog was
+  // dropped has none to show, so its failure suppresses requests only for the usage refresh interval.
   toAsk(agents: readonly string[], now: number, force: boolean): string[] {
     if (force) {
       for (const agent of agents) this.silent.delete(agent);
       return [...agents];
     }
     return agents.filter((agent) => {
-      if (this.silent.has(agent)) {
+      const failed = this.silent.get(agent);
+      if (failed && !(this.replaced.has(agent) && now - failed.at >= USAGE_FRESH_MS)) {
         return false;
       }
       const list = this.byAgent.get(agent);
@@ -3455,6 +3516,18 @@ export async function saveCatalog(
     await storage.update(SAVED_CATALOG_PREFIX + agent, { cliPath: readPath, list });
   } catch (error) {
     console.warn('Arc: the model list was not saved, so the next window reads it again.', error);
+  }
+}
+
+// Removes an agent's saved catalog after its CLI file changed to `file`. Another window can already have saved the
+// catalog of that file, which stays.
+export async function forgetCatalog(storage: SavedStateStorage, agent: string, file: CliFile): Promise<void> {
+  const entry = storage.get(SAVED_CATALOG_PREFIX + agent) as { list?: ModelList } | undefined;
+  if (!entry || sameCliFile(entry.list?.cliFile, file)) return;
+  try {
+    await storage.update(SAVED_CATALOG_PREFIX + agent, undefined);
+  } catch {
+    // The next window compares the file of a catalog that stayed, and drops it then.
   }
 }
 

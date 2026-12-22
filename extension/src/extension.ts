@@ -53,6 +53,8 @@ import {
   sessionLaunchModel,
   settingTurns,
   SavedDefaults,
+  askIdleModels,
+  forgetCatalog,
   saveCatalog,
   savedCatalogs,
   UsageReadQueue,
@@ -80,7 +82,7 @@ import {
   liveMcpTarget,
   openDraftMcp,
 } from './agenthost';
-import { McpServer } from './agentwire';
+import { McpServer, type CliFile, type ModelList } from './agentwire';
 import {
   CommandCatalogs,
   CommandCatalogUpdate,
@@ -116,6 +118,7 @@ import {
   NewSessionDraft,
   turnEndCompletesEveryPrompt,
 } from './composerview';
+import { cliFile, ModelListReads } from './climodels';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
 import {
   limitReading,
@@ -458,6 +461,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     (agent, list, readPath) => {
       void saveCatalog(context.globalState, agent, readPath, cliPath(agent), list);
     },
+    (agent, file) => void forgetCatalog(context.globalState, agent, file),
   );
   // Codex's own saved model list names the Codex models that no catalog holds.
   const codexModelsCache = new CodexModelsCacheFile(path.join(codexHome(), 'models_cache.json'));
@@ -1407,13 +1411,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
+  // A model list and a running child both name the CLI file they came from.
+  const launchNow = (agent: AgentName) => {
+    const machine = thisMachine();
+    const launch =
+      agent === 'claude'
+        ? claudeLaunch(readSetting('claudePath'), machine)
+        : codexLaunch(readSetting('codexPath'), machine);
+    return { ...launch, sessionSkills: sessionSkillSelection, cliFile: cliFile(machine, launch, workspaceCwd()) };
+  };
+  const modelReads = new ModelListReads(models, {
+    file: (agent) => launchNow(agent as AgentName).cliFile,
+    plan: (agent) => idlePlanFor(agent as AgentName, workspaceCwd() ?? usageCwd),
+    ask: (plan) => askIdleModels(plan, spawner),
+    readPath: cliPath,
+    changed: () => invalidatePreparedDefaults?.(),
+    // Activation checks each saved list before it publishes the first one.
+    publish: () => {
+      if (invalidatePreparedDefaults) publishPicks();
+    },
+  });
+  // Every new agent child starts here, so a changed CLI file drops the older model list first.
+  const launchFor = (agent: AgentName) => {
+    const launch = launchNow(agent);
+    modelReads.see(agent, launch.cliFile);
+    return launch;
+  };
+
   // Control-only plans use the same executable selection as live children.
   // Codex command discovery runs separately from account and model reads.
   const idlePlanFor = (agent: AgentName, cwd: string, discoverCommands = false): AgentPlan | null => {
-    const launch =
-      agent === 'claude'
-        ? { ...claudeLaunch(readSetting('claudePath'), thisMachine()), sessionSkills: sessionSkillSelection }
-        : { ...codexLaunch(readSetting('codexPath'), thisMachine()), sessionSkills: sessionSkillSelection };
+    const launch = launchFor(agent);
     if (launch.problem) {
       return null;
     }
@@ -1483,12 +1511,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           preparation = privatePreparation;
           await preparation;
         } while (preparation !== privatePreparation);
-        if (defaultsDisposed || revision !== defaultsRevision || defaultRequests.get(key) !== request)
-          return unavailableDefaults('The agent could not report its settings.');
-        const launch =
-          agent === 'claude'
-            ? { ...claudeLaunch(readSetting('claudePath'), thisMachine()), sessionSkills: sessionSkillSelection }
-            : { ...codexLaunch(readSetting('codexPath'), thisMachine()), sessionSkills: sessionSkillSelection };
+        const superseded = () =>
+          defaultsDisposed || revision !== defaultsRevision || defaultRequests.get(key) !== request;
+        if (superseded()) return unavailableDefaults('The agent could not report its settings.');
+        const launch = launchFor(agent);
+        // A changed CLI file starts a newer request.
+        if (superseded()) return unavailableDefaults('The agent could not report its settings.');
         const plan =
           agent === 'claude'
             ? claudeIdlePlan(launch, cwd, model)
@@ -1572,8 +1600,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       account.key === null &&
       usage.matchesFolder(agent, account) &&
       (!usage.accountKey(agent) || usage.excluded(agent)));
-  const readFrom = async (key: string, force: boolean, attempt?: number, operation?: number): Promise<void> => {
+  // `checked` tells that the caller already checked the agent's CLI file for this request.
+  const readFrom = async (
+    key: string,
+    force: boolean,
+    attempt?: number,
+    operation?: number,
+    checked = false,
+  ): Promise<void> => {
     await host.withActivity(key, async (session) => {
+      if (!checked) modelReads.check(session.agent);
       if (force && session.state().busy) {
         await usageReads.waitUntilIdle(session.agent, true, attempt, operation);
         return;
@@ -1650,21 +1686,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       };
       await readAccount();
       // Pass the explicit refresh flag to the model catalog. It clears a previous silent failure so the reader can retry.
-      if (models.toAsk([session.agent], Date.now(), force).length > 0) {
-        const readPath = cliPath(session.agent);
-        try {
-          const list = await session.models();
-          if (list) {
-            models.note(session.agent, list, readPath);
-            publishPicks();
-          } else {
-            models.noteSilent(session.agent);
-            publishPicks();
-          }
-        } catch {
-          models.noteSilent(session.agent);
-          publishPicks();
-        }
+      // A child that started from an older CLI file cannot answer for the installed one.
+      if (modelReads.wants(session.agent, Date.now(), force)) {
+        if (modelReads.serves(session.agent, session.cliFile)) {
+          const readPath = cliPath(session.agent);
+          const list = await session.models().catch(() => null);
+          modelReads.answer(session.agent, list, readPath, session.cliFile);
+        } else void modelReads.read(session.agent);
       }
       if (force && usageFailure && attempt === undefined) {
         throw new Error(`${session.agent} usage refresh failed: ${usageFailure}`);
@@ -1827,7 +1855,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const now = Date.now();
         // Evaluate both freshness checks. Each clears its silent mark on an explicit refresh, so short-circuiting would leave one marked silent.
         const wantUsage = usage.toAsk([agent], now, force).length > 0;
-        const wantModels = models.toAsk([agent], now, force).length > 0;
+        // The CLI file is checked before any wait for a busy session, so a list from an older file is not shown meanwhile.
+        modelReads.check(agent);
+        const wantModels = modelReads.wants(agent, now, force);
         // Request initial server status independently of usage and catalogs. Missing answers remain eligible for retry. The initial-read gate prevents duplicate requests.
         const live = host.states().filter((s) => s.agent === agent && !s.exited);
         const mcpTarget = liveMcpTarget(live, mcpOwner, draftMcpKeys);
@@ -1875,6 +1905,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
         let refreshFailure: Error | null = null;
         let initialMcpRevision: number | null = null;
+        // The file of the child that a failed read used.
+        let readFile = idleLive ? host.get(idleLive.key)?.cliFile : null;
+        const readPath = cliPath(agent);
+        // A child that this request did not ask for models can still return a list. A missing list is then no failed read.
+        const answerModels = (list: ModelList | null, file: CliFile | null | undefined) => {
+          if (list || wantModels) modelReads.answer(agent, list, readPath, file);
+        };
         try {
           if (idleLive) {
             // Reuse a live child's command catalog. MCP status still requires a request, and a missing answer keeps the initial-read gate open.
@@ -1894,7 +1931,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               }
             }
             if (idleLive) {
-              await readFrom(idleLive.key, force, attempt, operation);
+              await readFrom(idleLive.key, force, attempt, operation, true);
             }
             return;
           }
@@ -1907,7 +1944,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             return;
           }
-          const readPath = cliPath(agent);
           const accountCwd =
             usageConfig(agent, cwd, process.env).folder === usageConfigs[agent].folder ? cwd : usageCwd;
           const plan = idlePlanFor(agent, wantUsage || loginRead !== undefined ? accountCwd : cwd);
@@ -1926,10 +1962,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               }
             }
             usage.noteSilent(agent);
-            models.noteSilent(agent);
-            publishPicks();
+            answerModels(null, null);
             return;
           }
+          readFile = plan.cliFile;
           initialMcpRevision =
             wantMcp && resolvedMcpOwner ? mcp.beginInitialRead(resolvedMcpOwner, requestedMcpRevision) : null;
           if (!usageReads.current(agent, attempt)) return;
@@ -1989,13 +2025,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             },
             force,
           );
-          if (answers.models) {
-            models.note(agent, answers.models, readPath);
-            publishPicks();
-          } else {
-            models.noteSilent(agent);
-            publishPicks();
-          }
+          answerModels(answers.models, plan.cliFile);
           if (force && answers.usageFailure && attempt === undefined) {
             refreshFailure = new Error(`${agent} usage refresh failed: ${answers.usageFailure}`);
           }
@@ -2019,8 +2049,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               : revisionAtStart === usageLogin.revision('codex')
           )
             usage.noteSilent(agent);
-          models.noteSilent(agent);
-          publishPicks();
+          answerModels(null, readFile);
           if (force && attempt === undefined) {
             refreshFailure = error as Error;
           }
@@ -2543,7 +2572,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Reads a Codex speed setting for a session without a running child. The child starts no thread or turn.
   const readIdleFastEvidence = async (cwd: string | null, model: string): Promise<ServiceTierEvidence | null> => {
     if (!cwd) return null;
-    const launch = codexLaunch(readSetting('codexPath'), thisMachine());
+    const launch = launchFor('codex');
     if (launch.problem) return null;
     return (
       (await askIdleDefaults(codexIdlePlan(launch, { cwd, model, clientInfo: CLIENT_INFO }), spawner)).serviceTier ??
@@ -2591,10 +2620,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Keep resume, fork, and fresh launch paths separate because each carries different session identity.
   let forkSequence = 0;
-  const launchFor = (which: AgentName) =>
-    which === 'claude'
-      ? { ...claudeLaunch(readSetting('claudePath'), thisMachine()), sessionSkills: sessionSkillSelection }
-      : { ...codexLaunch(readSetting('codexPath'), thisMachine()), sessionSkills: sessionSkillSelection };
   const ensureSession = async (key: string, plan: AgentPlanSource) => {
     const session = await host.session(key, plan);
     const failure = session.state().lastError;
