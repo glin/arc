@@ -627,26 +627,52 @@ function requireBackgroundContext(options: StandaloneOptions | undefined): void 
     throw new Error('The original Claude configuration is unavailable. Saved reports remain readable.');
 }
 
+// The input that an attached session reads. On Windows, the editor executable that runs this CLI as Node keeps its terminal
+// output and loses its terminal input, so the console supplies the input. Without a terminal, Claude ends at once with exit code 0.
+export function attachInput(
+  platform = process.platform,
+  terminal = { input: process.stdin.isTTY, output: process.stdout.isTTY },
+  open: (file: string, flags: string) => number = fs.openSync,
+): 'inherit' | number {
+  if (terminal.output) {
+    if (terminal.input) return 'inherit';
+    if (platform === 'win32') {
+      try {
+        return open('\\\\.\\CONIN$', 'r+');
+      } catch {
+        // No console holds this process.
+      }
+    }
+  }
+  throw new Error('Attach needs a terminal. Run this command in a terminal window.');
+}
+
 export async function runBackgroundManagement(
   action: 'logs' | 'attach' | 'stop' | 'rm',
   args: string[],
   receipts = new DispatchReceipts(),
+  input: () => 'inherit' | number = attachInput,
 ): Promise<string> {
   if (args.length !== 1) throw new Error(`Usage: arc dispatch ${action} LAUNCH_ID`);
   const id = args[0];
   const plan = backgroundCommand(receipts, id, action);
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(plan.command, plan.args, {
-      cwd: plan.cwd,
-      env: standaloneEnvironment(receipts.launch(id).standalone!),
-      windowsHide: true,
-      stdio: 'inherit',
+  const stdin = action === 'attach' ? input() : 'inherit';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(plan.command, plan.args, {
+        cwd: plan.cwd,
+        env: standaloneEnvironment(receipts.launch(id).standalone!),
+        windowsHide: true,
+        stdio: [stdin, 'inherit', 'inherit'],
+      });
+      child.once('error', reject);
+      child.once('close', (code, signal) =>
+        code === 0 && !signal ? resolve() : reject(new Error(`Claude ${action} did not complete successfully.`)),
+      );
     });
-    child.once('error', reject);
-    child.once('close', (code, signal) =>
-      code === 0 && !signal ? resolve() : reject(new Error(`Claude ${action} did not complete successfully.`)),
-    );
-  });
+  } finally {
+    if (typeof stdin === 'number') fs.closeSync(stdin);
+  }
   return JSON.stringify({ launchId: id, provider: 'claude', action, status: 'completed' });
 }
 

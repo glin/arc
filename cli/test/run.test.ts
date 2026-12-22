@@ -16,6 +16,7 @@ import {
   bindBackgroundLaunch,
   backgroundCommand,
   runBackgroundManagement,
+  attachInput,
   StandaloneFrames,
   registryStep,
   observeProcess,
@@ -6161,7 +6162,7 @@ else if(args[0]==='logs')console.log('Native output');`,
     for (const key of keys) vi.stubEnv(key, path.join(home, 'foreign'));
     await superviseStandalone(receipts, launch.launchId, false);
     for (const action of ['logs', 'attach', 'stop'] as const)
-      await runBackgroundManagement(action, [launch.launchId], receipts);
+      await runBackgroundManagement(action, [launch.launchId], receipts, () => 'inherit');
     await produceStandaloneOutput(receipts, launch.launchId);
     assert.match(fs.readFileSync(options.logAlias!, 'utf8'), /Native output/);
     transcript(
@@ -6270,7 +6271,7 @@ test(
         args: [script, action, 'deadbeef'],
         cwd: options.cwd,
       });
-      const result = JSON.parse(await runBackgroundManagement(action, [launch.launchId], receipts));
+      const result = JSON.parse(await runBackgroundManagement(action, [launch.launchId], receipts, () => 'inherit'));
       assert.equal(result.status, 'completed');
     }
     const nativeCalls = readJsonLines(calls);
@@ -6285,6 +6286,42 @@ test(
     assert.equal(fs.readFileSync(calls, 'utf8').trim().split('\n').length, 5);
   },
 );
+
+test('attach reads the Windows console when the editor executable lost its terminal input', () => {
+  const opened: string[][] = [];
+  const open = (...args: string[]) => {
+    opened.push(args);
+    return 7;
+  };
+  for (const platform of ['win32', 'darwin', 'linux'] as const)
+    assert.equal(attachInput(platform, { input: true, output: true }, open), 'inherit');
+  assert.deepEqual(opened, []);
+  assert.equal(attachInput('win32', { input: false, output: true }, open), 7);
+  assert.deepEqual(opened, [['\\\\.\\CONIN$', 'r+']]);
+});
+
+test('attach refuses without a terminal and starts no Claude process', { tags: ['subprocess'] }, async () => {
+  const open = () => 7;
+  const closed = () => {
+    throw new Error('ENOENT');
+  };
+  const refusal = /Attach needs a terminal/;
+  assert.throws(() => attachInput('win32', { input: false, output: false }, open), refusal);
+  assert.throws(() => attachInput('win32', { input: false, output: true }, closed), refusal);
+  for (const platform of ['darwin', 'linux'] as const)
+    assert.throws(() => attachInput(platform, { input: false, output: true }, open), refusal);
+
+  const { receipts, launch, calls } = backgroundFixture();
+  await superviseStandalone(receipts, launch.launchId, false);
+  const before = readJsonLines(calls).length;
+  await assert.rejects(
+    runBackgroundManagement('attach', [launch.launchId], receipts, () =>
+      attachInput('win32', { input: false, output: false }, open),
+    ),
+    refusal,
+  );
+  assert.equal(readJsonLines(calls).length, before);
+});
 
 test.each(['missing', 'ambiguous', 'nonzero', 'signal', 'deadline'] as const)(
   'background %s acknowledgment grants no management ownership',

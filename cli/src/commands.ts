@@ -323,6 +323,7 @@ const definitions: readonly Command[] = [
       refusals: [
         'Requires one standalone writable Claude launch with its accepted background identity.',
         'Unowned targets, missing or ambiguous launch acknowledgments, and extra arguments refuse before starting Claude.',
+        ...(action === 'attach' ? ['Refuses without a terminal for input and output.'] : []),
         ...(action === 'rm'
           ? ['Record removal refuses until native conversation and directory preservation is established.']
           : []),
