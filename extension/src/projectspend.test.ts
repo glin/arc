@@ -10128,3 +10128,98 @@ test('GPT-6.2 recorded prototype-property tiers leave neighboring Project cost p
     assert.equal(window.status, 'atLeast', tier);
   }
 });
+
+test('a ledger that an older build saves before it rebuilds keeps the cost of a deleted session', () => {
+  const folder = dir();
+  const file = path.join(folder, 'kept.jsonl');
+  const session = fs
+    .readFileSync(path.join(__dirname, '..', '..', 'test', 'fixtures', 'bedrock-tool-calls.jsonl'), 'utf8')
+    .replaceAll('us.anthropic.', '')
+    .replaceAll('msg_bdrk_', 'msg_');
+  fs.writeFileSync(file, session);
+  const claude: UsageReducerFactory<ClaudeUsageReducerState> = (state) => createClaudeUsageLineReducer(state);
+  const indexed = indexSpendFile(undefined, file, 'w', claude, 1).record;
+  const gone = path.join(folder, 'deleted.jsonl');
+  const deleted = { ...indexed, file: normalizeSpendFile(gone) };
+  const partial = { ...indexed, file: normalizeSpendFile(path.join(folder, 'partial.jsonl')), complete: false };
+  const marked = { ...indexed, file: normalizeSpendFile(path.join(folder, 'marked.jsonl')), missingAt: 1 };
+  const rollout = path.join(folder, 'rollout.jsonl');
+  const timestamp = '2026-09-24T00:08:04.503Z';
+  fs.writeFileSync(
+    rollout,
+    [
+      { type: 'session_meta', timestamp, payload: { id: 'codex', model_provider: 'openai' } },
+      { type: 'turn_context', timestamp, payload: { turn_id: 'turn', model: 'gpt-6-astra' } },
+      {
+        type: 'event_msg',
+        timestamp,
+        payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 1000, output_tokens: 100 } } },
+      },
+    ]
+      .map((record) => JSON.stringify(record))
+      .join('\n') + '\n',
+  );
+  const codex = indexSpendFile(undefined, rollout, 'w', createCodexUsageLineReducer, 1).record;
+  const storage = dir();
+  // A record that differs from its copy in `files` is saved in full in the second list.
+  saveSpendLedger(
+    storage,
+    'w',
+    [indexed, deleted, partial, marked, codex],
+    [indexed, { ...deleted, indexedAt: 0 }, { ...partial, complete: true, indexedAt: 0 }],
+  );
+  const figures = (ledger: ReturnType<typeof loadSpendLedger>) =>
+    [ledger.files, ledger.completeFiles].map((list) =>
+      prepareProjectSpendView(list, publicProjectSpendPrice, { now: stamp('2026-09-24T12:00:00Z') }).windows.map(
+        (window) => window.display,
+      ),
+    );
+  const current = loadSpendLedger(storage, 'w');
+  assert.equal(current.files.length, 5);
+  assert.equal(current.completeFiles.length, 3);
+  for (const record of [...current.files, ...current.completeFiles]) assert.ok(record.parserState);
+  const before = figures(current);
+  assert.ok(before.every((list) => list.some((display) => display.includes('$'))));
+
+  // This loader, given the generation before each current one, stands in for an older build. It drops the parser state
+  // and keeps the generation.
+  const older = parseSpendLedger(
+    JSON.parse(fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8')),
+    normalizeWorkspace('w'),
+    (kind, generation) =>
+      (kind === 'claude' || kind === 'codex') && generation === PROJECT_SPEND_PARSER_GENERATIONS[kind] - 1,
+    normalizeWorkspace,
+  )!;
+  saveSpendLedger(storage, 'w', older.files, older.completeFiles);
+
+  const loaded = loadSpendLedger(storage, 'w');
+  const records = [...loaded.files, ...loaded.completeFiles];
+  assert.equal(records.length, 8, 'this build discarded the ledger');
+  assert.deepEqual(figures(loaded), before);
+  for (const record of records) {
+    const saved = record.parserKind === 'codex' ? codex : indexed;
+    assert.deepEqual(record.lifetimeBuckets, JSON.parse(JSON.stringify(saved.lifetimeBuckets)));
+    assert.equal(record.parserGeneration, 0);
+    assert.equal(record.parserState, undefined);
+  }
+
+  // The stale form stays the same over a save, so a start with nothing to read writes the same text.
+  saveSpendLedger(storage, 'w', loaded.files, loaded.completeFiles);
+  const text = fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8');
+  const again = loadSpendLedger(storage, 'w');
+  assert.deepEqual(again, loaded);
+  saveSpendLedger(storage, 'w', again.files, again.completeFiles);
+  assert.equal(fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8'), text);
+
+  const [kept, lost] = again.files;
+  const reread = indexSpendFile(kept, file, 'w', claude, 2);
+  assert.equal(reread.rebuilt, true);
+  assert.equal(reread.record.parserGeneration, PROJECT_SPEND_PARSER_GENERATIONS.claude);
+  assert.equal(indexSpendFile(reread.record, file, 'w', claude, 3).changed, false);
+  const missing = indexSpendFile(lost, gone, 'w', claude, 2).record;
+  assert.deepEqual(missing.lifetimeBuckets, lost.lifetimeBuckets);
+  const later = indexSpendFile(missing, gone, 'w', claude, 3);
+  assert.equal(later.changed, false);
+  saveSpendLedger(storage, 'w', [reread.record, later.record]);
+  assert.deepEqual(loadSpendLedger(storage, 'w').files[1].lifetimeBuckets, lost.lifetimeBuckets);
+});

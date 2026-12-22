@@ -1535,15 +1535,12 @@ function spendRecord(
     }
   }
   const parserKind = value.parserKind;
-  const current = currentParser(parserKind, value.parserGeneration);
-  if (
-    current &&
-    parserKind !== undefined &&
-    value.missingAt === undefined &&
-    !parserState(value.parserState, parserKind)
-  ) {
-    return null;
-  }
+  // An older build saves a newer record without its parser state and under its newer generation. Such a record takes a
+  // generation that no parser has. The index reads a source that it offers again.
+  const parserCurrent = currentParser(parserKind, value.parserGeneration);
+  const stateLost = parserKind !== undefined && value.parserState === undefined && parserCurrent;
+  const current = !stateLost && parserCurrent;
+  const generation = stateLost ? 0 : value.parserGeneration;
   if (
     current &&
     parserKind !== undefined &&
@@ -1573,7 +1570,7 @@ function spendRecord(
     ...(typeof value.cacheExpiryChildPolicy === 'boolean'
       ? { cacheExpiryChildPolicy: value.cacheExpiryChildPolicy }
       : {}),
-    ...(value.parserGeneration === undefined ? {} : { parserGeneration: value.parserGeneration }),
+    ...(generation === undefined ? {} : { parserGeneration: generation }),
     ...(parserKind === undefined ? {} : { parserKind }),
     indexedAt: value.indexedAt,
     ...(typeof value.sourceIdentity === 'string' ? { sourceIdentity: value.sourceIdentity } : {}),
@@ -1619,8 +1616,8 @@ function restoreGovcloudClass(value: unknown): void {
 export function restoreSavedSpend(ledger: unknown, json: string): void {
   if (json.includes(`"reportedCostBasis":"${STORED_GOVCLOUD_BASIS}"`)) restoreGovcloudClass(ledger);
   if (!record(ledger) || !holdsBareBedrockBasis(json)) return;
-  // A record with a bare Bedrock basis takes a generation that no parser has, so the index reads its source again.
-  // It keeps its figures until then, and for good when its source is deleted.
+  // A record with a bare Bedrock basis takes a generation that no parser has. The index reads a source that it offers
+  // again. Until then the record keeps its totals, without its supplemental usage.
   for (const list of [ledger.files, ledger.displayFiles, ledger.completeFiles])
     if (Array.isArray(list))
       for (const item of list)
