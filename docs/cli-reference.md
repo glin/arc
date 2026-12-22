@@ -289,7 +289,7 @@ Arc saves the instruction before admission succeeds. Each completed compaction d
 
 Completed compaction does not establish continuation acceptance. Accepted continuation confirms prompt acknowledgment, not task completion. The prompt is agent-authored and uses the provider's ordinary format.
 
-Continuation requires attributable native completion, settled controls, positive idle evidence, and unchanged reader revision on the retained child. Reader input, questions, queued work, and archive suppress delivery. Arc saves possible input before its final authority check. Uncertain writes never retry automatically.
+Continuation requires attributable native completion, settled controls, positive idle evidence, and unchanged reader revision on the retained child. Reader input, questions, [queue entries that hold compaction](session-compaction.md#agent-requested-compaction), and archive suppress delivery. Arc saves possible input before its final authority check. Uncertain writes never retry automatically.
 
 Active requests and continuations wait for their prerequisites without execution deadlines. Saved status includes `originWindow` and `servedByWindow`. The admitting window exposes its own instruction text. Another window exposes it only for the same workspace and exact currently admitted source. Ended origins cancel unattempted work or expose possible input as uncertain. Status writes nothing and restarts no work. Terminal status remains visible for up to one hour after settlement. Capacity pressure evicts eligible terminal receipts sooner. Active receipts and possible writes remain protected.
 

@@ -2625,7 +2625,7 @@ export class PanelProvider implements vscode.Disposable {
   // Runs synchronously when the reader sends, queues, edits a queued prompt, stops, compacts, answers or picks a setting,
   // and when the panel delivers a queued prompt. `answer` marks an answer to an ask.
   public onReaderAction: ((session: string, answer: boolean, carry?: 'send' | 'queue' | null) => void) | null = null;
-  // Recheck held compaction after reader retention, delivery or queue removal settles.
+  // Recheck held compaction after reader retention, delivery or queue removal settles, and after an agent message fails.
   public onReaderUnsent: ((session: string) => void) | null = null;
   // Guarded follow-up ports, which `extension.ts` assigns from the window's follow-up policy.
   // Signs the facts of a current session read for the requester that started the session.
@@ -2639,6 +2639,9 @@ export class PanelProvider implements vscode.Disposable {
   // Runs synchronously after the panel accepts directing reader input for a session, before it queues or delivers it.
   // It also clears the unknown-delivery block, so a rejected input never reaches it.
   public onReaderDirected: ((session: string) => void) | null = null;
+  // Whether Arc wrote input to the session's agent in this window without a confirmed outcome. Accepted reader
+  // input clears this, so false does not prove that Arc confirmed every write.
+  public unconfirmedDelivery: ((session: string) => boolean) | null = null;
   // The latest observed session read. Filesystem revision equality cannot detect metadata-preserving rewrites.
   private guardedReads?: Map<string, GuardedObservationFacts>;
   // Runs after a full refresh rebuilds the session rows under a ready repository scope.
@@ -3963,12 +3966,19 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Guarded facts that show pending work hold a continuation even while the session rows cannot confirm membership.
-  public continuationWork(session: string): 'none' | 'pending' | 'absent' | 'unknown' {
-    const work = this.readerWork(session);
+  // `passRecoveredMessages` has the meaning it has in `readerWork`.
+  public continuationWork(session: string, passRecoveredMessages = false): 'none' | 'pending' | 'absent' | 'unknown' {
+    const work = this.readerWork(session, passRecoveredMessages);
     if (work === 'pending' || work === 'absent') return work;
     const facts = this.guardedTargetFacts(session);
+    const passed = passRecoveredMessages && this.recoveredMessagesPass(session);
+    const queueDrain = Number(passed && this.pendingQueueDrains.has(session));
     if (
-      (facts && (facts.archived || facts.queued > 0 || facts.pendingSubmissions > 0 || facts.pendingControls > 0)) ||
+      (facts &&
+        (facts.archived ||
+          (facts.queued > 0 && !passed) ||
+          facts.pendingSubmissions > 0 ||
+          facts.pendingControls > queueDrain)) ||
       (this.stateFor(session)?.asks?.length ?? 0) > 0
     )
       return 'pending';
@@ -9549,13 +9559,22 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // Unknown membership does not hold compaction. Reader retention, delivery, queued prompts and a clear remain pending.
-  public readerWork(session: string): 'none' | 'pending' | 'absent' | 'unknown' {
+  // Whether the session's queue holds only failed agent messages that cannot still reach the agent. Arc never wrote
+  // them, the agent refused them, or their agent process ended. An unconfirmed delivery in this window can still start
+  // a turn, so nothing passes until reader input clears that block.
+  private recoveredMessagesPass(session: string): boolean {
+    const queued = this.queues[session] ?? [];
+    return queued.length > 0 && !queued.some(queueEntryBlocksLater) && this.unconfirmedDelivery?.(session) === false;
+  }
+
+  // Unknown membership does not hold compaction. Reader retention, delivery, queued entries and a clear remain pending.
+  // With `passRecoveredMessages`, a queue that `recoveredMessagesPass` accepts and its drain marker do not count.
+  public readerWork(session: string, passRecoveredMessages = false): 'none' | 'pending' | 'absent' | 'unknown' {
+    const passed = passRecoveredMessages && this.recoveredMessagesPass(session);
     // Queued input and a clear in progress stay pending while the session rows cannot confirm membership.
     if (
-      (this.queues[session]?.length ?? 0) > 0 ||
+      (!passed && ((this.queues[session]?.length ?? 0) > 0 || this.pendingQueueDrains.has(session))) ||
       this.clearSettlements?.has(session) ||
-      this.pendingQueueDrains.has(session) ||
       this.submissionsInFlight?.has(session) ||
       this.readerDeliveries?.has(session)
     )
@@ -9566,8 +9585,7 @@ export class PanelProvider implements vscode.Disposable {
     const state = this.stateFor(session);
     if (!state) return membership === 'absent' ? 'absent' : 'unknown';
     return state.clearing ||
-      state.queued.length > 0 ||
-      this.pendingQueueDrains.has(session) ||
+      (!passed && (state.queued.length > 0 || this.pendingQueueDrains.has(session))) ||
       this.submissionsInFlight?.has(session) ||
       this.readerDeliveries?.has(session)
       ? 'pending'
@@ -10162,6 +10180,8 @@ export class PanelProvider implements vscode.Disposable {
         : entry,
     );
     if (!(this.queues[session] ?? []).some(queueCanDrain)) this.pendingQueueDrains.delete(session);
+    // An idle session has no later event that starts a compaction this message held.
+    this.onReaderUnsent?.(session);
   }
 
   public async recoverUnavailableAgentMessages(session: string, exited = false): Promise<void> {

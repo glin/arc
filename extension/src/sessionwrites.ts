@@ -958,8 +958,14 @@ export class GuardedSends<C extends GuardedChild = GuardedChild> {
     if (worker) worker.conflict = true;
   }
 
+  // Whether Arc wrote input to the session's agent in this activation without a confirmed outcome. Accepted reader
+  // input clears this, so false does not prove that Arc confirmed every write.
+  unconfirmed(sessionId: string): boolean {
+    return this.blocked.has(sessionId);
+  }
+
   messageRefusal(sessionId: string): string | null {
-    if (this.blocked.has(sessionId)) return GUARDED_SEND_REASONS.blocked;
+    if (this.unconfirmed(sessionId)) return GUARDED_SEND_REASONS.blocked;
     if (this.conflicts.has(sessionId)) return GUARDED_SEND_REASONS.ownership;
     if (this.workers.get(sessionId)?.attempt === 'unsettled') return GUARDED_SEND_REASONS.unsettled;
     return null;
@@ -1206,6 +1212,8 @@ export interface GuardedPanelPorts {
   onReaderInput(sessionId: string): void;
   // Reader intervention port. The panel host calls it once it accepted directing input. It also clears the block.
   onReaderDirected(sessionId: string): void;
+  // Reports the unknown-delivery block, so the panel host can hold a compaction that would race that delivery.
+  unconfirmedDelivery(sessionId: string): boolean;
 }
 
 export function guardedPanelPorts<C extends GuardedChild>(policy: GuardedSends<C>): GuardedPanelPorts {
@@ -1216,6 +1224,7 @@ export function guardedPanelPorts<C extends GuardedChild>(policy: GuardedSends<C
     },
     onReaderInput: (sessionId) => policy.invalidate(sessionId),
     onReaderDirected: (sessionId) => policy.intervene(sessionId),
+    unconfirmedDelivery: (sessionId) => policy.unconfirmed(sessionId),
   };
 }
 

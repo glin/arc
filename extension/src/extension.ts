@@ -860,8 +860,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       {
         ...children,
         withActivity: (child, work) => host.withActivity(child.key, work),
-        readerWork: (sessionId) => panel.readerWork(sessionId),
-        continuationWork: (sessionId) => panel.continuationWork(sessionId),
+        readerWork: (sessionId) => panel.readerWork(sessionId, true),
+        continuationWork: (sessionId) => panel.continuationWork(sessionId, true),
         authority: (provider, sessionId) => panel.continuationAuthority(provider, sessionId),
         source: (provider, sessionId) => panel.continuationSource(provider, sessionId),
         compacting: (provider, sessionId) => panel.noteAgentCompaction(provider, sessionId),

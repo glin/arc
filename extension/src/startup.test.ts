@@ -15,6 +15,7 @@ import {
   agentMessageBinding,
   guardedRefusal,
   guardedChannelSend,
+  guardedPanelPorts,
   runGuardedSend,
   guardedPromptRefusal,
   slashSendRefusal,
@@ -22,7 +23,7 @@ import {
   payloadSha256,
   soleLiveChild,
 } from './sessionwrites';
-import { GuardedAttempt, type GuardedReceipt } from './agentwire';
+import { GuardedAttempt, type GuardedReceipt, type NativeEvent } from './agentwire';
 import {
   queueSubmissionAfter,
   commentsForQueuedSubmission,
@@ -43771,6 +43772,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'dequeue',
     'readerWork',
     'continuationWork',
+    'recoveredMessagesPass',
     'guardedTargetFacts',
     'releaseStaging',
     'livePressAnswered',
@@ -44008,7 +44010,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
       latestTurn: null,
       queued: host.queues.target?.length ?? 0,
       pendingSubmissions: 0,
-      pendingControls: Number(control),
+      pendingControls: Number(control) + Number(host.pendingQueueDrains.has('target')),
       background: busy,
       writerConflict: false,
     }),
@@ -45264,24 +45266,30 @@ test('idle agent messages wait for production panel staging and control facts un
   }
 });
 
-function hostedChildExit(
-  f: ReturnType<typeof agentMessageHost>,
-  duringCommand = false,
-  unansweredTurnIds?: readonly number[],
-) {
+// Evaluates the callbacks that `extension.ts` assigns to these option names, with the given variables in scope.
+function extensionCallbacks(names: readonly string[], scope: Record<string, unknown>) {
   const file = ts.createSourceFile(
     'extension.ts',
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
     ts.ScriptTarget.Latest,
     true,
   );
-  let callback!: ts.Expression;
+  const found: string[] = [];
   const visit = (node: ts.Node) => {
-    if (ts.isPropertyAssignment(node) && node.name.getText(file) === 'onStateChange') callback = node.initializer;
+    if (ts.isPropertyAssignment(node) && names.includes(node.name.getText(file))) found.push(node.getText(file));
     ts.forEachChild(node, visit);
   };
   visit(file);
-  assert.ok(callback);
+  assert.equal(found.length, names.length);
+  const compiled = transformSync(`return ({ ${found.join(', ')} })`, { loader: 'ts', format: 'cjs' }).code;
+  return new Function(...Object.keys(scope), compiled)(...Object.values(scope));
+}
+
+function hostedChildExit(
+  f: ReturnType<typeof agentMessageHost>,
+  duringCommand = false,
+  unansweredTurnIds?: readonly number[],
+) {
   const scope = {
     panel: f.host,
     keepalive: null,
@@ -45301,11 +45309,7 @@ function hostedChildExit(
   f.host.releaseDeliveredPromptAssets = () => {};
   f.host.noteRemoteControlOff = () => {};
   f.host.initialNamesChanged = () => {};
-  const compiled = transformSync(`return (${callback.getText(file)})`, {
-    loader: 'ts',
-    format: 'cjs',
-  }).code;
-  const onStateChange = new Function(...Object.keys(scope), compiled)(...Object.values(scope));
+  const { onStateChange } = extensionCallbacks(['onStateChange'], scope);
   f.exit();
   onStateChange({
     key: f.child.key,
@@ -45707,9 +45711,20 @@ test('an idle report ends the card of a joined prompt and sends the waiting agen
   assert.deepEqual(f.reads, [f.text]);
 });
 
-test('a self-compaction behind a joined prompt runs after the waiting agent message ends its own turn', async () => {
-  const f = hostWithOpenCards(8);
-  const compact = vi.fn<CompactChild['compact']>(async (beforeWrite) => beforeWrite());
+// The production compaction host over the fixture's child, with the pending-work ports that `extension.ts` gives it.
+function selfCompaction(f: ReturnType<typeof agentMessageHost>) {
+  const provider = f.child.agent;
+  const native = (event: object, turnId?: number) =>
+    compaction.native(
+      child,
+      { provider, sessionId: 'target', turnId: null, generation: 2, evidence: {}, ...event } as NativeEvent,
+      turnId,
+    );
+  const compact = vi.fn<CompactChild['compact']>(async (beforeWrite) => {
+    beforeWrite();
+    f.setBusy(true);
+    native({ kind: 'submission', text: '/compact' });
+  });
   const child: CompactChild = {
     ...f.child,
     state: () => ({ ...f.child.state(), asks: [] }),
@@ -45717,36 +45732,70 @@ test('a self-compaction behind a joined prompt runs after the waiting agent mess
     compact,
   };
   const window = 'a'.repeat(24);
-  const compaction = new CompactHost<CompactChild>(window, {
-    find: () => child,
-    findToken: () => child,
-    withActivity: async (live, work) => {
-      await work(live);
-      return true;
-    },
-    readerWork: (session) => f.host.readerWork(session),
-  });
-  onTestFinished(() => compaction.dispose());
-  await f.host.queueAgentMessage(f.request, f.binding());
-  const requestId = `${window}:${randomUUID()}`;
-  const admitted = compaction.handle({
-    method: 'compact-request',
-    params: { requestId, window, self: true, afterTurn: true, token: 'b'.repeat(32) },
-  }) as { state: string };
-  assert.equal(admitted.state, 'queued');
-  compaction.native(
-    child,
+  const compaction = new CompactHost<CompactChild>(
+    window,
     {
-      kind: 'rootEnd',
-      provider: 'claude',
-      sessionId: 'target',
-      turnId: null,
-      generation: 1,
-      evidence: {},
-      success: true,
+      find: () => child,
+      findToken: () => child,
+      withActivity: async (live, work) => {
+        await work(live);
+        return true;
+      },
+      authority: () => 'source',
+      ...extensionCallbacks(['readerWork', 'continuationWork'], { panel: f.host }),
     },
-    7,
+    Date.now,
+    { reserve: async () => {}, save: async () => {}, read: () => null, ended: () => false, release: () => {} },
   );
+  onTestFinished(() => compaction.dispose());
+  Object.assign(f.host, guardedPanelPorts(f.policy));
+  f.host.onReaderUnsent = (session: string) => compaction.unsent(session);
+  return {
+    compaction,
+    compact,
+    // Admits the request with this continuation, if any, and ends the turn that asked for it.
+    request: async (continuation?: string) => {
+      const admitted = await compaction.handle({
+        method: 'compact-request',
+        params: {
+          requestId: `${window}:${randomUUID()}`,
+          window,
+          self: true,
+          afterTurn: true,
+          token: 'b'.repeat(32),
+          ...(continuation ? { continuation: { text: continuation, sha256: payloadSha256(continuation) } } : {}),
+        },
+      });
+      assert.equal((admitted as { state: string }).state, 'queued');
+      const turn = provider === 'claude' ? { generation: 1 } : { turnId: 'root', generation: null };
+      native({ kind: 'rootEnd', success: true, ...turn }, 7);
+    },
+    // Reports a finished compaction from Claude or Codex and leaves the child idle.
+    finish: () => {
+      f.setBusy(false);
+      const stages =
+        provider === 'claude'
+          ? [
+              ['status', { compact_result: 'success' }],
+              ['boundary', { compact_metadata: { trigger: 'manual' } }],
+              ['turnEnd', { subtype: 'success', is_error: false }],
+            ]
+          : [
+              ['turnStart', {}],
+              ['itemStart', { item: { id: 'item' } }],
+              ['itemEnd', { item: { id: 'item' } }],
+              ['turnEnd', { turn: { status: 'completed' } }],
+            ];
+      for (const [stage, evidence] of stages) native({ kind: 'compact', turnId: 'compact', stage, evidence });
+    },
+  };
+}
+
+test('a self-compaction behind a joined prompt runs after the waiting agent message ends its own turn', async () => {
+  const f = hostWithOpenCards(8);
+  const { compaction, compact, request } = selfCompaction(f);
+  await f.host.queueAgentMessage(f.request, f.binding());
+  await request();
   f.setBusy(false);
   hostedChildEvent(f, f.child.key, joinedIdle(8, 'ok'), false, { compaction });
   await vi.waitFor(() => assert.deepEqual(f.reads, [f.text]));
@@ -45756,6 +45805,100 @@ test('a self-compaction behind a joined prompt runs after the waiting agent mess
   hostedChildEvent(f, f.child.key, { kind: 'turnEnd', outcome: { status: 'ok', turns: 1 } }, false, { compaction });
   await vi.waitFor(() => assert.equal(compact.mock.calls.length, 1));
   assert.deepEqual(f.reads, [f.text]);
+});
+
+test('a session compacts and continues while an agent message that a reload failed keeps its place', async () => {
+  const f = agentMessageHost('claude');
+  const earlierMessage = await f.host.queueAgentMessage(f.request, f.binding());
+  const laterMessage = await f.host.queueAgentMessage(f.request, f.binding());
+  // A reload restores the saved queue and marks its session for one drain.
+  f.host.agentMessages.clear();
+  f.host.queues = normalizeQueuedSubmissions(f.host.stored);
+  f.host.pendingQueueDrains = new Set(Object.keys(f.host.queues));
+  const reloadFailures = structuredClone(f.host.queues.target);
+  assert.deepEqual(
+    [reloadFailures[0].id, reloadFailures[0].delivery.phase, reloadFailures[1].id, reloadFailures[1].delivery.phase],
+    [earlierMessage.queuedSubmissionId, 'recovery', laterMessage.queuedSubmissionId, 'recovery'],
+  );
+  const { compact, request, finish } = selfCompaction(f);
+  f.setBusy(false);
+  await request('continue the work');
+  await vi.waitFor(() => assert.equal(compact.mock.calls.length, 1));
+  assert.deepEqual(f.reads, []);
+  finish();
+  await vi.waitFor(() => assert.deepEqual(f.reads, ['continue the work']));
+  assert.deepEqual(f.host.queues.target, reloadFailures);
+  f.host.dequeue(earlierMessage.queuedSubmissionId, 'target');
+  f.host.dequeue(laterMessage.queuedSubmissionId, 'target');
+  assert.equal(f.host.queues.target, undefined);
+});
+
+test('a failed agent message lets no other queue entry release a waiting compaction', async () => {
+  const f = agentMessageHost('codex');
+  const entry = (origin?: 'agent', phase?: 'delivery' | 'recovery') => {
+    const [queued] = queueSubmissionAfter([], randomUUID(), 'message', [], [], 1, false, {
+      agent: 'codex',
+      owner: 'target',
+      origin,
+    });
+    return phase ? { ...queued, delivery: { phase, owner: 'target' } } : queued;
+  };
+  const failed = entry('agent', 'recovery');
+  const { compaction, compact, request } = selfCompaction(f);
+  f.host.queues.target = [failed, entry()];
+  await request();
+  f.setBusy(false);
+  for (const [name, other] of Object.entries({
+    'waiting reader prompt': entry(),
+    'failed reader prompt': entry(undefined, 'recovery'),
+    'waiting agent message': entry('agent'),
+    'agent message in delivery': entry('agent', 'delivery'),
+  })) {
+    f.host.queues.target = [failed, other];
+    await compaction.drain('target');
+    assert.equal(compact.mock.calls.length, 0, name);
+  }
+  f.host.queues.target = [failed];
+  await compaction.drain('target');
+  assert.equal(compact.mock.calls.length, 1);
+});
+
+test('an agent message that fails before any write starts the compaction that waited for it', async () => {
+  const f = agentMessageHost('claude');
+  const { compaction, compact, request } = selfCompaction(f);
+  await f.host.queueAgentMessage(f.request, f.binding());
+  await request();
+  f.setBusy(false);
+  await compaction.drain('target');
+  assert.equal(compact.mock.calls.length, 0);
+  f.policy.noteWriterConflict('target');
+  f.host.flushQueue('target');
+  await vi.waitFor(() => assert.equal(compact.mock.calls.length, 1));
+  assert.equal(f.host.queues.target[0].delivery.phase, 'recovery');
+  assert.deepEqual(f.reads, []);
+});
+
+test('an agent message without confirmed delivery holds the compaction and its continuation until Drop', async () => {
+  const f = agentMessageHost('codex');
+  f.setOutcome('unknown');
+  const { compaction, compact, request, finish } = selfCompaction(f);
+  const { queuedSubmissionId } = await f.host.queueAgentMessage(f.request, f.binding());
+  await request('continue the work');
+  f.setBusy(false);
+  f.host.flushQueue('target');
+  await vi.waitFor(() => assert.equal(f.host.queueHandoffs.size, 0));
+  assert.equal(f.host.queues.target[0].delivery.phase, 'recovery');
+  // Codex forgets a turn start that got no answer, so the session reads as idle again.
+  f.setBusy(false);
+  await compaction.drain('target');
+  assert.equal(compact.mock.calls.length, 0);
+  assert.equal(f.host.continuationWork('target', true), 'pending');
+  assert.deepEqual(f.reads, [f.text]);
+  f.setOutcome('accepted');
+  f.host.dequeue(queuedSubmissionId, 'target');
+  await vi.waitFor(() => assert.equal(compact.mock.calls.length, 1));
+  finish();
+  await vi.waitFor(() => assert.deepEqual(f.reads, [f.text, 'continue the work']));
 });
 
 test('the endings of two prompts from one zero-turn result leave no open card and send the waiting agent message once', async () => {

@@ -47979,6 +47979,12 @@ test('guarded target facts map rail status, archive, pending work, and a read of
   provider.clearSettlements.delete('worker');
   provider.queues.worker = guardedQueued('waiting');
   assert.equal(facts().queued, 1);
+  provider.queues.worker[0] = {
+    ...provider.queues.worker[0],
+    origin: 'agent',
+    delivery: { phase: 'recovery', owner: 'worker' },
+  };
+  assert.equal(facts().queued, 1, 'a failed agent message stopped holding guarded follow-ups');
   delete provider.queues.worker;
   fs.appendFileSync(file, '{"type":"user"}\n');
   assert.notEqual(facts().sourceRevision, null);
@@ -53451,6 +53457,7 @@ test('automatic resume candidates are idle Claude main sessions of this workspac
     source('running'),
     source('waiting'),
     source('queued'),
+    source('failed-message'),
   ];
   const ids = sessions.map((session) => session.sessionId);
   const failed = { startedAt: now - 120_000, endedAt: now - 60_000, finished: true, error: true, interrupted: false };
@@ -53477,7 +53484,11 @@ test('automatic resume candidates are idle Claude main sessions of this workspac
     selectionStatusRows: [],
     sessionRows: [],
     asks: [{ session: 'waiting' }],
-    queues: { queued: [{ id: 'q1' }] },
+    queues: {
+      queued: [{ id: 'q1' }],
+      'failed-message': [{ id: 'q2', origin: 'agent', delivery: { phase: 'recovery', owner: 'failed-message' } }],
+    },
+    unconfirmedDelivery: () => false,
     pendingQueueDrains: new Set(),
     newDrafts: {},
     awaitingSessionRecords: {},
