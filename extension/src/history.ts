@@ -1170,6 +1170,10 @@ export async function readSemanticHistoryPageAsync<State>(
     } else {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    // The scan can finish its page without another check, so a cancellation during the pause ends it here.
+    if (options.signal?.aborted) {
+      return { kind: 'cancelled', page: null, openRange: null };
+    }
     next = scan.next();
   }
   return next.value;

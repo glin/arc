@@ -1916,6 +1916,34 @@ test('cancellation between graph reads removes owned staging and leaves unrelate
   assert.equal(fs.readFileSync(path.join(f.output, 'author.txt'), 'utf8'), 'keep');
 });
 
+test('a cancellation during the last pause of a page read ends the capture as canceled', async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  await assert.rejects(
+    withExportTransaction(
+      f.output,
+      async (writer) =>
+        captureSessionExport(
+          {
+            ...f.options,
+            signal: controller.signal,
+            limits: { sliceBytes: 64 * 1024 },
+            // The page read starts in this turn of the event loop, so this runs during its first pause.
+            progress: (phase) => {
+              if (phase === 'text') setImmediate(() => controller.abort());
+            },
+          },
+          writer,
+        ).catch((error: unknown) => {
+          assert.ok(error instanceof ExportCancelled, `the capture reported ${String(error)}`);
+          throw error;
+        }),
+      controller.signal,
+    ),
+    ExportCancelled,
+  );
+});
+
 test('strong graph recheck rejects an interior rewrite with restored size and mtime', async () => {
   const f = fixture();
   await withExportTransaction(f.output, async (writer) => {

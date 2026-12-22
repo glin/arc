@@ -7869,6 +7869,28 @@ test('the selected Claude session discovers its newest turn through disjoint old
   assert.equal(recovered.turnLimitReached, false);
 });
 
+test('an older page canceled during its last pause returns no page', async () => {
+  const file = writeTranscript(
+    [0, 1, 2, 3, 4, 5].flatMap((index) => [
+      userPrompt(`ask ${index}`, index * 2),
+      assistantAnswer(`Answer ${index}.`, index * 2 + 1),
+    ]),
+  );
+  const controller = new AbortController();
+  let pauses = 0;
+  const result = await readClaudeHistoryPageAsync(file, 'sess', null, {
+    targetTurns: 2,
+    chunkBytes: 64 * 1024,
+    signal: controller.signal,
+    pause: async () => {
+      pauses += 1;
+      controller.abort();
+    },
+  });
+  assert.equal(pauses, 1, 'the page no longer finishes after one pause');
+  assert.equal(result.kind, 'cancelled');
+});
+
 test('newest Claude turn discovery notices cancellation and file replacement', async () => {
   const file = writeTranscript([
     userPrompt('newest ask', 0),

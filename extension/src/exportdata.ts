@@ -1406,6 +1406,7 @@ export async function captureSessionExport(
                   };
                 }),
             });
+      checkExportCancellation(options.signal);
       if (result.kind !== 'page') throw new SourceChanged();
       const page: SemanticHistoryPage = result.page;
       const turns: ExportTurn[] = [];
