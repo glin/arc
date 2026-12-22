@@ -665,9 +665,10 @@ button.railtermmore:hover {
    repaint empties every few seconds while a turn runs. The box a comment is written in opens
    in the same element, so it lands where the reader is already looking.
 
-   The offer passes under sticky chrome as the selection scrolls. The editor moves above that
-   chrome because placement can overlap a heading near the top of the panel, and its controls
-   must stay visible there. The fixed composer, status bar and menus keep higher layers. */
+   The offer passes under sticky chrome as the selection scrolls out of view. The editor moves
+   above that chrome because placement can overlap a heading near the top of the panel, and its
+   controls must stay visible there. The fixed composer, status bar and menus keep higher
+   layers. */
 .quotefloat {
   position: fixed;
   z-index: 0;
@@ -1964,6 +1965,8 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .markfloat {
   position: fixed;
   z-index: 3;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   width: 20em;
   max-width: 92vw;
   padding: 7px 9px;

@@ -24,13 +24,13 @@ Overlapping comments use flat highlights to keep text offsets independent of dra
 
 ## Editing and navigation
 
-The selection action opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty comment. A press elsewhere in the same view closes an empty box. Cancel and Escape return focus to the opener or to the turn heading for a reopened box.
+While part of the selected text is in view, the selection action stays between the sticky heading and the fixed prompt box. It opens a labelled comment box beside the selected text. The box stays between the sticky heading and the fixed prompt box, choosing the side of the selected text that has room for it. Save writes a non-empty comment. A press elsewhere in the same view closes an empty box. Cancel and Escape return focus to the opener or to the turn heading for a reopened box.
 
 The comment box starts at 36 em, up to 92 percent of the panel width. Drag its corner to change its width and height. The box keeps at least its starting width and stays within the panel. New and reopened boxes use the chosen width until the panel reloads.
 
 Session setup stays in the Prompt box.
 
-A line mark opens its comments for editing or deletion without changing neighboring comments. Pointer hover can preview the list. Keyboard focus and a press provide the same access.
+A line mark opens its comments for editing or deletion without changing neighboring comments. The comment list opens above the prompt box, stays above it while an edit box changes its height, and scrolls when it is taller than the panel space. Pointer hover can preview the list. Keyboard focus and a press provide the same access.
 
 Card repainting within the current session waits while the reader writes a comment, presses inside its open comment list, or selects card text. A list opened by a press reopens on the redrawn mark. Focus returns to the same list control.
 

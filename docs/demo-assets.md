@@ -107,7 +107,7 @@ The script prints the source SHA. Check that it matches the HEAD you inspected. 
 
 ## Demo source contracts
 
-Keep the panel in the page document. Its session list and popovers mount under the body and use viewport coordinates. `view/static-shell.ts` and `webview/static-shell.css` own the shared editor frame.
+Keep the panel in the page document. Its session list and popovers mount under the body and use viewport coordinates. Reserve the page parts above the panel as top padding on the body, because the prompt height and comment popovers read that padding as the top of the panel. `view/static-shell.ts` and `webview/static-shell.css` own the shared editor frame.
 
 Provider snapshots under `extension/scripts/demo-catalog/` are decoded through production contracts. The catalog check compares installed model catalogs plus base and model-specific defaults without prompts. `--cwd` selects the launch folder. Claude project and local settings apply. Personal user settings and model or effort variables do not. Codex uses a temporary home with only the signed-in account file. That account still selects its catalog. Without a trust entry, launch-folder project settings do not apply. `ARC_CLAUDE_PATH` and `ARC_CODEX_PATH` select executables.
 

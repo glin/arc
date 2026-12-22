@@ -12,6 +12,8 @@ import { manifestMenu } from './web-demo-menu.ts';
 
 const ROOT = path.resolve(__dirname, '../..');
 const DESTINATION = process.argv[2] ? path.resolve(process.argv[2]) : path.join(ROOT, 'docs/images');
+// Tall enough for the commented response and the records below it.
+const COMMENT_HEIGHT = 850;
 const PROJECT_COST_FACE = '.projectspendrailhost .projectspendbutton';
 const SETTLED = 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))';
 
@@ -233,7 +235,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
   if (scene === 'comment-editor') {
     await page
       .locator('#list .turn .summary p')
-      .first()
+      .last()
       .evaluate((node) => {
         const range = document.createRange();
         range.selectNodeContents(node);
@@ -379,7 +381,12 @@ img { display: block; width: ${clip.width}px; height: ${clip.height}px; }
     const rail = await page.locator('#rail').boundingBox();
     if (!rail) throw new Error('Session list is not visible.');
     await writeLosslessWebp(page, file, {
-      clip: { x: Math.round(rail.x + rail.width), y: 0, width: 1350 - Math.round(rail.x + rail.width), height: 700 },
+      clip: {
+        x: Math.round(rail.x + rail.width),
+        y: 0,
+        width: 1350 - Math.round(rail.x + rail.width),
+        height: COMMENT_HEIGHT,
+      },
     });
   } else if (scene === 'project-cost') {
     await dialogCrop(page, '#projectspendpop', file);
@@ -444,7 +451,14 @@ async function main(): Promise<void> {
                 : TIMELINE_CROPS.has(scene)
                   ? 1430
                   : 1350,
-          height: scene === 'main' ? 826 : scene === 'review' || scene === 'files' ? 1000 : 700,
+          height:
+            scene === 'main'
+              ? 826
+              : scene === 'review' || scene === 'files'
+                ? 1000
+                : scene === 'comment' || scene === 'comment-editor'
+                  ? COMMENT_HEIGHT
+                  : 700,
         },
         deviceScaleFactor: 2,
         locale: 'en-US',

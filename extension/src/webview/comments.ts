@@ -1,4 +1,4 @@
-import { actionable, editableTarget, visibleEndOf } from './dom.ts';
+import { actionable, editableTarget, panelTop, visibleEndOf } from './dom.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
 import {
@@ -60,6 +60,11 @@ type CommentDraft = { turnKey: string; words: string } & (
   | { kind: 'edit'; id: string; dismissed: boolean }
 );
 type NewDraft = Extract<CommentDraft, { kind: 'new' }>;
+
+interface FloatLimits {
+  top: number;
+  bottom: number;
+}
 
 interface OpenMark {
   mark: CommentMark;
@@ -159,9 +164,17 @@ export function outsideCommentMarks(node: Element | null): boolean {
 
 const QUOTE_BLOCKS = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, summary, .row, .prompt';
 
-// Table whitespace counts toward offsets. A span around it creates anonymous table boxes.
-function hasTableStructureParent(node: Text): boolean {
-  return node.parentElement?.matches('table, thead, tbody, tfoot, tr, colgroup') ?? false;
+// Whitespace between the parts of a table, a flex row or a grid counts toward offsets and draws no box.
+// A span around it creates a table box or another item with its own gap, which moves the parts beside it.
+function isUndrawnSpace(node: Text): boolean {
+  const parent = node.parentElement;
+  if (!parent || /[^ \t\n\r\f]/.test(node.data)) {
+    return false;
+  }
+  return (
+    parent.matches('table, thead, tbody, tfoot, tr, colgroup') ||
+    /(?:flex|grid)$/.test(node.ownerDocument.defaultView?.getComputedStyle(parent).display ?? '')
+  );
 }
 
 const FENCE = '```';
@@ -519,34 +532,44 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
   };
 
-  const placeFloat = (host: HTMLElement, rect: DOMRect, bottomLimit?: number, topLimit?: number) => {
-    if (topLimit !== undefined && bottomLimit !== undefined) {
-      const gap = 6;
-      const available = Math.max(0, bottomLimit - topLimit);
-      host.style.maxHeight = `${available}px`;
-      const height = Math.min(host.offsetHeight || 26, available);
-      const above = rect.top - gap - height;
-      const below = rect.bottom + gap;
-      const top =
-        above >= topLimit
-          ? above
-          : below + height <= bottomLimit
-            ? below
-            : rect.top - gap - topLimit >= bottomLimit - rect.bottom - gap
-              ? topLimit
-              : bottomLimit - height;
-      host.style.top = `${Math.max(topLimit, Math.min(top, bottomLimit - height))}px`;
-      host.style.left = `${Math.max(4, Math.min(rect.left, view.innerWidth - (host.offsetWidth || 90) - 4))}px`;
-      return;
-    }
-    const height = host.offsetHeight || 26;
-    const top = rect.top > height + 4 ? rect.top - height - 4 : rect.bottom + 6;
-    host.style.top = `${Math.max(4, Math.min(top, view.innerHeight - height - 4))}px`;
+  const placeAcross = (host: HTMLElement, rect: DOMRect) => {
     host.style.left = `${Math.max(4, Math.min(rect.left, view.innerWidth - (host.offsetWidth || 90) - 4))}px`;
   };
 
-  const floatBounds = () => {
-    let top = 4;
+  // Place the comment editor on the side of its source with more room, and let it scroll when neither side holds it.
+  const placeEditor = (host: HTMLElement, rect: DOMRect, limits: FloatLimits) => {
+    const gap = 6;
+    const available = Math.max(0, limits.bottom - limits.top);
+    host.style.maxHeight = `${available}px`;
+    const height = Math.min(host.offsetHeight || 26, available);
+    const above = rect.top - gap - height;
+    const below = rect.bottom + gap;
+    const top =
+      above >= limits.top
+        ? above
+        : below + height <= limits.bottom
+          ? below
+          : rect.top - gap - limits.top >= limits.bottom - rect.bottom - gap
+            ? limits.top
+            : limits.bottom - height;
+    host.style.top = `${Math.max(limits.top, Math.min(top, limits.bottom - height))}px`;
+    placeAcross(host, rect);
+  };
+
+  const placeDown = (host: HTMLElement, top: number, limits: FloatLimits) => {
+    const height = host.offsetHeight || 26;
+    host.style.top = `${Math.max(limits.top, Math.min(top, limits.bottom - height))}px`;
+  };
+
+  // Place the Comment action or the saved comments above their source, or below it when they do not fit above.
+  const placeFloat = (host: HTMLElement, rect: DOMRect, limits: FloatLimits) => {
+    const height = host.offsetHeight || 26;
+    placeDown(host, rect.top > height + limits.top ? rect.top - height - 4 : rect.bottom + 6, limits);
+    placeAcross(host, rect);
+  };
+
+  const floatBounds = (): FloatLimits => {
+    let top = panelTop(view) + 4;
     const controls = document.querySelector<HTMLElement>('.controls');
     if (controls && !controls.hidden) {
       top = Math.max(top, controls.getBoundingClientRect().bottom);
@@ -566,6 +589,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     return { top, bottom };
   };
+
+  // The comment list paints above the headings, so only the parts above the panel limit its top.
+  const listBounds = (): FloatLimits => ({ top: panelTop(view) + 4, bottom: floatBounds().bottom });
 
   const holdMarkOpen = () => {
     if (markLeaving) {
@@ -795,6 +821,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       }
     });
     document.body.appendChild(markFloat);
+    if (typeof ResizeObserver === 'function') {
+      // An edit box makes the list taller, and dragging the box resizes it. A list that still fits keeps its place.
+      new ResizeObserver(() => {
+        if (markFloat && markOpen) placeDown(markFloat, markFloat.getBoundingClientRect().top, listBounds());
+      }).observe(markFloat);
+    }
     return markFloat;
   };
 
@@ -852,16 +884,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       const end = at + run.to;
       const start = Math.max(from, at);
       const finish = Math.min(to, end);
-      if (finish > start) {
+      if (finish > start && !isUndrawnSpace(run.node)) {
         wanted.push({ node: run.node, from: start - at, to: finish - at });
       }
       at = end;
     }
     for (let index = wanted.length - 1; index >= 0; index -= 1) {
       const run = wanted[index];
-      if (hasTableStructureParent(run.node)) {
-        continue;
-      }
       let node = run.node;
       if (run.to < node.length) {
         node.splitText(run.to);
@@ -886,7 +915,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const take = (node: Text) => {
       const from = node === range.startContainer ? range.startOffset : 0;
       const to = node === range.endContainer ? range.endOffset : node.length;
-      if (to > from) {
+      if (to > from && !isUndrawnSpace(node)) {
         runs.push({ node, from, to });
       }
     };
@@ -902,9 +931,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     for (let index = runs.length - 1; index >= 0; index -= 1) {
       const run = runs[index];
-      if (hasTableStructureParent(run.node)) {
-        continue;
-      }
       let node = run.node;
       if (run.to < node.length) {
         node.splitText(run.to);
@@ -1005,13 +1031,15 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   const placeQuoteHost = (rect: DOMRect) => {
     const host = quoteHost();
+    const bounds = floatBounds();
     if (!editor) {
       host.style.maxHeight = '';
-      placeFloat(host, rect);
+      // The action passes under the headings and the prompt box when its selection scrolls out of view.
+      const inView = rect.bottom > bounds.top && rect.top < bounds.bottom;
+      placeFloat(host, rect, inView ? bounds : { top: panelTop(view) + 4, bottom: view.innerHeight - 4 });
       return;
     }
-    const bounds = floatBounds();
-    placeFloat(host, rect, bounds.bottom, bounds.top);
+    placeEditor(host, rect, bounds);
   };
 
   const refreshSelection = () => {
@@ -1360,7 +1388,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     markOpen = { mark, pinned: held };
     mark.setAttribute('aria-expanded', 'true');
     mark.setAttribute('aria-describedby', host.id);
-    placeFloat(host, mark.getBoundingClientRect());
+    const limits = listBounds();
+    host.style.maxHeight = `${Math.max(0, limits.bottom - limits.top)}px`;
+    placeFloat(host, mark.getBoundingClientRect(), limits);
     if (pinned) {
       host.querySelector<HTMLElement>('.noteact')?.focus({ preventScroll: true });
     }

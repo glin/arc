@@ -91,8 +91,8 @@
   },
   "extension/src/panel-shots.test.ts": {
     "reason": "Screenshot output must pass through the actual image encoder and lossless comparison while preserving its crop.",
-    "cases": 31,
-    "matricesSha256": "0dcd42c7a1d14b5f7bd6b26293f08c098a1475b47646ba92e664f3d5fe1a8881"
+    "cases": 32,
+    "matricesSha256": "fa76fb866a120d173d06ac1e41984d50d36793e40e5ef2919e0b0d004887c8f7"
   },
   "extension/src/panel.layout.cards.test.ts": {
     "reason": "Turn-card browser interactions must preserve disclosure, keyboard, selection, and scrolling behavior.",
@@ -102,7 +102,7 @@
   "extension/src/panel.layout.comments.test.ts": {
     "reason": "Comment controls must preserve native selection, focus, and saved comment interaction. Selection paint and saved comment tints must preserve Markdown table structure. A triple-click paragraph selection must reach comment actions across a card boundary. Saved comments must retain repeated response and subagent-row anchors across recorded speed changes. Speed-only comments must retain their row through elapsed-time, figure and completion updates.",
     "cases": 38,
-    "matricesSha256": "8c99a5f2ef165d1b9ad26d39acd52bd592d359c313d7324d7bddc7a698974b48"
+    "matricesSha256": "22d390bec35146dc81f7c9b7a0427047062179af7983e90b3091975fa41a03f5"
   },
   "extension/src/panel.layout.heading.test.ts": {
     "reason": "Session headings must retain accessible controls and browser interaction across responsive states.",
@@ -242,7 +242,7 @@
   "extension/src/web-demo.browser.test.ts": {
     "reason": "The packaged static demo must preserve production menu, comment, navigation, and download interactions.",
     "cases": 19,
-    "matricesSha256": "88f7347002c19eada031e65026204cd9cef608aae1d5670ee38c043709257871"
+    "matricesSha256": "d8b9adfd1249631e80864417bb0dde1f92c86e6314abfa59499fcb357016bf7f"
   },
   "extension/src/webview.integration.browser.test.ts": {
     "reason": "Host publications must update the mounted production panel while preserving browser interaction and bounded rendering. A returning zoomed panel must become visible despite device-pixel rounding.",

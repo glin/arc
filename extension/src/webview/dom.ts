@@ -10,6 +10,11 @@ export function panelDom(document: Document): PanelDom {
   return { list };
 }
 
+// The body's top padding holds the page parts above the panel. The panel in the editor has none.
+export function panelTop(view: Window): number {
+  return Number.parseFloat(view.getComputedStyle(view.document.body).paddingTop) || 0;
+}
+
 // Page-level keys leave editable controls alone, so they do not consume typed characters.
 export function editableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {

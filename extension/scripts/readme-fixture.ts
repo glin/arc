@@ -354,6 +354,20 @@ const changesTurn: Turn = turn({
   toolCounts: { edits: 3, reads: 8, searches: 3, commands: 6, agents: 1, coordination: 1, web: 0, other: 0 },
 });
 
+// The commented sentence ends a longer response, so the comment box covers the list above it and leaves the turn heading in view.
+const commentTurn: Turn = {
+  ...changesTurn,
+  summary: `The review card opens each changed file and the full turn diff.
+
+- A file name opens the file in the editor.
+- Open the changes shows the diff of the turn.
+- A commit opens its own diff.
+- Each row works with the keyboard.
+- Line counts stay beside the file names.
+
+${changesTurn.summary}`,
+};
+
 const NEXT_TURN_MODEL = 'claude-fable-5-1';
 const SCENE_MODEL = 'claude-opus-5-5';
 const nextTurn: Turn = {
@@ -622,16 +636,17 @@ function spendFile(agent: 'claude' | 'codex', charges: ReturnType<typeof spendBu
   };
 }
 
+// Day 0 covers at least the sample sessions, which all ran within 24 hours of the capture.
 const README_PROJECT_SPEND = {
   ...prepareProjectSpendView(
     [
       spendFile('claude', [
-        spendBucket('claude', 0, { input: 210_000, cacheRead: 18_000_000, output: 52_000 }, 40),
+        spendBucket('claude', 0, { input: 980_000, cacheRead: 98_000_000, output: 285_000 }, 228),
         spendBucket('claude', 3, { input: 900_000, cacheRead: 90_000_000, output: 260_000 }, 210),
         spendBucket('claude', 17, { input: 2_400_000, cacheRead: 240_000_000, output: 700_000 }, 600),
       ]),
       spendFile('codex', [
-        spendBucket('codex', 0, { input: 90_000, cacheRead: 2_600_000, output: 12_000 }, 18),
+        spendBucket('codex', 0, { input: 540_000, cacheRead: 17_500_000, output: 72_000 }, 120),
         spendBucket('codex', 2, { input: 400_000, cacheRead: 13_000_000, output: 50_000 }, 90),
         spendBucket('codex', 12, { input: 1_000_000, cacheRead: 33_000_000, output: 130_000 }, 230),
       ]),
@@ -2133,7 +2148,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
       : scene === 'cache-expiry' || scene === 'cost'
         ? expiryHistory[0]
         : scene === 'comment' || scene === 'comment-editor'
-          ? changesTurn
+          ? commentTurn
           : scene === 'cache'
             ? cacheTurn
             : scene === 'review'

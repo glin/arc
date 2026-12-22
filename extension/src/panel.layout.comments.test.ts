@@ -1808,7 +1808,8 @@ test(
               }));
               assert.equal(seen.speed?.includes(speed || 'recorded speed setting'), speed ? true : undefined);
               assert.deepEqual(
-                { marks: seen.marks, tints: seen.tints },
+                // The space between two row parts carries no tint, so compare the words alone.
+                { marks: seen.marks, tints: seen.tints.map((tint) => tint.replace(/\s+/g, '')) },
                 {
                   marks: withOffset ? [false, true] : [true, false],
                   tints: [
@@ -1819,7 +1820,7 @@ test(
                         ? saved.quote
                         : (saved.matchQuote ?? saved.quote),
                     ...(!withOffset ? [''] : []),
-                  ],
+                  ].map((words) => words.replace(/\s+/g, '')),
                 },
                 `The saved comment moved when speed changed from ${initialSpeed || 'default'} to ${speed || 'default'}.`,
               );

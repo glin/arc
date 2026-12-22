@@ -811,15 +811,94 @@ describe('read-only web demo', () => {
         await navigate('arc-read-state');
         expect(await page.locator(`[data-control="linemark:${comment.id}"]`).count()).toBe(0);
         const heading = page.locator('#list .turn h3.cardheading button.head').first();
+        // A tint around the space between two flex or grid parts becomes one more part and moves its neighbors.
+        const tintedSpaces = () =>
+          page
+            .locator('#list')
+            .locator('.csel, .cmark')
+            .evaluateAll((tints) =>
+              tints
+                .filter(
+                  (tint) =>
+                    /^[ \t\n\r\f]*$/.test(tint.textContent) &&
+                    /(?:flex|grid)$/.test(getComputedStyle(tint.parentElement!).display),
+                )
+                .map((tint) => tint.parentElement!.className),
+            );
+        const select = (target: ReturnType<typeof page.locator>) =>
+          target.evaluate((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const selection = window.getSelection()!;
+            selection.removeAllRanges();
+            selection.addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+          });
+        const headingText = await heading.textContent();
         await heading.focus();
         await heading.press('Shift+F10');
         await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add a comment' }).press('Enter');
         await area.waitFor({ state: 'visible' });
+        expect(await heading.locator('.csel').count()).toBeGreaterThan(1);
+        expect(await tintedSpaces(), 'the comment box added parts to a row').toEqual([]);
+        expect(await heading.textContent(), 'the comment box changed the copied heading text').toBe(headingText);
+        const atBoxTop = await page.locator('.quotefloat').evaluate((box) => {
+          const { left, top, width } = box.getBoundingClientRect();
+          // The tabs of the editor frame let the pointer through, so the hit test must include them.
+          const tabs = document.querySelector<HTMLElement>('.shell-tabs')!;
+          tabs.style.pointerEvents = 'auto';
+          const hit = document.elementFromPoint(left + width / 2, top + 1);
+          tabs.style.pointerEvents = '';
+          return box.contains(hit) ? 'comment box' : hit?.id || hit?.className;
+        });
+        expect(atBoxTop, 'another part covers the top of the comment box').toBe('comment box');
         await area.press('Escape');
         expect(await page.locator('.noteedit').count()).toBe(0);
         expect(
           (await comments()).filter((entry) => entry.sessionId === 'arc-read-state').map((entry) => entry.id),
         ).toEqual([]);
+        const row = page.locator('#list .turn .agentrow', { hasText: 'Find earlier unread fixes' }).first();
+        // The row starts just above the prompt box, so its open comment list has no room below for the edit box.
+        await row.evaluate((node) => {
+          const prompt = document.querySelector('#composer')!.getBoundingClientRect();
+          window.scrollBy(0, node.getBoundingClientRect().top - prompt.top + 30);
+        });
+        await select(row);
+        await page.locator('.quotefloat').waitFor({ state: 'visible' });
+        await page.keyboard.press('c');
+        await area.fill('Which fixes does this row cover?');
+        await area.press('Enter');
+        await row.locator('.cmark').first().waitFor();
+        expect(await tintedSpaces(), 'the saved comment added parts to a row').toEqual([]);
+        const rowComment = (await comments()).find((entry) => entry.note === 'Which fixes does this row cover?')!;
+        const rowMark = page.locator(`[data-control="linemark:${rowComment.id}"]`).first();
+        await rowMark.press('Enter');
+        await page.locator(`[data-control="noteedit:${rowComment.id}"]`).click();
+        // The list for this comment is taller than the space between the headings and the prompt box.
+        const longNote = 'Which fixes does this row cover? '.repeat(60).trim();
+        await area.fill(longNote);
+        await page.locator('.markfloat .notesave').click();
+        await expect.poll(comments).toContainEqual(expect.objectContaining({ id: rowComment.id, note: longNote }));
+        await rowMark.press('Enter');
+        await page.locator(`[data-control="notedel:${rowComment.id}"]`).click();
+        await expect.poll(comments).not.toContainEqual(expect.objectContaining({ id: rowComment.id }));
+        // The selection starts above the headings and ends below the prompt box.
+        const body = page.locator('#list .turn .body').first();
+        await body.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top));
+        await select(body);
+        await page.locator('.quoteact').click();
+        await area.waitFor({ state: 'visible' });
+        await area.press('Escape');
+        // The selection starts just below the session heading.
+        const line = page.locator('#list .turn .summary p').first();
+        await line.evaluate((node) => {
+          const heading = document.querySelector('.sessionrow')!.getBoundingClientRect();
+          window.scrollBy(0, node.getBoundingClientRect().top - heading.bottom - 4);
+        });
+        await select(line);
+        await page.locator('.quoteact').click();
+        await area.waitFor({ state: 'visible' });
+        await area.press('Escape');
         await page.close();
       }
     }

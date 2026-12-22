@@ -47,7 +47,7 @@ Remove Arc from the VS Code Extensions view. The Claude hooks, the `arc` command
 
 ## Turns, not chat
 
-Each session is a timeline of turn cards, newest first. A card shows the final response next to the files, diffs, commits, subagents, and cost from that turn. Long sessions stay easy to scan.
+Each session is a timeline of turn cards, newest first. A card shows the final response with the files, diffs, commits, subagents, and cost from that turn. Long sessions stay easy to scan.
 
 Select text in a response to comment on it. Arc sends comments to the agent with the next prompt.
 

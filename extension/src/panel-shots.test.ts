@@ -16,7 +16,8 @@ import { estimateCost, formatCost } from './pricing.ts';
 import { manifestMenu, whenHolds } from '../scripts/web-demo-menu.ts';
 import type { UsageBar } from './usageview.ts';
 import type { ComposerView, SessionLauncherView } from './composerview.ts';
-import { CAPTURE_TIME, DEMO_RAIL_FOLDS } from '../scripts/readme-fixture.ts';
+import type { ProjectSpendView } from './projectspend.ts';
+import { CAPTURE_TIME, DEMO_RAIL_FOLDS, demoParentEdges } from '../scripts/readme-fixture.ts';
 import { DEMO_DEFAULTS, DEMO_MODELS, codexDefaultContext } from '../scripts/demo-catalog.ts';
 import { defaultsSnapshot } from '../scripts/demo-catalog-check.ts';
 import { readDefaultConfiguration, readModels } from './codexwire.ts';
@@ -449,6 +450,23 @@ test('README Project cost scene is the same under any host time zone', async () 
   }
   assert.deepEqual(views[1], views[0]);
   assert.equal((views[0] as { earliestRecord: string }).earliestRecord, '2026-08-29');
+});
+
+test('sample Project cost covers the sample sessions of the last 24 hours in every period', () => {
+  type Sample = { rail: RailCard[]; stats: Record<string, SessionStatChip[]>; projectSpend: ProjectSpendView };
+  const sample = demoPayload('arc-read-state') as Sample;
+  // A subagent's cost is already in its parent's figure.
+  const sessions = DEMO_SESSION_IDS.filter((id) => demoParentEdges.get(id)?.relation !== 'subagent');
+  assert.ok(sessions.length < DEMO_SESSION_IDS.length, 'the sample has no subagent session');
+  for (const id of sessions) assert.ok(DEMO_TURNS[id].every((item) => CAPTURE_TIME - item.startedAt < 24 * 3_600_000), `${id} is older than the 24-hour figure`);
+  const shown = (agent: string) => sessions.filter((id) => sample.rail.find((row) => row.id === id)!.agent.toLowerCase() === agent)
+    .reduce((sum, id) => sum + (sample.stats[id].find((chip) => chip.metric === 'cost')?.dollars ?? 0), 0);
+  for (const { id, windows } of sample.projectSpend.categories) {
+    const [day, week, month] = windows.map((window) => window.dollars!);
+    assert.ok(shown(id) > 0, `no ${id} sample session shows a cost`);
+    assert.ok(day >= shown(id), `the ${id} sessions show ${shown(id)}, and its 24-hour figure is ${day}`);
+    assert.ok(week >= day && month >= week, `a longer ${id} period costs less: ${day}, ${week}, ${month}`);
+  }
 });
 
 test('README usage scene holds a 5h and a 7d limit for Claude and Codex', () => {

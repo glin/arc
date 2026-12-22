@@ -6,7 +6,7 @@ import type { Clock } from './clock.ts';
 import type { CommentRenderer } from './comments.ts';
 import type { ComposerControlsRenderer } from './composer-controls.ts';
 import { sendWaitsForStaging, type ComposerRenderer } from './composer.ts';
-import { actionable, element } from './dom.ts';
+import { actionable, element, panelTop } from './dom.ts';
 import type { ChromeRenderer } from './chrome.ts';
 import type {
   ComposerAnnotations,
@@ -370,10 +370,7 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
     const composerBounds = composerBox.getBoundingClientRect();
     const promptHeight = prompt.getBoundingClientRect().height;
     const controls = document.querySelector<HTMLElement>('#list > .controls:not([hidden])');
-    let headingReserve = Math.max(
-      Number.parseFloat(options.window.getComputedStyle(document.body).paddingTop) || 0,
-      controls?.getBoundingClientRect().bottom ?? 0,
-    );
+    let headingReserve = Math.max(panelTop(options.window), controls?.getBoundingClientRect().bottom ?? 0);
     for (const heading of document.querySelectorAll<HTMLElement>('#list .sessionsection:not([hidden]) > .sessionrow')) {
       const box = heading.getBoundingClientRect();
       if (box.bottom > headingReserve && box.top <= headingReserve + 2) {
