@@ -536,7 +536,19 @@ export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPo
 export interface WorkerTiming {
   workerWait(kind: string, postedAt: number, arrivedAt: number, bytes: number | null): void;
   workerStarted(): void;
+  workerEnded?(cause: WorkerEndCause, kind?: ProgressiveRequest['kind']): void;
 }
+
+type WorkerEndCause =
+  | 'abort'
+  | 'deadline'
+  | 'idle'
+  | 'error'
+  | 'exit'
+  | 'shutdown'
+  | 'openings-save'
+  | 'dispose'
+  | 'panel-close';
 
 export type ProgressiveValue =
   | {
@@ -1119,7 +1131,7 @@ export class ProgressiveWorker {
   stopAfterKeepaliveRead(canStop: () => boolean): void {
     if (!this.worker || !canStop()) return;
     void this.afterWorktreeLists(this.worker, () => {
-      if (this.idle && canStop()) this.stop();
+      if (this.idle && canStop()) this.stop('idle');
     });
   }
 
@@ -1337,6 +1349,7 @@ export class ProgressiveWorker {
           return;
         }
         this.state = 'failed';
+        this.timing?.workerEnded?.('error');
         terminalFailure = this.failure('error', error);
         for (const [id, held] of this.pending) {
           this.settleWindow(id, held, 'failed');
@@ -1357,6 +1370,7 @@ export class ProgressiveWorker {
         if (this.worker !== worker) {
           return;
         }
+        this.timing?.workerEnded?.('exit');
         if (exitCode !== 0 || this.pending.size) {
           this.state = 'failed';
           this.failure('exit', { name: 'WorkerExit' }, exitCode);
@@ -1416,7 +1430,7 @@ export class ProgressiveWorker {
           request.kind !== 'claude-children' &&
           request.kind !== 'worktree-list'
         ) {
-          this.stop();
+          this.stop(signal.reason === 'deadline' ? 'deadline' : 'abort', request.kind);
         }
       };
       signal.addEventListener('abort', abort, { once: true });
@@ -1521,7 +1535,7 @@ export class ProgressiveWorker {
     }
   }
 
-  stop(): void {
+  stop(cause: WorkerEndCause = 'dispose', kind?: ProgressiveRequest['kind']): void {
     this.state = 'cancelled';
     this.discoveryReplyAt = undefined;
     this.discoveryWaiter?.cancel();
@@ -1540,7 +1554,10 @@ export class ProgressiveWorker {
       if (saves.size) worker?.postMessage({ cancel: id });
     }
     this.pending.clear();
-    if (worker) this.endWorker(worker, saves);
+    if (worker) {
+      this.timing?.workerEnded?.(cause, kind);
+      this.endWorker(worker, saves);
+    }
   }
 
   // True when a request other than a worktree list of the repository scope waits for the worker.

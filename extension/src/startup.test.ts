@@ -5951,6 +5951,13 @@ function guardedHarness<T extends object>(provider: T): T {
   const newSessionSpendSources = new NewSessionSpendSources();
   newSessionSpendSources.settle();
   Object.assign(provider, { newSessionSpendSources, writtenSpendSources: undefined });
+  for (const [name, value] of Object.entries({
+    discoveryRunTimer: undefined,
+    discoveryTimeYield: undefined,
+    railPaintArrived: false,
+  })) {
+    if (!(name in provider)) Reflect.set(provider, name, value);
+  }
   const members = (panelProviderMembers ??= panelProviderMemberNames());
   let fault: Error | null = null;
   let notify!: (error: Error) => void;
@@ -5986,6 +5993,7 @@ function guardedHarness<T extends object>(provider: T): T {
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
+  if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
   if (out.includes('queueProjectSpendIndex') || out.includes('prepareClaudeChildren'))
@@ -37148,6 +37156,380 @@ test('a catalog trigger and a trigger during its refresh each wait at most one d
     vi.useRealTimers();
   }
 });
+
+test('the first dispatch scan makes progress while a transcript grows every second', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, healthy } = await publishedDiscoveryHarness();
+    const sliceMs = 1_500;
+    const respondAfter = <T>(ms: number, respond: () => Promise<T>) =>
+      new Promise<T>((resolve, reject) => {
+        setTimeout(() => void respond().then(resolve, reject), ms);
+      });
+
+    const run = provider.progressiveWorker.run;
+    let requests = 0;
+    let discoveryHeldSince: number | undefined;
+    provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number, signal: AbortSignal) => {
+      if (request.kind !== 'claude-children') return run(request, generation, signal);
+      if (!request.sliceReply) discoveryHeldSince ??= Date.now();
+      requests++;
+      return respondAfter(sliceMs, () => run(request, generation, signal));
+    };
+    const enrich = provider.prepareRailEnrichment;
+    provider.prepareRailEnrichment = (...args: unknown[]) => respondAfter(7_200, () => enrich(...args));
+
+    const refresh = provider.refresh.bind(provider);
+    let waitingSince: number | undefined;
+    const starts: number[] = [];
+    let longestWait = 0;
+    let longestDiscoveryWait = 0;
+    const discoveryWait = () =>
+      waitingSince === undefined || discoveryHeldSince === undefined
+        ? 0
+        : Date.now() - Math.max(waitingSince, discoveryHeldSince);
+    provider.refresh = (...args: unknown[]) => {
+      if (
+        (provider.refreshReason === 'transcript' || provider.refreshReason === 'coalesced') &&
+        !provider.refreshController &&
+        waitingSince !== undefined
+      ) {
+        const elapsed = Date.now() - waitingSince;
+        starts.push(Date.now());
+        longestWait = Math.max(longestWait, elapsed);
+        longestDiscoveryWait = Math.max(longestDiscoveryWait, discoveryWait());
+        waitingSince = undefined;
+      }
+      if (!provider.refreshController) discoveryHeldSince = undefined;
+      return refresh(...args);
+    };
+    for (let second = 1; second <= 60; second++) {
+      setTimeout(() => {
+        healthy.size++;
+        healthy.mtimeMs = Date.now();
+        waitingSince ??= Date.now();
+        provider.refreshFrom('transcript', false, false, [healthy.file]);
+        if (second % 5 === 0) provider.refreshFrom('child:idle', false, false, [healthy.file]);
+      }, second * 1_000);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    const wait = Math.max(longestWait, waitingSince === undefined ? 0 : Date.now() - waitingSince);
+    assert.ok(
+      requests >= 20,
+      `only ${requests} discovery requests in 60 s (longest transcript refresh wait ${wait} ms)`,
+    );
+    assert.ok(starts.length >= 2, `only ${starts.length} transcript refreshes started in 60 s`);
+    for (let index = 1; index < starts.length; index++) {
+      const interval = starts[index] - starts[index - 1];
+      assert.ok(interval >= 23_000 && interval <= 26_000, `transcript refreshes started ${interval} ms apart`);
+    }
+    const behindDiscovery = Math.max(longestDiscoveryWait, discoveryWait());
+    assert.ok(
+      behindDiscovery <= 15_000 + sliceMs,
+      `a transcript refresh waited ${behindDiscovery} ms behind discovery`,
+    );
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+async function publishedDiscoveryHarness(extraMethods: string[] = [], scope: Record<string, unknown> = {}) {
+  const fixture = exhaustedLoadingHarness(['browserPainted', ...extraMethods], scope);
+  const { provider, discovery } = fixture;
+  const counters = caseCounters(new PanelPerformanceCounters(1000));
+  provider.performanceCounters = counters;
+  discovery.pending = true;
+  await provider.refresh(true);
+  provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady', true);
+  provider.authoritativeCatalog ??= provider.partial;
+  return { ...fixture, counters };
+}
+
+function holdDiscoveryReply(provider: any): () => void {
+  const run = provider.progressiveWorker.run;
+  let reply!: () => void;
+  provider.progressiveWorker.run = async (...args: [ProgressiveRequest, number, AbortSignal]) => {
+    if (!reply && args[0].kind === 'claude-children' && !args[0].sliceReply)
+      await new Promise<void>((resolve) => (reply = resolve));
+    return run(...args);
+  };
+  return () => {
+    assert.ok(reply, 'the discovery continuation sent no request');
+    reply();
+  };
+}
+
+async function untilDiscoveryStep(condition: () => boolean, message: string): Promise<void> {
+  for (let step = 0; step < 50 && !condition(); step++) await vi.advanceTimersByTimeAsync(1);
+  assert.ok(condition(), message);
+}
+
+test('the first dispatch scan yields once at its time limit and runs the waiting transcript refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, discovery } = await publishedDiscoveryHarness();
+    const reply = holdDiscoveryReply(provider);
+    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+    const continuation = provider.continueDiscovery();
+    provider.refreshFrom('transcript', false, true);
+    provider.refreshFrom('poll', false, true);
+    provider.refreshFrom('enrichment', false, true);
+    await vi.advanceTimersByTimeAsync(14_999);
+    assert.equal(yieldDiscovery.mock.calls.length, 0, 'the merged background request interrupted the scan');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(yieldDiscovery.mock.calls.length, 1, 'the scan did not yield at its time limit');
+    provider.refreshFrom('transcript', false, true);
+    assert.equal(yieldDiscovery.mock.calls.length, 1, 'another append repeated the time-limit yield');
+    discovery.pending = false;
+    reply();
+    await continuation;
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(counters.snapshot().work['pendingRun:coalesced'], 1, 'the merged refresh never ran');
+    assert.equal(counters.snapshot().work['discoveryRunEnd:time'], 1);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a transcript refresh waiting at the time limit runs after dispatch discovery publishes a new session', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, second } = await publishedDiscoveryHarness();
+    provider.authoritativeCatalog = provider.authoritativeCatalog.filter(
+      (session: SessionFile) => session.file !== second.file,
+    );
+    provider.startedSources = () => [second];
+    const reply = holdDiscoveryReply(provider);
+    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+    const run = provider.progressiveWorker.run;
+    const order: string[] = [];
+    const refresh = provider.refresh.bind(provider);
+    provider.refresh = (...args: unknown[]) => {
+      if (provider.refreshReason === 'transcript' && !provider.refreshController) order.push('transcript');
+      return refresh(...args);
+    };
+    let continuationRequests = 0;
+    provider.progressiveWorker.run = async (...args: [ProgressiveRequest, number, AbortSignal]) => {
+      if (args[0].kind === 'claude-children' && !args[0].sliceReply) {
+        continuationRequests++;
+        if (continuationRequests === 2) order.push('continuation');
+        if (continuationRequests > 1) return null;
+      }
+      return run(...args);
+    };
+    const continuation = provider.continueDiscovery();
+    await untilDiscoveryStep(() => continuationRequests === 1, 'the first continuation sent no request');
+    await provider.refreshFrom('transcript', false, true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.equal(yieldDiscovery.mock.calls.length, 1, 'the scan did not yield at its time limit');
+    reply();
+    await continuation;
+    await untilDiscoveryStep(() => continuationRequests > 1, 'discovery never resumed after the changed list');
+    assert.equal(counters.snapshot().refreshes['dispatch-discovery']?.count, 1, 'the changed list did not refresh');
+    assert.deepEqual(
+      order,
+      ['transcript', 'continuation'],
+      'the transcript refresh waited through the next discovery run',
+    );
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a partial reply after the first complete scan leaves transcript refreshes free to yield discovery', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, discovery } = await publishedDiscoveryHarness();
+    discovery.pending = false;
+    await provider.continueDiscovery();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(counters.snapshot().refreshes['dispatch-discovery']?.count, 1, 'the complete reply did not refresh');
+    assert.equal(provider.discoveryComplete, undefined, 'the complete reply still awaited acceptance');
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+    discovery.pending = true;
+    await provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
+    assert.equal(provider.dispatchDiscoveryPending, true, 'the later partial reply did not request discovery');
+    assert.equal(provider.railPaintArrived, true, 'the session list paint was lost');
+    const release = holdDiscoveryReply(provider);
+    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+    const continuation = provider.continueDiscovery();
+    await provider.refreshFrom('transcript', false, true);
+    const yields = yieldDiscovery.mock.calls.length;
+    discovery.pending = false;
+    release();
+    await continuation;
+    assert.equal(yields, 1, 'the later transcript refresh did not yield discovery immediately');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a partial reply before the new workspace catalog is accepted records no discovery abort', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, discovery } = await publishedDiscoveryHarness();
+    const refreshFrom = provider.refreshFrom;
+    const roots = ['other-project'];
+    provider.repositoryScope = { snapshot: () => ({ ready: true, roots }) };
+    provider.selectionWorks = new Map();
+    provider.cancelProjectSpendHydration = () => {};
+    provider.refreshFrom = () => {};
+    provider.workspaceFoldersChanged();
+    provider.refreshFrom = refreshFrom;
+    provider.repositoryScopeReady = true;
+    provider.repositoryScopeRoots = roots;
+    provider.cachedLinksOffered = false;
+    discovery.roots = () => roots;
+
+    await provider.continueDiscovery();
+    assert.equal(provider.discoveryAcknowledgment?.scope, JSON.stringify(roots), 'the host rejected the partial reply');
+    assert.equal(provider.authoritativeCatalog, null, 'the host accepted a catalog before the partial reply');
+    assert.equal(provider.dispatchDiscoveryPending, true, 'the partial reply did not request another pass');
+    assert.equal(
+      counters.snapshot().work['discoveryRunEnd:abort'],
+      undefined,
+      'a valid partial reply counted as an abort',
+    );
+    assert.equal(counters.snapshot().work.discoveryRun, undefined, 'discovery opened a run before catalog acceptance');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['child:idle', 'activity-fallback'])(
+  'the first dispatch scan holds an unforced %s refresh',
+  async (reason) => {
+    vi.useFakeTimers();
+    try {
+      const { provider, discovery } = await publishedDiscoveryHarness();
+      const reply = holdDiscoveryReply(provider);
+      const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+      const continuation = provider.continueDiscovery();
+      await provider.refreshFrom(reason, false, true);
+      const yields = yieldDiscovery.mock.calls.length;
+      discovery.pending = false;
+      reply();
+      await continuation;
+      assert.equal(yields, 0, `${reason} interrupted the first dispatch scan`);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  ['forced transcript', 'transcript', true],
+  ['manual refresh', 'panel-refresh', false],
+  ['joined reason with a manual refresh', 'child:idle+panel-refresh', false],
+] as const)('a %s in a merged request takes the slot from the first dispatch scan', async (_name, reason, force) => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, discovery } = await publishedDiscoveryHarness();
+    const reply = holdDiscoveryReply(provider);
+    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+    const continuation = provider.continueDiscovery();
+    provider.refreshFrom('transcript', false, true);
+    provider.refreshFrom('poll', false, true);
+    assert.equal(yieldDiscovery.mock.calls.length, 0, 'the merged background request interrupted the scan');
+    provider.refreshFrom(reason, force, true);
+    assert.equal(yieldDiscovery.mock.calls.length, 1, 'the merged request did not yield immediately');
+    reply();
+    await continuation;
+    assert.equal(counters.snapshot().work['pendingRun:coalesced'], 1, 'the merged request did not take the slot');
+    discovery.pending = false;
+    await vi.advanceTimersByTimeAsync(15_001);
+    assert.equal(counters.snapshot().work['discoveryRunEnd:request'], 1);
+    assert.equal(counters.snapshot().work['discoveryRunEnd:time'], undefined, 'the ended run left its timer armed');
+    assert.equal(yieldDiscovery.mock.calls.length, 1, 'the ended run yielded again');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('the first dispatch scan holds a watcher batch with transcript growth and activity fallback', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, discovery, healthy } = await publishedDiscoveryHarness(['runPendingWatch'], {
+      watcherRefreshDecision,
+      sessionDirectoryOwners,
+    });
+    provider.pendingWatch = new PendingWatcherWake();
+    const reply = holdDiscoveryReply(provider);
+    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+    const continuation = provider.continueDiscovery();
+    healthy.size++;
+    healthy.mtimeMs = Date.now();
+    provider.pendingWatch.noteFileEvent(
+      path.dirname(healthy.file),
+      path.basename(healthy.file),
+      'change',
+      normalizeFsPath,
+    );
+    provider.pendingWatch.noteActivityFallback([healthy.file], false, normalizeFsPath);
+    provider.runPendingWatch({ cause: 'quiet', firstAt: 0, lastAt: 0, firedAt: 0 });
+    const reason = provider.pendingRefresh?.reason;
+    await vi.advanceTimersByTimeAsync(14_999);
+    const earlyYields = yieldDiscovery.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1);
+    const yieldsAtLimit = yieldDiscovery.mock.calls.length;
+    discovery.pending = false;
+    reply();
+    await continuation;
+    assert.equal(reason, 'activity-fallback+transcript', 'the watcher batch did not request a joined refresh');
+    assert.equal(earlyYields, 0, 'the watcher batch interrupted the first dispatch scan before its time limit');
+    assert.equal(yieldsAtLimit, 1, 'the scan did not yield at its time limit');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['complete reply', 'failed reply'] as const)(
+  'a %s ends the first dispatch scan run and clears its timer',
+  async (ending) => {
+    vi.useFakeTimers();
+    try {
+      const { provider, counters, discovery } = await publishedDiscoveryHarness();
+      const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+      const reply = holdDiscoveryReply(provider);
+      const continuation = provider.continueDiscovery();
+      discovery.pending = false;
+      discovery.fail = ending === 'failed reply';
+      reply();
+      await continuation;
+      const cause = discovery.fail ? 'abort' : 'complete';
+      assert.equal(counters.snapshot().work[`discoveryRunEnd:${cause}`], 1, 'the reply did not end the discovery run');
+      if (!discovery.fail) {
+        await vi.advanceTimersByTimeAsync(0);
+        provider.dispatchSpendPending = true;
+        let finishSpend!: (moved: boolean) => void;
+        provider.refineDispatchedSpend = () => new Promise<boolean>((resolve) => (finishSpend = resolve));
+        const later = provider.continueDiscovery();
+        provider.refreshFrom('transcript', false, true);
+        assert.equal(yieldDiscovery.mock.calls.length, 1, 'a later transcript refresh could not make discovery yield');
+        provider.dispatchSpendPending = false;
+        finishSpend(false);
+        await later;
+      } else {
+        provider.dispatchDiscoveryPending = false;
+      }
+      await vi.advanceTimersByTimeAsync(15_001);
+      assert.equal(counters.snapshot().work['discoveryRunEnd:time'], undefined, 'the ended run left its timer armed');
+      assert.equal(yieldDiscovery.mock.calls.length, discovery.fail ? 0 : 1, 'the ended run yielded again');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('incomplete discovery replies continue without a catalog refresh, and the complete reply refreshes once', async () => {
   vi.useFakeTimers();

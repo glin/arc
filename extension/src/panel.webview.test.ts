@@ -539,6 +539,160 @@ function scopeRouteFixture() {
   };
 }
 
+function attachDiscoveryPanel(provider: any) {
+  const disposable = { dispose() {} };
+  let visible = true;
+  let changeVisibility!: () => void;
+  let close!: () => void;
+  provider.notePanelStart = () => {};
+  provider.shell = () => '';
+  const panel = {
+    active: () => true,
+    visible: () => visible,
+    webview: {
+      html: '',
+      onDidReceiveMessage: () => disposable,
+      postMessage: async () => true,
+    },
+    onDidChangeVisibility(listener: () => void) {
+      changeVisibility = listener;
+      return disposable;
+    },
+    onDidDispose(listener: () => void) {
+      close = listener;
+      return disposable;
+    },
+  };
+  provider.attach(panel);
+  provider.readyHosts.add(panel);
+  return {
+    hide() {
+      visible = false;
+      changeVisibility();
+    },
+    close: () => close(),
+  };
+}
+
+test.each(['hide', 'scope change', 'dispose'] as const)(
+  'the first dispatch scan clears its timer on %s',
+  async (ending) => {
+    vi.useFakeTimers();
+    const fixture = scopeRouteFixture();
+    const { provider } = fixture;
+    try {
+      const panel = attachDiscoveryPanel(provider);
+      Object.assign(provider, {
+        catalog: { sessions: [], folders: [] },
+        authoritativeCatalog: [],
+        dispatchDiscoveryPending: true,
+        railPaintArrived: true,
+        repositoryScopeReady: true,
+      });
+      const yieldDiscovery = vi.spyOn(provider.progressiveWorker, 'yieldDiscovery');
+      let reply!: (discovered: boolean) => void;
+      provider.prepareClaudeChildren = () => new Promise<boolean>((resolve) => (reply = resolve));
+      const continuing = provider.continueDiscovery();
+      (PanelProvider.prototype as any).refreshFrom.call(provider, 'transcript', false, true);
+      assert.equal(fixture.work('discoveryRun'), 1, 'the scan never opened a run');
+
+      if (ending === 'hide') panel.hide();
+      if (ending === 'scope change') (PanelProvider.prototype as any).repositoryScopeChanged.call(provider);
+      if (ending === 'dispose') {
+        provider.dispose();
+        assert.equal(vi.getTimerCount(), 0, 'disposal left a timer armed');
+      }
+      assert.equal(fixture.work('discoveryRunEnd:abort'), 1, 'the panel change did not end the discovery run');
+      await vi.advanceTimersByTimeAsync(15_001);
+      assert.equal(fixture.work('discoveryRunEnd:time'), 0, 'the ended run left its timer armed');
+      assert.equal(yieldDiscovery.mock.calls.length, 0, 'the ended run asked the worker to yield');
+      provider.dispatchDiscoveryPending = false;
+      reply(false);
+      await continuing;
+    } finally {
+      fixture.restore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  ['abort', true, 'starts'],
+  ['deadline', true, 'starts'],
+  ['error', true, 'none'],
+  ['exit', true, 'none'],
+  ['idle', false, 'none'],
+  ['panel-close', false, 'none'],
+  ['openings-save', false, 'none'],
+  ['shutdown', false, 'none'],
+  ['dispose', false, 'none'],
+] as const)('the session reader records one worker end for %s', async (cause, pending, kind) => {
+  vi.useFakeTimers();
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  try {
+    await fixture.start();
+    const [thread] = fixture.threads;
+    const worker = provider.progressiveWorker;
+    const read = new AbortController();
+    const session = { file: 'missing.jsonl', sessionId: 'missing', agent: 'claude', size: 0, mtimeMs: 0 };
+    const reading = pending
+      ? worker.run({ kind: 'starts', session }, 0, read.signal).catch((error: unknown) => error)
+      : null;
+    switch (cause) {
+      case 'abort':
+        read.abort();
+        break;
+      case 'deadline':
+        provider.claimCatalogRefresh(read);
+        (PanelProvider.prototype as any).refreshFrom.call(provider, 'transcript', false, true);
+        await vi.advanceTimersByTimeAsync(30_000);
+        break;
+      case 'error':
+        thread.emit('error', new Error('The worker failed.'));
+        break;
+      case 'exit':
+        thread.emit('exit', 1);
+        break;
+      case 'idle':
+        worker.stopAfterKeepaliveRead(() => true);
+        break;
+      case 'panel-close':
+        attachDiscoveryPanel(provider).close();
+        break;
+      case 'openings-save': {
+        const saving = provider.saveCodexOpenings({});
+        const { id, generation } = thread.posted.find((message) => message.request?.kind === 'codex-openings-save');
+        thread.emit('message', {
+          id,
+          result: { generation, revision: null, value: { kind: 'codex-openings-save', status: 'saved' } },
+        });
+        assert.equal(await saving, 'saved');
+        break;
+      }
+      case 'shutdown':
+        provider.shutdownSave().end();
+        break;
+      case 'dispose':
+        provider.dispose();
+        break;
+    }
+    await reading;
+    assert.equal(worker.currentThreadId, null, 'the worker still runs after its end');
+    if (cause !== 'exit') thread.emit('exit', cause === 'error' ? 1 : 0);
+    worker.stop();
+    assert.deepEqual(
+      Object.entries(provider.performanceCounters.snapshot().work).filter(([name]) => name.startsWith('workerEnd:')),
+      [[`workerEnd:${cause}:${kind}`, 1]],
+    );
+  } finally {
+    fixture.restore();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 const SCOPE_FOLDER = path.resolve('/scope/Project');
 const SCOPE_WORKTREE = path.resolve('/scope/Project-Topic');
 const WORKTREE_LIST = ['worktree', 'list', '--porcelain', '-z'];
@@ -51887,9 +52041,9 @@ test.each(['early shutdown', 'lock retry', 'replacement retry', 'derived retry',
     const hostFileSave = (worker: ProgressiveWorker) => {
       let mirrors = new CodexOpeningsMirrors();
       const stop = worker.stop.bind(worker);
-      worker.stop = () => {
+      worker.stop = (cause, kind) => {
         mirrors = new CodexOpeningsMirrors();
-        stop();
+        stop(cause, kind);
       };
       const io = {
         read: async (file: string) => {

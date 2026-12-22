@@ -1864,6 +1864,7 @@ export class PanelProvider implements vscode.Disposable {
       workerWait: (kind, postedAt, arrivedAt, bytes) =>
         this.performanceCounters?.recordWorkerWait?.(kind, postedAt, arrivedAt, bytes),
       workerStarted: () => this.performanceCounters?.recordWork('workerStarts'),
+      workerEnded: (cause, kind) => this.performanceCounters?.recordWork(`workerEnd:${cause}:${kind ?? 'none'}`),
     },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
@@ -1876,11 +1877,14 @@ export class PanelProvider implements vscode.Disposable {
   private refreshController: AbortController | null = null;
   // The controller of the discovery continuation that holds the refresh slot.
   private discoveryContinuation: AbortController | null = null;
+  private discoveryRunTimer?: ReturnType<typeof setTimeout>;
+  // Later requests share the yield already sent at the run's time limit.
+  private discoveryTimeYield?: AbortController;
   // Continuations that a repository scope change left running after they lost the refresh slot.
   private keptContinuations?: Set<AbortController>;
   // The call that ends the diagnostic entry of each refresh and continuation, by its controller.
   private refreshEntryEnds?: WeakMap<AbortController, () => void>;
-  private pendingRefresh: RefreshRequest | null = null;
+  private pendingRefresh: (RefreshRequest & { backgroundOnly?: boolean }) | null = null;
   private refreshDeadline: ReturnType<typeof setTimeout> | null = null;
   private refreshOverdue = false;
   private selectionGeneration = 0;
@@ -2782,6 +2786,7 @@ export class PanelProvider implements vscode.Disposable {
   private targetedRefreshPaths: string[] | null = null;
   // The reasons of the merged requesters that asked a `coalesced` refresh to list the catalog again.
   private refreshWalkReasons: string[] | null = null;
+  private refreshBackgroundOnly?: boolean;
   private watching = false;
   // Sessions running in children owned by `extension.ts`, keyed by `runningKey`.
   private running = new Set<string>();
@@ -4792,6 +4797,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   dispose(): void {
+    if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
     this.fileAction?.abort();
     this.owedWalk = null;
     this.recordedReplies?.clear();
@@ -4904,7 +4910,7 @@ export class PanelProvider implements vscode.Disposable {
         // The provider stops waiting and stops the worker, which cancels the other requests. A save that still runs at the
         // bound keeps its thread until it answers or until CODEX_OPENINGS_LOCK_STALE_MS passes, and then the thread ends.
         // The next start reads again the rows that no save wrote.
-        this.progressiveWorker.stop();
+        this.progressiveWorker.stop('shutdown');
         const after = this.afterShutdownSave;
         this.afterShutdownSave = undefined;
         try {
@@ -4971,7 +4977,8 @@ export class PanelProvider implements vscode.Disposable {
     try {
       return await this.progressiveWorker.saveCodexOpenings(request);
     } finally {
-      if (!this.disposed && !this.anyVisible() && this.progressiveWorker.idle) this.progressiveWorker.stop();
+      if (!this.disposed && !this.anyVisible() && this.progressiveWorker.idle)
+        this.progressiveWorker.stop('openings-save');
     }
   }
 
@@ -5006,7 +5013,7 @@ export class PanelProvider implements vscode.Disposable {
     this.pendingResponsePosts?.clear();
     for (const turnId of this.pendingResponseOwners?.keys() ?? []) this.forgetPendingResponses(turnId);
     this.metadataRecoveryQueue = [];
-    this.progressiveWorker.stop();
+    this.progressiveWorker.stop('dispose');
     this.performanceCounters.dispose();
     this.readyHosts.clear();
     this.panelVisibility?.clear();
@@ -5109,8 +5116,8 @@ export class PanelProvider implements vscode.Disposable {
   // A poll walks the catalog only when no walk runs, and a directory the last walk enumerated moved or the backstop is due.
   // A moved `subagents` directory revalidates the session that owns it, and that refresh sends child discovery. A poll that
   // finds the quiet basis standing runs no refresh. A poll whose gate decides `reuse` requests nothing while a catalog
-  // refresh holds the slot. A discovery continuation and a holder overdue outside a walk still give way to that poll. Any
-  // other poll refreshes from the held catalog, which revalidates the selected session and redraws.
+  // refresh holds the slot. A holder overdue outside a walk still gives way to that poll. A discovery continuation gives
+  // way when no first-pass run holds the slot. Any other poll refreshes from the held catalog and revalidates the shown session.
   private async pollCatalog(): Promise<void> {
     // Each synchronous half of the poll, before and after its directory stats, is a host step.
     const poll = this.hostStep('pollCatalog:before', () => {
@@ -5188,8 +5195,7 @@ export class PanelProvider implements vscode.Disposable {
           !this.refreshOverdue
         ) {
           // A request queued behind the holder would keep it from recording its quiet basis, and would run one more
-          // refresh when it ends. The next poll that finds the slot idle checks that basis or refreshes. A holder overdue
-          // outside a walk still gives way to the poll, and a discovery continuation yields to it.
+          // refresh when it ends. The next poll that finds the slot idle checks that basis or refreshes.
           this.performanceCounters.recordWork('poll:refreshRunning');
         } else if (!this.quietPoll()) this.refreshFrom('poll', false, true);
       });
@@ -6271,6 +6277,7 @@ export class PanelProvider implements vscode.Disposable {
             this.refreshSelectedCatalogs();
           }
         } else {
+          if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
           this.stopPolling();
         }
       }),
@@ -6365,7 +6372,7 @@ export class PanelProvider implements vscode.Disposable {
           this.abandonCatalogRefresh();
           this.metadataRecoverySession = null;
           this.metadataRecoveryQueue = [];
-          this.progressiveWorker.stop();
+          this.progressiveWorker.stop('panel-close');
         }
       }),
     );
@@ -13483,27 +13490,32 @@ export class PanelProvider implements vscode.Disposable {
     metadataAfterRender: boolean,
     selectedOnly: boolean,
     walkReasons: string[] | null = null,
+    backgroundOnly?: boolean,
   ): Promise<void> {
     const previousReason = this.refreshReason;
     const previousPaths = this.targetedRefreshPaths;
     const previousWalkReasons = this.refreshWalkReasons;
+    const previousBackgroundOnly = this.refreshBackgroundOnly;
     this.refreshReason = reason;
     this.targetedRefreshPaths = changedPaths;
     this.refreshWalkReasons = walkReasons;
+    this.refreshBackgroundOnly = backgroundOnly;
     try {
       return this.refresh(force, reuseCatalog, metadataAfterRender, selectedOnly);
     } finally {
       this.refreshReason = previousReason;
       this.targetedRefreshPaths = previousPaths;
       this.refreshWalkReasons = previousWalkReasons;
+      this.refreshBackgroundOnly = previousBackgroundOnly;
     }
   }
 
   async refresh(force = false, reuseCatalog = false, metadataAfterRender = false, selectedOnly = false): Promise<void> {
     // Merge concurrent catalog refresh triggers into one pending request so active reads can finish.
     if (!selectedOnly && (this.refreshController || (this.codexPriming && !this.codexColdPass?.listing))) {
-      this.pendingRefresh = mergeRefreshRequests(
-        this.pendingRefresh,
+      const pending = this.pendingRefresh;
+      const merged = mergeRefreshRequests(
+        pending,
         {
           reason: this.refreshReason,
           force,
@@ -13514,8 +13526,32 @@ export class PanelProvider implements vscode.Disposable {
         },
         this.catalogWalkRunning ?? this.codexPriming,
       );
+      // The merged reason loses the requester names when they differ.
+      this.pendingRefresh = {
+        ...merged,
+        backgroundOnly:
+          !merged.force &&
+          (!pending || pending.backgroundOnly === true) &&
+          (this.refreshBackgroundOnly ??
+            this.refreshReason
+              ?.split('+')
+              .every(
+                (reason) =>
+                  reason === 'transcript' ||
+                  reason === 'enrichment' ||
+                  reason === 'poll' ||
+                  reason === 'activity-fallback' ||
+                  reason.startsWith('child:'),
+              )),
+      };
       this.performanceCounters.recordRefreshStage('coalesced');
-      if (this.refreshController && this.refreshController === this.discoveryContinuation)
+      if (this.discoveryRunTimer !== undefined && !this.pendingRefresh.backgroundOnly) this.endDiscoveryRun('request');
+      if (
+        this.refreshController &&
+        this.refreshController === this.discoveryContinuation &&
+        this.discoveryRunTimer === undefined &&
+        this.discoveryTimeYield !== this.discoveryContinuation
+      )
         this.progressiveWorker.yieldDiscovery();
       // A merge of different requesters runs as `coalesced`, so each waiting request also counts under its own name.
       this.performanceCounters.recordWork(`coalesced:${this.refreshReason}`);
@@ -13524,6 +13560,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       return;
     }
+    if (!selectedOnly && this.discoveryRunTimer !== undefined) this.endDiscoveryRun('request');
     const refreshStarted = performance.now();
     const previousSelection = this.previousSelection;
     const refreshReason = this.refreshReason;
@@ -15020,7 +15057,19 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceCounters.recordRefresh(refreshReason, performance.now() - refreshStarted);
       this.health?.observe('refresh', performance.now() - refreshStarted);
       // Run triggers retained during opening reads even when refresh ended before acquiring its controller.
-      if (owned || (primed && !this.refreshController)) {
+      if (
+        owned &&
+        refreshReason !== 'dispatch-discovery' &&
+        this.pendingRefresh?.backgroundOnly &&
+        this.dispatchDiscoveryPending &&
+        this.canStartDiscoveryRun() &&
+        this.startupFailureGeneration !== this.refreshGeneration &&
+        this.catalog &&
+        this.repositoryScopeReady &&
+        (!this.codexPriming || this.codexColdPass?.listing)
+      ) {
+        void this.continueDiscovery();
+      } else if (owned || (primed && !this.refreshController)) {
         this.runPendingRefresh();
         if (owned) this.scheduleDiscoveryContinuation();
       }
@@ -15624,6 +15673,35 @@ export class PanelProvider implements vscode.Disposable {
     } else this.progressiveWorker.endDiscoveryReplyGap?.();
   }
 
+  private canStartDiscoveryRun(): boolean {
+    return (
+      this.dispatchDiscoveryPending &&
+      !this.claudeChildrenDiscovered &&
+      this.authoritativeCatalog !== null &&
+      this.railPaintArrived &&
+      this.anyVisible()
+    );
+  }
+
+  private startDiscoveryRun(): void {
+    const FIRST_DISCOVERY_RUN_MS = 15_000;
+    this.performanceCounters.recordWork('discoveryRun');
+    this.discoveryRunTimer = setTimeout(() => {
+      this.endDiscoveryRun('time');
+      const continuation = this.discoveryContinuation;
+      if (continuation && this.refreshController === continuation && this.pendingRefresh) {
+        this.discoveryTimeYield = continuation;
+        this.progressiveWorker.yieldDiscovery();
+      }
+    }, FIRST_DISCOVERY_RUN_MS);
+  }
+
+  private endDiscoveryRun(cause: 'time' | 'request' | 'complete' | 'abort'): void {
+    clearTimeout(this.discoveryRunTimer);
+    this.discoveryRunTimer = undefined;
+    this.performanceCounters.recordWork(`discoveryRunEnd:${cause}`);
+  }
+
   // Sends the next discovery request from the held catalog and the previous reply's cursor, without a catalog refresh. The
   // continuation holds the catalog refresh slot, so a refresh requested meanwhile waits behind it. A catalog refresh follows only
   // when the reply completed discovery or changed the listed sessions, and it keeps the `dispatch-discovery` reason.
@@ -15650,6 +15728,8 @@ export class PanelProvider implements vscode.Disposable {
     const controller = new AbortController();
     this.claimCatalogRefresh(controller);
     this.discoveryContinuation = controller;
+    if (this.dispatchDiscoveryPending && this.discoveryRunTimer === undefined && this.canStartDiscoveryRun())
+      this.startDiscoveryRun();
     let refresh = false;
     // The entry of the continuation ends first in the `finally`, or when the host abandons the continuation and aborts its
     // controller.
@@ -15673,6 +15753,8 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       const discovered = await this.prepareClaudeChildren(generation, controller.signal, undefined, true);
+      if (!discovered && this.refreshController === controller && this.discoveryRunTimer !== undefined)
+        this.endDiscoveryRun('abort');
       // An incomplete reply lists the accepted sessions, and adds a session this panel started once its source qualifies.
       const accepted = new Set((this.authoritativeCatalog ?? []).map((session) => session.file));
       const listed = this.catalog?.sessions ?? [];
@@ -15684,6 +15766,7 @@ export class PanelProvider implements vscode.Disposable {
           listed.length !== accepted.size ||
           listed.some((session) => !accepted.has(session.file)));
     } catch (error) {
+      if (this.refreshController === controller && this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
       // A cancelled continuation's controller is aborted. A continuation kept across a scope change runs under an older
       // generation, so failSessionLoading ignores its failure.
       if (!controller.signal.aborted) {
@@ -15694,14 +15777,20 @@ export class PanelProvider implements vscode.Disposable {
       continuationEnded();
       const owned = this.releaseCatalogRefresh(controller);
       if (this.discoveryContinuation === controller) this.discoveryContinuation = null;
+      if (this.discoveryTimeYield === controller) this.discoveryTimeYield = undefined;
       this.keptContinuations?.delete(controller);
       this.performanceCounters.recordRefresh('discovery-continuation', performance.now() - started);
       if (owned && refresh) {
-        // The follow-up refresh runs before a waiting request. It accepts a complete reply before any further request, and it
-        // sends the next request itself after a reply that added a started session.
+        // Accept a complete reply or publish changed rows first. A waiting refresh then runs before another discovery run.
         this.dispatchFiguresHeld = false;
         this.dispatchFiguresRefreshedAt = this.dispatchSpendPending ? performance.now() : undefined;
         this.refreshFrom('dispatch-discovery', false, true);
+      } else if (
+        owned &&
+        this.discoveryRunTimer !== undefined &&
+        (!this.pendingRefresh || this.pendingRefresh.backgroundOnly)
+      ) {
+        void this.continueDiscovery();
       } else if (owned) {
         this.runPendingRefresh();
         this.scheduleDiscoveryContinuation();
@@ -15788,7 +15877,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (this.refreshController) {
-      this.abandonCatalogRefresh();
+      this.abandonCatalogRefresh(false, this.refreshOverdue ? 'deadline' : undefined);
       this.performanceCounters.recordRefreshStage('abandoned');
     }
     this.pendingRefresh = null;
@@ -15802,18 +15891,20 @@ export class PanelProvider implements vscode.Disposable {
       pending.metadataAfterRender,
       false,
       pending.walkReasons ?? null,
+      pending.backgroundOnly,
     );
   }
 
   // Cancel catalog refresh and pending triggers. Hiding a host stops polling without calling this cancellation path. A
   // repository scope change keeps a running discovery continuation. It still loses the refresh slot and generation, so its
   // reply changes no catalog. Every later cancellation except another scope change aborts it.
-  private abandonCatalogRefresh(keepContinuation = false): void {
+  private abandonCatalogRefresh(keepContinuation = false, reason?: 'deadline'): void {
+    if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
     this.refreshGeneration++;
     const holder = this.refreshController;
     if (keepContinuation && holder && holder === this.discoveryContinuation)
       (this.keptContinuations ??= new Set()).add(holder);
-    else holder?.abort();
+    else holder?.abort(reason);
     if (!keepContinuation) {
       for (const kept of this.keptContinuations ?? []) kept.abort();
       this.keptContinuations?.clear();
@@ -18157,7 +18248,9 @@ export class PanelProvider implements vscode.Disposable {
         walkEnded = resolve;
       }),
     };
-    if (this.pendingRefresh) this.pendingRefresh = mergeRefreshRequests(null, this.pendingRefresh, running);
+    const pending = this.pendingRefresh;
+    if (pending)
+      this.pendingRefresh = { ...mergeRefreshRequests(null, pending, running), backgroundOnly: pending.backgroundOnly };
     // The backstop clock starts when the walk starts, also after an earlier walk that never completed.
     // A supplied enumeration keeps the clock of the pass that walked the tree.
     if (!supplied) this.catalogWalkPendingAt = Date.now();
@@ -19313,6 +19406,7 @@ export class PanelProvider implements vscode.Disposable {
       if (this.dispatchedDiscoveryWaiting() !== discoveryWaiting) this.postDispatchedCostsIfMoved('childrenProgress');
       return this.authoritativeCatalog !== null || this.publishesWalkedRows();
     }
+    if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('complete');
     this.claudeChildReferences = progress.references;
     this.startupHistory?.stage('relationshipsComplete');
     this.dispatchDiscoveryPending = progress.continuation && progress.membershipSettled !== true;
@@ -23716,6 +23810,7 @@ export class PanelProvider implements vscode.Disposable {
             this.publishWindowState();
             this.releaseQueuedEditOffer(host);
             if (!this.anyVisible()) {
+              if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
               this.stopPolling();
             }
             host.webview.html = this.shell(host.webview);
