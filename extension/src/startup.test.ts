@@ -15872,6 +15872,18 @@ test('a start with only the machine-wide openings file lists before its cold pas
   await vi.waitFor(() => assert.ok(settled()));
 });
 
+test('a pass that restarts for new roots waits for the paint of the new list', async () => {
+  const { provider, release, seed } = warmStartHarness({}, ['abandonCatalogRefresh']);
+  seed('seeded');
+  await provider.refresh(true);
+  assert.ok(provider.codexColdPass, 'the pass finished before the roots changed');
+  provider.coldPassPaintLimitReached = true;
+  provider.abandonCatalogRefresh(true);
+  assert.ok(provider.codexColdReads, 'the canceled pass left no reads to run again');
+  assert.equal(provider.coldPassPaintLimitReached, false, 'the limit of the earlier list released the new pass');
+  release();
+});
+
 test('a cold start waits for its cold pass before it lists', async () => {
   const { provider, release, writeRollout, files, settled } = warmStartHarness();
   const only = writeRollout('only');
