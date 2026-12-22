@@ -1612,22 +1612,57 @@ test('receipt readers recheck early evidence after partial source reads', () => 
 
 test.each(
   (['claude', 'codex'] as const).flatMap((provider) =>
-    (['append', 'siblings', 'rewrite', 'rewrite-growth', 'shrink', 'replace', 'cwd', 'redirect'] as const).map(
-      (mode) => ({ provider, mode }),
-    ),
+    (
+      [
+        'append',
+        'touch',
+        'siblings',
+        'rewrite',
+        'rewrite-growth',
+        'shrink',
+        'drop-tail',
+        'replace',
+        'append-replace',
+        'append-rewrite',
+        'append-drop',
+        'cwd',
+        'redirect',
+      ] as const
+    ).flatMap((mode) => [false, true].map((growingTranscripts) => ({ provider, mode, growingTranscripts }))),
   ),
-)('receipt reader preserves $provider source evidence for $mode', ({ provider, mode }) => {
+)('receipt reader preserves $provider source evidence for $mode (growing $growingTranscripts)', (row) => {
+  const { provider, mode, growingTranscripts } = row;
   const current = relationshipFixture('codex', provider);
+  if (mode === 'drop-tail') fs.appendFileSync(current.file, 'tail');
   const sourceStat = fs.statSync(current.file, { bigint: true });
   const read = fs.readSync;
   let touched = false;
+  let reads = 0;
   vi.spyOn(fs, 'readSync').mockImplementation(((
     ...args: [number, NodeJS.ArrayBufferView, number, number, number | null]
   ) => {
     const count = Reflect.apply(read, fs, args) as number;
-    if (!touched && count > 0 && fs.fstatSync(args[0], { bigint: true }).ino === sourceStat.ino) {
+    if (args[4] !== 0 || count === 0 || fs.fstatSync(args[0], { bigint: true }).ino !== sourceStat.ino) return count;
+    // The file grows during each read before the last one. The replacement comes during the last, so no later read sees it.
+    reads++;
+    if (touched && mode === 'append-replace') {
+      if (reads < 4) fs.appendFileSync(current.file, 'appended');
+      else {
+        fs.renameSync(current.file, current.file + '.old');
+        fs.copyFileSync(current.file + '.old', current.file);
+      }
+    }
+    // The rewrite comes during the second read, which only growth starts.
+    if (touched && mode === 'append-rewrite') {
+      const fd = fs.openSync(current.file, 'r+');
+      fs.writeSync(fd, Buffer.from('!'), 0, 1, 0);
+      fs.closeSync(fd);
+    }
+    if (!touched) {
       touched = true;
-      if (mode === 'append') fs.appendFileSync(current.file, 'appended');
+      if (mode.startsWith('append')) fs.appendFileSync(current.file, 'appended');
+      if (mode === 'touch') fs.utimesSync(current.file, new Date(0), new Date(0));
+      if (mode === 'drop-tail') fs.truncateSync(current.file, current.opening.length);
       if (mode === 'siblings') {
         fs.writeFileSync(path.join(current.receipts.root, 'parallel.lock'), 'lock');
         fs.writeFileSync(path.join(current.receipts.root, current.launch.launchId, 'checkpoint.json'), '{}');
@@ -1650,6 +1685,14 @@ test.each(
     }
     return count;
   }) as typeof fs.readSync);
+  // The descriptor check sees the appended bytes, and the path check after it sees the first size again.
+  if (mode === 'append-drop') {
+    const lstat = fs.lstatSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementation((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (touched && String(file) === current.file) fs.truncateSync(current.file, Number(sourceStat.size));
+      return lstat(file, options);
+    });
+  }
   if (mode === 'cwd') {
     const realpath = fs.realpathSync.native;
     vi.spyOn(fs.realpathSync, 'native').mockImplementation((file) =>
@@ -1657,8 +1700,13 @@ test.each(
     );
   }
   syncBuiltinESMExports();
-  const references = drainRelationships(current.receipts.relationships(current.catalog), 11);
-  assert.equal(references.length, mode === 'siblings' ? 1 : 0, `${provider} ${mode}`);
+  const scope = { skip: () => false, growingTranscripts };
+  const references = drainRelationships(
+    current.receipts.relationships(current.catalog, undefined, undefined, true, scope),
+    11,
+  );
+  const linked = mode === 'siblings' || (growingTranscripts && (mode === 'append' || mode === 'touch'));
+  assert.equal(references.length, linked ? 1 : 0, `${provider} ${mode}`);
   if (mode !== 'cwd') assert.equal(touched, true);
   vi.restoreAllMocks();
   syncBuiltinESMExports();

@@ -1775,6 +1775,67 @@ test('an unreadable launch between unrelated sessions does not refuse a cooperat
   assert.equal((await sessionCostReportAsync(requester.file, options)).children.length, 1);
 });
 
+// A live child appends to its transcript while the report checks the launch. Only the opening check asks for exactly the
+// bytes of the opening, and the last startup file that opened names its launch.
+test.each(
+  (['claude', 'codex'] as const).flatMap((childAgent) =>
+    [1, 2].flatMap((claims) => [false, true].map((cooperative) => ({ childAgent, claims, cooperative }))),
+  ),
+)(
+  'a $childAgent child that writes during its launch check keeps $claims parent claims (cooperative $cooperative)',
+  async ({ childAgent, claims, cooperative }) => {
+    const fx = receiptDispatchFixture(directory(), 'claude', childAgent);
+    vi.stubEnv('ARC_HOME', fx.home);
+    const options = { roots: { projects: fx.projects, codexSessions: fx.codexSessions } };
+    // Two sessions that claim one child leave it billed to neither.
+    const launches = [fx.launch(), ...(claims > 1 ? [fx.launch(fx.grandchild, fx.child)] : [])];
+    const startup = path.join(fx.receipts.root, launches[0].launchId, 'startup.json');
+    const { bytes } = JSON.parse(fs.readFileSync(startup, 'utf8')) as { bytes: number };
+    const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+    const { openSync, readSync } = nativeFs;
+    let growing = '';
+    let checked = '';
+    let child = -1;
+    let appends = 0;
+    const open = vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (path.basename(String(file)) === 'startup.json') checked = path.basename(path.dirname(String(file)));
+      if (String(file) === fx.child.file) child = fd;
+      else if (fd === child) child = -1;
+      return fd;
+    });
+    const read = vi.spyOn(nativeFs, 'readSync').mockImplementation(((
+      ...args: [number, NodeJS.ArrayBufferView, number, number, number | null]
+    ) => {
+      const count = Reflect.apply(readSync, nativeFs, args) as number;
+      if (args[0] === child && checked === growing && args[3] === bytes && args[4] === 0) {
+        fs.appendFileSync(fx.child.file, '\n');
+        appends++;
+      }
+      return count;
+    }) as typeof fs.readSync);
+    syncBuiltinESMExports();
+    try {
+      for (const { launchId } of launches) {
+        growing = launchId;
+        appends = 0;
+        const report = cooperative
+          ? await sessionCostReportAsync(fx.parent.file, options)
+          : sessionCostReport(fx.parent.file, options);
+        assert.ok(appends > 0);
+        assert.deepEqual(
+          report.children.map((entry) => [entry.sessionId, entry.uncachedInputTokens]),
+          claims > 1 ? [] : [[fx.child.sessionId, 10000]],
+        );
+      }
+    } finally {
+      open.mockRestore();
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+  },
+);
+
 test('per-pass pricing applies a recorded response cost once across two bands', () => {
   const file = write(
     path.join(directory(), 'recorded.jsonl'),

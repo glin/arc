@@ -333,9 +333,11 @@ export function sameDispatchLaunchKey(one: DispatchLaunchKey | undefined, two: D
   );
 }
 // The launches that a receipt scan skips without a read. The iterator asks once for each launch directory, just before it
-// reads that launch.
+// reads that launch. With `growingTranscripts`, a dispatched transcript that grows during its opening check keeps its link
+// when further reads find the same opening. Without it, that launch gives no link and no refusal.
 export interface DispatchReceiptScope {
   skip(launchId: string): boolean;
+  growingTranscripts?: boolean;
 }
 // The sessions that the records of one launch name, before any check of those records. A launch that never links names none.
 // `unsaved` is true when a verification can run now and no saved one is newer than the records.
@@ -376,6 +378,8 @@ export interface DispatchStoreRevisions {
 export function joinedStoreRevision({ root, cache }: DispatchStoreRevisions): string | undefined {
   return root == null || cache == null ? undefined : `${root}\0${cache}`;
 }
+// The most reads that the opening check of a growing transcript takes.
+const GROWING_OPENING_READS = 4;
 // A write inside this margin of a stat can keep the directory's modification time on a filesystem with coarse times, so a
 // directory this young proves nothing about the next write.
 const STORE_REVISION_MARGIN_MS = 2_000;
@@ -393,6 +397,14 @@ function relationshipRevision(stat: fs.BigIntStats | null): string | null {
   return stat.isDirectory()
     ? `${stat.dev}:${stat.ino}:directory`
     : `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+// True when both revisions name one file and the later one is not smaller. An append gives such a pair. Its time can change
+// before its size, so an equal size also passes.
+function keptOrGrew(earlier: string | null | undefined, later: string | null): boolean {
+  const [from, to] = [earlier, later].map((revision) => revision?.split(':') ?? []);
+  return (
+    from.length === 5 && to.length === 5 && from[0] === to[0] && from[1] === to[1] && BigInt(to[2]) >= BigInt(from[2])
+  );
 }
 // The device, inode, size, modification time and change time of a dispatched transcript, in the form of the revision that
 // its opening check read, or null when the path holds nothing. A link or another failure to stat it never matches.
@@ -435,6 +447,10 @@ class RelationshipReader {
   keyed?: { cwd: string } | 'never';
   // True after a path check found no entry.
   missing = false;
+  // The transcript that can grow during its checks, and whether a check found it changed. The caller then reads its
+  // opening again.
+  growing?: string;
+  grew = false;
   readonly revisions = new Map<string, string | null>();
   readonly digests = new Map<string, string>();
   private readonly descriptors = new Set<number>();
@@ -467,6 +483,14 @@ class RelationshipReader {
       throw error;
     }
   }
+  private kept(file: string, earlier: string | null | undefined, later: string | null): boolean {
+    if (earlier === later) return true;
+    if (file !== this.growing || !keptOrGrew(earlier, later)) return false;
+    this.grew = true;
+    // The next check compares with the newest size, so a transcript that shrinks back fails.
+    this.revisions.set(file, later);
+    return true;
+  }
   *stat(file: string): RelationshipScan<fs.BigIntStats | null> {
     const stat = yield* this.operation('checks', () => {
       try {
@@ -478,7 +502,7 @@ class RelationshipReader {
     });
     if (stat?.isSymbolicLink()) throw new DispatchPathRedirected();
     const revision = relationshipRevision(stat);
-    if (this.revisions.has(file) && this.revisions.get(file) !== revision)
+    if (this.revisions.has(file) && !this.kept(file, this.revisions.get(file), revision))
       throw new Error('The dispatch relationship evidence changed.');
     this.revisions.set(file, revision);
     return stat;
@@ -523,7 +547,7 @@ class RelationshipReader {
       const length = prefix ? prefix.bytes : Number(stat.size);
       if (prefix && (`${stat.dev}:${stat.ino}` !== prefix.identity || stat.size < BigInt(length)))
         throw new Error('The original dispatch source changed.');
-      if (prefix && (stat.size !== before.size || stat.mtimeNs !== before.mtimeNs || stat.ctimeNs !== before.ctimeNs))
+      if (prefix && !this.kept(file, relationshipRevision(before), relationshipRevision(stat)))
         throw new Error('The dispatch relationship file changed during validation.');
       const chunks: Buffer[] = [];
       const digest = createHash('sha256');
@@ -542,14 +566,7 @@ class RelationshipReader {
         if (!prefix) chunks.push(bytes);
       }
       const after = yield* this.operation('checks', () => fs.fstatSync(fd, { bigint: true }));
-      if (
-        !after.isFile() ||
-        after.dev !== stat.dev ||
-        after.ino !== stat.ino ||
-        stat.size !== after.size ||
-        stat.mtimeNs !== after.mtimeNs ||
-        stat.ctimeNs !== after.ctimeNs
-      )
+      if (!after.isFile() || !this.kept(file, relationshipRevision(stat), relationshipRevision(after)))
         throw new Error('The dispatch relationship file changed during validation.');
       const sha256 = digest.digest('hex');
       if (prefix && sha256 !== prefix.sha256) throw new Error('The original dispatch source changed.');
@@ -810,10 +827,11 @@ export class DispatchReceipts {
     id: string,
     catalog: readonly SessionFile[] | (() => readonly SessionFile[]),
     signal?: AbortSignal,
+    growingTranscripts = false,
   ): RelationshipScan<ClaudeDispatchSessionReference | null> {
     const reader = new RelationshipReader(signal, this.platform);
     try {
-      const reference = yield* this.readRelationship(id, catalog, reader);
+      const reference = yield* this.readRelationship(id, catalog, reader, growingTranscripts);
       yield {
         ...reader.progress,
         launchId: id,
@@ -892,7 +910,7 @@ export class DispatchReceipts {
           yield { ...emptyRelationshipStep(), launchId: entry.name, skipped: true };
           continue;
         }
-        yield* this.relationship(entry.name, catalog, signal);
+        yield* this.relationship(entry.name, catalog, signal, scope?.growingTranscripts);
       }
       if (root) {
         for (const [id, names] of listed) root.names.set(id, names.sort().join('\0'));
@@ -957,6 +975,7 @@ export class DispatchReceipts {
     id: string,
     catalog: readonly SessionFile[] | (() => readonly SessionFile[]),
     reader: RelationshipReader,
+    growingTranscripts: boolean,
   ): RelationshipScan<ClaudeDispatchSessionReference | null> {
     validId(id);
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
@@ -1112,8 +1131,14 @@ export class DispatchReceipts {
       if (retained !== verification) return null;
     }
     reader.stop = 'opening';
-    yield* reader.read(startup.file, startup);
-    yield* reader.recheck();
+    if (growingTranscripts) reader.growing = startup.file;
+    // An append keeps the opening and a rewrite does not, so a transcript that changed during one read gets another. The
+    // last read accepts a change without another read, so a transcript that never rests still links.
+    for (let reads = 0; reads < GROWING_OPENING_READS && (!reads || reader.grew); reads++) {
+      reader.grew = false;
+      yield* reader.read(startup.file, startup);
+      yield* reader.recheck();
+    }
     const current = lookup();
     if (
       reader.signal?.aborted ||

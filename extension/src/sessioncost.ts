@@ -3081,7 +3081,7 @@ function* sessionSourceSteps(
       launch.unsaved = false;
       return false;
     };
-    const steps = receiptStore.relationships(scoped, signal, undefined, true, { skip });
+    const steps = receiptStore.relationships(scoped, signal, undefined, true, { skip, growingTranscripts: true });
     try {
       for (;;) {
         signal?.throwIfAborted();
