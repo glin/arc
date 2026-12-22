@@ -1018,8 +1018,12 @@ fs.writeFileSync(process.argv.at(-1), 'fixture VSIX');`,
     'tar',
   ];
   const utilityPaths = bash('for utility in "$@"; do command -v "$utility" || exit 1; done', ...utilities).split('\n');
+  const quoted = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  // An rm on PATH may run the next rm on PATH. With the fixture's folders first, that is this wrapper again.
+  const hostSearchPath = bash('printf %s "$PATH"');
   for (const [index, name] of utilities.entries()) {
-    const command = `#!${absoluteBash()}\nexec '${utilityPaths[index].replaceAll("'", "'\\''")}' "$@"\n`;
+    const search = name === 'rm' ? `PATH=${quoted(hostSearchPath)} ` : '';
+    const command = `#!${absoluteBash()}\n${search}exec ${quoted(utilityPaths[index])} "$@"\n`;
     fs.writeFileSync(path.join(hostBin, name), command, { mode: 0o755 });
     fs.copyFileSync(path.join(hostBin, name), path.join(bin, name));
   }
