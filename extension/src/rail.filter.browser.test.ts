@@ -4,7 +4,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Locator, Page } from 'playwright-core';
-import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { browserOrNone, LINE_END, SETTLED } from '../test/browser.ts';
 import { FIXTURE_CLOCK, pageHtml, themed } from './panelfixture.ts';
 import { CARD_ACTIONS } from './turncard.ts';
 import { RAIL_MIN_WIDTH } from './view/rail.ts';
@@ -1653,7 +1653,7 @@ test(
         activeWords,
         'the box did not show the words the press wrote',
       );
-      await page.locator('.railfilter').press('End');
+      await page.locator('.railfilter').press(LINE_END);
       await page.keyboard.type(' label:composer');
       await leaveBox();
       assert.deepEqual(

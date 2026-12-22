@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { browserOrNone } from '../test/browser.ts';
+import { browserOrNone, LINE_END, MENU_KEY } from '../test/browser.ts';
 import { tempDir } from './temproot.ts';
 import { demoPayload } from '../scripts/readme-fixture.ts';
 import type { SessionStatChip } from './turncard';
@@ -401,7 +401,7 @@ describe('read-only web demo', () => {
         expect(await reachable('#usagepop')).toBe(true);
         await page.keyboard.press('Escape');
         await page.locator('#list .sessionrow .session').first().focus();
-        await page.keyboard.press('Shift+F10');
+        await page.keyboard.press(MENU_KEY);
         await page.locator('.demo-menu').waitFor();
         expect(await reachable('.demo-menu')).toBe(true);
         await page.keyboard.press('Escape');
@@ -734,6 +734,8 @@ describe('read-only web demo', () => {
         });
         if (width === 1280) {
           const endpoints = await summary.evaluate((response) => {
+            // A press inside a selection drags the selected text, so the drag below starts with none.
+            window.getSelection()!.removeAllRanges();
             const text = response.querySelector('p')!.firstChild!;
             const range = document.createRange();
             range.setStart(text, 0);
@@ -836,7 +838,7 @@ describe('read-only web demo', () => {
           });
         const headingText = await heading.textContent();
         await heading.focus();
-        await heading.press('Shift+F10');
+        await heading.press(MENU_KEY);
         await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add a comment' }).press('Enter');
         await area.waitFor({ state: 'visible' });
         expect(await heading.locator('.csel').count()).toBeGreaterThan(1);
@@ -859,10 +861,17 @@ describe('read-only web demo', () => {
         ).toEqual([]);
         const row = page.locator('#list .turn .agentrow', { hasText: 'Find earlier unread fixes' }).first();
         // The row starts just above the prompt box, so its open comment list has no room below for the edit box.
-        await row.evaluate((node) => {
-          const prompt = document.querySelector('#composer')!.getBoundingClientRect();
-          window.scrollBy(0, node.getBoundingClientRect().top - prompt.top + 30);
-        });
+        // A scroll event closes an open comment list, so the event of this scroll must arrive before the list opens.
+        await row.evaluate(
+          (node) =>
+            new Promise<void>((resolve) => {
+              const prompt = document.querySelector('#composer')!.getBoundingClientRect();
+              const before = window.scrollY;
+              window.addEventListener('scroll', () => resolve(), { once: true });
+              window.scrollBy(0, node.getBoundingClientRect().top - prompt.top + 30);
+              if (window.scrollY === before) resolve();
+            }),
+        );
         await select(row);
         await page.locator('.quotefloat').waitFor({ state: 'visible' });
         await page.keyboard.press('c');
@@ -1016,7 +1025,7 @@ describe('read-only web demo', () => {
       await prompt.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(0, 0));
       await prompt.press('ArrowUp');
       expect(await prompt.inputValue()).toBe(draft);
-      await prompt.press('End');
+      await prompt.press(LINE_END);
       await prompt.press('Shift+Enter');
       expect(await prompt.inputValue()).toBe(draft + '\n');
       await prompt.press(undo);
@@ -1314,11 +1323,11 @@ describe('read-only web demo', () => {
     expect(await menu.getByRole('menuitem').allTextContents()).toContain('Edit labels…');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
-    // Shift+F10 on a focused heading opens the menu with its first entry focused. The arrows move
+    // The menu key on a focused heading opens the menu with its first entry focused. The arrows move
     // through the entries, and Escape closes the menu and returns focus to the heading.
     const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
     await page.locator('#list .sessionrow .session').first().focus();
-    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press(MENU_KEY);
     await menu.waitFor();
     const titles = await menu.getByRole('menuitem').allTextContents();
     expect(await focused()).toBe(titles[0]);

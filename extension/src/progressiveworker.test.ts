@@ -4032,12 +4032,16 @@ function fileComparisonRule(platform: NodeJS.Platform) {
 }
 // The same path with each separator of the host replaced by the other separator.
 const otherSeparators = (file: string) => (file.includes('\\') ? file.replace(/\\/g, '/') : file.replace(/\//g, '\\'));
+// The same path with only its last separator replaced. On macOS and Linux a path without slashes is one name, and one name
+// can pass the 255 byte limit of a file name.
+const otherLastSeparator = (file: string) =>
+  file.replace(/[\\/](?=[^\\/]*$)/, (separator) => (separator === '/' ? '\\' : '/'));
 
-// Under the POSIX rule a backslash is a name character. So a row whose path has the other separators names another file, and
+// Under the POSIX rule a backslash is a name character. So a row whose path has another last separator names another file, and
 // the read stops at the file comparison. The catalog then names the startup file itself.
-test('a launch that stopped at the file comparison under the POSIX rule links after only the separators of its row change', async () => {
+test('a launch that stopped at the file comparison under the POSIX rule links after only a separator of its row changes', async () => {
   const { fx, worker, host, absent, grown, stops } = await unlinkedLaunchHarness(
-    (absent) => [{ ...absent, file: otherSeparators(absent.file) }],
+    (absent) => [{ ...absent, file: otherLastSeparator(absent.file) }],
     { transform: fileComparisonRule('linux') },
   );
   try {
@@ -11035,6 +11039,9 @@ test('large partial Codex records keep bounded cursors across parents and a work
 
 test('Claude child discovery runs in the worker and reuses unchanged transcript reads', async () => {
   const directory = tempDir('panel-progressive-claude-discovery-');
+  // A folder outside any Git checkout, so repository identity reads no file that the observer counts.
+  const repository = path.join(directory, 'repo');
+  fs.mkdirSync(repository);
   const parents = Array.from({ length: 6 }, (_unused, parentIndex) => {
     const sessionId = `parent-${parentIndex}`;
     const file = path.join(directory, `${sessionId}.jsonl`);
@@ -11062,7 +11069,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
       fs.mkdirSync(childDirectory, { recursive: true });
       fs.writeFileSync(
         path.join(childDirectory, `agent-${childId}.jsonl`),
-        `${JSON.stringify({ type: 'user', cwd: 'C:/repo' })}\n`,
+        `${JSON.stringify({ type: 'user', cwd: repository })}\n`,
       );
     }
     fs.writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
@@ -11085,7 +11092,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
       { observedReads, observedParentReads, observedChildReads }); return observedPost.call(this,message); };` + source;
   const worker = new ProgressiveWorker(observedSource);
   try {
-    const request = { kind: 'claude-children' as const, parents, repositoryRoots: ['C:/repo'] };
+    const request = { kind: 'claude-children' as const, parents, repositoryRoots: [repository] };
     const first = await completeDiscovery(worker, request, 1, new AbortController().signal);
     assert.ok(first?.value.kind === 'claude-children');
     assert.equal(first.value.children.length, 24);
@@ -11142,7 +11149,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
         .join('\n') + '\n',
     );
     const appendedChild = path.join(directory, appendedParent.sessionId, 'subagents', `agent-${appendedChildId}.jsonl`);
-    fs.writeFileSync(appendedChild, `${JSON.stringify({ type: 'user', cwd: 'C:/repo' })}\n`);
+    fs.writeFileSync(appendedChild, `${JSON.stringify({ type: 'user', cwd: repository })}\n`);
     const appendedStat = revisionOf(fs.statSync(appendedParent.file, { bigint: true }));
     parents[1] = { ...appendedParent, mtimeMs: appendedStat.mtimeMs, size: appendedStat.size };
     const changedWorker = new ProgressiveWorker(observedSource);

@@ -26,18 +26,24 @@ export function isCompressedRolloutName(name: string): boolean {
 }
 
 const zstd: {
-  createZstdDecompress?: (options?: { chunkSize?: number; params?: Record<number, number> }) => Transform;
-  constants: typeof zlib.constants & { ZSTD_d_windowLogMax?: number };
+  createZstdDecompress?: (options?: {
+    chunkSize?: number;
+    finishFlush?: number;
+    params?: Record<number, number>;
+  }) => Transform;
+  constants: typeof zlib.constants & { ZSTD_d_windowLogMax?: number; ZSTD_e_flush?: number };
 } = zlib;
 
 // The zstd decoder of this Node.js, or null when Node.js has none. `windowLog` bounds the decoder window, so a frame
-// that needs a larger window fails to decode.
+// that needs a larger window fails to decode. Without `finishFlush`, Node 26 fails with Z_BUF_ERROR on a stream cut off
+// inside a frame, where older versions end without an error.
 export function createZstdDecoder(windowLog?: number): Transform | null {
   if (!zstd.createZstdDecompress) return null;
   const param = zstd.constants.ZSTD_d_windowLogMax;
+  const options = { chunkSize: READ_CHUNK, finishFlush: zstd.constants.ZSTD_e_flush };
   return windowLog === undefined || param === undefined
-    ? zstd.createZstdDecompress({ chunkSize: READ_CHUNK })
-    : zstd.createZstdDecompress({ chunkSize: READ_CHUNK, params: { [param]: windowLog } });
+    ? zstd.createZstdDecompress(options)
+    : zstd.createZstdDecompress({ ...options, params: { [param]: windowLog } });
 }
 
 let compressedDecodeAnnounce: (() => Promise<void>) | null = null;
@@ -60,8 +66,9 @@ export function compressedRolloutsReadable(): boolean {
   return typeof zstd.createZstdDecompress === 'function';
 }
 
-// Read the frame and block headers of a zstd stream without decoding it. The Node decoder ends without an error on a
-// stream cut off inside a frame, so a decode is complete only when the stream ends on a frame boundary.
+// Read the frame and block headers of a zstd stream without decoding it. The decoder of `createZstdDecoder` ends
+// without an error on a stream cut off inside a frame, so a decode is complete only when the stream ends on a frame
+// boundary.
 export function zstdFrames() {
   const ZSTD_MAGIC = 0xfd2fb528;
   const SKIPPABLE_MAGIC = 0x184d2a50;

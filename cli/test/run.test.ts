@@ -5111,6 +5111,67 @@ test('standalone process identity reads the current native lifetime', { tags: ['
   assert.deepEqual(await standaloneProcessIdentity(process.pid), first);
 });
 
+test.runIf(process.platform === 'darwin')(
+  'standalone process identity on macOS keeps a long executable path that holds spaces in every locale',
+  { tags: ['subprocess'] },
+  async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-process-identity-'));
+    const executable = path.join(home, 'a folder with spaces', 'node');
+    fs.mkdirSync(path.dirname(executable));
+    fs.symlinkSync(process.execPath, executable);
+    const child = spawn(executable, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    try {
+      // The start date of ps has another length or order in each of these locales.
+      for (const locale of ['C', 'de_DE.UTF-8', 'en_GB.UTF-8', 'fr_FR.UTF-8', 'ko_KR.UTF-8']) {
+        vi.stubEnv('LC_ALL', locale);
+        const identity = await standaloneProcessIdentity(Number(child.pid));
+        assert.equal(identity?.command, executable, locale);
+        assert.equal(identity?.commandLine, `${executable} -e process.stdin.resume()`, locale);
+        assert.match(identity.startedAt, /^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4}$/, locale);
+      }
+    } finally {
+      child.stdin.end();
+      await once(child, 'close');
+    }
+  },
+);
+
+test('standalone process identity on macOS needs two reads of one process that agree', async () => {
+  const start = 'Tue Dec 22 15:51:51 2026';
+  const long = '/opt/a folder/bin/node';
+  const read = async (first: string, second: string) => {
+    const execute = nativeRegistry();
+    execute.mockReset();
+    execute.mockReturnValueOnce(registryReply(`${first}\n`)).mockReturnValueOnce(registryReply(`${second}\n`));
+    return standaloneProcessIdentity(4321);
+  };
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+  try {
+    assert.deepEqual(await read(`${start}     ${long}`, `${start}     /opt/a folder/bi ${long} run.js`), {
+      startedAt: start,
+      command: long,
+      commandLine: `${long} run.js`,
+    });
+    // A short name fills its column or is padded to it.
+    for (const column of ['node', 'node            '])
+      assert.deepEqual(await read(`${start}     node`, `${start}     ${column} node run.js`), {
+        startedAt: start,
+        command: 'node',
+        commandLine: 'node run.js',
+      });
+    // The process started another program between the reads.
+    assert.equal(await read(`${start}     /bin/sh`, `${start}     ${long.slice(0, 16)} ${long} run.js`), null);
+    // Another process took the number between the reads.
+    assert.equal(await read(`${start}     node`, 'Tue Dec 22 15:51:52 2026     node node run.js'), null);
+    // The date is longer than 24 characters.
+    const german = 'Di. 22 Dez. 15:51:51 2026    node';
+    assert.equal(await read(german, `${german} node run.js`), null);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+});
+
 test('empty recovery overlaps the original start without occupying its monitor', { tags: ['subprocess'] }, async () => {
   const { receipts, launch, release, started } = workerFixture();
   fs.writeFileSync(release, 'finish');

@@ -1844,8 +1844,9 @@ test(
         `review-the-change ×2, ${RECORDED_SKILL_PATH}`,
       );
 
-      // Control-click requests opening the skill beside the current editor.
-      await opens.nth(0).click({ modifiers: ['Control'] });
+      // Control-click, or Command-click on macOS, requests opening the skill beside the current editor. On macOS, Control-click
+      // opens the context menu.
+      await opens.nth(0).click({ modifiers: ['ControlOrMeta'] });
       await page.evaluate(SETTLED);
       assert.deepEqual(await page.evaluate(`window.__posted.filter((m) => m.type === 'openSkill').at(-1)`), {
         type: 'openSkill',

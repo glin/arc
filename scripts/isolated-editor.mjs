@@ -340,7 +340,8 @@ export async function packageProbe(repository, layout, probeExtension) {
     layout.root,
     path.basename(fs.mkdtempSync(path.toNamespacedPath(path.join(layout.root, 'probe-source-')))),
   );
-  fs.cpSync(source, staged, { recursive: true, errorOnExist: true, force: false });
+  // The staged folder is new and empty. On Node 26, errorOnExist rejects a target folder that exists.
+  fs.cpSync(source, staged, { recursive: true });
   delete manifest.scripts;
   fs.writeFileSync(path.join(staged, 'package.json'), JSON.stringify(manifest, null, 2));
   const candidate = path.join(layout.root, `probe-${randomUUID()}.vsix`);

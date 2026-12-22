@@ -710,7 +710,9 @@ check();`,
       done
       kill -TERM "$$"
       kill -HUP "$$"
-      kill -TERM "$BASHPID"
+      # Bash 3.2 has no BASHPID. At subshell level 0, $$ names the shell that waits for the child.
+      [ "$BASH_SUBSHELL" -eq 0 ] || return 98
+      kill -TERM "$$"
       [ -f "$REPO/extension/dist/setup.cjs" ] || return 98
       echo released > "$ARC_TEST_ROOT/hook-release"
     fi
@@ -985,7 +987,12 @@ function fixtureTemplate() {
     pluginManifest,
     JSON.stringify({ ...JSON.parse(fs.readFileSync(pluginManifest)), version: '0.1.0' }),
   );
-  fs.copyFileSync(path.join(__dirname, '..', 'install.sh'), path.join(source, 'install.sh'));
+  // The installer also looks for app bundles in /Applications. Its copy looks in the fixture, so no run reaches an editor of this machine.
+  const installer = fs.readFileSync(path.join(__dirname, '..', 'install.sh'), 'utf8');
+  const isolated = installer.replaceAll('|/Applications/', '|$ARC_TEST_ROOT/system/Applications/');
+  assert.notEqual(isolated, installer);
+  assert.doesNotMatch(isolated, /(?<!\$HOME|\$ARC_TEST_ROOT\/system)\/Applications/);
+  fs.writeFileSync(path.join(source, 'install.sh'), isolated, { mode: 0o755 });
   fs.writeFileSync(path.join(source, 'extension', 'package.json'), '{"version":"0.0.9"}');
   fs.writeFileSync(path.join(source, 'extension', 'package-lock.json'), '{}');
   fs.writeFileSync(

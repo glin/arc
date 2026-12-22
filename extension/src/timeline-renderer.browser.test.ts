@@ -221,7 +221,7 @@ test('response citations retain literal destinations through mouse, keyboard and
     const context = JSON.parse((await link.getAttribute('data-vscode-context')) || '{}');
     assert.deepEqual(context.destination, { kind: 'fileCitation', path: file });
     await page.evaluate('window.__posted.length=0');
-    await link.click({ modifiers: ['Control'] });
+    await link.click({ modifiers: ['ControlOrMeta'] });
     await link.focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(
@@ -3342,7 +3342,9 @@ test('updated summary content owns one safe action path and one comment paint', 
     await page.locator(`[data-key=${JSON.stringify(card.key)}] a[data-link]`).click();
     assert.deepEqual(await page.evaluate(`window.__posted`), [{ type: 'openLink', href: 'second.txt', beside: false }]);
     await page.evaluate(`window.__posted.length = 0`);
-    await page.locator(`[data-key=${JSON.stringify(card.key)}] a[data-link] span`).click({ modifiers: ['Control'] });
+    await page
+      .locator(`[data-key=${JSON.stringify(card.key)}] a[data-link] span`)
+      .click({ modifiers: ['ControlOrMeta'] });
     await page.locator(`[data-key=${JSON.stringify(card.key)}] button[data-visualization] span`).click();
     await page.locator(`[data-key=${JSON.stringify(card.key)}] button[data-image] span`).click();
     await page.locator(`[data-key=${JSON.stringify(card.key)}] button.copy`).click();
@@ -4107,8 +4109,8 @@ test('file, diff, and commit controls post one keyed action with editor modifier
     assert.equal(await fileControl.getAttribute('aria-label'), file.label);
     assert.equal(await fileControl.getAttribute('title'), file.shownPath);
     assert.match((await fileControl.locator('.nums').textContent()) || '', /\+\d+ −\d+/);
-    await fileControl.click({ modifiers: ['Control'] });
-    await pop.locator(`[data-control=${JSON.stringify(`diff:${card.key}`)}]`).click({ modifiers: ['Control'] });
+    await fileControl.click({ modifiers: ['ControlOrMeta'] });
+    await pop.locator(`[data-control=${JSON.stringify(`diff:${card.key}`)}]`).click({ modifiers: ['ControlOrMeta'] });
     await page.keyboard.press('Escape');
     await pop.waitFor({ state: 'hidden' });
     await chip('commits').click();

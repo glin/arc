@@ -32,10 +32,34 @@ function bashExecutable() {
   return 'bash';
 }
 
+// The installer also looks for app bundles in /Applications. Its copy looks under ARC_TEST_APPLICATIONS instead, so no case
+// reaches an editor of this machine.
+function isolatedInstaller() {
+  const source = fs.readFileSync(installer, 'utf8');
+  const isolated = source.replaceAll('|/Applications/', '|$ARC_TEST_APPLICATIONS/');
+  assert.notEqual(isolated, source);
+  assert.doesNotMatch(isolated, /(?<!\$HOME)\/Applications/);
+  return isolated;
+}
+
+// A Linux package can put a real editor in /usr/bin, so a Unix run finds only these commands and the fixture editors.
+// Git Bash keeps its own /usr/bin, which holds no editor.
+const UTILITIES = ['bash', 'basename', 'curl', 'dirname', 'mktemp', 'readlink', 'rm', 'sha256sum', 'shasum', 'wc'];
+function utilityPath(directory) {
+  if (process.platform === 'win32') return '/mingw64/bin:/usr/bin:/bin';
+  const utilities = path.join(directory, 'utilities');
+  fs.mkdirSync(utilities);
+  for (const name of UTILITIES) {
+    const found = ['/usr/bin', '/bin'].map((folder) => path.join(folder, name)).find((file) => fs.existsSync(file));
+    if (found) fs.symlinkSync(found, path.join(utilities, name));
+  }
+  return utilities;
+}
+
 async function fixture(checksum, editors, selection = '', explicit = false, configure = () => ({})) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-release-test-'));
   const standalone = path.join(directory, 'install-release.sh');
-  fs.copyFileSync(installer, standalone);
+  fs.writeFileSync(standalone, isolatedInstaller());
   const commands = path.join(directory, 'commands');
   fs.mkdirSync(commands);
   const installed = path.join(directory, 'installed.txt');
@@ -44,6 +68,7 @@ async function fixture(checksum, editors, selection = '', explicit = false, conf
     fs.writeFileSync(file, '#!/usr/bin/env bash\nprintf "%s\\n" "$0 $*" >> "$ARC_INSTALL_LOG"\n');
     fs.chmodSync(file, 0o755);
   }
+  fs.mkdirSync(path.join(directory, 'home'));
   const extraEnv = configure({ directory, commands, installed });
   const server = http.createServer((request, response) => {
     const name = request.url?.split('/').pop();
@@ -56,17 +81,21 @@ async function fixture(checksum, editors, selection = '', explicit = false, conf
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    const command = 'PATH="$1:/mingw64/bin:/usr/bin:/bin"; shift; bash "$@"';
-    const args = ['-c', command, 'bash', bashPath(commands), bashPath(standalone), '0.1.0'];
+    const command = 'PATH="$1:$2"; shift 2; bash "$@"';
+    const args = ['-c', command, 'bash', bashPath(commands), utilityPath(directory), bashPath(standalone), '0.1.0'];
     if (explicit) args.push(bashPath(path.join(commands, editors[0])));
     const child = spawn(bashExecutable(), args, {
       env: {
         ...process.env,
         ARC_RELEASE_BASE_URL: `http://127.0.0.1:${server.address().port}`,
         ARC_INSTALL_LOG: bashPath(installed),
+        ARC_TEST_APPLICATIONS: bashPath(path.join(directory, 'system', 'Applications')),
+        HOME: bashPath(path.join(directory, 'home')),
         ...extraEnv,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
+      // The installer reads /dev/tty. A detached Unix child has no controlling terminal, so no case waits for a person.
+      detached: process.platform !== 'win32',
     });
     child.stdin.end(selection);
     let stdout = '';

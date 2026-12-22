@@ -78,9 +78,9 @@ export default async function setup(): Promise<() => void> {
   try {
     const saved = new Map(MOVED.map((name) => [name, process.env[name]]));
     const machineTemp = process.env[MACHINE_TEMP] || os.tmpdir();
-    // macOS reaches its temporary directory through a link, and Arc does not write saved data through a
-    // linked folder or file. The JavaScript realpath resolves the link and keeps Windows short names, which
-    // the native one expands.
+    // macOS reaches its temporary directory through a link, and the workspace cache store refuses a linked
+    // folder or file. The JavaScript realpath resolves the link and keeps Windows short names, which the
+    // native one expands.
     fs.mkdirSync(machineTemp, { recursive: true });
     const runs = path.join(fs.realpathSync(machineTemp), RUNS);
     fs.mkdirSync(runs, { recursive: true });

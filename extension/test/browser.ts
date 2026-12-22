@@ -2,6 +2,13 @@ import { afterAll } from 'vitest';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { FIXTURE_CLOCK } from '../src/panelfixture.ts';
 
+// The keys that move the caret to the ends of a line. On macOS Home and End scroll the page, and Command with an arrow moves
+// the caret.
+export const LINE_START = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+export const LINE_END = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
+// The key that opens the context menu of the focused control. On macOS, Chromium opens none for Shift+F10.
+export const MENU_KEY = process.platform === 'darwin' ? 'ContextMenu' : 'Shift+F10';
+
 // Advances two animation frames. Poll separately for the state produced by native browser events.
 export const SETTLED = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))';
 

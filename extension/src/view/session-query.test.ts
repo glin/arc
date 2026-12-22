@@ -194,6 +194,7 @@ test('removing a term leaves every other word in place, spelled as the reader wr
   assert.equal(written(0), 'session:x OR session:y is:running -is:archived -is:agentrun cost:>5');
   assert.equal(written(1), 'label:"a b" is:running -is:archived -is:agentrun cost:>5');
   assert.equal(written(2), 'label:"a b" session:x OR session:y cost:>5');
+  assert.equal(railQueryTerms(query, TERM_WORDS)[2].name, 'Running');
   assert.equal(written(3), 'label:"a b" session:x OR session:y is:running -is:archived -is:agentrun');
 });
 

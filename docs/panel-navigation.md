@@ -97,7 +97,7 @@ In local desktop windows, file rows and local response links offer Reveal in Fil
 
 ### Session details
 
-Headings open the same native menu through right-click, `Shift+F10`, or the always-visible three-dots button. Session list cards use right-click or `Shift+F10`. The button supplies a route for Mac readers without that chord.
+Headings open the same native menu through right-click, `Shift+F10`, or the always-visible three-dots button. Session list cards use right-click or `Shift+F10`. The button gives Mac readers the heading menu without that chord.
 
 Show session details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
 
