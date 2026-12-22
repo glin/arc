@@ -16,7 +16,7 @@ import {
   bindBackgroundLaunch,
   backgroundCommand,
   runBackgroundManagement,
-  attachInput,
+  terminalInput,
   StandaloneFrames,
   registryStep,
   observeProcess,
@@ -4387,13 +4387,45 @@ test('attended Codex uses interactive argv and its positional prompt through the
     await runSupervisor(launch.launchId, true, receipts);
     const call = vi.mocked(childProcess.spawn).mock.calls.at(-1)!;
     assert.deepEqual(call[1], [...parsed.options.args, text]);
-    assert.equal((call[2] as { stdio: string }).stdio, 'inherit');
+    assert.deepEqual((call[2] as { stdio: unknown }).stdio, ['inherit', 'inherit', 'inherit']);
     assert.equal(receipts.observation(launch.launchId)?.exitCode, 7);
     assert.equal(receipts.observation(launch.launchId)?.sessionId, null);
     assert.equal(receipts.latest(launch.launchId)?.outcome, 'unknown');
     assert.equal(receipts.latest(launch.launchId)?.report, null);
     await assert.rejects(runSupervisor(launch.launchId, true, receipts), /already started/);
   }
+});
+
+test('attended Codex on Windows reads the console when the editor executable lost its terminal input', async () => {
+  const { home, args, prompt } = fixture();
+  const parsed = parseRun([...args, '--attach'], { CODEX_BIN: process.execPath, CODEX_HOME: home });
+  const receipts = new DispatchReceipts(home);
+  const text = fs.readFileSync(prompt, 'utf8');
+  const launch = admit(receipts, parsed.options, { prompt: text, policy: parsed.policy, completion: 'manual' });
+  vi.spyOn(process, 'stdout', 'get').mockReturnValue({ isTTY: true } as typeof process.stdout);
+  vi.spyOn(process, 'stdin', 'get').mockReturnValue({ isTTY: false } as typeof process.stdin);
+  const console = fs.openSync(prompt, 'r');
+  const open = fs.openSync;
+  vi.spyOn(fs, 'openSync').mockImplementation((file, ...rest) =>
+    file === '\\\\.\\CONIN$' ? console : open(file, ...rest),
+  );
+  const child = new ChildProcess();
+  vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+    queueMicrotask(() => child.emit('close', 0, null));
+    return child;
+  });
+  await superviseStandalone(
+    receipts,
+    launch.launchId,
+    false,
+    undefined,
+    { platform: 'win32', now: () => Date.now(), identity: () => null, yield: async () => {} } as never,
+    undefined,
+    true,
+  );
+  const call = vi.mocked(childProcess.spawn).mock.calls.at(-1)!;
+  assert.deepEqual((call[2] as { stdio: unknown }).stdio, [console, 'inherit', 'inherit']);
+  assert.throws(() => fs.fstatSync(console), /EBADF/, 'the console input stayed open');
 });
 
 test('attended Codex refuses explicit output paths before reserving or launching', async () => {
@@ -6287,39 +6319,33 @@ test(
   },
 );
 
-test('attach reads the Windows console when the editor executable lost its terminal input', () => {
+test('the Windows console supplies the terminal input that the editor executable lost', () => {
   const opened: string[][] = [];
   const open = (...args: string[]) => {
     opened.push(args);
     return 7;
   };
-  for (const platform of ['win32', 'darwin', 'linux'] as const)
-    assert.equal(attachInput(platform, { input: true, output: true }, open), 'inherit');
+  for (const platform of ['win32', 'darwin', 'linux'] as const) {
+    assert.equal(terminalInput(platform, { input: true, output: true }, open), 'inherit');
+    assert.equal(terminalInput(platform, { input: false, output: false }, open), undefined);
+  }
+  for (const platform of ['darwin', 'linux'] as const)
+    assert.equal(terminalInput(platform, { input: false, output: true }, open), undefined);
   assert.deepEqual(opened, []);
-  assert.equal(attachInput('win32', { input: false, output: true }, open), 7);
+  assert.equal(terminalInput('win32', { input: false, output: true }, open), 7);
   assert.deepEqual(opened, [['\\\\.\\CONIN$', 'r+']]);
+  const missing = () => {
+    throw new Error('ENOENT');
+  };
+  assert.equal(terminalInput('win32', { input: false, output: true }, missing), undefined);
 });
 
 test('attach refuses without a terminal and starts no Claude process', { tags: ['subprocess'] }, async () => {
-  const open = () => 7;
-  const closed = () => {
-    throw new Error('ENOENT');
-  };
-  const refusal = /Attach needs a terminal/;
-  assert.throws(() => attachInput('win32', { input: false, output: false }, open), refusal);
-  assert.throws(() => attachInput('win32', { input: false, output: true }, closed), refusal);
-  for (const platform of ['darwin', 'linux'] as const)
-    assert.throws(() => attachInput(platform, { input: false, output: true }, open), refusal);
-
   const { receipts, launch, calls } = backgroundFixture();
   await superviseStandalone(receipts, launch.launchId, false);
   const before = readJsonLines(calls).length;
-  await assert.rejects(
-    runBackgroundManagement('attach', [launch.launchId], receipts, () =>
-      attachInput('win32', { input: false, output: false }, open),
-    ),
-    refusal,
-  );
+  vi.spyOn(process, 'stdout', 'get').mockReturnValue({ isTTY: false } as typeof process.stdout);
+  await assert.rejects(runBackgroundManagement('attach', [launch.launchId], receipts), /Attach needs a terminal/);
   assert.equal(readJsonLines(calls).length, before);
 });
 

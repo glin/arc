@@ -627,24 +627,28 @@ function requireBackgroundContext(options: StandaloneOptions | undefined): void 
     throw new Error('The original Claude configuration is unavailable. Saved reports remain readable.');
 }
 
-// The input that an attached session reads. On Windows, the editor executable that runs this CLI as Node keeps its terminal
-// output and loses its terminal input, so the console supplies the input. Without a terminal, Claude ends at once with exit code 0.
-export function attachInput(
+// The input for a provider that draws in this terminal, or undefined without a terminal. On Windows, the editor executable that
+// runs this CLI as Node keeps its terminal output and loses its terminal input, so the console supplies the input.
+export function terminalInput(
   platform = process.platform,
   terminal = { input: process.stdin.isTTY, output: process.stdout.isTTY },
   open: (file: string, flags: string) => number = fs.openSync,
-): 'inherit' | number {
-  if (terminal.output) {
-    if (terminal.input) return 'inherit';
-    if (platform === 'win32') {
-      try {
-        return open('\\\\.\\CONIN$', 'r+');
-      } catch {
-        // No console holds this process.
-      }
-    }
+): 'inherit' | number | undefined {
+  if (!terminal.output) return undefined;
+  if (terminal.input) return 'inherit';
+  if (platform !== 'win32') return undefined;
+  try {
+    return open('\\\\.\\CONIN$', 'r+');
+  } catch {
+    return undefined;
   }
-  throw new Error('Attach needs a terminal. Run this command in a terminal window.');
+}
+
+// Without a terminal, Claude ends an attach at once with exit code 0.
+function attachInput(): 'inherit' | number {
+  const input = terminalInput();
+  if (input === undefined) throw new Error('Attach needs a terminal. Run this command in a terminal window.');
+  return input;
 }
 
 export async function runBackgroundManagement(
@@ -2479,12 +2483,14 @@ export async function superviseStandalone(
       if (retained) throw new Error('This standalone launch already started. No worker was restarted.');
       receipts.observation(id, observation);
       if (attended && options.provider === 'codex') {
+        // Without a terminal, Codex reports the missing terminal itself.
+        const stdin = terminalInput(runtime.platform) ?? 'inherit';
         try {
           const worker = spawn(options.command, [...options.args, prompt], {
             cwd: options.cwd,
             env: standaloneEnvironment(options),
             windowsHide: true,
-            stdio: 'inherit',
+            stdio: [stdin, 'inherit', 'inherit'],
           });
           observation.monitor = 'observing';
           receipts.observation(id, observation);
@@ -2499,6 +2505,8 @@ export async function superviseStandalone(
         } catch {
           observation.monitor = 'unavailable';
           observation.reason = 'The attended provider did not start.';
+        } finally {
+          if (typeof stdin === 'number') fs.closeSync(stdin);
         }
         receipts.observation(id, observation);
         await publishOutcome(
