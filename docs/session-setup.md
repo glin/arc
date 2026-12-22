@@ -4,7 +4,7 @@
 
 ## Starting the first session
 
-New session appears below the empty timeline message when discovery lists no sessions for the workspace and Arc finishes reading saved setups. Compressed Codex rollouts that Arc has not read do not delay the action. The action follows New's setup rules. Routine refreshes keep the action while the same scope remains empty. A session discovered during refresh removes the action and closes its menu, even while the list keeps its previous rows. Workspace or repository scope changes also remove the action and close its menu. With no reusable setup, the menu focuses Agent so the reader can choose Claude or Codex and review the defaults. Creating the draft opens and focuses the Prompt box. Send starts the session.
+New session appears below the empty timeline message while Arc lists no sessions for the workspace. The action waits until Arc finishes reading saved setups. It does not wait for session discovery to finish. The scan of dispatched sessions and compressed Codex rollouts that Arc has not read do not delay it. A failed discovery keeps the action. The action follows New's setup rules. Routine refreshes keep the action while the same scope remains empty. A session that a refresh lists removes the action and closes its menu. Workspace or repository scope changes also remove the action and close its menu. With no reusable setup, the menu focuses Agent so the reader can choose Claude or Codex and review the defaults. Creating the draft opens and focuses the Prompt box. Send starts the session.
 
 Opening Servers can start a provisional Claude child without creating a transcript or durable session record.
 

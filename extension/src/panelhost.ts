@@ -13680,7 +13680,6 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (this.catalog && !selectedOnly) this.catalog = { ...this.catalog, sessions: all };
       }
-      if (!selectedOnly && all.length) this.clearEmptyCatalog();
       if (selectedOnly) {
         const admission = new Set(all.map((session) => session.file));
         const admits = (session: SessionFile): boolean =>
@@ -13768,7 +13767,6 @@ export class PanelProvider implements vscode.Disposable {
           if (this.repositoryScopeReady) this.trackPanelAgentRunCandidates(relisted);
           all = await this.prepareHumanPrompts(relisted, true, controller.signal, humanPromptWork, generation);
           if (controller.signal.aborted || generation !== this.refreshGeneration) return;
-          if (all.length) this.clearEmptyCatalog();
           if (this.catalog) this.catalog = { ...this.catalog, sessions: all };
           reuseCatalog = false;
         }
@@ -13966,17 +13964,9 @@ export class PanelProvider implements vscode.Disposable {
               this.postDispatchedCostsIfMoved('refreshDiscovery');
           }
         }
-        // The loading line can finish before discovery proves the admitted membership.
-        if (
-          all.length ||
-          reply?.files.size ||
-          this.enumeratedAmbiguousIds?.size ||
-          (this.membershipCoverageGap && this.membershipCoverageGap !== 'pendingSet')
-        ) {
-          this.clearEmptyCatalog();
-        } else if (settledPanelReply) {
-          this.emptyCatalogScope = catalogScope;
-        }
+        // The timeline offers New session while it shows an empty list. The offer proves no absence, so it waits for no scan.
+        if (all.length) this.clearEmptyCatalog();
+        else this.emptyCatalogScope = catalogScope;
         if (!this.codexListingSeeded) this.discoveryComplete = undefined;
         this.publishSessionQueryContext();
       }
@@ -18810,6 +18800,7 @@ export class PanelProvider implements vscode.Disposable {
           sequence: (this.startupProgressSequence = (this.startupProgressSequence ?? 0) + 1),
           completed,
           known,
+          ...this.firstProjectStamp(),
         }).catch(() => {});
         return true;
       }
@@ -18963,6 +18954,7 @@ export class PanelProvider implements vscode.Disposable {
             sequence: (this.startupProgressSequence = (this.startupProgressSequence ?? 0) + 1),
             completed,
             known,
+            ...this.firstProjectStamp(),
             ...(failed ? { failed: true } : {}),
           }).catch(() => {});
         }
@@ -19051,8 +19043,16 @@ export class PanelProvider implements vscode.Disposable {
       this.discoveryComplete = undefined;
       this.checkpointDerivedCache();
       // Published rows stay the accepted ones while discovery continues. Before a first accepted catalog, the
-      // walked rows stay held, so the refresh that sends the next continuation reuses them instead of walking again.
-      if (this.catalog) {
+      // walked rows stay held, so the refresh that sends the next continuation reuses them instead of walking again. An empty
+      // accepted list takes the walked rows at once, as a first catalog without saved links does.
+      if (this.catalog && this.authoritativeCatalog?.length === 0) {
+        this.catalog = {
+          ...this.catalog,
+          sessions: this.withHeldCompressedRows(
+            this.catalog.sessions.filter((session) => session.childTranscript !== true),
+          ),
+        };
+      } else if (this.catalog) {
         const accepted = this.authoritativeCatalog;
         // A session this panel started joins the accepted rows once its own source qualifies, so its name and recorded
         // responses replace the temporary ones without waiting for unrelated discovery.
@@ -19295,7 +19295,6 @@ export class PanelProvider implements vscode.Disposable {
   private publishesWalkedRows(): boolean {
     if (!this.catalog || !this.cachedLinksOffered || this.cachedLinks) return false;
     const rows = this.catalog.sessions.filter((session) => session.childTranscript !== true);
-    if (!rows.length) return false;
     this.catalog = { ...this.catalog, sessions: rows };
     return true;
   }
@@ -20301,36 +20300,31 @@ export class PanelProvider implements vscode.Disposable {
   ) {
     const failed = this.startupFailureGeneration === generation;
     const complete = !failed && blocker === null;
-    const firstProject = complete ? this.firstProject() : undefined;
     return {
       generation,
       complete,
-      ...(firstProject === undefined ? {} : { firstProject }),
+      ...this.firstProjectStamp(),
       ...(failed ? { failed: true } : {}),
     };
   }
 
+  // The epoch of the New session action under the empty timeline message, while the published list is empty and Arc has read the
+  // saved setups. A pending or failed discovery keeps the action, because a new draft needs no result of it.
   private firstProject(): number | undefined {
-    if (
-      this.authoritativeCatalog?.length !== 0 ||
-      !this.emptyCatalogScope ||
-      !this.repositoryScopeReady ||
-      this.startupFailureGeneration === this.refreshGeneration ||
-      !this.setupOwner ||
-      this.setupOwner.startsWith('loading:')
-    ) {
-      return undefined;
-    }
-    const scope = this.emptyCatalogScope;
-    if (
-      scope === this.completeCatalogScope &&
-      scope === this.authoritativeCatalogScope &&
-      scope === JSON.stringify(this.repositoryScopeRoots) &&
-      this.folders().length > 0
-    ) {
-      return this.firstProjectEpoch;
-    }
-    return undefined;
+    const offered =
+      this.authoritativeCatalog?.length === 0 &&
+      this.repositoryScopeReady &&
+      this.emptyCatalogScope === this.authoritativeCatalogScope &&
+      this.emptyCatalogScope === JSON.stringify(this.repositoryScopeRoots) &&
+      !!this.setupOwner &&
+      !this.setupOwner.startsWith('loading:') &&
+      this.folders().length > 0;
+    return offered ? this.firstProjectEpoch : undefined;
+  }
+
+  private firstProjectStamp(): { firstProject?: number } {
+    const firstProject = this.firstProject();
+    return firstProject === undefined ? {} : { firstProject };
   }
 
   private invalidateFirstProject(): void {
@@ -20351,8 +20345,21 @@ export class PanelProvider implements vscode.Disposable {
   private sessionLoadingBlocker(generation: number): SessionLoadingBlocker | null {
     if (this.startupFailureGeneration === generation) return { reason: 'failure' };
     if (this.authoritativeCatalog === null) return { reason: 'catalog missing' };
-    if (this.completeCatalogScope !== JSON.stringify(this.repositoryScopeRoots)) return { reason: 'discovery pending' };
+    if (this.completeCatalogScope !== JSON.stringify(this.repositoryScopeRoots) && !this.walkedNoTranscripts())
+      return { reason: 'discovery pending' };
     return null;
+  }
+
+  // Whether the published list is empty and a walk of both stores found no transcript under the current roots. The rest of
+  // discovery only links transcripts that the walk found, so it can add no row to this list.
+  private walkedNoTranscripts(): boolean {
+    return (
+      this.authoritativeCatalog?.length === 0 &&
+      this.authoritativeCatalogScope === JSON.stringify(this.repositoryScopeRoots) &&
+      this.walkedCatalog?.scope === this.authoritativeCatalogScope &&
+      !this.codexListingSeeded &&
+      !this.claudeParents?.length
+    );
   }
 
   // Logs a failed session read once per file and kind, and forgets the failure when that kind of read succeeds. The session keeps its
@@ -20489,9 +20496,12 @@ export class PanelProvider implements vscode.Disposable {
   private failSessionLoading(generation: number, signal: AbortSignal): void {
     if (signal.aborted || generation !== this.refreshGeneration) return;
     this.startupFailureGeneration = generation;
-    this.invalidateFirstProject();
     // A work failure decides the state alone, so this walks no sessions.
-    this.sendSessionLoading({ generation, complete: false, failed: true }, 'failure', () => ({ reason: 'failure' }));
+    this.sendSessionLoading(
+      { generation, complete: false, ...this.firstProjectStamp(), failed: true },
+      'failure',
+      () => ({ reason: 'failure' }),
+    );
   }
 
   // Use accepted agent-specific names, then carried cache names, then an ID placeholder.

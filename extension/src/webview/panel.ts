@@ -763,12 +763,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       ? `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`
       : 'Reading sessions…';
   }
-  function firstProjectIn(stamp: Omit<PanelStartup, 'complete'> & { complete?: boolean }) {
-    const epoch = stamp.firstProject;
-    if (stamp.complete && !stamp.failed && typeof epoch === 'number' && epoch > invalidatedFirstProject) {
-      return epoch;
-    }
-    return undefined;
+  function firstProjectIn({ firstProject: epoch }: { firstProject?: number }) {
+    return typeof epoch === 'number' && epoch > invalidatedFirstProject ? epoch : undefined;
   }
   function redrawFirstProject() {
     if (latest && latest.showing === null && !latest.cards.length) {

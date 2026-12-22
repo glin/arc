@@ -158,13 +158,12 @@ test('setup actions preserve displayed project ownership across parsing', () => 
 test('startup progress accepts known-source counters and rejects invalid totals', () => {
   const message = { type: 'startupProgress', generation: 1, epoch: 'accepted', sequence: 2, completed: 3, known: 4 };
   assert.deepEqual(parseHostToPanel(message), message);
-  for (const terminal of [{ complete: true }, { failed: true }, { complete: true, firstProject: 1 }])
-    assert.deepEqual(parseHostToPanel({ ...message, ...terminal }), { ...message, ...terminal });
+  for (const added of [{ complete: true }, { failed: true }, { complete: true, firstProject: 1 }, { firstProject: 1 }])
+    assert.deepEqual(parseHostToPanel({ ...message, ...added }), { ...message, ...added });
   for (const changed of [
     { complete: 'true' },
     { failed: 1 },
-    { firstProject: 1 },
-    { complete: true, firstProject: 0 },
+    { firstProject: 0 },
     { completed: 5 },
     { completed: -1 },
     { sequence: 1.5 },

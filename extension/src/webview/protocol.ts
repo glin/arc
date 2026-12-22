@@ -812,8 +812,7 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return (m.complete === undefined || typeof m.complete === 'boolean') &&
         (m.failed === undefined || typeof m.failed === 'boolean') &&
         (m.held === undefined || typeof m.held === 'boolean') &&
-        (m.firstProject === undefined ||
-          (positiveInteger(m.firstProject) && m.complete === true && m.failed !== true)) &&
+        (m.firstProject === undefined || positiveInteger(m.firstProject)) &&
         Number.isSafeInteger(m.generation) &&
         Number.isSafeInteger(m.sequence) &&
         isString(m.epoch) &&

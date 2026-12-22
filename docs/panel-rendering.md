@@ -52,7 +52,7 @@ Before workspace catalog publication, selection supplies only selected-session d
 
 The loading line shows discovery for the session list. The timeline shows loading for the selected session's newest turns. The line never shows read failures. Reading names, metadata, turn starts, or recovery data does not keep it visible. Neither do loading Project cost data or running agents.
 
-The session list finishes loading when Arc publishes a catalog from a complete discovery reply for the current repository scope roots. The follow-up pass for a complete reply never delays this. If Arc receives a reply without publishing a catalog, the reply can establish completion at the next publication for the same roots. To do so, the reply must cover every listed session. Unanswered sessions keep loading and trigger another discovery pass.
+The session list finishes loading when Arc publishes a catalog from a complete discovery reply for the current repository scope roots. An empty list also finishes when Arc walks the transcripts of both agents and finds none under those roots. A listing from saved openings is no such walk. The follow-up pass for a complete reply never delays this. If Arc receives a reply without publishing a catalog, the reply can establish completion at the next publication for the same roots. To do so, the reply must cover every listed session. Unanswered sessions keep loading and trigger another discovery pass.
 
 Reusing a catalog after incomplete discovery retains its prior completion. Scope changes clear completion, so returning roots require another complete reply. A row awaiting its name shows a short ID and can move when its name arrives.
 
@@ -60,7 +60,7 @@ Arc keeps the information it already has when a metadata, turn-start, enrichment
 
 Only a discovery or catalog refresh failure marks the work as failed. That failure hides the loading line for the current generation. If the first render has yet to arrive, the failure also clears the placeholder. All later statuses in that generation stay failed. Before the first completion, the next refresh generation can show loading again.
 
-Render and progress messages share a refresh generation. After the panel marks loading complete, newer complete or failed progress in that generation can still update New session availability. Progress uses the generation string as its lifecycle epoch. Discovery checkpoints use independent epochs.
+Render and progress messages share a refresh generation. Pending, complete and failed messages all carry New session availability. After the panel marks loading complete, newer complete or failed progress in that generation can still update it. Progress uses the generation string as its lifecycle epoch. Discovery checkpoints use independent epochs.
 
 ### Source counts
 

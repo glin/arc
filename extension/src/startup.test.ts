@@ -6414,6 +6414,8 @@ function completeDiscoveryHarness(
     'recordLoadingFailures',
     'sessionLoadingState',
     'firstProject',
+    'firstProjectStamp',
+    'walkedNoTranscripts',
     'sessionLoadingBlocker',
     'publishesWalkedRows',
     'postSessionLoading',
@@ -34767,7 +34769,7 @@ test('exhausted metadata sources settle the session list without a failure', asy
   }
 });
 
-test('only fully admitted and settled empty workspace membership offers New session', async () => {
+test('New session stays on offer while the list is empty, whatever discovery still owes', async () => {
   const { provider, healthy, catalog, discovery } = exhaustedLoadingHarness([], { scopeInside: isInside });
   const complete = { status: 'complete', files: [], uncertain: [] };
   const accept = Object.getPrototypeOf(provider).acceptSessionCoverage.bind(provider);
@@ -34778,54 +34780,35 @@ test('only fully admitted and settled empty workspace membership offers New sess
     provider.enumeratedMembers = new Set(rows.map(sessionCoverageMember));
     return accept(rows, scope);
   };
-  provider.setupOwner = 'project:1';
   provider.claudeParents = [];
   catalog([]);
   const refresh = async () => {
     await provider.refresh(true);
     return provider.messages.at(-1).startup;
   };
+  provider.setupOwner = 'loading:1';
+  assert.equal((await refresh()).firstProject, undefined, 'New session opened before the saved setups loaded');
 
-  let stamp = await refresh();
-  assert.equal(stamp.complete, true, 'the display pass did not finish');
-  assert.equal(provider.membershipCoverage.status, 'incomplete');
-  assert.equal(stamp.firstProject, undefined, 'no admitted rows hid an admission gap');
-
-  admissionComplete = true;
-  discovery.continuation = true;
-  provider.dispatchDiscoveryPending = true;
-  stamp = await refresh();
-  assert.equal(stamp.complete, true, 'the display pass did not finish before its continuation');
-  assert.equal(stamp.firstProject, undefined, 'unsettled discovery offered New session');
-
-  discovery.continuation = false;
-  const confirmed = (await refresh()).firstProject;
-  assert.equal(typeof confirmed, 'number', 'settled empty membership did not offer New session');
-
+  provider.setupOwner = 'project:1';
+  const offered = (await refresh()).firstProject;
+  assert.equal(typeof offered, 'number', 'an undecided rollout of another project withheld New session');
   discovery.pending = true;
   provider.dispatchDiscoveryPending = true;
-  assert.equal((await refresh()).firstProject, confirmed, 'an unchanged empty catalog lost its proof during a refresh');
-
-  const signal = new AbortController().signal;
-  provider.failSessionLoading(provider.refreshGeneration, signal);
-  assert.equal(provider.posts.at(-1).firstProject, undefined, 'a failed refresh offered New session');
+  assert.equal((await refresh()).firstProject, offered, 'a pending reply withdrew New session');
+  provider.failSessionLoading(provider.refreshGeneration, new AbortController().signal);
+  assert.equal(provider.posts.at(-1).failed, true);
+  assert.equal(provider.posts.at(-1).firstProject, offered, 'a failed discovery withdrew New session');
 
   discovery.pending = false;
   catalog([healthy]);
   provider.hidden = [healthy.sessionId];
   assert.equal((await refresh()).firstProject, undefined, 'a hidden session made the project appear empty');
-  catalog([]);
-  admissionComplete = false;
-  assert.equal(
-    (await refresh()).firstProject,
-    undefined,
-    'incomplete membership reused proof after a positive catalog',
-  );
-
+  // A listed row stays until a complete walk proves that it is gone.
   admissionComplete = true;
   provider.dispatchDiscoveryPending = true;
+  catalog([]);
   let replacement = (await refresh()).firstProject;
-  assert.ok(replacement > confirmed, 'fresh proof reused an invalidated action');
+  assert.ok(replacement > offered, 'an emptied list reused a withdrawn action');
 
   provider.selectionWorks = new Map();
   provider.cancelProjectSpendHydration = () => {};
@@ -34845,8 +34828,49 @@ test('only fully admitted and settled empty workspace membership offers New sess
   }
 });
 
+test.each([
+  ['a new project', (fixture: any) => Object.assign(fixture, { saved: undefined })],
+  ['a project opened before', (fixture: any) => Object.assign(fixture.saved, { references: [], children: [] })],
+] as const)('%s with no sessions offers New session before the dispatch scan ends', async (_name, saved) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, claude, claudeWalk, codexWalk, requests, now } = cachedLinksHarness((fixture: any): void => {
+      fixture.census = [];
+      saved(fixture);
+      // The scan of a large dispatch store answers with partial replies for as long as it runs.
+      fixture.reply = partialLinksReply;
+    });
+    vi.setSystemTime(now);
+    claudeWalk.length = 0;
+    codexWalk.length = 0;
+    provider.showing = null;
+    provider.setupOwner = 'project:1';
+    await provider.refresh(true);
+    const { startup, sessions } = provider.messages.at(-1);
+    assert.deepEqual(sessions, []);
+    assert.equal(typeof startup.firstProject, 'number', 'the empty message stood without New session');
+    assert.equal(startup.complete, true, 'the list kept reading sessions after a walk that found none');
+    assert.equal(provider.dispatchDiscoveryPending, true, 'the scan ended before the check');
+    assert.equal(provider.completeCatalogScope, undefined, 'the empty list counted as a complete discovery reply');
+
+    // A session that starts elsewhere joins the empty list at the next partial reply and takes the action away.
+    claudeWalk.push(claude);
+    await provider.refresh(true);
+    assert.ok(requests.length, 'the scan never ran');
+    assert.deepEqual(
+      provider.authoritativeCatalog.map((session: SessionFile) => session.sessionId),
+      [claude.sessionId],
+      'the new session waited for the scan',
+    );
+    assert.equal(provider.messages.at(-1).startup.firstProject, undefined, 'New session stood beside a listed session');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 test('New session opens beside unread compressed rollouts until an external session arrives', async () => {
-  const { provider, healthy, catalog, discovery } = exhaustedLoadingHarness(
+  const { provider, healthy, catalog, discovery, settled } = exhaustedLoadingHarness(
     ['prepareHumanPrompts', 'newSession', 'noteCompressedRollouts'],
     { scopeInside: isInside, humanPromptScanSteps, promptScanLists },
   );
@@ -34890,26 +34914,22 @@ test('New session opens beside unread compressed rollouts until an external sess
       '\n',
   );
   Object.assign(healthy, { file, cwd: 'project', ...fileRevisionOf(fs.statSync(file, { bigint: true })) });
+  provider.titles.set(file, settled(healthy));
   provider.claudeParents = [healthy];
   catalog([healthy]);
   discovery.pending = true;
   provider.dispatchDiscoveryPending = true;
-  let beforeReply: { admitted: SessionFile[]; message: unknown; accepted: boolean; launches: number } | undefined;
-  discovery.before = () => {
-    beforeReply = {
-      admitted: provider.catalog.sessions,
-      message: provider.posts.at(-1),
-      accepted: provider.newSession({ kind: 'custom' }, host, activation),
-      launches: launches.length,
-    };
-  };
   await provider.refresh(true);
-  assert.ok(beforeReply, 'the relationship scan did not start');
-  assert.deepEqual(beforeReply.admitted, [healthy], 'prompt admission skipped the external session');
-  assert.deepEqual(beforeReply.message, { type: 'firstProjectInvalidated', epoch: firstProject });
-  assert.equal(beforeReply.accepted, false);
-  assert.equal(beforeReply.launches, 1, 'Create draft from the old menu reached setup resolution');
-  assert.deepEqual(provider.catalog.sessions, [], 'the partial reply released unaccepted rows');
+  assert.deepEqual(provider.catalog.sessions, [healthy], 'the partial reply held back the external session');
+  assert.ok(
+    provider.posts.some(
+      (message: { type: string; epoch: number }) =>
+        message.type === 'firstProjectInvalidated' && message.epoch === firstProject,
+    ),
+    'the external session left the old menu open',
+  );
+  assert.equal(provider.newSession({ kind: 'custom' }, host, activation), false);
+  assert.equal(launches.length, 1, 'Create draft from the old menu reached setup resolution');
   assert.equal(provider.messages.at(-1).startup.firstProject, undefined);
 });
 

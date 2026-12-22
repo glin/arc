@@ -1747,18 +1747,16 @@ test(
         }
 
         if (!rowCount) {
-          assert.equal(await entry.count(), 0, 'an unfinished empty catalog offers New session');
-          await post({
-            type: 'startupProgress',
-            generation: 1,
-            epoch: '1',
-            sequence: 1,
-            completed: 0,
-            known: 0,
-            complete: true,
-            firstProject: 1,
-          });
+          assert.equal(await entry.count(), 0, 'New session opened without an offer from the host');
+          const offer = { type: 'startupProgress', generation: 1, epoch: '1', completed: 0, known: 0, firstProject: 1 };
+          await post({ ...offer, sequence: 1 });
           await entry.waitFor({ timeout: 3000 });
+          assert.equal(
+            await page.getByText('Reading sessions…', { exact: true }).first().isVisible(),
+            true,
+            'the offer ended the loading line of a pending list',
+          );
+          await post({ ...offer, sequence: 2, complete: true });
           assert.equal(await entry.evaluate((node) => node.tabIndex), 0, 'the action has no Tab stop');
           await entry.focus();
           payload.startup = { generation: 2, complete: true, firstProject: 1 };
