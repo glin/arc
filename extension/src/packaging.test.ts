@@ -281,6 +281,7 @@ test('the extension package contains exactly the intended files', () => {
       'icons/README.md',
       'icons/agent-dark.svg',
       'icons/agent-light.svg',
+      'licenses/pierre-highlights.txt',
       'dist/build-identity.json',
       'dist/extension.js',
       'dist/cli.cjs',

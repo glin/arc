@@ -80,6 +80,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `paneldevelopment.ts` | Validates the loopback development origin and component updates, then builds production or development panel HTML and CSP | no |
 | `paneltext.ts` | Replaces named panel tokens with values prepared by tested modules | no |
 | `payload.ts` | Shapes the render, selection, and session list messages, retains row projections against per-session inputs, keeps the clock of row wording and cache-mark instants, and weighs messages by field, session list row, and repeated long string | no |
+| `codehighlight.ts` | Fence names, tokenizer setup, code color classes, diff line classes, fence and message limits, and the highlighted code cache. It is the only importer of `@pierre/highlights` | no |
 | `richtext.ts` | Safe block and noninteractive inline Markdown, named response session anchors, literal file citations, validated disclosure structure, host-only content references, local picture rules, and fallback text | no |
 | `uris.ts` | Read-only URI schemes used by diff editors | yes |
 | `externalopen.ts` | Binary-document eligibility for external opening, executable and text exclusions, and bounded regular-file sampling | no |

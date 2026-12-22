@@ -14,6 +14,7 @@ const expectedFiles = [
   '[Content_Types].xml',
   'extension.vsixmanifest',
   'extension/LICENSE.txt',
+  'extension/licenses/pierre-highlights.txt',
   'extension/icons/LICENSE',
   'extension/icons/README.md',
   'extension/icons/agent-dark.svg',

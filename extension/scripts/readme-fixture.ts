@@ -2091,20 +2091,22 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
         }
         return {
           ...card,
-          summaryHtml: renderRichMarkdown(item.summary),
+          summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
           saidMessages: card.saidMessages.map((message) => ({
             ...message,
             summaryHtml: renderRichMarkdown(message.text),
           })),
           activity: card.activity.map((row) =>
-            row.kind === 'message' ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
+            row.kind === 'message'
+              ? { ...row, summaryHtml: renderRichMarkdown(row.text!, undefined, false, 'highlighted') }
+              : row,
           ),
         };
       }),
       ...(DEMO_COMPACTIONS[selected] ?? []).map((item) => ({
         ...toCompactionCard(item, CAPTURE_TIME),
         sessionTitle: DEMO_TURNS[selected][0].sessionTitle,
-        summaryHtml: renderRichMarkdown(item.summary),
+        summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
       })),
     ].sort((a, b) => ('startedAt' in b ? b.startedAt : b.at) - ('startedAt' in a ? a.startedAt : a.at)),
     sessions: rows.map((row) => ({
@@ -2319,11 +2321,11 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
   return {
     type: 'render',
     cards: [
-      { ...card, summaryHtml: renderRichMarkdown(selected.summary) },
+      { ...card, summaryHtml: renderRichMarkdown(selected.summary, undefined, false, 'highlighted') },
       ...(scene === 'cache-expiry'
         ? expiryHistory.slice(1).map((item) => ({
             ...toCard(item, true, CAPTURE_TIME, [], null, false, new Set(), [], null, DEMO_MODEL_LABELS),
-            summaryHtml: renderRichMarkdown(item.summary),
+            summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
           }))
         : []),
     ],

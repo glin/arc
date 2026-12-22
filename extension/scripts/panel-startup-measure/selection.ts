@@ -665,9 +665,9 @@ export function instrumentResponse(tree: string): void {
   );
   patch(
     'panelhost.ts',
-    '      summaryHtml: renderRichMarkdown(turn.summary),',
+    "      summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),",
     `      summaryHtml: (() => { selectionTrace('response-prepare-start',{session:turn.sessionId,summary:turn.summary});
-      const html = renderRichMarkdown(turn.summary); selectionTrace('response-prepare-end',{session:turn.sessionId,summary:turn.summary,html}); return html; })(),`,
+      const html = renderRichMarkdown(turn.summary, undefined, false, 'highlighted'); selectionTrace('response-prepare-end',{session:turn.sessionId,summary:turn.summary,html}); return html; })(),`,
   );
   patch(
     'webview/panel.ts',

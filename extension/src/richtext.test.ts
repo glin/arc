@@ -1000,3 +1000,53 @@ test('a link to a picture is opened by the viewer and not by the text editor', (
     assert.equal(linkTargetIsImage(target), false, `${target} was sent to the picture viewer`);
   }
 });
+
+test('fenced code is highlighted only on request, and one failing fence keeps the rest of the message', async () => {
+  // The registration belongs to a module instance of its own, so no other case sees it.
+  vi.resetModules();
+  const { registerFenceHighlighter, renderRichMarkdown } = await import('./richtext.ts');
+  const { createCodeHighlighter } = await import('./codehighlight.ts');
+  const source =
+    '**before**\n\n```ts\nfail\n```\n\n<details><summary>More</summary>\n\n```ts\nrun\n```\n\n</details>\n\n```text\nrun\n```';
+  const plain = renderRichMarkdown(source);
+  assert.equal(renderRichMarkdown(source, undefined, false, 'highlighted'), plain, 'code is plain before setup ends');
+  const { message } = createCodeHighlighter((code) => {
+    if (code === 'fail') throw new Error('tokenizer');
+    return [[{ offset: 0, content: code, color: 'var(--hls-keyword)' }]];
+  });
+  registerFenceHighlighter(message);
+  try {
+    assert.equal(renderRichMarkdown(source), plain);
+    assert.equal(
+      renderRichMarkdown(source, undefined, false, 'highlighted'),
+      plain.replace(
+        '<code class="language-ts">run\n',
+        '<code class="language-ts"><span class="tok-keyword">run</span>\n',
+      ),
+    );
+    assert.match(plain, /<strong>before<\/strong>[\s\S]*<details>/);
+  } finally {
+    vi.resetModules();
+  }
+});
+
+test('highlighted code keeps text that a citation marker replaced', async () => {
+  vi.resetModules();
+  const { renderRichMarkdown } = await import('./richtext.ts');
+  const { startCodeHighlighting } = await import('./codehighlight.ts');
+  try {
+    await startCodeHighlighting();
+    for (const source of [
+      '- A\n\t- B\n\t\t```ts\n\t\tfunction run():void {\n\t\t  stop(1);\n\t\t}\n\t\t```',
+      '- Example\n  ```ts\n\tfunction f():void { return; }\n\t```',
+      // The unclosed citation holds the final newline of the code.
+      '- Example\n\t- ```js\n\t  function a:b{"q\n}\n',
+    ]) {
+      const html = renderRichMarkdown(source, undefined, false, 'highlighted');
+      assert.match(html, /<span class="tok-keyword">function <\/span>/);
+      assert.equal(html.replace(/<span class="tok-\w+">|<\/span>/g, ''), renderRichMarkdown(source));
+    }
+  } finally {
+    vi.resetModules();
+  }
+});

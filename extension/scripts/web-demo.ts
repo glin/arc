@@ -1,3 +1,4 @@
+import { startCodeHighlighting } from '../src/codehighlight.ts';
 import * as esbuild from 'esbuild';
 import { staticPageBody } from '../src/view/static-page.ts';
 import * as fs from 'node:fs';
@@ -54,6 +55,7 @@ window.__ARC_DEMO_SAMPLES__.installMenu = installMenu;`,
   ...BROWSER_BUILD,
 }).outputFiles[0].text;
 async function main(): Promise<void> {
+  await startCodeHighlighting();
   fs.mkdirSync(destination, { recursive: true });
   const samples = {
     exports: await writeDemoExports(destination),

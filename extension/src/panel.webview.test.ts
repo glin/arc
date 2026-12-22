@@ -1927,7 +1927,7 @@ test('response session navigation releases only its invoking clear route and ret
     Object.assign(vscode.window, { setStatusBarMessage: original });
   }
 });
-import type { TurnOutcome } from './transcript';
+import type { Compaction, TurnOutcome } from './transcript';
 import { outcomeWithWiderChildren } from './turnrail';
 import {
   discoveryParentsOf,
@@ -3707,6 +3707,7 @@ import { parsePanelToHost } from './webview/protocol.ts';
 import { normalizeSetupValues, type PinnedSetup } from './domain/session-setups.ts';
 import { railSessions, sessionStatusOf, syntheticDraftRows, openChildrenKey } from './turnrail.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
+import { startCodeHighlighting } from './codehighlight.ts';
 import { hasImageReference, renderRichMarkdown } from './richtext.ts';
 import { inventorySourceTree } from '../test/source-tree.ts';
 import {
@@ -28230,7 +28231,7 @@ test('a visualization reference reaches a named local-file action', () => {
   // Check rich-summary rendering and the openVisualization handler.
   sourceMatch(
     panelHostSource,
-    /summaryHtml: renderRichMarkdown\(turn\.summary\)/,
+    /summaryHtml: renderRichMarkdown\(turn\.summary, undefined, false, 'highlighted'\)/,
     'turn responses bypass the rich-content renderer',
   );
   sourceMatch(
@@ -28318,7 +28319,7 @@ test('local HTML and Markdown response links use their readers', () => {
   );
 });
 
-test('a picture in a response reaches the reader, and the file it names opens on a press', () => {
+test('a picture in a response reaches the reader, and the file it names opens on a press', async () => {
   // Check workspace resource roots and image-action wiring.
   const rootsAt = panelHostSource.indexOf('private allowThemeFiles(webview: vscode.Webview)');
   const roots = memberFrom(panelHostSource, rootsAt);
@@ -28403,6 +28404,54 @@ test('a picture in a response reaches the reader, and the file it names opens on
     /data-image="C:\/work\/shot\.png"/,
     'the picture in a mid-turn message opens nothing when the reader presses it',
   );
+  // The first draw and a redraw for a picture highlight the same copies, which are the ones that the panel draws.
+  await startCodeHighlighting();
+  const text = '![a shot](shot.png)\n\n```sh\necho "run"\n```';
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    live: {},
+    turnsByKey: new Map(),
+    dispatchedCostsForTurn: () => [],
+    cardCacheExpiryWarning: () => null,
+    withActivity: (turn: unknown) => turn,
+  });
+  const first = provider.renderTurnCard(
+    turn({
+      summary: text,
+      answers: [{ text: `Earlier\n\n${text}`, at: 2, stepsBefore: 0 }],
+      updates: [{ sourceId: 'commentary', kind: 'commentary', text, at: 3, stepsBefore: 0, status: 'done' }],
+    }),
+    false,
+    'Source session',
+    5,
+    [],
+    new Set(),
+    new Map(),
+    new Map(),
+    () => ({}),
+    () => ({}),
+  );
+  for (const card of [first, pictured(first)] as any[]) {
+    const messages = card.activity.filter((row: any) => row.kind === 'message');
+    assert.ok(messages.length && card.earlierAnswers.length && card.saidMessages.length);
+    for (const copy of [card, ...messages]) assert.match(copy.summaryHtml, /tok-string/);
+    for (const copy of [...card.earlierAnswers, ...card.saidMessages]) {
+      assert.match(copy.summaryHtml, /<code class="language-sh">/);
+      assert.doesNotMatch(copy.summaryHtml, /tok-/);
+    }
+  }
+  const record: Compaction = {
+    sessionId: 'one',
+    at: 1,
+    contextBefore: 10,
+    contextAfter: 1,
+    droppedTokens: 9,
+    durationMs: 1,
+    trigger: 'auto',
+    model: null,
+    summary: text,
+  };
+  const compaction = provider.renderCompactionCard(record, 'Source session', NOW);
+  for (const card of [compaction, pictured(compaction)] as any[]) assert.match(card.summaryHtml, /tok-string/);
   // picturedFor returns cards without image references unchanged.
   const plain = {
     kind: 'turn',

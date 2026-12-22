@@ -2571,6 +2571,35 @@ button.sha:focus-visible {
   background: none;
   padding: 0;
 }
+/* Fenced code colors. The editor gives a webview no syntax colors, so these come from its debug token colors and from the
+   added and removed tones. Each mix toward the text color keeps the class at 4.5:1 on the code ground and under the
+   comment tint. */
+.tok-keyword {
+  color: color-mix(in srgb, var(--vscode-debugTokenExpression-boolean) 70%, var(--vscode-foreground));
+}
+.tok-string {
+  color: color-mix(in srgb, var(--vscode-debugTokenExpression-string) 95%, var(--vscode-foreground));
+}
+.tok-number {
+  color: color-mix(in srgb, var(--vscode-debugTokenExpression-number) 75%, var(--vscode-foreground));
+}
+.tok-name {
+  color: color-mix(in srgb, var(--vscode-debugTokenExpression-name) 90%, var(--vscode-foreground));
+}
+.tok-comment {
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 95%, var(--vscode-foreground));
+}
+.tok-add {
+  color: color-mix(in srgb, var(--add) 80%, var(--vscode-foreground));
+}
+.tok-del {
+  color: color-mix(in srgb, var(--del) 45%, var(--vscode-foreground));
+}
+/* The lit comment tint and the selection color leave too little contrast for a colored word. */
+.summary pre code .cmark.lit,
+.summary pre code .csel {
+  color: var(--vscode-foreground);
+}
 /* A table a response wrote. The cell grid stays, because it is what separates a table from
    the prose around it. The table is its own scroll box, so one too wide for the panel slides
    sideways rather than squeezing every column. `width: max-content` is what makes that box

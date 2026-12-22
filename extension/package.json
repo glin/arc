@@ -868,6 +868,7 @@
     "yauzl": "^3.4.0"
   },
   "dependencies": {
+    "@pierre/highlights": "0.7.0",
     "marked": "^4.3.0",
     "preact": "^10.29.8"
   },

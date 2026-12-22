@@ -24,7 +24,14 @@ import {
   toneValue,
   worstOf,
 } from './tones.ts';
-import { AGENT_ROW_BUILDERS, DARK_MODERN_THEME, LIGHT_MODERN_THEME } from './panelfixture.ts';
+import {
+  AGENT_ROW_BUILDERS,
+  DARK_MODERN_THEME,
+  HIGH_CONTRAST_DARK_THEME,
+  HIGH_CONTRAST_LIGHT_THEME,
+  LIGHT_MODERN_THEME,
+  ONE_DARK_PRO_DARKER_THEME,
+} from './panelfixture.ts';
 import type { AgentState } from './turncard.ts';
 import { bareSubject, classWords, cssContract, cssSelectors, namesClassWord } from '../test/source-contract.ts';
 
@@ -805,6 +812,8 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.actskills.detail-pinned { color: var(--vscode-textLink-foreground) }',
   '.acttool.detail-pinned { color: var(--vscode-textLink-foreground) }',
   '.add { color: var(--add) }',
+  '.summary pre code .cmark.lit { color: var(--vscode-foreground) }',
+  '.summary pre code .csel { color: var(--vscode-foreground) }',
   '.agentrow .agentfacts { color: var(--idle) }',
   '.agentrow .agenthead .namelink { color: inherit }',
   '.agentrow .namelink:focus-visible { color: var(--vscode-textLink-foreground) }',
@@ -956,6 +965,59 @@ test('each subagent row state draws its mark and its word in its own tone', () =
     ] as const) {
       // `toneValue` throws when panel.css declares no such tone for this ground.
       assert.ok(toneValue(panel, table, tone, kind), `panel.css sets no --${tone} for a ${kind} panel`);
+    }
+  }
+});
+
+test('fenced code colors stay readable on the code ground and under each tint, in every theme', () => {
+  const panel = fs.readFileSync(path.join(__dirname, 'webview', 'panel.css'), 'utf8');
+  // The high contrast themes repeat names of the Modern themes, and a browser uses the last value.
+  const themeColor = (table: string, name: string): string => {
+    const value = [...table.matchAll(new RegExp(`--vscode-${name}:([^;]+);`, 'g'))].at(-1)?.[1];
+    assert.ok(value, `the theme sets no ${name}`);
+    return value.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i, '#$1$1$2$2$3$3');
+  };
+  const mix = (over: string, under: string, weight: number): string => {
+    const [a, b] = [parseColor(over), parseColor(under)];
+    const alpha = a.a * weight + b.a * (1 - weight);
+    const part = (x: number, y: number) => (x * a.a * weight + y * b.a * (1 - weight)) / alpha;
+    return `rgba(${part(a.r, b.r)},${part(a.g, b.g)},${part(a.b, b.b)},${alpha})`;
+  };
+  const laidOver = (over: string, under: string): string => {
+    const [a, b] = [parseColor(over), parseColor(under)];
+    const part = (x: number, y: number) => x * a.a + y * (1 - a.a);
+    return `rgb(${part(a.r, b.r)},${part(a.g, b.g)},${part(a.b, b.b)})`;
+  };
+  assert.match(
+    ruleBody(panel, '.summary pre code .cmark.lit, .summary pre code .csel'),
+    /^\s*color: var\(--vscode-foreground\);\s*$/,
+  );
+  for (const [theme, table] of Object.entries({
+    DARK_MODERN_THEME,
+    LIGHT_MODERN_THEME,
+    HIGH_CONTRAST_DARK_THEME,
+    HIGH_CONTRAST_LIGHT_THEME,
+    ONE_DARK_PRO_DARKER_THEME,
+  })) {
+    const text = themeColor(table, 'foreground');
+    const widget = themeColor(table, 'editorWidget-background');
+    const code = laidOver(themeColor(table, 'textCodeBlock-background'), widget);
+    const tint = Number(/--cmark: color-mix\(\s*in srgb,\s*var\(--comment\) (\d+)%/.exec(panel)?.[1]) / 100;
+    const grounds = { code, comment: mix(themeColor(table, 'charts-yellow'), widget, tint) };
+    for (const name of ['keyword', 'string', 'number', 'name', 'comment', 'add', 'del']) {
+      const rule = /color-mix\(in srgb, var\(--([\w-]+)\) (\d+)%, var\(--vscode-foreground\)\)/.exec(
+        ruleBody(panel, `.tok-${name}`),
+      );
+      assert.ok(rule, `.tok-${name} does not mix its color toward the text color`);
+      const source =
+        { add: 'gitDecoration-addedResourceForeground', del: 'gitDecoration-deletedResourceForeground' }[name] ??
+        rule[1].replace(/^vscode-/, '');
+      const color = mix(themeColor(table, source), text, Number(rule[2]) / 100);
+      for (const [ground, background] of Object.entries(grounds)) {
+        const needed = Math.min(4.5, contrastOn(text, background));
+        const ratio = contrastOn(color, background);
+        assert.ok(ratio >= needed, `${theme} draws .tok-${name} at ${ratio.toFixed(2)}:1 on the ${ground} ground`);
+      }
     }
   }
 });

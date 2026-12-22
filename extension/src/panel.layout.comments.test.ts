@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import type { Browser, Locator, Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { RAIL_MIN_WIDTH } from './turnview.ts';
+import { startCodeHighlighting } from './codehighlight.ts';
 import { renderRichMarkdown } from './richtext.ts';
 import { normalizeComments } from './turncomments.ts';
 import { composerView, pickMenu } from './composerview.ts';
@@ -662,6 +663,63 @@ test('the bar waits for the reader to let go before it offers anything', { timeo
       'the bar never appears once the reader lets go, so a finished selection is offered nothing',
     );
     assert.deepEqual(failures, [], 'the panel threw while the selection was being made');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a highlighted fence keeps selection, comments and block Copy exact', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser installed');
+    return;
+  }
+  try {
+    await startCodeHighlighting();
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml()));
+    const payload = renderPayload() as { cards: Record<string, any>[]; comments: unknown[] };
+    const card = payload.cards[0];
+    payload.cards = [card];
+    payload.comments = [];
+    const code = "const first = 'one'; // note\nlet second = 2;  \nreturn first;\n";
+    card.summaryHtml = renderRichMarkdown(`Before\n\n\`\`\`ts\n${code}\n\`\`\``, undefined, false, 'highlighted');
+    await page.evaluate((value) => window.postMessage(value, '*'), payload);
+    await page.locator('.turn .head').click();
+    await page.locator('.turn .summary .tok-string').waitFor();
+    await page.locator('.turn .summary button.copy').click();
+    await page.waitForFunction(() => (window as any).__posted.some((m: any) => m.type === 'copy'));
+    const copied = await page.evaluate(() => (window as any).__posted.find((m: any) => m.type === 'copy').text);
+    assert.equal(copied, code);
+
+    // The selection crosses every token of the block, from the start of the first to the end of the last.
+    await page.evaluate(() => {
+      const range = document.createRange();
+      range.setStart(document.querySelector('.turn .summary .tok-keyword')!.firstChild!, 0);
+      range.setEndAfter(document.querySelector('.turn .summary pre code')!.lastChild!);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      document
+        .querySelector('.turn .summary .tok-keyword')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    await page.evaluate((key) => window.postMessage({ type: 'openComment', key }, '*'), card.key);
+    await page.locator('.notearea').fill('Rename it.');
+    await page.locator('.notesave').click();
+    await page.waitForFunction(() => (window as any).__posted.some((m: any) => m.type === 'note'));
+    const note = await page.evaluate(
+      () => (window as any).__posted.filter((m: any) => m.type === 'note').at(-1).note.note,
+    );
+    assert.equal(note.quote, `\`\`\`\n${code.trimEnd()}\n\`\`\``);
+
+    payload.comments = [note];
+    card.summaryHtml = card.summaryHtml.replace('Before', 'Later');
+    await page.evaluate((value) => window.postMessage(value, '*'), payload);
+    await page.waitForFunction(() => document.querySelector('.turn .summary p')?.textContent === 'Later');
+    await page.locator('.turn .summary .tok-string .cmark').waitFor();
+    const marked = await page.locator('.turn .summary .cmark').allTextContents();
+    assert.equal(marked.join('').replace(/\s+/g, ' ').trim(), code.replace(/\s+/g, ' ').trim());
   } finally {
     await browser.close();
   }

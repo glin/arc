@@ -14,6 +14,7 @@ import { estimateCodexContext } from '../src/codexcontext.ts';
 import { normalizeContext, unavailableContext, type ContextIdentity } from '../src/domain/context-detail.ts';
 import { codexContextRecords } from '../src/turnfixtures.ts';
 import type { Browser, Page } from 'playwright-core';
+import { startCodeHighlighting } from '../src/codehighlight.ts';
 import { composerView, sessionLauncherView, type LivePress } from '../src/composerview.ts';
 import {
   CARD_ACTIONS,
@@ -1983,6 +1984,7 @@ export async function runPanelShots(
 }
 
 async function capturePanelMatrix(outDir: string): Promise<void> {
+  await startCodeHighlighting();
   const browser = await browserOrNone();
   if (!browser) {
     console.log('No Edge, Chrome or bundled Chromium on this machine, so no pictures were written.');

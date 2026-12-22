@@ -625,6 +625,7 @@ import {
   VISUALIZATION_SCHEME,
   visualizationPath,
 } from './richtext';
+import { startCodeHighlighting } from './codehighlight';
 import {
   SessionSpendSource,
   NewSessionSpendSources,
@@ -4648,6 +4649,9 @@ export class PanelProvider implements vscode.Disposable {
     };
   }
 
+  // Set until the first refresh that draws cards has waited for the code highlighter.
+  private codeHighlighting?: Promise<void>;
+
   constructor(
     private storeRootDir: string,
     private extensionUri: vscode.Uri,
@@ -4680,6 +4684,7 @@ export class PanelProvider implements vscode.Disposable {
         dark: vscode.Uri.joinPath(this.extensionUri, 'icons', 'agent-dark.svg'),
       };
       this.performanceOutput = performanceOutput ?? null;
+      this.codeHighlighting = startCodeHighlighting();
       this.responseRates = savedResponseRates(this.memento?.get(STORED_STATE_KEYS.responseRates));
       this.repositoryScope = this.createRepositoryScope(this.scopeGitRunner());
       // A transcript append can record a final response that a turn Claude started by itself waits for.
@@ -8123,7 +8128,12 @@ export class PanelProvider implements vscode.Disposable {
   ): RenderCard & { at: number; preparesTurnId?: string } {
     const card = toCompactionCard(c, now, this.modelLabels);
     card.sessionTitle = title;
-    return { ...card, summaryHtml: renderRichMarkdown(c.summary), at: c.at, preparesTurnId: c.preparesTurnId };
+    return {
+      ...card,
+      summaryHtml: renderRichMarkdown(c.summary, undefined, false, 'highlighted'),
+      at: c.at,
+      preparesTurnId: c.preparesTurnId,
+    };
   }
 
   // Update MCP server readings for each draft or session.
@@ -14417,6 +14427,11 @@ export class PanelProvider implements vscode.Disposable {
       }
       if (!selectedOnly && !metadataAfterRender)
         this.performanceCounters?.recordStartup('metadataPrepared', performance.now());
+      // The first cards wait for the code highlighter, so no card changes color after it is drawn.
+      if (this.codeHighlighting) {
+        await this.codeHighlighting;
+        this.codeHighlighting = undefined;
+      }
       if (controller.signal.aborted || generation !== this.refreshGeneration) {
         return;
       }
@@ -23578,7 +23593,8 @@ export class PanelProvider implements vscode.Disposable {
     this.turnsByKey.set(card.key, turn);
     return {
       ...card,
-      // Render earlier answers as markdown before sending their HTML to the panel.
+      // Render earlier answers as markdown before sending their HTML to the panel. The panel draws each earlier answer and
+      // each mid-turn message from `activity`, so only that copy and the response highlight their fenced code.
       earlierAnswers: card.earlierAnswers.map((answer) => ({
         ...answer,
         summaryHtml: renderRichMarkdown(answer.summary),
@@ -23589,9 +23605,11 @@ export class PanelProvider implements vscode.Disposable {
         summaryHtml: renderRichMarkdown(said.text),
       })),
       activity: card.activity.map((row) =>
-        row.kind === 'message' ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
+        row.kind === 'message'
+          ? { ...row, summaryHtml: renderRichMarkdown(row.text!, undefined, false, 'highlighted') }
+          : row,
       ),
-      summaryHtml: renderRichMarkdown(turn.summary),
+      summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),
     };
   }
 
@@ -23625,7 +23643,7 @@ export class PanelProvider implements vscode.Disposable {
   private picturedFor(card: RenderCard, resolveImage: ImageResolver): RenderCard {
     if (card.kind !== 'turn') {
       return hasImageReference(card.summary)
-        ? { ...card, summaryHtml: renderRichMarkdown(card.summary, resolveImage) }
+        ? { ...card, summaryHtml: renderRichMarkdown(card.summary, resolveImage, false, 'highlighted') }
         : card;
     }
     const inSummary = hasImageReference(card.summary);
@@ -23636,7 +23654,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     return {
       ...card,
-      summaryHtml: inSummary ? renderRichMarkdown(card.summary, resolveImage) : card.summaryHtml,
+      summaryHtml: inSummary ? renderRichMarkdown(card.summary, resolveImage, false, 'highlighted') : card.summaryHtml,
       earlierAnswers: inAnswers
         ? card.earlierAnswers.map((answer) =>
             hasImageReference(answer.summary)
@@ -23651,7 +23669,7 @@ export class PanelProvider implements vscode.Disposable {
         : card.saidMessages,
       activity: (card.activity ?? []).map((row) =>
         row.kind === 'message' && hasImageReference(row.text!)
-          ? { ...row, summaryHtml: renderRichMarkdown(row.text!, resolveImage) }
+          ? { ...row, summaryHtml: renderRichMarkdown(row.text!, resolveImage, false, 'highlighted') }
           : row,
       ),
     };

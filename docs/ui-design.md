@@ -18,6 +18,8 @@ Target at least 4.5:1 contrast wherever the text appears. Use the theme foregrou
 
 Use tabular numbers and right alignment for comparable figures. Never ellipsize a figure or let its label displace its value.
 
+Fenced code takes its colors from the editor's debug token colors, because the editor gives a webview no syntax colors. Keywords, booleans, and constants use the boolean color. Strings and regular expressions use the string color. Numbers use the number color. Commands, functions, types, and tags use the name color. Comments and diff headers use the description foreground. Diff lines use the added and removed tones. Every other token keeps the text color. `panel.css` mixes each color toward the text color for contrast on the code background and under the comment tint. A highlighted comment range and the range of an open comment box use the text color.
+
 ## Figures and breakdowns
 
 A reader skims a breakdown before reading it. Each figure must be findable at a glance, without reading a sentence.

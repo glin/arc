@@ -509,6 +509,17 @@ export function visibleTextOf(html: string, singlePass = false): string {
     .replace(/&#39;/g, "'");
 }
 
+// Returns the HTML of one fence, or undefined for plain code. Each message has its own function, which holds the counts
+// of that message.
+export type FenceHighlighter = (source: string, fenceName: string) => string | undefined;
+
+let messageHighlighter: (() => FenceHighlighter) | undefined;
+
+// codehighlight.ts registers itself here. An import of it would add its grammars to the worker and CLI bundles.
+export function registerFenceHighlighter(create: () => FenceHighlighter): void {
+  messageHighlighter = create;
+}
+
 interface CitationExtensions {
   inline: Array<
     (this: marked.TokenizerThis, source: string, tokens: marked.Token[]) => marked.Tokens.Generic | undefined
@@ -521,6 +532,7 @@ function renderMarkdownBlocks(
   renderer: marked.Renderer,
   extensions?: CitationExtensions,
   tokenizer?: marked.Tokenizer,
+  highlight?: FenceHighlighter,
 ): string {
   const options = {
     ...marked.getDefaults(),
@@ -531,6 +543,7 @@ function renderMarkdownBlocks(
     renderer,
     extensions,
     tokenizer,
+    ...(highlight ? { highlight } : {}),
   };
   if (!/<details\b/i.test(text)) return marked.parse(text, options);
   text = text
@@ -673,7 +686,13 @@ function imageFileName(target: string): string {
 
 // Renders response Markdown with validated disclosures and local visualization buttons. Other raw HTML stays escaped.
 // Links carry data-link for host routing. Without resolveImage, pictures render as text.
-export function renderRichMarkdown(text: string, resolveImage?: ImageResolver, inert = false): string {
+// Fenced code stays plain unless `code` is 'highlighted' and codehighlight.ts has finished its setup.
+export function renderRichMarkdown(
+  text: string,
+  resolveImage?: ImageResolver,
+  inert = false,
+  code: 'plain' | 'highlighted' = 'plain',
+): string {
   if (!text) {
     return '';
   }
@@ -777,12 +796,27 @@ export function renderRichMarkdown(text: string, resolveImage?: ImageResolver, i
         `>${insideLink(body)}</a>`
       );
     };
+    const restored = (text: string, draw: (raw: string) => string) =>
+      text.replace(/\uE000[0-9a-f]{8}\uE001/g, (marker) => {
+        const candidate = masked.directives.get(marker);
+        return candidate ? draw(candidate.raw) : marker;
+      });
+    const createHighlighter = code === 'highlighted' ? messageHighlighter : undefined;
+    // The first code block creates it, so a message without a code block creates none.
+    let highlightFence: FenceHighlighter | undefined;
+    // A marker can remain inside a fence. The highlighter reads the written code, because a colored span could split the
+    // marker and keep it in the output. Marked removes one final newline from the returned HTML, so the HTML gets one
+    // more when its final newline came from a marker.
+    const highlight: FenceHighlighter | undefined =
+      createHighlighter &&
+      ((source, fenceName) => {
+        highlightFence ??= createHighlighter();
+        const written = restored(source, (raw) => raw);
+        const html = highlightFence(written, fenceName);
+        return html !== undefined && written.endsWith('\n') && !source.endsWith('\n') ? `${html}\n` : html;
+      });
     // renderMarkdownBlocks disables random email mangling so unchanged responses keep stable HTML.
-    const html = renderMarkdownBlocks(source, renderer, citations, tokenizer);
-    return html.replace(/\uE000[0-9a-f]{8}\uE001/g, (marker) => {
-      const candidate = masked.directives.get(marker);
-      return candidate ? escapeHtml(candidate.raw) : marker;
-    });
+    return restored(renderMarkdownBlocks(source, renderer, citations, tokenizer, highlight), escapeHtml);
   } catch {
     return `<pre>${escapeHtml(text)}</pre>`;
   }

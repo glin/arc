@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Page } from 'playwright-core';
+import { startCodeHighlighting } from '../src/codehighlight.ts';
 import { pageHtml, themed } from '../src/panelfixture.ts';
 import { CAPTURE_RAIL_WIDTH, CAPTURE_TIME, CAPTURE_ZONE, README_SCENES, readmePayload } from './readme-fixture.ts';
 import { writeLosslessWebp } from './panel-shots.ts';
@@ -433,6 +434,7 @@ img { display: block; width: ${clip.width}px; height: ${clip.height}px; }
 const TIMELINE_CROPS = new Set<string>(['session-menu', 'response-menu', 'cache-expiry']);
 
 async function main(): Promise<void> {
+  await startCodeHighlighting();
   buildPanel();
   const { launchAnyBrowser } = await import('../test/browserchannels.mjs');
   // Disable GPU rasterization to reduce antialiasing differences between captures.

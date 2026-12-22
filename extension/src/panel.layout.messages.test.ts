@@ -6,6 +6,7 @@ import assert from 'node:assert';
 import * as path from 'node:path';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { CARD_ACTIONS } from './turnview.ts';
+import { startCodeHighlighting } from './codehighlight.ts';
 import { imageFileFor, renderRichMarkdown } from './richtext.ts';
 import { NOW, pageHtml, renderPayload } from './panelfixture.ts';
 import { layoutAt, setLogMessages, BoundedBlock, SnappedBlock, Measured, TALL_PICTURE } from '../test/layout.ts';
@@ -200,10 +201,16 @@ test('a bounded message cuts at the bottom of a whole line, table row or picture
       { length: 8 },
       (_, r) => `<tr><th>Row ${r + 1} of the table</th><td>${r * 7} found</td></tr>`,
     ).join('')}</tbody></table>`;
-    const code = `<p>The call the parser makes now.</p><pre><code>${Array.from(
-      { length: 12 },
-      (_, r) => `const row${r + 1} = table.lookup(token${r + 1});`,
-    ).join('\n')}</code></pre>`;
+    // Highlighted code splits each line into several elements.
+    await startCodeHighlighting();
+    const calls = Array.from({ length: 12 }, (_, r) => `const row${r + 1} = table.lookup(token${r + 1});`).join('\n');
+    const code = renderRichMarkdown(
+      `The call the parser makes now.\n\n\`\`\`ts\n${calls}\n\`\`\``,
+      undefined,
+      false,
+      'highlighted',
+    );
+    assert.match(code, /tok-keyword/);
     // Wrap images in buttons, matching richtext rendering. The cut must include images inside controls.
 
     const shot = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='60'%3E%3C/svg%3E";

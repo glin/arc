@@ -54,6 +54,18 @@ Pass Markdown to the renderer without pre-escaping it. Preserve recorded line br
 
 `Summary` in [`webview/card.ts`](../extension/src/webview/card.ts) retains disclosure state through [`webview/summary.ts`](../extension/src/webview/summary.ts). Create descendant controls before restoring focus. Preserve comment offsets and original source when selecting or copying disclosures.
 
+## Fenced code colors
+
+The extension host colors fenced code in turn responses, Activity messages, and compaction summaries. Agent questions and saved session pages stay plain.
+
+- These fence names get color, without regard to case: `diff`, `patch`, `bash`, `sh`, `zsh`, `shell`, `powershell`, `ps1`, `pwsh`, `ts`, `typescript`, `tsx`, `js`, `javascript`, `jsx`, `json`, `jsonc`, `python`, and `py`. A fence with another name or no name stays plain.
+- A diff gets one color for each added, removed, or header line. The code inside a line gets no color of its own.
+- A fence stays plain when it has more than 8,192 UTF-16 code units or needs more than 768 colored spans.
+- One message colors at most 16,384 code units and 1,536 spans, counted in document order. A fence that passes either count stays plain, and a later smaller fence can still get color.
+- A fence that fails to tokenize stays plain, and the rest of its message keeps its formatting. When tokenizer setup fails, every fence stays plain.
+- Highlighting adds only `<span class="tok-...">` elements. The text of the block does not change, and its final newline stays outside every span.
+- Highlighting is an argument of `renderRichMarkdown`. `richtext.ts` holds the registered highlighter and never imports `codehighlight.ts`, because the worker and CLI bundles include `richtext.ts`.
+
 ## Card and disclosure contracts
 
 `DetailRowList` uses explicit child file and commit collections first. Ordinary native rows without them use parent rows. Dispatched rows without them use empty collections. Explicit empty collections stay authoritative. A child figure's files record offers no whole-turn diff, because it contains only that child's share.
