@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import type { LostPage, PageHeap, WrittenPageHeap } from './pagehealth';
 import type { StartupMilestone } from './performancediagnostics';
 
 // The directory this module owns, under the Arc home directory.
@@ -242,6 +243,8 @@ export const HOST_HEALTH_SLOW_MS = 100;
 // Longest wait of `HostHealth.closed` for the publication of the clean snapshot.
 export const HOST_HEALTH_CLOSE_MS = 1_000;
 const HOST_HEALTH_SNAPSHOT_BYTES = 16 * 1024;
+// Room for the `publication` block that the writer adds to a built snapshot.
+const HOST_HEALTH_PUBLICATION_BYTES = 256;
 const HEALTH_NAME = /^health-[a-f0-9-]{36}\.(json|json\.next|jsonl|previous\.jsonl)$/;
 const HEALTH_PHASES = [
   'select',
@@ -267,6 +270,7 @@ const HEALTH_EVENTS = [
   'parseRejected',
   'ack',
   'postFailed',
+  'pageLost',
   'begin',
   'settled',
   'clean',
@@ -286,7 +290,8 @@ export interface HostHealthOptions {
     attached: number;
     ready: number;
     retainedTabs: number | null;
-    panels: { id: number; ready: boolean; sent: number; ack: number }[];
+    panels: { id: number; ready: boolean; sent: number; ack: number; heap?: PageHeap }[];
+    lostPages?: readonly LostPage[];
   };
   pulse?: (sequence: number) => void;
   // Times one synchronous call on the host thread under a name.
@@ -314,6 +319,32 @@ export interface HostHealthOptions {
         hostSaves?: { pending: number; oldestAgeMs: number | null };
       }
     | undefined;
+}
+
+// The JSON text of a snapshot. A text over `bytes` leaves out the heap samples, then the lost pages, then every other heap
+// figure, so the figures of the page never stop the health record.
+function pageHeapWithin(
+  record: { panels: { observations: { heap?: PageHeap }[] }; lostPages?: readonly LostPage[] },
+  bytes: number,
+): string {
+  const unsampled = (heap: PageHeap | undefined): WrittenPageHeap | undefined =>
+    heap && { ...heap, samplesMiB: undefined };
+  const observed = (heap: (heap: PageHeap | undefined) => WrittenPageHeap | undefined) => ({
+    ...record.panels,
+    observations: record.panels.observations.map((panel) => ({ ...panel, heap: heap(panel.heap) })),
+  });
+  const panels = observed(unsampled);
+  const lostPages = record.lostPages?.map((page) => ({ ...page, heap: unsampled(page.heap) }));
+  let text = JSON.stringify(record);
+  for (const smaller of [
+    { panels, lostPages },
+    { panels, lostPages: undefined },
+    { panels: observed(() => undefined), lostPages: undefined },
+  ]) {
+    if (Buffer.byteLength(text) <= bytes) break;
+    text = JSON.stringify({ ...record, ...smaller });
+  }
+  return text;
 }
 
 // Sparse evidence survives an extension-host exit independently of detailed logging.
@@ -451,6 +482,7 @@ export class HostHealth {
     request = 0,
     outcome?: HostHealthOutcome,
     durationMs?: number,
+    heapMiB?: number,
   ): void {
     if (this.clean || !HEALTH_EVENTS.includes(event)) return;
     this.counters[event] = Math.min(Number.MAX_SAFE_INTEGER, (this.counters[event] ?? 0) + 1);
@@ -475,6 +507,7 @@ export class HostHealth {
           request: Number.isSafeInteger(request) && request >= 0 ? request : 0,
           durationMs:
             typeof durationMs === 'number' && Number.isFinite(durationMs) ? Math.max(0, durationMs) : undefined,
+          heapMiB: Number.isSafeInteger(heapMiB) ? heapMiB : undefined,
           phase: phase && HEALTH_PHASES.includes(phase) ? phase : undefined,
           outcome: outcome && ['returned', 'failed', 'pending', 'rejected'].includes(outcome) ? outcome : undefined,
         }) + '\n';
@@ -653,8 +686,10 @@ export class HostHealth {
             ready: panel.ready,
             sent: count(panel.sent),
             ack: count(panel.ack),
+            heap: panel.heap,
           })),
         },
+        lostPages: counts?.lostPages ?? [],
         counters: this.counters,
         work,
         outcomes: this.outcomes,
@@ -674,7 +709,7 @@ export class HostHealth {
           external: 'extension-host thread',
         },
       };
-      return JSON.stringify(record);
+      return pageHeapWithin(record, HOST_HEALTH_SNAPSHOT_BYTES - HOST_HEALTH_PUBLICATION_BYTES);
     } catch {
       this.ioFailures++;
       this.stopped = true;

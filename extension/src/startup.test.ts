@@ -6067,6 +6067,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     'browserReady',
     'browserPainted',
     'anyVisible',
+    'stopUnseenPolling',
     'sendToHost',
     'abandonCatalogRefresh',
     'runPendingRefresh',

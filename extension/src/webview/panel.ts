@@ -1292,7 +1292,15 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         railRenderer.applyQuery(msg.query);
         sessionState.save(msg.request);
       },
-      health: (msg) => vscode.postMessage({ type: 'health', sequence: msg.sequence }),
+      health: (msg) => {
+        const heapBytes = (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory
+          ?.usedJSHeapSize;
+        vscode.postMessage({
+          type: 'health',
+          sequence: msg.sequence,
+          ...(heapBytes === undefined ? {} : { heapBytes }),
+        });
+      },
       visibility: (msg) => {
         visibility.receive(msg);
         usageMetrics?.state({ hostShown: msg.visible });

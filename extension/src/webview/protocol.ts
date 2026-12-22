@@ -424,7 +424,8 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
 export type PanelToHost =
   | { type: 'readerRead'; operation: ReaderReadEvent }
   | { type: 'sessionFilterApplied'; request: string; state: unknown }
-  | { type: 'health'; sequence: number }
+  // `heapBytes` is the approximate JavaScript heap of the page process, absent where the browser reports none.
+  | { type: 'health'; sequence: number; heapBytes?: number }
   | { type: 'contextDetail'; session: string; request: number; generation: number }
   | { type: 'ready'; readerPageId?: string; readerDocumentId?: string; readerChallenge?: string }
   // The panel could not apply a session row delta and needs a snapshot.
@@ -1199,7 +1200,14 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         : null;
     case 'health':
       return Number.isSafeInteger(m.sequence) && (m.sequence as number) > 0
-        ? { type: 'health', sequence: m.sequence as number }
+        ? {
+            type: 'health',
+            sequence: m.sequence as number,
+            // The host counts a rejected answer as silence, so an unusable heap value only drops itself.
+            ...(Number.isSafeInteger(m.heapBytes) && (m.heapBytes as number) >= 0
+              ? { heapBytes: m.heapBytes as number }
+              : {}),
+          }
         : null;
     case 'ready': {
       const names = ['readerPageId', 'readerDocumentId', 'readerChallenge'] as const;

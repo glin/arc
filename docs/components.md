@@ -69,6 +69,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/panel-usage-metrics.ts` | The page's share of panel usage metrics: consumed key chords, View menu choices, committed queries, the origin of each session request, focus eligibility and activity age, the immediate posts of state changes, and the throttled post to the host | no |
 | `webview/row-deltas.ts` | Session row deltas in render and session list messages: exact JSON text comparisons, immutable row text reuse and order edits for each panel on the host, held rows and revision checks in the panel | no |
 | `webview/retained-visibility.ts` | Retained-page opacity, revision and observation generations, viewport observation, resize invalidation, paint-boundary release, and retained focus | no |
+| `pagehealth.ts` | Decides when the page of the Arc tab is lost from its missing health answers, limits replacements, and keeps the page heap samples and the latest lost pages | no |
 | `panelvisibility.ts` | Per-panel visibility revisions and lifetime cleanup | no |
 | `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, focused time intervals and starting settings, throttled writes, the retry of a failed write, and day-folder expiry | no |
 | `webview/state.ts` | Saved panel state shape, submitted-prompt identity and ordering, reconciliation, synchronous browser protection, local reset saves, and writes to the host memento | no |

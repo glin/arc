@@ -21,11 +21,17 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
       window.requestAnimationFrame=(callback)=>{window.__frames.push(callback);return window.__frames.length;};
       window.__stepFrame=()=>{const callbacks=window.__frames.splice(0);for(const callback of callbacks)callback(performance.now());};</script>`;
     await page.setContent(pageHtml().replace('<head>', '<head>' + frames));
-    await page.evaluate(() =>
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'health', sequence: 41 } })),
-    );
+    await page.evaluate(() => {
+      const answer = (sequence: number, memory?: { usedJSHeapSize: number }) => {
+        Object.defineProperty(performance, 'memory', { configurable: true, value: memory });
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'health', sequence } }));
+      };
+      answer(41);
+      answer(42, { usedJSHeapSize: 52_428_800 });
+    });
     assert.deepEqual(await page.evaluate('window.__posted.filter(m => m.type === "health")'), [
       { type: 'health', sequence: 41 },
+      { type: 'health', sequence: 42, heapBytes: 52_428_800 },
     ]);
     assert.equal(await page.locator('[data-startup-status]').isVisible(), true);
     assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "ready").length'), 0);

@@ -41883,7 +41883,8 @@ test('health replies advance across pulses and replacement panels survive unreso
     assert.equal(provider.healthPanel(fixture.host).sent, 4 + i);
   }
   assert.equal(posts, 57);
-  assert.equal(callbacks.size, 1);
+  // Each post has one callback, which holds the health record of its panel. A pulse without a post adds none.
+  assert.equal(callbacks.size, posts);
   provider.readyHosts.add(fixture.host);
   let selected = false;
   provider.show = () => {
@@ -41916,6 +41917,455 @@ test('a recovered browser resumes bounded health requests on its existing panel 
   assert.equal(provider.healthPanel(host).posting, true);
   await provider.onMessage({ type: 'health', sequence: 3 }, host);
   assert.equal(provider.healthPanel(host).posting, false);
+});
+
+// A real provider with one Arc tab in a fake editor. The clock moves only with `pulse`.
+function lostPageFixture() {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_790_000_000_000 });
+  const listener = vi
+    .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
+    .mockImplementation(() => {});
+  const owner = new PanelProvider('', {} as vscode.Uri);
+  const provider = owner as unknown as Record<string, any>;
+  const health = new HostHealth({
+    directory: tempDir('lost-page-health'),
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => Date.now(),
+    counts: () => owner.healthCounts(),
+  });
+  const adopted: unknown[] = [];
+  const states: WindowState[] = [];
+  const background: string[] = [];
+  // Every post of a panel. A test that stalls the connection to the editor window sets its own.
+  let post: (message: { type: string }) => Promise<boolean> = () => Promise.resolve(true);
+  const editorWindow = vscode.window as unknown as Record<string, unknown>;
+  const opened: { panel: ReturnType<typeof tab>; show: any }[] = [];
+  // An editor tab whose closing and visibility reach the listeners of its panel.
+  const tab = (options: Record<string, unknown>, viewColumn = 1) => {
+    const closed = new Set<() => void>();
+    const viewed = new Set<() => void>();
+    const listen = (listeners: Set<() => void>) => (next: () => void) => {
+      listeners.add(next);
+      return { dispose: () => void listeners.delete(next) };
+    };
+    const panel = fakeWebviewPanel(options);
+    return Object.assign(panel, {
+      viewColumn,
+      active: false,
+      webview: {
+        html: '',
+        postMessage: (message: { type: string }) => post(message),
+        onDidReceiveMessage: () => ({ dispose() {} }),
+      },
+      onDidDispose: listen(closed),
+      onDidChangeViewState: listen(viewed),
+      dispose() {
+        panel.disposed = true;
+        for (const next of [...closed]) next();
+      },
+      show(visible: boolean) {
+        panel.visible = visible;
+        for (const next of [...viewed]) next();
+      },
+    });
+  };
+  onTestFinished(async () => {
+    delete editorWindow.createWebviewPanel;
+    editorWindow.showInformationMessage = originalNotice;
+    owner.dispose();
+    health.dispose();
+    await health.written();
+    listener.mockRestore();
+    vi.useRealTimers();
+  });
+  const notices: string[] = [];
+  const originalNotice = editorWindow.showInformationMessage;
+  editorWindow.showInformationMessage = (text: string) => Promise.resolve(void notices.push(text));
+  let refusals = 0;
+  editorWindow.createWebviewPanel = (_type: string, _title: string, show: any, options: Record<string, unknown>) => {
+    if (refusals > 0) {
+      refusals--;
+      throw new Error('no editor group');
+    }
+    const panel = tab(options, show.viewColumn ?? show);
+    opened.push({ panel, show });
+    return panel;
+  };
+  Object.assign(provider, {
+    health,
+    diagnostics: {
+      enabled: () => false,
+      log: (_event: string, record: { origin: string }) => adopted.push(record.origin),
+    },
+    folders: () => [],
+    allowThemeFiles() {},
+    shell: () => '',
+    refreshFrom() {},
+    startPolling: () => (provider.watching = true),
+    stopPolling: () => {
+      provider.watching = false;
+      background.push('polling');
+    },
+    abandonCatalogRefresh: () => background.push('catalog'),
+    onPanelsClosed: () => background.push('panels closed'),
+    showing: 'source',
+  });
+  vi.spyOn(provider.progressiveWorker, 'stop').mockImplementation(() => background.push('worker'));
+  owner.setWindowStateHandler((state) => states.push(state));
+  owner.openInEditor(3);
+  const hostOf = (index: number) =>
+    provider.hosts.find((host: { webview: unknown }) => host.webview === opened[index].panel.webview);
+  let sequence = 0;
+  const pulse = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      vi.setSystemTime(Date.now() + 5_000);
+      owner.healthPulse(++sequence);
+      // The post of this pulse settles before the next pulse.
+      await Promise.resolve();
+    }
+  };
+  const answer = (host: any, heapBytes?: number) =>
+    provider.onMessage({ type: 'health', sequence: provider.healthPanel(host).sent, heapBytes }, host);
+  return {
+    owner,
+    provider,
+    health,
+    opened,
+    adopted,
+    states,
+    background,
+    notices,
+    hostOf,
+    pulse,
+    answer,
+    ready: (host: any) => provider.onMessage({ type: 'ready' }, host),
+    refuse: (count: number) => (refusals = count),
+    posts: (next: typeof post) => (post = next),
+    // A tab that the editor restores.
+    restored: () => {
+      const panel = tab({});
+      opened.push({ panel, show: null });
+      return panel;
+    },
+    lost: () => provider.lostPages?.length ?? 0,
+    events: () =>
+      fs
+        .readFileSync(health.file.replace('.json', '.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+  };
+}
+
+test('a visible page that stops answering is replaced in its column with its session and draft, and its tab asks for no focus', async () => {
+  const f = lostPageFixture();
+  const old = f.hostOf(0);
+  await f.ready(old);
+  // Another panel selected a different session last.
+  f.provider.hostSessions.set(old, 'shown');
+  f.provider.hostPreviousSessions.set(old, 'before');
+  f.provider.boxText = { shown: 'text in the box' };
+  f.provider.drafts = { shown: 'saved draft' };
+  await f.pulse();
+  await f.answer(old);
+  await f.pulse(6);
+  assert.equal(f.opened.length, 1, 'five silent pulses replaced the page');
+  f.background.length = 0;
+  await f.pulse();
+  assert.equal(f.opened.length, 2);
+  assert.deepEqual(f.opened[1].show, { viewColumn: 3, preserveFocus: true });
+  assert.deepEqual([f.opened[0].panel.disposed, f.opened[1].panel.disposed], [true, false]);
+  assert.equal(f.opened[1].panel.revealed, 0, 'the new tab was revealed');
+  assert.deepEqual(f.adopted, ['created', 'page-lost']);
+  const next = f.hostOf(1);
+  assert.deepEqual(f.provider.hosts, [next]);
+  assert.deepEqual([...f.provider.hostSessions], [[next, 'shown']]);
+  assert.deepEqual([...f.provider.hostPreviousSessions], [[next, 'before']]);
+  assert.deepEqual(f.provider.boxText, { shown: 'text in the box' });
+  assert.deepEqual(f.provider.drafts, { shown: 'saved draft' });
+  assert.deepEqual(f.background, [], 'the replacement stopped background work');
+  // A replacement that closes before its page starts leaves no panel to work for.
+  f.opened[1].panel.dispose();
+  assert.deepEqual(f.background, ['panels closed', 'polling', 'catalog', 'worker']);
+});
+
+test('a hidden lost page is replaced when its tab is shown, and a late answer changes nothing', async () => {
+  const f = lostPageFixture();
+  const old = f.hostOf(0);
+  await f.ready(old);
+  f.opened[0].panel.show(false);
+  await f.pulse(9);
+  assert.equal(f.lost(), 1);
+  assert.equal(f.opened.length, 1, 'a hidden tab was replaced');
+  assert.equal(f.states.at(-1)!.panelReady, false);
+  await f.answer(old);
+  await f.pulse(2);
+  assert.equal(f.provider.readyHosts.has(old), false, 'a late answer cleared the loss');
+  f.opened[0].panel.show(true);
+  assert.equal(f.opened.length, 2);
+  assert.equal(f.opened[0].panel.disposed, true);
+  assert.equal(f.lost(), 1);
+});
+
+test('a new ready from a lost page clears the loss', async () => {
+  const f = lostPageFixture();
+  const host = f.hostOf(0);
+  await f.ready(host);
+  f.opened[0].panel.show(false);
+  await f.pulse(7);
+  assert.equal(f.lost(), 1);
+  await f.ready(host);
+  assert.equal(f.provider.readyHosts.has(host), true);
+  f.opened[0].panel.show(true);
+  await f.pulse(6);
+  assert.equal(f.opened.length, 1, 'the silence of the earlier page counted against the new page');
+  assert.equal(f.provider.readyHosts.has(host), true);
+});
+
+test('a page that never became ready and a page outside the editor tab are never lost', async () => {
+  const f = lostPageFixture();
+  await f.pulse(20);
+  assert.equal(f.lost(), 0);
+  const peer = { webview: { postMessage: () => Promise.resolve(true) }, active: () => false, visible: () => true };
+  f.provider.hosts.push(peer);
+  f.provider.readyHosts.add(peer);
+  await f.pulse(20);
+  assert.equal(f.lost(), 0);
+  assert.equal(f.opened.length, 1);
+});
+
+test('a tab that the editor cannot replace stays, and the next pulse tries again', async () => {
+  const f = lostPageFixture();
+  await f.ready(f.hostOf(0));
+  f.refuse(2);
+  await f.pulse(8);
+  assert.equal(f.opened[0].panel.disposed, false);
+  assert.equal(f.provider.editorPanel, f.opened[0].panel);
+  await f.pulse();
+  assert.equal(f.opened.length, 2);
+  assert.equal(f.opened[0].panel.disposed, true);
+  assert.equal(f.lost(), 1, 'one loss was recorded more than once');
+});
+
+test('no page is lost in the five minutes after a replacement', async () => {
+  const f = lostPageFixture();
+  await f.ready(f.hostOf(0));
+  await f.pulse(7);
+  const second = f.hostOf(1);
+  await f.ready(second);
+  await f.pulse(59);
+  assert.equal(f.lost(), 1);
+  assert.equal(f.provider.readyHosts.has(second), true, 'a silent page left the ready set before a loss was allowed');
+  await f.pulse();
+  assert.equal(f.lost(), 2);
+  assert.equal(f.opened.length, 3);
+});
+
+test('a lost page leaves one record with its heap, is not ready for any reader and passes added files to its successor', async () => {
+  const f = lostPageFixture();
+  const mib = 1024 * 1024;
+  const old = f.hostOf(0);
+  await f.ready(old);
+  await f.pulse();
+  await f.answer(old, 700 * mib);
+  await f.pulse();
+  await f.answer(old, 300 * mib);
+  const heap = { lastMiB: 300, highestMiB: 700, sampledAt: Date.now() - 5_000, samplesMiB: [700] };
+  assert.deepEqual(f.owner.healthCounts().panels[0].heap, heap);
+  assert.equal(f.states.at(-1)!.panelReady, true);
+  await f.pulse(7);
+  const losses = f.events().filter((line) => line.event === 'pageLost');
+  assert.deepEqual(
+    losses.map(({ durationMs, heapMiB, panel }) => ({ durationMs, heapMiB, panel })),
+    [{ durationMs: 30_000, heapMiB: 300, panel: 1 }],
+  );
+  const lostPages = [{ at: Date.now(), silentMs: 30_000, heap }];
+  const next = f.hostOf(1);
+  const ready = () => {
+    const counts = f.owner.healthCounts();
+    return [counts.ready, counts.panels.map((panel) => panel.ready), f.states.at(-1)!.panelReady];
+  };
+  assert.deepEqual(ready(), [0, [false], false]);
+  const added: unknown[][] = [];
+  f.provider.addUris = async (...args: unknown[]) => added.push(args);
+  f.owner.addToComposer(['file:///added.txt']);
+  assert.deepEqual(added, []);
+  await f.ready(next);
+  assert.deepEqual(ready(), [1, [true], true]);
+  assert.deepEqual(added, [[next, 'source', ['file:///added.txt']]]);
+
+  await f.pulse();
+  await f.answer(next, 50 * mib);
+  f.health.sample();
+  await f.health.written();
+  const snapshot = JSON.parse(fs.readFileSync(f.health.file, 'utf8'));
+  assert.equal(snapshot.counters.pageLost, 1);
+  assert.deepEqual(snapshot.lostPages, lostPages);
+  assert.deepEqual(snapshot.panels.observations[0].heap.samplesMiB, [50]);
+  const capture = f.provider.performanceDiagnostics(Date.now()).hostHealth;
+  assert.deepEqual(capture.lostPages, lostPages);
+  assert.deepEqual(capture.observations, f.owner.healthCounts().panels);
+  assert.equal(capture.observations[0].heap.lastMiB, 50);
+});
+
+test('a page is not lost while the editor window has not taken the health message', async () => {
+  const f = lostPageFixture();
+  const host = f.hostOf(0);
+  const settle: (() => void)[] = [];
+  f.posts((message) =>
+    message.type === 'health' ? new Promise((resolve) => settle.push(() => resolve(true))) : Promise.resolve(true),
+  );
+  await f.ready(host);
+  await f.pulse(20);
+  assert.deepEqual([settle.length, f.lost()], [1, 0]);
+  // A page that starts again gets a new message. The end of the earlier post says nothing about that one.
+  await f.ready(host);
+  await f.pulse();
+  settle[0]();
+  await f.pulse(20);
+  assert.deepEqual([settle.length, f.lost()], [2, 0]);
+  settle[1]();
+  await Promise.resolve();
+  await f.pulse(5);
+  assert.equal(f.lost(), 0);
+  await f.pulse();
+  assert.equal(f.lost(), 1);
+  assert.equal(f.opened.length, 2);
+});
+
+test('a refused health message counts as delivered', async () => {
+  const f = lostPageFixture();
+  f.posts(() => Promise.reject(new Error('closed')));
+  f.provider.sendToHost = (host: any, message: { type: string }) =>
+    message.type === 'health' ? host.webview.postMessage(message) : Promise.resolve(false);
+  await f.ready(f.hostOf(0));
+  await f.pulse(7);
+  assert.equal(f.lost(), 1);
+});
+
+test('a restored tab takes the place of a lost page at once', async () => {
+  const f = lostPageFixture();
+  const old = f.hostOf(0);
+  await f.ready(old);
+  f.provider.hostSessions.set(old, 'shown');
+  f.provider.boxText = { shown: 'text in the box' };
+  f.opened[0].panel.show(false);
+  await f.pulse(7);
+  const restored = f.restored();
+  f.background.length = 0;
+  f.owner.adoptPanel(restored as any, 'serializer');
+  assert.equal(f.opened[0].panel.disposed, true);
+  assert.equal(f.provider.editorPanel, restored);
+  assert.deepEqual(f.provider.hosts, [f.hostOf(1)]);
+  assert.equal(f.provider.hostSessions.get(f.hostOf(1)), 'shown');
+  assert.deepEqual(f.provider.boxText, { shown: 'text in the box' });
+  assert.deepEqual(f.background, []);
+  assert.deepEqual(f.notices, []);
+});
+
+test.each([
+  { during: 'a hidden loss', answered: false },
+  { during: 'a replacement', answered: false },
+  { during: 'a replacement', answered: true },
+  { during: 'a ready replacement', answered: false },
+])('a restored tab that waits during $during ends as the only Arc tab, answered $answered', async (change) => {
+  const f = lostPageFixture();
+  const waits: { resolve(): void; reject(error: Error): void }[] = [];
+  f.provider.capturePanelRecovery = () =>
+    new Promise<void>((resolve, reject) => {
+      waits.push({ resolve, reject });
+    });
+  await f.ready(f.hostOf(0));
+  await f.pulse(6);
+  const restored = f.restored();
+  f.owner.adoptPanel(restored as any, 'serializer');
+  if (change.during === 'a hidden loss') f.opened[0].panel.show(false);
+  await f.pulse();
+  assert.equal(f.lost(), 1);
+  assert.equal(f.opened.length, change.during === 'a hidden loss' ? 2 : 3);
+  if (change.during === 'a ready replacement') await f.ready(f.hostOf(2));
+  if (change.answered) waits[0].resolve();
+  else waits[0].reject(new Error('no answer'));
+  // A ready replacement answers for its own prompts.
+  if (change.during === 'a ready replacement') {
+    await vi.waitFor(() => assert.equal(waits.length, 2));
+    waits[1].resolve();
+  }
+  await vi.waitFor(() => assert.equal(f.provider.editorPanel, restored));
+  assert.deepEqual(f.provider.hosts, [f.hostOf(1)]);
+  assert.deepEqual(
+    f.opened.map(({ panel }) => panel.disposed),
+    f.opened.map(({ panel }) => panel !== restored),
+  );
+  assert.deepEqual(f.notices, []);
+});
+
+test('a restored tab that closes during its wait leaves the Arc tab in place', async () => {
+  const f = lostPageFixture();
+  let answer!: () => void;
+  const waited = new Promise<void>((resolve) => (answer = resolve));
+  f.provider.capturePanelRecovery = () => waited;
+  await f.ready(f.hostOf(0));
+  const restored = f.restored();
+  f.owner.adoptPanel(restored as any, 'serializer');
+  restored.dispose();
+  answer();
+  await waited;
+  await Promise.resolve();
+  assert.equal(f.opened[0].panel.disposed, false);
+  assert.equal(f.provider.editorPanel, f.opened[0].panel);
+});
+
+test.each(['a replacement hides before it is ready', 'a lost tab that stayed hides', 'a hidden restored tab is ready'])(
+  'the polling that a replacement kept stops when %s',
+  async (path) => {
+    const f = lostPageFixture();
+    await f.ready(f.hostOf(0));
+    if (path !== 'a replacement hides before it is ready') f.refuse(1);
+    await f.pulse(7);
+    assert.equal(f.provider.watching, true);
+    f.background.length = 0;
+    if (path === 'a hidden restored tab is ready') {
+      const restored = f.restored();
+      restored.visible = false;
+      f.owner.adoptPanel(restored as any, 'serializer');
+      assert.deepEqual(f.background, []);
+      await f.ready(f.hostOf(1));
+    } else f.opened.at(-1)!.panel.show(false);
+    assert.deepEqual(f.background, ['polling']);
+    assert.equal(f.provider.watching, false);
+  },
+);
+
+test('an ordinary tab that hides before it is ready stops no polling', async () => {
+  const f = lostPageFixture();
+  f.opened[0].panel.show(false);
+  await f.ready(f.hostOf(0));
+  assert.deepEqual(f.background, []);
+});
+
+test('a filter that waits for a lost page is sent to its replacement', async () => {
+  const f = lostPageFixture();
+  await f.ready(f.hostOf(0));
+  f.opened[0].panel.show(false);
+  await f.pulse(7);
+  const sent: unknown[] = [];
+  f.posts((message) => {
+    if (message.type === 'applySessionFilter') sent.push(message);
+    return Promise.resolve(true);
+  });
+  const outcome = f.provider.applySessionFilter({ id: 'waiting', params: { query: 'text' } });
+  await vi.waitFor(() => assert.equal(f.provider.filterReady?.size, 1));
+  f.opened[0].panel.show(true);
+  assert.equal(f.provider.filterReady.size, 1, 'the wait ended with the old tab');
+  await f.ready(f.hostOf(1));
+  await vi.waitFor(() => assert.equal(sent.length, 1));
+  assert.equal(f.provider.filterApplications.get('waiting').host, f.hostOf(1));
+  // A filter that the page already received ends with its tab.
+  f.opened[1].panel.dispose();
+  assert.equal(f.provider.filterApplications.size, 0);
+  await outcome;
 });
 
 test('saved performance diagnostics omit the local health path', async () => {
@@ -41978,7 +42428,7 @@ test('saved performance diagnostics omit the local health path', async () => {
     assert.equal(record.hostHealth.provider, health.status().provider);
     assert.equal(record.hostHealth.failed, false);
     assert.equal(saved.includes(health.file), false);
-    assert.deepEqual(Object.keys(record.hostHealth).sort(), ['failed', 'provider']);
+    assert.deepEqual(Object.keys(record.hostHealth).sort(), ['failed', 'lostPages', 'observations', 'provider']);
   } finally {
     health.dispose();
   }

@@ -47,6 +47,15 @@ import {
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
 import { savedResponseRates, retainResponseRate, responseRateForTurn } from './outputrate';
 import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
+import {
+  keepLostPage,
+  pageLossAllowed,
+  pagePulse,
+  recordPageHeap,
+  type LostPage,
+  type PageHeap,
+  type PageSilence,
+} from './pagehealth';
 import { createPanelVisibility } from './panelvisibility';
 import { SESSION_UNREAD_CALLER_UNAVAILABLE, type SessionUnreadSnapshot, type WindowState } from './sessionrequests';
 import {
@@ -1540,9 +1549,27 @@ const PANEL_OPTIONS = {
   enableFindWidget: true,
 } satisfies vscode.WebviewPanelOptions;
 
-// Identify a newly created tab, a restored tab, or a replacement for a restored
-// tab with stale panel options. Startup diagnostics retain this origin.
-type PanelOrigin = 'created' | 'serializer' | 'serializer-replaced';
+// Identify a newly created tab, a restored tab, a replacement for a restored tab
+// with stale panel options, or a replacement for a tab whose page was lost.
+// Startup diagnostics retain this origin.
+type PanelOrigin = 'created' | 'serializer' | 'serializer-replaced' | 'page-lost';
+
+interface PanelHealth {
+  id: number;
+  sent: number;
+  ack: number;
+  // The page has not answered message `sent`.
+  posting?: boolean;
+  // The latest message whose post settled while it was the open one. The promise of a post stays open while the connection
+  // to the editor window is stalled, and the page has not received the message then.
+  settled?: number;
+  silence?: PageSilence;
+  // The page is lost. Only a new `ready` from this host clears it.
+  lost?: boolean;
+  // A new panel took the place of this one.
+  replaced?: boolean;
+  heap?: PageHeap;
+}
 
 // The provider accesses its webview tab through this interface. WebviewPanel
 // supports tabs in the editor area and the editor's side and bottom panes.
@@ -5707,7 +5734,14 @@ export class PanelProvider implements vscode.Disposable {
     const health = this.health?.status();
     return {
       ...(snapshot as object),
-      hostHealth: health ? { provider: health.provider, failed: health.failed } : null,
+      hostHealth: health
+        ? {
+            provider: health.provider,
+            failed: health.failed,
+            observations: this.healthCounts().panels,
+            lostPages: this.lostPages ?? [],
+          }
+        : null,
     };
   }
 
@@ -5762,14 +5796,32 @@ export class PanelProvider implements vscode.Disposable {
       const previous = this.editorPanel;
       const previousHost = this.hosts?.find((host) => host.webview === previous.webview);
       if (previousHost) {
+        // A lost page cannot answer, and a replacement page that is not ready has only what the host gave it.
+        const starting = this.editorPanelOrigin === 'page-lost' && !this.readyHosts.has(previousHost);
+        if (starting || this.healthPanels?.get(previousHost)?.lost) {
+          this.handOverPanel(previousHost, previous, panel, origin);
+          return;
+        }
+        let closed = false;
+        const closing = panel.onDidDispose(() => (closed = true));
+        // Settles the arriving tab when it closed during the wait, or when the tab that it waited for is lost or no longer
+        // the Arc tab.
+        const overtaken = () => {
+          closing.dispose();
+          if (closed) return true;
+          if (this.editorPanel === previous && !this.healthPanels?.get(previousHost)?.lost) return false;
+          this.adoptPanel(panel, origin);
+          return true;
+        };
         void this.capturePanelRecovery(previousHost)
           .then(() => {
-            if (this.editorPanel !== previous) return;
+            if (overtaken()) return;
             previous.dispose();
             if (this.editorPanel === previous) this.editorPanel = null;
             this.adoptPanel(panel, origin);
           })
           .catch(() => {
+            if (overtaken()) return;
             this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
             panel.reveal();
             void vscode.window.showInformationMessage(
@@ -5993,10 +6045,13 @@ export class PanelProvider implements vscode.Disposable {
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  private healthPanels?: WeakMap<PanelHost, { id: number; sent: number; ack: number; posting?: boolean }>;
+  private healthPanels?: WeakMap<PanelHost, PanelHealth>;
   private healthPanelId = 0;
+  // The latest lost pages. They outlive the panels that held them.
+  private lostPages?: LostPage[];
+  private pageReplacedAt?: number;
 
-  private healthPanel(host: PanelHost): { id: number; sent: number; ack: number; posting?: boolean } {
+  private healthPanel(host: PanelHost): PanelHealth {
     this.healthPanels ??= new WeakMap();
     let panel = this.healthPanels.get(host);
     if (!panel) {
@@ -6010,7 +6065,8 @@ export class PanelProvider implements vscode.Disposable {
     attached: number;
     ready: number;
     retainedTabs: number | null;
-    panels: { id: number; ready: boolean; sent: number; ack: number }[];
+    panels: { id: number; ready: boolean; sent: number; ack: number; heap?: PageHeap }[];
+    lostPages?: LostPage[];
   } {
     let retainedTabs: number | null = null;
     try {
@@ -6028,24 +6084,109 @@ export class PanelProvider implements vscode.Disposable {
       attached: this.hosts.length,
       ready: this.readyHosts.size,
       retainedTabs,
-      panels: this.hosts.slice(0, 16).map((host) => ({ ...this.healthPanel(host), ready: this.readyHosts.has(host) })),
+      panels: this.hosts.slice(0, 16).map((host) => {
+        const { id, sent, ack, heap } = this.healthPanel(host);
+        return { id, ready: this.readyHosts.has(host), sent, ack, ...(heap ? { heap } : {}) };
+      }),
+      ...(this.lostPages ? { lostPages: this.lostPages } : {}),
     };
   }
 
   healthPulse(sequence: number): void {
     for (const host of this.hosts.slice(0, 16)) {
       const panel = this.healthPanel(host);
+      if (this.pageLost(host, panel)) {
+        if (host.visible()) this.replaceLostPage(host);
+        continue;
+      }
       if (panel.posting) continue;
       panel.posting = true;
       panel.sent = sequence;
       try {
-        // The browser reply releases admission. Transport callbacks retain no panel or provider.
-        void this.sendToHost(host, { type: 'health', sequence }).then(healthPostSettled, healthPostSettled);
+        // The browser reply releases admission. A post that never settles retains the health record of its panel, and no
+        // panel, host or provider.
+        const settled = healthPostSettled(panel, sequence);
+        void this.sendToHost(host, { type: 'health', sequence }).then(settled, settled);
       } catch {
         panel.posting = false;
         this.health?.event('postFailed', panel.id, undefined, sequence);
       }
     }
+  }
+
+  // Counts the pulse against the page of the editor tab, and declares the page lost when its silence reaches the limit. A
+  // page that never sent `ready` is still starting, and a replacement only starts it again. A message whose post has not
+  // settled is no silence of the page.
+  private pageLost(host: PanelHost, panel: PanelHealth): boolean {
+    if (panel.lost) return true;
+    if (!this.editorPanel || host.webview !== this.editorPanel.webview || !this.readyHosts.has(host)) return false;
+    const at = Date.now();
+    const { silence, lost, silentMs } = pagePulse(panel.silence, {
+      at,
+      unanswered: panel.posting === true && panel.settled === panel.sent,
+      lossAllowed: pageLossAllowed(this.pageReplacedAt ?? null, at),
+    });
+    panel.silence = silence;
+    if (!lost) return false;
+    panel.lost = true;
+    this.readyHosts.delete(host);
+    this.lostPages = keepLostPage(this.lostPages ?? [], { at, silentMs, ...(panel.heap ? { heap: panel.heap } : {}) });
+    this.health?.event('pageLost', panel.id, undefined, panel.sent, undefined, silentMs, panel.heap?.lastMiB);
+    this.publishWindowState();
+    return true;
+  }
+
+  // Opens a new tab in the place of a tab whose page is lost. The old page cannot answer a request for its prompts, so
+  // nothing waits for it. VS Code hides the find widget of the old tab when the new one covers it, and that call takes the
+  // keyboard focus even with `preserveFocus`.
+  private replaceLostPage(host: PanelHost): void {
+    const lost = this.editorPanel;
+    if (this.disposed || !lost || lost.webview !== host.webview) return;
+    let panel: vscode.WebviewPanel;
+    try {
+      panel = vscode.window.createWebviewPanel(
+        PANEL_TYPE,
+        PANEL_TITLE,
+        { viewColumn: lost.viewColumn ?? vscode.ViewColumn.Active, preserveFocus: true },
+        PANEL_OPTIONS,
+      );
+    } catch {
+      // The editor refused the new tab at once. The old tab stays, and the next pulse tries again while the tab is visible.
+      // A failure after this call returns raises no error here.
+      return;
+    }
+    this.handOverPanel(host, lost, panel, 'page-lost');
+  }
+
+  // Makes `panel` the Arc tab in the place of `held`, whose page has no prompts that the host lacks. The new panel attaches
+  // before the held one closes, so the host keeps its prompts and session rows. The new panel takes over the sessions of the
+  // held one and the filters that wait for a ready page.
+  private handOverPanel(
+    host: PanelHost,
+    held: vscode.WebviewPanel,
+    panel: vscode.WebviewPanel,
+    origin: PanelOrigin,
+  ): void {
+    const health = this.healthPanel(host);
+    if (health.lost) this.pageReplacedAt = Date.now();
+    this.editorPanel = null;
+    this.adoptPanel(panel, origin);
+    const next = this.hosts.find((open) => open.webview === panel.webview);
+    const session = this.hostSessions.get(host);
+    const previous = this.hostPreviousSessions.get(host);
+    if (next && session) this.hostSessions.set(next, session);
+    if (next && previous) this.hostPreviousSessions.set(next, previous);
+    for (const waiter of this.filterReady ?? []) {
+      if (waiter.webview === held.webview) waiter.webview = panel.webview;
+    }
+    health.replaced = true;
+    held.dispose();
+  }
+
+  // Stops the polling that a replacement kept running when no ready panel is visible. Without a replacement the polling
+  // already stopped with the last visible panel.
+  private stopUnseenPolling(): void {
+    if (this.watching && !this.anyVisible()) this.stopPolling();
   }
 
   healthWork(): NonNullable<ReturnType<NonNullable<import('./diagnosticslog').HostHealthOptions['work']>>> {
@@ -6103,7 +6244,12 @@ export class PanelProvider implements vscode.Disposable {
         ),
       ),
       host.onDidChangeVisibility(() => {
+        if (host.visible() && this.healthPanels?.get(host)?.lost) {
+          this.replaceLostPage(host);
+          return;
+        }
         if (!this.readyHosts.has(host)) {
+          if (!host.visible()) this.stopUnseenPolling();
           return;
         }
         this.startupHistory?.visibility(this.anyVisible());
@@ -6129,7 +6275,8 @@ export class PanelProvider implements vscode.Disposable {
     ];
     mine.push(
       host.onDidDispose(() => {
-        this.health?.event('disposed', this.healthPanel(host).id);
+        const { id, replaced } = this.healthPanel(host);
+        this.health?.event('disposed', id);
         this.healthPanels?.delete(host);
         this.readyHosts.delete(host);
         this.startupHistory?.visibility(this.anyVisible());
@@ -6210,7 +6357,8 @@ export class PanelProvider implements vscode.Disposable {
         if (!this.hosts.length) {
           this.onPanelsClosed?.();
         }
-        if (!this.anyVisible()) {
+        // A replacement panel is not ready yet, and the background work continues for it.
+        if (!replaced && !this.anyVisible()) {
           this.stopPolling();
           this.abandonCatalogRefresh();
           this.metadataRecoverySession = null;
@@ -6228,6 +6376,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     const panel = this.healthPanel(host);
     panel.posting = false;
+    panel.lost = false;
     this.health?.event('ready', panel.id);
     if (this.readyHosts.has(host)) return;
     this.readyHosts.add(host);
@@ -6250,6 +6399,7 @@ export class PanelProvider implements vscode.Disposable {
     this.publishWindowState();
     this.onSetupRefresh?.();
     if (!host.visible()) {
+      this.stopUnseenPolling();
       return;
     }
     this.performanceCounters.recordStartup('shellReady', performance.now());
@@ -23463,6 +23613,8 @@ export class PanelProvider implements vscode.Disposable {
         if (panel.ack === panel.sent) panel.posting = false;
         this.health?.event('ack', panel.id, undefined, message.sequence);
       }
+      if (message.heapBytes !== undefined && host.webview === this.editorPanel?.webview)
+        panel.heap = recordPageHeap(panel.heap, message.heapBytes, Date.now());
       return;
     }
     if (message.type === 'ready' && (this.disposed || !this.hosts.includes(host))) return;
@@ -24210,7 +24362,13 @@ export class PanelProvider implements vscode.Disposable {
   }
 }
 
-function healthPostSettled(): void {}
+// This function sits outside the provider so that its result closes over the health record and the number alone. A post that
+// settles after a newer message opened changes nothing.
+function healthPostSettled(panel: PanelHealth, sequence: number): () => void {
+  return () => {
+    if (panel.sent === sequence) panel.settled = sequence;
+  };
+}
 
 // Every Arc command registers through the function this returns, so panel usage metrics count `cmd:<id>` for each run.
 // `identity.test.ts` fails when a source file registers a command another way.

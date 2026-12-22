@@ -1642,3 +1642,12 @@ test('external session filter messages require bounded queries and correlation',
   ])
     assert.equal(parsePanelToHost(bad), null);
 });
+
+test('an answer to a health message counts with a valid heap, without one and with an unusable one', () => {
+  const answer = { type: 'health', sequence: 1 };
+  assert.deepEqual(parsePanelToHost(answer), answer);
+  for (const heapBytes of [0, 52_428_800])
+    assert.deepEqual(parsePanelToHost({ ...answer, heapBytes }), { ...answer, heapBytes });
+  for (const heapBytes of [-1, 1.5, Number.NaN, 2 ** 53, '1', null, {}])
+    assert.deepEqual(parsePanelToHost({ ...answer, heapBytes }), answer);
+});

@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { tempDir } from './temproot.ts';
+import { PAGE_HEAP_SAMPLES } from './pagehealth.ts';
 import {
   createDiagnosticsLog,
   readStartupArtifact,
@@ -139,6 +140,67 @@ test('health caps samples, work, event rate, segment bytes and retained activati
     throw error;
   } finally {
     await endCase(caseFailed, () => closeHealth(health, run));
+  }
+});
+
+test('the snapshot holds the page heap within its size and leaves it out in order when it would pass 16 KB', async () => {
+  vi.useFakeTimers();
+  const samplesMiB = new Array<number>(PAGE_HEAP_SAMPLES).fill(999_999);
+  const heap = { lastMiB: 999_999, highestMiB: 999_999, sampledAt: 1_790_000_000_000, samplesMiB };
+  const lost = { at: 1_790_000_000_000, silentMs: 300_000, heap };
+  const { samplesMiB: _samples, ...figures } = heap;
+  let held: { heap?: typeof heap; lostPages?: (typeof lost)[] } = {};
+  // Supplies the rest of a snapshot, so each case sets how much room the page heap has.
+  let filler = 0;
+  const health = new HostHealth({
+    directory: tempDir('host-health-page-heap'),
+    workspace: 'test',
+    build: { sourceCommit: null, dirty: null, builtAt: 1 },
+    now: () => 0,
+    counts: () => ({
+      attached: 1,
+      ready: 1,
+      retainedTabs: 1,
+      panels: [{ id: 1, ready: true, sent: 2, ack: 2, heap: held.heap }],
+      lostPages: held.lostPages,
+    }),
+    work: () => ({ filler: 'x'.repeat(filler) }) as never,
+  });
+  const written = async () => {
+    health.sample();
+    await within(health.written(), 'the publication never ended');
+    const text = fs.readFileSync(health.file, 'utf8');
+    return { bytes: Buffer.byteLength(text), record: JSON.parse(text) };
+  };
+  let caseFailed = false;
+  try {
+    for (let i = 0; i < 12; i++) health.sample();
+    const bare = await written();
+    assert.deepEqual(bare.record.lostPages, []);
+    held = { heap, lostPages: [lost, lost] };
+    const full = await written();
+    assert.deepEqual(full.record.panels.observations[0].heap, heap);
+    assert.deepEqual(full.record.lostPages, [lost, lost]);
+    assert.ok(full.bytes - bare.bytes <= 1024, `the page heap adds ${full.bytes - bare.bytes} bytes`);
+    // Leave room for part of the page heap, and then for less of it.
+    const limit = 16 * 1024;
+    const fill = async (room: number) => {
+      filler = limit - 256 - bare.bytes + 200 - room;
+      const { bytes, record } = await written();
+      assert.ok(bytes <= limit);
+      assert.equal(record.work.filler.length, filler, 'the snapshot was not written');
+      return [record.panels.observations[0].heap, record.lostPages];
+    };
+    const small = { ...lost, heap: figures };
+    assert.deepEqual(await fill(700), [figures, [small, small]]);
+    assert.deepEqual(await fill(250), [figures, undefined]);
+    assert.deepEqual(await fill(80), [undefined, undefined]);
+    assert.equal(health.status().failed, false);
+  } catch (error) {
+    caseFailed = true;
+    throw error;
+  } finally {
+    await endCase(caseFailed, () => closeHealth(health));
   }
 });
 

@@ -36,7 +36,7 @@ Non-Windows manifests mark Windows diagnostics as `not-applicable`. Process delt
 
 ### Host health evidence
 
-Sparse health recording runs with `arc.diagnostics.log` disabled. Open the current file through `arc.openDiagnosticsLog` when no detailed log exists. `arc.savePerformanceDiagnostics` includes provider identity and the current I/O failure status without a local health file path. Preserve the files before restarting the editor.
+Sparse health recording runs with `arc.diagnostics.log` disabled. Open the current file through `arc.openDiagnosticsLog` when no detailed log exists. `arc.savePerformanceDiagnostics` includes provider identity, the current I/O failure status, the panel observations and the lost pages without a local health file path. Preserve the files before restarting the editor.
 
 Find retained activations on Windows:
 
@@ -61,6 +61,12 @@ RSS covers the whole host, including other extensions and workers. Heap and exte
 Pending worker reads keep `enteredAfterMs` null until acknowledged. Health and startup records retain four recent window reads. Host and worker durations use separate monotonic clock origins. Never compare their absolute timestamps. `enterMs` covers receipt through revision checking to read start. `readMs` is the read's wall interval. `replyMs` runs from the last preceding stage to before the reply post. Interleaving counters establish other activity during the read. They cannot allocate its wall time. Use a worker CPU profile for that question.
 
 Compare attached, ready, and retained-tab counts. Editors without the tab API report retained count unavailable. Retained tabs without attachments lack provider ownership. Attached tabs without readiness have incomplete browser startup. A progressing host with stopped acknowledgements lacks browser replies. Acknowledgement confirms message handling alone. It establishes neither paint nor action completion. Disconnected retained tabs provide no browser evidence to replacement providers.
+
+The host sends a health message to each attached panel every five seconds, and sends no further message to a panel whose last one has no answer. The page of the Arc tab is lost when six consecutive on-time heartbeats find that the editor window took the message and the page has not answered it. A message that waits in a stalled connection to the editor window does not count. A heartbeat more than 7.5 seconds after the previous one starts the count again. A page that has not become ready is never lost. A lost page is not ready, and a late answer does not change that. A new `ready` from the same panel clears the loss. The host replaces a lost page with a new tab in the same column, at once when the tab is visible and otherwise when it becomes visible. A restored tab that arrives after the loss takes the place of the lost tab at once. The new tab opens with `preserveFocus`, but the keyboard focus still leaves its place. VS Code hides the find widget of the old tab when the new tab covers it, and that call moves the focus. No page is lost in the five minutes after a replacement. The new tab keeps the shown session and the draft. It loses the scroll position, the pinned state of the tab and the text of a comment note that is still open. `extension/src/pagehealth.ts` owns the limits.
+
+Each `pageLost` event holds the time from the last heartbeat before the counted silence to the loss in `durationMs` and the last reported heap in `heapMiB`. The event rate limit can drop that event. `lostPages` in the snapshot keeps the latest two losses with their time, `silentMs` and page heap, also after the panel closes. An empty list means that no page was lost.
+
+`heap` in the observation of the Arc tab holds the JavaScript heap that the page reports with each answer, in whole MiB. `lastMiB` is the latest value and `highestMiB` the highest. `samplesMiB` holds one value for each ten minutes of the latest four hours, oldest first, and null for a step without a report. `sampledAt` is the start of the ten-minute step of the newest sample. The figure is approximate. It excludes array buffers, and it covers every page in the page process, which the Arc panels of several windows can share. A browser without `performance.memory` reports no heap. A snapshot near its size limit leaves out the samples, then `lostPages`, then `heap`.
 
 Read lifecycle events beside each snapshot. `serializer` includes restoration and prompt recovery before adoption. Selection and Send settlements marked pending do not establish refresh completion or agent acceptance. `extension/src/panelhost.ts` owns lifecycle event sites and prompt retention.
 
@@ -102,7 +108,7 @@ The command returns the written path or `null` after cancellation or failure. Fa
 
 An agent in a terminal saves the same capture from a running window with `arc diagnostics performance --window WINDOW_ID`. [Performance capture](window-channel.md#performance-capture) owns where the window writes it.
 
-Read `panelAdopted` before comparing startups. `created` means command-opened, `serializer` means restored, and `serializer-replaced` means stale stored options required replacement. `panelRevealed` retains its adoption origin. These records require `arc.diagnostics.log`. `revivePanel` and `adoptPanel` in `extension/src/panelhost.ts` own restoration and prompt-recovery failure handling.
+Read `panelAdopted` before comparing startups. `created` means command-opened, `serializer` means restored, `serializer-replaced` means stale stored options required replacement, and `page-lost` means the tab replaced one whose page stopped answering. `panelRevealed` retains its adoption origin. These records require `arc.diagnostics.log`. `revivePanel` and `adoptPanel` in `extension/src/panelhost.ts` own restoration and prompt-recovery failure handling.
 
 ### Session selection timing
 
