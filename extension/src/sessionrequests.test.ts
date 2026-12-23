@@ -1960,6 +1960,59 @@ test(
 );
 
 test(
+  'a Remote Control request needs its capability and exactly one session ID, and an ID runs once',
+  { tags: ['subprocess'] },
+  async () => {
+    const { channel, home, entry } = await fixture();
+    const params = { sessionId: 'session-1' };
+    const valid = request(entry, { method: 'remote-control', params });
+    assert.deepEqual(parseSessionRequest(valid), valid);
+    assert.ok(parseSessionRequest({ ...valid, params: { sessionId: 'x'.repeat(256) } }));
+    for (const wrong of [
+      {},
+      { sessionId: '' },
+      { sessionId: 7 },
+      { sessionId: 'x'.repeat(257) },
+      { ...params, prompt: 'Text.' },
+    ])
+      assert.equal(parseSessionRequest({ ...valid, params: wrong }), null, JSON.stringify(wrong));
+    const id = `${channel.hostId}:toggle`;
+    const call = () => requestWindow('remote-control', params, channel.hostId, home, id);
+    await assert.rejects(call(), /must reload before it can change Remote Control\. Nothing changed\./);
+    let toggles = 0;
+    let lose = false;
+    channel.setRemoteControlHandler(async ({ sessionId }) => {
+      toggles += 1;
+      if (lose) {
+        void channel.dispose();
+        return await new Promise(() => {});
+      }
+      return { version: 1, session: sessionId, status: 'connected', state: 'on', reason: `Toggle ${toggles}.` };
+    });
+    const first = await call();
+    assert.deepEqual(first, {
+      version: 1,
+      session: 'session-1',
+      status: 'connected',
+      state: 'on',
+      reason: 'Toggle 1.',
+      requestId: id,
+    });
+    assert.deepEqual(await call(), first);
+    assert.equal(toggles, 1);
+    lose = true;
+    const lost = `${channel.hostId}:lost`;
+    assert.deepEqual(await requestWindow('remote-control', params, channel.hostId, home, lost), {
+      version: 1,
+      status: 'unknown',
+      requestId: lost,
+      window: channel.hostId,
+      reason: 'Delivery is unknown. Retry only this request ID in this window.',
+    });
+  },
+);
+
+test(
   'keepalive requests need their capability, bind start and stop IDs, and read status afresh',
   { tags: ['subprocess'] },
   async () => {

@@ -154,6 +154,7 @@ import {
   guardedChannelSend,
   agentMessageBinding,
   createMessageOpening,
+  REMOTE_CONTROL_TARGET_CHANGED,
   guardedDeliveryPort,
   guardedFactsWithCompaction,
   guardedPanelPorts,
@@ -2479,7 +2480,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     });
   // Remote Control starts the session without submitting a prompt. Provisional children keep their draft owner until input starts.
-  panel.onRemoteControl = async (session, observer, cwd, draft, current, archived) => {
+  panel.onRemoteControl = async (session, observer, cwd, draft, current, archived, reuseOnly) => {
     const existing = draft ? null : host.find('claude', session);
     if (draft?.policy?.readOnly || (!draft && (existing ? existing.policy : policies.read(session))?.readOnly))
       return { result: { outcome: 'policy' }, session: null };
@@ -2490,6 +2491,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return draft && draftMcpKeys.get(draft.draftId) === live.key ? draft.draftId : live.state().sessionId;
     };
     const toggle = async (child: AgentSession) => {
+      if (!current() || (reuseOnly && child.state().sessionId !== session))
+        throw new Error(REMOTE_CONTROL_TARGET_CHANGED);
       live = child;
       return await host.remoteControl(child.key, (result) => observer(result, holder()));
     };
@@ -2511,7 +2514,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     } else {
       result = existing ? await host.withActivity(existing.key, toggle) : null;
-      if (result === null) {
+      if (result === null && !reuseOnly) {
         if (!cwd)
           throw new Error("This session's recorded working directory is unavailable. Reopen its folder and try again.");
         result = await withExistingSessionActivity('claude', session, cwd, toggle, (reason) => {
@@ -3072,7 +3075,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
       compaction?.submitted(live, turnId, 'followup'),
     );
-  panel.messageOpening = createMessageOpening(guardedSends, host, {
+  const messageOpening = (panel.messageOpening = createMessageOpening(guardedSends, host, {
     key: existingHostKey,
     plan: existingSessionPlan,
     binding: messageBinding,
@@ -3081,7 +3084,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (launch.problem) throw new Error(launch.problem);
       return readClaudeWriters(launch, target.cwd, target.session, limitMs, undefined, processStarts, signal);
     },
-  });
+  }));
   const loops = new KeepaliveLoops(
     keepaliveHostPorts(
       {
@@ -3121,6 +3124,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // loop. The wrapper never clears the block an unknown delivery left. The panel host's `onReaderDirected` port does.
   endKeepaliveOnReaderInput(panel, guardedSends, loops);
   channel?.setKeepaliveHandler((params) => keepaliveRequest(loops, params));
+  channel?.setRemoteControlHandler(({ sessionId }) =>
+    panel.toggleRemoteControlForChannel(sessionId, {
+      child: () => hostedChild(sessionId),
+      readOnly: () => policies.read(sessionId)?.readOnly === true,
+      opening: messageOpening,
+    }),
+  );
   // The channel's send reaches the guarded mode of the wrapped `onSendPrompt`, which skips reader intervention.
   channel?.setGuardedReadHandler((request) => panel.guardedReadRequest(request));
   panel.onSessionQuestions = (agent, session) => {

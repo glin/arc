@@ -42,6 +42,7 @@ import {
 } from './promptassets';
 import { compactModel, formatMegabytes, modelLabels, shortModel, speedName, type ModelLabels } from './turnformat';
 import { PermissionMode, type RemoteControlResult } from './claudewire';
+import type { RemoteControlReply } from './sessionwrites';
 // `mcpview.ts` prepares the Servers control and menu. This module places the control
 // on the row. Type-only imports there prevent a runtime dependency cycle.
 import { mcpMenu, mcpPick } from './mcpview';
@@ -5533,6 +5534,51 @@ export function remoteControlNotice(result: RemoteControlOutcome): { level: 'inf
         level: 'warning',
         text: 'Arc: Remote Control needs this session to run in this window. No Claude process runs this session here.',
       };
+  }
+}
+
+const REMOTE_CONTROL_REASON_LIMIT = 1_000;
+
+// The window channel's reply to a Remote Control toggle, without the session link. `connected` says whether the panel
+// holds a connection for the session after the result settled.
+export function remoteControlReply(
+  result: RemoteControlOutcome,
+  connected: boolean,
+): Pick<RemoteControlReply, 'status' | 'state' | 'reason'> {
+  // A result can end in text from Claude, which can be long and can lack a final stop.
+  const said = sentence(remoteControlNotice(result).text.replace(/^Arc: /, ''));
+  const text = said[0].toUpperCase() + said.slice(1);
+  const reason =
+    text.length > REMOTE_CONTROL_REASON_LIMIT ? `${text.slice(0, REMOTE_CONTROL_REASON_LIMIT - 1)}…` : text;
+  switch (result.outcome) {
+    case 'connected':
+      return connected
+        ? {
+            status: 'connected',
+            state: 'on',
+            reason:
+              'Remote Control is on. Open this session in the Claude app or at claude.ai/code. Send /rc again to turn it off.',
+          }
+        : {
+            status: 'disconnected',
+            state: 'off',
+            reason: "Remote Control ended because the session's process ended.",
+          };
+    case 'disconnected':
+    case 'ended':
+      return { status: 'disconnected', state: 'off', reason };
+    case 'uncertain':
+      return { status: 'unknown', state: 'unknown', reason };
+    case 'busy':
+      return { status: 'refused', state: 'unknown', reason };
+    case 'stopped':
+      return {
+        status: 'refused',
+        state: connected ? 'on' : 'off',
+        reason: "The session's process is closing or has ended. Send /rc again. Nothing changed.",
+      };
+    default:
+      return { status: 'refused', state: connected ? 'on' : 'off', reason };
   }
 }
 

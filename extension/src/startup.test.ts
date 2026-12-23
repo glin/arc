@@ -1,5 +1,6 @@
 import { statementFrom } from '../test/source-contract';
 import { sentence } from './sessionwrites';
+import type { PanelProvider } from './panelhost';
 import { scopedLaunchCwd } from './repositoryscope';
 import { formatWhen, formatRelative } from './turnformat';
 import { railHeadCounts, railShownCards, RAIL_SHOWN_BUCKETS, type RailStatus } from './view/rail';
@@ -19,6 +20,7 @@ import {
   runGuardedSend,
   guardedPromptRefusal,
   slashSendRefusal,
+  runRemoteControlToggle,
   requesterOf,
   payloadSha256,
   soleLiveChild,
@@ -34,6 +36,8 @@ import {
   queueEdit,
   queuedSubmission,
   remoteControlRequest,
+  remoteControlLink,
+  remoteControlReply,
   sentPromptsToSave,
   turnEndCompletesEveryPrompt,
 } from './composerview';
@@ -44749,6 +44753,12 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'sendPrompt',
     'writeReaderQueue',
     'compact',
+    'closedFolderRefusal',
+    'remoteControlRefusal',
+    'toggleRemoteControlForChannel',
+    'remoteControlFromComposer',
+    'noteRemoteControl',
+    'moveRemoteControl',
   ];
   const body = owner.members
     .filter((one) => one.name && names.includes(one.name.getText(file)))
@@ -44810,6 +44820,9 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     queueAfterClearRecovery: (_agent: string, entries: any[]) => entries,
     claudeBackgroundHint,
     claudeBackgroundTranscript,
+    remoteControlLink,
+    remoteControlReply,
+    runRemoteControlToggle,
   };
   const compiled = transformSync(`class Host { ${body} }; return Host`, {
     loader: 'ts',
@@ -45072,7 +45085,11 @@ function openableAgentMessageHost(agent: 'claude' | 'codex', home = tempDir('ope
       opens.push(target);
       f.fresh();
       await opening?.();
-      return { opened: true, abandon: () => abandons++, binding: f.binding() };
+      const abandon = () => {
+        abandons++;
+        return true;
+      };
+      return { opened: true, abandon, binding: f.binding() };
     },
   };
   const request = { ...f.request, params: { ...f.request.params, delivery: 'auto' as const } };
@@ -45085,6 +45102,122 @@ function openableAgentMessageHost(agent: 'claude' | 'codex', home = tempDir('ope
     send: () => f.host.sendAgentMessage(request, null, 'none'),
   };
 }
+
+// The channel's Remote Control toggle over the panel's own admission rules. The port stands for the live process.
+function remoteControlHost(agent: 'claude' | 'codex' = 'claude') {
+  const f = openableAgentMessageHost(agent);
+  const asked: string[] = [];
+  let live: 'none' | 'one' = 'none';
+  let holder = 'target';
+  f.beforeOpen(() => {
+    live = 'one';
+  });
+  // A toggle opens a session that this workspace has no record of starting.
+  f.host.startedHere = new Set();
+  Object.assign(f.host.messageOpening, { pending: () => false });
+  Object.assign(f.host, {
+    remoteControl: new Map(),
+    remoteControlDrafts: new Map(),
+    ownCwdForSession: () => f.home,
+    showRemoteControlNotice: () => {},
+    onRemoteControl: async (...args: Parameters<NonNullable<PanelProvider['onRemoteControl']>>) => {
+      const [session, , , , current, , reuseOnly] = args;
+      assert.deepEqual([live, current(), reuseOnly], ['one', true, true]);
+      const outcome = f.host.remoteControl.has(session) ? 'disconnected' : 'connected';
+      asked.push(outcome);
+      return { result: { outcome, url: null, late: false }, session: holder };
+    },
+  });
+  return {
+    ...f,
+    asked,
+    setLive: () => {
+      f.fresh();
+      live = 'one';
+    },
+    clearDuringToggle: () => {
+      holder = 'successor';
+    },
+    toggle: () =>
+      f.host.toggleRemoteControlForChannel('target', {
+        child: () => (live === 'one' ? { live, child: f.child } : { live }),
+        readOnly: () => false,
+        opening: f.host.messageOpening,
+      }),
+  };
+}
+
+const leaveFolder = (host: any) => {
+  host.folders = () => [];
+  host.repositoryScope = { snapshot: () => ({ roots: [] }) };
+};
+
+test('the window toggles Remote Control for a closed Claude session, then for the process it opened', async () => {
+  const f = remoteControlHost();
+  const on = await f.toggle();
+  assert.deepEqual([on.status, on.state, on.session, on.opened], ['connected', 'on', 'target', true]);
+  const off = await f.toggle();
+  assert.deepEqual([off.status, off.state, off.opened], ['disconnected', 'off', undefined]);
+  assert.deepEqual(f.asked, ['connected', 'disconnected']);
+  assert.equal(f.opens.length, 1);
+  assert.equal(f.abandoned(), 0);
+  assert.deepEqual(f.reads, [], 'a toggle wrote input to the session');
+});
+
+test('the window refuses a Remote Control target that its rules exclude', async () => {
+  const admitted = remoteControlHost();
+  const facts = admitted.host.guardedTargetFacts;
+  for (const [reason, change, agent] of [
+    [/only for Claude sessions/, () => {}, 'codex'],
+    [
+      /subagent's session/,
+      (host) => (host.guardedTargetSource = () => ({ ...admitted.target, childTranscript: true })),
+    ],
+    [/archived/, (host) => (host.guardedTargetFacts = () => ({ ...facts(), archived: true }))],
+    [/lists no session/, (host) => (host.membershipOf = () => 'absent')],
+    [/folder is missing or outside/, leaveFolder],
+    [/cannot confirm the session's file/, (host) => fs.rmSync(host.guardedTargetSource().file)],
+  ] as [RegExp, (host: any) => void, 'codex'?][]) {
+    const f = remoteControlHost(agent);
+    change(f.host);
+    const reply = await f.toggle();
+    assert.deepEqual([reply.status, reply.state], ['refused', 'unknown'], String(reason));
+    assert.match(reply.reason, reason);
+    assert.deepEqual([f.opens, f.asked], [[], []]);
+  }
+});
+
+test('work in progress and a departed folder do not block Remote Control for a live session', async () => {
+  const f = remoteControlHost();
+  f.setLive();
+  f.setBusy(true);
+  f.setAsks(true);
+  f.host.queues.target = queueSubmissionAfter([], 'waiting', 'Waiting message.', [], [], 1, false);
+  leaveFolder(f.host);
+  assert.equal((await f.toggle()).state, 'on');
+  assert.deepEqual([f.opens, f.asked], [[], ['connected']]);
+});
+
+test('a Remote Control reply names the session that a clear gave the process', async () => {
+  const f = remoteControlHost();
+  f.setLive();
+  f.clearDuringToggle();
+  const reply = await f.toggle();
+  assert.deepEqual([reply.status, reply.state, reply.session], ['connected', 'on', 'successor']);
+});
+
+test('a Remote Control reply gives the reason of a toggle that stopped before it asked Claude', async () => {
+  const f = remoteControlHost();
+  f.setLive();
+  const notices: unknown[] = [];
+  f.host.showRemoteControlNotice = (result: unknown) => notices.push(result);
+  f.host.onRemoteControl = async () => {
+    throw new Error('The session changed');
+  };
+  const reply = await f.toggle();
+  assert.deepEqual([reply.status, reply.state, reply.reason], ['refused', 'unknown', 'The session changed.']);
+  assert.deepEqual(notices, [{ outcome: 'refused', reason: 'The session changed', late: false }]);
+});
 
 for (const agent of ['claude', 'codex'] as const) {
   test(`${agent} arc send opens a listed closed session for both delivery forms`, async () => {

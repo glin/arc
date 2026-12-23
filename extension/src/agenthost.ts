@@ -4831,19 +4831,21 @@ export class AgentHost {
     return [...this.sessions.values()].map((s) => s.state());
   }
 
-  // Release an unused child only when it can close immediately. Other work keeps its process.
-  retireUnusedSession(session: AgentSession): void {
+  // Release an unused child only when it can close immediately, and return whether it closes. Other work keeps its process.
+  retireUnusedSession(session: AgentSession): boolean {
     const { key } = session;
     if (
-      this.sessions.get(key) === session &&
-      !this.starting.has(key) &&
-      !this.activityLeases.has(session) &&
-      !this.openingReservations.has(key) &&
-      !session.state().backgroundPending &&
-      !session.remoteControlHeld() &&
-      session.readyForFirstInput()
+      this.sessions.get(key) !== session ||
+      this.starting.has(key) ||
+      this.activityLeases.has(session) ||
+      this.openingReservations.has(key) ||
+      session.state().backgroundPending ||
+      session.remoteControlHeld() ||
+      !session.readyForFirstInput()
     )
-      void this.retire(key, session);
+      return false;
+    void this.retire(key, session);
+    return true;
   }
 
   async retireSession(key: string): Promise<void> {

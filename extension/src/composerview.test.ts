@@ -112,6 +112,7 @@ import {
   tierOffered,
   remoteControlLink,
   remoteControlNotice,
+  remoteControlReply,
   clearAction,
   compactCommand,
   compactSubmission,
@@ -9285,6 +9286,54 @@ test('the connected notification links a checked session link by its whole URL a
     remoteControlNotice({ outcome: 'connected', url: null, late: false }).text,
     `Arc: Claude Remote Control is on for this session, but Claude did not report its link. ${again}`,
   );
+});
+
+test('a Remote Control reply names its status, its state, and a reason without the session link', () => {
+  const reply = (result: Parameters<typeof remoteControlReply>[0], connected = false) => {
+    const { status, state, reason } = remoteControlReply(result, connected);
+    return [status, state, reason];
+  };
+  const notice = (result: Parameters<typeof remoteControlNotice>[0]) =>
+    remoteControlNotice(result).text.slice('Arc: '.length);
+  const connection = { outcome: 'connected', url: REMOTE_LINK, late: false } as const;
+  assert.deepEqual(reply(connection, true), [
+    'connected',
+    'on',
+    'Remote Control is on. Open this session in the Claude app or at claude.ai/code. Send /rc again to turn it off.',
+  ]);
+  assert.deepEqual(reply(connection), [
+    'disconnected',
+    'off',
+    "Remote Control ended because the session's process ended.",
+  ]);
+  for (const result of [
+    { outcome: 'disconnected', late: false },
+    { outcome: 'ended', reason: 'Network lost.' },
+  ] as const)
+    assert.deepEqual(reply(result), ['disconnected', 'off', notice(result)]);
+  assert.deepEqual(reply({ outcome: 'uncertain' }, true), ['unknown', 'unknown', notice({ outcome: 'uncertain' })]);
+  const busy = { outcome: 'busy', state: 'connecting' } as const;
+  assert.deepEqual(reply(busy, true), ['refused', 'unknown', notice(busy)]);
+  for (const [connected, state] of [
+    [true, 'on'],
+    [false, 'off'],
+  ] as const) {
+    assert.deepEqual(reply({ outcome: 'stopped' }, connected), [
+      'refused',
+      state,
+      "The session's process is closing or has ended. Send /rc again. Nothing changed.",
+    ]);
+    for (const result of [
+      { outcome: 'refused', reason: 'Not allowed.', late: false },
+      { outcome: 'unsupported', available: false },
+      { outcome: 'policy' },
+      { outcome: 'closed' },
+    ] as const)
+      assert.deepEqual(reply(result, connected), ['refused', state, notice(result)]);
+  }
+  assert.match(remoteControlReply({ outcome: 'unsupported', available: null }, false).reason, /^This Claude Code/);
+  assert.match(remoteControlReply({ outcome: 'refused', reason: 'denied', late: false }, false).reason, /: denied\.$/);
+  assert.equal(remoteControlReply({ outcome: 'ended', reason: 'x'.repeat(5_000) }, false).reason.length, 1_000);
 });
 
 test('a Remote Control toggle sends at once and answers no pending request', () => {

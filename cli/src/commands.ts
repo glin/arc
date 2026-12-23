@@ -636,11 +636,12 @@ const definitions: readonly Command[] = [
     route: 'management',
     action: 'send',
     help: {
-      summary: 'Deliver a message, open an eligible closed session, or send an observed follow-up.',
+      summary:
+        'Deliver a message, open an eligible closed session, send an observed follow-up, or toggle Claude Remote Control.',
       synopsis:
-        'arc send ID --prompt-file PATH [--queue | --observation OBSERVATION | --answer-question QUESTION_ID] --request-id ID [--window ID] [--json]',
+        'arc send ID --prompt-file PATH [--queue | --observation OBSERVATION | --answer-question QUESTION_ID] --request-id ID [--window ID] [--json]\n       arc send ID /rc [--window ID] [--request-id ID] [--json]',
       flags: [
-        ['--prompt-file PATH', 'Required. Read a regular UTF-8 file up to 48 KiB.'],
+        ['--prompt-file PATH', 'Required for a message. Read a regular UTF-8 file up to 48 KiB.'],
         [
           '--queue, -q',
           'Queue behind running work, or open an eligible closed session and deliver. Use one delivery flag.',
@@ -652,21 +653,23 @@ const definitions: readonly Command[] = [
         ['--observation OBSERVATION', 'Send an observed follow-up to a session you started in this window activation.'],
         requestFlag,
         windowFlag,
-        ['--json', 'Print delivery fields instead of the reason and request ID.'],
+        ['--json', 'Print delivery or Remote Control fields instead of the reason and request ID.'],
       ],
       output: [
         'JSON: version, status, requestId, payloadSha256, nativeTurnId, reason. Ordinary receipts include delivery. An accepted first turn includes opened: true when that send started the process. Queue results include queuedSubmissionId.',
         'Queued confirms durable admission. Accepted confirms prompt receipt. Unknown blocks further agent input until accepted reader direction.',
+        '/rc JSON: version, session, status, state, reason, requestId, and opened: true when the toggle started the process and the process stays open. Status is connected, disconnected, refused, or unknown. State is on, off, or unknown.',
       ],
       refusals: [
-        'One session ID, prompt file, and explicit request ID are required.',
-        'Missing or ambiguous native requester identity refuses input. With --observation, stale observations, unavailable ownership, or a busy session refuses input.',
-        'A closed session must come from this workspace, have its folder in scope, and have no other writer or earlier reader input waiting. Named answers and observed follow-ups require a live session.',
-        'Empty prompts, oversized files or encoded requests refuse. A slash command to a Claude session refuses unless the session publishes it as a skill or custom command.',
+        'A message requires one session ID, a prompt file, and an explicit request ID.',
+        'A message with a missing or ambiguous native requester identity refuses. With --observation, stale observations, unavailable ownership, or a busy session refuses input.',
+        'For a message, a closed session must come from this workspace, have its folder in scope, and have no other writer or earlier reader input waiting. Named answers and observed follow-ups require a live session.',
+        'Empty prompts, oversized files or encoded requests refuse. A prompt file with a slash command for a Claude session refuses unless the session publishes it as a skill or custom command.',
+        "/rc takes no other text and no delivery flag. It refuses Codex sessions, subagents, archived sessions, fixed read-only permissions, and a closed session outside this window or with another writer. Agents toggle Remote Control only at the reader's request.",
         windowRefusal,
       ],
       example:
-        'arc send SESSION_ID --prompt-file followup.txt --observation OBSERVATION --request-id WINDOW_ID:followup --window WINDOW_ID --json',
+        'arc send SESSION_ID --prompt-file followup.txt --observation OBSERVATION --request-id WINDOW_ID:followup --window WINDOW_ID --json\n  arc send SESSION_ID /rc',
     },
   },
   {

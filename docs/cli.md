@@ -144,7 +144,7 @@ A disconnected or timed-out write with uncertain delivery returns `unknown` and 
 
 Both forms open an eligible closed session that the workspace started. The result includes `opened: true` when the send starts the process and delivers its first turn. If reader input arrives first, the send follows the usual live delivery or queue rules. The first request costs more if the prompt cache expired. A named question answer or an observed follow-up requires its original live process. [Follow-up contracts](cli-reference.md#follow-ups) list the refusals.
 
-A send to a Claude session refuses a leading slash command unless the session publishes it as a skill or custom command. Names compare exactly, including case. A session must start a turn before its `init` skill list exists, and a Claude version without the `builtin` flag refuses every slash command. A send to Codex passes any nonempty prompt.
+A prompt file for a Claude session refuses a leading slash command unless the session publishes it as a skill or custom command. Names compare exactly, including case. A session must start a turn before its `init` skill list exists, and a Claude version without the `builtin` flag refuses every slash command. A send to Codex passes any nonempty prompt.
 
 ```bash
 arc send SESSION_ID --prompt-file message.txt --request-id WINDOW_ID:message --window WINDOW_ID --json
@@ -158,6 +158,18 @@ arc send SESSION_ID --prompt-file followup.txt --observation OBSERVATION --reque
 ```
 
 Copy `observation` from the eligible reply. `accepted` confirms prompt receipt, not completed work. `refused` means no prompt was sent. `unknown` blocks further follow-ups until reader intervention in the panel. An identical retry returns the retained result without resending. [Follow-up contracts](cli-reference.md#follow-ups) define ownership, stale observations, and admission.
+
+### Remote Control
+
+`send` with `/rc` or `/remote-control` instead of a prompt file toggles Claude Remote Control for one session. It sends no prompt and starts no turn. A second send turns Remote Control off.
+
+```bash
+arc send SESSION_ID /rc --window WINDOW_ID
+```
+
+A closed Claude session starts its local process first, also when this workspace did not start the session. When the toggle runs, the command prints the Remote Control state, and the window shows the same notification as `/rc` in the prompt box. An earlier refusal prints its reason and shows no notification. The connected session appears in the Claude app and at claude.ai/code. The reply omits the session link. Agents toggle Remote Control only at the reader's request.
+
+[Remote Control](cli-reference.md#remote-control) defines the fields, statuses, and refusals.
 
 ### Keepalive
 

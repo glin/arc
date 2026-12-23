@@ -25,6 +25,7 @@ import {
   type KeepaliveParams,
   type GuardedSendResult,
   type ReadWriteResult,
+  type RemoteControlReply,
   type RequesterProvider,
   type SessionWriteParams,
 } from './sessionwrites.ts';
@@ -104,6 +105,8 @@ export const PERFORMANCE_CAPTURE_CAPABILITY = 'performanceCapture';
 export const PERFORMANCE_CAPTURE_LIMIT = 256;
 // The window keeps an idle hosted session's prompt cache warm on request.
 export const KEEPALIVE_CAPABILITY = 'sessionKeepalive';
+// The window toggles Claude Remote Control for one session on request.
+export const REMOTE_CONTROL_CAPABILITY = 'sessionRemoteControl';
 
 export interface HostRegistration extends WindowInfo {
   address: string;
@@ -148,7 +151,8 @@ export interface SessionRequest {
     | 'compact-cancel'
     | 'dispatch'
     | 'performance-capture'
-    | 'keepalive';
+    | 'keepalive'
+    | 'remote-control';
   terminalOrigin?: TerminalOrigin;
   requester: string | null;
   // The requester's provider. The CLI sends it on send, session reads, and `arc start PROVIDER --arc-dispatch`, and only
@@ -278,6 +282,7 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       'dispatch',
       'performance-capture',
       'keepalive',
+      'remote-control',
     ].includes(value.method as string) ||
     !(
       value.requester === null ||
@@ -333,6 +338,15 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
     if (!validCompactCancel(value.params)) return null;
   } else if (value.method === 'keepalive') {
     if (!validKeepalive(value.params)) return null;
+  } else if (value.method === 'remote-control') {
+    const { sessionId } = value.params;
+    if (
+      Object.keys(value.params).join(',') !== 'sessionId' ||
+      typeof sessionId !== 'string' ||
+      !sessionId.length ||
+      sessionId.length > 256
+    )
+      return null;
   } else if (value.method === 'compact-status') {
     if (
       Object.keys(value.params).join(',') !== 'requestId' ||
@@ -565,6 +579,13 @@ export class WindowChannel {
     if (this.listening) this.publish();
   }
 
+  private remoteControlHandler: ((params: { sessionId: string }) => Promise<RemoteControlReply>) | null = null;
+
+  setRemoteControlHandler(handler: (params: { sessionId: string }) => Promise<RemoteControlReply>): void {
+    this.remoteControlHandler = handler;
+    if (this.listening) this.publish();
+  }
+
   // Without a handler, every send refuses before input because no session has a recorded owner.
   setGuardedSendHandler(handler: (request: SessionRequest) => Promise<GuardedSendResult>): void {
     this.guardedSendHandler = handler;
@@ -641,6 +662,7 @@ export class WindowChannel {
         ...(this.guardedSendHandler ? ['agentMessageQueue', 'agentMessageSend', 'agentQuestionAnswer'] : []),
         ...(this.performanceCaptureHandler ? [PERFORMANCE_CAPTURE_CAPABILITY] : []),
         ...(this.keepaliveHandler ? [KEEPALIVE_CAPABILITY] : []),
+        ...(this.remoteControlHandler ? [REMOTE_CONTROL_CAPABILITY] : []),
       ],
     };
   }
@@ -880,6 +902,15 @@ export class WindowChannel {
                 window: this.info(),
                 data: action === 'status' ? data : { ...(data as object), requestId: request.id },
               }));
+            }
+            if (request.method === 'remote-control') {
+              const handler = this.remoteControlHandler;
+              if (!handler) throw new Error('This Arc window does not support Remote Control requests.');
+              // `parseSessionRequest` admits only params that hold one session ID.
+              const params = { sessionId: request.params.sessionId! };
+              return this.writes
+                .run(request.id, this.binding(request), () => handler(params))
+                .then((data) => ({ window: this.info(), data: { ...(data as object), requestId: request.id } }));
             }
             if (request.method === 'read') {
               const apply = () =>
@@ -1397,6 +1428,8 @@ export async function requestWindow(
       throw new Error('The selected Arc window must reload before it can accept dispatch results. No prompt was sent.');
     if (method === 'keepalive' && !entry.capabilities?.includes(KEEPALIVE_CAPABILITY))
       throw new Error('The selected Arc window must reload before it can keep a session cache warm. Nothing changed.');
+    if (method === 'remote-control' && !entry.capabilities?.includes(REMOTE_CONTROL_CAPABILITY))
+      throw new Error('The selected Arc window must reload before it can change Remote Control. Nothing changed.');
     if (method === 'curate' && params.action === 'rename' && !entry.capabilities?.includes(SESSION_RENAME_CAPABILITY))
       throw new Error('The selected Arc window must reload before it can rename sessions. Nothing changed.');
     if (method === 'performance-capture' && !entry.capabilities?.includes(PERFORMANCE_CAPTURE_CAPABILITY))
@@ -1425,6 +1458,7 @@ export async function requestWindow(
       method === 'send' ||
       method === 'read' ||
       method === 'compact-request' ||
+      method === 'remote-control' ||
       (method === 'keepalive' && params.keepaliveAction !== 'status');
     const attributed =
       method === 'send' || method === 'read' || method === 'session' || (method === 'start' && guardedStart);

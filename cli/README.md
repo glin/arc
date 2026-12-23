@@ -94,6 +94,12 @@ arc send SESSION_ID --prompt-file message.txt --request-id WINDOW_ID:message --w
 
 Choose a new request ID for each message. See [follow-ups](../docs/cli.md#follow-ups) for queued messages and follow-ups to dispatched agents.
 
+Turn Claude Remote Control on for a session, or off again:
+
+```sh
+arc send SESSION_ID /rc --window WINDOW_ID
+```
+
 Keep an idle live session's prompt cache warm for three hours:
 
 ```sh

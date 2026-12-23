@@ -22,9 +22,11 @@ import {
   guardedPromptRefusal,
   payloadSha256,
   KEEPALIVE_LIMIT_MS,
+  type RemoteControlReply,
   type SessionWriteParams,
 } from '../../extension/src/sessionwrites.ts';
 import type { KeepaliveResult } from '../../extension/src/keepalive.ts';
+import { remoteControlRequest } from '../../extension/src/domain/composer-editing.ts';
 
 // Reads at most 48 KiB from a regular file and drops a leading byte-order mark. The decoded text is the payload.
 export function readPromptFile(file: string): string {
@@ -263,9 +265,11 @@ export async function runManagement(command: string, args: string[]): Promise<st
   }
   if (command === 'keepalive') return keepalive(sessions, options, flags);
   if (command === 'send') {
+    const remoteControl = sessions.length > 1 ? remoteControlArgument(sessions[1]) : null;
+    if (remoteControl) return toggleRemoteControl(sessions, remoteControl, options, flags);
     if (sessions.length !== 1 || !options.has('--prompt-file') || !requestId)
       throw new Error(
-        'Usage: arc send ID --prompt-file FILE [--queue | --observation OBSERVATION | --answer-question QUESTION_ID] --request-id WINDOW:REQUEST [--window WINDOW] [--json]',
+        'Usage: arc send ID --prompt-file FILE [--queue | --observation OBSERVATION | --answer-question QUESTION_ID] --request-id WINDOW:REQUEST [--window WINDOW] [--json]\n       arc send ID /rc [--window WINDOW] [--request-id WINDOW:REQUEST] [--json]',
       );
     if (flags.has('--queue') && options.has('--observation'))
       throw new Error('--queue cannot combine with --observation.');
@@ -416,6 +420,52 @@ export async function runManagement(command: string, args: string[]): Promise<st
       requestId,
     ),
   );
+}
+
+// Reads the argument after the session ID. `arguments` is the command with text after it.
+// Git Bash rewrites a leading slash into its install folder before it starts a Windows program.
+export function remoteControlArgument(
+  arg: string,
+  platform: NodeJS.Platform = process.platform,
+  shell = process.env.MSYSTEM,
+): 'toggle' | 'arguments' | null {
+  const typed = remoteControlRequest('claude', arg);
+  if (typed || platform !== 'win32' || !shell) return typed;
+  const rewritten = arg.trim();
+  if (/^[A-Za-z]:\/(?:[^/]+\/)*(?:rc|remote-control)$/i.test(rewritten)) return 'toggle';
+  return /^[A-Za-z]:\/(?:[^/]+\/)*(?:rc|remote-control)\s/i.test(rewritten) ? 'arguments' : null;
+}
+
+async function toggleRemoteControl(
+  positionals: string[],
+  request: 'toggle' | 'arguments',
+  options: Map<string, string>,
+  flags: Set<string>,
+): Promise<string> {
+  const [sessionId] = positionals;
+  if (
+    request !== 'toggle' ||
+    positionals.length !== 2 ||
+    !sessionId ||
+    ['--prompt-file', '--observation', '--answer-question'].some((option) => options.has(option)) ||
+    flags.has('--queue')
+  )
+    throw new Error('Send /rc by itself: arc send ID /rc [--window ID] [--request-id ID] [--json]');
+  const result = (await requestWindow(
+    'remote-control',
+    { sessionId },
+    options.get('--window'),
+    undefined,
+    options.get('--request-id'),
+  )) as Partial<RemoteControlReply> & Pick<RemoteControlReply, 'status' | 'reason'> & { requestId: string };
+  // The receipt for a lost reply names neither the session nor a state.
+  const reply = { version: 1, session: sessionId, state: 'unknown', ...result };
+  if (flags.has('--json')) return JSON.stringify(reply);
+  const reason = reply.reason.replace(/[\r\n\u2028\u2029]+/g, ' ');
+  if (reply.status === 'unknown') return `${reason} Request ID: ${reply.requestId}.`;
+  return reply.status === 'refused' && reply.state !== 'unknown'
+    ? `${reason} Remote Control is ${reply.state}.`
+    : reason;
 }
 
 // Reads a keepalive duration in whole minutes or hours, such as 90m or 3h.

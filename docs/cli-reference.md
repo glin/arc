@@ -194,7 +194,7 @@ Write JSON includes `requestId` and `status`. Unknown delivery omits accepted-re
 
 Forced archive replies include `evaluatedRunStatus` before membership changes, or null without a listing row. [Archive safety](cli.md#session-management) applies independently of that observation. [Child ownership and shutdown](agent-protocols.md#child-ownership-and-shutdown) define hosted process retirement.
 
-Each activation retains at most 4,096 shared write results for starts, curation, read acknowledgments, and queued, accepted, or unknown sends. Guarded sends separately admit at most 256 distinct IDs, including refused outcomes. Capacity never returns. Refused guarded sends preserve shared-result capacity. Exact retained retries precede capacity checks. Starts and curation consume no guarded units. Curation dry runs consume neither allowance. At the shared limit, Arc refuses a new ID for every request except a curation dry run. At the guarded limit, Arc refuses a new send ID. Each refusal lasts until the window reloads.
+Each activation retains at most 4,096 shared write results for starts, curation, read acknowledgments, Remote Control toggles, and queued, accepted, or unknown sends. Guarded sends separately admit at most 256 distinct IDs, including refused outcomes. Capacity never returns. Refused guarded sends preserve shared-result capacity. Exact retained retries precede capacity checks. Starts and curation consume no guarded units. Curation dry runs consume neither allowance. At the shared limit, Arc refuses a new ID for every request except a curation dry run. At the guarded limit, Arc refuses a new send ID. Each refusal lasts until the window reloads.
 
 ### Rename
 
@@ -213,7 +213,7 @@ The command exits 0 when it prints a result. Invalid arguments, window selection
 
 ## Follow-ups
 
-`send` requires exactly one native requester identity, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without `--observation` or `--answer-question`, ordinary delivery requires `agentMessageSend` capability and transmits `delivery: "auto"`. Older windows refuse before transmission. Explicit `--queue` or `-q` requires `agentMessageQueue` and omits `delivery`. Legacy requests that omit both `delivery` and `observation` use the same rules as `--queue`. They can deliver the first turn of an eligible closed session immediately.
+A message through `send` requires exactly one native requester identity, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without `--observation` or `--answer-question`, ordinary delivery requires `agentMessageSend` capability and transmits `delivery: "auto"`. Older windows refuse before transmission. Explicit `--queue` or `-q` requires `agentMessageQueue` and omits `delivery`. Legacy requests that omit both `delivery` and `observation` use the same rules as `--queue`. They can deliver the first turn of an eligible closed session immediately.
 
 `--answer-question QUESTION_ID` selects an explicit reader answer instead of ordinary delivery. Copy one complete question ID from `arc session --json`. The prompt file supplies the exact reader answer, including free text outside offered options. This flag cannot combine with `--queue` or `--observation`. The window requires `agentQuestionAnswer`. [Named question answers](window-channel.md#named-question-answers) owns admission, native receipt, and queue handling.
 
@@ -232,6 +232,25 @@ Ordinary and queued sends can open a closed session in the selected window. When
 Sends refuse ambiguous session IDs, unconfirmed targets, missing sessions, archives, and session changes. Opening also checks the recorded folder, workspace launch ownership, subagent status, other writers, and waiting reader work. [Window channel](window-channel.md#session-writes-and-read-acknowledgment) owns admission. Unexplained source changes refuse observed follow-ups.
 
 Results include `status`, `requestId`, `payloadSha256`, `nativeTurnId`, and `reason`. The [guide](cli.md#follow-ups) defines delivery statuses. After a definite refusal, use a fresh request ID for a new attempt. The CLI's 120-second timeout reports transport `unknown` while the bounded host attempt continues. An identical retained retry retrieves that attempt without writing again. A client timeout does not release its target reservation. Terminal host `unknown` blocks later sends until panel input reaches that session. Prompts, queue changes, answers, Stop, compaction, and clear remove the block. Setting picks invalidate observations but preserve the block.
+
+## Remote Control
+
+`arc send ID /rc [--window ID] [--request-id ID] [--json]` requires the `sessionRemoteControl` capability. Older windows refuse before transmission. `/remote-control` is the same command, and case does not matter. Text after the command, another positional argument, `--prompt-file`, `--observation`, `--answer-question`, and `--queue` refuse. The command requires no native requester identity. [Remote Control](window-channel.md#remote-control) owns admission.
+
+On Windows with a nonempty `MSYSTEM`, a drive path with forward slashes that ends in `/rc` or `/remote-control` counts as the command. Git Bash makes such a path from the typed command.
+
+Text prints the reason on one line. A refusal with a known state adds that Remote Control is on or off. An unknown outcome adds the request ID. JSON includes `version`, `session`, `status`, `state`, `reason`, and `requestId`. `session` names the session that holds the process after the toggle, which a `/clear` during the toggle changes. `opened: true` means that this request started the process and the process stays open, also after a refusal. When the opening itself refuses, the reply has no `opened`, even if the process stays open. A lost reply adds `window`.
+
+| Status         | Meaning                                              |
+| -------------- | ---------------------------------------------------- |
+| `connected`    | Remote Control is on.                                |
+| `disconnected` | Remote Control is off, or it ended.                  |
+| `refused`      | The toggle did not change Remote Control.            |
+| `unknown`      | Claude did not answer in time, or the reply is lost. |
+
+`state` is `on`, `off`, or `unknown`. When the window refuses before the toggle runs, `state` is `on` if the panel holds a connection and `unknown` otherwise. A session with a ready process and a fixed read-only launch policy reports `off`.
+
+The command exits 0 when it prints a result. Invalid arguments, window selection errors, a missing capability, and a spent request allowance exit 1. Arc never repeats a toggle. After `unknown`, the same request ID from the same requester retrieves the retained result without another toggle. Another requester's retry refuses. When Claude did not answer the window in time, that result stays `unknown`, and a late answer appears in the notification and the prompt box. After a definite refusal, use a fresh request ID.
 
 ## Keepalive
 

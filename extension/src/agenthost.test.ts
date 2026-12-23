@@ -174,9 +174,11 @@ import {
   agentMessageBinding,
   createMessageOpening,
   guardedFactsWithCompaction,
+  REMOTE_CONTROL_TARGET_CHANGED,
   guardedRefusal,
   guardedPromptRefusal,
   requesterOf,
+  type RemoteControlReply,
 } from './sessionwrites';
 import { queuedSubmissionBookFits } from './turnview';
 import { claudeBackgroundReports } from '../test/claude-background';
@@ -7865,6 +7867,12 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
   sourceMatch(
     activate,
     /panel\.messageOpening = createMessageOpening\(guardedSends, host, \{[\s\S]*?plan: existingSessionPlan,/,
+  );
+  const [toggle] = callSources(activate, 'channel?.setRemoteControlHandler');
+  sourceMatch(
+    toggle,
+    /panel\.toggleRemoteControlForChannel\(sessionId, \{\s*child: \(\) => hostedChild\(sessionId\),\s*readOnly: \(\) => policies\.read\(sessionId\)\?\.readOnly === true,/,
+    'the channel toggle must read the live child and the saved launch policy',
   );
 });
 
@@ -15849,6 +15857,7 @@ function extensionRemoteControl(
     vscode: { window: { showWarningMessage() {}, showErrorMessage() {} } },
     sessionSettings,
     settingBook: () => ({}),
+    REMOTE_CONTROL_TARGET_CHANGED,
   };
   const statements = [
     'const withExistingSessionActivity =',
@@ -15865,7 +15874,8 @@ function extensionRemoteControl(
     draft: NewSessionDraft | null = null,
     current: () => boolean = () => true,
     archived = false,
-  ) => panel.onRemoteControl(session, observer, cwd, draft, current, archived);
+    reuseOnly = false,
+  ) => panel.onRemoteControl(session, observer, cwd, draft, current, archived, reuseOnly);
 }
 
 function fireActiveTimers(timer: FakeAgentHostTimer): void {
@@ -17751,4 +17761,249 @@ test('Remote Control resumes after a found child finishes targeted retirement', 
   await answerRemoteControl(replacement, 1, {});
   assert.equal((await connecting).result.outcome, 'connected');
   assert.equal(remoteControlRequests(old).length, 0);
+});
+
+test('a Remote Control toggle that only reuses a process starts none and asks only its own current session', async () => {
+  const fixture = fakeHost();
+  const { host, children } = fixture;
+  const toggle = extensionRemoteControl(host);
+  const reuse = (session: string, current = () => true) => toggle(session, () => {}, WS, null, current, false, true);
+  const stopped = { result: { outcome: 'stopped' }, session: null };
+  assert.deepEqual(await reuse('missing'), stopped);
+
+  const child = await openRemoteControlChild(fixture, 'one', 'sess-1');
+  await assert.rejects(
+    reuse('sess-1', () => false),
+    /The session changed before Remote Control could change\. Nothing changed\./,
+  );
+  // A `/clear` can move the process to a new session after the lookup.
+  const { withActivity } = host;
+  host.withActivity = ((key, work) => {
+    child.say(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-1b' }) + '\n');
+    return withActivity.call(host, key, work);
+  }) as typeof withActivity;
+  await assert.rejects(reuse('sess-1'), /The session changed before/);
+  host.withActivity = withActivity;
+  assert.equal(host.find('claude', 'sess-1b')?.key, 'one');
+
+  let release = () => {};
+  const activity = host.withActivity('one', () => new Promise<void>((resolve) => (release = resolve)));
+  const retiring = host.retireSession('one');
+  assert.ok(host.find('claude', 'sess-1b'), 'the found child must still await retirement');
+  const retired = reuse('sess-1b');
+  release();
+  await activity;
+  await vi.waitFor(() => assert.equal(child.ended, true));
+  child.exit(0);
+  await retiring;
+  assert.deepEqual(await retired, stopped);
+  assert.equal(remoteControlRequests(child).length, 0);
+  assert.equal(children.length, 1);
+});
+
+// The panel's channel toggle over the real opening and this host. `writers` answers each Claude writer check in turn.
+async function channelRemoteControlFixture(...writers: (() => number[] | Promise<number[]>)[]) {
+  const session = BACKGROUND_SESSION;
+  const fixture = await draftRemoteControlFixture();
+  const { host, panel, children } = fixture;
+  const { PanelProvider } = await import('./panelhost.ts');
+  panel.toggleRemoteControlForChannel = (PanelProvider.prototype as any).toggleRemoteControlForChannel;
+  const file = path.join(tempDir('channel-remote-control-'), `${session}.jsonl`);
+  fs.writeFileSync(file, '{}');
+  const source = {
+    agent: 'claude',
+    sessionId: session,
+    file,
+    cwd: WS,
+    ...fileRevisionOf(fs.statSync(file, { bigint: true })),
+  };
+  const facts = { refusal: null as string | null };
+  const flush = vi.fn<(session: string) => void>();
+  Object.assign(panel, {
+    remoteControlRefusal: () => facts.refusal,
+    guardedTargetSource: () => source,
+    flushAgentQueue: flush,
+  });
+  const policy = new GuardedSends<AgentSession>('window', () => host.find('claude', session));
+  panel.messageOpening = createMessageOpening(policy, host, {
+    key: existingHostKey,
+    plan: () => claudePlan(CLAUDE, { cwd: WS, resume: session }),
+    binding: (child) =>
+      agentMessageBinding(
+        policy,
+        child,
+        host,
+        () => false,
+        () => 'first',
+      ),
+    writers: async () => ({ kind: 'read', pids: await (writers.shift() ?? (() => [42]))() }),
+  });
+  const toggle = (): Promise<RemoteControlReply> =>
+    panel.toggleRemoteControlForChannel(session, {
+      child: () => {
+        const child = host.find('claude', session);
+        return child ? { live: 'one', child } : { live: 'none' };
+      },
+      readOnly: () => false,
+      opening: panel.messageOpening,
+    });
+  const start = async () => {
+    await vi.waitFor(() => assert.equal(children.length, 1));
+    children[0].pid = 42;
+    children[0].answerControl('initialize', { commands: [], remote_control_available: true });
+    return children[0];
+  };
+  const pending = () => panel.messageOpening.pending(session);
+  return { ...fixture, session, facts, flush, toggle, start, pending };
+}
+
+const userFrames = (child: FakeChild) => child.sent().filter((message) => message.type === 'user');
+
+test('a channel toggle opens a closed session, connects it, and disconnects it without a prompt', async () => {
+  const { toggle, start, pending, flush, session, children } = await channelRemoteControlFixture(() => []);
+  const connecting = toggle();
+  assert.equal(pending(), true);
+  const child = await start();
+  await answerRemoteControl(child, 1, { session_url: 'https://example.test/s', bridge_epoch: 1 });
+  const on = await connecting;
+  assert.deepEqual([on.status, on.state, on.session, on.opened], ['connected', 'on', session, true]);
+  assert.doesNotMatch(JSON.stringify(on), /example\.test/);
+  assert.equal(pending(), false);
+  assert.equal(flush.mock.calls.length, 1);
+  const disconnecting = toggle();
+  await answerRemoteControl(child, 2);
+  const off = await disconnecting;
+  assert.deepEqual([off.status, off.state, off.opened], ['disconnected', 'off', undefined]);
+  assert.deepEqual(userFrames(child), []);
+  assert.equal(children.length, 1);
+  assert.equal(child.ended, false, 'a second toggle closed a process that it did not open');
+});
+
+test('a second channel toggle waits for no writer check of the first and connects nothing', async () => {
+  for (const { edited, foreign } of [
+    { edited: false, foreign: false },
+    { edited: true, foreign: false },
+    { edited: false, foreign: true },
+  ]) {
+    let finish!: (pids: number[]) => void;
+    const check = vi.fn<() => Promise<number[]>>(() => new Promise((resolve) => (finish = resolve)));
+    const { toggle, start, pending, host, session } = await channelRemoteControlFixture(() => [], check);
+    const first = toggle();
+    const child = await start();
+    await vi.waitFor(() => assert.equal(check.mock.calls.length, 1));
+    if (edited) {
+      await host.find('claude', session)!.setEffort('low');
+      await vi.waitFor(() => assert.equal(userFrames(child).length, 1));
+    }
+    const second = await toggle();
+    assert.equal(second.status, 'refused');
+    assert.match(second.reason, /Another request is opening this session/);
+    assert.equal(remoteControlRequests(child).length, 0);
+    finish(foreign ? [42, 77] : [42]);
+    if (foreign) {
+      const refused = await first;
+      assert.deepEqual([refused.status, refused.opened], ['refused', undefined]);
+      assert.match(refused.reason, /already runs this session/);
+      assert.equal(child.ended, true, 'the unused process stayed open');
+      assert.equal(remoteControlRequests(child).length, 0);
+    } else {
+      await answerRemoteControl(child, 1, {});
+      assert.equal((await first).state, 'on');
+      assert.equal(remoteControlRequests(child).length, 1);
+    }
+    assert.equal(pending(), false);
+  }
+});
+
+test('a channel toggle leaves the request that the reader sent during its opening', async () => {
+  let finish!: (pids: number[]) => void;
+  const check = vi.fn<() => Promise<number[]>>(() => new Promise((resolve) => (finish = resolve)));
+  const { toggle, start, panel, session } = await channelRemoteControlFixture(() => [], check);
+  const toggling = toggle();
+  const child = await start();
+  await vi.waitFor(() => assert.equal(check.mock.calls.length, 1));
+  const reader = panel.remoteControlFromComposer(session);
+  await vi.waitFor(() => assert.equal(remoteControlRequests(child).length, 1));
+  finish([42]);
+  const reply = await toggling;
+  assert.deepEqual([reply.status, reply.state, reply.opened], ['refused', 'unknown', true]);
+  await answerRemoteControl(child, 1, {});
+  await reader;
+  assert.equal(panel.remoteControl.has(session), true);
+  assert.equal(child.ended, false);
+});
+
+test('a refused channel toggle closes the process it started only when nothing else uses it', async () => {
+  for (const use of ['none', 'lease', 'clear'] as const) {
+    const { toggle, start, host, session } = await channelRemoteControlFixture(() => []);
+    const toggling = toggle();
+    const child = await start();
+    await vi.waitFor(() => assert.equal(remoteControlRequests(child).length, 1));
+    let release = () => {};
+    const activity =
+      use === 'lease'
+        ? host.withActivity(
+            host.find('claude', session)!.key,
+            () => new Promise<void>((resolve) => (release = resolve)),
+          )
+        : null;
+    if (use === 'clear') child.say(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'successor' }) + '\n');
+    const { request_id } = remoteControlRequests(child)[0];
+    child.say(
+      JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id, error: 'denied' } }) + '\n',
+    );
+    const reply = await toggling;
+    const stays = use !== 'none';
+    assert.deepEqual([reply.status, reply.state, reply.opened], ['refused', 'off', stays ? true : undefined], use);
+    assert.equal(child.ended, !stays, use);
+    release();
+    await activity;
+  }
+});
+
+test('a channel toggle starts no process after its folder leaves, and clears a failed opening', async () => {
+  const left = await channelRemoteControlFixture(() => {
+    left.facts.refusal = 'The folder left.';
+    return [];
+  });
+  const refused = await left.toggle();
+  assert.deepEqual([refused.status, refused.state], ['refused', 'unknown']);
+  assert.equal(left.children.length, 0);
+  assert.equal(left.pending(), false);
+
+  const failed = await channelRemoteControlFixture(() => {
+    throw new Error('The writer check failed.');
+  });
+  assert.match((await failed.toggle()).reason, /The writer check failed/);
+  assert.equal(failed.children.length, 0);
+  assert.equal(failed.pending(), false);
+
+  const held = await channelRemoteControlFixture(() => []);
+  const toggling = held.toggle();
+  await vi.waitFor(() => assert.equal(held.children.length, 1));
+  held.children[0].complain(BACKGROUND_HELD);
+  held.children[0].exit(1);
+  const reply = await toggling;
+  assert.equal(reply.status, 'refused');
+  assert.match(reply.reason, /To continue it in Arc, run claude stop 5c85f5b0\./);
+  assert.equal(held.pending(), false);
+});
+
+test('an unanswered channel toggle sends one request and reports an unknown state', async () => {
+  const { toggle, start } = await channelRemoteControlFixture(() => []);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const toggling = toggle();
+    const child = await start();
+    await vi.waitFor(() => assert.equal(remoteControlRequests(child).length, 1));
+    await vi.advanceTimersByTimeAsync(CONTROL_DEADLINE_MS);
+    const reply = await toggling;
+    assert.deepEqual([reply.status, reply.state, reply.opened], ['unknown', 'unknown', true]);
+    const again = await toggle();
+    assert.deepEqual([again.status, again.state], ['refused', 'unknown']);
+    assert.equal(remoteControlRequests(child).length, 1);
+    assert.equal(child.ended, false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

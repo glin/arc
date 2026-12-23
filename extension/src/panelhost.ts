@@ -74,7 +74,9 @@ import {
   type GuardedStartContext,
   type GuardedTargetFacts,
   type LiveChild,
+  type RemoteControlReply,
   type SessionWriteParams,
+  runRemoteControlToggle,
 } from './sessionwrites';
 import { resolveResponseSession, pendingResponseSessionAdmitted, parseSessionLink } from './domain/session-link';
 import { nativeCitationPath } from './domain/file-citation';
@@ -447,6 +449,7 @@ import {
   REMOTE_CONTROL_ARGUMENTS,
   remoteControlLink,
   remoteControlNotice,
+  remoteControlReply,
   remoteControlRequest,
   type RemoteControlOutcome,
   sendAction,
@@ -2466,7 +2469,8 @@ export class PanelProvider implements vscode.Disposable {
   public onReadFastEvidence: ((cwd: string | null, model: string) => Promise<ServiceTierEvidence | null>) | undefined;
   // Starts or reuses the session's Claude process, then toggles Remote Control. `observer` receives later results.
   // Results name the displayed draft until adoption, then the process's session. Claude `/clear` changes that session.
-  // An exited or retired process names no session.
+  // An exited or retired process names no session. With `reuseOnly` no process starts, and a session without a live child
+  // answers `stopped`. A thrown error means that Claude received no request.
   public onRemoteControl:
     | ((
         session: string,
@@ -2475,6 +2479,7 @@ export class PanelProvider implements vscode.Disposable {
         draft: NewSessionDraft | null,
         current: () => boolean,
         archived: boolean,
+        reuseOnly: boolean,
       ) => Promise<{ result: RemoteControlOutcome; session: string | null }>)
     | null = null;
   public onDraftProfileChanged: ((draft: NewSessionDraft) => void) | null = null;
@@ -10327,13 +10332,8 @@ export class PanelProvider implements vscode.Disposable {
           ? `${closed} ${claudeBackgroundHint(session)}`
           : closed;
       }
-      try {
-        if (!source.cwd) throw new Error('No session folder.');
-        const folders = this.folders();
-        scopedLaunchCwd(source.cwd, folders, this.repositoryScope.snapshot(folders).roots);
-      } catch {
-        return 'The session is closed, and its folder is missing or outside this window.';
-      }
+      const folder = this.closedFolderRefusal(source);
+      if (folder) return folder;
     }
     const next = state.queued.find(queueEntryBlocksLater);
     if (state.queued.some((entry) => entry.origin !== 'agent'))
@@ -10343,6 +10343,66 @@ export class PanelProvider implements vscode.Disposable {
     if (next || facts.pendingSubmissions || state.assets?.length || facts.pendingControls > Number(recoveryOnly))
       return 'The session is changing. Use a fresh request ID after the change ends.';
     return null;
+  }
+
+  private closedFolderRefusal(source: SessionFile): string | null {
+    try {
+      if (!source.cwd) throw new Error('No session folder.');
+      const folders = this.folders();
+      scopedLaunchCwd(source.cwd, folders, this.repositoryScope.snapshot(folders).roots);
+      return null;
+    } catch {
+      return 'The session is closed, and its folder is missing or outside this window.';
+    }
+  }
+
+  // Running turns, queued messages, open questions and attached files do not block a toggle, as in the prompt box.
+  private remoteControlRefusal(session: string, live: LiveChild<unknown>['live']): string | null {
+    const facts = this.guardedTargetFacts(session);
+    const state = this.stateFor(session);
+    const reason = this.messageTargetRefusal(session, live, 'send', facts, state, 'open');
+    if (reason) return reason;
+    if (state?.agent !== 'claude') return 'Remote Control is available only for Claude sessions.';
+    const source = this.guardedTargetSource(session);
+    if (!source || source.agent !== state.agent)
+      return 'The session is changing. Use a fresh request ID after the change ends.';
+    if (source.childTranscript) return "This is a subagent's session. Send to the session that started it.";
+    return live === 'none' ? this.closedFolderRefusal(source) : null;
+  }
+
+  public async toggleRemoteControlForChannel(
+    session: string,
+    host: { child(): LiveChild<{ state(): { ready?: boolean } }>; readOnly(): boolean; opening: MessageOpening },
+  ): Promise<RemoteControlReply> {
+    return await runRemoteControlToggle(session, {
+      live: () => host.child().live,
+      refusal: (live) => this.remoteControlRefusal(session, live),
+      source: () => {
+        const source = this.guardedTargetSource(session);
+        const identity = source && guardedSourceIdentity(source, source);
+        return source && identity ? { cwd: source.cwd ?? null, identity } : null;
+      },
+      needsOpening: () => {
+        const target = host.child();
+        return target.live !== 'one' || target.child.state().ready === false;
+      },
+      connected: () => this.remoteControl.has(session),
+      policyRefusal: () => (host.readOnly() ? remoteControlReply({ outcome: 'policy' }, false).reason : null),
+      opening: host.opening,
+      run: async (current) => {
+        const settled = await this.remoteControlFromComposer(session, { reuseOnly: true, current });
+        const holder = settled.session;
+        const connected = holder !== null && this.remoteControl.has(holder);
+        const reply = remoteControlReply(settled.result, connected);
+        // Claude was not asked, so the reply leaves out the notification's words about Claude.
+        if (settled.failure !== null) reply.reason = sentence(settled.failure);
+        return {
+          reply: { version: 1, session: holder ?? session, ...reply },
+          asked: settled.asked,
+        };
+      },
+      flush: () => this.flushAgentQueue(session),
+    });
   }
 
   private messageTargetRefusal(
@@ -13071,7 +13131,12 @@ export class PanelProvider implements vscode.Disposable {
   // Remote Control starts or reuses a Claude process in this window, including an agent run.
   // A connection counts as the reader taking the session over, so the session that holds it leaves Run by agents.
   // The takeover leaves `agentRuns` unchanged, so the prompt-cache request of the session's resumes does not change.
-  private async remoteControlFromComposer(sessionId: string): Promise<void> {
+  // The window channel passes `options` and reads the answer. `asked` is false for a thrown error, a missing port, and a
+  // toggle that found another request in progress. `failure` is the text of a thrown error.
+  private async remoteControlFromComposer(
+    sessionId: string,
+    options?: { reuseOnly: true; current: () => boolean },
+  ): Promise<{ result: RemoteControlOutcome; session: string | null; asked: boolean; failure: string | null }> {
     let draft = this.newDrafts[sessionId] ?? null;
     let owner = draft ? this.remoteControlDrafts.get(sessionId) : undefined;
     if (draft && owner?.draft !== draft) {
@@ -13099,6 +13164,8 @@ export class PanelProvider implements vscode.Disposable {
     };
     let result: RemoteControlOutcome;
     let holder: string | null = sessionId;
+    let asked = false;
+    let failure: string | null = null;
     if (!this.onRemoteControl) result = { outcome: 'stopped' };
     else
       try {
@@ -13107,15 +13174,20 @@ export class PanelProvider implements vscode.Disposable {
           settle,
           draft?.cwd ?? this.ownCwdForSession('claude', sessionId),
           draft,
-          () =>
-            !draft ||
-            (owner?.session !== null && this.newDrafts[sessionId] === owner?.draft && !this.hidden.has(sessionId)),
+          options?.current ??
+            (() =>
+              !draft ||
+              (owner?.session !== null && this.newDrafts[sessionId] === owner?.draft && !this.hidden.has(sessionId))),
           this.hidden.has(sessionId),
+          options?.reuseOnly ?? false,
         ));
+        asked = result.outcome !== 'busy';
       } catch (error) {
-        result = { outcome: 'refused', reason: (error as Error).message || 'unknown error', late: false };
+        failure = (error as Error).message || 'unknown error';
+        result = { outcome: 'refused', reason: failure, late: false };
       }
     settle(result, holder);
+    return { result, session: holder, asked, failure };
   }
 
   // Keep the session's Remote Control state for the prompt box item. Only `connected` draws the item.

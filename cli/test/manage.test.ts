@@ -10,7 +10,7 @@ import type { NativeEvent } from '../../extension/src/agentwire.ts';
 import * as sessionRequests from '../../extension/src/sessionrequests.ts';
 import { exactFileRevision } from '../../extension/src/sessionreads.ts';
 import { revisionOf } from '../../extension/src/transcript.ts';
-import { runManagement } from '../src/manage.ts';
+import { remoteControlArgument, runManagement } from '../src/manage.ts';
 import { runCompact } from '../src/compact.ts';
 import { runDiagnostics } from '../src/diagnostics.ts';
 import { runSessions } from '../src/sessions.ts';
@@ -1149,6 +1149,97 @@ test('rename rejects invalid names, a missing ID, and other curation flags befor
     await assert.rejects(runManagement('rename', [...args]), reason);
   }
   assert.equal(send.mock.calls.length, 0);
+});
+
+test('send toggles Remote Control for one session without a session variable', async () => {
+  const fixture = await host();
+  vi.stubEnv('CLAUDE_CODE_SESSION_ID', undefined);
+  vi.stubEnv('CODEX_THREAD_ID', undefined);
+  try {
+    const seen: unknown[] = [];
+    fixture.channel.setRemoteControlHandler(async (params) => {
+      seen.push(params);
+      return { version: 1, session: 'session-1', status: 'connected', state: 'on', reason: 'Remote Control is on.' };
+    });
+    const { hostId } = fixture.channel;
+    for (const command of ['/rc', '/RC', '/remote-control'])
+      assert.equal(await runManagement('send', ['session-1', command, '--window', hostId]), 'Remote Control is on.');
+    assert.deepEqual(seen, Array(3).fill({ sessionId: 'session-1' }));
+    const id = `${hostId}:toggle`;
+    assert.deepEqual(
+      JSON.parse(await runManagement('send', ['session-1', '/rc', '--window', hostId, '--request-id', id, '--json'])),
+      {
+        version: 1,
+        session: 'session-1',
+        status: 'connected',
+        state: 'on',
+        reason: 'Remote Control is on.',
+        requestId: id,
+      },
+    );
+    assert.deepEqual(fixture.requests, []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('a Remote Control argument includes the path that Git Bash makes from it on Windows only', () => {
+  const toggles = ['C:/Program Files/Git/rc', 'd:/git/RC', 'C:/Program Files/Git/remote-control'];
+  const extended = ['C:/Program Files/Git/rc now', 'C:/Program Files/Git/remote-control on please'];
+  for (const [args, expected] of [
+    [toggles, 'toggle'],
+    [extended, 'arguments'],
+  ] as const)
+    for (const arg of args) {
+      assert.equal(remoteControlArgument(arg, 'win32', 'MINGW64'), expected, arg);
+      assert.equal(remoteControlArgument(arg, 'win32', ''), null, arg);
+      assert.equal(remoteControlArgument(arg, 'linux', 'MINGW64'), null, arg);
+      assert.equal(remoteControlArgument(arg, 'darwin', 'MINGW64'), null, arg);
+    }
+  for (const arg of ['C:/Program Files/Git/src', 'C:/Program Files/Git/rc/file', 'session-2', '/usr/bin/rc'])
+    assert.equal(remoteControlArgument(arg, 'win32', 'MINGW64'), null, arg);
+  for (const platform of ['win32', 'darwin', 'linux'] as const) {
+    assert.equal(remoteControlArgument('/rc', platform, ''), 'toggle', platform);
+    assert.equal(remoteControlArgument('/rc now', platform, ''), 'arguments', platform);
+  }
+});
+
+test('send refuses Remote Control with other text, another session, or a delivery flag', async () => {
+  const send = vi.spyOn(sessionRequests, 'requestWindow').mockRejectedValue(new Error('Contacted the window'));
+  for (const args of [
+    ['session-1', '/rc now'],
+    ['session-1', '/rc', 'session-2'],
+    ['', '/rc'],
+    ['session-1', '/rc', '--prompt-file', 'prompt.txt'],
+    ['session-1', '/rc', '--observation', 'token'],
+    ['session-1', '/rc', '--answer-question', 'question'],
+    ['session-1', '/rc', '--queue'],
+  ])
+    await assert.rejects(runManagement('send', args), /^Error: Send \/rc by itself: arc send ID \/rc/, args.join(' '));
+  await assert.rejects(runManagement('send', ['session-1', 'session-2']), /^Error: Usage: arc send ID --prompt-file/);
+  assert.equal(send.mock.calls.length, 0);
+});
+
+test('a Remote Control result names its state as text and JSON, also when the reply is lost', async () => {
+  const window = 'c'.repeat(24);
+  const id = `${window}:generated`;
+  const send = vi.spyOn(sessionRequests, 'requestWindow');
+  const lost = { version: 1, status: 'unknown', requestId: id, window, reason: 'Delivery is unknown.' };
+  const settled = { version: 1, session: 'session-2', requestId: id };
+  for (const [reply, line] of [
+    [lost, `Delivery is unknown. Request ID: ${id}.`],
+    [{ ...settled, status: 'refused', state: 'on', reason: 'No\nchange.' }, 'No change. Remote Control is on.'],
+    [{ ...settled, status: 'refused', state: 'off', reason: 'No change.' }, 'No change. Remote Control is off.'],
+    [{ ...settled, status: 'refused', state: 'unknown', reason: 'No change.' }, 'No change.'],
+    [{ ...settled, status: 'disconnected', state: 'off', reason: 'It is off.' }, 'It is off.'],
+  ] as const) {
+    send.mockResolvedValue(reply);
+    assert.equal(await runManagement('send', ['session-1', '/rc', '--window', window]), line);
+    assert.deepEqual(
+      JSON.parse(await runManagement('send', ['session-1', '/rc', '--window', window, '--json'])),
+      reply === lost ? { ...lost, session: 'session-1', state: 'unknown' } : reply,
+    );
+  }
 });
 
 test('keepalive starts, stops, and reports a loop as text and JSON, and refuses a duration past 24 hours', async () => {

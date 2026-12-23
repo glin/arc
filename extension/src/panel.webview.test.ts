@@ -54783,7 +54783,7 @@ test('a queued Remote Control command stays queued when its files exceed the pro
 
 test('Remote Control starts a draft and reaches the Claude process of an agent run', async () => {
   const remoteControlFromComposer = compiledProviderMethod(
-    'async function (sessionId)',
+    'async function (sessionId, options)',
     'private async remoteControlFromComposer(',
   );
   const reached: string[] = [];
@@ -55068,7 +55068,7 @@ function remoteControlState() {
     noteRemoteControlOff: compiledProviderMethod('function (session)', 'public noteRemoteControlOff('),
     moveRemoteControl: compiledProviderMethod('function (previous, next)', 'public moveRemoteControl('),
     remoteControlFromComposer: compiledProviderMethod(
-      'async function (sessionId)',
+      'async function (sessionId, options)',
       'private async remoteControlFromComposer(',
     ),
   } as any;

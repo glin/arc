@@ -33,6 +33,9 @@ import {
   agentMessageBinding,
   deliverReserved,
   soleLiveChild,
+  runRemoteControlToggle,
+  type RemoteControlReply,
+  type RemoteControlTogglePorts,
 } from './sessionwrites.ts';
 import { keepaliveHostPorts } from './keepalive.ts';
 import { OrderedReadOperations, type AgentReadRecord, type AgentReadSource } from './domain/read.ts';
@@ -1795,4 +1798,202 @@ test('the window keepalive ports read real admission and reservation state for a
     'none',
     'a session without current source facts resolved',
   );
+});
+
+// Plain ports for one closed session whose opening starts a process. `during` runs while the opening waits.
+function remoteControlFixture(during: () => void = () => {}) {
+  const calls: string[] = [];
+  const facts = {
+    live: 'none' as 'none' | 'one' | 'both',
+    ready: false,
+    blocked: null as string | null,
+    inFolder: true,
+    source: { cwd: '/work', identity: 'file-1' } as { cwd: string | null; identity: string } | null,
+    connected: false,
+    policy: null as string | null,
+    pending: false,
+    reserved: false,
+    bound: true,
+    opened: true,
+    closes: true,
+    refused: null as string | null,
+    asked: true,
+    state: 'on' as RemoteControlReply['state'],
+  };
+  const ports: RemoteControlTogglePorts = {
+    live: () => facts.live,
+    refusal: (live) => facts.blocked ?? (live === 'none' && !facts.inFolder ? 'Out of scope.' : null),
+    source: () => facts.source,
+    needsOpening: () => !facts.ready,
+    connected: () => facts.connected,
+    policyRefusal: () => facts.policy,
+    opening: {
+      refusal: () => null,
+      pending: () => facts.pending,
+      reserve: () => {
+        if (facts.reserved) return null;
+        calls.push('reserve');
+        return () => calls.push('release');
+      },
+      open: async (target) => {
+        calls.push(`open ${target.cwd}`);
+        facts.live = 'one';
+        during();
+        if (target.current?.() === false) return { refused: 'The folder left.' };
+        if (facts.refused) return { refused: facts.refused };
+        return {
+          binding: { current: () => facts.bound } as never,
+          opened: facts.opened,
+          abandon: () => {
+            calls.push('abandon');
+            return facts.closes;
+          },
+        };
+      },
+    },
+    run: async (current) => {
+      if (!current()) facts.asked = false;
+      calls.push('run');
+      return {
+        asked: facts.asked,
+        reply: {
+          version: 1,
+          session: 'worker',
+          status: facts.state === 'on' ? 'connected' : 'disconnected',
+          state: facts.state,
+          reason: 'Settled.',
+        },
+      };
+    },
+    flush: () => calls.push('flush'),
+  };
+  return { calls, facts, ports, toggle: () => runRemoteControlToggle('worker', ports) };
+}
+
+const OPENED = ['reserve', 'open /work'];
+const CLOSED = ['release', 'flush'];
+
+test('a Remote Control toggle opens a closed session once and runs a ready one without a reservation', async () => {
+  const closed = remoteControlFixture();
+  const reply = await closed.toggle();
+  assert.deepEqual(reply, {
+    version: 1,
+    session: 'worker',
+    status: 'connected',
+    state: 'on',
+    reason: 'Settled.',
+    opened: true,
+  });
+  assert.deepEqual(closed.calls, [...OPENED, 'run', ...CLOSED]);
+
+  const ready = remoteControlFixture();
+  Object.assign(ready.facts, { live: 'one', ready: true, reserved: true });
+  assert.equal((await ready.toggle()).opened, undefined);
+  assert.deepEqual(ready.calls, ['run']);
+});
+
+test('a Remote Control toggle refuses before it opens or asks anything', async () => {
+  for (const [change, reason, state] of [
+    [{ blocked: 'The session is archived.' }, /archived/, 'unknown'],
+    [{ blocked: 'The session is archived.', connected: true }, /archived/, 'on'],
+    [{ source: null }, /cannot confirm the session's file/, 'unknown'],
+    [{ policy: 'Fixed permissions.' }, /Fixed permissions/, 'unknown'],
+    [{ reserved: true }, /Another request is opening this session/, 'unknown'],
+    // The child of a pending opening is live and ready, also when the reader gave it input.
+    [{ pending: true, live: 'one', ready: true }, /Another request is opening this session/, 'unknown'],
+  ] as const) {
+    const f = remoteControlFixture();
+    Object.assign(f.facts, change);
+    const reply = await f.toggle();
+    assert.equal(reply.status, 'refused');
+    assert.equal(reply.state, state);
+    assert.match(reply.reason, reason);
+    assert.deepEqual(f.calls, []);
+  }
+  const unreadable = remoteControlFixture();
+  unreadable.ports.policyRefusal = () => {
+    throw new Error('The launch policy is unreadable');
+  };
+  const reply = await unreadable.toggle();
+  assert.deepEqual([reply.status, reply.reason], ['refused', 'The launch policy is unreadable.']);
+  assert.deepEqual(unreadable.calls, []);
+});
+
+test('a Remote Control toggle asks nothing when the session changes while it opens', async () => {
+  const refusal = remoteControlFixture(() => {
+    refusal.facts.refused = 'Another terminal runs it';
+    refusal.facts.connected = true;
+  });
+  const refused = await refusal.toggle();
+  assert.deepEqual([refused.state, refused.reason], ['on', 'Another terminal runs it.']);
+  assert.deepEqual(refusal.calls, [...OPENED, ...CLOSED]);
+
+  const departed = remoteControlFixture(() => {
+    departed.facts.inFolder = false;
+  });
+  assert.match((await departed.toggle()).reason, /The folder left/);
+  assert.deepEqual(departed.calls, [...OPENED, ...CLOSED]);
+
+  const connected = remoteControlFixture(() => {
+    connected.facts.connected = true;
+  });
+  const kept = await connected.toggle();
+  assert.deepEqual([kept.status, kept.state, kept.opened], ['refused', 'on', true]);
+  assert.match(kept.reason, /turned on while Arc opened the session/);
+  assert.deepEqual(connected.calls, [...OPENED, ...CLOSED]);
+
+  // These changes land after the opening made its own checks. A process that something else uses stays open.
+  for (const closes of [true, false])
+    for (const change of [
+      (f: ReturnType<typeof remoteControlFixture>) => (f.facts.bound = false),
+      (f: ReturnType<typeof remoteControlFixture>) => (f.facts.inFolder = false),
+      (f: ReturnType<typeof remoteControlFixture>) => (f.facts.source = { cwd: '/moved', identity: 'file-1' }),
+      (f: ReturnType<typeof remoteControlFixture>) => (f.facts.source = { cwd: '/work', identity: 'file-2' }),
+      (f: ReturnType<typeof remoteControlFixture>) => {
+        f.ports.source = () => {
+          throw new Error('The session file is unreadable.');
+        };
+      },
+    ]) {
+      const f = remoteControlFixture();
+      f.facts.closes = closes;
+      const { open } = f.ports.opening;
+      f.ports.opening.open = async (target) => {
+        const result = await open(target);
+        change(f);
+        return result;
+      };
+      const reply = await f.toggle();
+      assert.deepEqual([reply.status, reply.state, reply.opened], ['refused', 'unknown', closes ? undefined : true]);
+      assert.deepEqual(f.calls, [...OPENED, 'abandon', ...CLOSED]);
+    }
+});
+
+test('a Remote Control toggle closes only the process it opened, and reports no state for a request never sent', async () => {
+  for (const [change, state, abandoned] of [
+    [{ state: 'off' }, 'off', true],
+    [{ state: 'off', opened: false }, 'off', false],
+    [{ state: 'unknown' }, 'unknown', false],
+    [{ state: 'off', asked: false }, 'unknown', true],
+    [{ state: 'on', asked: false }, 'unknown', true],
+  ] as const) {
+    const f = remoteControlFixture();
+    Object.assign(f.facts, change);
+    const reply = await f.toggle();
+    assert.equal(reply.state, state);
+    assert.equal(reply.opened, f.facts.opened && !abandoned ? true : undefined);
+    assert.deepEqual(f.calls, [...OPENED, 'run', ...(abandoned ? ['abandon'] : []), ...CLOSED]);
+  }
+  // The write itself reads the target again on both paths.
+  for (const ready of [true, false]) {
+    const f = remoteControlFixture();
+    Object.assign(f.facts, { live: ready ? 'one' : 'none', ready });
+    const { run } = f.ports;
+    f.ports.run = (current) => {
+      f.facts.blocked = 'The session is archived.';
+      return run(current);
+    };
+    assert.equal((await f.toggle()).state, 'unknown');
+    assert.deepEqual(f.calls, ready ? ['run'] : [...OPENED, 'run', 'abandon', ...CLOSED]);
+  }
 });

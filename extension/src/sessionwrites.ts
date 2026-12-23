@@ -213,7 +213,8 @@ export function sessionWriteBinding(
   };
 }
 
-// The shared result allowance for starts, curation, sends and read acknowledgments in one activation.
+// The shared result allowance for starts, curation, sends, read acknowledgments and Remote Control toggles in one
+// activation.
 const SESSION_WRITE_LIMIT = 4096;
 // Keepalive stops keep their bindings in their own table of this size, so a stop never takes a shared slot.
 const KEEPALIVE_STOP_LIMIT = 4096;
@@ -689,14 +690,20 @@ interface MessageTarget {
   agent: AgentName;
   session: string;
   cwd: string;
+  // Read after the first Claude writer check. False refuses before a process starts.
+  current?: () => boolean;
 }
 
 export interface MessageOpening {
   reserve(session: string): (() => void) | null;
   refusal(session: string): string | null;
+  // True from the start of an `open` for the session until that `open` settles.
+  pending(session: string): boolean;
+  // `abandon` closes the process that this `open` started when nothing uses it. It returns false when that process stays
+  // open.
   open(
     target: MessageTarget,
-  ): Promise<{ refused: string } | { binding: AgentMessageBinding; opened: boolean; abandon(): void }>;
+  ): Promise<{ refused: string } | { binding: AgentMessageBinding; opened: boolean; abandon(): boolean }>;
 }
 
 const CLAUDE_WRITER_LIMIT_MS = 10_000;
@@ -714,16 +721,23 @@ export function createMessageOpening(
     writers: ReadClaudeWriters;
   },
 ): MessageOpening {
+  const pending = new Set<string>();
   return {
     reserve: (session) => policy.reserve(session),
     refusal: (session) => policy.messageRefusal(session),
+    pending: (session) => pending.has(session),
     async open(target) {
       const { agent, session, cwd } = target;
+      pending.add(session);
       let existing = host.find(agent, session);
       const started: { child?: AgentSession } = {};
       const abandon = () => {
         const child = started.child;
-        if (child && host.find(agent, session) === child) host.retireUnusedSession(child);
+        if (!child) return true;
+        if (host.find(agent, session) === child) return host.retireUnusedSession(child);
+        // A `/clear` gives the running process another session.
+        const moved = child.state().sessionId;
+        return moved === null || host.find(agent, moved) !== child;
       };
       try {
         if (agent === 'claude' && !existing) {
@@ -732,6 +746,7 @@ export function createMessageOpening(
           existing = host.find(agent, session);
           if (writers.pids.length && (writers.pids.length !== 1 || writers.pids[0] !== existing?.state().pid))
             return { refused: CLAUDE_WRITER_HELD };
+          if (target.current?.() === false) return { refused: MESSAGE_TARGET_CHANGED };
         }
         const bind = async (child: AgentSession) => {
           const state = child.state();
@@ -760,9 +775,123 @@ export function createMessageOpening(
       } catch (error) {
         abandon();
         return { refused: error instanceof Error ? error.message : 'Arc could not open the session.' };
+      } finally {
+        pending.delete(session);
       }
     },
   };
+}
+
+export interface RemoteControlReply {
+  version: 1;
+  // The session that holds the process after the toggle. A `/clear` during the toggle changes it.
+  session: string;
+  status: 'connected' | 'disconnected' | 'refused' | 'unknown';
+  state: 'on' | 'off' | 'unknown';
+  reason: string;
+  // This request started the process, and the process stays open. A refusal by the opening itself leaves it out.
+  opened?: true;
+}
+
+export const REMOTE_CONTROL_TARGET_CHANGED = 'The session changed before Remote Control could change. Nothing changed.';
+const REMOTE_CONTROL_OPENING = 'Another request is opening this session. Send /rc again when it ends.';
+
+type LiveCount = LiveChild<unknown>['live'];
+
+export interface RemoteControlTogglePorts {
+  // Read again on every call.
+  live(): LiveCount;
+  // `live` selects the rules. A closed session also needs its folder in the window.
+  refusal(live: LiveCount): string | null;
+  source(): { cwd: string | null; identity: string } | null;
+  // True without a live child, or with one whose process is not ready.
+  needsOpening(): boolean;
+  // Whether the panel holds a Remote Control connection for the session.
+  connected(): boolean;
+  // Why a fixed launch policy refuses Remote Control for a closed session, or null.
+  policyRefusal(): string | null;
+  opening: MessageOpening;
+  // `asked` is false when the toggle stopped before it asked Claude, or found another request in progress. A result with
+  // a known state, such as a fixed launch policy, counts as asked.
+  run(current: () => boolean): Promise<{ reply: RemoteControlReply; asked: boolean }>;
+  flush(): void;
+}
+
+// Toggles Remote Control for a channel request. A session without a ready process opens through `ports.opening`, which
+// checks for another Claude writer. Unless Remote Control can be on, the flow closes the process that it opened when
+// nothing else uses that process.
+export async function runRemoteControlToggle(
+  session: string,
+  ports: RemoteControlTogglePorts,
+): Promise<RemoteControlReply> {
+  // Whether this request started a process that stays open.
+  let opened = false;
+  const withOpened = (reply: RemoteControlReply): RemoteControlReply => (opened ? { ...reply, opened } : reply);
+  const refuse = (reason: string) =>
+    withOpened({
+      version: 1,
+      session,
+      status: 'refused',
+      state: ports.connected() ? 'on' : 'unknown',
+      reason: sentence(reason),
+    });
+  const run = async (current: () => boolean) => {
+    const { reply, asked } = await ports.run(current);
+    return { asked, reply: asked ? reply : { ...reply, state: 'unknown' as const } };
+  };
+  try {
+    const initial = ports.live();
+    const blocked = ports.refusal(initial);
+    if (blocked) return refuse(blocked);
+    const source = ports.source();
+    if (!source) return refuse("Arc cannot confirm the session's file.");
+    // The session is live after the opening, so the rules for `initial` keep the folder check of a closed session.
+    const unchanged = () => {
+      const now = ports.source();
+      return ports.refusal(initial) === null && now?.cwd === source.cwd && now.identity === source.identity;
+    };
+    // The child of a pending opening can already be live and ready while its writer check runs.
+    if (ports.opening.pending(session)) return refuse(REMOTE_CONTROL_OPENING);
+    if (!ports.needsOpening()) return (await run(unchanged)).reply;
+
+    const policy = ports.policyRefusal();
+    if (policy) return refuse(policy);
+    const release = ports.opening.reserve(session);
+    if (!release) return refuse(REMOTE_CONTROL_OPENING);
+    let abandon = () => {};
+    try {
+      const result = await ports.opening.open({
+        agent: 'claude',
+        session,
+        cwd: source.cwd ?? '',
+        current: unchanged,
+      });
+      if ('refused' in result) return refuse(result.refused);
+      const { binding } = result;
+      opened = result.opened;
+      abandon = () => {
+        if (result.abandon()) opened = false;
+      };
+      const current = () => binding.current() && unchanged();
+      if (!current()) {
+        abandon();
+        return refuse(REMOTE_CONTROL_TARGET_CHANGED);
+      }
+      if (ports.connected())
+        return refuse('Remote Control was turned on while Arc opened the session. Arc changed nothing.');
+      const { reply, asked } = await run(current);
+      if (opened && (!asked || reply.state === 'off')) abandon();
+      return withOpened(reply);
+    } catch (error) {
+      abandon();
+      throw error;
+    } finally {
+      release();
+      ports.flush();
+    }
+  } catch (error) {
+    return refuse((error instanceof Error && error.message) || 'Arc could not change Remote Control.');
+  }
 }
 
 type ReadClaudeWriters = (target: MessageTarget, limitMs: number, signal: AbortSignal) => Promise<ClaudeWriters>;
