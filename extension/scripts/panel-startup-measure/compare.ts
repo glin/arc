@@ -13,7 +13,9 @@ import {
   DERIVED_CACHE_WRITE_MEASURES,
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
+  PROJECT_SPEND_COUNTERS,
   REQUIRED_DISCOVERY_MEASURES,
+  SNAPSHOT_WORK_PREFIXES,
   SPEND_LEDGER_MEASURES,
   STARTUP_HEAP_PREFIX,
   STORE_READ_PREFIXES,
@@ -152,6 +154,7 @@ export const REPORT_ONLY = new Set([
 const WORKER_MESSAGE_BYTES_PREFIX = 'workerMessageBytesMax:';
 // The gauges of the entry counts of the host maps, by map.
 const HOST_MAP_ENTRIES_PREFIX = 'hostMapEntries:';
+const MAJOR_GC_HEAP_PREFIX = 'heapAfterMajorGcMiB:';
 export const REPORT_ONLY_PREFIXES = [
   'refreshMs:',
   'refreshMaxMs:',
@@ -168,6 +171,8 @@ export const REPORT_ONLY_PREFIXES = [
   ...STORE_READ_PREFIXES,
   HOST_MAP_ENTRIES_PREFIX,
   ...WORKER_COUNT_PREFIXES,
+  ...SNAPSHOT_WORK_PREFIXES,
+  MAJOR_GC_HEAP_PREFIX,
   'warmUp:',
 ] as const;
 
@@ -176,6 +181,12 @@ export function isReportOnly(name: string): boolean {
 }
 
 function kindOf(name: string): Kind {
+  const snapshotName = name.replace(/^warmUp:/, '');
+  if (
+    snapshotName.startsWith(MAJOR_GC_HEAP_PREFIX) ||
+    SNAPSHOT_WORK_PREFIXES.some((prefix) => snapshotName.startsWith(prefix))
+  )
+    return snapshotName.endsWith('Ms') ? 'time' : 'count';
   return COUNTS.has(name) ||
     name.startsWith('refreshCount:') ||
     name.startsWith('openingsRead:') ||
@@ -216,6 +227,11 @@ const WARM_UP_MEASURES = new Set([
   'receiptScanReuses',
   'continuations',
   'passMs',
+  ...PROJECT_SPEND_COUNTERS,
+  'majorGcObserved',
+  'majorGcHeapSkipped',
+  `${MAJOR_GC_HEAP_PREFIX}min`,
+  `${MAJOR_GC_HEAP_PREFIX}max`,
 ]);
 
 // Read the comparison's measures from one runner result.
@@ -396,6 +412,8 @@ const MILLISECOND_ROWS = new Set(['compressedLoadApplyMaxMs', 'spendLedgerSaveSl
 
 function figure(value: number | null, kind: Kind, name: string): string {
   if (value === null) return 'not reported';
+  if (name.startsWith(MAJOR_GC_HEAP_PREFIX) || name.startsWith(`warmUp:${MAJOR_GC_HEAP_PREFIX}`))
+    return `${value.toFixed(1)} MiB`;
   if (kind === 'time' && MILLISECOND_ROWS.has(name)) return `${Math.round(value)} ms`;
   if (kind === 'time') return `${(value / 1000).toFixed(1)} s`;
   if (kind === 'bytes' || kind === 'memory') return `${(value / 1024 / 1024).toFixed(1)} MiB`;

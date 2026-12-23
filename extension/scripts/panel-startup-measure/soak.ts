@@ -330,6 +330,19 @@ export const CAUSE_COUNTER_PREFIXES = [
 export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart:', 'processStartMs:'] as const;
 
 export const WORKER_COUNT_PREFIXES = ['workerEnd:', 'workerKept:'] as const;
+export const SNAPSHOT_WORK_PREFIXES = ['projectSpend', 'majorGc', 'discoveryRun'] as const;
+
+export const PROJECT_SPEND_COUNTERS = [
+  'projectSpendViewRequests',
+  'projectSpendViewBuilds',
+  'projectSpendViewRestarts',
+  'projectSpendViewCompleted',
+  'projectSpendViewSlices',
+  'projectSpendViewWallMs',
+  'projectSpendIndexSlices',
+  'projectSpendIndexFiles',
+  'projectSpendIndexChanged',
+] as const;
 
 // The bytes of the compressed facts as the worker holds them and as it posts them. Each one appears only when the snapshot
 // holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
@@ -456,9 +469,13 @@ export function soakMeasures(snapshot: {
         ...PROCESS_START_COUNTER_PREFIXES,
         ...STORE_READ_PREFIXES,
         ...WORKER_COUNT_PREFIXES,
+        ...SNAPSHOT_WORK_PREFIXES,
       ].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;
+  if (PROJECT_SPEND_COUNTERS.some((name) => typeof out[name] === 'number'))
+    for (const name of PROJECT_SPEND_COUNTERS) out[name] ??= 0;
+  if (typeof out.majorGcObserved === 'number') out.majorGcHeapSkipped ??= 0;
   for (const name of [
     ...COMPRESSED_FACTS_BYTES,
     ...COMPRESSED_LOAD_MEASURES,

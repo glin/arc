@@ -3576,6 +3576,120 @@ test('dispatch discovery reports both starts and keeps warm-up counters with the
   assert.match(markdownTable(report, 'baseline', 'candidate'), /\| warmUpDiscoveryCompleteMs \| not reported \|/);
 });
 
+test('cost and collection measures report separately for each start without a margin', () => {
+  const warmUp = holdReading(
+    {
+      counters: {
+        work: {
+          projectSpendViewBuilds: 4,
+          projectSpendViewCompleted: 3,
+          projectSpendViewWallMs: 45_000,
+          projectSpendIndexSlices: 32,
+          projectSpendIndexFiles: 25,
+          projectSpendIndexChanged: 20,
+          majorGcObserved: 7,
+        },
+        gauges: { 'heapAfterMajorGcMiB:min': 410.27, 'heapAfterMajorGcMiB:max': 451.54 },
+      },
+    },
+    () => ({}),
+  );
+  const measured = soakMeasures({
+    counters: {
+      work: {
+        projectSpendViewRequests: 6,
+        projectSpendViewRollingRequests: 5,
+        projectSpendViewRestarts: 2,
+        projectSpendViewSlices: 21,
+        projectSpendViewWallMs: 62_000,
+        projectSpendViewMs: 4_200,
+        projectSpendIndexMs: 3_100,
+        majorGcObserved: 14,
+        majorGcHeapSkipped: 8,
+        discoveryRun: 12,
+        'discoveryRunEnd:complete': 10,
+      },
+      gauges: {
+        projectSpendIndexMaxMs: 2_500,
+        projectSpendViewMaxMs: 2_800,
+        projectSpendViewWallMaxMs: 90_000,
+        'heapAfterMajorGcMiB:min': 410.34,
+        'heapAfterMajorGcMiB:max': 490.62,
+        'heapAfterMajorGcMiB:last': 430.1,
+      },
+    },
+  });
+  const held = { ...runnerResult(measured), warmUp: { hold: { snapshot: warmUp } } };
+  const older = soakMeasures({ counters: { work: { catalogWalk: 1 } } });
+  const oldHeld = { ...runnerResult(older), warmUp: { hold: { snapshot: older } } };
+  const report = compareResults([oldHeld], [held]);
+  const rows = new Map(report.map((row) => [row.name, row]));
+  const expected = {
+    'warmUp:projectSpendViewBuilds': 4,
+    'warmUp:projectSpendViewRequests': 0,
+    'warmUp:projectSpendViewRestarts': 0,
+    'warmUp:projectSpendViewCompleted': 3,
+    'warmUp:projectSpendViewSlices': 0,
+    'warmUp:projectSpendViewWallMs': 45_000,
+    'warmUp:projectSpendIndexSlices': 32,
+    'warmUp:projectSpendIndexFiles': 25,
+    'warmUp:projectSpendIndexChanged': 20,
+    'warmUp:majorGcObserved': 7,
+    'warmUp:majorGcHeapSkipped': 0,
+    'warmUp:heapAfterMajorGcMiB:min': 410.27,
+    'warmUp:heapAfterMajorGcMiB:max': 451.54,
+    projectSpendViewRequests: 6,
+    projectSpendViewRollingRequests: 5,
+    projectSpendViewBuilds: 0,
+    projectSpendViewRestarts: 2,
+    projectSpendViewCompleted: 0,
+    projectSpendViewSlices: 21,
+    projectSpendViewWallMs: 62_000,
+    projectSpendViewMs: 4_200,
+    projectSpendIndexMs: 3_100,
+    projectSpendIndexSlices: 0,
+    projectSpendIndexFiles: 0,
+    projectSpendIndexChanged: 0,
+    majorGcObserved: 14,
+    majorGcHeapSkipped: 8,
+    discoveryRun: 12,
+    'discoveryRunEnd:complete': 10,
+    projectSpendIndexMaxMs: 2_500,
+    projectSpendViewMaxMs: 2_800,
+    projectSpendViewWallMaxMs: 90_000,
+    'heapAfterMajorGcMiB:min': 410.34,
+    'heapAfterMajorGcMiB:max': 490.62,
+    'heapAfterMajorGcMiB:last': 430.1,
+  };
+  for (const [name, candidate] of Object.entries(expected)) {
+    const row = rows.get(name);
+    assert.equal(row?.candidate, candidate, name);
+    assert.equal(row?.kind, name.endsWith('Ms') ? 'time' : 'count', name);
+    assert.equal(row?.baseline, null, name);
+    assert.deepEqual([row?.reportOnly, row?.regressed], [true, false], name);
+  }
+
+  const table = markdownTable(report, 'baseline', 'candidate');
+  for (const name of ['warmUp:heapAfterMajorGcMiB:min', 'heapAfterMajorGcMiB:min'])
+    assert.ok(table.includes(`| ${name} | not reported | 410.3 MiB |`), name);
+
+  const gauge = 'projectSpendViewWallMaxMs';
+  const baseline = runnerResult({ [gauge]: 27_000 });
+  const compareGauge = (bounds = {}, margins = {}) =>
+    compareResults([baseline], [runnerResult(measured)], bounds, margins).find((row) => row.name === gauge)!;
+  const compared = compareGauge();
+  assert.deepEqual(
+    [compared.baseline, compared.candidate, compared.reportOnly, compared.regressed],
+    [27_000, 90_000, true, false],
+  );
+  for (const gated of [
+    compareGauge(boundsOf(['--limit', `${gauge}=50000`])),
+    compareGauge(boundsOf(['--floor', `${gauge}=100000`])),
+    compareGauge({}, marginsOf(['--margin', `${gauge}=2`])),
+  ])
+    assert.deepEqual([gated.reportOnly, gated.regressed], [false, true]);
+});
+
 test('the counters that name why walks and passes ran reach the measures as report-only rows', () => {
   const record = {
     counters: {

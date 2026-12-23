@@ -1087,7 +1087,7 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
 
   // Seeded launch identifiers and a constant file identity keep the receipt bytes off the disk. The runner binds the
   // receipts to its own copies with rebindDispatch. Reservation times come from the plan, so the receipt bytes do not
-  // depend on the time the generator runs. A workspace launch reserves one second into the last planned turn of its
+  // depend on the time the generator runs. A linked launch reserves one second into the last planned turn of its
   // requester, plus one millisecond for each launch before it, so the card of that turn lists it.
   let nextLaunch = 0;
   let reservedAt = 0;
