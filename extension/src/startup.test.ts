@@ -43713,7 +43713,7 @@ test('Project cost publishes its own list and converges during repeated index en
   }
 });
 
-test('Project cost publishes the final list after the interval ends during a build', () => {
+test('Project cost publishes the final list when a post throws after the interval ends', () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));
   try {
@@ -43750,14 +43750,22 @@ test('Project cost publishes the final list after the interval ends during a bui
     assert.deepEqual(starts, [first]);
     assert.ok(provider.projectSpendBuild, 'the first build ended before the interval');
     const post = provider.postProjectSpend.bind(provider);
-    let firstPublishedAt = 0;
+    const error = new Error('Project cost post failed');
+    let firstPostAt = 0;
     provider.postProjectSpend = () => {
-      firstPublishedAt ||= Date.now();
+      if (!firstPostAt) {
+        firstPostAt = Date.now();
+        throw error;
+      }
       post();
     };
+    assert.throws(
+      () => vi.runAllTimers(),
+      (thrown) => thrown === error,
+    );
     vi.runAllTimers();
-    assert.deepEqual(starts, [first, firstPublishedAt + 1], 'the kept build did not start after publication');
-    assert.equal(provider.posts.at(-1).projectSpend.windows[0].dollars, 8, 'the final list never published');
+    assert.equal(provider.posts.at(-1)?.projectSpend.windows[0].dollars, 8, 'the final list never published');
+    assert.deepEqual(starts, [first, firstPostAt + 1], 'the kept build did not start after the failed post');
     assert.equal(provider.posts.at(-1).projectSpend.indexingStatus, null);
   } finally {
     vi.useRealTimers();

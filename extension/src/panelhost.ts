@@ -17791,8 +17791,6 @@ export class PanelProvider implements vscode.Disposable {
       try {
         timedHostStep(this.performanceCounters, name, run, 'projectSpendView');
       } catch (error) {
-        if (this.projectSpendRebuild) clearTimeout(this.projectSpendRebuild);
-        this.projectSpendRebuild = null;
         this.projectSpendBuild = null;
         this.performanceCounters?.endProjectSpendView?.();
         throw error;
