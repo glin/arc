@@ -29677,7 +29677,13 @@ test('persisted repeated-paragraph comments retain their block across model spee
   const painted: Array<{ from: number; to: number }> = [];
   const runValues = ['Read \u{1d11e} GPT ', '? Fast recorded speed setting', ' tail'];
   const rowText = runValues.join('');
-  const rowBlock = { textContent: rowText, querySelector: () => true, insertBefore: noop, firstChild: null };
+  const rowBlock = {
+    textContent: rowText,
+    querySelector: () => true,
+    closest: () => null,
+    insertBefore: noop,
+    firstChild: null,
+  };
   const rowRuns = runValues.map((data, index) => ({
     node: { data, length: data.length, textContent: data, parentElement: { closest: () => index === 1 } },
   }));
@@ -29688,9 +29694,21 @@ test('persisted repeated-paragraph comments retain their block across model spee
       .join('\n'),
     { loader: 'ts' },
   ).code;
-  const mark = new Function('quoteSpan', 'fencedWords', 'withoutMarker', 'textRuns', 'wrapText', 'lineMark', markCode)(
+  const mark = new Function(
+    'quoteSpan',
+    'fencedWords',
+    'COMMENT_CUT',
+    'isCutQuote',
+    'withoutMarker',
+    'textRuns',
+    'wrapText',
+    'lineMark',
+    markCode,
+  )(
     rules.quoteSpan,
     rules.fencedWords,
+    rules.COMMENT_CUT,
+    rules.isCutQuote,
     rules.withoutMarker,
     () => rowRuns,
     (_root: unknown, from: number, to: number) => painted.push({ from, to }),
@@ -29855,6 +29873,8 @@ test('persisted repeated-paragraph comments retain their block across model spee
           const tint = new Function(
             'quoteSpan',
             'fencedWords',
+            'COMMENT_CUT',
+            'isCutQuote',
             'withoutMarker',
             'textRuns',
             'wrapText',
@@ -29863,6 +29883,8 @@ test('persisted repeated-paragraph comments retain their block across model spee
           )(
             rules.quoteSpan,
             rules.fencedWords,
+            rules.COMMENT_CUT,
+            rules.isCutQuote,
             rules.withoutMarker,
             () => runs,
             (_root: unknown, from: number, to: number) => painted.push({ from, to }),
@@ -29871,7 +29893,12 @@ test('persisted repeated-paragraph comments retain their block across model spee
           painted.length = 0;
           tint(
             {
-              node: { textContent: raw, querySelector: () => !!displayedSpeed, insertBefore: noop },
+              node: {
+                textContent: raw,
+                querySelector: () => !!displayedSpeed,
+                closest: () => null,
+                insertBefore: noop,
+              },
               quote: '',
               offset: anchor.offset - head.lineStart,
             },
@@ -29891,7 +29918,8 @@ test('persisted repeated-paragraph comments retain their block across model spee
 });
 
 test('a comment on a row with a session link tints the commented words', async () => {
-  const { quoteSpan, fencedWords, withoutMarker } = await import('./view/comments.ts');
+  const { quoteSpan, fencedWords, COMMENT_CUT, isCutQuote, withoutMarker } = await import('./view/comments.ts');
+  const { COMMENT_TEXT_LIMIT, normalizeComments } = await import('./turncomments.ts');
   type Kind = 'text' | 'link' | 'speed';
   const code = esbuild.transformSync(
     ['textRuns', 'wrapText', 'spansIn', 'markBlock']
@@ -29904,6 +29932,7 @@ test('a comment on a row with a session link tints the commented words', async (
   const tinted = (
     row: Array<[string, Kind]>,
     comments: Array<Pick<TurnComment, 'quote' | 'matchQuote' | 'offset'>>,
+    prompt = false,
   ) => {
     const spans: string[] = [];
     const textNode = (data: string, kind: Kind) => {
@@ -29940,6 +29969,8 @@ test('a comment on a row with a session link tints the commented words', async (
     const span = () => ({ dataset: {}, appendChild: (node: { data: string }) => spans.unshift(node.data) });
     const scope = {
       quoteSpan,
+      COMMENT_CUT,
+      isCutQuote,
       withoutMarker,
       fencedWords,
       document,
@@ -29952,6 +29983,7 @@ test('a comment on a row with a session link tints the commented words', async (
     const block = {
       textContent: row.map(([data]) => data).join(''),
       querySelector: () => row.find(([, kind]) => kind === 'speed') ?? null,
+      closest: (selector: string) => prompt && selector === '.prompt',
       insertBefore() {},
     };
     const notes = comments.map((comment, index) => ({ id: `note-${index}`, ...comment }));
@@ -30015,6 +30047,20 @@ test('a comment on a row with a session link tints the commented words', async (
   assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5', offset: repeated }]), '', 'words of the link');
   assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5' }]), 'Sonnet 5.5', 'a saved comment without an offset');
   assert.equal(tinted([['const area = a * b;', 'text']], [{ quote: '```\na * b\n```' }]), 'a * b', 'code');
+  assert.equal(tinted([['run a * b now', 'text']], [{ quote: 'a * b' }], true), 'a * b', 'typed in a prompt');
+  assert.equal(tinted([['then # build it', 'text']], [{ quote: '# build' }], true), '# build', 'a typed marker');
+  // The response draws the first `**bold**` as code and the second in bold.
+  const drawn = 'Write **bold** to get bold here';
+  const second = drawn.lastIndexOf('bold');
+  assert.equal(tinted([[drawn, 'text']], [{ quote: '**bold**', offset: second }]), 'bold', 'markup in a response');
+  const cut = (quote: string) =>
+    normalizeComments([{ id: 'note', sessionId: 's', turnKey: 't', note: 'n', at: 0, turnAt: 0, quote }])[0].quote;
+  const border = '+------+';
+  const table = `${border} ${'unbroken '.repeat(700)}${border}`;
+  const saved = table.slice(0, COMMENT_TEXT_LIMIT - 1);
+  assert.equal(tinted([[table, 'text']], [{ quote: cut(table) }]), saved, 'a cut quote');
+  const fenced = tinted([[table, 'text']], [{ quote: cut(`\`\`\`\n${table}\n\`\`\``) }]);
+  assert.equal(fenced, saved.slice(0, -'```\n'.length), 'cut code');
 });
 
 test('every message in the Activity log accepts a comment mark, not only a reply', () => {

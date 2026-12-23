@@ -83,6 +83,27 @@ test('a quote of part of a code block finds the code it was selected from', () =
   assert.equal(quoteSpan('words', ''), null, 'an empty code quote');
 });
 
+test('a quote cut inside a word at the length limit finds its block', () => {
+  const saved = (quote: string) => normalizeComments([comment({ quote })])[0].quote;
+  const shared = 'word '.repeat(COMMENT_TEXT_LIMIT / 5 - 2);
+  const long = `${shared}unbrokenword and more`;
+  const fence = `\`\`\`\n${long}\n\`\`\``;
+  for (const block of [long, fence]) {
+    const quote = saved(block);
+    assert.match(quote, /unbr\w*…$/, 'the cut is inside a word');
+    assert.equal(blockOfQuote(['other', block], quote), 1);
+    assert.equal(blockOfQuote(['other', block], quote, 6), 1);
+    const twins = [block, block.replace('and more', 'and less')];
+    assert.equal(blockOfQuote(twins, quote, 0), 0);
+    assert.equal(blockOfQuote(twins, quote, block.length + 1), 1, 'the offset did not choose the nearer block');
+  }
+  const rows = saved(Array.from({ length: 700 }, (_, row) => `| alpha | value ${row} |`).join('\n'));
+  assert.match(rows, /value[^|\n]*…$/, 'the cut removes a closing bar');
+  assert.equal(blockOfQuote(['other', 'alpha', 'value 0'], rows), 1, 'a cut quote of table rows');
+  assert.equal(blockOfQuote(['waiting room'], saved('wait…')), -1, 'a short quote that ends with a real mark');
+  assert.equal(quotesPromptHeading(saved('Schedule…')), false);
+});
+
 test('both visible prompt headings keep the prompt-section comment identity', () => {
   assert.equal(quotesPromptHeading('You asked'), true);
   assert.equal(quotesPromptHeading('Assigned task'), true);

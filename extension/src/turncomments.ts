@@ -1,13 +1,14 @@
 import { shortenTo } from './domain/text.ts';
 import { formatWhen } from './turnformat';
 import type { CommentPart, TurnComment } from './view/comments.ts';
-import { COMMENT_CUT, commentableMessageId, commentsFor, commentsOn } from './view/comments.ts';
+import { COMMENT_CUT, COMMENT_TEXT_LIMIT, commentableMessageId, commentsFor, commentsOn } from './view/comments.ts';
 
 export {
   answerPart,
   blockOfQuote,
   COMMENT_ACTIONS,
   COMMENT_CUT,
+  COMMENT_TEXT_LIMIT,
   commentsFor,
   commentsOn,
   firstCellOf,
@@ -37,7 +38,6 @@ export function asQuote(text: string): string {
 }
 
 export const COMMENT_LIMIT = 200;
-export const COMMENT_TEXT_LIMIT = 6000;
 export const COMMENT_LINE_LIMIT = 2000;
 
 const ANSWER_PART = /^answer:\d{1,4}$/;

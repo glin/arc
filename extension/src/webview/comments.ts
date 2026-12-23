@@ -11,6 +11,8 @@ import {
   commentsOn,
   markName,
   noteName,
+  COMMENT_CUT,
+  isCutQuote,
   quotesPromptHeading,
   quoteSpan,
   saidPart,
@@ -1496,6 +1498,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     let at = 0;
     const raw = block.textContent || '';
     const flat = raw.replace(/\s+/g, ' ').trim();
+    const prompt = !!block.closest('.prompt');
     const runs = textRuns(block);
     const hasSpeed = !!block.querySelector('[data-comment-metadata="speed"]');
     const mapped = flat !== raw || hasSpeed || runs.some(({ control }) => control);
@@ -1518,14 +1521,17 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     stable.text = stable.text.trimEnd();
     return (note: QuoteAnchor) => {
       const relative = note.offset === undefined ? undefined : Math.max(0, note.offset - partOffset);
-      // Markdown characters in a fenced quote are part of the code. A quote of two blocks has fences of its own.
+      // A prompt draws its text as typed, and Markdown characters in a fenced quote are part of the code.
+      // A quote of two blocks has fences of its own.
       const words = (quote: string) => {
-        const code = fencedWords(quote);
-        return code !== null && [visible, stable].some((view) => view.text.includes(code))
-          ? code
+        const typed = fencedWords(quote) ?? (prompt ? quote.replace(/\s+/g, ' ').trim() : null);
+        return typed !== null && [visible, stable].some((view) => view.text.includes(typed))
+          ? typed
           : withoutMarker(quote.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
       };
-      const wanted = words(note.matchQuote ?? note.quote ?? '');
+      const source = note.matchQuote ?? note.quote ?? '';
+      const cut = isCutQuote(source);
+      const wanted = words(cut ? source.slice(0, -COMMENT_CUT.length) : source);
       if (mapped && relative !== undefined) {
         // A comment on words of a control takes no tint, even when the same words follow the control.
         const start = counted.text[relative] === ' ' ? relative + 1 : relative;
@@ -1538,7 +1544,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       };
       const full = note.matchQuote === undefined ? null : quoteSpan(visible.text, words(note.quote), offsetIn(visible));
       const view = full ? visible : stable;
-      const span = full ?? quoteSpan(stable.text, wanted, offsetIn(stable));
+      const span = full ?? quoteSpan(stable.text, wanted, offsetIn(stable), cut);
       if (!span) return [];
       if (!mapped) return [span];
       if (!hasSpeed) return [{ from: view.positions[span.from], to: view.positions[span.to - 1] + 1 }];

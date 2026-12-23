@@ -36,6 +36,7 @@ export interface TurnComment {
 }
 
 export const COMMENT_CUT = '…';
+export const COMMENT_TEXT_LIMIT = 6000;
 export const NOTE_NAME_LIMIT = 60;
 
 export function answerPart(index: number): CommentPart {
@@ -96,6 +97,12 @@ export function firstCellOf(line: string): string {
   return cells.length > 1 ? cells[0] : '';
 }
 
+// A saved quote past the length limit ends with the cut mark, often inside a word. A reader can also select a real one,
+// so the length counts too. A cut that drops half of a surrogate pair is one character short of the limit.
+export function isCutQuote(quote: string): boolean {
+  return quote.endsWith(COMMENT_CUT) && quote.length >= COMMENT_TEXT_LIMIT - 1;
+}
+
 function flattened(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -134,7 +141,8 @@ function wordCharacter(value: string | undefined): boolean {
   return !!value && /\w/.test(value);
 }
 
-function matchingOffsets(text: string, wanted: string): number[] {
+// openEnd allows the match to end inside a word.
+function matchingOffsets(text: string, wanted: string, openEnd = false): number[] {
   const matches: number[] = [];
   // indexOf finds an empty string at every start, so the loop would not end.
   if (!wanted) {
@@ -145,7 +153,7 @@ function matchingOffsets(text: string, wanted: string): number[] {
     const after = text[from + wanted.length];
     if (
       (!wordCharacter(wanted[0]) || !wordCharacter(before)) &&
-      (!wordCharacter(wanted[wanted.length - 1]) || !wordCharacter(after))
+      (openEnd || !wordCharacter(wanted[wanted.length - 1]) || !wordCharacter(after))
     ) {
       matches.push(from);
     }
@@ -154,16 +162,18 @@ function matchingOffsets(text: string, wanted: string): number[] {
 }
 
 // Saved offsets count a code block without its fence, after earlier blocks with theirs.
-function matchInCode(blocks: readonly string[], want: string, offset?: number): number {
+function matchInCode(blocks: readonly string[], want: string, offset: number | undefined, openEnd: boolean): number {
   const codes = blocks.map(fencedWords);
   if (offset === undefined) {
     const equal = codes.indexOf(want);
-    return equal >= 0 ? equal : codes.findIndex((code) => code !== null && matchingOffsets(code, want).length > 0);
+    return equal >= 0
+      ? equal
+      : codes.findIndex((code) => code !== null && matchingOffsets(code, want, openEnd).length > 0);
   }
   let closest = { index: -1, distance: Infinity };
   let beginning = 0;
   for (const [index, code] of codes.entries()) {
-    for (const at of code === null ? [] : matchingOffsets(code, want)) {
+    for (const at of code === null ? [] : matchingOffsets(code, want, openEnd)) {
       const distance = Math.abs(beginning + at - offset);
       if (distance < closest.distance) {
         closest = { index, distance };
@@ -174,7 +184,13 @@ function matchInCode(blocks: readonly string[], want: string, offset?: number): 
   return closest.index;
 }
 
-function matchIn(flat: readonly string[], want: string, contains: boolean, offset?: number): number {
+function matchIn(
+  flat: readonly string[],
+  want: string,
+  contains: boolean,
+  offset: number | undefined,
+  openEnd: boolean,
+): number {
   const beginnings: number[] = [];
   let beginning = 0;
   for (const line of flat) {
@@ -199,7 +215,7 @@ function matchIn(flat: readonly string[], want: string, contains: boolean, offse
   }
   if (contains) {
     for (let index = 0; index < flat.length; index += 1) {
-      for (const at of matchingOffsets(flat[index], want)) {
+      for (const at of matchingOffsets(flat[index], want, openEnd)) {
         if (offset === undefined) {
           return index;
         }
@@ -236,29 +252,36 @@ export function blockOfQuote(blocks: readonly string[], quote: string, offset?: 
   if (!want) {
     return -1;
   }
+  const openEnd = isCutQuote(quote);
   const code = fencedWords(quote);
-  const inCode = code ? matchInCode(blocks, code, offset) : -1;
+  const inCode = code ? matchInCode(blocks, code, offset, openEnd) : -1;
   if (inCode >= 0) {
     return inCode;
   }
   const flat = blocks.map(flattened);
-  const found = matchIn(flat, want, true, offset);
+  const found = matchIn(flat, want, true, offset, openEnd);
   if (found >= 0) {
     return found;
   }
   const bare = flattened(withoutMarkers(cut));
   if (bare !== want) {
-    const stripped = matchIn(flat, bare, false, offset);
+    const stripped = matchIn(flat, bare, false, offset, openEnd);
     if (stripped >= 0) {
       return stripped;
     }
   }
-  const cell = firstCellOf(want);
+  // The cut removes the closing bar of a table row.
+  const cell = firstCellOf(openEnd ? `${want} |` : want);
   return cell ? flat.indexOf(cell) : -1;
 }
 
-export function quoteSpan(text: string, quote: string, offset?: number): { from: number; to: number } | null {
-  const matches = matchingOffsets(text, quote);
+export function quoteSpan(
+  text: string,
+  quote: string,
+  offset?: number,
+  openEnd = false,
+): { from: number; to: number } | null {
+  const matches = matchingOffsets(text, quote, openEnd);
   if (matches.length) {
     const from =
       offset === undefined
