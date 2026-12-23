@@ -74,14 +74,15 @@ first. If either fails, say so before you design anything.
    reader on this machine actually runs. Add one by giving the names its theme file
    overrides. A tone that reads well on Dark Modern can be unreadable on an installed
    theme, and the only way to see that is to draw the panel in that theme's own variables.
-Actions use existing regional button markup and styles. Links serve navigation. Do not turn an action into a link to reduce emphasis.
-
 4. **Use the panel's own class names** for everything that exists. Read the `extension/src/webview/*.ts` files
    for the element shape the panel builds. This lists some of the classes; modules such as `card.ts` build
    elements a different way, so check those files directly for their class names:
    ```
    grep -o "el('[a-z]*', '[a-z ]*'" extension/src/webview/*.ts | sort -u
    ```
+
+   Actions use existing regional button markup and styles. Do not turn an action into a link to
+   reduce emphasis.
 
    **Copy the markup of every region the design leaves alone. Never write the panel's markup
    by hand.** The session heading row, the composer, the status bar, the rail top and a card
