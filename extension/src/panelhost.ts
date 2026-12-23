@@ -1603,6 +1603,7 @@ interface PanelHost {
   visible(): boolean;
   onDidChangeVisibility(listener: () => void): vscode.Disposable;
   onDidDispose(listener: () => void): vscode.Disposable;
+  pageFailed?(): void;
 }
 
 type PanelRowSender = RowDeltaSender & {
@@ -1619,10 +1620,16 @@ interface QueuedEditOffer {
   revision: number;
 }
 
-function panelHost(panel: vscode.WebviewPanel, onShown: () => void): PanelHost {
+function panelHost(panel: vscode.WebviewPanel, onShown: () => void, onPageFailure?: (() => void) | false): PanelHost {
   // Focus changes also emit view-state events. Only visibility transitions notify the page.
   let was = panel.visible;
   let active = panel.active;
+  let disposeListener: (() => void) | undefined;
+  const releaseHost = () => {
+    const listener = disposeListener;
+    disposeListener = undefined;
+    listener?.();
+  };
   return {
     webview: panel.webview,
     active: () => panel.active,
@@ -1640,7 +1647,17 @@ function panelHost(panel: vscode.WebviewPanel, onShown: () => void): PanelHost {
         l();
       });
     },
-    onDidDispose: (l) => panel.onDidDispose(l),
+    onDidDispose: (listener) => {
+      disposeListener = listener;
+      return panel.onDidDispose(releaseHost);
+    },
+    pageFailed:
+      onPageFailure === false
+        ? undefined
+        : () => {
+            onPageFailure?.();
+            releaseHost();
+          },
   };
 }
 
@@ -1839,6 +1856,7 @@ interface OwedWalkServe {
 
 export class PanelProvider implements vscode.Disposable {
   private submissionWrites: Promise<void> = Promise.resolve();
+  private promptRecoveryRecipients?: Map<PanelHost, () => void>;
   private submissionsInFlight = new Set<string>();
   private readerDeliveries = new Map<string, number>();
   private submittingDrafts = new Map<
@@ -2708,7 +2726,8 @@ export class PanelProvider implements vscode.Disposable {
   // Runs after a full refresh rebuilds the session rows under a ready repository scope.
   public onSessionRowsRefreshed: (() => void) | null = null;
   public recoveryOrigin = crypto.randomBytes(16).toString('hex');
-  public onRecoveryOrigin: ((origin: string) => void) | null = null;
+  public recoveryOriginInstalled = true;
+  public onRecoveryOrigin: ((origin: string) => boolean) | null = null;
   public onAnswerAsk: ((session: string, id: string, answer: AskAnswer) => boolean | Promise<boolean>) | null = null;
   public messageOpening: MessageOpening | null = null;
   public onSessionQuestions: ((agent: string, session: string) => readonly Ask[] | null) | null = null;
@@ -4841,11 +4860,13 @@ export class PanelProvider implements vscode.Disposable {
     this.childSources = undefined;
     this.rowSenders = undefined;
     if (this.disposed) return;
+    this.disposed = true;
     this.orphanTabListener?.dispose();
     this.orphanTabListener = undefined;
     this.cancelOrphanTabCheck();
     for (const listener of this.revivingPanels?.values() ?? []) listener.dispose();
     this.revivingPanels?.clear();
+    for (const closed of this.promptRecoveryRecipients?.values() ?? []) closed();
     if (this.coldPassPaintWait) clearTimeout(this.coldPassPaintWait);
     this.coldPassPaintWait = null;
     this.readerPages = undefined;
@@ -5026,7 +5047,6 @@ export class PanelProvider implements vscode.Disposable {
 
   private disposeOwned(): void {
     this.startupHistory?.dispose();
-    this.disposed = true;
     this.panelAgentRunCatalog = undefined;
     for (const operation of this.initialNameOperations?.values() ?? []) operation.cancel();
     this.initialNameOperations?.clear();
@@ -5567,10 +5587,17 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     // A restored tab can arrive after this call creates a panel. adoptPanel handles the competing tabs.
-    if (origin === 'created' && this.arcTabs().length) {
-      this.applyRecoveryOrigin(this.memento?.get(STORED_STATE_KEYS.recoveryOrigin));
+    if (origin === 'created') {
+      const applied =
+        this.arcTabs().length > 0 && this.applyRecoveryOrigin(this.memento?.get(STORED_STATE_KEYS.recoveryOrigin));
+      if (!applied && !this.recoveryOriginInstalled) this.applyRecoveryOrigin(this.recoveryOrigin);
     }
-    void this.adoptPanel(createEditorPanel(column), origin);
+    try {
+      void this.adoptPanel(createEditorPanel(column), origin);
+    } catch (error) {
+      this.checkForOrphanTab();
+      throw error;
+    }
   }
 
   showProjectSpend(): void {
@@ -5784,6 +5811,7 @@ export class PanelProvider implements vscode.Disposable {
   // Restore tabs whose saved options match PANEL_OPTIONS. Replace other tabs to apply the current options.
   // Retain submitted prompts in workspace storage before disposing the restored browser.
   async revivePanel(panel: vscode.WebviewPanel, state?: unknown): Promise<void> {
+    if (this.disposed) return;
     const reviving = (this.revivingPanels ??= new Map());
     const finish = () => {
       const listener = reviving.get(panel);
@@ -5832,18 +5860,24 @@ export class PanelProvider implements vscode.Disposable {
       outcome = 'failed';
       throw error;
     } finally {
-      if (adoption) void adoption.then(finish, finish);
-      else finish();
-      if (request) this.health?.settle(request, outcome);
+      const settle = (result: typeof outcome) => {
+        finish();
+        if (request) this.health?.settle(request, result);
+      };
+      if (adoption)
+        void adoption.then(
+          () => settle(outcome),
+          () => settle('failed'),
+        );
+      else settle(outcome);
     }
   }
 
   private applyRecoveryOrigin(origin: unknown): boolean {
     if (typeof origin !== 'string' || !/^[a-f0-9]{32}$/.test(origin)) return false;
-    if (this.recoveryOrigin !== origin) {
-      this.recoveryOrigin = origin;
-      this.onRecoveryOrigin?.(origin);
-    }
+    if (this.recoveryOrigin !== origin) this.recoveryOriginInstalled = false;
+    this.recoveryOrigin = origin;
+    if (!this.recoveryOriginInstalled) this.recoveryOriginInstalled = this.onRecoveryOrigin?.(origin) ?? true;
     return true;
   }
 
@@ -5878,7 +5912,10 @@ export class PanelProvider implements vscode.Disposable {
           }
           if (captured) {
             previous.dispose();
-            if (this.editorPanel === previous) this.editorPanel = null;
+            if (this.editorPanel === previous) {
+              this.editorPanel = null;
+              this.editorPanelOrigin = null;
+            }
             return this.adoptPanel(panel, origin);
           }
           this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
@@ -5893,6 +5930,8 @@ export class PanelProvider implements vscode.Disposable {
         );
       }
     }
+    // A handover clears the held panel before adoption and retains its origin.
+    const handingOver = this.editorPanel === null && this.editorPanelOrigin !== null;
     this.diagnostics.log('panelAdopted', { origin });
     this.health?.event('adopted');
     if (this.editorPanel && this.editorPanel !== panel) {
@@ -5902,13 +5941,20 @@ export class PanelProvider implements vscode.Disposable {
     this.editorPanelOrigin = origin;
     void this.saveRecoveryOrigin();
     // Clear the editor-tab reference only when the disposed panel still owns it.
-    panel.onDidDispose(() => {
+    const releasePanel = () => {
       if (this.editorPanel === panel) {
         this.editorPanel = null;
         this.editorPanelOrigin = null;
       }
-    });
-    this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
+    };
+    const closing = panel.onDidDispose(releasePanel);
+    const pageFailed = handingOver
+      ? false
+      : () => {
+          closing.dispose();
+          releasePanel();
+        };
+    this.attach(panelHost(panel, () => this.onUsagePanelFocus?.(), pageFailed));
   }
 
   // Register editor listeners once per provider. Each listener operates on the current hosts.
@@ -6106,6 +6152,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   startOrphanTabRepair(): void {
+    if (this.disposed) return;
     this.orphanTabListener = vscode.window.tabGroups?.onDidChangeTabs?.(() => {
       if (this.orphanTabBlocked()) return;
       const tabs = this.arcTabs();
@@ -6183,7 +6230,7 @@ export class PanelProvider implements vscode.Disposable {
 
   private cancelOrphanTabCheck(): void {
     const pending = this.pendingOrphanTab;
-    if (!pending || pending.replacing) return;
+    if (!pending || (pending.replacing && !this.disposed)) return;
     if (pending.timer !== undefined) clearTimeout(pending.timer);
     this.pendingOrphanTab = undefined;
   }
@@ -6442,6 +6489,7 @@ export class PanelProvider implements vscode.Disposable {
     ];
     mine.push(
       host.onDidDispose(() => {
+        this.promptRecoveryRecipients?.get(host)?.();
         const { id, replaced } = this.healthPanel(host);
         this.health?.event('disposed', id);
         this.healthPanels?.delete(host);
@@ -6535,7 +6583,12 @@ export class PanelProvider implements vscode.Disposable {
         this.checkForOrphanTab();
       }),
     );
-    host.webview.html = this.shell(host.webview);
+    try {
+      host.webview.html = this.shell(host.webview);
+    } catch (error) {
+      host.pageFailed?.();
+      throw error;
+    }
   }
 
   private browserReady(host: PanelHost): void {
@@ -11422,7 +11475,27 @@ export class PanelProvider implements vscode.Disposable {
       .catch(() => undefined)
       .then(async () => {
         await this.persistHostState();
-        await this.post({ type: 'promptRecovery', submittedPrompts: this.saved.submittedPrompts ?? [] });
+        if (this.disposed) return;
+        const message = { type: 'promptRecovery', submittedPrompts: this.saved.submittedPrompts ?? [] };
+        const recipients = new Map<PanelHost, () => void>();
+        this.promptRecoveryRecipients = recipients;
+        try {
+          await Promise.all(
+            this.hosts.map(async (host) => {
+              const closed = new Promise<void>((resolve) => {
+                recipients.set(host, resolve);
+              });
+              try {
+                await Promise.race([this.sendToHost(host, message), closed]);
+              } finally {
+                recipients.delete(host);
+              }
+            }),
+          );
+        } finally {
+          for (const closed of recipients.values()) closed();
+          this.promptRecoveryRecipients = undefined;
+        }
       });
     this.submissionWrites = write;
     return write;

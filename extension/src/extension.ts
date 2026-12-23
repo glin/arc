@@ -567,8 +567,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return undefined;
     }
   };
+  const initialRecovery = recoveryFor(panel.recoveryOrigin);
+  panel.recoveryOriginInstalled = initialRecovery !== undefined;
   const host = new AgentHost({
-    recovery: recoveryFor(panel.recoveryOrigin),
+    recovery: initialRecovery,
     recoverySource: (agent, session) => panel.questionSource(agent, session),
     onRecoveryFailure: recoveryFailure,
     spawner: arcCliSpawner(cliEnvironment, cliSpawner({ recorder: panel, caller: 'agentChild' })),
@@ -942,6 +944,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const recovery = recoveryFor(origin);
     if (recovery) host.setRecovery(recovery);
     updateAgentAffordance();
+    return recovery !== undefined;
   };
   const apiErrorResumer = new ApiErrorResumer({
     // A dispatch in this window excludes its session when discovery lists no dispatching parent for it.

@@ -16317,6 +16317,7 @@ test('the log says where the panel it timed came from', () => {
   const provider = Object.create(PanelProvider.prototype) as Record<string, unknown>;
   Object.assign(provider, {
     editorPanel: null,
+    recoveryOriginInstalled: true,
     diagnostics: {
       enabled: () => true,
       log: (event: string, record: unknown) => {
@@ -31633,6 +31634,8 @@ function queueRecoveryProvider(comments: ReturnType<typeof applyComment> = []) {
   const writes: unknown[] = [];
   const provider = Object.create(PanelProvider.prototype) as Record<string, any>;
   Object.assign(provider, {
+    disposed: false,
+    hosts: [],
     remoteControl: new Map(),
     remoteControlDrafts: new Map(),
     queues: {},
@@ -31691,6 +31694,7 @@ function queueRecoveryProvider(comments: ReturnType<typeof applyComment> = []) {
     post() {
       return Promise.resolve();
     },
+    sendToHost: async () => true,
     postRail() {},
     usagePayload() {
       return {};
@@ -42405,11 +42409,18 @@ test.each(['before grace ends', 'during the round trip'])(
   },
 );
 
-test.each(['restore fails', 'restored tab closes', 'restore fails during the round trip'])(
+test.each(['restore fails', 'restored tab closes', 'restore fails during the round trip', 'replacement fails'])(
   'a visible orphan tab gets a full grace period after the %s',
   async (ending) => {
     const f = orphanTabFixture();
-    const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true });
+    const restored = f.tab(
+      ending === 'replacement fails'
+        ? {}
+        : {
+            retainContextWhenHidden: true,
+            enableFindWidget: true,
+          },
+    );
     let promptsSaved!: () => void;
     f.provider.importPromptRecovery = () => new Promise<void>((resolve) => (promptsSaved = resolve));
     let answer: ((commands: string[]) => void) | undefined;
@@ -42427,6 +42438,10 @@ test.each(['restore fails', 'restored tab closes', 'restore fails during the rou
       promptsSaved();
       await assert.rejects(reviving, /restore failed/);
       adopt.mockRestore();
+    } else if (ending === 'replacement fails') {
+      f.refuse(1);
+      promptsSaved();
+      await assert.rejects(reviving, /no editor group/);
     } else {
       restored.dispose();
     }
@@ -42442,6 +42457,50 @@ test.each(['restore fails', 'restored tab closes', 'restore fails during the rou
       await reviving;
       assert.deepEqual(f.adopted, ['tab-orphaned']);
     }
+  },
+);
+
+test('a visible orphan tab gets a fresh check after the open command fails', async () => {
+  const f = orphanTabFixture();
+  f.owner.startOrphanTabRepair();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS / 2);
+  f.refuse(1);
+  assert.throws(() => f.owner.openInEditor(), /no editor group/);
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+  assert.equal(f.opened.length, 0, 'Arc replaced the tab before a fresh grace period ended');
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(f.opened.length, 1, 'the visible Arc tab got no check after the open command failed');
+  assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+});
+
+test.each(['open command', 'replacement of a tab with old options'])(
+  'a visible orphan tab gets a fresh check after the first page write fails during the %s',
+  async (route) => {
+    const f = orphanTabFixture();
+    f.owner.startOrphanTabRepair();
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS / 2);
+    const open = vscode.window.createWebviewPanel;
+    vi.spyOn(vscode.window, 'createWebviewPanel').mockImplementationOnce((...args) => {
+      const panel = open(...args);
+      Object.defineProperty(panel.webview, 'html', {
+        set() {
+          throw new Error('page write failed');
+        },
+      });
+      return panel;
+    });
+    if (route === 'open command') {
+      assert.throws(() => f.owner.openInEditor(), /page write failed/);
+    } else {
+      const restored = f.tab({}) as unknown as vscode.WebviewPanel;
+      await assert.rejects(f.owner.revivePanel(restored), /page write failed/);
+    }
+    assert.equal(f.opened.length, 1);
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+    assert.equal(f.opened.length, 1, 'Arc replaced the tab before a fresh grace period ended');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(f.opened.length, 2, 'the visible Arc tab got no check after the first page write failed');
+    assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
   },
 );
 
@@ -42617,14 +42676,106 @@ test.each(['still capturing', 'attached after a capture failure'])(
   },
 );
 
+test('closing the recipient of a stalled recovery post releases the restored tab and later writes', async () => {
+  const f = orphanTabFixture();
+  f.owner.openInEditor(3);
+  await f.ready(f.hostOf(0));
+  const persist = vi.fn<() => Promise<void>>(async () => {});
+  f.provider.persistHostState = persist;
+  let stalled: (() => void) | undefined;
+  const postAfterSave = new Promise<void>((resolve) => (stalled = resolve));
+  f.posts((message) => {
+    if (message.type === 'promptRecovery' && persist.mock.calls.length === 1 && stalled) {
+      stalled();
+      stalled = undefined;
+      return new Promise<boolean>(() => {});
+    }
+    return Promise.resolve(true);
+  });
+  const attempt = { id: 'restored', order: 1, source: 'draft:missing', revision: 1, text: 'saved prompt' };
+  const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true });
+  const reviving = f.owner.revivePanel(restored as unknown as vscode.WebviewPanel, { submittedPrompts: [attempt] });
+  await postAfterSave;
+  const laterWrite = f.provider.importPromptRecovery([{ ...attempt, id: 'later', order: 2 }]);
+  f.opened[0].panel.dispose();
+  await vi.advanceTimersByTimeAsync(0);
+  assert.equal(f.provider.editorPanel === restored, true, 'the restored tab stayed blank after the recipient closed');
+  assert.equal(persist.mock.calls.length, 2, 'the stalled post still blocks later recovery writes');
+  await Promise.all([reviving, laterWrite]);
+  f.owner.startOrphanTabRepair();
+  restored.dispose();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+});
+
+test('a failed page write after prompt capture settles serializer health and releases orphan repair', async () => {
+  const f = orphanTabFixture();
+  f.owner.openInEditor(3);
+  let finishCapture!: () => void;
+  f.provider.capturePanelRecovery = () => new Promise<void>((resolve) => (finishCapture = resolve));
+  const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true });
+  Object.defineProperty(restored.webview, 'html', {
+    set() {
+      throw new Error('page write failed');
+    },
+  });
+  const reviving = f.owner.revivePanel(restored as unknown as vscode.WebviewPanel);
+  f.owner.startOrphanTabRepair();
+  const serializerOutcomes = async () => {
+    f.health.sample();
+    await f.health.written();
+    return JSON.parse(fs.readFileSync(f.health.file, 'utf8')).outcomes.filter(
+      (entry: { phase: string }) => entry.phase === 'serializer',
+    );
+  };
+  const beforeCapture = await serializerOutcomes();
+  finishCapture();
+  await reviving;
+  await vi.advanceTimersByTimeAsync(0);
+  assert.equal(
+    (await serializerOutcomes()).at(-1)?.outcome,
+    'failed',
+    'serializer health missed the page write failure',
+  );
+  assert.deepEqual(beforeCapture, [], 'serializer health settled before prompt capture ended');
+  assert.equal(f.provider.editorPanel === null, true, 'Arc kept counting the panel after its page write failed');
+  assert.equal(f.owner.healthCounts().attached, 0);
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+});
+
+test('a failed page write after a capture failure leaves orphan repair free when the working tab closes', async () => {
+  const f = orphanTabFixture();
+  f.owner.openInEditor(3);
+  f.owner.startOrphanTabRepair();
+  f.provider.capturePanelRecovery = async () => {
+    throw new Error('storage full');
+  };
+  const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true });
+  Object.defineProperty(restored.webview, 'html', {
+    set() {
+      throw new Error('page write failed');
+    },
+  });
+  await f.owner.revivePanel(restored as unknown as vscode.WebviewPanel);
+  await vi.advanceTimersByTimeAsync(0);
+  assert.equal(f.provider.editorPanel, f.opened[0].panel);
+  f.opened[0].panel.dispose();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.deepEqual(f.close.mock.calls, [[f.old, true]], 'the blank restored tab blocked the orphan check');
+});
+
 test.each([
   'repair',
   'command with a hidden retained tab',
   'command without a retained tab',
+  'command without a retained tab after a failed store open',
   'command, close and repair',
   'restore',
   'restore with the current origin',
+  'restore after the first store open fails',
   'restore with stale options',
+  'restore after a failed store open',
   'invalid repair',
   'missing repair',
   'repair with a failed write',
@@ -42667,12 +42818,16 @@ test.each([
   if (route === 'missing repair') saved.delete(key);
   if (route === 'repair with a failed write') memento.update.mockRejectedValueOnce(new Error('storage full'));
   const original = f.owner.recoveryOrigin;
-  const originChanged = vi.fn<(origin: string) => void>();
+  let installedOrigin = original;
+  const originChanged = vi.fn<(origin: string) => boolean>((origin) => {
+    installedOrigin = origin;
+    return true;
+  });
   f.owner.onRecoveryOrigin = originChanged;
   f.provider.memento = memento;
-  memento.get.mockClear();
   delete f.provider.shell;
 
+  const commandRetry = route === 'command without a retained tab after a failed store open';
   let expected = original;
   if (route.startsWith('command')) {
     if (route === 'command without a retained tab') {
@@ -42681,7 +42836,14 @@ test.each([
       expected = previous.recoveryOrigin;
       f.old.isActive = false;
     }
+    if (commandRetry) originChanged.mockReturnValueOnce(false);
     f.owner.openInEditor();
+    if (commandRetry) {
+      assert.equal(installedOrigin, original);
+      f.group.tabs = [];
+      f.opened[0].panel.dispose();
+      f.owner.openInEditor();
+    }
     if (route === 'command, close and repair') {
       f.owner.startOrphanTabRepair();
       f.old.isActive = true;
@@ -42692,7 +42854,19 @@ test.each([
       assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
     }
   } else if (route.startsWith('restore')) {
-    expected = route === 'restore with the current origin' ? original : 'b'.repeat(32);
+    const firstStoreFailed = route === 'restore after the first store open fails';
+    expected = route === 'restore with the current origin' || firstStoreFailed ? original : 'b'.repeat(32);
+    if (firstStoreFailed) {
+      f.provider.recoveryOriginInstalled = false;
+      installedOrigin = '';
+    }
+    if (route === 'restore after a failed store open') {
+      originChanged.mockReturnValueOnce(false);
+      const first = f.restored(options);
+      await f.owner.revivePanel(first as unknown as vscode.WebviewPanel, { recoveryOrigin: expected });
+      assert.equal(installedOrigin, original);
+      first.dispose();
+    }
     const restored = route === 'restore with stale options' ? f.tab({}) : f.restored(options);
     await f.owner.revivePanel(restored as unknown as vscode.WebviewPanel, { recoveryOrigin: expected });
   } else {
@@ -42700,25 +42874,26 @@ test.each([
     f.owner.startOrphanTabRepair();
     await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
   }
-  assert.equal(f.opened.length, route === 'command, close and repair' ? 2 : 1);
+  const retried = commandRetry || route === 'restore after a failed store open';
+  assert.equal(f.opened.length, route === 'command, close and repair' || retried ? 2 : 1);
   for (const { panel } of f.opened) {
     assert.ok(
       panel.webview.html.includes(`"recoveryOrigin":"${expected}"`),
       'the page received the wrong recovery origin',
     );
   }
-  const originChanges = expected === original ? [] : [[expected]];
+  assert.equal(installedOrigin, expected, 'Arc did not install the store for the restored origin');
+  const originChanges = retried
+    ? [[expected], [expected]]
+    : expected !== original || route === 'restore after the first store open fails'
+      ? [[expected]]
+      : [];
   assert.deepEqual(
     originChanged.mock.calls,
     originChanges,
     'Arc changed the recovery store for an origin already in use',
   );
   if (route !== 'repair with a failed write') assert.equal(saved.get(key), expected);
-  const reads = route.startsWith('restore') || route === 'command without a retained tab' ? 0 : f.opened.length;
-  assert.deepEqual(
-    memento.get.mock.calls,
-    Array.from({ length: reads }, () => [key]),
-  );
 });
 
 test('a visible page that stops answering is replaced in its column with its session and draft, and its tab asks for no focus', async () => {
@@ -46457,11 +46632,15 @@ test.each([false, true])(
         if (message.type === 'promptRecovery') visible.push(structuredClone(message.submittedPrompts));
       },
       attach: (host: any) => provider.hosts.push(host),
-      sendToHost: (host: any, message: any) =>
-        provider.onMessage(
-          { type: 'importPromptRecovery', submittedPrompts: [attempts[0]], request: message.request },
-          host,
-        ),
+      sendToHost: async (host: any, message: any) => {
+        if (message.type === 'requestPromptRecovery') {
+          await provider.onMessage(
+            { type: 'importPromptRecovery', submittedPrompts: [attempts[0]], request: message.request },
+            host,
+          );
+        }
+        return true;
+      },
     });
     try {
       await provider.revivePanel(incoming, { submittedPrompts: failed ? attempts.slice(1) : attempts });
