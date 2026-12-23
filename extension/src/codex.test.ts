@@ -21212,7 +21212,6 @@ test('a Codex window that starts earlier uses a kept tier only when its record i
 });
 
 test('a Codex window reads a settings record of exactly 256 KiB at its start offset', async () => {
-  const file = writeRollout([]);
   const before = jsonLines([tierMeta(), ...tierTurn(0, { tier: 'default' })]);
   const after = ignoredCodexLineOfBytes(200) + jsonLines([...tierTurn(1), ...tierTurn(2)]);
   const bare = JSON.stringify(tierSettings(19, 'priority', { notes: '' })).length;
@@ -21222,10 +21221,13 @@ test('a Codex window reads a settings record of exactly 256 KiB at its start off
   ] as const) {
     const settings = jsonLines([tierSettings(19, 'priority', { notes: 'x'.repeat(bytes - bare) })]);
     assert.equal(settings.length, bytes + 1);
+    // A second read of one file can reuse the search of the first.
+    const file = writeRollout([]);
     fs.writeFileSync(file, before + settings + after);
     const tailBytes = settings.length + after.length;
     const { result } = await meteredCodexWindow(file, tailBytes);
-    assert.deepEqual(result.read?.turns.map(tiersOf), [[tier], [tier]], `${bytes} bytes`);
+    // The loose comparison of some Node versions accepts any value in an array where null is expected.
+    assert.deepStrictEqual(result.read?.turns.map(tiersOf), [[tier], [tier]], `${bytes} bytes`);
   }
 });
 
