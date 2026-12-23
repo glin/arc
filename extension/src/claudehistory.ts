@@ -18,6 +18,7 @@ import {
   claudeModelEvidence,
   readPreviousLines,
   withClaudeRepeated,
+  sessionTurnStartsIn,
   type BackwardLineCursor,
   type FileRevision,
 } from './transcript';
@@ -36,6 +37,12 @@ import {
   ForwardReadOptions,
   readSemanticHistoryPage,
   readSemanticHistoryPageAsync,
+  readSemanticHistoryTargetAsync,
+  recordTimestamp,
+  type HistoryTarget,
+  type HistoryTargetSource,
+  type SemanticHistoryTargetOptions,
+  type SemanticHistoryTargetResult,
 } from './history';
 
 export type ClaudeForwardCheckpoint = ForwardParserCheckpoint<ClaudeSessionParserState> & {
@@ -243,6 +250,10 @@ const DEFAULT_TAIL_BYTES = 4 * 1024 * 1024;
 const PAGE_LEAD_BYTES = 8 * 1024 * 1024;
 // The older turns that a subagent's completion notice waits for the turn that launched the subagent.
 const CHILD_OWNER_TURNS = 400;
+// The record type whose time does not follow the order of the file.
+const UNORDERED_RECORD_TYPE = 'queue-operation';
+// A target less than this far before the loaded turns is left to pages in order.
+const TARGET_NEAR_BYTES = 32 * 1024 * 1024;
 
 function terminalChildEvidence(
   record: { text: string; start: number; end: number },
@@ -744,6 +755,39 @@ export function readClaudeHistoryPageAsync(
     if (result.page && !options.exportLimits) {
       withClaudeFirstRequest(file, result.page.compactions, readOptions.childTranscript === true);
     }
+    return result;
+  });
+}
+
+// The page whose newest turn starts at the time of `target`.
+export function readClaudeHistoryTargetAsync(
+  file: string,
+  sessionId: string,
+  target: HistoryTarget,
+  options: SemanticHistoryTargetOptions = {},
+  readOptions: ReadOptions = {},
+): Promise<SemanticHistoryTargetResult<ClaudeBackwardState>> {
+  const classified = withClaudeRepeated(file, readOptions);
+  const repeated = (record: { start: number; text: string }) =>
+    classified.repeatedRecord?.(record.start, record.text) === true;
+  const source: HistoryTargetSource = {
+    recordTime: (record) => (repeated(record) ? null : recordTimestamp(record.text, UNORDERED_RECORD_TYPE)),
+    countStarts: (records) =>
+      sessionTurnStartsIn(
+        records.map((record) => (repeated(record) ? '' : record.text)),
+        readOptions.childTranscript === true,
+      ).starts.length,
+    nearBytes: TARGET_NEAR_BYTES,
+  };
+  return readSemanticHistoryTargetAsync(
+    file,
+    sessionId,
+    () => claudeAdapter(sessionId, classified),
+    source,
+    target,
+    options,
+  ).then((result) => {
+    if (result.page) withClaudeFirstRequest(file, result.page.compactions, readOptions.childTranscript === true);
     return result;
   });
 }

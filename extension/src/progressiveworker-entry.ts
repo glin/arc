@@ -9,6 +9,7 @@ import {
   ForwardRecoveryLimit,
   type ForwardReadOptions,
   type ForwardRecoveryControl,
+  type HistoryTarget,
   type IncrementalSessionResult,
 } from './history';
 import { parentPort } from 'node:worker_threads';
@@ -16,12 +17,14 @@ import { getHeapStatistics } from 'node:v8';
 import { closeReadWindow, openReadWindow } from './readmeter';
 import {
   readClaudeHistoryPageAsync,
+  readClaudeHistoryTargetAsync,
   readClaudeSessionIncrementalAsync,
   type ClaudeForwardCheckpoint,
   type ClaudeHistoryCursor,
 } from './claudehistory';
 import {
   readCodexHistoryPageAsync,
+  readCodexHistoryTargetAsync,
   readCodexSessionIncrementalAsync,
   type CodexForwardCheckpoint,
   type CodexHistoryCursor,
@@ -977,6 +980,8 @@ let bodyReleases = 0;
 const requestBodies = new WeakMap<AbortSignal, { body: CompressedBody; releases: number }>();
 // The revision that the reader of each plain page request held when it returned its page, by the signal of the request.
 const pageHeldRevisions = new WeakMap<AbortSignal, FileRevision>();
+// The requests whose target page is settled only by the end of the file.
+const settledByFileEnd = new WeakSet<AbortSignal>();
 // Every host release in arrival order, the last release of each file, and the release count that each request read
 // when it arrived, by its signal. A request whose file the host released after it arrived drops the body it decoded.
 let releaseSequence = 0;
@@ -2727,8 +2732,20 @@ async function execute(
         }
       : {};
     const heldRevision = (revision: FileRevision) => pageHeldRevisions.set(signal, revision);
-    const result =
+    const readTarget = (target: HistoryTarget) =>
       session.agent === 'claude'
+        ? readClaudeHistoryTargetAsync(session.file, session.sessionId, target, { signal, heldRevision }, options)
+        : readCodexHistoryTargetAsync(
+            session.file,
+            session.sessionId,
+            target,
+            { signal, heldRevision, ...bodyOptions },
+            options,
+          );
+    const targeted = request.target ? await readTarget(request.target) : null;
+    const result =
+      targeted ??
+      (session.agent === 'claude'
         ? await readClaudeHistoryPageAsync(
             session.file,
             session.sessionId,
@@ -2742,9 +2759,17 @@ async function execute(
             request.cursor as CodexHistoryCursor | null,
             { signal, targetTurns: 20, heldRevision, ...bodyOptions },
             options,
-          );
+          ));
+    if (result.kind === 'miss')
+      return { kind: 'target-miss', reason: result.reason, recoveryBytes: result.recoveryBytes };
     if (result.kind === 'page') bindCommitSources(result.page.turns, session.file, sourceStamp);
     const body = compressed?.source.body;
+    // The end of a partial body is not the end of the rollout. A dropped record can change any turn.
+    const settledBy =
+      targeted?.kind === 'page' && !body?.skippedRecords && !(targeted.settledBy === 'end' && body && !body.complete)
+        ? targeted.settledBy
+        : null;
+    if (settledBy === 'end') settledByFileEnd.add(signal);
     if (body && result.kind === 'page' && result.page.nextOlderCursor) {
       result.page.nextOlderCursor.bodyFile = body.file;
       result.page.nextOlderCursor.bodyHash = body.hash;
@@ -2753,6 +2778,7 @@ async function execute(
       kind: 'page',
       ...(body && !body.complete ? { partial: body.frames } : {}),
       ...(body?.skippedRecords ? { skippedRecords: body.skippedRecords } : {}),
+      ...(targeted?.kind === 'page' ? { settled: settledBy !== null } : {}),
       recoveryBytes: result.kind === 'page' ? (result.page.recoveryBytes ?? 0) : 0,
       page:
         result.kind === 'page'
@@ -3788,18 +3814,18 @@ async function handleMessage(message: {
     const stableWindow = value.kind !== 'window' || sameRevision(value.checkpoint.revision, windowRevision);
     const kept = stable ? undefined : scanKeptThroughGrowth(value, before, after);
     const metadataPrefix = value.kind === 'metadata' && after && after.size > before.size && onlyGrew(before, after);
-    // A plain page stays when the final stat equals the revision that its reader held. It also stays when the final stat
-    // keeps that device and inode and is larger. This gate compares stats and reads no bytes.
+    // A plain page or target miss stays when the final stat equals the revision that its reader held. It also stays when
+    // the final stat keeps that device and inode and is larger. This gate compares stats and reads no bytes.
     const held = pageHeldRevisions.get(controller.signal) ?? null;
     const pageThroughGrowth =
-      value.kind === 'page' &&
-      value.page.kind === 'page' &&
+      ((value.kind === 'page' && value.page.kind === 'page') || value.kind === 'target-miss') &&
       !isCompressedRollout(file) &&
       after !== null &&
       after.size > before.size &&
       onlyGrew(before, after) &&
       held !== null &&
       (sameRevision(held, after) || (onlyGrew(held, after) && after.size > held.size));
+    if (value.kind === 'page' && pageThroughGrowth && settledByFileEnd.has(controller.signal)) value.settled = false;
     const result: ProgressiveResult = {
       generation: message.generation,
       revision: metadataPrefix ? before : after,

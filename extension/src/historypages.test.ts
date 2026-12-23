@@ -42,8 +42,13 @@ import {
   startSessionHistory,
   historyOfOtherPath,
 } from './historypages.ts';
-import { ClaudeHistoryCursor, readClaudeHistoryPageAsync } from './claudehistory.ts';
-import { CodexHistoryCursor, readCodexHistoryPageAsync, readCodexSessionIncrementalAsync } from './codexhistory.ts';
+import { ClaudeHistoryCursor, readClaudeHistoryPageAsync, readClaudeHistoryTargetAsync } from './claudehistory.ts';
+import {
+  CodexHistoryCursor,
+  readCodexHistoryPageAsync,
+  readCodexHistoryTargetAsync,
+  readCodexSessionIncrementalAsync,
+} from './codexhistory.ts';
 import { discoverCodexNewestTurn, openingRecordOf, readCodexSession } from './codex.ts';
 import { Compaction, Turn, readSession, revisionOf, tailOf } from './transcript.ts';
 import { compressedByteSource, decodeCompressedRollout } from './compressedrollouts.ts';
@@ -51,7 +56,15 @@ import { preservesLoadedHistory, type ProgressiveCheckpoint, type ProgressiveRes
 import { claudeCostState, compaction, turn } from './turnfixtures.ts';
 import { turnKey } from './turnread.ts';
 import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
-import { readSemanticHistoryPageAsync, type SemanticSourceAdapter, type SemanticHistoryResult } from './history.ts';
+import {
+  readSemanticHistoryPageAsync,
+  readSemanticHistoryTargetAsync,
+  readStableRange,
+  type HistoryTarget,
+  type SemanticHistoryResult,
+  type SemanticHistoryTargetResult,
+  type SemanticSourceAdapter,
+} from './history.ts';
 
 type HistoryCursor = ClaudeHistoryCursor | CodexHistoryCursor;
 
@@ -1569,6 +1582,952 @@ for (const source of ['claude', 'codex'] as const) {
     assert.equal(control?.label, `The whole session is loaded. ${turns} turns.`);
   });
 }
+
+// A target read of one turn. The small limits make a small file take every step of the search.
+const TARGET_LIMITS = { rangeBytes: 1024, searchFirstBytes: 256, searchSliceBytes: 512, windowSliceBytes: 2048 };
+
+type TargetOptions = NonNullable<Parameters<typeof readClaudeHistoryTargetAsync>[3]>;
+
+const readTarget = (
+  source: 'claude' | 'codex',
+  file: string,
+  target: HistoryTarget,
+  options: TargetOptions = {},
+): Promise<SemanticHistoryTargetResult> =>
+  (source === 'claude' ? readClaudeHistoryTargetAsync : readCodexHistoryTargetAsync)(file, 'sess', target, {
+    chunkBytes: 4096,
+    ...options,
+    limits: { ...TARGET_LIMITS, ...options.limits },
+  });
+
+const targetOutcome = (result: SemanticHistoryTargetResult): string =>
+  result.kind === 'miss' ? result.reason : result.kind;
+
+async function targetPage(source: 'claude' | 'codex', file: string, target: HistoryTarget, options?: TargetOptions) {
+  const result = await readTarget(source, file, target, options);
+  assert.equal(targetOutcome(result), 'page', `the target at ${new Date(target.startedAt).toISOString()}`);
+  if (result.kind !== 'page') throw new Error('no page');
+  return { ...result.page, settledBy: result.settledBy };
+}
+
+// Every completed turn and compaction of a file, read in pages from its end.
+async function pagesInOrder(source: 'claude' | 'codex', file: string) {
+  const turns: Turn[] = [];
+  const compactions: Compaction[] = [];
+  let cursor: HistoryCursor | null = null;
+  do {
+    const result: SemanticHistoryResult =
+      source === 'claude'
+        ? await readClaudeHistoryPageAsync(file, 'sess', cursor as ClaudeHistoryCursor | null)
+        : await readCodexHistoryPageAsync(file, 'sess', cursor as CodexHistoryCursor | null);
+    assert.equal(result.kind, 'page');
+    if (result.kind !== 'page') break;
+    turns.unshift(...result.page.turns);
+    compactions.unshift(...result.page.compactions);
+    cursor = result.page.nextOlderCursor as HistoryCursor | null;
+  } while (cursor);
+  return { turns, compactions };
+}
+
+const startOf = (index: number) => Date.parse(stamp(index * 10));
+
+// The byte where the first record with this time starts.
+const lineStartAt = (file: string, second: number) => {
+  const body = fs.readFileSync(file);
+  return body.lastIndexOf('\n', body.indexOf(`"timestamp":"${stamp(second)}"`)) + 1;
+};
+
+type TargetRecord = { type: string; timestamp?: string; payload?: Record<string, unknown>; [key: string]: unknown };
+
+// A generated session of `turns` turns whose records `change` replaces, one turn at a time. Turn 0 is the Codex opening.
+function targetSession(
+  source: 'claude' | 'codex',
+  turns = 60,
+  change: (index: number, records: TargetRecord[]) => TargetRecord[] = (_index, records) => records,
+  bodyBytes = 200,
+): string {
+  const file = source === 'claude' ? claudeTranscript(turns, bodyBytes) : codexTranscript(turns, bodyBytes);
+  const records = fs
+    .readFileSync(file, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as TargetRecord);
+  const opening = source === 'codex' ? records.splice(0, 1) : [];
+  const size = records.length / turns;
+  const changed = [
+    ...opening,
+    ...Array.from({ length: turns }, (_, index) =>
+      change(index + 1, records.slice(index * size, (index + 1) * size)),
+    ).flat(),
+  ];
+  fs.writeFileSync(file, changed.map((record) => JSON.stringify(record) + '\n').join(''));
+  return file;
+}
+
+const compactionRecords = (source: 'claude' | 'codex', second: number): TargetRecord[] =>
+  source === 'claude'
+    ? [
+        {
+          type: 'system',
+          subtype: 'compact_boundary',
+          timestamp: stamp(second),
+          compactMetadata: { trigger: 'auto', preTokens: 152_010, postTokens: 9_000 },
+        },
+        {
+          type: 'user',
+          timestamp: stamp(second),
+          isCompactSummary: true,
+          message: { role: 'user', content: 'summary' },
+        },
+      ]
+    : [{ type: 'compacted', timestamp: stamp(second), payload: { message: '', replacement_history: [] } }];
+
+for (const source of ['claude', 'codex'] as const) {
+  test(`a ${source} target read of every turn returns it as the newest turn, as pages in order do`, async () => {
+    const file = targetSession(source, 60, (index, records) =>
+      index % 7 === 0
+        ? [...records.slice(0, -1), ...compactionRecords(source, index * 10 + 2), ...records.slice(-1)]
+        : records,
+    );
+    const whole = await pagesInOrder(source, file);
+    assert.equal(whole.turns.length, 60);
+    assert.equal(whole.compactions.length, 8);
+    for (const [index, turn] of whole.turns.entries()) {
+      const page = await targetPage(source, file, { startedAt: turn.startedAt });
+      const first = Math.max(0, index + 1 - page.turns.length);
+      assert.ok(page.turns.length >= Math.min(index + 1, 10), `turn ${index + 1} came with ${page.turns.length} turns`);
+      assert.deepStrictEqual(page.turns, whole.turns.slice(first, index + 1), `turn ${index + 1}`);
+      assert.deepStrictEqual(
+        page.compactions,
+        whole.compactions.filter((entry) => entry.at >= whole.turns[first].startedAt && entry.at < startOf(index + 2)),
+        `the compactions of turn ${index + 1}`,
+      );
+      assert.equal(page.nextOlderCursor, null);
+      assert.equal(page.settledBy, index + 1 < 50 ? 'turns' : 'end', `what settles turn ${index + 1}`);
+      const text = fs.readFileSync(file, 'utf8');
+      const next = text.indexOf(`"timestamp":"${stamp((index + 2) * 10)}"`);
+      const nextStart = next < 0 ? text.length : text.lastIndexOf('\n', next) + 1;
+      assert.equal(page.ownedRange.end, nextStart, `the end of turn ${index + 1}`);
+    }
+  });
+
+  test(`a ${source} target is chosen by its prompt among turns that share a start`, async () => {
+    const file = targetSession(source, 60, (index, records) =>
+      index === 31 ? [{ ...records[0], timestamp: stamp(300) }, ...records.slice(1)] : records,
+    );
+    const { turns } = await pagesInOrder(source, file);
+    assert.equal(turns[29].startedAt, turns[30].startedAt);
+    const startedAt = turns[29].startedAt;
+    for (const index of [29, 30]) {
+      const page = await targetPage(source, file, { startedAt, promptId: turns[index].promptId });
+      assert.deepStrictEqual(page.turns.at(-1), turns[index]);
+    }
+    assert.equal(targetOutcome(await readTarget(source, file, { startedAt })), 'ambiguous');
+    assert.equal(targetOutcome(await readTarget(source, file, { startedAt, promptId: 'other' })), 'ambiguous');
+    const alone = { startedAt: turns[20].startedAt, promptId: 'other' };
+    assert.equal(targetOutcome(await readTarget(source, file, alone)), 'ambiguous');
+    // An empty ID names no turn, also when one of the turns has none.
+    const unnamed = targetSession(source, 60, (index, records) => {
+      if (index !== 31) return records;
+      const { promptId: _promptId, ...opening } = records[0];
+      const rest = [{ ...opening, timestamp: stamp(300) }, ...records.slice(1)];
+      return rest.map((record) => {
+        if (!record.payload) return record;
+        const { turn_id: _turnId, ...payload } = record.payload;
+        return { ...record, payload };
+      });
+    });
+    const pair = (await pagesInOrder(source, unnamed)).turns.slice(29, 31);
+    assert.deepStrictEqual(
+      pair.map((turn) => [turn.startedAt, turn.promptId]),
+      [
+        [startedAt, turns[29].promptId],
+        [startedAt, ''],
+      ],
+    );
+    assert.equal(targetOutcome(await readTarget(source, unnamed, { startedAt, promptId: '' })), 'ambiguous');
+    // The window reads one byte before turn 30, and ends with turn 41, the eleventh turn after it.
+    const limits = { windowBytes: lineStartAt(file, 420) - lineStartAt(file, 300) + 1 };
+    const first = await targetPage(source, file, { startedAt, promptId: turns[29].promptId }, { limits });
+    assert.deepStrictEqual(first.turns.at(-1), turns[29]);
+    const second = { startedAt, promptId: turns[30].promptId };
+    assert.equal(targetOutcome(await readTarget(source, file, second, { limits })), 'limit');
+  });
+
+  test(`a ${source} target read names a time without a turn and a count past its byte limit`, async () => {
+    const file = targetSession(source, 60, (index, records) =>
+      index === 40
+        ? [
+            ...records.slice(0, -1),
+            { type: 'ignored', timestamp: stamp(402), value: 'x'.repeat(64 * 1024) },
+            ...records.slice(-1),
+          ]
+        : records,
+    );
+    for (const startedAt of [startOf(0) - 1, startOf(20) + 1, startOf(20) + 9999, startOf(60) + 60_000]) {
+      assert.equal(targetOutcome(await readTarget(source, file, { startedAt })), 'absent');
+    }
+    // The window reads one byte before turn 21. Turns 21 to 31 make the count, and turns 21 to 30 do not.
+    for (const [last, reason] of [
+      [31, 'absent'],
+      [30, 'limit'],
+    ] as const) {
+      const windowBytes = lineStartAt(file, (last + 1) * 10) - lineStartAt(file, 210) + 1;
+      const between = await readTarget(source, file, { startedAt: startOf(20) + 9999 }, { limits: { windowBytes } });
+      assert.equal(targetOutcome(between), reason, `a window that ends with turn ${last}`);
+    }
+    const limits = { windowBytes: 6 * 1024 };
+    assert.equal(targetOutcome(await readTarget(source, file, { startedAt: startOf(20) }, { limits })), 'limit');
+    const own = { windowBytes: 32 * 1024 };
+    assert.equal((await targetPage(source, file, { startedAt: startOf(20) }, { limits: own })).turns.length, 11);
+    assert.equal(
+      targetOutcome(await readTarget(source, file, { startedAt: startOf(40) }, { limits: own })),
+      'limit',
+      'the records of the target pass the limit',
+    );
+    // The window reads one byte before the target, and ends with turn 42, the second turn after it.
+    const { turns } = await pagesInOrder(source, file);
+    const windowBytes = lineStartAt(file, 430) - lineStartAt(file, 400) + 1;
+    const settled = { windowBytes, settleBytes: 16 * 1024 };
+    const page = await targetPage(source, file, { startedAt: startOf(40) }, { limits: settled });
+    assert.deepStrictEqual(page.turns.at(-1), turns[39], 'a target past the settle budget is not whole');
+    assert.equal(page.settledBy, null);
+    const past = { ...settled, windowBytes: 64 * 1024 };
+    assert.equal(targetOutcome(await readTarget(source, file, { startedAt: startOf(40) }, { limits: past })), 'limit');
+  });
+
+  test(`a ${source} target read of large turns needs one complete later turn, and names the open result`, async () => {
+    const file = targetSession(source, 60, undefined, 6000);
+    const { turns } = await pagesInOrder(source, file);
+    // Three turns fill the budget, and eleven pass the limit.
+    const settleBytes = lineStartAt(file, 600) - lineStartAt(file, 570);
+    const limits = { settleBytes, windowBytes: 3 * settleBytes };
+    const settled: unknown[] = [];
+    for (const [index, turn] of turns.entries()) {
+      const page = await targetPage(source, file, { startedAt: turn.startedAt }, { limits });
+      assert.deepStrictEqual(page.turns, turns.slice(index + 1 - page.turns.length, index + 1), `turn ${index + 1}`);
+      settled.push(page.settledBy);
+    }
+    assert.deepStrictEqual(
+      settled,
+      turns.map((_turn, index) => (index + 1 < 58 ? null : 'end')),
+    );
+  });
+
+  test(`a ${source} target read of turns larger than a slice reads its page once, without an older turn past its budget`, async () => {
+    // Turns 19 and 20 hold a compaction each.
+    const file = targetSession(
+      source,
+      60,
+      (index, records) =>
+        index === 19 || index === 20
+          ? [...records.slice(0, -1), ...compactionRecords(source, index * 10 + 2), ...records.slice(-1)]
+          : records,
+      6000,
+    );
+    const { turns, compactions } = await pagesInOrder(source, file);
+    assert.equal(compactions.length, 2);
+    const turnBytes = lineStartAt(file, 310) - lineStartAt(file, 300);
+    assert.ok(turnBytes > 2 * TARGET_LIMITS.windowSliceBytes);
+    for (const [limits, settledBy, older] of [
+      [{}, 'turns', 10],
+      [{ pageBytes: 1 }, 'turns', 0],
+      [{ pageBytes: 1, settleBytes: turnBytes }, null, 0],
+    ] as const) {
+      let pageReads = 0;
+      const readRange: NonNullable<TargetOptions['readRange']> = (name, start, length, revision) => {
+        // One chunk of a page read takes everything before the end of the window.
+        if (start === 0 && length > TARGET_LIMITS.windowSliceBytes) pageReads++;
+        return readStableRange(name, start, length, revision);
+      };
+      const options = { limits, chunkBytes: fs.statSync(file).size, readRange, evidenceReadRange: readStableRange };
+      const page = await targetPage(source, file, { startedAt: startOf(20) }, options);
+      assert.equal(pageReads, 1, `${pageReads} page reads with ${JSON.stringify(limits)}`);
+      assert.equal(page.settledBy, settledBy);
+      assert.deepStrictEqual(page.turns, turns.slice(19 - older, 20));
+      assert.deepStrictEqual(page.compactions, compactions.slice(older ? 0 : 1));
+      assert.deepStrictEqual(page.ownedRange, {
+        start: lineStartAt(file, (20 - older) * 10),
+        end: lineStartAt(file, 210),
+      });
+    }
+  });
+
+  test(`a ${source} target close before the loaded turns, or inside them, is near`, async () => {
+    const file = targetSession(source);
+    const target = { startedAt: startOf(20) };
+    const text = fs.readFileSync(file, 'utf8');
+    const offset = text.lastIndexOf('\n', text.indexOf(`"timestamp":"${stamp(200)}"`)) + 1;
+    const distance = (source === 'claude' ? 32 : 8) * 1024 * 1024;
+    for (const loadedFrom of [offset + distance - 1, offset, offset - 100]) {
+      assert.equal(targetOutcome(await readTarget(source, file, { ...target, loadedFrom })), 'near');
+    }
+    const page = await targetPage(source, file, { ...target, loadedFrom: offset + distance });
+    assert.equal(page.turns.at(-1)?.startedAt, target.startedAt);
+  });
+
+  test(`a ${source} time search pauses at each halving and reads a long record once`, async () => {
+    const long = 4 * 1024 * 1024;
+    const file = targetSession(source, 60, (index, records) =>
+      index === 30 ? [...records, { type: 'ignored', value: 'x'.repeat(long) }] : records,
+    );
+    let bytes = 0;
+    let pauses = 0;
+    const result = await readTarget(
+      source,
+      file,
+      { startedAt: startOf(20), loadedFrom: 0 },
+      {
+        readRange: (name, start, length, revision) => {
+          bytes += length;
+          return readStableRange(name, start, length, revision);
+        },
+        pause: async () => void pauses++,
+        limits: { searchFirstBytes: 16 * 1024, searchSliceBytes: 256 * 1024 },
+      },
+    );
+    assert.equal(targetOutcome(result), 'near');
+    assert.ok(bytes > long / 2 && bytes < long * 1.5, `the search requested ${bytes} bytes`);
+    assert.equal(result.kind === 'miss' && result.recoveryBytes, bytes);
+    // Every halving of a small file finds its record in the first slice.
+    const small = targetSession(source);
+    pauses = 0;
+    const slices = { searchFirstBytes: 64 * 1024, searchSliceBytes: 64 * 1024 };
+    const near = { startedAt: startOf(20), loadedFrom: 0 };
+    await readTarget(source, small, near, { pause: async () => void pauses++, limits: slices });
+    const halvings = Math.ceil(Math.log2(fs.statSync(small).size / TARGET_LIMITS.rangeBytes));
+    assert.ok(halvings > 3 && pauses >= halvings - 1, `${pauses} pauses in ${halvings} halvings`);
+  });
+
+  test(`a ${source} target read goes on through growth at every step, and an abort at every step ends it`, async () => {
+    const target = { startedAt: startOf(20) };
+    // Counts the steps of a read, and runs `act` between two of them.
+    const readWith = async (file: string, wanted: HistoryTarget, act: (step: number) => void, signal?: AbortSignal) => {
+      let steps = 0;
+      const held: unknown[] = [];
+      const result = await readTarget(source, file, wanted, {
+        signal,
+        heldRevision: (revision) => held.push(revision),
+        pause: async () => act(steps++),
+      });
+      return { result, steps, held };
+    };
+    const file = targetSession(source);
+    const before = await readWith(file, target, () => {});
+    assert.equal(before.result.kind, 'page');
+    assert.ok(before.steps > 10, `the read took ${before.steps} steps`);
+    const body = fs.readFileSync(file);
+    const growth = JSON.stringify({ type: 'ignored', timestamp: stamp(900) }) + '\n';
+    for (let step = 0; step < before.steps; step++) {
+      fs.writeFileSync(file, body);
+      const { result, held } = await readWith(file, target, (at) => {
+        if (at === step) fs.appendFileSync(file, growth);
+      });
+      assert.equal(targetOutcome(result), 'page', `growth at step ${step} of ${before.steps}`);
+      assert.deepStrictEqual(result.page?.turns, before.result.page?.turns);
+      assert.equal(held.length, 1);
+      const controller = new AbortController();
+      const aborted = await readWith(file, target, (at) => at === step && controller.abort(), controller.signal);
+      assert.equal(aborted.result.kind, 'cancelled', `an abort at step ${step}`);
+      assert.equal(aborted.steps, step + 1);
+    }
+    // The end of the file settles turn 55 only while the read holds no later revision.
+    let grew = 0;
+    for (let step = 0, steps = 1; step < steps; step++) {
+      fs.writeFileSync(file, body);
+      const read = await readWith(file, { startedAt: startOf(55) }, (at) => {
+        if (at === step) fs.appendFileSync(file, growth);
+      });
+      steps = read.steps;
+      assert.ok(read.result.kind === 'page', `growth at step ${step} of ${steps}`);
+      const seen = (read.held[0] as { size: number }).size > body.length;
+      if (seen) grew++;
+      assert.equal(read.result.settledBy, seen ? null : 'end', `growth at step ${step} of ${steps}`);
+    }
+    assert.ok(grew > 5, `${grew} reads held the growth`);
+    const loadedFrom = fs.statSync(file).size;
+    for (const [wanted, reason] of [
+      [{ startedAt: startOf(20) + 1 }, 'absent'],
+      [{ ...target, loadedFrom }, 'near'],
+    ] as const) {
+      fs.writeFileSync(file, body);
+      const { result, held } = await readWith(file, wanted, (at) => {
+        if (at === 1) fs.appendFileSync(file, growth);
+      });
+      assert.equal(targetOutcome(result), reason);
+      assert.deepStrictEqual(held, [revisionOf(fs.statSync(file, { bigint: true }))], 'a miss names its revision');
+    }
+  });
+
+  test(`a ${source} target in the middle of a 40 MiB file requests few bytes`, async () => {
+    const evidence = (index: number): TargetRecord =>
+      source === 'claude'
+        ? {
+            type: 'attachment',
+            timestamp: stamp(index * 10),
+            attachment: { type: 'model', identity: { modelId: 'claude-opus-5' } },
+          }
+        : {
+            type: 'event_msg',
+            timestamp: stamp(index * 10),
+            payload: {
+              type: 'thread_settings_applied',
+              thread_settings: { model: 'gpt-5.6-sol', model_provider_id: 'openai', service_tier: 'priority' },
+            },
+          };
+    const file = targetSession(
+      source,
+      400,
+      (index, records) => (index % 5 === 0 ? [evidence(index), ...records] : records),
+      100 * 1024,
+    );
+    assert.ok(fs.statSync(file).size > 39 * 1024 * 1024);
+    let bytes = 0;
+    const readRange: NonNullable<TargetOptions['readRange']> = (name, start, length, revision) => {
+      bytes += length;
+      return readStableRange(name, start, length, revision);
+    };
+    const run = source === 'claude' ? readClaudeHistoryTargetAsync : readCodexHistoryTargetAsync;
+    const result = await run(file, 'sess', { startedAt: startOf(200) }, { readRange, evidenceReadRange: readRange });
+    assert.equal(result.kind, 'page');
+    assert.equal(result.page?.turns.at(-1)?.startedAt, startOf(200));
+    const allowed = (source === 'claude' ? 16 : 8) * 1024 * 1024;
+    assert.ok(bytes < allowed, `the read requested ${bytes} bytes`);
+    assert.ok((result.page?.recoveryBytes ?? 0) > 1024 * 1024, 'the search bytes are not counted');
+  });
+
+  test(`a long record after the twelfth later prompt costs a ${source} target read one page read for each end`, async () => {
+    const long = 256 * 1024;
+    const ignored = (second: number, bytes: number) => ({
+      type: 'ignored',
+      timestamp: stamp(second),
+      value: 'x'.repeat(bytes),
+    });
+    // Turn 29 counts as a start and is no turn of its own: a Claude prompt without a reply, or a Codex turn without work
+    // whose end stands in a later slice. So the window that ends before the long record holds one turn too few.
+    const end = { type: 'event_msg', timestamp: stamp(296), payload: { type: 'task_complete' } };
+    const file = targetSession(source, 60, (index, records) =>
+      index === 29
+        ? [records[0], ...(source === 'codex' ? [ignored(295, 2 * TARGET_LIMITS.windowSliceBytes), end] : [])]
+        : index === 32
+          ? [records[0], ignored(325, long), ...records.slice(1)]
+          : records,
+    );
+    assert.equal((await pagesInOrder(source, file)).turns.length, 59);
+    const longStart = lineStartAt(file, 325);
+    for (const [windowBytes, outcome] of [
+      [long * 2, 'page'],
+      [long / 2, 'limit'],
+    ] as const) {
+      const ends: number[] = [];
+      const readRange: NonNullable<TargetOptions['readRange']> = (name, start, length, revision) => {
+        ends.push(start + length);
+        return readStableRange(name, start, length, revision);
+      };
+      const result = await readTarget(source, file, { startedAt: startOf(20) }, { readRange, limits: { windowBytes } });
+      assert.equal(targetOutcome(result), outcome);
+      // Only a page read ends where the long record starts.
+      const pageReads = ends.filter((end) => end === longStart).length;
+      assert.equal(pageReads, 1, `${pageReads} page reads end before the long record`);
+    }
+  });
+
+  test(`many records with the time of a later turn cost a ${source} target read no more page reads`, async () => {
+    const repeats = Array.from({ length: 63 }, () => ({ type: 'ignored', timestamp: stamp(310) }));
+    const file = targetSession(source, 60, (index, records) =>
+      index === 30
+        ? [...records, ...repeats]
+        : index === 32
+          ? [{ ...records[0], timestamp: stamp(310) }, ...records.slice(1)]
+          : records,
+    );
+    let bytes = 0;
+    const readRange: NonNullable<TargetOptions['readRange']> = (name, start, length, revision) => {
+      bytes += length;
+      return readStableRange(name, start, length, revision);
+    };
+    await targetPage(source, file, { startedAt: startOf(20) }, { readRange });
+    const limit = 3 * fs.statSync(file).size;
+    assert.ok(bytes < limit, `the read requested ${bytes} bytes, past ${limit}`);
+  });
+
+  test(`a ${source} target keeps its page and its prompt when the clock falls back after it`, async () => {
+    // Turns 20 and 21 share a start, and the next nine turns start earlier.
+    const file = targetSession(source, 60, (index, records) =>
+      index >= 21 && index <= 30
+        ? [{ ...records[0], timestamp: stamp(index === 21 ? 200 : 100 + index) }, ...records.slice(1)]
+        : records,
+    );
+    const { turns } = await pagesInOrder(source, file);
+    for (const index of [19, 20]) {
+      const page = await targetPage(source, file, { startedAt: startOf(20), promptId: turns[index].promptId });
+      assert.deepStrictEqual(page.turns.at(-1), turns[index]);
+    }
+  });
+
+  test(`records of 1 MiB before and after a ${source} target keep its page`, async () => {
+    const large = (index: number, timed: boolean): TargetRecord => ({
+      type: 'ignored',
+      ...(timed ? { timestamp: stamp(index * 10 + 5) } : {}),
+      value: 'x'.repeat(1024 * 1024),
+    });
+    for (const timed of [true, false]) {
+      const file = targetSession(source, 60, (index, records) =>
+        index === 29 || index === 31 ? [...records, large(index, timed)] : records,
+      );
+      const { turns } = await pagesInOrder(source, file);
+      for (const index of [29, 30, 31, 32]) {
+        const page = await targetPage(source, file, { startedAt: startOf(index) });
+        assert.deepStrictEqual(page.turns.at(-1), turns[index - 1]);
+      }
+    }
+  });
+}
+
+test('a Claude target read skips repeated records and accepts record times that fall back', async () => {
+  const named = new Map<number, TargetRecord[]>();
+  const copies = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, at) => named.get(from + at)!).flat();
+  // The first run of copies holds the middle of the file, and the second one holds turns that follow turn 21.
+  const runs = new Map([
+    [30, [2, 20]],
+    [31, [22, 24]],
+    [57, [18, 28]],
+  ]);
+  const repeated = targetSession('claude', 60, (index, records) => {
+    named.set(
+      index,
+      records.map((record, at) => ({ ...record, uuid: `record-${index}-${at}` })),
+    );
+    const run = runs.get(index);
+    return [...named.get(index)!, ...(run ? copies(run[0], run[1]) : [])];
+  });
+  // The first answer of each turn is earlier than its prompt, and the last is later than the next prompt.
+  const uneven = targetSession('claude', 60, (index, records) => [
+    records[0],
+    { ...records[1], timestamp: stamp(index * 10 - 3) },
+    { ...records[2], timestamp: stamp(index * 10 + 11) },
+  ]);
+  for (const file of [repeated, uneven]) {
+    const { turns } = await pagesInOrder('claude', file);
+    assert.equal(turns.length, 60);
+    for (const [index, turn] of turns.entries()) {
+      const page = await targetPage('claude', file, { startedAt: turn.startedAt });
+      assert.deepStrictEqual(
+        page.turns,
+        turns.slice(Math.max(0, index + 1 - page.turns.length), index + 1),
+        `turn ${index + 1}`,
+      );
+    }
+  }
+});
+
+// `/cost`, its answer, and a prompt queued behind it at `queuedAt`, which starts the turn.
+const queuedBehindCommand = (index: number, queuedAt: string): TargetRecord[] => [
+  {
+    type: 'user',
+    uuid: `command-${index}`,
+    promptId: `c${index}`,
+    timestamp: stamp(index * 10),
+    message: { role: 'user', content: '<command-name>/cost</command-name>' },
+  },
+  {
+    type: 'system',
+    subtype: 'local_command',
+    parentUuid: `command-${index}`,
+    timestamp: stamp(index * 10),
+    content: '<local-command-stdout>Total cost</local-command-stdout>',
+  },
+  {
+    type: 'attachment',
+    timestamp: stamp(index * 10 + 0.5),
+    attachment: {
+      type: 'queued_command',
+      timestamp: queuedAt,
+      commandMode: 'prompt',
+      origin: { kind: 'human' },
+      prompt: [{ type: 'text', text: `Queued request ${index}` }],
+    },
+  },
+];
+
+test('a Claude target read moves its start past prompts that start no turn of their own', async () => {
+  // Turns 20, 29 and 45 to 57 hold a prompt without a reply. Turns 30 and 31 open with a prompt queued behind a command,
+  // whose answer gives prompt 29 a turn of its own.
+  const file = targetSession('claude', 60, (index, records) =>
+    index === 20 || index === 29 || (index >= 45 && index <= 57)
+      ? records.slice(0, 1)
+      : index === 30 || index === 31
+        ? [...queuedBehindCommand(index, stamp(index * 10 + 0.2)), ...records.slice(1)]
+        : records,
+  );
+  const { turns } = await pagesInOrder('claude', file);
+  assert.equal(turns.length, 46);
+  assert.equal(turns.filter((turn) => turn.prompt.startsWith('Queued request')).length, 2);
+  const limit = 6 * fs.statSync(file).size;
+  for (const [index, turn] of turns.entries()) {
+    let bytes = 0;
+    const page = await targetPage(
+      'claude',
+      file,
+      { startedAt: turn.startedAt, promptId: turn.promptId },
+      {
+        readRange: (name, start, length, revision) => {
+          bytes += length;
+          return readStableRange(name, start, length, revision);
+        },
+      },
+    );
+    assert.deepStrictEqual(
+      page.turns,
+      turns.slice(Math.max(0, index + 1 - page.turns.length), index + 1),
+      `turn ${index + 1}`,
+    );
+    assert.ok(bytes < limit, `turn ${index + 1} requested ${bytes} bytes`);
+  }
+});
+
+const noticeRecord = (second: number): TargetRecord => ({
+  type: 'attachment',
+  timestamp: stamp(second),
+  attachment: {
+    type: 'queued_command',
+    timestamp: stamp(second),
+    commandMode: 'task-notification',
+    prompt:
+      '<task-notification><task-id>child-bg4</task-id><tool-use-id>bg4</tool-use-id><status>completed</status></task-notification>' +
+      '<subagent_tokens>204311</subagent_tokens><tool_uses>31</tool_uses><duration_ms>512000</duration_ms>',
+  },
+});
+
+test('a Claude target read holds each record before the eleventh later turn', async () => {
+  // Turn 31 opens with a prompt queued behind `/cost`. The notice stands before `/cost`, or after its answer.
+  for (const [queuedAt, beforeCommand] of [
+    [304, true],
+    [309, false],
+  ] as const) {
+    const file = targetSession('claude', 60, (index, records) => {
+      if (index === 20) {
+        const input = { description: 'Trace the submit path', subagent_type: 'Explore' };
+        const message = {
+          role: 'assistant',
+          id: 'launch',
+          model: 'claude-opus-5',
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'bg4', name: 'Agent', input }],
+        };
+        return [records[0], { type: 'assistant', timestamp: stamp(200.5), message }, ...records.slice(1)];
+      }
+      if (index !== 31) return records;
+      const queued = queuedBehindCommand(31, stamp(queuedAt));
+      const opening = beforeCommand
+        ? [noticeRecord(305), ...queued]
+        : [...queued.slice(0, 2), noticeRecord(310.2), ...queued.slice(2)];
+      return [...opening, ...records.slice(1)];
+    });
+    const { turns } = await pagesInOrder('claude', file);
+    assert.equal(turns[30].startedAt, Date.parse(stamp(queuedAt)));
+    const page = await targetPage('claude', file, { startedAt: startOf(20) });
+    const agent = page.turns.at(-1)?.agents[0];
+    assert.equal(agent?.status, 'completed');
+    assert.equal(agent?.tokens, 204311);
+    assert.equal(agent?.toolUses, 31);
+    assert.equal(agent?.durationMs, 512000);
+    assert.deepStrictEqual(page.turns.at(-1), turns[19]);
+  }
+});
+
+test('a target read that ends after one later turn leaves a later subagent result and a later usage record out', async () => {
+  const launch: TargetRecord = {
+    type: 'assistant',
+    timestamp: stamp(200.5),
+    message: {
+      role: 'assistant',
+      id: 'launch',
+      model: 'claude-opus-5',
+      stop_reason: 'tool_use',
+      content: [
+        {
+          type: 'tool_use',
+          id: 'bg4',
+          name: 'Agent',
+          input: { description: 'Trace the submit path', subagent_type: 'Explore' },
+        },
+      ],
+    },
+  };
+  const claude = targetSession(
+    'claude',
+    60,
+    (index, records) =>
+      index === 20
+        ? [records[0], launch, ...records.slice(1)]
+        : index === 23
+          ? [...records, noticeRecord(235)]
+          : records,
+    6000,
+  );
+  // The compaction of turn 20 takes over the request that its token count names. The late record names a second request
+  // of turn 20 with the same usage.
+  const usage = { input_tokens: 1000, output_tokens: 84, total_tokens: 1084 };
+  let turnId: unknown;
+  const codex = targetSession(
+    'codex',
+    60,
+    (index, records) => {
+      if (index === 20) {
+        turnId = records[0].payload?.turn_id;
+        const info = { last_token_usage: usage, total_token_usage: usage, model_context_window: 258400 };
+        return [
+          ...records.slice(0, -1),
+          { type: 'event_msg', timestamp: stamp(203), payload: { type: 'token_count', info } },
+          {
+            type: 'compacted',
+            timestamp: stamp(203),
+            payload: {
+              message: '',
+              replacement_history: [],
+              latest_token_usage_record: { response_id: 'compaction', usage },
+            },
+          },
+          ...records.slice(-1),
+        ];
+      }
+      const payload = {
+        thread_id: '01a032c9-1a92-7931-845c-723117d24dbe',
+        turn_id: turnId,
+        response_id: 'late',
+        usage,
+      };
+      return index === 23 ? [...records, { type: 'token_usage_record', timestamp: stamp(235), payload }] : records;
+    },
+    6000,
+  );
+  const target = { startedAt: startOf(20) };
+  // Three turns fill the budget, so its window ends inside turn 23, before the late record.
+  const budgetOf = (file: string) => ({ settleBytes: lineStartAt(file, 230) - lineStartAt(file, 200) });
+  const read = async (source: 'claude' | 'codex', file: string, limits: TargetOptions['limits']) => {
+    const page = await targetPage(source, file, target, { limits });
+    return { settledBy: page.settledBy, turn: page.turns.at(-1)! };
+  };
+  const early = await read('claude', claude, budgetOf(claude));
+  assert.equal(early.turn.agents[0]?.status, 'running');
+  assert.equal(early.settledBy, null);
+  const late = await read('claude', claude, {});
+  assert.equal(late.turn.agents[0]?.status, 'completed');
+  assert.equal(late.settledBy, 'turns');
+  const before = await read('codex', codex, budgetOf(codex));
+  assert.equal(before.turn.usage.output, 0);
+  assert.equal(before.settledBy, null);
+  const after = await read('codex', codex, {});
+  assert.equal(after.turn.usage.output, 84);
+  assert.equal(after.settledBy, 'turns');
+});
+
+test('a Claude target read uses each complete turn inside its byte limit', async () => {
+  const file = targetSession('claude', 60, (index, records) =>
+    index === 31 ? [...queuedBehindCommand(31, stamp(304)), ...records.slice(1)] : records,
+  );
+  // The window reads one byte before the target, and ends with the line break after the reply of turn 31.
+  const windowBytes = lineStartAt(file, 320) - lineStartAt(file, 200) + 1;
+  const target = { startedAt: startOf(20) };
+  const page = await targetPage('claude', file, target, { limits: { windowBytes } });
+  assert.equal(page.turns.at(-1)?.startedAt, target.startedAt);
+  assert.equal(
+    targetOutcome(await readTarget('claude', file, target, { limits: { windowBytes: windowBytes - 1 } })),
+    'limit',
+  );
+});
+
+test('a Claude target miss names the newest revision that its page read held', async () => {
+  // A prompt without a reply joins the next turn, so the window holds too few turns for its count. The byte limit ends
+  // the search before the page read, so no later read of the search sees the growth.
+  const file = targetSession('claude', 60, (index, records) => (index % 2 ? records.slice(0, 1) : records));
+  const body = fs.readFileSync(file);
+  const run = async (growAt: number) => {
+    let steps = 0;
+    let held: unknown;
+    const result = await readTarget(
+      'claude',
+      file,
+      { startedAt: startOf(20) },
+      {
+        chunkBytes: 1024,
+        limits: { windowBytes: 8 * 1024 },
+        heldRevision: (revision) => (held = revision),
+        pause: async () => {
+          if (steps++ === growAt) fs.appendFileSync(file, JSON.stringify({ type: 'ignored' }) + '\n');
+        },
+      },
+    );
+    assert.equal(targetOutcome(result), 'limit');
+    return { steps, held };
+  };
+  const { steps } = await run(-1);
+  const { held } = await run(steps - 3);
+  assert.ok(fs.statSync(file).size > body.length, 'the file did not grow');
+  assert.deepStrictEqual(held, revisionOf(fs.statSync(file, { bigint: true })));
+});
+
+test('a Claude target read takes no time from a queue record or from inside a message', async () => {
+  const file = targetSession('claude', 60, (index, records) => [
+    { type: 'queue-operation', timestamp: stamp(5000), operation: 'dequeue' },
+    { type: 'user', isMeta: true, message: { role: 'user', content: [], timestamp: stamp(5000) } },
+    ...records,
+    { type: 'last-prompt', lastPrompt: 'x'.repeat(600), sessionId: 'sess' },
+  ]);
+  for (const index of [1, 15, 30, 45, 60]) {
+    const page = await targetPage('claude', file, { startedAt: startOf(index) });
+    assert.equal(page.turns.at(-1)?.startedAt, startOf(index));
+  }
+});
+
+test('a Codex target is the newest turn when the context of a later turn stands before it', async () => {
+  let context: TargetRecord | undefined;
+  targetSession('codex', 60, (index, records) => {
+    if (index === 31) context = records.find(({ type }) => type === 'turn_context');
+    return records;
+  });
+  const file = targetSession('codex', 60, (index, records) => {
+    if (index === 29) return [...records, { ...context!, timestamp: stamp(299) }];
+    return index === 31 ? records.filter(({ type }) => type !== 'turn_context') : records;
+  });
+  const { turns } = await pagesInOrder('codex', file);
+  for (const [limits, older] of [
+    [{}, 10],
+    [{ pageBytes: 1 }, 0],
+  ] as const) {
+    const page = await targetPage('codex', file, { startedAt: startOf(30) }, { limits });
+    assert.deepStrictEqual(page.turns, turns.slice(29 - older, 30));
+    assert.deepStrictEqual(page.ownedRange, {
+      start: lineStartAt(file, (30 - older) * 10),
+      end: lineStartAt(file, 310) - 1,
+    });
+  }
+});
+
+test('a Codex target page finds the service tier that the first settings record names', async () => {
+  const file = targetSession('codex', 60, (index, records) => {
+    const usage = { input_tokens: 1000 + index, output_tokens: 100, total_tokens: 1100 + index };
+    const counted: TargetRecord = {
+      timestamp: stamp(index * 10 + 3),
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: { last_token_usage: usage, total_token_usage: usage, model_context_window: 258400 },
+      },
+    };
+    const settings: TargetRecord = {
+      timestamp: stamp(1),
+      type: 'event_msg',
+      payload: {
+        type: 'thread_settings_applied',
+        thread_settings: { model: 'gpt-5.6-sol', model_provider_id: 'openai', service_tier: 'priority' },
+      },
+    };
+    return [...(index === 1 ? [settings] : []), ...records.slice(0, -1), counted, ...records.slice(-1)];
+  });
+  const { turns } = await pagesInOrder('codex', file);
+  const page = await targetPage('codex', file, { startedAt: startOf(40) });
+  assert.ok(page.ownedRange.start > 0, 'the page holds the settings record');
+  assert.deepStrictEqual(
+    page.turns.map((turn) => turn.usageParts?.map((part) => part.serviceTier)),
+    page.turns.map(() => ['priority']),
+  );
+  assert.deepStrictEqual(page.turns, turns.slice(40 - page.turns.length, 40));
+});
+
+// Each line is one turn that starts at its own number.
+test('a target read checks the bytes at its start and does not depend on the count of turns', async () => {
+  const file = path.join(transcriptDir(), 'numbered.jsonl');
+  const line = (time: number, fill = 'x') => JSON.stringify({ time, fill: fill.repeat(300) }) + '\n';
+  const body = Array.from({ length: 60 }, (_, index) => line(1000 + index)).join('');
+  const timeOf = (text: string) => (text ? (JSON.parse(text) as { time: number }).time : null);
+  const read = (act: () => void, counted = (records: number) => records, limits: TargetOptions['limits'] = {}) => {
+    fs.writeFileSync(file, body);
+    const adapter: SemanticSourceAdapter<null> = {
+      source: 'codex',
+      // Runs after the search and before the page read.
+      initialState: () => {
+        act();
+        return null;
+      },
+      accepts: (record) => record.text.length > 0,
+      parse: (records) => ({
+        turns: records.map((record) => ({
+          turn: { ...turn(), startedAt: timeOf(record.text)! },
+          start: record.start,
+          end: record.end,
+        })),
+        compactions: [],
+        openRange: null,
+        adapterState: null,
+      }),
+    };
+    return readSemanticHistoryTargetAsync(
+      file,
+      'sess',
+      () => adapter,
+      {
+        recordTime: (record) => timeOf(record.text),
+        countStarts: (records) => counted(records.length),
+        nearBytes: 0,
+      },
+      { startedAt: 1020 },
+      { limits: { ...TARGET_LIMITS, ...limits }, chunkBytes: 1024 },
+    );
+  };
+  const page = await read(() => {});
+  assert.deepStrictEqual(
+    page.page?.turns.map((entry) => entry.startedAt),
+    Array.from({ length: 11 }, (_, index) => 1010 + index),
+  );
+  assert.equal(targetOutcome(await read(() => fs.appendFileSync(file, line(1060)))), 'page');
+  const rewritten = body.replace(line(1040), line(1040, 'y'));
+  assert.equal(targetOutcome(await read(() => fs.writeFileSync(file, rewritten + line(1060)))), 'stale');
+  assert.equal(
+    targetOutcome(await read(() => fs.truncateSync(file, body.length - 1))),
+    'stale',
+    'a shorter file kept the read',
+  );
+  // A high count returns at most 10 older turns. A low one still returns the target.
+  for (const [counted, returned] of [
+    [(records: number) => records * 2, 11],
+    [() => 0, 1],
+  ] as const) {
+    const { page: other } = await read(() => {}, counted);
+    assert.deepStrictEqual(
+      other?.turns.map((entry) => entry.startedAt),
+      Array.from({ length: returned }, (_, index) => 1021 - returned + index),
+    );
+    assert.equal(other?.ownedRange.end, page.page?.ownedRange.end);
+  }
+  // The older turns are those that fit in the page budget, and a count of zero does not stop the read.
+  const lineBytes = Buffer.byteLength(line(1020));
+  for (const [pageBytes, older] of [
+    [lineBytes / 2, 0],
+    [lineBytes * 3.5, 3],
+    [lineBytes * 50, 10],
+  ]) {
+    const { page: other } = await read(() => {}, undefined, { pageBytes });
+    assert.deepStrictEqual(
+      other?.turns.map((entry) => entry.startedAt),
+      Array.from({ length: older + 1 }, (_, index) => 1020 - older + index),
+    );
+  }
+  const uncounted = await read(
+    () => {},
+    () => 0,
+    { pageBytes: 1 },
+  );
+  // A count of zero repeats the page read with twice the turns until it reaches the target.
+  assert.deepStrictEqual(
+    uncounted.page?.turns.map((entry) => entry.startedAt),
+    [1020],
+  );
+  assert.deepStrictEqual(uncounted.page?.ownedRange, { start: 20 * lineBytes, end: 21 * lineBytes });
+  assert.equal(targetOutcome(await read(() => fs.rmSync(file))), 'missing');
+});
 
 // History pages use the backward adapter rather than the tail's forward reducer.
 // The adapter reads a background subagent's completion attachment from the transcript.

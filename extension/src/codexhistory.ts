@@ -14,6 +14,7 @@ import {
   CodexSessionMeta,
   CodexSessionParserState,
   codexSessionLineMayAffectRead,
+  codexTurnStartsIn,
   createCodexSessionReducer,
   createCodexUsageLineReducer,
   emptyCodexUsageReducerState,
@@ -52,6 +53,12 @@ import {
   sameRevision,
   readSemanticHistoryPage,
   readSemanticHistoryPageAsync,
+  readSemanticHistoryTargetAsync,
+  recordTimestamp,
+  type HistoryTarget,
+  type HistoryTargetSource,
+  type SemanticHistoryTargetOptions,
+  type SemanticHistoryTargetResult,
 } from './history';
 import { BACKGROUND_SCAN_BYTES, BACKGROUND_SCAN_MILLISECONDS } from './parserstate';
 
@@ -88,6 +95,8 @@ const TIER_CLAIM = 'service-tier';
 const TIER_SLICE_BYTES = 256 * 1024;
 const TIER_SEARCH_BYTES = 256 * 1024 * 1024;
 const KEPT_TIER_SEARCHES = 16;
+// A target less than this far before the loaded turns is left to pages in order.
+const TARGET_NEAR_BYTES = 8 * 1024 * 1024;
 
 export const COMMIT_REPOSITORY_PARSER_VERSION = CODEX_COMMIT_REPOSITORY_PARSER_VERSION;
 export const COMMIT_REPOSITORY_REQUEST_BYTES = 1024 * 1024;
@@ -1222,6 +1231,35 @@ export function readCodexHistoryPageAsync(
       options.exportLimits ? 1 : Math.max(1, options.targetTurns ?? 20),
     ),
     cursor,
+    options,
+  );
+}
+
+// The page whose newest turn starts at the time of `target`.
+export function readCodexHistoryTargetAsync(
+  file: string,
+  sessionId: string,
+  target: HistoryTarget,
+  // `opening` gives the opening record of a compressed rollout.
+  options: SemanticHistoryTargetOptions & { opening?: () => CodexSessionMeta | null } = {},
+  readOptions: CodexReadOptions = {},
+): Promise<SemanticHistoryTargetResult<CodexBackwardState>> {
+  const meta = options.opening ? options.opening() : readCodexSessionMeta(file);
+  const source: HistoryTargetSource = {
+    recordTime: (record) => recordTimestamp(record.text),
+    countStarts: (records) =>
+      codexTurnStartsIn(
+        records.map((record) => record.text),
+        meta?.agentPath ?? null,
+      ).length,
+    nearBytes: TARGET_NEAR_BYTES,
+  };
+  return readSemanticHistoryTargetAsync(
+    file,
+    sessionId,
+    (targetTurns) => codexAdapter(sessionId, readOptions, meta, targetTurns),
+    source,
+    target,
     options,
   );
 }

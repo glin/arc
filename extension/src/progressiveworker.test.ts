@@ -49,6 +49,7 @@ import { createDiagnosticsLog } from './diagnosticslog';
 import { declarationSource, sourceMatch } from '../test/source-contract.ts';
 import { PanelPerformanceCounters } from './performancediagnostics';
 import { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, CodexOpeningsWriter, loadCodexOpenings } from './codexopenings';
+import type { HistoryTarget } from './history';
 import type { HistoryPage } from './historypages';
 import {
   ProgressiveWorker,
@@ -57,6 +58,7 @@ import {
   acceptsProgressiveResult,
   metadataReadBudget,
   preservesLoadedHistory,
+  acceptsGrownPage,
   sameProgressiveRevision,
   type ProgressiveInput,
   type ProgressiveCheckpoint,
@@ -14702,6 +14704,178 @@ test('a page read keeps its page when the transcript grows during the read and a
   }
 });
 
+test('a page request with a target answers with that turn as the newest one, or with the reason it has no page', async () => {
+  const directory = tempDir('panel-progressive-target-');
+  const worker = new ProgressiveWorker(source);
+  let generation = 0;
+  try {
+    for (const agent of ['claude', 'codex'] as const) {
+      const lines = (
+        agent === 'claude'
+          ? largeClaudeTurns()
+              .map((record) => JSON.stringify(record) + '\n')
+              .join('')
+          : codexRolloutBody(directory, undefined, 60).toString('utf8')
+      )
+        .split(/(?<=\n)/)
+        .filter(Boolean);
+      const opens = lines.flatMap((line, at) => (/"type":"(?:user|task_started)"/.test(line) ? [at] : []));
+      assert.equal(opens.length, 60);
+      const timeOf = (line: string) => (JSON.parse(line) as { timestamp: string }).timestamp;
+      const target = { startedAt: Date.parse(timeOf(lines[opens[30]])) };
+      const run = (name: string, text: string, request: { target?: HistoryTarget }) => {
+        const file = path.join(directory, `${agent}-${name}.jsonl`);
+        fs.writeFileSync(file, text);
+        const input: ProgressiveInput = {
+          session: { file, sessionId: 'session', agent, ...revisionOf(fs.statSync(file, { bigint: true })) },
+          folders: [],
+          children: [],
+          maxTurns: 40,
+          tailBytes: 1024,
+        };
+        return within(
+          worker.run({ kind: 'page', input, cursor: null, ...request }, ++generation, new AbortController().signal),
+          `${agent} ${name} did not answer`,
+        );
+      };
+      const body = lines.join('');
+      const page = await run('page', body, { target });
+      assert.ok(page?.value.kind === 'page' && page.value.page.kind === 'page', String(pagePrompts(page)));
+      assert.equal(page.value.page.turns.at(-1)?.startedAt, target.startedAt);
+      assert.ok(page.value.page.turns.length >= 10);
+      assert.equal(page.value.page.cursor, null);
+      assert.equal(page.value.page.openRange, null);
+      assert.equal(page.value.settled, true);
+      assert.ok((page.value.recoveryBytes ?? 0) > 0, 'the search bytes are not reported');
+      const ordinary = await run('ordinary', body, {});
+      assert.ok(ordinary?.value.kind === 'page' && ordinary.value.page.kind === 'page');
+      assert.equal(ordinary.value.page.turns.length, 20);
+      assert.ok(ordinary.value.page.turns.at(-1)!.startedAt > target.startedAt);
+      assert.ok(ordinary.value.page.cursor);
+      assert.equal('settled' in ordinary.value, false);
+
+      const shared = lines.map((line, at) =>
+        at === opens[31] ? line.replace(timeOf(line), timeOf(lines[opens[30]])) : line,
+      );
+      const misses = [
+        ['near', body, { ...target, loadedFrom: Buffer.byteLength(body) }],
+        ['absent', body, { startedAt: target.startedAt + 1 }],
+        ['ambiguous', shared.join(''), target],
+      ] as const;
+      for (const [reason, text, wanted] of misses) {
+        const result = await run(reason, text, { target: wanted });
+        assert.ok(result?.value.kind === 'target-miss', `${agent} ${reason}`);
+        assert.equal(result.value.reason, reason);
+        assert.equal('settled' in result.value, false);
+        assert.ok(result.value.recoveryBytes > 0, 'the search bytes are not reported');
+      }
+    }
+  } finally {
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a target page and a target miss stay when the transcript grows during the read', async () => {
+  const startedAt = Date.UTC(2026, 0, 1, 0, 0, 60);
+  for (const target of [{ startedAt }, { startedAt: startedAt + 1 }]) {
+    const fixture = grownPageFixture('panel-progressive-target-growth-');
+    const worker = new ProgressiveWorker(
+      afterChunkReadPrelude(
+        fixture.file,
+        `fs.appendFileSync(file, ${JSON.stringify(fixture.record('appended during the read'))});`,
+      ) + source,
+    );
+    try {
+      const result = await within(
+        worker.run({ kind: 'page', input: fixture.input, cursor: null, target }, 1, new AbortController().signal),
+        'the target page did not answer',
+      );
+      assert.ok(fs.statSync(fixture.file).size > fixture.requested.size, 'the prelude did not append');
+      if (target.startedAt === startedAt) {
+        const prompts = pagePrompts(result);
+        assert.ok(Array.isArray(prompts), String(prompts));
+        assert.equal(prompts.at(-1), 'turn 30');
+        assert.equal(result?.value.kind === 'page' && result.value.settled, true);
+      } else {
+        assert.ok(result?.value.kind === 'target-miss');
+        assert.equal(result.value.reason, 'absent');
+      }
+      assert.ok(result);
+      assert.equal(acceptsGrownPage(result, 1, { ...result.revision!, size: result.revision!.size + 1 }), true);
+      assert.equal(acceptsGrownPage(result, 2, { ...result.revision!, size: result.revision!.size + 1 }), false);
+    } finally {
+      try {
+        await stopWorker(worker);
+      } finally {
+        fs.rmSync(fixture.directory, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // A cut after the read turns the miss into `stale`, which keeps the bytes of the search.
+  const fixture = grownPageFixture('panel-progressive-target-cut-');
+  const appended = fixture.record('appended during the read');
+  const cut = fixture.requested.size + Math.floor(Buffer.byteLength(appended) / 2);
+  const marker = source.match(/const after = revisionOf\d*\(file\);/)?.[0];
+  assert.ok(marker);
+  const worker = new ProgressiveWorker(
+    afterChunkReadPrelude(fixture.file, `fs.appendFileSync(file, ${JSON.stringify(appended)});`) +
+      source.replace(marker, `require('node:fs').truncateSync(file, ${cut}); ${marker}`),
+  );
+  try {
+    const target = { startedAt: startedAt + 1 };
+    const result = await within(
+      worker.run({ kind: 'page', input: fixture.input, cursor: null, target }, 1, new AbortController().signal),
+      'the target page did not answer',
+    );
+    assert.equal(fs.statSync(fixture.file).size, cut, 'the cut did not run');
+    assert.ok(result?.value.kind === 'stale');
+    assert.ok((result.value.recoveryBytes ?? 0) > 0, 'the search bytes are not reported');
+  } finally {
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a target near the end of a transcript that grows between the read and the answer is not settled', async () => {
+  const marker = source.match(/const after = revisionOf\d*\(file\);/)?.[0];
+  assert.ok(marker);
+  for (const [turn, grows, settled] of [
+    [58, false, true],
+    [58, true, false],
+    [30, true, true],
+  ] as const) {
+    const fixture = grownPageFixture('panel-progressive-target-settled-');
+    const append = `require('node:fs').appendFileSync(file, ${JSON.stringify(fixture.record('appended after the read'))});`;
+    const worker = new ProgressiveWorker(grows ? source.replace(marker, `${append} ${marker}`) : source);
+    try {
+      const target = { startedAt: Date.UTC(2026, 0, 1, 0, 0, turn * 2) };
+      const result = await within(
+        worker.run({ kind: 'page', input: fixture.input, cursor: null, target }, 1, new AbortController().signal),
+        'the target page did not answer',
+      );
+      assert.equal(fs.statSync(fixture.file).size > fixture.requested.size, grows);
+      const prompts = pagePrompts(result);
+      assert.ok(Array.isArray(prompts), String(prompts));
+      assert.equal(prompts.at(-1), `turn ${turn}`);
+      assert.equal(result?.value.kind === 'page' && result.value.settled, settled, `turn ${turn}, growth ${grows}`);
+    } finally {
+      try {
+        await stopWorker(worker);
+      } finally {
+        fs.rmSync(fixture.directory, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
 // Each action runs once in the worker, after the first chunk read of the page and before the next open of the file.
 test.each([
   {
@@ -19239,6 +19413,100 @@ test.skipIf(!zstdCompress)(
     }
   },
 );
+
+test.skipIf(!zstdCompress)(
+  'a compressed rollout returns the target page and the target miss of its plain copy',
+  async () => {
+    const pair = compressedRolloutPair(undefined, 1, 60);
+    const worker = new ProgressiveWorker(source);
+    const start = pair.body.indexOf('"turn-30"');
+    const offset = pair.body.lastIndexOf('\n', start) + 1;
+    const startedAt = Date.parse(timestamp(300));
+    const near = 8 * 1024 * 1024;
+    try {
+      for (const [target, kind] of [
+        [{ startedAt }, 'page'],
+        [{ startedAt, loadedFrom: offset + near }, 'page'],
+        [{ startedAt, loadedFrom: offset + near - 1 }, 'target-miss'],
+        [{ startedAt: startedAt + 1 }, 'target-miss'],
+      ] as const) {
+        const [plain, compressed] = [
+          await worker.run(
+            { kind: 'page', input: pair.input(pair.plain), cursor: null, target },
+            1,
+            new AbortController().signal,
+          ),
+          await worker.run(
+            { kind: 'page', input: pair.input(pair.compressed), cursor: null, target },
+            1,
+            new AbortController().signal,
+          ),
+        ];
+        const reason = compressed?.value.kind === 'target-miss' ? compressed.value.reason : 'none';
+        assert.equal(compressed?.value.kind, kind, `the compressed copy answered with the miss reason ${reason}`);
+        if (kind === 'page') assert.equal((pagePrompts(compressed) as string[]).at(-1), 'request 30');
+        assert.deepStrictEqual(compressed?.value, plain?.value);
+      }
+      // The decode drops the long record of turn 2, which can change any turn. Without the drop, later turns settle turn 30,
+      // and the end of the file settles turn 58.
+      for (const payload of [
+        { type: 'token_usage_record', pad: Array(4000).fill('ab') },
+        { type: 'token_count', info: null, rate_limits: { pad: Array(4000).fill('ab') } },
+      ]) {
+        const dropped = compressedRolloutPair(
+          (turn) => (turn === 2 ? [{ timestamp: timestamp(23), type: 'event_msg', payload }] : []),
+          1,
+          60,
+        );
+        const input = dropped.input(dropped.compressed, { reduceAbove: 1024, recordBytes: 4096 });
+        for (const turn of [30, 58]) {
+          const target = { startedAt: Date.parse(timestamp(turn * 10)) };
+          const result = await worker.run(
+            { kind: 'page', input, cursor: null, target },
+            1,
+            new AbortController().signal,
+          );
+          assert.equal((pagePrompts(result) as string[]).at(-1), `request ${turn}`);
+          assert.ok(result?.value.kind === 'page');
+          assert.equal(result.value.skippedRecords, 1);
+          assert.equal(result.value.partial, undefined);
+          assert.equal(result.value.settled, false, `turn ${turn} after a dropped ${payload.type} record`);
+        }
+      }
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
+test.skipIf(!zstdCompress)('the end of a partial compressed rollout does not settle a target', async () => {
+  const pair = compressedRolloutPair(undefined, 2, 60);
+  const worker = new ProgressiveWorker(source);
+  const target = { startedAt: Date.parse(timestamp(280)) };
+  // The first frame holds about 30 turns.
+  const half = pair.body.subarray(0, Math.floor(pair.body.length / 2));
+  const read = () =>
+    worker.run(
+      { kind: 'page', input: pair.input(pair.compressed), cursor: null, target },
+      1,
+      new AbortController().signal,
+    );
+  try {
+    for (const [bytes, partial] of [
+      [zstdCompress!(half), undefined],
+      [Buffer.concat([zstdCompress!(half), zstdCompress!(half).subarray(0, 12)]), 1],
+    ] as const) {
+      fs.writeFileSync(pair.compressed, bytes);
+      const result = await read();
+      assert.equal((pagePrompts(result) as string[]).at(-1), 'request 28');
+      assert.ok(result?.value.kind === 'page');
+      assert.equal(result.value.partial, partial);
+      assert.equal(result.value.settled, partial === undefined);
+    }
+  } finally {
+    worker.stop();
+  }
+});
 
 test.skipIf(!zstdCompress)('a compressed checkpoint and cursor serve only their own path and body hash', async () => {
   const pair = compressedRolloutPair(undefined, 1, 25);

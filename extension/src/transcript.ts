@@ -1691,7 +1691,7 @@ function advancePromptPair(
 // to it, or a manual compaction boundary for `/compact`, withdraws its start. Model work restores
 // the start only after a compaction. A prompt the reader queues before or after that answer starts
 // a turn of its own in the command's place.
-function sessionTurnStartsIn(lines: string[], childTranscript = false): FoundTurnStarts {
+export function sessionTurnStartsIn(lines: string[], childTranscript = false): FoundTurnStarts {
   const starts: number[] = [];
   const scheduled: number[] = [];
   let command:

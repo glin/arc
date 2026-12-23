@@ -206,7 +206,8 @@ export interface SourceHistoryCursor<State = unknown> {
   revision: FileRevision;
   end: number;
   fragment: Buffer;
-  // The first bytes of the file, for a plain cursor at byte zero, which has no fragment.
+  // For a plain cursor whose fragment is empty: the first bytes of the file at byte zero. For a read that starts at a
+  // chosen position: the bytes from `end`, or the last bytes of the file when fewer follow `end`.
   firstBytes?: ContentAnchor | null;
   pageEnd: number;
   heldRecords: BufferedHistoryRecord[];
@@ -862,8 +863,8 @@ function* scanSemanticHistoryPage<State>(
     }
     cursor = reset.cursor;
   }
-  // A plain source page goes on when the file only grew. A cursor of an earlier read proves its growth by the bytes
-  // of its fragment, or at byte zero by the first bytes of the file. A cursor that this read made holds no bytes yet.
+  // A plain source page goes on when the file only grew. A supplied cursor proves its growth by the bytes of its
+  // fragment, or by its `firstBytes` when the fragment is empty. A cursor that this read made holds no bytes yet.
   // An export and a supplied reader or revision keep the exact revision.
   const continued = cursor === initial;
   const growth =
@@ -1238,6 +1239,396 @@ export async function readSemanticHistoryPageAsync<State>(
     if (options.signal?.aborted) {
       return { kind: 'cancelled', page: null, openRange: null };
     }
+    next = scan.next();
+  }
+  return next.value;
+}
+
+// The most older turns that a target read returns, and the complete later turns that it needs in a window below the
+// settle budget.
+const TARGET_OLDER_TURNS = 10;
+const TARGET_LATER_TURNS = 10;
+
+// One turn by its start time. `promptId` selects among turns that share the start. `loadedFrom` is the byte where the
+// loaded turns of the caller start, in the text that the page reader reads.
+export interface HistoryTarget {
+  startedAt: number;
+  promptId?: string;
+  loadedFrom?: number;
+}
+
+// Why a target read returns no page. `near`: the target lies close before the loaded turns, or inside them. `limit`: the
+// byte limit holds too few complete turns after the target. `ambiguous`: several turns share the start, or the one turn
+// with that start has another prompt. `absent`: the page holds no turn with that start.
+export type HistoryTargetMiss = 'near' | 'limit' | 'ambiguous' | 'absent';
+
+// What settles a target. `turns`: the read holds 10 complete later turns. `end`: the read reached the end of the file at
+// the revision that the search started from. A later revision can hold more records that change the target.
+export type HistoryTargetSettledBy = 'turns' | 'end';
+
+export type SemanticHistoryTargetResult<State = unknown> =
+  | Exclude<SemanticHistoryResult<State>, { kind: 'page' }>
+  | (Extract<SemanticHistoryResult<State>, { kind: 'page' }> & { settledBy: HistoryTargetSettledBy | null })
+  | { kind: 'miss'; reason: HistoryTargetMiss; recoveryBytes: number; page: null; openRange: null };
+
+export interface HistoryTargetLimits {
+  // The time search halves its range down to `rangeBytes`. Its slices grow from `searchFirstBytes` to `searchSliceBytes`.
+  rangeBytes: number;
+  searchFirstBytes: number;
+  searchSliceBytes: number;
+  // The window after the target grows in slices of `windowSliceBytes`, up to `windowBytes`.
+  windowSliceBytes: number;
+  windowBytes: number;
+  // From this size on, a window needs one complete later turn.
+  settleBytes: number;
+  // The page holds as many older turns as fit in this size, at the mean turn size of the window.
+  pageBytes: number;
+  // A target less than this many bytes before `loadedFrom` is `near`.
+  nearBytes: number;
+}
+
+export type SemanticHistoryTargetOptions = Omit<SemanticHistoryOptions, 'exportLimits' | 'targetTurns'> & {
+  limits?: Partial<HistoryTargetLimits>;
+};
+
+const TARGET_LIMITS: Omit<HistoryTargetLimits, 'nearBytes'> = {
+  rangeBytes: 64 * 1024,
+  searchFirstBytes: 16 * 1024,
+  searchSliceBytes: 256 * 1024,
+  windowSliceBytes: 256 * 1024,
+  windowBytes: 128 * 1024 * 1024,
+  settleBytes: 16 * 1024 * 1024,
+  pageBytes: 16 * 1024 * 1024,
+};
+
+// The complete later turns that a window of this size needs.
+const laterTurnsNeeded = (windowBytes: number, limits: HistoryTargetLimits) =>
+  windowBytes < limits.settleBytes ? TARGET_LATER_TURNS : 1;
+
+// The most older turns that a page returns after a window of this size with this count of turn starts.
+const olderTurnsWanted = (windowBytes: number, starts: number, limits: HistoryTargetLimits) =>
+  Math.min(TARGET_OLDER_TURNS, Math.floor((limits.pageBytes * Math.max(1, starts)) / Math.max(1, windowBytes)));
+
+export interface HistoryTargetSource {
+  // The time of one record, or null when the record has none or its time does not order the file.
+  recordTime(record: BufferedHistoryRecord): number | null;
+  // About how many turns start in these records.
+  countStarts(records: readonly BufferedHistoryRecord[]): number;
+  nearBytes: number;
+}
+
+// The `timestamp` of the record itself, or null for a line without one or a record of the omitted type.
+export function recordTimestamp(text: string, omittedType?: string): number | null {
+  if (!text.includes('"timestamp"')) return null;
+  try {
+    const record = JSON.parse(text) as { type?: unknown; timestamp?: unknown } | null;
+    if (typeof record?.timestamp !== 'string') return null;
+    if (omittedType !== undefined && record.type === omittedType) return null;
+    const time = Date.parse(record.timestamp);
+    return Number.isFinite(time) ? time : null;
+  } catch {
+    return null;
+  }
+}
+
+interface ForwardRecordReader {
+  // The records that the next slice completes, or null when the file changed.
+  next(sliceBytes: number): BufferedHistoryRecord[] | null;
+  done(): boolean;
+  // Where the next record starts, or the earliest place for it while the reader skips a partial line.
+  recordStart(): number;
+  // Drops the bytes of an unfinished record. The reader reads no further.
+  release(): void;
+}
+
+// Records that start at or after `from`, in file order. The last line can lack its newline.
+function forwardRecordReader(
+  from: number,
+  size: number,
+  read: (start: number, length: number) => Buffer | null,
+): ForwardRecordReader {
+  // The byte before `from` tells whether a record starts there.
+  let position = Math.max(0, from - 1);
+  let skipping = from > 0;
+  let start = from;
+  let pieces: Buffer[] = [];
+  return {
+    next: (sliceBytes) => {
+      const length = Math.min(sliceBytes, size - position);
+      const bytes = read(position, length);
+      if (!bytes || bytes.length !== length) return null;
+      const records: BufferedHistoryRecord[] = [];
+      const finish = (piece: Buffer, end: number) => {
+        if (!skipping && end > start) {
+          records.push({ text: Buffer.concat([...pieces, piece]).toString('utf8'), start, end });
+        }
+        skipping = false;
+        pieces = [];
+        start = end + 1;
+      };
+      let at = 0;
+      for (let newline = bytes.indexOf(0x0a); newline >= 0; newline = bytes.indexOf(0x0a, at)) {
+        finish(bytes.subarray(at, newline), position + newline);
+        at = newline + 1;
+      }
+      position += length;
+      if (position >= size) finish(bytes.subarray(at), size);
+      else if (!skipping) pieces.push(bytes.subarray(at));
+      return records;
+    },
+    done: () => position >= size,
+    recordStart: () => (skipping ? position + 1 : start),
+    release: () => {
+      pieces = [];
+    },
+  };
+}
+
+type SearchEnd = 'stale' | 'cancelled';
+
+interface TargetSearch {
+  size: number;
+  time: number;
+  source: HistoryTargetSource;
+  limits: HistoryTargetLimits;
+  read: (start: number, length: number) => Buffer | null;
+  signal?: AbortSignal;
+}
+
+// The first record with a time of at least `least` that starts in the range, or null.
+function* firstTimedRecord(
+  search: TargetSearch,
+  from: number,
+  until: number,
+  least: number,
+): Generator<void, { start: number; end: number; time: number } | null | SearchEnd> {
+  const reader = forwardRecordReader(from, search.size, search.read);
+  const { searchFirstBytes, searchSliceBytes } = search.limits;
+  for (let slice = searchFirstBytes; !reader.done() && reader.recordStart() < until; slice *= 2) {
+    if (slice > searchFirstBytes) yield;
+    if (search.signal?.aborted) return 'cancelled';
+    const records = reader.next(Math.min(slice, searchSliceBytes));
+    if (!records) return 'stale';
+    for (const record of records) {
+      if (record.start >= until) return null;
+      const time = search.source.recordTime(record);
+      if (time !== null && time >= least) return { start: record.start, end: record.end, time };
+    }
+  }
+  return null;
+}
+
+// The offset of the first record at or after a time, or the end of the file when no record is that late.
+// Records before `low` are earlier than the time. The first timed record at or after `high` is not.
+function* findRecordAtTime(search: TargetSearch): Generator<void, number | SearchEnd> {
+  let low = 0;
+  let high = search.size;
+  while (high - low > search.limits.rangeBytes) {
+    const middle = Math.floor((low + high) / 2);
+    const record = yield* firstTimedRecord(search, middle, high, -Infinity);
+    if (typeof record === 'string') return record;
+    if (record && record.time < search.time) low = Math.min(search.size, record.end + 1);
+    else high = middle;
+    yield;
+  }
+  const found = yield* firstTimedRecord(search, low, search.size, search.time);
+  return typeof found === 'string' ? found : (found?.start ?? search.size);
+}
+
+interface TargetWindow {
+  // The end of the last whole record, or of the file.
+  end: number;
+  // About how many turns start in the window.
+  starts: number;
+  // The window reached the end of the file or its byte limit.
+  full: boolean;
+}
+
+// Windows of whole records from `from` on. A window grows until the count makes a page read worth its cost, to at least
+// twice the bytes of the window before it, and past the end of that window. Only the byte limit leaves the end where it
+// was. A window keeps no counted record. The bytes of an unfinished record stay for the next window, which counts the
+// record without a second read of them.
+function targetWindows(search: TargetSearch, from: number): () => Generator<void, TargetWindow | SearchEnd> {
+  const { size, source, limits } = search;
+  const reader = forwardRecordReader(from, size, search.read);
+  let requested = 0;
+  let starts = 0;
+  let previousEnd = -1;
+  return function* () {
+    const least = requested * 2;
+    // The target, its complete later turns, the closed turn that the end of the window can cut, and the open turn.
+    const short = () =>
+      requested < least ||
+      starts < laterTurnsNeeded(reader.recordStart() - from, limits) + 3 ||
+      reader.recordStart() === previousEnd;
+    while (!reader.done() && requested < limits.windowBytes && short()) {
+      if (search.signal?.aborted) return 'cancelled';
+      const length = Math.min(limits.windowSliceBytes, limits.windowBytes - requested);
+      const records = reader.next(length);
+      if (!records) return 'stale';
+      requested += length;
+      starts += source.countStarts(records);
+      yield;
+    }
+    const full = reader.done() || requested >= limits.windowBytes;
+    if (full) reader.release();
+    previousEnd = reader.done() ? size : reader.recordStart();
+    return { end: previousEnd, starts, full };
+  };
+}
+
+function* scanSemanticHistoryTarget<State>(
+  file: string,
+  sessionId: string,
+  adapterFor: (targetTurns: number) => SemanticSourceAdapter<State>,
+  source: HistoryTargetSource,
+  target: HistoryTarget,
+  options: SemanticHistoryTargetOptions,
+): Generator<void, SemanticHistoryTargetResult<State>, void> {
+  const ended = (kind: 'missing' | SearchEnd) => ({ kind, page: null, openRange: null });
+  if (options.signal?.aborted) return ended('cancelled');
+  const revisionOfFile = options.revision ?? revisionFor;
+  const revision = revisionOfFile(file);
+  if (!revision) return ended('missing');
+  const growth =
+    !options.readRange && !options.evidenceReadRange && !options.revision
+      ? growingRangeReader(file, revision, { start: 0, bytes: Buffer.alloc(0) }, revisionOfFile)
+      : null;
+  const readRange = growth?.read ?? options.readRange ?? readStableRange;
+  let recoveryBytes = 0;
+  const read = (start: number, length: number) => {
+    recoveryBytes += length;
+    return readRange(file, start, length, revision);
+  };
+  // A held revision only grows, so the largest one is the newest that the search or a page read held.
+  let newest = revision;
+  const hold = (held: FileRevision) => {
+    if (held.size > newest.size) newest = held;
+  };
+  const reportHeld = () => {
+    if (!growth) return;
+    hold(growth.held());
+    options.heldRevision?.(newest);
+  };
+  const miss = (reason: HistoryTargetMiss) => {
+    reportHeld();
+    return { kind: 'miss' as const, reason, recoveryBytes, page: null, openRange: null };
+  };
+  const { size } = revision;
+  const limits = { ...TARGET_LIMITS, nearBytes: source.nearBytes, ...options.limits };
+  const search: TargetSearch = { size, time: target.startedAt, source, limits, read, signal: options.signal };
+  const offset = yield* findRecordAtTime(search);
+  if (typeof offset === 'string') return ended(offset);
+  if (target.loadedFrom !== undefined && target.loadedFrom - offset < limits.nearBytes) return miss('near');
+  const nextWindow = targetWindows(search, offset);
+  let window = yield* nextWindow();
+  let leastTurns = 1;
+  while (true) {
+    if (typeof window === 'string') return ended(window);
+    const { end, starts, full } = window;
+    // The anchor starts at the read position, or earlier when fewer bytes follow it.
+    const anchorStart = Math.min(end, Math.max(0, size - CONTENT_ANCHOR_BYTES));
+    if (!read(anchorStart, Math.min(CONTENT_ANCHOR_BYTES, size - anchorStart))) return ended('stale');
+    const olderTurns = olderTurnsWanted(end - offset, starts, limits);
+    const targetTurns = Math.max(leastTurns, starts + olderTurns);
+    const adapter = adapterFor(targetTurns);
+    const held = growth?.held() ?? revision;
+    const cursor: SourceHistoryCursor<State> = {
+      ...startHistoryCursor(held, adapter.source, sessionId, adapter.initialState(file, held)),
+      end,
+      pageEnd: end,
+      ...(growth ? { firstBytes: growth.anchor() } : {}),
+    };
+    // The page holds its turns without their ranges, so keep the ranges of the parse that the page comes from.
+    let parsed!: SemanticParse<State>;
+    const ranged: SemanticSourceAdapter<State> = {
+      ...adapter,
+      parse: (records, state, pageEnd) => (parsed = adapter.parse(records, state, pageEnd)),
+    };
+    const result = yield* scanSemanticHistoryPage(file, sessionId, ranged, cursor, {
+      ...options,
+      targetTurns,
+      heldRevision: hold,
+    });
+    if (result.kind !== 'page') return result;
+    recoveryBytes += result.page.recoveryBytes ?? 0;
+    const { page } = result;
+    // The count was too low, so the page can lack the target.
+    if (page.ownedRange.start > offset) {
+      leastTurns = targetTurns * 2;
+      continue;
+    }
+    const { turns, compactions, openRange } = parsed;
+    const paged = new Set(page.turns);
+    const shared = turns.filter(({ turn }) => paged.has(turn) && turn.startedAt === target.startedAt);
+    // An empty prompt ID, in the target or in a turn, means that there is none.
+    const matches =
+      target.promptId && shared.some(({ turn }) => turn.promptId)
+        ? shared.filter(({ turn }) => turn.promptId === target.promptId)
+        : shared;
+    const reached = matches.length === 1 ? matches[0] : shared.at(-1);
+    // The parse orders the turns. The range of a later Codex turn can start before the target, at its `turn_context`.
+    // Without a turn at the time, the turn that starts at `offset` is a later one.
+    const later = reached ? turns.slice(turns.indexOf(reached) + 1) : turns.filter(({ start }) => start >= offset);
+    // The end of the window can cut the newest turn, and an open turn can still be withdrawn.
+    if (later.length <= laterTurnsNeeded(end - offset, limits) && end < size) {
+      if (full) return miss('limit');
+      window = yield* nextWindow();
+      // The same end gives the same page.
+      if (typeof window !== 'string' && window.end === end) return miss('limit');
+      continue;
+    }
+    if (!shared.length) return miss('absent');
+    if (matches.length !== 1) return miss('ambiguous');
+    const [match] = matches;
+    // The page ends where the next turn starts, as a page that is read in order does, and never before the target ends.
+    const pageEnd = Math.max(
+      match.end,
+      Math.min(page.ownedRange.end, ...[...later, ...(openRange ? [openRange] : [])].map(({ start }) => start)),
+    );
+    const older = turns.slice(0, turns.indexOf(match) + 1).filter(({ turn }) => paged.has(turn));
+    // The page read can return more, because an open turn counts as a start and a repeated read asks for twice the turns.
+    const kept = older.slice(-(olderTurns + 1));
+    const pageStart = Math.min(
+      ...(kept.length < older.length ? [] : [page.ownedRange.start]),
+      ...kept.map(({ start }) => start),
+    );
+    reportHeld();
+    const settledBy = later.length > TARGET_LATER_TURNS ? 'turns' : end === size && newest.size === size ? 'end' : null;
+    return {
+      kind: 'page',
+      settledBy,
+      page: {
+        ...page,
+        ownedRange: { start: pageStart, end: pageEnd },
+        turns: kept.map(({ turn }) => turn),
+        compactions: compactions
+          .filter((entry) => entry.start >= pageStart && entry.end <= pageEnd)
+          .map(({ compaction }) => compaction),
+        recoveryBytes,
+        nextOlderCursor: null,
+      },
+      openRange: null,
+    };
+  }
+}
+
+// Reads the page whose newest turn is the target, without the turns between the target and the end of the file.
+export async function readSemanticHistoryTargetAsync<State>(
+  file: string,
+  sessionId: string,
+  // The adapter of a page read that asks for this number of turns.
+  adapterFor: (targetTurns: number) => SemanticSourceAdapter<State>,
+  source: HistoryTargetSource,
+  target: HistoryTarget,
+  options: SemanticHistoryTargetOptions = {},
+): Promise<SemanticHistoryTargetResult<State>> {
+  const scan = scanSemanticHistoryTarget(file, sessionId, adapterFor, source, target, options);
+  const pause = options.pause ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
+  let next = scan.next();
+  while (!next.done) {
+    if (!options.signal?.aborted) await pause();
+    if (options.signal?.aborted) return { kind: 'cancelled', page: null, openRange: null };
     next = scan.next();
   }
   return next.value;
