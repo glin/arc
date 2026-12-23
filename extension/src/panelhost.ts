@@ -26,7 +26,7 @@ import {
   type CompressedStorePaths,
 } from './compressedstore';
 import { canonicalServiceTier, serviceTierRefusal, cacheLifetimeRefusal, launchPolicy } from './launchpolicy';
-import { scopedLaunchCwd, startingWorktree } from './repositoryscope';
+import { physicalFolder, scopedLaunchCwd, startingWorktree } from './repositoryscope';
 import { OutsideSpend, type SpendOpening } from './outsidespend';
 import { heldSessionScope, type SessionScope } from './sessionscope';
 import { SessionFilterRequests, FILTER_LIMITS, type FilterOperation } from './sessionfilter';
@@ -6056,10 +6056,16 @@ export class PanelProvider implements vscode.Disposable {
       () => {
         this.refreshFrom('checkouts', true, true, null, false, true);
       },
+      physicalFolder,
     );
   }
 
-  // Runs on first scope readiness and whenever the repository scope roots change.
+  // A folder as written, and the physical path that the repository scope holds for it when it is an open folder.
+  public folderSpellings(folder: string): string[] {
+    return this.repositoryScope.folderSpellings(folder);
+  }
+
+  // Runs on first scope readiness and whenever the repository scope roots or the physical path of an open folder change.
   private repositoryScopeChanged(): void {
     this.clearEmptyCatalog();
     this.panelAgentRunCatalog = undefined;
@@ -18722,7 +18728,7 @@ export class PanelProvider implements vscode.Disposable {
     let slicedMs = 0;
     let pausedMs = 0;
     const claudeWalk = await walkInSlices(
-      this.claudeWalkSteps(scope.roots, workspaceFolders, folderPrint, started, time),
+      this.claudeWalkSteps(scope.roots, scope.openFolders, folderPrint, started, time),
       signal,
       parts
         ? {
@@ -19065,7 +19071,7 @@ export class PanelProvider implements vscode.Disposable {
     const listWalk = () =>
       this.walkedSessions(
         scope.roots,
-        workspaceFolders,
+        scope.openFolders,
         folderPrint,
         deferHumanPrompts,
         codexEnumeration,
@@ -19089,7 +19095,7 @@ export class PanelProvider implements vscode.Disposable {
       ...this.sourceEnumerations.claude,
       sessions: walk.parents.filter((session) => session.agent === 'claude'),
     };
-    return this.walkedSessions(scope.roots, workspaceFolders, folderPrint, true, enumeration, parts, heldClaude);
+    return this.walkedSessions(scope.roots, scope.openFolders, folderPrint, true, enumeration, parts, heldClaude);
   }
 
   private walkedSessions(

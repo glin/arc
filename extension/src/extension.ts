@@ -2702,7 +2702,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       file: '',
       initial: true,
       current,
-      sourceFile: () => sessionFileFor(projectsRoot(), [cwd], sessionId) ?? '',
+      // Claude names the project folder after the physical path of the working directory.
+      sourceFile: () => sessionFileFor(projectsRoot(), panel.folderSpellings(cwd), sessionId) ?? '',
       idlePlan: () => {
         throw new Error('The new session is no longer connected.');
       },
@@ -2710,7 +2711,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   panel.onInitialNameReadiness = (session, cwd, wake) => {
     const child = host.find('codex', session);
-    const subscription = watchInitialCodexName(session, cwd, wake, (name, run) => panel.hostStep(name, run));
+    const subscription = watchInitialCodexName(
+      session,
+      () => panel.folderSpellings(cwd),
+      wake,
+      (name, run) => panel.hostStep(name, run),
+    );
     return {
       current: () => {
         const ready = subscription.current();

@@ -21452,7 +21452,7 @@ test('the lifetime figure passes over every listed session are named host steps'
 
 test('quiet polls record the host Git start of the scope as a step and count scope reads by route and outcome', async () => {
   const { start, poll, provider, counters, count } = settledPollHarness(
-    { RepositoryScope, repositoryScopeRunner, nodeGitRunner },
+    { RepositoryScope, physicalFolder: async (folder: string) => folder, repositoryScopeRunner, nodeGitRunner },
     ['createRepositoryScope', 'scopeGitRunner', 'processStartBegan', 'processStartEnded'],
   );
   const [folder] = provider.folders();
@@ -36590,6 +36590,7 @@ test('new repository scope roots show loading until a list listed under them com
 function gitScopedLoadingHarness() {
   const harness = exhaustedLoadingHarness(['createRepositoryScope'], {
     RepositoryScope,
+    physicalFolder: async (folder: string) => folder,
   });
   const { provider, first, second, settled, discovery } = harness;
   const answers: string[][] = [];

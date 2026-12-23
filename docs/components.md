@@ -101,7 +101,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `gitcommits.ts` | Reads a turn's commits and fast-forward landings, their repositories, and each landing's merged branch | no |
 | `commitrepositories.ts` | Retains verified commit occurrences, validates their original sources and physical repositories, and supplies repository identity after worktree removal | no |
 | `sessioncoverage.ts` | Binds physical enumeration and admitted membership evidence to scope and revision, and decides source presence | no |
-| `repositoryscope.ts` | Refreshes discovery roots and registered checkout identities, classifies starting worktrees, and checks explicit launch folder destinations | no |
+| `repositoryscope.ts` | Refreshes discovery roots, resolves open folders to their physical paths, refreshes registered checkout identities, classifies starting worktrees, and checks explicit launch folder destinations | no |
 | `sessionscope.ts` | Decides which working directories belong to a window's scope roots, and keeps each answer while the roots stand | no |
 | `outsidespend.ts` | Holds the sessions with saved spend that belong to another repository inside the window's folders, and leaves their records out of Project cost | no |
 | `parserstate.ts` | Clones resumable parser state without losing hidden associations, counts live retained payload, captures and restores hidden activity fields for checkpoints and worker transport, and supplies shared scan budgets | no |

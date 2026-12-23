@@ -17359,7 +17359,11 @@ test('pending initial names share index reads across unrelated updates and relea
   try {
     for (const id of ['pending-a', 'pending-b', 'pending-c']) {
       let subscription: ReturnType<typeof watchInitialCodexName>;
-      subscription = watchInitialCodexName(id, directory, () => subscription.current());
+      subscription = watchInitialCodexName(
+        id,
+        () => [directory],
+        () => subscription.current(),
+      );
       subscriptions.push(subscription);
       assert.equal(subscription.current().title, undefined);
     }
@@ -17376,7 +17380,11 @@ test('pending initial names share index reads across unrelated updates and relea
     assert.equal(reads, 3);
     subscriptions.forEach((item) => item.dispose());
     subscriptions[0].dispose();
-    const next = watchInitialCodexName('pending-b', directory, () => {});
+    const next = watchInitialCodexName(
+      'pending-b',
+      () => [directory],
+      () => {},
+    );
     subscriptions.push(next);
     assert.equal(next.current().title, 'Saved B');
     assert.equal(reads, 4, 'the last disposed subscription retained its global index');

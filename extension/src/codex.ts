@@ -1002,10 +1002,11 @@ export function enumerateRolloutFiles(root: string): SourceEnumeration {
 const initialNameIndexes = new Map<string, { users: number; revision: string; names: ThreadNames | null }>();
 
 // Observe accepted-session metadata independently of panel visibility and catalog admission.
+// `folders` gives each spelling of the working directory that the rollout can record.
 // `step` times the reread of the session index as the step `threadNamesRead`.
 export function watchInitialCodexName(
   session: string,
-  cwd: string,
+  folders: () => string[],
   wake: () => void,
   step?: <T>(name: string, run: () => T) => T,
 ): InitialNameSubscription {
@@ -1111,7 +1112,7 @@ export function watchInitialCodexName(
           !failed &&
           root === codexSessionsRoot() &&
           openings.length <= 1 &&
-          (!item || folderMatcher([cwd])(item.opening!.value.cwd!)),
+          (!item || folderMatcher(folders())(item.opening!.value.cwd!)),
         evidence: revision ? JSON.stringify([item.file, revision]) : '',
         source: revision ? JSON.stringify([item.file, revision.dev, revision.ino]) : '',
         title: index.names.fullNames.get(session),

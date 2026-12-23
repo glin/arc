@@ -4,14 +4,21 @@ import type { GitRunner } from './gitcommits.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { tempDir } from './temproot';
+import { codexSessionFiles } from './codex.ts';
+import { projectSlug, readSessionCwd, sessionFilesFor } from './transcript.ts';
+import { heldSessionScope, sessionScopeMatcher } from './sessionscope.ts';
+import { assertOwnedReads, simulatedRepositoryFs } from './turnfixtures.ts';
 import {
   parseWorktreeRoots,
+  physicalFolder,
   scopedLaunchCwd,
   startingWorktree,
   RepositoryScope,
   REPOSITORY_SCOPE_CONFIRM_MS,
   REPOSITORY_SCOPE_FAILED_RECHECKS,
   REPOSITORY_SCOPE_REFRESH_MS,
+  REPOSITORY_SCOPE_RESOLVE_LIMIT,
+  REPOSITORY_SCOPE_RESOLVE_MS,
   type RepositoryScopeDecision,
 } from './repositoryscope.ts';
 
@@ -234,15 +241,15 @@ test('an empty workspace is immediately ready', () => {
     },
     () => {},
   );
-  assert.deepEqual(scope.snapshot([]), { ready: true, revision: 0, roots: [] });
+  assert.deepEqual(scope.snapshot([]), { ready: true, revision: 0, roots: [], openFolders: [] });
   assert.equal(calls, 0);
 });
 
 test('the POSIX filesystem root remains a scope root', async () => {
   const scope = new RepositoryScope({ run: async () => 'worktree /\0\0' }, () => {});
-  assert.deepEqual(scope.snapshot(['/']), { ready: false, revision: 0, roots: ['/'] });
+  assert.deepEqual(scope.snapshot(['/']), { ready: false, revision: 0, roots: ['/'], openFolders: ['/'] });
   await settle();
-  assert.deepEqual(scope.snapshot(['/']), { ready: true, revision: 0, roots: ['/'] });
+  assert.deepEqual(scope.snapshot(['/']), { ready: true, revision: 0, roots: ['/'], openFolders: ['/'] });
 });
 
 test('repository scope coalesces reads and publishes registered worktrees', async () => {
@@ -267,6 +274,7 @@ test('repository scope coalesces reads and publishes registered worktrees', asyn
     ready: false,
     revision: 0,
     roots: ['C:\\repo'],
+    openFolders: ['C:\\repo'],
   });
   scope.snapshot(['C:\\repo']);
   assert.equal(calls.length, 1);
@@ -281,6 +289,7 @@ test('repository scope coalesces reads and publishes registered worktrees', asyn
     ready: true,
     revision: 1,
     roots: ['C:\\repo', 'D:/trees/topic name'],
+    openFolders: ['C:\\repo'],
   });
   assert.equal(changed, 1);
 });
@@ -312,6 +321,7 @@ test('a stale answer cannot replace the scope for new workspace folders', async 
     ready: true,
     revision: 1,
     roots: ['/two', '/two-linked'],
+    openFolders: ['/two'],
   });
   assert.equal(changed, 1);
 });
@@ -415,6 +425,7 @@ test('a failed initial lookup settles on the literal workspace folder', async ()
     ready: true,
     revision: 0,
     roots: ['/plain-folder'],
+    openFolders: ['/plain-folder'],
   });
   assert.equal(changed, 1);
 });
@@ -448,6 +459,7 @@ test('a later topology change advances the catalog revision', async () => {
       ready: true,
       revision: 2,
       roots: ['/new', '/old', '/repo'],
+      openFolders: ['/repo'],
     });
     assert.equal(changed, 2);
     await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_CONFIRM_MS);
@@ -456,6 +468,7 @@ test('a later topology change advances the catalog revision', async () => {
       ready: true,
       revision: 3,
       roots: ['/new', '/repo'],
+      openFolders: ['/repo'],
     });
     assert.equal(changed, 3);
   } finally {
@@ -678,8 +691,8 @@ test('closing the scope or changing folders during a held removal stops its rech
     await settle();
     await moved.interval();
     moved.scope.snapshot(['/other']);
-    assert.equal(vi.getTimerCount(), 0, 'a folder change left the recheck');
     await settle();
+    assert.equal(vi.getTimerCount(), 0, 'a folder change left the recheck');
     await moved.confirmation();
     assert.equal(moved.calls.length, 3);
     assert.equal(moved.decisions.at(-1)?.decision, 'accepted');
@@ -859,3 +872,383 @@ test('a nested root keeps its removal confirmation after its ancestor leaves the
     assert.equal(git.decisions.at(-1)?.decision, 'confirmed');
     assert.deepEqual(git.snapshot().roots, ['/repo']);
   }));
+
+// A scope over folders outside Git. `disk` maps each written folder to the physical path that the injected resolver answers, and a
+// folder that it leaves out does not resolve.
+function writtenScope(disk: Record<string, string>, git: (folder: string) => string | null = () => null) {
+  let changed = 0;
+  const scope = new RepositoryScope(
+    { run: async (folder) => git(folder) },
+    () => {
+      changed++;
+    },
+    Date.now,
+    () => {},
+    () => {},
+    async (folder) => {
+      if (!(folder in disk)) throw new Error(`ENOENT: ${folder}`);
+      return disk[folder];
+    },
+  );
+  return { scope, changed: () => changed };
+}
+
+// The roots and the fallback folders that each written folder gives on one platform.
+const SPELLINGS: Record<
+  'win32' | 'darwin' | 'linux',
+  { name: string; folder: string; physical?: string; roots: string[] }[]
+> = {
+  win32: [
+    // Windows compares without letter case, so the stored case adds no root.
+    { name: 'letter case', folder: 'C:\\ws\\work', physical: 'C:\\ws\\Work', roots: ['C:\\ws\\work'] },
+    { name: 'a junction', folder: 'C:\\link', physical: 'D:\\Real', roots: ['C:\\link', 'D:\\Real'] },
+    { name: 'a subst drive', folder: 'S:\\', physical: 'C:\\ws\\Work', roots: ['S:\\', 'C:\\ws\\Work'] },
+    {
+      name: 'a mapped drive',
+      folder: 'Z:\\Work',
+      physical: '\\\\server\\share\\Work',
+      roots: ['Z:\\Work', '\\\\server\\share\\Work'],
+    },
+    { name: 'an offline drive', folder: 'Y:\\Work', roots: ['Y:\\Work'] },
+  ],
+  darwin: [
+    {
+      name: 'letter case',
+      folder: '/private/tmp/ws/work',
+      physical: '/private/tmp/ws/Work',
+      roots: ['/private/tmp/ws/work', '/private/tmp/ws/Work'],
+    },
+    {
+      name: 'a symbolic link',
+      folder: '/tmp/ws/Work',
+      physical: '/private/tmp/ws/Work',
+      roots: ['/tmp/ws/Work', '/private/tmp/ws/Work'],
+    },
+    {
+      name: 'the physical path',
+      folder: '/private/tmp/ws/Work',
+      physical: '/private/tmp/ws/Work',
+      roots: ['/private/tmp/ws/Work'],
+    },
+    { name: 'a missing volume', folder: '/Volumes/Gone/Work', roots: ['/Volumes/Gone/Work'] },
+  ],
+  linux: [
+    // A disk that respects letter case holds no folder under the other case.
+    { name: 'letter case', folder: '/home/dev/work', roots: ['/home/dev/work'] },
+    {
+      name: 'a symbolic link',
+      folder: '/home/dev/link',
+      physical: '/srv/Work',
+      roots: ['/home/dev/link', '/srv/Work'],
+    },
+  ],
+};
+
+for (const platform of ['win32', 'darwin', 'linux'] as const) {
+  test(`an open folder keeps its written path and adds its physical path on ${platform}`, async () => {
+    vi.stubGlobal('process', { ...process, platform });
+    try {
+      for (const { name, folder, physical, roots } of SPELLINGS[platform]) {
+        const { scope, changed } = writtenScope(physical ? { [folder]: physical } : {});
+        scope.snapshot([folder]);
+        await settle();
+        const snapshot = scope.snapshot([folder]);
+        assert.equal(snapshot.ready, true, name);
+        assert.deepEqual([...snapshot.roots].sort(), [...roots].sort(), name);
+        assert.deepEqual([...snapshot.openFolders].sort(), [...roots].sort(), name);
+        assert.deepEqual(scope.checkoutSnapshot(), [], name);
+        assert.equal(changed(), 1, `${name} published the scope more than once`);
+        assert.deepEqual(scope.folderSpellings(folder), roots, name);
+        scope.dispose();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+}
+
+test('a physical path keeps the spelling of another open folder on win32', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  try {
+    const folders = ['C:\\link', 'D:\\real'];
+    const { scope } = writtenScope({ 'C:\\link': 'D:\\Real', 'D:\\real': 'D:\\Real' });
+    scope.snapshot(folders);
+    await settle();
+    assert.deepEqual(scope.snapshot(folders).roots, folders);
+    assert.deepEqual(scope.snapshot(folders).openFolders, folders);
+    scope.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('one repository open under two spellings gives one checkout, and a physical path inside its root stays a root', async () => {
+  const disk = { '/link': '/srv/Repo', '/srv/Repo': '/srv/Repo', '/link/sub': '/srv/Repo/sub' };
+  const { scope } = writtenScope(disk, () => 'worktree /srv/Repo\0HEAD a\0\0');
+  scope.snapshot(['/link', '/srv/Repo']);
+  await settle();
+  assert.deepEqual(scope.snapshot(['/link', '/srv/Repo']).roots, ['/link', '/srv/Repo']);
+  assert.deepEqual(scope.snapshot(['/link', '/srv/Repo']).openFolders, ['/link', '/srv/Repo']);
+  assert.deepEqual(scope.checkoutSnapshot(), ['/srv/Repo']);
+
+  scope.snapshot(['/link/sub']);
+  await settle();
+  assert.deepEqual(scope.snapshot(['/link/sub']).roots, ['/link/sub', '/srv/Repo', '/srv/Repo/sub']);
+  assert.deepEqual(scope.snapshot(['/link/sub']).openFolders, ['/link/sub', '/srv/Repo/sub']);
+  scope.dispose();
+});
+
+test('a failed resolution keeps the prior physical path, and a moved link replaces it after two reads', () =>
+  withScopeTimers(async () => {
+    let now = 0;
+    let target: string | null = '/srv/old';
+    const scope = new RepositoryScope(
+      { run: async () => null },
+      () => {},
+      () => now,
+      () => {},
+      () => {},
+      async () => {
+        if (!target) throw new Error('EIO');
+        return target;
+      },
+    );
+    const read = async () => {
+      now += REPOSITORY_SCOPE_REFRESH_MS;
+      scope.snapshot(['/link']);
+      await settle();
+      return scope.snapshot(['/link']).roots;
+    };
+    assert.deepEqual(await read(), ['/link', '/srv/old']);
+    target = null;
+    assert.deepEqual(await read(), ['/link', '/srv/old']);
+    target = '/srv/new';
+    assert.deepEqual(await read(), ['/link', '/srv/new', '/srv/old']);
+    assert.deepEqual(scope.snapshot(['/link']).openFolders, ['/link', '/srv/new'], 'the fallback kept the old target');
+    assert.deepEqual(await read(), ['/link', '/srv/new']);
+    scope.dispose();
+  }));
+
+// A scope whose resolver answers each folder when the test releases it. `asked` holds each call in order.
+function heldScope() {
+  const asked: string[] = [];
+  const held = new Map<string, ReturnType<typeof deferred<string>>>();
+  const answers: Record<string, string> = {};
+  let now = 0;
+  const scope = new RepositoryScope(
+    { run: async () => null },
+    () => {},
+    () => now,
+    () => {},
+    () => {},
+    (folder) => {
+      asked.push(folder);
+      if (folder in answers) return Promise.resolve(answers[folder]);
+      const answer = deferred<string>();
+      held.set(folder, answer);
+      return answer.promise;
+    },
+  );
+  return {
+    scope,
+    asked,
+    answers,
+    release: (folder: string, physical: string) => held.get(folder)!.resolve(physical),
+    // Starts the next due read. It ends without any timer when nothing in it waits for a deadline.
+    read: async (folders: string[]) => {
+      now += REPOSITORY_SCOPE_REFRESH_MS;
+      scope.snapshot(folders);
+      await settle();
+    },
+  };
+}
+
+// The first folder never answers. It sorts before the healthy link in one order and after it in the other.
+test.each([
+  ['before', '/anas/Work', '/srv/nas'],
+  ['after', 'Z:\\Work', '\\\\server\\share\\Work'],
+])(
+  'a folder that never resolves and sorts %s a linked folder holds back neither it nor later reads',
+  (_order, slow, late) =>
+    withScopeTimers(async () => {
+      const { scope, asked, answers, release, read } = heldScope();
+      const folders = [slow, '/link'];
+      const roots = () => [...scope.snapshot(folders).roots].sort();
+      answers['/link'] = '/srv/Work';
+      await read(folders);
+      assert.equal(scope.snapshot(folders).ready, false);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_RESOLVE_MS);
+      await settle();
+      assert.equal(scope.snapshot(folders).ready, true);
+      assert.deepEqual(roots(), ['/link', '/srv/Work', slow].sort());
+
+      // No timer moves here, so a read that waited for the late folder would publish nothing.
+      answers['/link'] = '/srv/Work2';
+      await read(folders);
+      assert.deepEqual(scope.snapshot(folders).openFolders.sort(), ['/link', '/srv/Work2', slow].sort());
+      assert.equal(asked.filter((folder) => folder === slow).length, 1);
+
+      release(slow, late);
+      await settle();
+      await read(folders);
+      assert.deepEqual(scope.snapshot(folders).openFolders.sort(), ['/link', '/srv/Work2', slow, late].sort());
+      scope.dispose();
+    }),
+);
+
+test('folders that never resolve hold a bounded number of resolver calls, and a folder behind them resolves once one ends', () =>
+  withScopeTimers(async () => {
+    const { scope, asked, answers, release, read } = heldScope();
+    const folders = ['/a', '/b', '/c', '/link'];
+    answers['/c'] = '/c';
+    answers['/link'] = '/srv/Work';
+    await read(folders);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_RESOLVE_MS);
+    await settle();
+    assert.deepEqual(scope.snapshot(folders).roots, folders);
+    assert.equal(scope.snapshot(folders).ready, true);
+    await read(folders);
+    assert.equal(REPOSITORY_SCOPE_RESOLVE_LIMIT, 2);
+    assert.deepEqual(asked, ['/a', '/b']);
+
+    release('/a', '/srv/a');
+    await settle();
+    assert.deepEqual(asked, ['/a', '/b', '/c', '/link']);
+    await read(folders);
+    assert.deepEqual(scope.snapshot(folders).openFolders, ['/a', '/b', '/c', '/link', '/srv/a', '/srv/Work']);
+    scope.dispose();
+  }));
+
+test('a late physical path of a folder that left the window or of a disposed scope is dropped, and no queued call starts', () =>
+  withScopeTimers(async () => {
+    const { scope, asked, answers, release, read } = heldScope();
+    await read(['/a', '/b', '/c']);
+    assert.deepEqual(asked, ['/a', '/b']);
+    answers['/d'] = '/srv/d';
+    await read(['/b', '/d']);
+    release('/a', '/srv/a');
+    await settle();
+    assert.deepEqual(scope.folderSpellings('/a'), ['/a']);
+    assert.deepEqual(asked, ['/a', '/b', '/d'], 'a folder that left the window was resolved');
+    await vi.advanceTimersByTimeAsync(REPOSITORY_SCOPE_RESOLVE_MS);
+    await settle();
+    assert.deepEqual(scope.snapshot(['/b', '/d']).openFolders, ['/b', '/d', '/srv/d']);
+    scope.dispose();
+    release('/b', '/srv/b');
+    await settle();
+    assert.deepEqual(scope.folderSpellings('/b'), ['/b']);
+  }));
+
+test('sessions recorded under the physical path of a linked or differently cased folder are listed once', async () => {
+  const root = fs.realpathSync.native(tempDir('arc-spelled-scope-'));
+  const work = path.join(root, 'Work');
+  const link = path.join(root, 'link');
+  fs.mkdirSync(work);
+  fs.symlinkSync(work, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const projects = path.join(root, 'projects');
+  const write = (cwd: string, id: string, recorded: boolean) => {
+    const dir = path.join(projects, projectSlug(cwd));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${id}.jsonl`),
+      JSON.stringify({ type: 'user', ...(recorded ? { cwd } : {}) }) + '\n',
+    );
+  };
+  write(work, 'physical', true);
+  write(work, 'nameless', false);
+  write(link, 'written', true);
+  const day = path.join(root, 'sessions', '2026', '12', '22');
+  fs.mkdirSync(day, { recursive: true });
+  const codexId = '01900000-0000-7000-8000-000000000001';
+  fs.writeFileSync(
+    path.join(day, `rollout-2026-12-22T00-00-00-${codexId}.jsonl`),
+    JSON.stringify({
+      timestamp: '2026-12-22T00:00:00.000Z',
+      type: 'session_meta',
+      payload: { id: codexId, cwd: work, timestamp: '2026-12-22T00:00:00.000Z', source: 'cli' },
+    }) + '\n',
+  );
+  const listed = async (folder: string) => {
+    const scope = new RepositoryScope(
+      { run: async () => null },
+      () => {},
+      Date.now,
+      () => {},
+      () => {},
+      physicalFolder,
+    );
+    scope.snapshot([folder]);
+    await vi.waitFor(() => assert.equal(scope.snapshot([folder]).ready, true));
+    const { roots, openFolders } = scope.snapshot([folder]);
+    const claude = sessionFilesFor(projects, roots, readSessionCwd, openFolders);
+    const codex = codexSessionFiles(path.join(root, 'sessions'), roots).sessions;
+    scope.dispose();
+    return [...claude, ...codex].map((session) => session.sessionId).sort();
+  };
+  assert.deepEqual(await listed(work), [codexId, 'nameless', 'physical']);
+  assert.deepEqual(await listed(link), [codexId, 'nameless', 'physical', 'written']);
+  // A disk that respects letter case holds no folder under the other case, so the recorded sessions stay out. Claude project folder
+  // names compare without case on every disk, so the session without a recorded working directory is listed on both kinds.
+  const cased = path.join(root, 'work');
+  assert.deepEqual(await listed(cased), fs.existsSync(cased) ? [codexId, 'nameless', 'physical'] : ['nameless']);
+});
+
+// The home folder is open beside a link into it. Every target of the link lies inside the home folder.
+test.each([
+  ['win32', 'C:\\Home', 'D:\\Link'],
+  ['win32', '\\\\Server\\Share\\Home', 'Z:\\'],
+  ['darwin', '/Users/Me', '/Volumes/Link'],
+  ['linux', '/home/me', '/srv/link'],
+] as const)('a link that moves to another repository inside an open folder on %s moves the session scope', (...row) =>
+  withScopeTimers(async () => {
+    const [platform, home, link] = row;
+    const paths = platform === 'win32' ? path.win32 : path.posix;
+    const at = (...names: string[]) => paths.join(home, ...names);
+    const [first, second, beside] = [at('First'), at('Second'), at('Second-Topic')];
+    const head = 'ref: refs/heads/main\n';
+    const links: Record<string, string> = { [link]: first };
+    const files = simulatedRepositoryFs(
+      platform,
+      {
+        [at('First', '.git', 'HEAD')]: head,
+        [at('Second', '.git', 'HEAD')]: head,
+        [at('Second', '.git', 'worktrees', 'Topic', 'commondir')]: '../..\n',
+        [at('Second-Topic', '.git')]: `gitdir: ${at('Second', '.git', 'worktrees', 'Topic')}\n`,
+      },
+      links,
+    );
+    vi.stubGlobal('process', { ...process, platform });
+    let now = 0;
+    const scope = new RepositoryScope(
+      {
+        run: async (folder) =>
+          folder === home
+            ? null
+            : [links[link], ...(links[link] === second ? [beside] : [])].map((root) => `worktree ${root}\0\0`).join(''),
+      },
+      () => {},
+      () => now,
+      () => {},
+      () => {},
+      async (folder) => links[folder] ?? folder,
+    );
+    const scopeOf = heldSessionScope((roots) => sessionScopeMatcher(roots, platform, files));
+    const listed = async () => {
+      now += REPOSITORY_SCOPE_REFRESH_MS;
+      scope.snapshot([home, link]);
+      await settle();
+      const inScope = scopeOf(scope.snapshot([home, link]).roots);
+      return [home, link, first, second, beside].filter((folder) => inScope(folder));
+    };
+    try {
+      assert.equal(files.realpath(link), first);
+      assert.deepEqual(await listed(), [home, link, first]);
+      links[link] = second;
+      assert.deepEqual(await listed(), [home, link, second, beside]);
+      assertOwnedReads(platform, files, [home, link]);
+    } finally {
+      scope.dispose();
+      vi.unstubAllGlobals();
+    }
+  }),
+);

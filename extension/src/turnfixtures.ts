@@ -2327,8 +2327,9 @@ export function claudeWakeupSequence(at: (second: number) => string): Record<str
 
 // A filesystem of one platform in memory. A string is a file and null is a folder. Each ancestor of an entry is a folder.
 // Each path of `others` is an entry that is neither, such as a FIFO. A link maps a path and everything under it to its
-// target. Windows lookups ignore letter case and answer with the stored case. Other platforms match case exactly. Every path
-// that a read reaches is recorded, and so is each path that a real path or a text read takes.
+// target, and the path may be a drive root. Windows lookups ignore letter case and answer with the stored case. Other
+// platforms match case exactly. Every path that a read reaches is recorded, and so is each path that a real path or a text
+// read takes.
 export function simulatedRepositoryFs(
   platform: 'win32' | 'darwin' | 'linux',
   entries: Record<string, string | null>,
@@ -2354,9 +2355,11 @@ export function simulatedRepositoryFs(
     reached.push(file);
     let current = paths.resolve(file);
     for (const [from, to] of Object.entries(links)) {
-      const prefix = fold(from);
+      const base = from.endsWith(paths.sep) ? from.slice(0, -1) : from;
       const folded = fold(current);
-      if (folded === prefix || folded.startsWith(prefix + paths.sep)) current = to + current.slice(from.length);
+      // A drive root that a link maps leaves a separator after the target, and the resolution drops it.
+      if (folded === fold(from) || folded.startsWith(fold(base) + paths.sep))
+        current = paths.resolve(to + current.slice(base.length));
     }
     return nodes.get(fold(current));
   };
@@ -2395,7 +2398,7 @@ export function assertOwnedReads(
       const folder = paths.dirname(reached);
       return (
         reached === base ||
-        reached.startsWith(base + paths.sep) ||
+        reached.startsWith(base.endsWith(paths.sep) ? base : base + paths.sep) ||
         base.startsWith(folder.endsWith(paths.sep) ? folder : folder + paths.sep)
       );
     });

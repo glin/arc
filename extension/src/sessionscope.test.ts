@@ -184,3 +184,73 @@ test('a folder keeps its answer while the roots stand, and a changed root list r
   assert.equal(scopeFor([home])('/elsewhere'), false);
   assert.equal(scopeFor([home, at('App')])(at('Notes/Deep')), false);
 });
+
+// Each way to open a folder under a path that differs from its physical path. `folder` is a plain folder that holds the
+// repositories. A link of the simulated disk also stands for a disk that ignores letter case, and for a drive that names a folder.
+const LINKED = [
+  { platform: 'win32', name: 'a junction', folder: 'C:\\Link', physical: 'D:\\Real', beside: 'E:\\Trees' },
+  { platform: 'win32', name: 'a subst drive', folder: 'S:\\', physical: 'C:\\Ws\\Work', beside: 'E:\\Trees' },
+  {
+    platform: 'win32',
+    name: 'a mapped drive',
+    folder: 'Z:\\Work',
+    physical: '\\\\Server\\Share\\Work',
+    beside: '\\\\Server\\Share\\Trees',
+  },
+  { platform: 'darwin', name: 'a symbolic link', folder: '/tmp/Work', physical: '/private/tmp/Work', beside: '/Trees' },
+  { platform: 'darwin', name: 'letter case', folder: '/Ws/work', physical: '/Ws/Work', beside: '/Trees' },
+  { platform: 'linux', name: 'a symbolic link', folder: '/home/me/link', physical: '/srv/Work', beside: '/Trees' },
+] as const;
+
+function linkedFolder({ platform, folder, physical, beside }: (typeof LINKED)[number]) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const at = (base: string, relative: string) => paths.join(base, ...relative.split('/'));
+  const real = (relative: string) => at(physical, relative);
+  const head = 'ref: refs/heads/main\n';
+  const files = simulatedRepositoryFs(
+    platform,
+    {
+      [real('Notes/Deep')]: null,
+      [real('App/.git/HEAD')]: head,
+      [real('App/Src')]: null,
+      [real('App/.git/worktrees/Within/commondir')]: '../..\n',
+      [real('App/.git/worktrees/Beside/commondir')]: '../..\n',
+      [real('App/Trees/Within/.git')]: `gitdir: ${real('App/.git/worktrees/Within')}\n`,
+      [at(beside, 'Beside/.git')]: `gitdir: ${real('App/.git/worktrees/Beside')}\n`,
+      [real('App/Vendor/.git/HEAD')]: head,
+      [real('App/Vendor/.git/worktrees/Guest/commondir')]: '../..\n',
+      [real('App/Guest/.git')]: `gitdir: ${real('App/Vendor/.git/worktrees/Guest')}\n`,
+    },
+    { [folder]: physical },
+  );
+  return { at, files };
+}
+
+test.each(LINKED)('$name on $platform leaves out another repository under both paths of the open folder', (one) => {
+  const { at, files } = linkedFolder(one);
+  assert.equal(files.realpath(one.folder), one.physical);
+  const scope = sessionScopeMatcher([one.folder, one.physical], one.platform, files);
+  for (const spelled of [one.folder, one.physical]) {
+    for (const own of ['', 'Notes', 'Notes/Deep']) assert.equal(scope(at(spelled, own)), true, at(spelled, own));
+    for (const other of ['App', 'App/Src', 'App/Trees/Within', 'App/Vendor', 'App/Guest'])
+      assert.equal(scope(at(spelled, other)), false, at(spelled, other));
+  }
+  assertOwnedReads(one.platform, files, [one.folder, one.physical, one.beside]);
+});
+
+test.each(LINKED)('$name on $platform keeps the worktrees of an open repository under both of its paths', (one) => {
+  const { at, files } = linkedFolder(one);
+  assert.equal(files.realpath(one.folder), one.physical);
+  const [written, physical] = [at(one.folder, 'App'), at(one.physical, 'App')];
+  const beside = at(one.beside, 'Beside');
+  // The second list is the scope before Git and the physical path answer. The nested worktree belongs under it already.
+  for (const roots of [[written, physical, beside], [written]]) {
+    const scope = sessionScopeMatcher(roots, one.platform, files);
+    for (const spelled of roots.filter((root) => root !== beside)) {
+      for (const own of ['', 'Src', 'Trees/Within']) assert.equal(scope(at(spelled, own)), true, at(spelled, own));
+      for (const other of ['Vendor', 'Guest']) assert.equal(scope(at(spelled, other)), false, at(spelled, other));
+    }
+    assert.equal(scope(beside), roots.includes(beside));
+  }
+  assertOwnedReads(one.platform, files, [one.folder, one.physical, one.beside]);
+});

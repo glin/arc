@@ -390,7 +390,10 @@ test('registered checkout identity changes reach the host metadata refresh callb
   const compiled = ts.transpileModule(`class Subject { ${factory} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const Subject = new Function('RepositoryScope', `${compiled}\nreturn Subject;`)(RepositoryScope);
+  const Subject = new Function('RepositoryScope', 'physicalFolder', `${compiled}\nreturn Subject;`)(
+    RepositoryScope,
+    async (folder: string) => (folder === '/link' ? '/repo' : folder),
+  );
   const refreshes: unknown[][] = [];
   let discoveryChanges = 0;
   let output = 'worktree /repo\0';
@@ -429,6 +432,9 @@ test('registered checkout identity changes reach the host metadata refresh callb
     assert.deepEqual(scope.checkoutSnapshot(), ['/repo']);
     assert.deepEqual(scope.snapshot(['/repo']), baseline);
     assert.equal(discoveryChanges, 1);
+    scope.snapshot(['/link']);
+    await settle();
+    assert.deepEqual(scope.snapshot(['/link']).openFolders, ['/link', '/repo'], 'the host gave the scope no resolver');
   } finally {
     scope.dispose();
     vi.useRealTimers();
@@ -446,6 +452,8 @@ function scopeRouteFixture() {
   } finally {
     listener.mockRestore();
   }
+  // The folder resolves without a filesystem read, so the timers below belong to the Git reads alone.
+  provider.repositoryScope.resolver = async (folder: string) => folder;
   let changes = 0;
   provider.repositoryScopeChanged = () => changes++;
   provider.refreshFrom = () => {};
@@ -47270,8 +47278,9 @@ test('a Claude self-rename checks for an earlier name after its live child exits
 function initialRenameCallback(
   host: unknown,
   root: string,
+  folderSpellings: (folder: string) => string[] = (folder) => [folder],
 ): (agent: string, session: string, cwd: string, title: string) => Promise<void> {
-  const panel: any = {};
+  const panel: any = { folderSpellings };
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const source = statementFrom(extensionSource, extensionSource.indexOf('panel.onRenameStartedSession ='));
   const scope = {
@@ -47315,7 +47324,80 @@ test('initial Claude naming reads only the accepted transcript and confirms its 
   } finally {
     closeReadWindow(read);
   }
+
+  // A session that starts in a linked folder records the physical path, and Claude names its project folder after that path.
+  const startedFolder = '/srv/Work';
+  const openedFolder = '/link';
+  const startedProjectDir = path.join(root, renameTranscripts.projectSlug(startedFolder));
+  fs.mkdirSync(startedProjectDir);
+  const startedTranscript = path.join(startedProjectDir, `${session}.jsonl`);
+  fs.writeFileSync(startedTranscript, JSON.stringify({ type: 'user', cwd: startedFolder }) + '\n');
+  const renameStarted = initialRenameCallback(
+    {
+      renameSession: async () => {
+        fs.appendFileSync(
+          startedTranscript,
+          JSON.stringify({ type: 'custom-title', sessionId: session, customTitle: name }) + '\n',
+        );
+      },
+    },
+    root,
+    (folder) => (folder === openedFolder ? [openedFolder, startedFolder] : [folder]),
+  );
+  await renameStarted('claude', session, openedFolder, name);
 });
+
+// The written folder, the physical path that the scope holds for it, and a folder outside both, on each platform.
+test.each([
+  ['win32', 'C:\\link', 'D:\\Real', 'D:\\Other'],
+  ['darwin', '/private/tmp/ws/work', '/private/tmp/ws/Work', '/private/tmp/ws/Other'],
+  ['linux', '/home/dev/link', '/srv/Work', '/srv/Other'],
+] as const)(
+  'initial Codex naming accepts a rollout under either path of its folder on %s',
+  (platform, folder, physical, other) => {
+    const root = path.join(tempDir('initial-name-spelling-'), 'sessions');
+    const day = path.join(root, ...new Date().toISOString().slice(0, 10).split('-'));
+    fs.mkdirSync(day, { recursive: true });
+    vi.stubEnv('ARC_CODEX_ROOT', root);
+    const session = '01a11dea-0d57-7c20-aae4-73e85aa349a5';
+    const child = {};
+    const panel: any = {
+      hostStep: (_name: string, run: () => unknown) => run(),
+      folderSpellings: (written: string) => (written === folder ? [folder, physical] : [written]),
+    };
+    const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+    const source = statementFrom(extensionSource, extensionSource.indexOf('panel.onInitialNameReadiness ='));
+    new Function('panel', 'host', 'watchInitialCodexName', esbuild.transformSync(source, { loader: 'ts' }).code)(
+      panel,
+      { find: () => child },
+      watchInitialCodexName,
+    );
+    try {
+      for (const [cwd, accepted] of [
+        [folder, true],
+        [physical, true],
+        [other, false],
+      ] as const) {
+        fs.writeFileSync(
+          path.join(day, `rollout-test-${session}.jsonl`),
+          JSON.stringify({ type: 'session_meta', payload: { id: session, cwd } }) + '\n',
+        );
+        const subscription = panel.onInitialNameReadiness(session, folder, () => {});
+        vi.stubGlobal('process', { ...process, platform });
+        try {
+          const ready = subscription.current();
+          assert.notEqual(ready.evidence, '', cwd);
+          assert.equal(ready.current, accepted, cwd);
+        } finally {
+          vi.unstubAllGlobals();
+          subscription.dispose();
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 test.each([false, true])(
   'initial Codex naming recovers a late empty rollout after one accepted launch with agentRun=%s',
@@ -47463,7 +47545,8 @@ test.each(['named', 'filename-free'] as const)(
       startedHere: new Set(),
       onSessionSettingsAdopted: async () => {},
       onSendDraftPrompt: async () => ({ delivered: true, session, reason: '' }),
-      onInitialNameReadiness: watchInitialCodexName,
+      onInitialNameReadiness: (id: string, cwd: string, wake: () => void) =>
+        watchInitialCodexName(id, () => [cwd], wake),
       onRenameStartedSession: async (_agent: string, id: string, _cwd: string, title: string) => {
         attempts++;
         if (attempts === 1)
@@ -47554,14 +47637,26 @@ test('a window lists no session of a repository inside its folder, and an incomp
 });
 
 // A saved ledger with sessions of the open folder and of a repository inside it, and a provider that loads and walks it. The
-// dollars are powers of two, so a total names the records in it.
-async function outsideSpendFixture() {
+// dollars are powers of two, so a total names the records in it. With `recorded`, the open folder is a link, and each session of the
+// folder and of the other repository recorded that spelling of its working directory.
+async function outsideSpendFixture(recorded?: 'written' | 'physical') {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: new Date(2026, 9, 21, 12) });
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const { provider, workspace, projects, codex, root } = await coverageEnumerationFixture();
-  const other = path.join(workspace, 'other');
+  const { provider, workspace, worktree, projects, codex, root } = await coverageEnumerationFixture();
+  const physical = path.join(root, 'physical');
+  if (recorded) {
+    fs.renameSync(workspace, physical);
+    fs.symlinkSync(physical, workspace, process.platform === 'win32' ? 'junction' : 'dir');
+    const roots = [physical, workspace, worktree];
+    provider.repositoryScope = {
+      snapshot: () => ({ ready: true, roots, revision: 1, openFolders: [physical, workspace] }),
+    };
+    provider.repositoryScopeRoots = roots;
+  }
+  const opened = recorded === 'physical' ? physical : workspace;
+  const other = path.join(opened, 'other');
   fs.mkdirSync(path.join(other, '.git'), { recursive: true });
   fs.writeFileSync(path.join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   const claudeFile = (cwd: string, ...name: string[]) =>
@@ -47571,9 +47666,9 @@ async function outsideSpendFixture() {
     fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd }) + '\n');
     return file;
   };
-  const parent = write(claudeFile(workspace, 'parent.jsonl'), workspace);
+  const parent = write(claudeFile(opened, 'parent.jsonl'), opened);
   // This subagent worked in the other repository, and its transcript lies in the folder of its parent.
-  const native = write(claudeFile(workspace, 'parent', 'subagents', 'agent-native.jsonl'), other);
+  const native = write(claudeFile(opened, 'parent', 'subagents', 'agent-native.jsonl'), other);
   // The folder of a removed worktree beside the open folder belongs to no scope root.
   const removedWorktree = write(claudeFile(`${workspace}-topic`, 'topic.jsonl'), `${workspace}-topic`);
   // No recorded folder is known for this session, because its transcript went before any window read it.
@@ -47697,7 +47792,7 @@ async function outsideSpendFixture() {
     });
     load();
   };
-  const recorded = () => provider.projectSpendFiles.map((held: { file: string }) => held.file);
+  const recordedFiles = () => provider.projectSpendFiles.map((held: { file: string }) => held.file);
   return {
     provider,
     posts,
@@ -47712,7 +47807,7 @@ async function outsideSpendFixture() {
     load,
     figure,
     reload,
-    recorded,
+    recorded: recordedFiles,
   };
 }
 
@@ -47753,6 +47848,24 @@ test.each(['before', 'after'] as const)(
       posts.filter((post) => post.type === 'projectSpend').map((post) => post.projectSpend.windows[1].dollars),
       [COUNTED[0]],
     );
+  },
+);
+
+test.each(['written', 'physical'] as const)(
+  'a linked folder lists its own session under its %s path, and a repository inside it adds no session and no cost',
+  async (spelling) => {
+    const { provider, files, kept, walk, load, figure, reload, recorded } = await outsideSpendFixture(spelling);
+    walk();
+    load();
+    assert.deepEqual(
+      provider.authoritativeCatalog.map((source: any) => source.file),
+      [kept[0]],
+    );
+    assert.deepEqual(figure(), COUNTED);
+    await reload();
+    walk();
+    assert.deepEqual(figure(), COUNTED);
+    assert.deepEqual(recorded(), files.map(normalizeSpendFile));
   },
 );
 
@@ -51944,7 +52057,9 @@ async function coverageEnumerationFixture() {
   const { provider, writes } = queueRecoveryProvider();
   Object.assign(provider, {
     folders: () => [workspace],
-    repositoryScope: { snapshot: () => ({ ready: true, roots: [workspace, worktree], revision: 1 }) },
+    repositoryScope: {
+      snapshot: () => ({ ready: true, roots: [workspace, worktree], revision: 1, openFolders: [workspace] }),
+    },
     repositoryScopeRoots: [workspace, worktree],
     publishWindowState() {},
     cwds: new Map(),
@@ -51972,6 +52087,38 @@ async function coverageEnumerationFixture() {
   });
   return { provider, writes, root, workspace, worktree, projects, codex };
 }
+
+test('both listing routes give the working directory fallback to the physical path of an open folder and not to a worktree', async () => {
+  const { provider, root, workspace, worktree, projects } = await coverageEnumerationFixture();
+  const physical = path.join(root, 'physical');
+  const file = (folder: string) => path.join(projects, renameTranscripts.projectSlug(folder), 'nameless.jsonl');
+  for (const folder of [workspace, physical, worktree]) {
+    fs.mkdirSync(path.dirname(file(folder)));
+    fs.writeFileSync(file(folder), JSON.stringify({ type: 'user' }) + '\n');
+  }
+  const scope = new RepositoryScope(
+    { run: async () => `worktree ${workspace}\0worktree ${worktree}\0` },
+    () => {},
+    Date.now,
+    () => {},
+    () => {},
+    async () => physical,
+  );
+  provider.repositoryScope = scope;
+  try {
+    provider.allSessions();
+    await vi.waitFor(() => assert.equal(scope.snapshot([workspace]).ready, true));
+    assert.deepEqual(provider.folderSpellings(workspace), [workspace, physical]);
+    const listed = (sessions: { file: string }[]) => sessions.map((session) => normalizeFsPath(session.file)).sort();
+    const expected = [workspace, physical].map((folder) => normalizeFsPath(file(folder))).sort();
+    assert.deepEqual(listed(provider.allSessions()), expected);
+    const walked = await provider.collectCatalogWalk(process.env.ARC_CODEX_ROOT, new AbortController().signal);
+    assert.deepEqual(listed(walked.claudeWalk.listing.sessions), expected);
+  } finally {
+    scope.dispose();
+    vi.unstubAllEnvs();
+  }
+});
 
 test.each([false, true])('unchanged Claude opening reuse retains unread worktree admission: %s', async (missingCwd) => {
   const { provider, workspace, worktree, projects } = await coverageEnumerationFixture();
@@ -52602,7 +52749,9 @@ test.each(
     const other = workspace + '-other';
     fs.mkdirSync(other);
     let roots = [workspace, other];
-    provider.repositoryScope = { snapshot: () => ({ ready: true, roots, revision: roots.length }) };
+    provider.repositoryScope = {
+      snapshot: () => ({ ready: true, roots, revision: roots.length, openFolders: [workspace] }),
+    };
     provider.repositoryScopeRoots = roots;
     const sessionId = 'collision';
     const write = (agent: 'claude' | 'codex', competing: boolean, cwd: string, id = sessionId) => {
