@@ -651,7 +651,7 @@ function clipFocus(node: HTMLElement, bounded: boolean): void {
 
 // Reapply focus clipping after comment marks are replaced.
 // New marks lack their predecessors' saved Tab state and do not resize the message.
-function reclipMessages(body: HTMLElement): void {
+export function reclipMessages(body: HTMLElement): void {
   for (const text of Array.from(body.querySelectorAll<HTMLElement>('.saidtext'))) {
     clipFocus(text, text.scrollHeight > text.clientHeight + 2);
   }
@@ -1813,7 +1813,6 @@ function Card({
       return;
     }
     options.comments!.renderAnnotations(body.current, card);
-    reclipMessages(body.current);
   };
 
   useLayoutEffect(() => {

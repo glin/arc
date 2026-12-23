@@ -893,6 +893,30 @@ test(
         'a mark made again under the cut came back into the tab order',
       );
 
+      // A redraw held while a comment is edited runs on Escape, with no card redraw after it.
+      const resend = (comments: unknown[]) =>
+        page.evaluate(`window.postMessage(${JSON.stringify({ type: 'notes', comments })}, '*')`);
+      await resend([payload.comments[0]]);
+      await page.waitForFunction(
+        () => document.querySelectorAll('#list .activitysec .saidtext .linemark').length === 1,
+      );
+      await page.locator('#list .turn .activitysec .saidtext .linemark').click();
+      await page.locator('.markfloat').getByRole('button', { name: /^Edit/ }).click();
+      // Dispatched synchronously, so the panel handles it while the edit box is still open.
+      await page.evaluate(
+        `window.dispatchEvent(new MessageEvent('message', { data: ${JSON.stringify({ type: 'notes', comments: payload.comments })} }))`,
+      );
+      await page.locator('.noteedit textarea').press('Escape');
+      await page.waitForFunction(
+        () => document.querySelectorAll('#list .activitysec .saidtext .linemark').length === 2,
+      );
+      const held = (await page.evaluate(read)) as Measured;
+      assert.deepEqual(
+        held.marks.map((m) => m.stop),
+        [null, '-1'],
+        'a held redraw put a mark under the cut into the tab order',
+      );
+
       // Opening the whole message restores the comment marks to the tab order.
       await page.evaluate(`document.querySelector('#list .turn .activitysec .said button.more').click()`);
       await page.evaluate(SETTLED);

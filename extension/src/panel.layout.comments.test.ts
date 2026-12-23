@@ -682,7 +682,7 @@ test('a highlighted fence keeps selection, comments and block Copy exact', { tim
     const card = payload.cards[0];
     payload.cards = [card];
     payload.comments = [];
-    const code = "const first = 'one'; // note\nlet second = 2;  \nreturn first;\n";
+    const code = "const first = 'one'; // * note\nlet second = 2;  \nreturn first;\n";
     card.summaryHtml = renderRichMarkdown(`Before\n\n\`\`\`ts\n${code}\n\`\`\``, undefined, false, 'highlighted');
     await page.evaluate((value) => window.postMessage(value, '*'), payload);
     await page.locator('.turn .head').click();
@@ -748,6 +748,42 @@ test('a highlighted fence keeps selection, comments and block Copy exact', { tim
     assert.equal(await blocks.nth(1).locator('.linemark').count(), 1);
     assert.equal((await blocks.nth(1).locator('.cmark').allTextContents()).join(''), 'second = 2');
     assert.equal(await blocks.nth(0).locator('.linemark, .cmark').count(), 0);
+
+    // Each commented line has its own mark, before the line. A comment with no tint stands before the first line.
+    const draw = async (id: string, quotes: string[]) => {
+      payload.comments = quotes.map((quote, index) => ({ ...note, id: `${id}-${index}`, quote, offset: undefined }));
+      await page.evaluate((value) => window.postMessage(value, '*'), payload);
+      await page.locator(`.turn .summary [data-control="linemark:${id}-0"]`).waitFor();
+      return blocks.nth(0).evaluate((pre) =>
+        Array.from(pre.querySelectorAll('.linemark'), (mark) => {
+          const before = document.createRange();
+          before.setStart(pre, 0);
+          before.setEndBefore(mark);
+          return { before: before.toString(), name: mark.getAttribute('aria-label') ?? '' };
+        }),
+      );
+    };
+    const lines = code.split('\n');
+    const marks = await draw('tinted', ['second = 2', 'return first']);
+    assert.deepEqual(
+      marks.map((mark) => mark.before),
+      [`${lines[0]}\n`, `${lines[0]}\n${lines[1]}\n`],
+    );
+    assert.ok(marks[0].name.includes(lines[1].trim()) && !marks[0].name.includes(lines[2]), marks[0].name);
+    assert.ok(marks[1].name.includes(lines[2]) && !marks[1].name.includes(lines[1].trim()), marks[1].name);
+    await page.evaluate(() => ((window as any).__posted.length = 0));
+    await page.locator('.turn .summary button.copy').first().click();
+    await page.waitForFunction(() => (window as any).__posted.some((m: any) => m.type === 'copy'));
+    assert.equal(await page.evaluate(() => (window as any).__posted.find((m: any) => m.type === 'copy').text), code);
+    // An unfenced quote that holds an asterisk finds the block and tints nothing.
+    const untinted = await draw('untinted', ['// * note', 'return first']);
+    assert.equal(await blocks.nth(0).locator('.cmark[data-notes~="untinted-0"]').count(), 0);
+    assert.deepEqual(
+      untinted.map((mark) => mark.before),
+      ['', `${lines[0]}\n${lines[1]}\n`],
+    );
+    // The mark with no tint quotes the block.
+    assert.ok(untinted[0].name.includes(lines[1].trim()), untinted[0].name);
   } finally {
     await browser.close();
   }

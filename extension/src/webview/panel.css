@@ -1902,6 +1902,10 @@ button.sessionparent:focus-visible .sessionparenttitle {
   line-height: 1;
   color: var(--idle);
 }
+/* A mark on a code line stands inside `code`, which is 0.9em. This undoes that, so the count keeps the size it has in a `pre`. */
+.summary pre code .linemark {
+  font-size: calc(var(--t-small) / 0.9);
+}
 /* The bubble's tail, hanging off its square corner. */
 .linemark::before {
   content: '';

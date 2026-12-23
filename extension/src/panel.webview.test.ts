@@ -28095,6 +28095,7 @@ const FIGURE_SIZES = [
   '.chips > button.statchip, .sessionstats > button.statchip { font-size: var(--t-body) }',
   '.linemark { font: inherit }',
   '.linemark { font-size: var(--t-small) }',
+  '.summary pre code .linemark { font-size: calc(var(--t-small) / 0.9) }',
   '.offlinemark { font-size: var(--t-body) }',
   '.markfloat { font-size: var(--t-body) }',
   '.sec-word { font-size: calc(1em * var(--heading-step)) }',
@@ -29892,6 +29893,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
     drawnMarks: () => '',
     takeListOff: noop,
     putListBack: noop,
+    reclipMessages: noop,
     unpaint: noop,
     el: () => ({ appendChild: noop }),
     lineMark: () => ({ dataset: {} }),
@@ -56701,3 +56703,25 @@ function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCount
   onTestFinished(() => counters.dispose());
   return counters;
 }
+
+test('focus return counts a mark below the cut of a bounded message as off screen', () => {
+  const code = esbuild.transformSync(`const ${declarationSource(commentsSource, 'onScreen')};\nreturn onScreen;`, {
+    loader: 'ts',
+  }).code;
+  const onScreen = new Function('floatBounds', code)(() => ({ top: 0, bottom: 500 }));
+  // A mark 15px high inside a message whose box ends at 100.
+  const classes = (selector: string) => Array.from(selector.matchAll(/\.([\w-]+)/g), (found) => found[1]);
+  const mark = (top: number, message: string[]) => ({
+    getBoundingClientRect: () => ({ top, bottom: top + 15, width: 13, height: 15 }),
+    // Answers a selector of classes and `:not` classes against the classes of the message.
+    closest: (selector: string) => {
+      const barred = classes((selector.match(/:not\([^)]*\)/g) ?? []).join());
+      const needed = classes(selector.replace(/:not\([^)]*\)/g, ''));
+      const found = needed.every((name) => message.includes(name)) && !barred.some((name) => message.includes(name));
+      return found ? { getBoundingClientRect: () => ({ bottom: 100 }) } : null;
+    },
+  });
+  assert.equal(onScreen(mark(40, ['saidtext'])), true);
+  assert.equal(onScreen(mark(120, ['saidtext'])), false);
+  assert.equal(onScreen(mark(120, ['saidtext', 'is-full'])), true);
+});

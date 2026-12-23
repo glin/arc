@@ -1,5 +1,6 @@
 import { keyText } from '../domain/keys.ts';
 import { actionable, editableTarget, panelTop, visibleEndOf } from './dom.ts';
+import { reclipMessages } from './card.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
 import {
@@ -667,6 +668,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const onScreen = (node: HTMLElement): boolean => {
     const box = node.getBoundingClientRect();
     if (!box.width && !box.height) {
+      return false;
+    }
+    // A bounded Activity message hides what lies below its cut.
+    const cut = node.closest('.saidtext:not(.is-full)');
+    if (cut && box.top >= cut.getBoundingClientRect().bottom) {
       return false;
     }
     const bounds = floatBounds();
@@ -1561,7 +1567,18 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   const markBlock = ({ node, quote, offset }: QuoteBlock, notes: TurnComment[]) => {
     const spans = spansIn(node, offset);
-    const hits = notes.flatMap((note) => spans(note).map((span) => ({ ...span, id: note.id })));
+    const code = node.closest('pre') ? (node.textContent ?? '') : null;
+    const lineStart = (at: number) => (code === null ? 0 : code.slice(0, at).lastIndexOf('\n') + 1);
+    // The comments of each mark, by the offset where it stands. Outside code a block has one mark, at its start.
+    const marks = new Map<number, TurnComment[]>();
+    const hits = notes.flatMap((note) => {
+      const found = spans(note);
+      const start = found.length ? lineStart(found[0].from) : 0;
+      const group = marks.get(start);
+      if (group) group.push(note);
+      else marks.set(start, [note]);
+      return found.map((span) => ({ ...span, id: note.id }));
+    });
     const edges = Array.from(new Set(hits.flatMap((hit) => [hit.from, hit.to]))).sort((one, other) => one - other);
     const segments: Array<{ from: number; to: number; ids: string[] }> = [];
     for (let index = 0; index + 1 < edges.length; index += 1) {
@@ -1576,7 +1593,25 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       const segment = segments[index];
       wrapText(node, segment.from, segment.to, 'cmark', segment.ids.join(' '));
     }
-    node.insertBefore(lineMark(notes, quote), node.firstChild);
+    if (code === null) {
+      node.insertBefore(lineMark(notes, quote), node.firstChild);
+      return;
+    }
+    // Marks go inside `code`, so that all marks of the block have one font.
+    const host = node.querySelector('code') ?? node;
+    let end = 0;
+    const runs = textRuns(host).map(({ node }) => ({ node, from: end, to: (end += node.length) }));
+    // Last line first: a split leaves the runs and offsets before it valid.
+    for (const [start, group] of Array.from(marks).sort(([one], [other]) => other - one)) {
+      // A comment with no tint stands at the start too, and alone there its mark quotes the block.
+      const onLine = start > 0 || hits.some((hit) => lineStart(hit.from) === 0);
+      const mark = lineMark(group, onLine ? code.slice(start).split('\n', 1)[0].trim() : quote);
+      const run = runs.find((each) => each.to > start)!;
+      let before: Node = start > run.from ? run.node.splitText(start - run.from) : run.node;
+      // Stand outside a tint or a colored token that starts with the line.
+      while (before.parentNode !== host && before.parentNode!.firstChild === before) before = before.parentNode!;
+      before.parentNode!.insertBefore(mark, before);
+    }
   };
 
   const quoteBlocks = (host: Element, body: Element) => {
@@ -1910,6 +1945,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       body.insertBefore(row, body.firstChild);
     }
     drawnFrom.set(body, `${source}|${drawnMarks(body)}`);
+    reclipMessages(body);
     putListBack(body);
   };
 

@@ -30,13 +30,15 @@ The comment box starts at 36 em, up to 92 percent of the panel width. Drag its c
 
 Session setup stays in the Prompt box.
 
+A line mark stands at the start of the block that holds its comments. In a code block, it stands at the start of the first line a comment covers, and comments that start on one line share it. Its accessible name quotes that line. A comment with no tint keeps its mark before the first line. When that mark stands alone there, its accessible name quotes the block.
+
 A line mark opens its comments for editing or deletion without changing neighboring comments. The comment list opens above the prompt box, stays above it while an edit box changes its height, and scrolls when it is taller than the panel space. Pointer hover can preview the list. Keyboard focus and a press provide the same access.
 
 Card repainting within the current session waits while the reader writes a comment, presses inside its open comment list, or selects card text. A list opened by a press reopens on the redrawn mark. Focus returns to the same list control.
 
 Switching sessions closes the departing session's comment box or comment list. On return, Arc reopens the draft and keeps focus in any active text field or other editable control. Otherwise, Arc focuses the draft's text field. Arc first looks for the exact selection at its original visible position, including selections that start in table headers. It then tries the saved-comment quote placement if it yields a visible selection. Finally, Arc looks for the nearest visible copy of the exact text in the original parts and order. Copies with offsets rank ahead of copies without them. Arc waits for the anchor if the turn card, quoted text, or saved comment is missing. A draft reveals the later prompts it quotes and leaves them open. Dismissing a comment list keeps its unsaved edits until the reader opens them by hand or returns from another session. Opening a saved-comment edit uses its waiting draft. Saving, canceling, sending, or deleting that comment clears its draft. Archiving a session keeps its drafts. Reset Panel State and a panel reload clear them.
 
-`sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. Arc waits to redraw marks while the reader uses the list. It keeps waiting while the reader selects card text. Escape, Save, Cancel, and Delete update marks before returning focus. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
+`sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. Arc waits to redraw marks while the reader uses the list. It keeps waiting while the reader selects card text. Escape, Save, Cancel, and Delete update marks before returning focus. A mark below the cut of a bounded Activity message is not visible. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
 
 ## Sending comments
 
