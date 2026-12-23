@@ -1873,13 +1873,18 @@ test('a window read sent during a receipt pass completes before the pass ends', 
   assert.match(source, deadline);
   let stepped!: () => void;
   const firstStep = new Promise<void>((resolve) => (stepped = resolve));
-  // Only the step allowance ends the pass, and each step tells the host.
+  // The first step tells the host, then holds the worker until the test writes this file, which the test does after it
+  // queues the window read. The ceiling only fails a run whose signal never arrives. It never releases the pass.
+  const posted = path.join(root, 'window-posted');
+  const prelude = `let gated=false;const gatePort=require('node:worker_threads').parentPort,gateFs=require('node:fs');
+    globalThis.holdReceiptStep=()=>{if(gated)return;gated=true;gatePort.postMessage({repeatedCoverage:'receipt-step'});const end=performance.now()+30000;while(!gateFs.existsSync(${JSON.stringify(posted)}))if(performance.now()>=end)throw new Error('the window read was never queued');};`;
+  // Only the step allowance ends the pass.
   const worker = new ProgressiveWorker(
     `process.env.ARC_HOME=${JSON.stringify(fx.home)};` +
-      "const receiptStepPort = require('node:worker_threads').parentPort;" +
+      prelude +
       narrowReceiptBudget(source)
         .replace(deadline, 'let receiptDeadline = Infinity;')
-        .replace(step, step + "receiptStepPort.postMessage({ repeatedCoverage: 'receipt-step' });"),
+        .replace(step, step + 'holdReceiptStep();'),
     undefined,
     (message) => {
       if (message === 'receipt-step') stepped();
@@ -1900,11 +1905,13 @@ test('a window read sent during a receipt pass completes before the pass ends', 
     await firstStep;
     const { file, sessionId, agent, size, mtimeMs } = fx.parent;
     const session = { file, sessionId, agent, size, mtimeMs };
-    const window = await worker.run(
+    const reading = worker.run(
       { kind: 'window', input: { session, folders: [root], children: [], maxTurns: 40, tailBytes: 65536 } },
       2,
       new AbortController().signal,
     );
+    fs.writeFileSync(posted, '');
+    const window = await reading;
     order.push('window');
     assert.equal(window?.value.kind, 'window');
     const pass = await discovery;

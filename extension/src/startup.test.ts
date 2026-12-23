@@ -484,6 +484,7 @@ import {
   selectionFinished,
   pendingOverlap,
   instrumentSelection,
+  instrumentResponse,
   SESSION_BUTTON,
   TRACE_SOURCE,
   type SelectionEvent,
@@ -762,6 +763,8 @@ test('selection measurement overlays use the real session button and leave untag
     events.map((event: SelectionEvent) => event.click),
     ['tagged', undefined, undefined],
   );
+  // The response overlay goes on top of the selection overlay and throws when a line it patches is missing.
+  instrumentResponse(tree);
 });
 
 test('selection measurement file traces retain descriptor ownership and available byte counts', () => {
@@ -32594,7 +32597,7 @@ test('a process exit refreshes a background subagent row without a transcript wr
     runningSessions,
     pressOfKind,
     toCard,
-    renderRichMarkdown: (text: string) => text,
+    renderStoredMarkdown: (text: string) => text,
   });
   provider.cardCacheExpiryWarning = () => null;
   const launched = Date.now() - 120_000;

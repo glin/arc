@@ -618,6 +618,7 @@ import {
   ImageResolver,
   linkTargetIsImage,
   renderRichMarkdown,
+  renderStoredMarkdown,
   VISUALIZATION_SCHEME,
   visualizationPath,
 } from './richtext';
@@ -23618,19 +23619,17 @@ export class PanelProvider implements vscode.Disposable {
       // each mid-turn message from `activity`, so only that copy and the response highlight their fenced code.
       earlierAnswers: card.earlierAnswers.map((answer) => ({
         ...answer,
-        summaryHtml: renderRichMarkdown(answer.summary),
+        summaryHtml: renderStoredMarkdown(answer.summary),
       })),
       // Every mid-turn message is markdown too, and the section draws only rendered html.
       saidMessages: card.saidMessages.map((said) => ({
         ...said,
-        summaryHtml: renderRichMarkdown(said.text),
+        summaryHtml: renderStoredMarkdown(said.text),
       })),
       activity: card.activity.map((row) =>
-        row.kind === 'message'
-          ? { ...row, summaryHtml: renderRichMarkdown(row.text!, undefined, false, 'highlighted') }
-          : row,
+        row.kind === 'message' ? { ...row, summaryHtml: renderStoredMarkdown(row.text!, 'highlighted') } : row,
       ),
-      summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),
+      summaryHtml: renderStoredMarkdown(turn.summary, 'highlighted'),
     };
   }
 

@@ -1050,3 +1050,72 @@ test('highlighted code keeps text that a citation marker replaced', async () => 
     vi.resetModules();
   }
 });
+
+test('stored Markdown renders again only for a new text, a new mode or a new highlighter', async () => {
+  vi.resetModules();
+  const { registerFenceHighlighter, renderRichMarkdown, renderStoredMarkdown } = await import('./richtext.ts');
+  const parse = vi.spyOn(marked, 'parse');
+  // Returns the HTML and the number of Markdown parses that the call made.
+  const draw = (text: string, code?: 'plain' | 'highlighted') => {
+    parse.mockClear();
+    const html = renderStoredMarkdown(text, code);
+    return { html, parses: parse.mock.calls.length };
+  };
+  const source = '**before**\n\n```ts\nrun\n```';
+  try {
+    const plain = renderRichMarkdown(source);
+    assert.deepEqual(draw(source, 'highlighted'), { html: plain, parses: 1 });
+    assert.deepEqual(draw(source, 'highlighted'), { html: plain, parses: 0 });
+
+    registerFenceHighlighter(() => (code) => `<span class="tok-keyword">${code}</span>`);
+    const colored = renderRichMarkdown(source, undefined, false, 'highlighted');
+    assert.match(colored, /tok-keyword/);
+    assert.deepEqual(draw(source, 'highlighted'), { html: colored, parses: 1 });
+    assert.deepEqual(draw(source), { html: plain, parses: 1 });
+    assert.deepEqual(draw(source, 'highlighted'), { html: colored, parses: 0 });
+    assert.deepEqual(draw(source), { html: plain, parses: 0 });
+
+    const changed = `${source}\n`;
+    assert.deepEqual(draw(changed), { html: renderRichMarkdown(changed), parses: 1 });
+  } finally {
+    parse.mockRestore();
+    vi.resetModules();
+  }
+});
+
+test('stored Markdown drops its least recently used message at the size limit', async () => {
+  vi.resetModules();
+  const { renderStoredMarkdown, STORED_MARKDOWN_LIMITS } = await import('./richtext.ts');
+  const { characters, entryCharacters } = STORED_MARKDOWN_LIMITS;
+  const parse = vi.spyOn(marked, 'parse');
+  const setHtmlLength = (length: number) => parse.mockReturnValue('h'.repeat(length) as never);
+  const renders = (text: string) => {
+    parse.mockClear();
+    renderStoredMarkdown(text);
+    return parse.mock.calls.length > 0;
+  };
+  // Each entry takes one sixteenth of the limit, half as key and half as HTML.
+  const entry = characters / 16;
+  const key = (text: string) => `plain\n${text}`.length;
+  const message = (index: number) => `${index} `.padEnd(entry / 2 - key(''), 'x');
+  try {
+    assert.ok(entry <= entryCharacters);
+    setHtmlLength(entry / 2);
+    for (let index = 0; index < 16; index++) assert.equal(renders(message(index)), true);
+    assert.equal(renders(message(0)), false, 'a full store dropped a message below its limit');
+    assert.equal(renders(message(16)), true);
+    assert.equal(renders(message(0)), false, 'a used message was dropped');
+    assert.equal(renders(message(2)), false, 'more than one message was dropped');
+    assert.equal(renders(message(1)), true, 'the least recently used message was kept');
+
+    setHtmlLength(entryCharacters - key('large'));
+    assert.equal(renders('large'), true);
+    assert.equal(renders('large'), false, 'a message at the entry limit was not kept');
+    setHtmlLength(entryCharacters - key('wider') + 1);
+    assert.equal(renders('wider'), true);
+    assert.equal(renders('wider'), true, 'a message over the entry limit was kept');
+  } finally {
+    parse.mockRestore();
+    vi.resetModules();
+  }
+});

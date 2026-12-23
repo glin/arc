@@ -76,6 +76,15 @@ The extension host colors fenced code in turn responses, Activity messages, and 
 - Highlighting adds only `<span class="tok-...">` elements. The text of the block does not change, and its final newline stays outside every span.
 - Highlighting is an argument of `renderRichMarkdown`. `richtext.ts` holds the registered highlighter and never imports `codehighlight.ts`, because the worker and CLI bundles include `richtext.ts`.
 
+## Stored Markdown
+
+`renderStoredMarkdown` in [`richtext.ts`](../extension/src/richtext.ts) keeps the HTML of turn responses, earlier answers, and mid-turn messages in extension host memory. `renderTurnCard` reads it for each loaded turn in every collection, so an unchanged message reuses its HTML while the store holds it. Compaction summaries, agent questions, and saved session pages do not use the store.
+
+- The key is the code mode and the exact text. Plain and highlighted HTML of one message are separate entries.
+- The store holds at most 16,000,000 UTF-16 code units of keys and HTML together, and drops the least recently used entry first. An entry of more than 1,000,000 code units is not stored.
+- Registering the fence highlighter clears the store, because the HTML drawn before it has plain fences.
+- `renderStoredMarkdown` takes no image resolver. `picturedFor` renders a message with an image reference again for each panel, because a resolved image address belongs to one webview. A new input of `renderRichMarkdown` that can change the HTML of these messages must join the key.
+
 ## Card and disclosure contracts
 
 `DetailRowList` uses explicit child file and commit collections first. Ordinary native rows without them use parent rows. Dispatched rows without them use empty collections. Explicit empty collections stay authoritative. A child figure's files record offers no whole-turn diff, because it contains only that child's share.

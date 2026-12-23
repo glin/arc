@@ -3716,7 +3716,8 @@ import { normalizeSetupValues, type PinnedSetup } from './domain/session-setups.
 import { railSessions, sessionStatusOf, syntheticDraftRows, openChildrenKey } from './turnrail.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
 import { startCodeHighlighting } from './codehighlight.ts';
-import { hasImageReference, renderRichMarkdown } from './richtext.ts';
+import { marked } from 'marked';
+import { hasImageReference, renderRichMarkdown, renderStoredMarkdown } from './richtext.ts';
 import { inventorySourceTree } from '../test/source-tree.ts';
 import {
   BACKGROUNDS,
@@ -12539,7 +12540,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     'dispatchedChip',
     'dispatchedState',
     'pressOfKind',
-    'renderRichMarkdown',
+    'renderStoredMarkdown',
     'withRecoveredCommits',
     'sameCommitSha',
     'countedDispatchedCosts',
@@ -12552,7 +12553,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     dispatchedChip,
     dispatchedState,
     () => null,
-    renderRichMarkdown,
+    renderStoredMarkdown,
     withRecoveredCommits,
     sameCommitSha,
     countedDispatchedCosts,
@@ -28259,7 +28260,7 @@ test('a visualization reference reaches a named local-file action', () => {
   // Check rich-summary rendering and the openVisualization handler.
   sourceMatch(
     panelHostSource,
-    /summaryHtml: renderRichMarkdown\(turn\.summary, undefined, false, 'highlighted'\)/,
+    /summaryHtml: renderStoredMarkdown\(turn\.summary, 'highlighted'\)/,
     'turn responses bypass the rich-content renderer',
   );
   sourceMatch(
@@ -28442,22 +28443,25 @@ test('a picture in a response reaches the reader, and the file it names opens on
     cardCacheExpiryWarning: () => null,
     withActivity: (turn: unknown) => turn,
   });
-  const first = provider.renderTurnCard(
-    turn({
-      summary: text,
-      answers: [{ text: `Earlier\n\n${text}`, at: 2, stepsBefore: 0 }],
-      updates: [{ sourceId: 'commentary', kind: 'commentary', text, at: 3, stepsBefore: 0, status: 'done' }],
-    }),
-    false,
-    'Source session',
-    5,
-    [],
-    new Set(),
-    new Map(),
-    new Map(),
-    () => ({}),
-    () => ({}),
-  );
+  const recorded = turn({
+    summary: text,
+    answers: [{ text: `Earlier\n\n${text}`, at: 2, stepsBefore: 0 }],
+    updates: [{ sourceId: 'commentary', kind: 'commentary', text, at: 3, stepsBefore: 0, status: 'done' }],
+  });
+  const draw = () =>
+    provider.renderTurnCard(
+      recorded,
+      false,
+      'Source session',
+      5,
+      [],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => ({}),
+      () => ({}),
+    );
+  const first = draw();
   for (const card of [first, pictured(first)] as any[]) {
     const messages = card.activity.filter((row: any) => row.kind === 'message');
     assert.ok(messages.length && card.earlierAnswers.length && card.saidMessages.length);
@@ -28466,6 +28470,26 @@ test('a picture in a response reaches the reader, and the file it names opens on
       assert.match(copy.summaryHtml, /<code class="language-sh">/);
       assert.doesNotMatch(copy.summaryHtml, /tok-/);
     }
+  }
+  // A second draw reuses the stored HTML, and each panel still gets its own image addresses.
+  const htmlOf = (card: any): string[] =>
+    [card, ...card.earlierAnswers, ...card.saidMessages, ...card.activity].flatMap((row) => row.summaryHtml ?? []);
+  const parse = vi.spyOn(marked, 'parse');
+  try {
+    const second = draw();
+    assert.equal(parse.mock.calls.length, 0, 'an unchanged turn rendered its Markdown again');
+    assert.deepEqual(htmlOf(second), htmlOf(first));
+    for (const html of htmlOf(second)) assert.doesNotMatch(html, /vscode-webview/);
+    const other = provider.picturedFor(second, (target: string) => ({
+      src: `vscode-webview://other/${target}`,
+      path: target,
+    }));
+    for (const html of htmlOf(other)) {
+      assert.match(html, /src="vscode-webview:\/\/other\//);
+      assert.doesNotMatch(html, /vscode-webview:\/\/host/);
+    }
+  } finally {
+    parse.mockRestore();
   }
   const record: Compaction = {
     sessionId: 'one',

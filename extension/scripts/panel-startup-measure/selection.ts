@@ -659,15 +659,18 @@ export function instrumentResponse(tree: string): void {
   );
   patch(
     'panelhost.ts',
-    '      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true);',
+    '      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true, current.file);',
     `      selectionTrace('response-read-accepted', {sessionId,generation,result});
-      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true);`,
+      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true, current.file);`,
   );
   patch(
     'panelhost.ts',
-    "      summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),",
-    `      summaryHtml: (() => { selectionTrace('response-prepare-start',{session:turn.sessionId,summary:turn.summary});
-      const html = renderRichMarkdown(turn.summary, undefined, false, 'highlighted'); selectionTrace('response-prepare-end',{session:turn.sessionId,summary:turn.summary,html}); return html; })(),`,
+    "      summaryHtml: renderStoredMarkdown(turn.summary, 'highlighted'),",
+    // Later collections read stored HTML, so only the first render of each response text is timed.
+    `      summaryHtml: (() => { const prepared = ((this as any).__arcPrepared ??= new Set());
+      if (prepared.has(turn.summary)) return renderStoredMarkdown(turn.summary, 'highlighted');
+      prepared.add(turn.summary); selectionTrace('response-prepare-start',{session:turn.sessionId,summary:turn.summary});
+      const html = renderStoredMarkdown(turn.summary, 'highlighted'); selectionTrace('response-prepare-end',{session:turn.sessionId,summary:turn.summary,html}); return html; })(),`,
   );
   patch(
     'webview/panel.ts',
