@@ -7382,8 +7382,16 @@ test(
           type: 'usage',
           usage: usageWith(renderPayload(), composerView({ ...COMPOSER, draft: '', onScreen: '' }, Date.now())),
         });
-        const text = failed ? 'keep this exact prompt\n  ' : 'x'.repeat(SUBMITTED_PROMPT_CHARS + 1);
+        // Short words keep browser layout fast. One unbroken word of this length takes seconds.
+        const text = failed
+          ? 'keep this exact prompt\n  '
+          : 'word '.repeat(Math.ceil((SUBMITTED_PROMPT_CHARS + 1) / 5)).slice(0, SUBMITTED_PROMPT_CHARS + 1);
         await page.locator('#prompt').fill(text);
+        assert.equal(
+          await page.evaluate(() => document.querySelector('.cskilllayer')?.textContent ?? ''),
+          '',
+          'a prompt without skills was laid out twice',
+        );
         await page.locator('#prompt').press('Enter');
         assert.equal(await page.locator('.cnotice').isVisible(), true);
         assert.ok((await page.locator('.cnotice').textContent())!.length > 0);

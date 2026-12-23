@@ -627,6 +627,8 @@ test.concurrent.each(['before-version', 'version-child', 'validation-child'])(
               : 'echo version-attempt >> "$ARC_TEST_LOG"\nexec ',
           ) + (phase === 'version-child' ? '\nfi\n' : ''),
       );
+      // Bash 3.2 holds the INT trap until a foreground child exits, and runs a pending TERM trap first.
+      // This child sends INT alone. The other phases also send TERM to check that the first signal is kept.
       const node = path.join(f.bin, 'node');
       fs.writeFileSync(
         node,
@@ -634,7 +636,7 @@ test.concurrent.each(['before-version', 'version-child', 'validation-child'])(
           .readFileSync(node, 'utf8')
           .replace(
             'exec ',
-            `if [[ "$1" = -e && "$2" = *'m=process.argv[1].match'* ]]; then\n  echo validation-attempt >> "$ARC_TEST_LOG"\n${phase === 'validation-child' ? '  kill -INT "$ARC_TEST_INSTALLER_PID"\n  kill -TERM "$ARC_TEST_INSTALLER_PID"\n' : ''}fi\nexec `,
+            `if [[ "$1" = -e && "$2" = *'m=process.argv[1].match'* ]]; then\n  echo validation-attempt >> "$ARC_TEST_LOG"\n${phase === 'validation-child' ? '  kill -INT "$ARC_TEST_INSTALLER_PID"\n' : ''}fi\nexec `,
           ),
       );
       const result = await f.run(

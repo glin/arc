@@ -644,11 +644,14 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       cursor = slash + entry.label.length;
       at = cursor;
     }
-    if (cursor < value.length) {
-      parts.push(h('span', { 'aria-hidden': 'true', key: `text-${cursor}` }, value.slice(cursor)));
-    }
-    if (value.endsWith('\n')) {
-      parts.push(h('span', { 'aria-hidden': 'true', key: 'trailing-line' }, '\u200b'));
+    // The layer's text only positions skill controls. A prompt without them needs no second layout of its text.
+    if (nextMarks.length) {
+      if (cursor < value.length) {
+        parts.push(h('span', { 'aria-hidden': 'true', key: `text-${cursor}` }, value.slice(cursor)));
+      }
+      if (value.endsWith('\n')) {
+        parts.push(h('span', { 'aria-hidden': 'true', key: 'trailing-line' }, '\u200b'));
+      }
     }
     skillValue = value;
     skillMarks = nextMarks;

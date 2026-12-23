@@ -262,7 +262,7 @@
   "extension/src/webview/composer.browser.test.ts": {
     "reason": "Prompt controls must preserve permissions, saved defaults, completion, history, delayed replies, keyboard access, and focus. The Remote Control item must open its link popover by press and drop its words only when the row would wrap. A returned send must keep its notice through a session switch and newer typing. Stop, Escape, and the live card must target the same reader compaction while Enter still sends the draft. The case uses native browser keys and a button press.",
     "cases": 86,
-    "matricesSha256": "def29b22f1a9e689051501347afcdc3e62108ca5a38034f1349998203d2bfcd7"
+    "matricesSha256": "fe503cc17c2f10c1d781791d86e2a4ab165f2c5ab038d45a88dab6dfaa22a691"
   },
   "extension/src/webview/queue-live.browser.test.ts": {
     "reason": "Queued and live prompts must preserve mounted browser input, focus, and submission actions.",
