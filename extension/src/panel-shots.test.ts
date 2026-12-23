@@ -268,10 +268,10 @@ test('demo samples keep dispatched costs and reader-started usage separate from 
   assert.deepEqual(review.cards[0].files, []);
   assert.deepEqual(review.cards[0].commits, []);
   const dollars = (payload: DemoPayload) => payload.stats[payload.showing].find((chip) => chip.metric === 'cost')!.dollars!;
-  const own = estimateCost({ requests: 4, input: 8_000, cacheWrite5m: 20_000, cacheWrite1h: 0, cacheRead: 64_000, output: 2_500, thinking: 0 }, 'claude-opus-5-5', null, 1_000_000)!;
+  const own = estimateCost({ requests: 4, input: 8_000, cacheWrite5m: 20_000, cacheWrite1h: 0, cacheRead: 64_000, output: 2_500, thinking: 0 }, 'claude-opus-5-6', null, 1_000_000)!;
   assert.ok(Math.abs(dollars(parent) - own - dollars(review)) < 1e-9);
   assert.equal(card.chips.find((chip) => chip.metric === 'cost')?.label, formatCost(own));
-  const readerOwn = estimateCost({ requests: 2, input: 4_000, cacheWrite5m: 0, cacheWrite1h: 9_000, cacheRead: 9_000, output: 1_500, thinking: 0 }, 'claude-opus-5-5', null, 1_000_000)!;
+  const readerOwn = estimateCost({ requests: 2, input: 4_000, cacheWrite5m: 0, cacheWrite1h: 9_000, cacheRead: 9_000, output: 1_500, thinking: 0 }, 'claude-opus-5-6', null, 1_000_000)!;
   assert.equal(dollars(continuation), readerOwn + demoSessionCostParts('arc-demo-continuation').filter((part) => part.compactionEstimate).reduce((sum, part) => sum + estimateCost(part.usage, part.model)!, 0));
   assert.deepEqual(DEMO_LABELS['arc-demo-continuation'], DEMO_LABELS['arc-demo-dispatch']);
   assert.notEqual(DEMO_LABELS['arc-demo-continuation'], DEMO_LABELS['arc-demo-dispatch']);
@@ -287,8 +287,8 @@ test('demo selections keep available setups, cache facts, and their own prompt t
     if (id === 'arc-cache-run' || id === 'arc-sol-read-state') assert.equal(payload.usage.composer.nextTurn, null);
     else assert.ok(payload.usage.composer.nextTurn, `No Next turn for ${id}`);
     assert.deepEqual(payload.usage.launcher.pinned.map((row) => [row.profile.agent, row.profile.model, row.profile.effort, row.profile.permissionMode, row.available]), [
-      ['claude', 'claude-opus-5-5', 'high', 'auto', true],
-      ['codex', 'gpt-6.1-sol', 'high', 'never', true],
+      ['claude', 'claude-opus-5-6', 'high', 'auto', true],
+      ['codex', 'gpt-6.2-sol', 'high', 'never', true],
     ]);
     assert.deepEqual(payload.usage.launcher.agents.map((agent) => agent.value), ['claude', 'codex']);
     const setup = payload.usage.launcher.primary?.profile;
@@ -304,7 +304,7 @@ test('demo selections keep available setups, cache facts, and their own prompt t
     assert.equal(compacted.cache, null);
   }
   const main = demoPayload('arc-read-state') as Payload;
-  assert.equal(main.usage.launcher.primary!.profile.model, 'claude-opus-5-5');
+  assert.equal(main.usage.launcher.primary!.profile.model, 'opus');
   assert.doesNotMatch(main.cards[0].summaryHtml, /<table>/);
   assert.deepEqual(DEMO_SESSION_IDS.filter((id) => id === 'arc-open-changes' || id === 'session-search'), []);
   const cost = demoPayload('delegated-cost') as Payload;
@@ -474,7 +474,7 @@ test('sample Project cost covers the sample sessions of the last 24 hours in eve
   }
 });
 
-test('README usage scene holds a 5h and a 7d limit for Claude and Codex', () => {
+test('README usage scene holds a 7d limit for Claude and Codex and the Fable limit for Claude', () => {
   const bar = (readmePayload('usage') as { usage: { bar: UsageBar } }).usage.bar;
   const groups = bar.groups.map((group) => ({ agent: group.label, limits: group.lines.map((line) => line.label) }));
   assert.deepEqual(missingUsageLimits(groups), []);
@@ -665,8 +665,8 @@ test('demo context replies cover both providers and preserve request identities 
   }
   for (const turns of Object.values(DEMO_TURNS)) {
     for (const turn of turns) {
-      if (turn.model === 'claude-opus-5-5') assert.equal(turn.contextWindow, 1_000_000);
-      if (turn.agent === 'codex') assert.equal(turn.contextWindow, 258_400);
+      if (turn.model === 'claude-opus-5-6') assert.equal(turn.contextWindow, 1_000_000);
+      if (turn.agent === 'codex') assert.equal(turn.contextWindow, turn.model === 'gpt-6.2-sol' ? 475_000 : 258_400);
     }
   }
   for (const session of DEMO_SESSION_IDS) {
@@ -724,16 +724,16 @@ test('default demo history keeps distinct turns and provider-scoped expiry evide
   for (const item of history) {
     assert.equal(item.contextRequest!.lifetime, '1h', 'the Claude request lost its recorded cache lifetime');
   }
-  assert.ok(DEMO_DEFAULT_EXPIRY.returns.every((item) => item.request.agent === 'claude' && item.request.model === 'claude-opus-5-5' && item.lifetime === '1h'));
+  assert.ok(DEMO_DEFAULT_EXPIRY.returns.every((item) => item.request.agent === 'claude' && item.request.model === 'claude-opus-5-6' && item.lifetime === '1h'));
   const codex = demoPayload('arc-codex-read-state') as typeof main;
   assert.ok(codex.stats['arc-codex-read-state'].find((chip) => chip.metric === 'cache-expiry')!.detail.includes('cache reuse'));
   assert.equal(main.cards[0].dispatched![0].sessionId, 'arc-demo-sketch');
   const child = demoPayload('arc-demo-sketch') as typeof main;
   assert.equal(child.sessions.find((row) => row.id === 'arc-demo-sketch')!.parent!.id, 'arc-read-state');
   assert.equal(child.cards[0].agent, 'Codex');
-  assert.equal(DEMO_TURNS['arc-demo-sketch'][0].model, 'gpt-6.1-sol');
+  assert.equal(DEMO_TURNS['arc-demo-sketch'][0].model, 'gpt-6.2-sol');
   assert.equal(DEMO_TURNS['arc-demo-sketch'][0].effort, 'high');
-  assert.ok(DEMO_TURNS['arc-read-state'][0].agents.some((agent) => agent.model === 'claude-sonnet-5-5'));
+  assert.ok(DEMO_TURNS['arc-read-state'][0].agents.some((agent) => agent.model === 'claude-sonnet-5-6'));
   assert.ok(child.cards[0].startedAt >= main.cards[0].startedAt);
   assert.ok(child.cards[0].endedAt <= main.cards[0].endedAt);
   const dollars = main.stats['arc-read-state'].find((chip) => chip.metric === 'cost')!.dollars!;

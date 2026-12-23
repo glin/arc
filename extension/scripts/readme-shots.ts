@@ -161,11 +161,11 @@ async function dialogCrop(page: Page, selector: string, file: string): Promise<v
   });
 }
 
-// Require the 5h and 7d usage limits for both agents named in the README alt text.
+// Require the 7d usage limit for both agents named in the README alt text, and Claude's Fable limit.
 export function missingUsageLimits(groups: { agent: string; limits: string[] }[]): string[] {
-  return ['Claude', 'Codex'].flatMap((agent) => {
+  return Object.entries({ Claude: ['7d', 'Fable'], Codex: ['7d'] }).flatMap(([agent, wanted]) => {
     const limits = groups.find((group) => group.agent === agent)?.limits ?? [];
-    return ['5h', '7d'].filter((limit) => !limits.includes(limit)).map((limit) => `${agent} ${limit}`);
+    return wanted.filter((limit) => !limits.includes(limit)).map((limit) => `${agent} ${limit}`);
   });
 }
 

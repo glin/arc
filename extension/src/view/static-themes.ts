@@ -19,7 +19,7 @@ export const DARK_MODERN_THEME = `:root{
 --vscode-editor-selectionBackground:#264f78;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#cca700;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#ea5c0055;
 --vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
---vscode-editor-font-family:Consolas,"Courier New",monospace;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
 }
 body{background:var(--vscode-editor-background);color:var(--vscode-foreground);}`;
 
@@ -44,13 +44,15 @@ export const LIGHT_MODERN_THEME = `:root{
 --vscode-editor-selectionBackground:#add6ff;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#bf8803;--vscode-charts-blue:#0063d3;--vscode-charts-orange:#ea5c0055;
 --vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
---vscode-editor-font-family:Consolas,"Courier New",monospace;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
 }
 body{background:var(--vscode-editor-background);color:var(--vscode-foreground);}`;
 
 // One Dark Pro Darker with its bordered look, layered over the Dark Modern table.
 // The bordered theme sets no widget or input border, so Arc draws its own grey #80808059 there.
 // The table names that grey so that the Dark Modern borders do not show through.
+// From textCodeBlock-background on, the theme sets no color. Those are the editor's dark defaults, which the Dark Modern
+// colors would hide.
 export const ONE_DARK_PRO_DARKER_COLORS: Readonly<Record<string, string>> = {
   descriptionForeground: '#abb2bf',
   'editor-background': '#23272e',
@@ -78,6 +80,15 @@ export const ONE_DARK_PRO_DARKER_COLORS: Readonly<Record<string, string>> = {
   'editorHoverWidget-border': '#181a1f',
   'editor-selectionBackground': '#67769660',
   'editor-findMatchHighlightBackground': '#ffffff22',
+  'list-focusBackground': '#323842',
+  'menu-foreground': '#abb2bf',
+  'textCodeBlock-background': '#0a0a0a66',
+  'button-hoverBackground': '#4d5565',
+  'dropdown-foreground': '#f0f0f0',
+  'editorWidget-border': '#cccccc33',
+  'input-placeholderForeground': '#cccccc80',
+  'charts-yellow': '#d19a66',
+  errorForeground: '#f48771',
 };
 
 export const ONE_DARK_PRO_DARKER_THEME = `${DARK_MODERN_THEME}

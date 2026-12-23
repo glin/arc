@@ -77,7 +77,7 @@ const readStateTurn: Turn = turn({
     'Keep finished sessions unread until I open them. Check switching views, and show the files and commits for this turn.',
   summary:
     'Finished sessions stay unread until you open their results. Switching views keeps that mark in place.\n\nOpening one result clears only its own mark. The regression test checks both paths.',
-  model: 'gpt-6-astra',
+  model: 'gpt-6.3-astra',
   outputRate: { output: 7_200, milliseconds: 288_000 },
   effort: 'high',
   files: [],
@@ -110,13 +110,13 @@ const readStateTurn: Turn = turn({
       id: 'sol-implementation',
       childSessionId: 'arc-sol-read-state',
       description: 'Preserve unread state across views',
-      model: 'gpt-6-sol',
+      model: 'gpt-6.2-sol',
       outputRate: { output: 4_200, milliseconds: 168_000 },
-      outputRateModel: 'gpt-6-sol',
+      outputRateModel: 'gpt-6.2-sol',
       effort: 'medium',
       spend: [
         {
-          model: 'gpt-6-sol',
+          model: 'gpt-6.2-sol',
           usage: {
             requests: 18,
             input: 128_000,
@@ -291,7 +291,7 @@ const changesTurn: Turn = turn({
   endedAt: start - 19 * 60_000,
   prompt: 'Let me open a changed file or the full turn diff from the review card. Cover restored session tabs.',
   summary: 'File names and Open the changes remain available after restoring a session tab.',
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   outputRate: { output: 14_000, milliseconds: 140_000 },
   outputRateBasis: 'request',
   files: [
@@ -316,12 +316,12 @@ const changesTurn: Turn = turn({
     subagent({
       id: 'changes-check',
       description: 'Check file and diff navigation',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       outputRate: { output: 4_200, milliseconds: 60_000 },
-      outputRateModel: 'claude-sonnet-5-5',
+      outputRateModel: 'claude-sonnet-5-6',
       spend: [
         {
-          model: 'claude-sonnet-5-5',
+          model: 'claude-sonnet-5-6',
           usage: {
             requests: 24,
             input: 22_000,
@@ -368,8 +368,8 @@ const commentTurn: Turn = {
 ${changesTurn.summary}`,
 };
 
-const NEXT_TURN_MODEL = 'claude-fable-5-1';
-const SCENE_MODEL = 'claude-opus-5-5';
+const NEXT_TURN_MODEL = 'claude-fable-5-2';
+const SCENE_MODEL = 'claude-opus-5-6';
 const nextTurn: Turn = {
   ...changesTurn,
   model: NEXT_TURN_MODEL,
@@ -537,16 +537,16 @@ const cacheTurn: Turn = turn({
   prompt: 'Find why this long Arc test run spent so much on input. Show cache writes and reads.',
   summary:
     'This run recorded repeated cache writes with little reuse. The cost detail shows how much went to cache writes.',
-  model: 'gpt-6.1-sol',
+  model: 'gpt-6.2-sol',
   outputRate: { output: 12_000, milliseconds: 480_000 },
   provider: 'openai',
   effort: 'medium',
   usage: { ...cacheUsage, byContextBand: { short: { ...cacheUsage } } },
   usageParts: [
     {
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       provider: 'openai',
-      contextWindow: 258_400,
+      contextWindow: 475_000,
       contextBand: 'short',
       inferenceClass: null,
       serviceTier: null,
@@ -554,7 +554,7 @@ const cacheTurn: Turn = turn({
     },
   ],
   contextTokens: 130_000,
-  contextWindow: 258_400,
+  contextWindow: 475_000,
   toolUses: 7,
   toolCounts: { edits: 0, reads: 3, searches: 1, commands: 3, agents: 0, coordination: 0, web: 0, other: 0 },
 });
@@ -597,7 +597,7 @@ function spendBucket(
 ) {
   const last = SPEND_NOW - (daysBack * 24 + 1) * 3_600_000;
   const provider = agent === 'codex' ? 'openai' : null;
-  const model = agent === 'codex' ? 'gpt-6-astra' : 'claude-opus-5-5';
+  const model = agent === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-6';
   const bucket: ProjectUsageBucket = {
     localDate: spendDate(daysBack),
     agent,
@@ -647,7 +647,7 @@ const README_PROJECT_SPEND = {
         spendBucket('claude', 17, { input: 2_400_000, cacheRead: 240_000_000, output: 700_000 }, 600),
       ]),
       spendFile('codex', [
-        spendBucket('codex', 0, { input: 540_000, cacheRead: 17_500_000, output: 72_000 }, 120),
+        spendBucket('codex', 0, { input: 900_000, cacheRead: 30_000_000, output: 160_000 }, 200),
         spendBucket('codex', 2, { input: 400_000, cacheRead: 13_000_000, output: 50_000 }, 90),
         spendBucket('codex', 12, { input: 1_000_000, cacheRead: 33_000_000, output: 120_000 }, 230),
       ]),
@@ -659,28 +659,29 @@ const README_PROJECT_SPEND = {
   indexingStatus: null,
 };
 
-// Each agent has a usage reading from one minute before capture.
+// Each agent has a usage reading from one minute before capture. Claude Ultra and Codex Pro accounts report no 5-hour limit.
 const README_USAGE: AgentUsage[] = [
   {
     agent: 'claude',
     plan: 'max',
+    profileTier: 'default_claude_max_20x',
     spend: null,
     checkedAt: CAPTURE_TIME - 60_000,
     windows: [
-      {
-        window: 'session',
-        group: 'session',
-        scope: '',
-        utilization: 0.34,
-        resetsAtSeconds: CAPTURE_TIME / 1000 + 9_600,
-        status: '',
-        readAt: CAPTURE_TIME - 60_000,
-      },
       {
         window: 'weekly_all',
         group: 'weekly',
         scope: '',
         utilization: 0.21,
+        resetsAtSeconds: CAPTURE_TIME / 1000 + 280_000,
+        status: '',
+        readAt: CAPTURE_TIME - 60_000,
+      },
+      {
+        window: 'weekly_scoped',
+        group: 'weekly',
+        scope: 'Fable',
+        utilization: 0.12,
         resetsAtSeconds: CAPTURE_TIME / 1000 + 280_000,
         status: '',
         readAt: CAPTURE_TIME - 60_000,
@@ -693,15 +694,6 @@ const README_USAGE: AgentUsage[] = [
     spend: null,
     checkedAt: CAPTURE_TIME - 60_000,
     windows: [
-      {
-        window: 'five_hour',
-        group: 'session',
-        scope: '',
-        utilization: 0.52,
-        resetsAtSeconds: CAPTURE_TIME / 1000 + 6_300,
-        status: '',
-        readAt: CAPTURE_TIME - 60_000,
-      },
       {
         window: 'seven_day',
         group: 'weekly',
@@ -810,7 +802,7 @@ const demoCodexWaits: UsageWaits = {
     cacheWrite1h: 0,
     cacheWrite5m: 0,
     cacheRead: 1_000_000,
-    output: 8_000,
+    output: 16_000,
     thinking: 0,
   },
 };
@@ -954,12 +946,12 @@ Regression tests cover both behaviors.`,
 const demoReadStateTurn: Turn = {
   ...demoCodexReadStateTurn,
   agent: 'claude',
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   outputRate: { output: 6_000, milliseconds: 60_000 },
   outputRateBasis: 'request',
   contextWindow: 1_000_000,
   usageParts: [
-    demoUsagePart('claude-opus-5-5', 1_000_000, readStateTurn.usage, {
+    demoUsagePart('claude-opus-5-6', 1_000_000, readStateTurn.usage, {
       tools: demoTools(readStateTurn.usage, {
         'file read': 3,
         'test or build': 3,
@@ -980,7 +972,7 @@ const demoReadStateTurn: Turn = {
   },
   agents: [
     ...demoCodexReadStateTurn.agents.map((agent) => {
-      const model = agent.id === 'luna-tests' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
+      const model = agent.id === 'luna-tests' ? 'claude-haiku-5-5' : 'claude-sonnet-5-6';
       const kinds: Record<string, number> =
         agent.id === 'luna-tests'
           ? { 'test or build': 4, 'file read': 3 }
@@ -1011,16 +1003,16 @@ const demoReadStateTurn: Turn = {
     subagent({
       id: 'unread-history',
       description: 'Find earlier unread fixes',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       outputRate: { output: 3_000, milliseconds: 30_000 },
-      outputRateModel: 'claude-opus-5-5',
+      outputRateModel: 'claude-opus-5-6',
       effort: 'medium',
       spend: [
         {
-          model: 'claude-opus-5-5',
+          model: 'claude-opus-5-6',
           usage: demoHistoryUsage,
           usageParts: [
-            demoUsagePart('claude-opus-5-5', 1_000_000, demoHistoryUsage, {
+            demoUsagePart('claude-opus-5-6', 1_000_000, demoHistoryUsage, {
               tools: demoTools(demoHistoryUsage, { search: 3, git: 2 }),
             }),
           ],
@@ -1046,7 +1038,7 @@ const demoReadStateTurn: Turn = {
     {
       ordinal: 24,
       name: 'Bash',
-      detail: 'codex exec --json --model gpt-6.1-sol -c model_reasoning_effort=high "Review the read-state change"',
+      detail: 'codex exec --json --model gpt-6.2-sol -c model_reasoning_effort=high "Review the read-state change"',
       at: start + 12.6 * 60_000,
       status: 'done',
     },
@@ -1103,13 +1095,13 @@ export const DEMO_TURNS: Record<string, Turn[]> = {
 
 See [the read-state test](extension/src/webview/read-state.test.ts).
 \`\`\``,
-      model: 'gpt-6-astra',
+      model: 'gpt-6.3-astra',
       effort: 'high',
       contextTokens: 30_000,
       contextWindow: 258_400,
       contextRequest: {
         at: start - 28 * 60_000,
-        lifetime: cacheLifetimeFor('gpt-6-astra', null),
+        lifetime: cacheLifetimeFor('gpt-6.3-astra', null),
         inferenceClass: null,
         serviceTier: null,
         readBack: false,
@@ -1134,13 +1126,13 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
   return session.responses.some((response) => unread.has(response.id));
 }
 \`\`\``,
-      model: 'gpt-6-astra',
+      model: 'gpt-6.3-astra',
       effort: 'high',
       contextTokens: 18_000,
       contextWindow: 258_400,
       contextRequest: {
         at: start - 58 * 60_000,
-        lifetime: cacheLifetimeFor('gpt-6-astra', null),
+        lifetime: cacheLifetimeFor('gpt-6.3-astra', null),
         inferenceClass: null,
         serviceTier: null,
         readBack: false,
@@ -1158,12 +1150,12 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       startedAt: CAPTURE_TIME - 3 * 60_000,
       endedAt: CAPTURE_TIME,
       finished: false,
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       effort: 'high',
       prompt: 'Check the repeated cache writes against the current model.',
       summary: 'The recorded run has repeated cache writes with little reuse. Checking the current request settings.',
-      contextTokens: 130_000,
-      contextWindow: 258_400,
+      contextTokens: 240_000,
+      contextWindow: 475_000,
       toolUses: 1,
       toolCounts: { ...turn().toolCounts, commands: 1 },
       steps: [
@@ -1218,7 +1210,7 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       finished: false,
       prompt: 'Preserve the unread mark when the reader changes views.',
       summary: 'The unread mark stays with the session until the reader opens its result.',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       effort: 'high',
       contextTokens: 22_000,
       contextWindow: 200_000,
@@ -1242,7 +1234,7 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       endedAt: CAPTURE_TIME - 4 * 60_000,
       prompt: 'Show main-agent and subagent costs separately. Check file navigation after restoring a session tab.',
       summary: `The session cost separates main-agent usage from delegated usage.\n\n${changesTurn.summary}`,
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'high',
       contextTokens: 162_000,
       contextWindow: 1_000_000,
@@ -1269,13 +1261,13 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
         subagent({
           id: 'restored-tab-check',
           description: 'Check file actions in restored tabs',
-          model: 'claude-sonnet-5-5',
+          model: 'claude-sonnet-5-6',
           outputRate: { output: 4_000, milliseconds: 80_000 },
-          outputRateModel: 'claude-sonnet-5-5',
+          outputRateModel: 'claude-sonnet-5-6',
           effort: 'high',
           spend: [
             {
-              model: 'claude-sonnet-5-5',
+              model: 'claude-sonnet-5-6',
               contextWindow: 200_000,
               usage: {
                 requests: 24,
@@ -1327,13 +1319,13 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
         'Review the read-state changes and regression tests. Report any correctness issue without changing files.',
       summary:
         'The changes preserve unread marks across view switches. The regression tests cover both sessions and keep opening one result separate from the other.\n\nNo correctness issue found.',
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       effort: 'high',
       contextTokens: 16_000,
-      contextWindow: 258_400,
+      contextWindow: 475_000,
       usage: demoSketchUsage,
       usageParts: [
-        demoUsagePart('gpt-6.1-sol', 258_400, demoSketchUsage, {
+        demoUsagePart('gpt-6.2-sol', 475_000, demoSketchUsage, {
           tools: demoTools(demoSketchUsage, { 'file read': 5, search: 2 }),
         }),
       ],
@@ -1354,7 +1346,7 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       prompt: 'Ask Codex to review the web demo. Report any behavior that needs a follow-up.',
       summary:
         'Codex found one read-state issue. Marking a response unread leaves its session outside the Unread filter.\n\nRead [Check the demo read state](arc-session:arc-demo-review) for the finding. A fresh session can check that small follow-up.',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'high',
       usage: { ...emptyUsage(), requests: 4, input: 8_000, cacheWrite5m: 20_000, cacheRead: 64_000, output: 2_500 },
       contextTokens: 36_000,
@@ -1366,7 +1358,7 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
         {
           ordinal: 2,
           name: 'Bash',
-          detail: 'codex exec --model gpt-6-sol -c model_reasoning_effort=xhigh "Review the web demo"',
+          detail: 'codex exec --model gpt-6.2-sol -c model_reasoning_effort=xhigh "Review the web demo"',
           at: start - 16 * 60_000,
           status: 'done',
         },
@@ -1388,11 +1380,11 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       prompt: 'Review the web demo without changing files. Check response read marks and the Unread filter.',
       summary:
         'Marking a response unread does not return its session to the Unread filter.\n\nOpen a response, mark it unread, then select Unread. Its session stays outside the filtered list. Check that both read states change together.',
-      model: 'gpt-6-sol',
+      model: 'gpt-6.2-sol',
       effort: 'xhigh',
       usage: { ...emptyUsage(), requests: 7, input: 6_000, cacheRead: 90_000, output: 4_000 },
       contextTokens: 28_000,
-      contextWindow: 258_400,
+      contextWindow: 475_000,
       toolUses: 3,
       toolCounts: { ...turn().toolCounts, reads: 2, commands: 1 },
       steps: [
@@ -1443,7 +1435,7 @@ cd extension
 # Keep the screenshots for the review.
 ARC_DEMO_SHOTS="$HOME/demo-shots" node test.mjs browser src/web-demo.browser.test.ts
 \`\`\``,
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'high',
       usage: { ...emptyUsage(), requests: 2, input: 4_000, cacheWrite1h: 9_000, cacheRead: 9_000, output: 1_500 },
       contextTokens: 15_000,
@@ -1476,7 +1468,7 @@ DEMO_TURNS['arc-codex-read-state'] = DEMO_TURNS['arc-read-state'].map((item, ind
     ...(index === 0
       ? {
           usageParts: [
-            demoUsagePart('gpt-6-astra', 258_400, source.usage, {
+            demoUsagePart('gpt-6.3-astra', 258_400, source.usage, {
               tools: demoTools(source.usage, { 'test or build': 2, 'file edit': 1 }, { wait: demoCodexWaits.usage }),
               waits: demoCodexWaits,
             }),
@@ -1501,7 +1493,7 @@ DEMO_TURNS['arc-read-state'] = DEMO_TURNS['arc-read-state'].map((item, index) =>
     : {
         ...item,
         agent: 'claude',
-        model: 'claude-opus-5-5',
+        model: 'claude-opus-5-6',
         outputRate: { output: item.usage.output, milliseconds: item.usage.output * 10 },
         outputRateBasis: 'request',
         contextWindow: 1_000_000,
@@ -1614,7 +1606,7 @@ const historyCarry: CacheExpiryCarry = {
   visibleTurnId: null,
   timestamp: start + 5.5 * 60_000,
   lifetime: '5m',
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   provider: null,
   serviceTier: null,
   inferenceClass: null,
@@ -1724,8 +1716,8 @@ Object.assign(DEMO_DEFAULT_EXPIRY, {
 });
 
 const DEMO_PINNED_SETUPS: PinnedSetup[] = [
-  { id: 'claude-opus-high', agent: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionMode: 'auto' },
-  { id: 'codex-sol-high', agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', permissionMode: 'never' },
+  { id: 'claude-opus-high', agent: 'claude', model: 'claude-opus-5-6', effort: 'high', permissionMode: 'auto' },
+  { id: 'codex-sol-high', agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', permissionMode: 'never' },
 ];
 
 // Complete invented sources and unfinished sources share the production cost projection.
@@ -2278,7 +2270,10 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     scene === 'review' ? new Map([['arc-read-state', 1]]) : new Map(),
   );
   const catalogModel = (agent: 'claude' | 'codex', value: string) => {
-    const entry = DEMO_MODELS[agent].find((model) => model.value === value);
+    // The catalog lists a current Claude model under its short name and an older one under its full ID.
+    const entry = DEMO_MODELS[agent].find(
+      (model) => model.value !== 'default' && (model.value === value || model.resolvedModel === value),
+    );
     if (!entry) throw new Error(`Demo model catalog has no ${value}.`);
     return entry;
   };
@@ -2290,8 +2285,8 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     efforts: [{ value: 'high', label: 'High', description: '' }],
   };
   const codexModel = {
-    value: selected === cacheTurn ? 'gpt-6.1-sol' : 'gpt-6-astra',
-    label: catalogModel('codex', selected === cacheTurn ? 'gpt-6.1-sol' : 'gpt-6-astra').label,
+    value: selected === cacheTurn ? 'gpt-6.2-sol' : 'gpt-6.3-astra',
+    label: catalogModel('codex', selected === cacheTurn ? 'gpt-6.2-sol' : 'gpt-6.3-astra').label,
     description: '',
     efforts: [{ value: 'high', label: 'High', description: '' }],
   };

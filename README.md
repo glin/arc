@@ -65,7 +65,7 @@ Full file diffs for Claude need the optional [Claude hooks](#claude-hooks).
 
 Every turn shows its estimated cost. Open it to see the main agent and delegated work separately, each with its cost, models and cache reuse.
 
-<a href="docs/images/readme-cost.webp"><img src="docs/images/readme-cost.webp" alt="Cost details with a cache expiry warning, a split bar of main agent and delegated cost, and Main agent and Delegated sections for Opus 5.5 and a Sonnet 5.5 subagent" width="520"></a>
+<a href="docs/images/readme-cost.webp"><img src="docs/images/readme-cost.webp" alt="Cost details with a cache expiry warning, a split bar of main agent and delegated cost, and Main agent and Delegated sections for Opus 5.6 and a Sonnet 5.6 subagent" width="520"></a>
 
 Above the prompt box, Arc shows the next turn's starting price with a warm or cold cache, and the remaining cache time.
 
@@ -81,7 +81,7 @@ Arc warns when a session reuses little of its cache.
 
 Project cost shows Claude and Codex totals for 24 hours, 7 days, and 30 days. The usage bar shows each agent's plan limits and reset times.
 
-<a href="docs/images/readme-project-cost.webp"><img src="docs/images/readme-project-cost.webp" alt="Project cost with three periods and estimated totals for Claude, Codex, and both agents" width="340"></a> <a href="docs/images/readme-usage.webp"><img src="docs/images/readme-usage.webp" alt="Usage bar with Claude and Codex limits, open to each agent's plan, 5h and 7d use, and reset times" width="297"></a>
+<a href="docs/images/readme-project-cost.webp"><img src="docs/images/readme-project-cost.webp" alt="Project cost with three periods and estimated totals for Claude, Codex, and both agents" width="340"></a> <a href="docs/images/readme-usage.webp"><img src="docs/images/readme-usage.webp" alt="Usage bar with Claude and Codex limits, open to each agent's plan, 7d use, reset times, and Claude's Fable limit" width="290"></a>
 
 Costs are estimates from published list prices for Claude and GPT models, direct or on Amazon Bedrock. They are not a subscription bill. [`arc cost`](docs/cli.md#read-a-cost-report) gives the same estimates from saved transcripts.
 

@@ -12,13 +12,13 @@ export interface MockTheme {
   table: string;
 }
 
-/* Overrides selected colours while retaining every other value from the base table. */
+/* Overrides selected colours while retaining every other value from the base table. A colour the
+   base table leaves unset joins it. */
 function derive(base: string, overrides: Readonly<Record<string, string>>): string {
   let table = base;
   for (const [name, value] of Object.entries(overrides)) {
     const at = new RegExp(`(--vscode-${name}:)[^;]+;`);
-    if (!at.test(table)) { throw new Error(`the base table has no --vscode-${name} to override`); }
-    table = table.replace(at, `$1${value};`);
+    table = at.test(table) ? table.replace(at, `$1${value};`) : table.replace(':root{', `:root{--vscode-${name}:${value};`);
   }
   return table;
 }
