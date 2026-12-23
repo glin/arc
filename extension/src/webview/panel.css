@@ -2608,6 +2608,11 @@ button.sha:focus-visible {
   text-decoration: none;
   cursor: pointer;
 }
+.summary a strong,
+.headline a strong,
+.summary .visualization-link strong {
+  color: inherit;
+}
 .summary a:hover,
 .headline a:hover {
   text-decoration: underline;
