@@ -517,6 +517,7 @@ import {
   linesOf,
   outcomeOf,
   instrumentStartup,
+  discoveryCompleteMs,
   pollStartup,
   liveDirectories,
   compressedPending,
@@ -582,7 +583,7 @@ import {
   type FixtureShape,
 } from '../scripts/panel-startup-measure/generate';
 import { zstdFrames } from './compressedrollouts';
-import { DispatchReceipts } from './dispatchreceipts';
+import { DispatchReceipts, type DispatchLaunchKey, type DispatchRelationshipStep } from './dispatchreceipts';
 import {
   appendDispatchTurn,
   DISCOVERY_CAUSE_MEASURES,
@@ -1258,9 +1259,19 @@ test('isolated startup observes accepted browser content without replacing start
   const host = fs.readFileSync(path.join(tree, 'extension/src/panelhost.ts'), 'utf8');
   const browser = fs.readFileSync(path.join(tree, 'extension/src/webview/panel.ts'), 'utf8');
   assert.match(host, /accepted: this.readyHosts.has\(host\) && msg.generation === this.refreshGeneration/);
+  assert.match(
+    host,
+    /if \(!this.claudeChildrenDiscovered\)\s+this.diagnostics.log\('measurementDiscovery', \{ hostMs: performance.now\(\) \}\);\s+this.claudeChildrenDiscovered = true;/,
+  );
   assert.match(browser, /measurementObservation:/);
   assert.match(browser, /if \(stamp.complete\) send\('completeRender'\)/);
   assert.match(browser, /item.key === article\?\.dataset.key/);
+  const hostFile = path.join(tree, 'extension/src/panelhost.ts');
+  const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
+  fs.writeFileSync(hostFile, source.replace('this.claudeChildrenDiscovered = true;', ''));
+  fs.copyFileSync(path.join(__dirname, 'webview/panel.ts'), path.join(tree, 'extension/src/webview/panel.ts'));
+  instrumentStartup(tree);
+  assert.doesNotMatch(fs.readFileSync(hostFile, 'utf8'), /measurementDiscovery/);
 });
 
 test('isolated startup pins source provenance before a moving reference builds', async () => {
@@ -2462,6 +2473,12 @@ test('a generated fixture with launches of other repositories bounds the launche
     status: 0,
     bounds: { receiptLaunchesSkippedByScope: { floor: 2 }, ...limits },
   });
+  fs.writeFileSync(manifest, JSON.stringify({ generated: { expected: { foreignLaunches: 4, hostedLaunches: 2 } } }));
+  assert.deepEqual(await compare('hosted short', [5, 6], 6), {
+    status: 1,
+    bounds: { receiptLaunchesSkippedByScope: { floor: 6 }, ...limits },
+  });
+  assert.equal((await compare('hosted held', [6, 6], 6)).status, 0);
 });
 
 test('a comparison that proves its scale leaves a run below a floor of the manifest incomplete', async () => {
@@ -2990,7 +3007,8 @@ test('a warm-up waits for the key index, and only a candidate fails without it',
   const launchedAt = 1_000_000;
   let clock = launchedAt;
   const options = {
-    deadline: launchedAt + KEY_INDEX_WAIT_MS,
+    launchedAt,
+    ...readOptions(['--fixture', 'f', '--warm-cap-minutes', '60']),
     now: () => clock,
     wait: async (ms: number) => {
       clock += ms;
@@ -3008,6 +3026,22 @@ test('a warm-up waits for the key index, and only a candidate fails without it',
   // A baseline older than the key index never writes it, and still runs.
   clock = launchedAt;
   assert.equal(await awaitKeyIndex({ ...options, written: () => false, required: false }), null);
+  assert.equal(clock - launchedAt, KEY_INDEX_WAIT_MS);
+  const hold = readOptions(['--fixture', 'f', '--warm-until', 'compressedPending=0', '--warm-cap-minutes', '60']);
+  clock = launchedAt;
+  assert.equal(await awaitKeyIndex({ ...options, ...hold, written: writtenAfter(30 * 60_000), required: true }), null);
+  assert.equal(clock - launchedAt, 30 * 60_000);
+  clock = launchedAt;
+  assert.equal(
+    await awaitKeyIndex({ ...options, ...hold, written: () => false, required: true }),
+    'The warm-up wrote no key index of the launches of other repositories within 60 min of its launch.',
+  );
+  assert.equal(clock - launchedAt, 60 * 60_000);
+  clock = launchedAt;
+  assert.equal(
+    await awaitKeyIndex({ ...options, ...hold, warmCapMinutes: 8, written: () => false, required: false }),
+    null,
+  );
   assert.equal(clock - launchedAt, KEY_INDEX_WAIT_MS);
   assert.equal(readOptions(['--fixture', 'f', '--require-key-index']).requireKeyIndex, true);
   assert.equal(readOptions(['--fixture', 'f']).requireKeyIndex, false);
@@ -3478,6 +3512,68 @@ test('the receipt scan counters reach the report as count rows and an older base
   const warm = compareResults([runnerResult()], [{ ...runnerResult(), warmUp: { completeRenderMs: 41_000 } }]);
   const row = warm.find((measure) => measure.name === 'warmUpCompleteRenderMs');
   assert.deepEqual([row?.kind, row?.baseline, row?.candidate, row?.reportOnly], ['time', null, 41_000, true]);
+});
+
+test('dispatch discovery reports both starts and keeps warm-up counters with their own launch', () => {
+  const discovery = {
+    receiptScanOpens: 2,
+    receiptScanOpensNewWorker: 1,
+    receiptScanTurns: 81,
+    receiptPassEnds: 3,
+    receiptChecks: 731,
+    receiptLaunchesRead: 12,
+    receiptLaunchesRejectedAtRequester: 6,
+    receiptScanReuses: 0,
+    continuations: 5,
+    passMs: 419,
+  };
+  const work = { 'workerEnd:close:none': 2, 'workerKept:idle:discovery': 4 };
+  const snapshot = holdReading({ counters: { discovery, work } }, () => ({}));
+  const measured = soakMeasures({
+    counters: { discovery: { receiptPassEnds: 7 }, work: { 'workerEnd:close:none': 0 } },
+  });
+  assert.equal(Object.hasOwn(measured, 'workerKept:idle:discovery'), false);
+  assert.equal(Object.hasOwn(soakMeasures({ counters: { discovery: {} } }), 'receiptPassEnds'), false);
+  const earlier = [{ event: 'startup', milestone: 'completeRender', elapsedMs: 400 }];
+  const withoutHold = {
+    ...runnerResult(measured),
+    discoveryCompleteMs: discoveryCompleteMs([...earlier, { event: 'measurementDiscovery', hostMs: 1320 }]),
+  };
+  const older = { ...runnerResult(), warmUp: { discoveryCompleteMs: discoveryCompleteMs(earlier) } };
+  assert.equal(
+    [...measuresOf(withoutHold).keys()].some((name) => name.startsWith('warmUp:')),
+    false,
+  );
+  const held = {
+    ...withoutHold,
+    warmUp: {
+      discoveryCompleteMs: discoveryCompleteMs([
+        ...earlier,
+        { event: 'measurementDiscovery', hostMs: 8840 },
+        { event: 'measurementDiscovery', hostMs: 9620 },
+      ]),
+      hold: { snapshot },
+    },
+  };
+  const report = compareResults([older], [held]);
+  const rows = new Map(report.map((row) => [row.name, row]));
+  const expected = {
+    ...Object.fromEntries(Object.entries({ ...discovery, ...work }).map(([name, value]) => [`warmUp:${name}`, value])),
+    receiptPassEnds: 7,
+    'workerEnd:close:none': 0,
+    warmUpDiscoveryCompleteMs: 8840,
+    discoveryCompleteMs: 1320,
+  };
+  for (const [name, candidate] of Object.entries(expected)) {
+    const row = rows.get(name);
+    const kind = name.endsWith('Ms') ? 'time' : 'count';
+    assert.deepEqual(
+      [row?.kind, row?.baseline, row?.candidate, row?.bound, row?.reportOnly, row?.regressed],
+      [kind, null, candidate, null, true, false],
+      name,
+    );
+  }
+  assert.match(markdownTable(report, 'baseline', 'candidate'), /\| warmUpDiscoveryCompleteMs \| not reported \|/);
 });
 
 test('the counters that name why walks and passes ran reach the measures as report-only rows', () => {
@@ -5479,16 +5575,280 @@ test('the owner shape file passes the shape check, and each new shape value take
     compressedRequests: 60,
     claudeRequests: 24,
     compressedOtherBytes: { p50: 2000, p90: 8000, max: 32_000 },
+    receiptsCodex: 40,
+    receiptsClaude: 251,
+    unlinkedLaunches: 2709,
+    foreignLaunches: 6200,
+    foreignMainLaunches: 5400,
+    hostedLaunches: 800,
+    launchCodexPercent: 83,
+    launchAgeDays: { p50: 23, p90: 47, max: 53 },
+    launchRecords: {
+      accepted: 99.6,
+      'source-candidate': 90,
+      startup: 85,
+      'source-baseline': 80,
+      'source-baseline-witness': 80,
+      background: 5,
+      'startup-refused': 4.5,
+    },
   });
   const flagged = readShape([
     ...['--shape', file, '--compressed-requests', '2', '--claude-requests', '3'],
     ...['--compressed-other-bytes', '10,20,30'],
+    ...['--unlinked-launches', '11', '--foreign-main-launches', '329', '--hosted-launches', '9'],
+    ...[
+      '--launch-codex-percent',
+      '70',
+      '--launch-age-days',
+      '4,8,10',
+      '--launch-records',
+      '{"accepted":100,"startup":50}',
+    ],
   ]);
   assert.deepEqual(
     [flagged.compressedRequests, flagged.claudeRequests, flagged.compressedOtherBytes],
     [2, 3, { p50: 10, p90: 20, max: 30 }],
   );
+  assert.deepEqual(
+    [flagged.unlinkedLaunches, flagged.foreignMainLaunches, flagged.hostedLaunches, flagged.launchCodexPercent],
+    [11, 329, 9, 70],
+  );
+  assert.deepEqual(flagged.launchAgeDays, { p50: 4, p90: 8, max: 10 });
+  assert.deepEqual(flagged.launchRecords, { accepted: 100, startup: 50 });
 });
+
+const DISPATCH_SHAPE: FixtureShape = {
+  ...GENERATED_SHAPE,
+  foreignLaunches: 26,
+  foreignRepositories: 3,
+  foreignMainLaunches: 19,
+  hostedLaunches: 5,
+  unlinkedLaunches: 16,
+  launchCodexPercent: 80,
+  launchAgeDays: { p50: 23, p90: 47, max: 53 },
+  launchRecords: {
+    accepted: 98,
+    'source-candidate': 88,
+    startup: 80,
+    'source-baseline': 76,
+    'source-baseline-witness': 76,
+    background: 8,
+    'startup-refused': 8,
+  },
+};
+
+test('a dispatch shape refuses shares that its launches cannot hold', () => {
+  const records = DISPATCH_SHAPE.launchRecords!;
+  for (const [values, message] of [
+    [{ foreignMainLaunches: 27 }, /foreignMainLaunches cannot exceed foreignLaunches/],
+    [{ foreignMainLaunches: 25 }, /give each foreign repository at least one launch/],
+    [{ unlinkedLaunches: -1 }, /unlinkedLaunches takes a whole number/],
+    [{ hostedLaunches: 2.5 }, /hostedLaunches takes a whole number/],
+    [{ launchCodexPercent: 101 }, /launchCodexPercent takes a percentage/],
+    [{ launchCodexPercent: 100 }, /leave enough launches for each linked provider/],
+    [{ compressedWorkspace: 0 }, /Unlinked Codex launches need a compressed workspace rollout/],
+    [{ launchAgeDays: { p50: 10, p90: 5, max: 30 } }, /launchAgeDays takes p50, p90 and max/],
+    [{ launchRecords: [] }, /launchRecords takes an object/],
+    [{ launchRecords: { refused: 10 } }, /Unknown launch record kind refused/],
+    [{ launchRecords: { ...records, accepted: -0.1 } }, /launchRecords.accepted takes a percentage/],
+    [{ launchRecords: { ...records, accepted: 14 } }, /Hosted launches need accepted records/],
+    [{ launchRecords: { ...records, startup: 2 } }, /Linked launches need accepted and startup records/],
+    [{ launchRecords: { ...records, 'source-baseline-witness': 74 } }, /must give the same count/],
+    [{ launchRecords: { ...records, 'source-candidate': 92 } }, /source-candidate needs more than the 45/],
+    [
+      {
+        launchRecords: { ...records, 'source-baseline': 92, 'source-baseline-witness': 92 },
+      },
+      /source-baseline needs more than the 45/,
+    ],
+    [{ launchRecords: { ...records, background: 20 } }, /background needs more than the 9/],
+    [{ launchRecords: { ...records, 'startup-refused': 88 } }, /startup-refused needs more than the 42/],
+    [{ launchRecords: { ...records, startup: 84 } }, /startup needs more than the 41/],
+  ] as const)
+    assert.throws(() => checkShape({ ...DISPATCH_SHAPE, ...values }), message);
+});
+
+test.skipIf(!rolloutCompression.zstdCompressSync)(
+  'the dispatch store publishes each binding and intent and skips only out-of-scope launches after indexing',
+  async () => {
+    const shape = DISPATCH_SHAPE;
+    const temporary = tempDir('generated-dispatch-store');
+    const options = { shape, seed: 7, clock: GENERATED_CLOCK };
+    const first = await generateFixture({ ...options, output: path.join(temporary, 'first') });
+    const second = await generateFixture({ ...options, output: path.join(temporary, 'longer-root') });
+    assert.equal(second.identity, first.identity, 'The two dispatch stores have different identities.');
+    const plan = planFixture(first.root, shape, 7, Date.parse(GENERATED_CLOCK));
+    const home = path.join(temporary, 'copy');
+    const receipts = new DispatchReceipts(home);
+    seedMeasurementStore(plan.store, home);
+    const entries = fs.readdirSync(receipts.root, { withFileTypes: true });
+    const ids = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    assert.equal(ids.length, 50);
+    const counts = {
+      accepted: 49,
+      'source-candidate': 44,
+      startup: 40,
+      'source-baseline': 38,
+      'source-baseline-witness': 38,
+      background: 4,
+      'startup-refused': 4,
+    };
+    const names: string[] = [];
+    for (const kind of Object.keys(counts) as Array<keyof typeof counts>) {
+      const holders = ids.filter((id) => fs.existsSync(path.join(receipts.root, id, `${kind}.json`)));
+      assert.equal(holders.length, counts[kind], `The store has the wrong count for ${kind}.`);
+      for (const id of holders)
+        names.push(`${id}.${kind}.json`, `${id}.${kind === 'accepted' ? 'accepting' : `${kind}.accepting`}.json`);
+    }
+    for (const id of ids) {
+      names.push(id, `${id}.json`);
+      for (const name of ['receipt.json', 'state.json']) assert.ok(fs.existsSync(path.join(receipts.root, id, name)));
+    }
+    const actual = new Set(entries.map(({ name }) => name));
+    assert.deepEqual(
+      names.filter((name) => !actual.delete(name)),
+      [],
+      'The store is missing root names.',
+    );
+    assert.deepEqual([...actual], [], 'The store has unexpected root names.');
+    const { expected } = JSON.parse(fs.readFileSync(first.manifest, 'utf8')).generated;
+    assert.deepEqual(
+      [
+        expected.linkedLaunches,
+        expected.unlinkedLaunches,
+        expected.hostedLaunches,
+        expected.foreignMainLaunches,
+        expected.launchRecords,
+      ],
+      [3, 16, 5, 19, counts],
+    );
+    checkFrozenReferences(first.root, inputHashes(first.root, [plan.store]));
+    assert.equal(receipts.readKeyIndex().size, 0);
+    rebindDispatch(receipts.root);
+    const catalog: SessionFile[] = plan.files.map(({ agent, sessionId, file }) => ({
+      agent,
+      sessionId,
+      file,
+      ...revisionOf(fs.statSync(file, { bigint: true })),
+    }));
+    const scan = (skip?: (id: string) => boolean) => {
+      const steps = new Map<string, DispatchRelationshipStep>();
+      const reader = receipts.relationships(
+        catalog,
+        undefined,
+        undefined,
+        true,
+        skip ? { growingTranscripts: false, skip } : undefined,
+      );
+      for (let turn = 0; turn < 10_000; turn++) {
+        const next = reader.next({ bytes: 1 << 20, entries: 64, checks: 64 });
+        if (next.done) return steps;
+        if (next.value.launchId) steps.set(next.value.launchId, next.value);
+      }
+      throw new Error('The dispatch scan did not finish.');
+    };
+    const steps = scan();
+    assert.equal(steps.size, ids.length);
+    const firstIds = [...ids].sort().slice(0, plan.dispatches.length);
+    assert.ok(
+      firstIds.some((id) => !steps.get(id)?.reference),
+      'The first launch IDs all link to the workspace.',
+    );
+    const links = [...steps.values()].flatMap(({ reference }) =>
+      reference ? [`${reference.parentSessionId} ${reference.agent} ${reference.sessionId}`] : [],
+    );
+    assert.deepEqual(
+      links.sort(),
+      plan.dispatches
+        .map(({ requester, target }) => `${requester.sessionId} ${target.agent} ${target.sessionId}`)
+        .sort(),
+    );
+    const keys = new Map<string, DispatchLaunchKey>();
+    const skipped: string[] = [];
+    const locations = { main: 0, foreign: 0, hosted: 0, workspace: 0 };
+    let codex = 0;
+    const unlinkedStops = new Set<string>();
+    for (const [id, step] of steps) {
+      const launch = receipts.launch(id);
+      const provider = launch.standalone?.provider;
+      const cwd = launch.standalone?.cwd;
+      const has = (kind: string) => fs.existsSync(path.join(receipts.root, id, `${kind}.json`));
+      if (provider === 'codex') codex++;
+      if (has('background')) assert.deepEqual([provider, launch.standalone?.background], ['claude', true]);
+      assert.equal(has('source-baseline'), has('source-baseline-witness'));
+      if (has('startup-refused')) assert.equal(has('startup'), false);
+      if (launch.transport === 'hosted') {
+        assert.equal(cwd, undefined);
+        assert.ok(launch.requester);
+        assert.deepEqual([step.keyed, step.identities, step.absent], ['never', undefined, undefined]);
+        assert.deepEqual(fs.readdirSync(path.join(receipts.root, id)).sort(), [
+          'accepted.json',
+          'receipt.json',
+          'state.json',
+        ]);
+        keys.set(id, null);
+        skipped.push(id);
+        locations.hosted++;
+        continue;
+      }
+      assert.equal(typeof cwd, 'string');
+      assert.deepEqual(step.keyed, { cwd });
+      const key = folderKeys(cwd!, process.platform)!;
+      keys.set(id, key);
+      if (cwd !== plan.workspace) {
+        assert.deepEqual(
+          [step.identities?.requester.sessionId, step.identities?.child, step.absent],
+          [launch.requester?.id, undefined, undefined],
+        );
+        skipped.push(id);
+        if (key.repository === comparableKeyPath(plan.repositories[0].main, process.platform)) locations.main++;
+        else locations.foreign++;
+      } else {
+        locations.workspace++;
+        if (step.reference) {
+          assert.ok(has('accepted') && has('startup') && !has('startup-refused'));
+          continue;
+        }
+        assert.ok(catalog.some((entry) => entry.agent === 'claude' && entry.sessionId === launch.requester?.id));
+        if (has('startup-refused')) {
+          assert.equal(step.absent, undefined);
+          continue;
+        }
+        assert.ok(step.absent?.includes(`${id}.startup-refused.json`));
+        if (!has('accepted') || !has('startup')) {
+          assert.equal(step.identities, undefined);
+          continue;
+        }
+        const file = receipts.startup(id)!.file;
+        assert.equal(fs.existsSync(file), false, file);
+        assert.equal(step.identities?.requester.sessionId, launch.requester?.id);
+        assert.equal(step.identities?.child?.sessionId, receipts.standaloneSession(id));
+        assert.equal(step.stop, provider === 'codex' ? 'file' : 'session');
+        if (provider === 'codex') assert.ok(fs.existsSync(file + '.zst'), file);
+        else assert.equal(path.dirname(file), path.join(plan.projects, projectSlug(plan.workspace)));
+        unlinkedStops.add(step.stop);
+      }
+    }
+    assert.deepEqual(locations, { main: 19, foreign: 7, hosted: 5, workspace: 19 });
+    assert.equal(codex, 36);
+    assert.deepEqual([...unlinkedStops].sort(), ['file', 'session']);
+    assert.equal(receipts.writeKeyIndex(keys)?.added, ids.length);
+    const scope = repositoryScopeKeys([plan.workspace], process.platform);
+    const index = receipts.readKeyIndex();
+    const scoped = scan((id) => {
+      const key = index.get(id);
+      return key === null || (key !== undefined && !relatesToScope([key.repository, key.folder, key.written], scope));
+    });
+    assert.deepEqual(
+      [...scoped]
+        .filter(([, step]) => step.skipped)
+        .map(([id]) => id)
+        .sort(),
+      skipped.sort(),
+    );
+  },
+);
 
 test.skipIf(!rolloutCompression.zstdCompressSync)(
   'a generated fixture passes the checks that the runner applies before it launches',

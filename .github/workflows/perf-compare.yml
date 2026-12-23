@@ -16,7 +16,7 @@ on:
         required: false
         default: ''
       repeat:
-        description: Runs of each build.
+        description: Runs of each build. For owner, set repeat to 1 and idle_minutes to at most 30.
         required: false
         default: '3'
       idle_minutes:
@@ -24,7 +24,7 @@ on:
         required: false
         default: '10'
       scale:
-        description: Fixture shape. ci takes shape-ci.json. owner takes shape-owner.json, holds both builds until the backfill ends and the cost ledger is saved, and proves the scale.
+        description: Fixture shape. ci takes shape-ci.json. owner takes shape-owner.json and proves the scale. It requires repeat 1 and idle_minutes at most 30.
         type: choice
         options:
           - ci
@@ -65,10 +65,10 @@ jobs:
       # The warm-up counts 8 minutes for `WARM_UP_OPEN_MS` in `measure.ts`. The estimate allows 5 more minutes for the
       # warm-up to write the key index, and 5 for the build, launches and editor stops. The job has 240 minutes.
       # The estimated runs take at most 200 minutes. The estimate allows 40 for setup and publication without reserving it.
-      # At the `owner` scale, each run counts its idle minutes and 30. The 30 minutes are the warm-up limit of 20 that
-      # the Compare step names, and 10 for the build, launches and editor stops. The job has 360 minutes. The estimated
-      # runs take at most 300 of them. The estimate counts the other 60 for generation, setup and publication, and the
-      # job does not keep that time free.
+      # At the `owner` scale, each run counts its idle minutes plus 120. The Compare step allows 60 for warm-up and
+      # 50 for measured startup. The estimate adds 10 for the store copy, build, launches and editor stops.
+      # The estimated runs take at most 300 of the 360 job minutes. The estimate allows 60 for generation, setup and
+      # publication without reserving it.
       # Each of the two builds runs `repeat` times.
       # A value of more than three digits is refused before any arithmetic, so no value overflows the shell.
       - name: Check the run length
@@ -90,7 +90,7 @@ jobs:
             if [ "$((10#$value))" -gt "$limit" ]; then echo "::error::$name takes a whole number of at most $limit."; exit 1; fi
           done
           if [ "$SCALE" = owner ]; then
-            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 30)))
+            minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 120)))
             limit=300
           else
             minutes=$((10#$REPEAT * 2 * (10#$IDLE_MINUTES + 8 + 5 + 5)))
@@ -173,9 +173,7 @@ jobs:
           "The display is $($bounds.Width) by $($bounds.Height)."
       # At the `owner` scale, both builds hold each warm-up until the backfill ends and the snapshot reports that the
       # newest cost ledger save succeeds. The measured launch needs the saved ledger of its warm-up. Every run must
-      # prove the scale of the fixture. The margins of the memory, load and store rows come from a comparison of one
-      # build against itself at this scale. Each margin is at least 1 plus twice the largest spread between repetitions
-      # of one build.
+      # prove the scale of the fixture. The memory, load and store rows use the explicit margins named below.
       # `derivedCacheWriteBytes` stays report-only, because the host records it only for a launch that writes the
       # derived cache.
       # The step limit counts from the start of this step: 320 minutes at `owner` and 220 at `ci`. The Publish step
@@ -194,7 +192,7 @@ jobs:
           scale=()
           if [ "$SCALE" = owner ]; then
             scale=(
-              --hold-both --warm-until compressedPending=0 --warm-until lastLedgerSaveSucceeded=1 --warm-cap-minutes 20 --prove-scale
+              --hold-both --warm-until compressedPending=0 --warm-until lastLedgerSaveSucceeded=1 --warm-cap-minutes 60 --timeout 3000 --prove-scale
               --margin peakHostMemoryBytes=1.12
               --margin startupHeapMiB:settled=1.19
               --margin startupHeapMiB:peak=1.15

@@ -11,12 +11,14 @@ import {
   rolloutRequestTurn,
   rolloutTurn,
   sessionId,
+  dispatchStartup,
+  reserveDispatchReceipt,
   writeDispatchReceipt,
   type BudgetSource,
 } from '../../src/budgetworkspace.ts';
 import { CODEX_USAGE_ASSOCIATION_LIMIT } from '../../src/codex.ts';
 import { compressedRolloutsReadable, createZstdDecoder, zstdFrames } from '../../src/compressedrollouts.ts';
-import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
+import { DispatchReceipts, type StandaloneStartup } from '../../src/dispatchreceipts.ts';
 import { comparableKeyPath, folderKeys, relatesToScope, repositoryScopeKeys } from '../../src/repositorykey.ts';
 import { projectSlug } from '../../src/transcript.ts';
 import {
@@ -62,6 +64,12 @@ export interface FixtureShape {
   // Dispatch launches of repositories other than the workspace, spread over that many repositories.
   foreignLaunches: number;
   foreignRepositories: number;
+  unlinkedLaunches?: number;
+  foreignMainLaunches?: number;
+  hostedLaunches?: number;
+  launchCodexPercent?: number;
+  launchAgeDays?: Quantiles;
+  launchRecords?: Partial<Record<LaunchRecord, number>>;
   collisions: number;
   largeTranscripts: number;
   largeBytes: number;
@@ -107,8 +115,22 @@ const COUNTS = [
 const QUANTILES = ['claudeBytes', 'childBytes', 'codexBytes', 'compressedBytes', 'ageDays'] as const;
 // Shape values that a shape file can leave out and that the checked shape then leaves out too, so the manifest of a shape
 // without them keeps its bytes.
-const ABSENT_COUNTS = ['compressedRequests', 'claudeRequests'] as const;
-const ABSENT_QUANTILES = ['compressedOtherBytes'] as const;
+const DISPATCH_SHAPE_KEYS = [
+  'unlinkedLaunches',
+  'foreignMainLaunches',
+  'hostedLaunches',
+  'launchCodexPercent',
+  'launchAgeDays',
+  'launchRecords',
+] as const;
+const ABSENT_COUNTS = [
+  'compressedRequests',
+  'claudeRequests',
+  'unlinkedLaunches',
+  'foreignMainLaunches',
+  'hostedLaunches',
+] as const;
+const ABSENT_QUANTILES = ['compressedOtherBytes', 'launchAgeDays'] as const;
 const QUANTILE_KEYS: readonly string[] = [...QUANTILES, ...ABSENT_QUANTILES];
 const SHAPE_KEYS: readonly string[] = [
   ...COUNTS,
@@ -116,7 +138,87 @@ const SHAPE_KEYS: readonly string[] = [
   ...QUANTILES,
   ...ABSENT_COUNTS,
   ...ABSENT_QUANTILES,
+  'launchCodexPercent',
+  'launchRecords',
 ];
+
+const LAUNCH_RECORDS = [
+  'accepted',
+  'source-candidate',
+  'startup',
+  'source-baseline',
+  'source-baseline-witness',
+  'background',
+  'startup-refused',
+] as const;
+type LaunchRecord = (typeof LAUNCH_RECORDS)[number];
+
+function launchCounts(shape: FixtureShape) {
+  const linked = shape.receiptsCodex + shape.receiptsClaude;
+  const unlinked = shape.unlinkedLaunches ?? 0;
+  const hosted = shape.hostedLaunches ?? 0;
+  const standalone = linked + unlinked + shape.foreignLaunches;
+  const total = standalone + hosted;
+  const codex =
+    shape.launchCodexPercent === undefined
+      ? shape.receiptsCodex + shape.foreignLaunches + (shape.compressedWorkspace > 0 ? unlinked : 0)
+      : Math.round((standalone * shape.launchCodexPercent) / 100);
+  return { linked, unlinked, hosted, standalone, total, codex };
+}
+
+function recordCount(shape: FixtureShape, kind: LaunchRecord, total: number): number {
+  return Math.round((total * (shape.launchRecords?.[kind] ?? 0)) / 100);
+}
+
+function checkPercent(value: unknown, name: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100)
+    throw new Error(`The shape value ${name} takes a percentage from 0 to 100.`);
+}
+
+function checkLaunchShape(shape: FixtureShape): void {
+  if (shape.foreignMainLaunches !== undefined) {
+    if (shape.foreignMainLaunches > shape.foreignLaunches)
+      throw new Error('The shape value foreignMainLaunches cannot exceed foreignLaunches.');
+    const rest = shape.foreignLaunches - shape.foreignMainLaunches;
+    const repositories = Math.max(0, shape.foreignRepositories - 1);
+    if (
+      (shape.foreignRepositories > 0 && shape.foreignMainLaunches === 0) ||
+      rest < repositories ||
+      (rest > 0 && repositories === 0)
+    )
+      throw new Error('The split in foreignMainLaunches must give each foreign repository at least one launch.');
+  }
+  if (shape.launchCodexPercent !== undefined) checkPercent(shape.launchCodexPercent, 'launchCodexPercent');
+  const { linked, unlinked, hosted, standalone, total, codex } = launchCounts(shape);
+  if (!Number.isSafeInteger(total)) throw new Error('The total number of launches must be a safe integer.');
+  if (codex < shape.receiptsCodex || standalone - codex < shape.receiptsClaude)
+    throw new Error('The shape value launchCodexPercent must leave enough launches for each linked provider.');
+  if (unlinked && !shape.compressedWorkspace && codex > shape.receiptsCodex + shape.foreignLaunches)
+    throw new Error('Unlinked Codex launches need a compressed workspace rollout.');
+  const shares = shape.launchRecords;
+  if (shares === undefined) return;
+  if (!shares || typeof shares !== 'object' || Array.isArray(shares))
+    throw new Error('The shape value launchRecords takes an object of record percentages.');
+  for (const [kind, share] of Object.entries(shares)) {
+    if (!LAUNCH_RECORDS.some((name) => name === kind)) throw new Error(`Unknown launch record kind ${kind}.`);
+    checkPercent(share, `launchRecords.${kind}`);
+  }
+  const count = (kind: LaunchRecord) => recordCount(shape, kind, total);
+  if (count('source-baseline-witness') !== count('source-baseline'))
+    throw new Error('The source-baseline and source-baseline-witness shares must give the same count.');
+  if (count('accepted') < linked + hosted || count('startup') < linked)
+    throw new Error('Linked launches need accepted and startup records. Hosted launches need accepted records.');
+  const capacities: Array<[LaunchRecord, number]> = [
+    ['source-candidate', standalone],
+    ['source-baseline', standalone],
+    ['background', standalone - codex],
+    ['startup-refused', standalone - linked],
+    ['startup', standalone - count('startup-refused')],
+  ];
+  for (const [kind, available] of capacities)
+    if (count(kind) > available)
+      throw new Error(`The launchRecords share for ${kind} needs more than the ${available} eligible launches.`);
+}
 
 // Shape values that a shape file can leave out, with the value that a missing one takes.
 const OPTIONAL_COUNTS = { foreignLaunches: 0, foreignRepositories: 0 } as const;
@@ -164,11 +266,12 @@ export function checkShape(given: Record<string, unknown>): FixtureShape {
     throw new Error(
       `The shape value compressedRequests takes at most ${CODEX_USAGE_ASSOCIATION_LIMIT}, the request events that one Codex entry keeps.`,
     );
+  checkLaunchShape(shape);
   return shape;
 }
 
 // The shape file, then one flag for each value. A flag takes the kebab-case name of its value, and a quantile flag
-// takes `p50,p90,max`.
+// takes `p50,p90,max`. The launch record flag takes a JSON object.
 export function readShape(args: string[]): FixtureShape {
   const value = (flag: string) => {
     const index = args.indexOf(flag);
@@ -182,6 +285,12 @@ export function readShape(args: string[]): FixtureShape {
     if (QUANTILE_KEYS.includes(key)) {
       const [p50, p90, max] = text.split(',').map(Number);
       shape[key] = { p50, p90, max };
+    } else if (key === 'launchRecords') {
+      try {
+        shape[key] = JSON.parse(text);
+      } catch {
+        throw new Error('--launch-records takes a JSON object of record percentages.');
+      }
     } else shape[key] = Number(text);
   }
   return checkShape(shape);
@@ -231,6 +340,14 @@ export interface ForeignLaunch {
   gone: boolean;
 }
 
+interface PlannedLaunch {
+  requester: BudgetSource;
+  target: BudgetSource;
+  transport: 'standalone' | 'hosted';
+  reservedAt: number;
+  records: Set<LaunchRecord>;
+}
+
 export interface FixturePlan {
   root: string;
   workspace: string;
@@ -242,6 +359,7 @@ export interface FixturePlan {
   dispatches: Array<{ requester: PlannedFile; target: PlannedFile }>;
   repositories: FixtureRepository[];
   foreign: ForeignLaunch[];
+  launches?: PlannedLaunch[];
 }
 
 const DAY_SECONDS = 86_400;
@@ -253,6 +371,48 @@ const MINIMUM_AGE_SECONDS = 20 * 60;
 const TURN_BYTES = 256 * 1024;
 const TURN_SECONDS = 30;
 const turnsOf = (bytes: number) => Math.max(1, Math.ceil(bytes / TURN_BYTES));
+
+function shuffle<T>(values: T[], random: () => number): T[] {
+  for (let index = values.length - 1; index > 0; index--) {
+    const swap = Math.floor(random() * (index + 1));
+    [values[index], values[swap]] = [values[swap], values[index]];
+  }
+  return values;
+}
+
+function planLaunchRecords(shape: FixtureShape, launches: PlannedLaunch[], random: () => number): void {
+  const { linked, total } = launchCounts(shape);
+  const standalone = launches.filter(({ transport }) => transport === 'standalone');
+  const add = (kind: LaunchRecord, eligible: PlannedLaunch[], required: PlannedLaunch[] = []) => {
+    for (const launch of required) launch.records.add(kind);
+    const remaining = recordCount(shape, kind, total) - required.length;
+    for (const launch of shuffle(
+      eligible.filter(({ records }) => !records.has(kind)),
+      random,
+    ).slice(0, remaining))
+      launch.records.add(kind);
+  };
+  if (!shape.launchRecords) {
+    for (const launch of launches) launch.records.add('accepted');
+    for (const launch of standalone) launch.records.add('startup');
+    return;
+  }
+  const linkedLaunches = standalone.slice(0, linked);
+  add('accepted', launches, [...linkedLaunches, ...launches.slice(standalone.length)]);
+  add('source-candidate', standalone);
+  add('startup-refused', standalone.slice(linked));
+  add(
+    'startup',
+    standalone.filter(({ records }) => !records.has('startup-refused')),
+    linkedLaunches,
+  );
+  add('source-baseline', standalone);
+  for (const { records } of standalone) if (records.has('source-baseline')) records.add('source-baseline-witness');
+  add(
+    'background',
+    standalone.filter(({ target }) => target.agent === 'claude'),
+  );
+}
 
 function draw(random: () => number, quantiles: Quantiles): number {
   const points: Array<[number, number]> = [
@@ -368,6 +528,7 @@ export function planFixture(
     quantiles: Quantiles | null,
     compressed: boolean,
     base = codex,
+    agent: BudgetSource['agent'] = 'codex',
   ) => {
     const inWorkspace = cwd === workspace;
     const day =
@@ -384,9 +545,12 @@ export function planFixture(
     const name = rolloutName(at - span, id);
     return add({
       kind,
-      agent: 'codex',
+      agent,
       sessionId: id,
-      file: paths.join(base, ...name.slice(0, 3), compressed ? `${name[3]}.zst` : name[3]),
+      file:
+        agent === 'claude'
+          ? paths.join(base, `${id}.jsonl`)
+          : paths.join(base, ...name.slice(0, 3), compressed ? `${name[3]}.zst` : name[3]),
       cwd,
       at,
       fillerBytes: bytes,
@@ -447,16 +611,32 @@ export function planFixture(
       true,
     );
 
-  // Each repository holds a main checkout and three linked worktrees. Launch i takes repository i modulo the count, and
-  // its folder cycles through the main checkout and the worktrees. Its target rollout lies outside the Codex root.
+  const extended = DISPATCH_SHAPE_KEYS.some((key) => shape[key] !== undefined);
+  const dispatchRandom = randomFrom(seed ^ 0x6a09e667);
+  const { unlinked, hosted, codex: codexLaunches } = launchCounts(shape);
+  const codexSlots = new Set(
+    shuffle(
+      Array.from(
+        { length: shape.foreignLaunches + (shape.compressedWorkspace > 0 ? unlinked : 0) },
+        (_, index) => index,
+      ),
+      dispatchRandom,
+    ).slice(0, codexLaunches - shape.receiptsCodex),
+  );
+  // Foreign launches cycle through each repository's main checkout and linked worktrees. Their targets lie outside the
+  // workspace sources. A named split fills the first repository before cycling through the others.
   const repositoryRoot = paths.join(root, 'repositories');
   const repositories: FixtureRepository[] = Array.from({ length: shape.foreignRepositories }, (_, index) => {
     const main = paths.join(repositoryRoot, `repo-${index}`);
     return { main, worktrees: [0, 1, 2].map((worktree) => paths.join(main, '.claude', 'worktrees', `w${worktree}`)) };
   });
   const foreign: ForeignLaunch[] = Array.from({ length: shape.foreignLaunches }, (_, index) => {
-    const repository = repositories[index % repositories.length];
-    const slot = Math.floor(index / repositories.length) % 4;
+    const mainLaunches = shape.foreignMainLaunches;
+    const afterMain = mainLaunches === undefined ? index : index - mainLaunches;
+    const otherRepositories = mainLaunches === undefined ? repositories.length : repositories.length - 1;
+    const repositoryIndex = afterMain < 0 ? 0 : (afterMain % otherRepositories) + (mainLaunches === undefined ? 0 : 1);
+    const repository = repositories[repositoryIndex];
+    const slot = (afterMain < 0 ? index : Math.floor(afterMain / otherRepositories)) % 4;
     const folder = slot === 0 ? repository.main : repository.worktrees[slot - 1];
     const target = rollout(
       'foreign-target',
@@ -465,6 +645,7 @@ export function planFixture(
       null,
       false,
       paths.join(repositoryRoot, 'sessions'),
+      !extended || codexSlots.has(index) ? 'codex' : 'claude',
     );
     target.dispatched = true;
     const requester: BudgetSource = { agent: 'claude', sessionId: sessionId(12, index), file: '', cwd: folder };
@@ -479,8 +660,59 @@ export function planFixture(
     target,
   }));
   for (const { target } of dispatches) target.dispatched = true;
+  let launches: PlannedLaunch[] | undefined;
+  if (extended) {
+    const reserve = (
+      requester: BudgetSource,
+      target: BudgetSource,
+      at: number,
+      transport: PlannedLaunch['transport'] = 'standalone',
+    ): PlannedLaunch => ({ requester, target, reservedAt: at, transport, records: new Set() });
+    const unlinkedTime = (fallback: number) =>
+      shape.launchAgeDays
+        ? clock - Math.round(draw(dispatchRandom, shape.launchAgeDays) * DAY_SECONDS * 1000)
+        : fallback;
+    const compressed = files.filter(({ kind }) => kind === 'compressed-workspace');
+    launches = [
+      ...dispatches.map(({ requester, target }, index) =>
+        reserve(requester, target, (requester.at - TURN_SECONDS) * 1000 + 1000 + index),
+      ),
+      ...foreign.map(({ requester, target }) => reserve(requester, target, unlinkedTime(target.at * 1000))),
+    ];
+    let compressedIndex = 0;
+    for (let index = 0; index < unlinked; index++) {
+      const claudeId = sessionId(14, index);
+      const rollout = codexSlots.has(shape.foreignLaunches + index)
+        ? compressed[compressedIndex++ % compressed.length]
+        : undefined;
+      const target: BudgetSource = rollout
+        ? { ...rollout, file: rollout.file.slice(0, -'.zst'.length) }
+        : { agent: 'claude', sessionId: claudeId, file: paths.join(project, `${claudeId}.jsonl`), cwd: workspace };
+      launches.push(reserve(requesters[index % requesters.length], target, unlinkedTime(clock - 1000 - index)));
+    }
+    for (let index = 0; index < hosted; index++) {
+      const target: BudgetSource = { agent: 'codex', sessionId: sessionId(15, index), file: '', cwd: '' };
+      launches.push(
+        reserve(requesters[index % requesters.length], target, unlinkedTime(clock - 1000 - index), 'hosted'),
+      );
+    }
+    planLaunchRecords(shape, launches, dispatchRandom);
+    shuffle(launches, dispatchRandom);
+  }
   files.sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0));
-  return { root, workspace, projects, codex, store, files, selected: parents[0], dispatches, repositories, foreign };
+  return {
+    root,
+    workspace,
+    projects,
+    codex,
+    store,
+    files,
+    selected: parents[0],
+    dispatches,
+    repositories,
+    foreign,
+    launches,
+  };
 }
 
 // Seeded word text that fills transcripts. Each file reads slices of it at offsets of its own seed.
@@ -527,7 +759,7 @@ function* recordsOf(entry: PlannedFile, text: string, random: () => number, requ
   const start = entry.at - entry.turns * TURN_SECONDS;
   // Dispatched rollouts keep the exec source that `codex exec` writes. Others name the interactive client.
   const meta = entry.dispatched ? {} : { source: 'cli' };
-  if (entry.kind === 'codex-other' || entry.kind === 'foreign-target') {
+  if (entry.kind === 'codex-other' || (entry.kind === 'foreign-target' && entry.agent === 'codex')) {
     yield rolloutRecords(entry.sessionId, entry.cwd, start * 1000, true, [], meta).next().value;
     return;
   }
@@ -773,6 +1005,55 @@ function checkForeignLaunches(plan: FixturePlan): number {
   return keys.size;
 }
 
+function writeLaunch(
+  receipts: DispatchReceipts,
+  launch: PlannedLaunch,
+  index: number,
+  roots: { projects: string; codex: string },
+): void {
+  const { requester, target, transport, records } = launch;
+  const hosted = transport === 'hosted';
+  const id = reserveDispatchReceipt(
+    receipts,
+    requester,
+    index,
+    roots,
+    hosted ? undefined : target,
+    records.has('background'),
+  );
+  if (hosted) {
+    if (records.has('accepted'))
+      receipts.bind(id, { provider: target.agent, sessionId: target.sessionId, submissionId: 1, nativeTurnId: null });
+    return;
+  }
+  if (records.has('startup') || records.has('source-candidate') || records.has('source-baseline')) {
+    const evidence: StandaloneStartup = fs.existsSync(target.file)
+      ? { ...dispatchStartup(target), identity: '0:0', directory: '0:0' }
+      : {
+          file: target.file,
+          ancestor: path.dirname(target.file),
+          cwd: target.cwd,
+          identity: '0:0',
+          directory: '0:0',
+          bytes: 1,
+          sha256: '0'.repeat(64),
+        };
+    if (records.has('source-candidate')) receipts.sourceCandidate(id, evidence);
+    if (records.has('source-baseline'))
+      receipts.sourceBaseline(id, {
+        root: target.agent === 'codex' ? roots.codex : roots.projects,
+        ancestor: evidence.ancestor,
+        cwd: evidence.cwd,
+        directory: '0:0',
+        state: 'unavailable',
+      });
+    if (records.has('startup')) receipts.startup(id, evidence);
+  }
+  if (records.has('startup-refused')) receipts.startupRefused(id, true);
+  if (records.has('background')) receipts.background(id, target.sessionId);
+  if (records.has('accepted')) receipts.standaloneSession(id, target.sessionId);
+}
+
 // Write a fixture that measure.ts and compare.ts accept. The output directory must not exist.
 export async function generateFixture(options: GenerateOptions): Promise<Generated> {
   const shape = checkShape(options.shape as unknown as Record<string, unknown>);
@@ -808,26 +1089,42 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   // receipts to its own copies with rebindDispatch. Reservation times come from the plan, so the receipt bytes do not
   // depend on the time the generator runs. A workspace launch reserves one second into the last planned turn of its
   // requester, plus one millisecond for each launch before it, so the card of that turn lists it.
-  let launch = 0;
+  let nextLaunch = 0;
   let reservedAt = 0;
+  const seededId = (kind: number, index: number) => {
+    if (!plan.launches) return sessionId(kind, index);
+    const id = sessionId((seed ^ kind) >>> 0, index % 0x10000);
+    return (
+      id.slice(0, -12) +
+      Math.floor(index / 0x10000)
+        .toString(16)
+        .padStart(12, '0')
+    );
+  };
   const receipts = new DispatchReceipts(
     plan.store,
     process.platform,
     {},
-    () => sessionId(8, launch++),
+    () => seededId(8, nextLaunch++),
     () => reservedAt,
   );
   const roots = { projects: plan.projects, codex: plan.codex };
-  for (const [index, dispatch] of plan.dispatches.entries()) {
-    reservedAt = (dispatch.requester.at - TURN_SECONDS) * 1000 + 1000 + index;
-    writeDispatchReceipt(receipts, dispatch, index, roots);
-  }
-  // The launches of other repositories come after the workspace launches, so the workspace launches keep their IDs.
-  // Their requesters have no transcript, so each reserves at the planned modification time of its target.
   writeRepositories(plan.repositories);
-  for (const [index, launch] of plan.foreign.entries()) {
-    reservedAt = launch.target.at * 1000;
-    writeDispatchReceipt(receipts, launch, plan.dispatches.length + index, roots);
+  checkForeignLaunches(plan);
+  if (plan.launches) {
+    for (const [index, launch] of plan.launches.entries()) {
+      reservedAt = launch.reservedAt;
+      writeLaunch(receipts, launch, index, roots);
+    }
+  } else {
+    for (const [index, dispatch] of plan.dispatches.entries()) {
+      reservedAt = (dispatch.requester.at - TURN_SECONDS) * 1000 + 1000 + index;
+      writeDispatchReceipt(receipts, dispatch, index, roots);
+    }
+    for (const [index, launch] of plan.foreign.entries()) {
+      reservedAt = launch.target.at * 1000;
+      writeDispatchReceipt(receipts, launch, plan.dispatches.length + index, roots);
+    }
   }
   // The last worktree of each repository loses its folder. Its Git directory stays, and its launches keep the key of
   // the main checkout.
@@ -841,14 +1138,20 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   // An accepting intent names the pending file it came from with a random name. The intent takes a seeded name and the
   // constant identity.
   let pending = 0;
-  for (const file of filesUnder(receipts.root).filter((name) => name.endsWith('.accepting.json'))) {
+  const intents = filesUnder(receipts.root).filter((name) => name.endsWith('.accepting.json'));
+  if (plan.launches) rebindDispatch(receipts.root, undefined, () => ({ dev: '0', ino: '0' }));
+  for (const file of intents) {
     const intent = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     if (typeof intent.name === 'string')
-      intent.name = intent.name.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/, sessionId(9, pending++));
+      intent.name = intent.name.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/, seededId(9, pending++));
     if (intent.identity) intent.identity = { dev: '0', ino: '0' };
+    if (plan.launches) {
+      const witness = file.replace(/(\.[a-z-]+)?\.accepting\.json$/, (_suffix, kind) => `${kind ?? '.accepted'}.json`);
+      intent.sha256 = JSON.parse(fs.readFileSync(witness, 'utf8')).sha256;
+    }
     fs.writeFileSync(file, JSON.stringify(intent));
   }
-  rebindDispatch(receipts.root, undefined, () => ({ dev: '0', ino: '0' }));
+  if (!plan.launches) rebindDispatch(receipts.root, undefined, () => ({ dev: '0', ino: '0' }));
   const late = new Set(plan.files.map((entry) => entry.at));
   let second = Math.floor(clock / 1000) - 1;
   const stamp = (file: string) => {
@@ -929,7 +1232,7 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
             files: storeFiles.length,
             bytes: storeBytes,
             excluded: 0,
-            prefixes: plan.dispatches.length + plan.foreign.length,
+            prefixes: plan.launches?.length ?? plan.dispatches.length + plan.foreign.length,
           },
         },
         generated: {
@@ -962,6 +1265,16 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
             receiptsClaude: plan.dispatches.filter(({ target }) => target.agent === 'claude').length,
             foreignLaunches: plan.foreign.length,
             foreignRepositories,
+            ...(plan.launches && {
+              linkedLaunches: plan.dispatches.length,
+              unlinkedLaunches: shape.unlinkedLaunches ?? 0,
+              hostedLaunches: shape.hostedLaunches ?? 0,
+              foreignMainLaunches: plan.foreign.filter(({ repository }) => repository === plan.repositories[0]?.main)
+                .length,
+              launchRecords: Object.fromEntries(
+                LAUNCH_RECORDS.map((kind) => [kind, plan.launches!.filter(({ records }) => records.has(kind)).length]),
+              ),
+            }),
             dayFolders,
           },
         },

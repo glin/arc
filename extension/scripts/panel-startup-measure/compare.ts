@@ -17,6 +17,7 @@ import {
   SPEND_LEDGER_MEASURES,
   STARTUP_HEAP_PREFIX,
   STORE_READ_PREFIXES,
+  WORKER_COUNT_PREFIXES,
 } from './soak';
 
 // A candidate regresses when its value exceeds the baseline by this ratio and by the floor of its kind.
@@ -60,8 +61,13 @@ interface RunResult {
   } | null;
   memory?: { peakWorkingSetBytes?: number | null; sampledMaximumWorkingSetBytes?: number | null };
   soak?: { end?: Record<string, number> | null };
-  // The snapshot that the runner takes after a `--warm-until` hold ends, and the complete render of the warm-up launch.
-  warmUp?: { hold?: { snapshot?: Record<string, number> | null } | null; completeRenderMs?: number | null } | null;
+  discoveryCompleteMs?: number | null;
+  // Startup times and the snapshot that the runner takes after a `--warm-until` hold ends.
+  warmUp?: {
+    hold?: { snapshot?: Record<string, number> | null } | null;
+    completeRenderMs?: number | null;
+    discoveryCompleteMs?: number | null;
+  } | null;
   // The measures the runner computes from files after the editor exits.
   runner?: Record<string, number> | null;
   // The start time of the measured launch, as an ISO time.
@@ -78,6 +84,7 @@ const COUNTS = new Set([
   'receiptLaunchesRead',
   'receiptLaunchesRejectedAtRequester',
   'receiptScanTurns',
+  'receiptPassEnds',
   'receiptLaunchesSkippedByScope',
   'receiptKeysIndexed',
   'receiptKeyIndexings',
@@ -121,10 +128,13 @@ export const REPORT_ONLY = new Set([
   'receiptLaunchesRead',
   'receiptLaunchesRejectedAtRequester',
   'receiptScanTurns',
+  'receiptPassEnds',
   'receiptLaunchesSkippedByScope',
   'receiptKeysIndexed',
   'receiptKeyIndexings',
   'warmUpCompleteRenderMs',
+  'warmUpDiscoveryCompleteMs',
+  'discoveryCompleteMs',
   'heldPresses',
   'heldPressesFailed',
   'heldPressesNotShown',
@@ -157,6 +167,8 @@ export const REPORT_ONLY_PREFIXES = [
   WORKER_MESSAGE_BYTES_PREFIX,
   ...STORE_READ_PREFIXES,
   HOST_MAP_ENTRIES_PREFIX,
+  ...WORKER_COUNT_PREFIXES,
+  'warmUp:',
 ] as const;
 
 export function isReportOnly(name: string): boolean {
@@ -172,6 +184,7 @@ function kindOf(name: string): Kind {
     name.startsWith(STARTUP_HEAP_PREFIX) ||
     name.startsWith('storeReadRecords:') ||
     name.startsWith(HOST_MAP_ENTRIES_PREFIX) ||
+    WORKER_COUNT_PREFIXES.some((prefix) => name.startsWith(prefix)) ||
     CAUSE_COUNTER_PREFIXES.some((prefix) => name.startsWith(prefix))
     ? 'count'
     : BYTES.has(name) || name.startsWith(WORKER_MESSAGE_BYTES_PREFIX) || name.startsWith('storeReadBytes:')
@@ -192,6 +205,19 @@ export function readFromHold(name: string): boolean {
   );
 }
 
+const WARM_UP_MEASURES = new Set([
+  'receiptScanOpens',
+  'receiptScanOpensNewWorker',
+  'receiptScanTurns',
+  'receiptPassEnds',
+  'receiptChecks',
+  'receiptLaunchesRead',
+  'receiptLaunchesRejectedAtRequester',
+  'receiptScanReuses',
+  'continuations',
+  'passMs',
+]);
+
 // Read the comparison's measures from one runner result.
 export function measuresOf(result: RunResult): Map<string, { kind: Kind; value: number | null }> {
   const out = new Map<string, { kind: Kind; value: number | null }>();
@@ -200,11 +226,16 @@ export function measuresOf(result: RunResult): Map<string, { kind: Kind; value: 
   out.set('firstPassMs', { kind: 'time', value: result.startupRecord?.stages?.completeRender ?? null });
   // The complete render of the warm-up launch, the first start of the run's Arc home.
   out.set('warmUpCompleteRenderMs', { kind: 'time', value: result.warmUp?.completeRenderMs ?? null });
+  out.set('warmUpDiscoveryCompleteMs', { kind: 'time', value: result.warmUp?.discoveryCompleteMs ?? null });
+  out.set('discoveryCompleteMs', { kind: 'time', value: result.discoveryCompleteMs ?? null });
   const hold = result.warmUp?.hold?.snapshot ?? null;
   for (const [name, value] of Object.entries(result.soak?.end ?? {}))
     if (!hold || !readFromHold(name)) out.set(name, { kind: kindOf(name), value });
-  for (const [name, value] of Object.entries(hold ?? {}))
+  for (const [name, value] of Object.entries(hold ?? {})) {
     if (readFromHold(name)) out.set(name, { kind: kindOf(name), value });
+    if (WARM_UP_MEASURES.has(name) || WORKER_COUNT_PREFIXES.some((prefix) => name.startsWith(prefix)))
+      out.set(`warmUp:${name}`, { kind: kindOf(name), value });
+  }
   for (const [name, value] of Object.entries(result.runner ?? {})) {
     if (out.has(name)) throw new Error(`The runner measure ${name} has the name of a snapshot measure.`);
     out.set(name, { kind: kindOf(name), value });
@@ -546,19 +577,23 @@ export interface ComparisonDependencies {
   discard?: (scratch: string) => void;
 }
 
-// The measures that a generated fixture with launches of other repositories bounds from its manifest. Each such launch
-// is skipped at least once in the measured launch. A candidate that reads them at startup instead rejects each one at
-// its requester and indexes its key, so both of those counts stay at 0.
+// A generated fixture with launches of other repositories bounds these measures. The measured launch skips both foreign
+// and hosted launches using the key index. Reading foreign launches instead rejects them at their requesters and indexes
+// their keys, so both of those counts must stay at 0.
 export const SKIPPED_BY_SCOPE = 'receiptLaunchesSkippedByScope';
 export const REJECTED_AT_REQUESTER = 'receiptLaunchesRejectedAtRequester';
 export const KEYS_INDEXED = 'receiptKeysIndexed';
 
 // Add the bounds that a fixture manifest names to `bounds`. A measure that the command line bounds keeps its own bound.
-export function manifestBounds(manifest: { generated?: { expected?: { foreignLaunches?: unknown } } }, bounds: Bounds) {
-  const foreignLaunches = manifest.generated?.expected?.foreignLaunches;
+export function manifestBounds(
+  manifest: { generated?: { expected?: { foreignLaunches?: unknown; hostedLaunches?: unknown } } },
+  bounds: Bounds,
+) {
+  const { foreignLaunches, hostedLaunches } = manifest.generated?.expected ?? {};
   if (typeof foreignLaunches !== 'number' || foreignLaunches <= 0) return;
+  const hosted = typeof hostedLaunches === 'number' && hostedLaunches > 0 ? hostedLaunches : 0;
   const named: Bounds = {
-    [SKIPPED_BY_SCOPE]: { floor: foreignLaunches },
+    [SKIPPED_BY_SCOPE]: { floor: foreignLaunches + hosted },
     [REJECTED_AT_REQUESTER]: { limit: 0 },
     [KEYS_INDEXED]: { limit: 0 },
   };

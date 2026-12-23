@@ -143,6 +143,7 @@ interface LogLine {
   bytes?: number;
   measurementRun?: string;
   hostPid?: number;
+  hostMs?: number;
   stage?: string;
   accepted?: boolean;
   usableRows?: boolean;
@@ -579,12 +580,15 @@ function loadFixture(manifest: string): void {
   );
 }
 
-// Add selected-card observations and paint acceptance to startup diagnostics.
+// Add selected-card observations, paint acceptance and the first complete discovery reply to startup diagnostics.
 export function instrumentStartup(tree: string): void {
-  const patch = (relative: string, needle: string, replacement: string) => {
+  const patch = (relative: string, needle: string, replacement: string, optional = false) => {
     const file = path.join(tree, 'extension', 'src', relative);
     const source = fs.readFileSync(file, 'utf8');
-    if (!source.includes(needle)) throw new Error(`The baseline lacks its startup observation boundary: ${relative}`);
+    if (!source.includes(needle)) {
+      if (optional) return;
+      throw new Error(`The baseline lacks its startup observation boundary: ${relative}`);
+    }
     fs.writeFileSync(file, source.replace(needle, replacement));
   };
   patch(
@@ -623,6 +627,14 @@ export function instrumentStartup(tree: string): void {
           hostMs: performance.now(), hostPid: process.pid,
         });
         this.browserPainted(host, msg.generation, msg.stage, msg.usableRows);`,
+  );
+  patch(
+    'panelhost.ts',
+    'this.claudeChildrenDiscovered = true;',
+    `if (!this.claudeChildrenDiscovered)
+      this.diagnostics.log('measurementDiscovery', { hostMs: performance.now() });
+    this.claudeChildrenDiscovered = true;`,
+    true,
   );
 }
 
@@ -805,6 +817,11 @@ function milestoneOf(lines: LogLine[], milestone: string): Elapsed {
     };
   }
   return { hostMs: null, panelMs: null };
+}
+
+export function discoveryCompleteMs(lines: LogLine[]): number | null {
+  const line = lines.find(({ event, hostMs }) => event === 'measurementDiscovery' && Number.isFinite(hostMs));
+  return line?.hostMs ?? null;
 }
 
 function reached(lines: LogLine[], milestone: string): boolean {
@@ -1331,7 +1348,7 @@ function modifiedAt(file: string): number | null {
   }
 }
 
-// A warm-up waits for the key index until this long after its launch.
+// A warm-up without a hold waits for the key index until this long after its launch.
 export const KEY_INDEX_WAIT_MS = 10 * 60_000;
 const KEY_INDEX_CHECK_MS = 5_000;
 
@@ -1340,20 +1357,24 @@ const KEY_INDEX_CHECK_MS = 5_000;
 // passes and `required` is true.
 export async function awaitKeyIndex(options: {
   written: () => boolean;
-  deadline: number;
+  launchedAt: number;
+  warmUntil: Options['warmUntil'];
+  warmCapMinutes: number;
   required: boolean;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
 }): Promise<string | null> {
   const now = options.now ?? Date.now;
   const wait = options.wait ?? delay;
+  const windowMs = Math.max(KEY_INDEX_WAIT_MS, options.warmUntil.length ? options.warmCapMinutes * 60_000 : 0);
+  const deadline = options.launchedAt + windowMs;
   for (;;) {
     if (options.written()) return null;
-    if (now() >= options.deadline)
+    if (now() >= deadline)
       return options.required
-        ? `The warm-up wrote no key index of the launches of other repositories within ${KEY_INDEX_WAIT_MS / 60_000} min of its launch.`
+        ? `The warm-up wrote no key index of the launches of other repositories within ${windowMs / 60_000} min of its launch.`
         : null;
-    await wait(Math.min(KEY_INDEX_CHECK_MS, options.deadline - now()));
+    await wait(Math.min(KEY_INDEX_CHECK_MS, deadline - now()));
   }
 }
 
@@ -1796,8 +1817,10 @@ async function measure(commandLine: string, workspace: string, options: Options)
       const keyIndexBefore = modifiedAt(keyIndexFile(ARC_STORE));
       const warmAt = Date.now();
       const warmLaunch = launchEditor(commandLine, workspace, WARM_USER_DATA, warmRun);
+      let warmInstance: string | null = null;
       try {
         const warm = await pollStartup(() => reader.read(), warmLaunch, timeoutMs, warmRun, expectedSelection);
+        warmInstance = warm.instance;
         runRecord.warmUp = {
           complete: warm.complete,
           note: warm.note,
@@ -1838,7 +1861,9 @@ async function measure(commandLine: string, workspace: string, options: Options)
               const at = modifiedAt(keyIndexFile(ARC_STORE));
               return at !== null && at !== keyIndexBefore;
             },
-            deadline: warmAt + KEY_INDEX_WAIT_MS,
+            launchedAt: warmAt,
+            warmUntil: options.warmUntil,
+            warmCapMinutes: options.warmCapMinutes,
             required: options.requireKeyIndex,
           });
           (runRecord.warmUp as { openMs: number | null }).openMs = Date.now() - warmAt;
@@ -1846,6 +1871,10 @@ async function measure(commandLine: string, workspace: string, options: Options)
         }
       } finally {
         recordStop(await stopEditor(WARM_USER_DATA));
+        if (runRecord.warmUp)
+          Object.assign(runRecord.warmUp, {
+            discoveryCompleteMs: discoveryCompleteMs(linesOf(reader.read(), warmInstance, warmRun)),
+          });
       }
       // A warm-up process that outlives the wait, or that a failed stop left running, can still write the store that the
       // measured launch reads. The note of the stop comes from `main`.
@@ -1865,8 +1894,10 @@ async function measure(commandLine: string, workspace: string, options: Options)
           }, 10_000)
         : null;
     observation.begin('execution', { boundary: 'Startup and selection measurement await' });
+    let instance: string | null = null;
     try {
       const outcome = await pollStartup(() => reader.read(), launch, timeoutMs, MEASUREMENT_RUN, expectedSelection);
+      instance = outcome.instance;
       memory.pid ??= measuredHostPid(outcome.lines);
       runRecord.firstUsableRowMs = firstUsableRowMs(outcome.lines, launchedAt);
       if (outcome.complete && selectionRequested) {
@@ -1896,6 +1927,7 @@ async function measure(commandLine: string, workspace: string, options: Options)
       observation.begin('cleanup');
       // The stores and the Temp listing are read only after the editor processes exit, or after the wait ends.
       recordStop(await stopEditor());
+      runRecord.discoveryCompleteMs = discoveryCompleteMs(linesOf(reader.read(), instance, MEASUREMENT_RUN));
       if (editorStopNote(editorStop)) complete = false;
       runRecord.runner = runnerMeasures({ home: ARC_STORE, tempBefore });
       runRecord.startupRecord = measuredStartupRecord(path.join(ARC_STORE, 'startup'), memory.pid);

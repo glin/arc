@@ -329,6 +329,8 @@ export const CAUSE_COUNTER_PREFIXES = [
 // it. The gauges `processStartMaxMs:` pass through with every other gauge.
 export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart:', 'processStartMs:'] as const;
 
+export const WORKER_COUNT_PREFIXES = ['workerEnd:', 'workerKept:'] as const;
+
 // The bytes of the compressed facts as the worker holds them and as it posts them. Each one appears only when the snapshot
 // holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
 export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
@@ -423,6 +425,7 @@ export function soakMeasures(snapshot: {
     'receiptLaunchesRead',
     'receiptLaunchesRejectedAtRequester',
     'receiptScanTurns',
+    'receiptPassEnds',
     'receiptLaunchesSkippedByScope',
     'receiptKeysIndexed',
     'receiptKeyIndexings',
@@ -448,9 +451,12 @@ export function soakMeasures(snapshot: {
   for (const [name, value] of Object.entries(work))
     if (
       typeof value === 'number' &&
-      [...CAUSE_COUNTER_PREFIXES, ...PROCESS_START_COUNTER_PREFIXES, ...STORE_READ_PREFIXES].some((prefix) =>
-        name.startsWith(prefix),
-      )
+      [
+        ...CAUSE_COUNTER_PREFIXES,
+        ...PROCESS_START_COUNTER_PREFIXES,
+        ...STORE_READ_PREFIXES,
+        ...WORKER_COUNT_PREFIXES,
+      ].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;
   for (const name of [

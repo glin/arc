@@ -11,7 +11,7 @@ import {
   CompressedStoreHolder,
   type CompressedFactEntry,
 } from './compressedstore';
-import { DispatchReceipts } from './dispatchreceipts';
+import { DispatchReceipts, type StandaloneStartup } from './dispatchreceipts';
 import { projectSpendWorkspace } from './projectspend';
 import { payloadSha256 } from './sessionwrites';
 import { projectSlug } from './transcript';
@@ -278,6 +278,19 @@ export function writeDispatchReceipt(
   index: number,
   roots: { projects: string; codex: string },
 ): void {
+  const launchId = reserveDispatchReceipt(receipts, requester, index, roots, target);
+  receipts.startup(launchId, dispatchStartup(target));
+  receipts.standaloneSession(launchId, target.sessionId);
+}
+
+export function reserveDispatchReceipt(
+  receipts: DispatchReceipts,
+  requester: BudgetSource,
+  index: number,
+  roots: { projects: string; codex: string },
+  target?: BudgetSource,
+  background = false,
+): string {
   const { launchId } = receipts.reserve({
     origin: 'a'.repeat(24),
     requester: { provider: requester.agent, id: requester.sessionId },
@@ -285,32 +298,38 @@ export function writeDispatchReceipt(
     promptSha256: payloadSha256('Review the assigned work.'),
     completion: 'manual',
     alias: null,
-    transport: 'standalone',
-    standalone: {
-      provider: target.agent,
-      command: target.agent,
-      args: [],
-      cwd: target.cwd,
-      model: 'test',
-      effort: 'high',
-      name: `Review ${index}`,
-      agentRun: true,
-      background: false,
-      env: {
-        [`${ARC_IDENTITY.environmentPrefix}PROJECTS_ROOT`]: roots.projects,
-        [`${ARC_IDENTITY.environmentPrefix}CODEX_ROOT`]: roots.codex,
+    transport: target ? 'standalone' : 'hosted',
+    ...(target && {
+      standalone: {
+        provider: target.agent,
+        command: target.agent,
+        args: [],
+        cwd: target.cwd,
+        model: 'test',
+        effort: 'high',
+        name: `Review ${index}`,
+        agentRun: true,
+        background,
+        env: {
+          [`${ARC_IDENTITY.environmentPrefix}PROJECTS_ROOT`]: roots.projects,
+          [`${ARC_IDENTITY.environmentPrefix}CODEX_ROOT`]: roots.codex,
+        },
+        sessionHint: null,
+        logAlias: null,
+        deadlineMs: 1000,
       },
-      sessionHint: null,
-      logAlias: null,
-      deadlineMs: 1000,
-    },
+    }),
   });
+  return launchId;
+}
+
+export function dispatchStartup(target: BudgetSource): StandaloneStartup {
   const bytes = fs.readFileSync(target.file);
   const opening = bytes.subarray(0, bytes.indexOf(10) + 1);
   const stat = fs.statSync(target.file, { bigint: true });
   const ancestor = path.dirname(target.file);
   const directory = fs.statSync(ancestor, { bigint: true });
-  receipts.startup(launchId, {
+  return {
     file: target.file,
     identity: `${stat.dev}:${stat.ino}`,
     ancestor,
@@ -318,8 +337,7 @@ export function writeDispatchReceipt(
     cwd: fs.realpathSync.native(target.cwd),
     bytes: opening.length,
     sha256: payloadSha256(opening.toString()),
-  });
-  receipts.standaloneSession(launchId, target.sessionId);
+  };
 }
 
 const COMPRESSED_REQUESTS = 48;
