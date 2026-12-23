@@ -17,7 +17,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import { runCost as costOutput } from '../src/cost.ts';
 import { nativeSourceWitness, ObservationWork } from '../src/standalone.ts';
 
-const runCost = async (args: string[]) => await costOutput([...args, '--json']);
+const runCost = async (args: string[], signal?: AbortSignal) => await costOutput([...args, '--json'], signal);
 const round = (value: number) => Math.round(value * 10_000) / 10_000;
 
 test.each(['claude', 'codex'] as const)(
@@ -222,9 +222,9 @@ test.each([
   }
 });
 
-test.each([1, 2])(
+test.for([1, 2])(
   'cost reads a large dispatch catalog across %i project directories without argument expansion',
-  async (projectCount) => {
+  async (projectCount, { signal, onTestFinished }) => {
     const { root, projects, codex, file } = fixture();
     const entries = 160_000;
     const perProject = entries / projectCount;
@@ -260,18 +260,24 @@ test.each([1, 2])(
       }
       return originalStat(...args);
     }) as typeof fs.statSync);
+    // The scan waits one setImmediate turn per step. Most turns run as microtasks. Every 1,000th is real, so that the
+    // test timeout can fire and abort the scan.
+    const turn = setImmediate;
+    let turns = 0;
+    vi.stubGlobal('setImmediate', (done: () => void) => (++turns % 1000 ? queueMicrotask(done) : turn(done)));
     syncBuiltinESMExports();
-    try {
-      const report = JSON.parse(await runCost([file, '--projects', projects, '--codex-sessions', codex]));
-      assert.equal(admitted, entries);
-      assert.equal(report.parent.requests, 1);
-      assert.deepEqual(report.children, []);
-    } finally {
+    // Also runs after a timeout.
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
       reads.mockRestore();
       stats.mockRestore();
       syncBuiltinESMExports();
       fs.rmSync(root, { recursive: true, force: true });
-    }
+    });
+    const report = JSON.parse(await runCost([file, '--projects', projects, '--codex-sessions', codex], signal));
+    assert.equal(admitted, entries);
+    assert.equal(report.parent.requests, 1);
+    assert.deepEqual(report.children, []);
   },
 );
 

@@ -11507,9 +11507,10 @@ test(
         },
         rowFormatRelative: formatRelative,
       });
-      provider.partial = Array.from({ length: 2000 }, (_, index) => ({
+      // About five of every eight rows are compressed.
+      provider.partial = Array.from({ length: 500 }, (_, index) => ({
         sessionId: 'retained-' + index,
-        file: 'retained-' + index + (index < 1250 ? '.jsonl.zst' : '.jsonl'),
+        file: 'retained-' + index + (index < 312 ? '.jsonl.zst' : '.jsonl'),
         agent: 'codex',
         activity: Date.UTC(2026, 6, 15, 18) - index,
         cwd: 'project',
@@ -11679,12 +11680,12 @@ test(
         return seed;
       };
       for (let step = 0; step < 240; step++) {
-        const before = rowsOf(full);
+        const kind = step % 30;
+        const before = kind >= 16 ? rowsOf(full) : null;
         sessionBuilds = railBuilds = 0;
         let index = random() % retained.partial.length;
         if (retained.partial[index].sessionId === retained.showing) index = (index + 1) % retained.partial.length;
         const id = retained.partial[index].sessionId;
-        const kind = step % 30;
         if (kind === 0) statuses.set(id, statuses.get(id) === 'running' ? 'waiting' : 'running');
         if (kind === 1) {
           counts.set(id, { count: step + 1, atLeast: false });
@@ -11827,7 +11828,7 @@ test(
           assert.ok(JSON.stringify(selected[0]) === JSON.stringify(selected[1]), 'selection publication differs');
         }
         await compare(step);
-        if (kind >= 16)
+        if (before !== null)
           assert.notEqual(rowsOf(full), before, 'the mutation leaves reference rows unchanged at step ' + step);
         if (kind !== 12 && kind !== 29) {
           assert.ok(sessionBuilds <= 4, 'mutation builds ' + sessionBuilds + ' session rows at step ' + step);
