@@ -288,7 +288,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   // Clear and close controls use a multiplication sign. Each button supplies its own accessible name.
   const CROSS = String.fromCharCode(215);
   const GLYPH = CARD_GLYPHS;
-  const TWIST = { open: '\u25BE', shut: '\u25B8' };
   const ACTIONS = CARD_ACTIONS;
   const navigation = createNavigation({
     document,
@@ -655,7 +654,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     platform: navigator.platform,
     words: ACTIONS,
-    twist: TWIST,
     cross: CROSS,
     initial: {
       filter: initialRailFilter,
@@ -939,7 +937,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     document,
     list,
     glyphs: GLYPH,
-    twist: TWIST,
     comments: commentsRenderer,
     replaceLive(session, live) {
       const composer = usageState && usageState.composer;

@@ -1,6 +1,6 @@
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { menuCaretIcon } from './native-menu.ts';
+import { menuCaretIcon } from './icons.ts';
 
 interface PickerEvents {
   place(): void;
@@ -31,6 +31,8 @@ export interface ChoicePickerProps {
   label: string;
   name: string;
   detail?: string;
+  // The visible heading of the list. A field with its own visible label passes none.
+  head?: string;
   className?: string;
   options: readonly PickerOption[];
   selected: string | null;
@@ -119,46 +121,79 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
     const button = trigger.current;
     if (!node || !button) return undefined;
     node.hidden = !props.open;
-    node.setAttribute('role', 'listbox');
-    node.setAttribute('aria-label', props.name);
+    // A listbox holds only options, so a heading sits beside an inner list and names it.
+    const listId = `${props.id}-list`;
+    const headId = `${props.id}-head`;
+    node.classList.toggle('has-head', !!props.head);
+    node.id = props.head ? `${props.id}-menu` : listId;
+    if (props.head) {
+      node.removeAttribute('role');
+      node.removeAttribute('aria-label');
+    } else {
+      node.setAttribute('role', 'listbox');
+      node.setAttribute('aria-label', props.name);
+    }
+    const rows = props.open
+      ? props.options.map((item) =>
+          h(
+            'div',
+            {
+              key: item.value,
+              id: optionId(item.value),
+              class: `pickrow choiceoption${active === item.value ? ' is-active' : ''}`,
+              role: 'option',
+              'aria-selected': String(item.value === props.selected),
+              'aria-label': item.label,
+              'data-control': `${props.control}:${item.value}`,
+              'aria-describedby': item.description || item.detail ? `${optionId(item.value)}-detail` : undefined,
+              onPointerDown(event: PointerEvent) {
+                event.preventDefault();
+              },
+              onClick() {
+                props.commit(item.value);
+                props.setOpen(false);
+              },
+            },
+            [
+              h('span', { class: 'picktick', 'aria-hidden': 'true' }, item.value === props.selected ? '\u2713' : ''),
+              h('span', { class: 'pickbody' }, [
+                h('span', { class: 'pickname' }, item.label),
+                item.description || item.detail
+                  ? h(
+                      'span',
+                      { class: 'pickwhy', id: `${optionId(item.value)}-detail` },
+                      item.description || item.detail,
+                    )
+                  : null,
+              ]),
+            ],
+          ),
+        )
+      : null;
     render(
-      props.open
-        ? props.options.map((item) =>
+      props.head
+        ? [
             h(
               'div',
               {
-                key: item.value,
-                id: optionId(item.value),
-                class: `pickrow choiceoption${active === item.value ? ' is-active' : ''}`,
-                role: 'option',
-                'aria-selected': String(item.value === props.selected),
-                'aria-label': item.label,
-                'data-control': `${props.control}:${item.value}`,
-                'aria-describedby': item.description || item.detail ? `${optionId(item.value)}-detail` : undefined,
+                key: 'head',
+                id: headId,
+                class: 'pickhead',
+                // The list takes its name from this element, so a reader does not meet the word a second time.
+                'aria-hidden': 'true',
                 onPointerDown(event: PointerEvent) {
                   event.preventDefault();
                 },
-                onClick() {
-                  props.commit(item.value);
-                  props.setOpen(false);
-                },
               },
-              [
-                h('span', { class: 'picktick', 'aria-hidden': 'true' }, item.value === props.selected ? '\u2713' : ''),
-                h('span', { class: 'pickbody' }, [
-                  h('span', { class: 'pickname' }, item.label),
-                  item.description || item.detail
-                    ? h(
-                        'span',
-                        { class: 'pickwhy', id: `${optionId(item.value)}-detail` },
-                        item.description || item.detail,
-                      )
-                    : null,
-                ]),
-              ],
+              props.head,
             ),
-          )
-        : null,
+            h(
+              'div',
+              { key: 'list', id: listId, class: 'choicelist', role: 'listbox', 'aria-labelledby': headId },
+              rows,
+            ),
+          ]
+        : rows,
       node,
     );
     const place = () => {

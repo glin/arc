@@ -52,9 +52,17 @@ Links serve navigation.
 
 A read-only session list figure must not acquire an independent press target inside its row's button. A figure with available detail must retain its keyboard behavior and accessible state. [Panel accessibility](panel-accessibility.md#keyboard-and-screen-reader-contract) owns those contracts.
 
-Use an X to close, a magnifying glass to search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. Never draw a new icon. Reuse one that the panel has, or copy an official [VS Code icon](https://github.com/microsoft/vscode-codicons) without changes to its shape. Credit each copied icon in [the icon credits](../extension/icons/README.md). Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icons from the accessible name.
+Use an X to close, a magnifying glass to search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. In new and changed UI, never draw a new icon and never write path data by hand. Reuse an icon that the panel has, or copy an official [VS Code icon](https://github.com/microsoft/vscode-codicons) without changes to its shape. When that set has no fitting shape, copy a [Fluent System Icon](https://github.com/microsoft/fluentui-system-icons) the same way. Never use a text character or a list marker as a chevron or a fold mark. Credit each copied icon in [the icon credits](../extension/icons/README.md). Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icons from the accessible name.
 
-A downward chevron opens a menu or a popover. A twisting triangle folds a group or shows the account usage popover. Do not add a caret as decoration.
+Chevrons are the VS Code icons `chevron-down`, `chevron-up`, and `chevron-right`, from `webview/icons.ts`. A chevron on a control that opens a menu or a popover is `chevron-down` and stays while it is open. The account usage bar sits at the bottom edge of the window and its popover opens upward, so it shows `chevron-up` while closed and `chevron-down` while open. Collapse prompt box shows `chevron-down`, and Restore prompt box shows `chevron-up`. Do not add a chevron as decoration.
+
+In a new or changed fold, put a fold mark before the words of the fold. It is `chevron-right` while closed and `chevron-down` while open. Group headings, request cards, queued prompts, tool call rows, and `details` lines in cards and popovers, including `View N more`, use it. A running or interrupted tool call group shows its status mark in place of the fold mark. Take the chevron from the value that sets `aria-expanded` or `open`. Turn card section headings, `Show more` under clamped text, and a link-colored `Show more` button under a list in a card or the session list are words only.
+
+Give every new or changed control that a reader can press a change under the pointer. Use the hover that its region has. A row in a menu or list takes the list hover ground. An icon button, and a field that opens a list, take the toolbar hover ground. A prompt box picker takes the foreground ink and an `--edge` border. A control keeps its hover treatment while its menu is open. A disabled control does not change. Keep hover different from the focus outline, because both can show on one control. VS Code registers no toolbar hover ground for its high-contrast themes, so the gray fallback shows there. Add a `--vscode-contrastActiveBorder` border with the ground. The high-contrast themes set that color, and a custom theme can too.
+
+A hover ground or border stays inside the surface that holds the control, including at a rounded corner.
+
+Start a new or changed menu with a visible heading that names the setting when its trigger shows only the current value and no visible label names it. The Model, Effort, and Permissions menus of the prompt box are examples.
 
 ## Transient popovers
 
@@ -90,6 +98,8 @@ These rules cover every label, hover, menu, message, and accessible name a reade
 For implementation, follow [Development](development.md#fast-iteration) and its build and screenshot workflow. For a proposal or panel review, use [panel-mockup](../.claude/skills/panel-mockup/SKILL.md), including its production markup and data cases.
 
 Compare the changed component with its rendered peers at wide and narrow widths in both default themes. For color changes, include dark and light high-contrast themes and a representative installed custom theme. The [isolated editor](isolated-editor.md#isolated-extension-host) offers only the built-in themes, so the owner checks the custom theme in their own window. Do not treat a missing theme check as a pass.
+
+For a changed control, capture rest, hover, keyboard focus, open, and disabled. The screenshot driver's `focus` option reaches focus. Its `hover` option captures only a control that opens a hint. For the hover of another control, load `pageHtml()` from `panelfixture.ts` in a temporary Playwright script and hover the control there, as the browser tests do.
 
 The [screenshot driver](../extension/scripts/panel-shots.ts) clears focus and marks cards read. Check focus and unread states separately when a change affects them. Static captures do not establish keyboard or screen-reader behavior.
 

@@ -1,4 +1,5 @@
 import { test, vi } from 'vitest';
+import { CHEVRONS } from './icons.ts';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -129,13 +130,19 @@ test(
       await post(page, { type: 'contextDetail', detail });
       const disclosure = pop.locator('.context-messages');
       const summary = disclosure.locator('summary');
-      assert.doesNotMatch(await summary.ariaSnapshot(), /[\u25B8\u25BE]/u);
       assert.equal(await disclosure.evaluate((node) => (node as HTMLDetailsElement).open), false);
       await page.keyboard.press('Tab');
       assert.equal(await summary.evaluate((node) => node === document.activeElement), true);
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector<HTMLDetailsElement>('.context-messages')?.open);
       assert.equal(await disclosure.locator('li').count(), 6);
+      // The mark hangs outside its summary and still toggles the row.
+      await summary.locator('.foldmark').click();
+      await page.waitForFunction(() => !document.querySelector<HTMLDetailsElement>('.context-messages')?.open);
+      await summary.locator('.foldmark').click();
+      await page.waitForFunction(() => document.querySelector<HTMLDetailsElement>('.context-messages')?.open);
+      // A pointer left over the popover would hold it open when focus leaves it below.
+      await page.mouse.move(0, 0);
       const spoken = await disclosure.ariaSnapshot();
       for (const text of ['Redirected context', '5.0%', '3,000 tokens', 'of used context'])
         assert.ok(spoken.includes(text), text);
@@ -5806,7 +5813,11 @@ test('the Composer collapse button saves visibility and the divider cannot hide 
     assert.equal(await restore.getAttribute('aria-label'), 'Restore prompt box');
     assert.equal(await restore.getAttribute('data-hint'), 'Restore prompt box');
     assert.equal(await restore.getAttribute('title'), null, 'the restore icon uses a native browser title');
-    assert.equal(await restore.textContent(), '\u25B4', 'the restore control is not an upward icon');
+    assert.equal(
+      await restore.locator('path').getAttribute('d'),
+      CHEVRONS.up,
+      'the restore control is not an upward icon',
+    );
     const collapsedBox = await page.locator('#composer').boundingBox();
     const restoreBox = await restore.boundingBox();
     assert.ok(collapsedBox && restoreBox, 'the collapsed Composer or restore icon has no box');
@@ -6932,6 +6943,11 @@ test('Composer choices keep DOM focus and commit only when accepted', { timeout:
       assert.equal(await page.evaluate('window.__posted.filter((message) => message.type === "pick").length'), 0);
       await model.focus();
       await model.press('Space');
+      // The heading stands outside the list, names it, and is not read a second time.
+      assert.equal(await page.getByRole('listbox', { name: 'Model', exact: true }).count(), 1);
+      assert.equal(await page.locator('#composer-model-head').textContent(), 'Model');
+      assert.equal(await page.locator('#composer-model-head').getAttribute('aria-hidden'), 'true');
+      assert.equal(await page.locator('#composer-model-list > :not([role="option"])').count(), 0);
       await model.press('End');
       const last = page.locator('#composer-model-list [role="option"]').last();
       assert.equal(

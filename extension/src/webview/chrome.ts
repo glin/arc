@@ -39,7 +39,7 @@ import {
   type SetupValueName,
 } from '../domain/session-setups.ts';
 import type { PanelRailCard } from './protocol.ts';
-import { menuCaretIcon } from './native-menu.ts';
+import { menuCaretIcon } from './icons.ts';
 
 export interface CompactSession {
   id: string;

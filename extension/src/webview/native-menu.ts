@@ -10,17 +10,6 @@ export function nativeMenuIcon() {
   ]);
 }
 
-// The downward chevron on a control that opens a menu, from the VS Code codicon `chevron-down`.
-export function menuCaretIcon() {
-  return h(
-    'svg',
-    { class: 'menucaret', viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' },
-    h('path', {
-      d: 'M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65923 3.14598 5.85423Z',
-    }),
-  );
-}
-
 let pendingFocus: AbortController | null = null;
 
 export function pressNativeMenu(event: MouseEvent) {

@@ -28007,9 +28007,6 @@ test('two status tones a reader tells apart never converge', () => {
   }
 });
 
-// The Messages arrow is decorative and must fit in the popover's padding.
-const MESSAGES_MARKER = '.context-messages summary::marker';
-
 test('panel.css sizes every word in a unit the editor can move', () => {
   // Text sizing must follow the editor's font-size setting.
   // Check font, font-size, and line-height values after resolving custom properties and excluding comments.
@@ -28043,7 +28040,6 @@ test('panel.css sizes every word in a unit the editor can move', () => {
       .slice(encloses + 1, opens)
       .replace(/\s+/g, ' ')
       .trim();
-    if (selector === MESSAGES_MARKER && found[1] === 'font-size') continue;
     const line = before.split('\n').length;
     offenders.push(`panel.css:${line} ${selector} { ${found[1]}: ${found[2].trim()} }`);
   }
@@ -28186,7 +28182,6 @@ test('every figure on a card draws at one size', () => {
     const scoped = [...rule.conditions, rule.selector].join(' ');
     if (!namesClassWord(scoped, figureClasses) && !cssSelectors(rule.selector).some(bareSubject)) continue;
     for (const declaration of rule.declarations.filter(sizing)) {
-      if (rule.selector === MESSAGES_MARKER && declaration.startsWith('font-size:')) continue;
       const home = written(rule, declaration);
       sizes.push(home);
       if (rule.conditions.some((condition) => condition.startsWith('@'))) {
@@ -31771,6 +31766,7 @@ test('Messages detail keeps its row aligned', () => {
 
 test('Messages detail omits exact-zero children and retains small positive shares', () => {
   const document = {
+    createElementNS: (_namespace: string, tag: string): HTMLElement => document.createElement(tag),
     createElement(tag: string) {
       const node = fakeDocument.createElement(tag);
       node.append = (...parts: Array<FakeElement | string>) => {
@@ -31827,6 +31823,7 @@ test('Messages detail omits exact-zero children and retains small positive share
 
 test('active Context feedback explains its measurement boundary and preserves recorded figures and Compact', () => {
   const document = {
+    createElementNS: (_namespace: string, tag: string): HTMLElement => document.createElement(tag),
     createElement(tag: string) {
       const node = fakeDocument.createElement(tag);
       node.append = (...parts: Array<FakeElement | string>) => {

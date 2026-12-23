@@ -7,8 +7,6 @@ export const CARD_GLYPHS = {
   running: '\u25CF',
   stopped: '\u2298',
   compaction: '\u25CC',
-  disclosureClosed: '\u25B8',
-  disclosureOpen: '\u25BE',
 } as const;
 
 export const CONTEXT_CLASSES: Readonly<Record<string, string>> = {

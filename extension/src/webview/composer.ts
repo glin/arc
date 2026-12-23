@@ -1,4 +1,5 @@
 import { h, render, type ComponentChildren } from 'preact';
+import { chevronIcon, stopIcon } from './icons.ts';
 import {
   historyPress,
   isSendChord,
@@ -181,7 +182,7 @@ function ComposerShell(props: { nodes: ComposerNodes; words: ComposerOptions['wo
           'data-hint': props.words.composerCollapse,
           'data-hint-detail': props.words.composerCollapseDetail,
         },
-        '\u25BE',
+        chevronIcon('down'),
       ),
       h('div', {
         id: 'footsash',
@@ -205,7 +206,7 @@ function ComposerShell(props: { nodes: ComposerNodes; words: ComposerOptions['wo
           'data-hint': props.words.composerRestore,
           'data-hint-detail': props.words.composerRestoreDetail,
         },
-        '\u25B4',
+        chevronIcon('up'),
       ),
       slot('asks'),
       slot('annotations'),
@@ -1682,20 +1683,11 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       draftSetListener = listener;
     },
     actionIcon(kind) {
-      const mark =
-        kind === 'stop'
-          ? h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1 })
-          : h('path', { d: 'M3.5 8.5 8 4l4.5 4.5M8 4v9' });
       return renderedNode<SVGSVGElement>(
         document,
-        h(
-          'svg',
-          {
-            viewBox: '0 0 16 16',
-            'aria-hidden': 'true',
-          },
-          mark,
-        ),
+        kind === 'stop'
+          ? stopIcon()
+          : h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: 'M3.5 8.5 8 4l4.5 4.5M8 4v9' })),
       );
     },
     prune(sessions) {

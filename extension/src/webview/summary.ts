@@ -1,3 +1,4 @@
+import { summaryMark } from './icons.ts';
 import { opensBeside } from '../domain/keys.ts';
 import type { PanelToHost } from './protocol.ts';
 import { isLocalLinkPath, webLinkUrl, linkBrowserKind, type LinkDestination } from '../domain/link-path.ts';
@@ -98,6 +99,9 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
     button.className = 'copy';
     button.textContent = options.words.codeCopy;
     wrap.appendChild(button);
+  }
+  for (const summary of root.querySelectorAll('summary')) {
+    if (!summary.querySelector(':scope > .foldmark')) summary.prepend(summaryMark(root.ownerDocument));
   }
   for (const link of Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-link]'))) {
     const href = link.dataset.link || '';

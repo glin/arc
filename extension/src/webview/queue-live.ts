@@ -1,3 +1,4 @@
+import { foldMark } from './icons.ts';
 import { h, render, type ComponentChildren } from 'preact';
 import type { CommentRenderer } from './comments.ts';
 import { AttachmentFiles } from './attachments.ts';
@@ -7,7 +8,6 @@ interface QueueLiveOptions {
   document: Document;
   list: HTMLElement;
   glyphs: Record<string, string>;
-  twist: { open: string; shut: string };
   comments: CommentRenderer;
   replaceLive(session: string, live: ComposerLive[]): ComposerView | null;
   sendToHost(message: PanelToHost): void;
@@ -42,7 +42,6 @@ function QueueCard(props: {
   item: QueuedPrompt;
   open: boolean;
   glyphs: Record<string, string>;
-  twist: { open: string; shut: string };
   toggle(id: string): void;
   edit(item: QueuedPrompt): void;
   drop(item: QueuedPrompt): void;
@@ -103,10 +102,7 @@ function QueueCard(props: {
             props.toggle(item.id);
           },
         },
-        [
-          h('span', { class: 'cqchev' }, props.open ? props.twist.shut : props.twist.open),
-          h('span', { class: 'cqtext' }, item.label),
-        ],
+        [h('span', { class: 'cqchev' }, foldMark(props.open)), h('span', { class: 'cqtext' }, item.label)],
       )
     : h('div', { class: 'headline' }, item.label);
   return h(
@@ -167,7 +163,9 @@ export function LiveCard(props: {
       { class: 'when', title: live.reply ? undefined : live.absolute, 'data-at': String(live.at) },
       live.relative,
     ),
-    live.agent ? h('span', { class: 'agent' }, live.agent) : null,
+    // A recorded card names no agent beside a model. A head that does not open holds the name for a screen reader.
+    live.agent && !live.model ? h('span', { class: 'agent' }, live.agent) : null,
+    !live.reply && live.agent && live.model ? h('span', { class: 'sr-only' }, live.agent) : null,
     live.model ? h('span', { class: 'model' }, live.model) : null,
     live.speed ? h('span', { class: 'speed' }, live.speed) : null,
   ];
@@ -437,7 +435,6 @@ export function createQueueLiveRenderer(options: QueueLiveOptions): QueueLiveRen
               item,
               open: queueOpen.has(item.id),
               glyphs: options.glyphs,
-              twist: options.twist,
               sendToHost: options.sendToHost,
               toggle(id: string) {
                 if (queueOpen.has(id)) {

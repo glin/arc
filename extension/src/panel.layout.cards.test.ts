@@ -10,6 +10,7 @@ import { commitRecordCards, subagent, turn } from './turnfixtures.ts';
 import { CARD_ACTIONS, RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MIN } from './turnview.ts';
 import { LABEL_NAME_LIMIT } from './turnlabels.ts';
 import { CARD_GLYPHS, commitHeadFact, groupCommitRows } from './view/card-presentation.ts';
+import { CHEVRONS } from './webview/icons.ts';
 import type { CommitRowView } from './webview/card-rows.ts';
 import { composerView, type LivePress } from './composerview.ts';
 import { renderRichMarkdown } from './richtext.ts';
@@ -2292,12 +2293,12 @@ test(
       const group = page.locator('#list .turn .actrow.run');
       assert.equal(
         (await group.textContent())?.replace(/\s+/g, ' ').trim(),
-        '▸6 tool calls, 2 failed 6 run',
+        '6 tool calls, 2 failed 6 run',
         'the rendered failure count lost its comma or the gap before the tool mix',
       );
       assert.equal(
-        await group.locator('.actglyph').textContent(),
-        CARD_GLYPHS.disclosureClosed,
+        await group.locator('.actglyph path').getAttribute('d'),
+        CHEVRONS.right,
         'a failed child gives the settled group a failure glyph',
       );
       assert.equal(
@@ -2306,7 +2307,7 @@ test(
         'the settled group disclosure uses an outcome colour',
       );
       await group.click();
-      assert.equal(await group.locator('.actglyph').textContent(), CARD_GLYPHS.disclosureOpen);
+      assert.equal(await group.locator('.actglyph path').getAttribute('d'), CHEVRONS.down);
       assert.equal(await page.locator('#list .turn .actrow.step.failed .actglyph').textContent(), CARD_GLYPHS.failed);
 
       const anchor = page.locator('#list .turn .acttool');

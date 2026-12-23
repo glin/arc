@@ -11,10 +11,9 @@ import { found } from './dom.ts';
 import { WarningSign } from './stat-chip.ts';
 import { inlineText } from './inline-text.ts';
 import { CONTEXT_HOVER_DELAY_MS } from './hints.ts';
-import { menuCaretIcon } from './native-menu.ts';
+import { chevronIcon, menuCaretIcon } from './icons.ts';
 
 const CHOSEN = '\u2713';
-const TWIST = { open: '\u25BE', shut: '\u25B8' };
 
 interface ControlsOptions {
   document: Document;
@@ -223,6 +222,9 @@ function PickRow(props: {
     children,
   );
 }
+
+// The prompt box menus that start with a visible heading, whose button shows only the current value.
+const HEADED_PICKS = new Set(['model', 'effort', 'askmode']);
 
 // A phone outline, the device a Remote Control session is driven from. Hidden from the accessible name.
 function RemoteGlyph(): ComponentChildren {
@@ -458,7 +460,7 @@ function ControlsView(props: {
               ...props.bar.briefs.map((brief) => h(UsageBriefView, { key: brief.agent, brief })),
               !props.bar.briefs.length ? h('span', { class: 'sbagent' }, 'Account usage') : null,
               props.bar.age ? h('span', { class: 'sbage' }, props.bar.age) : null,
-              h('span', { class: 'sbtwist' }, shown ? TWIST.open : TWIST.shut),
+              h('span', { class: 'sbtwist' }, chevronIcon(shown ? 'down' : 'up')),
             ],
           )
         : null,
@@ -519,6 +521,7 @@ function ControlsView(props: {
             className: `cpick${pick.caution ? ' caution' : ''}`,
             options: props.menus[pick.control]?.items.filter((item) => item.kind === 'radio') ?? [],
             selected: props.menus[pick.control]?.items.find((item) => item.checked)?.value ?? null,
+            head: HEADED_PICKS.has(pick.control) ? props.menus[pick.control]?.head : undefined,
             disabled: pick.disabled,
             open: props.openPick === pick.control,
             setOpen(open: boolean) {

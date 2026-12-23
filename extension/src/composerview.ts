@@ -1202,9 +1202,8 @@ export interface ComposerLive {
   state: LiveState;
   // The response state supplies the card's tone and glyph.
   tone: 'running' | 'failed' | 'done' | 'interrupted' | 'unknown';
-  // The header draws the glyph, time, agent, model, and speed. The line under the headline draws
-  // the elapsed duration. The header draws the agent beside a model, which the recorded turn card
-  // that replaces it does not.
+  // The header draws the glyph, time, model, and speed, and the agent when no model is known. The
+  // line under the headline draws the elapsed duration.
   relative: string;
   absolute: string;
   agent: string;

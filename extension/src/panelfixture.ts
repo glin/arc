@@ -2109,7 +2109,7 @@ export const HIGH_CONTRAST_DARK_THEME = `${DARK_MODERN_THEME}
 --vscode-button-secondaryBackground:transparent;--vscode-button-secondaryForeground:#fff;
 --vscode-input-background:#000;--vscode-input-foreground:#fff;--vscode-input-border:#6fc3df;--vscode-input-placeholderForeground:#ffffffb3;
 --vscode-dropdown-background:#000;--vscode-dropdown-foreground:#fff;--vscode-dropdown-border:#6fc3df;
---vscode-toolbar-hoverBackground:transparent;--vscode-textCodeBlock-background:#000;--vscode-textBlockQuote-border:#fff;
+--vscode-textCodeBlock-background:#000;--vscode-textBlockQuote-border:#fff;
 --vscode-testing-iconPassed:#73c991;--vscode-testing-iconFailed:#f48771;--vscode-errorForeground:#f48771;--vscode-editorWarning-foreground:#ffd370;
 --vscode-gitDecoration-addedResourceForeground:#a1e3ad;--vscode-gitDecoration-deletedResourceForeground:#c74e39;
 --vscode-debugTokenExpression-name:#fff;--vscode-debugTokenExpression-string:#f48771;--vscode-debugTokenExpression-boolean:#75bdfe;--vscode-debugTokenExpression-number:#89d185;
@@ -2131,7 +2131,7 @@ export const HIGH_CONTRAST_LIGHT_THEME = `${LIGHT_MODERN_THEME}
 --vscode-button-secondaryBackground:#fff;--vscode-button-secondaryForeground:#292929;
 --vscode-input-background:#fff;--vscode-input-foreground:#292929;--vscode-input-border:#0f4a85;--vscode-input-placeholderForeground:#292929b3;
 --vscode-dropdown-background:#fff;--vscode-dropdown-foreground:#292929;--vscode-dropdown-border:#0f4a85;
---vscode-toolbar-hoverBackground:transparent;--vscode-textCodeBlock-background:#fff;--vscode-textBlockQuote-border:#292929;
+--vscode-textCodeBlock-background:#fff;--vscode-textBlockQuote-border:#292929;
 --vscode-testing-iconPassed:#007100;--vscode-testing-iconFailed:#b5200d;--vscode-errorForeground:#b5200d;--vscode-editorWarning-foreground:#895503;
 --vscode-gitDecoration-addedResourceForeground:#374e06;--vscode-gitDecoration-deletedResourceForeground:#ad0707;
 --vscode-debugTokenExpression-name:#292929;--vscode-debugTokenExpression-string:#a31515;--vscode-debugTokenExpression-boolean:#0000ff;--vscode-debugTokenExpression-number:#098658;

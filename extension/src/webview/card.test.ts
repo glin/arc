@@ -7,6 +7,7 @@ import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
 import { railCacheTitle, withRailCacheLine } from '../view/rail.ts';
 import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
+import { CHEVRONS, foldMark } from './icons.ts';
 import { LiveCard } from './queue-live.ts';
 import { RailRow, type RailRowProps } from './rail.ts';
 import type { ComposerLive } from './protocol.ts';
@@ -2073,6 +2074,66 @@ test('nothing inside a turn, compaction or live response head with a panel hint 
   });
 });
 
+test('a fold mark points right while closed and down while open', async () => {
+  await withFakeDocument(async (doc) => {
+    for (const [open, shape] of [
+      [false, CHEVRONS.right],
+      [true, CHEVRONS.down],
+    ] as const) {
+      const host = doc.createElement('div');
+      await act(() => render(foldMark(open), host as unknown as HTMLElement));
+      assert.equal(host.querySelector('.foldmark path')?.getAttribute('d'), shape);
+    }
+  });
+});
+
+test('a live card head draws no agent beside a model and keeps it for a screen reader', async () => {
+  await withFakeDocument(async (doc) => {
+    const drawn = async (model: string, reply: string) => {
+      const host = doc.createElement('div');
+      await act(() =>
+        render(
+          h(LiveCard, {
+            session: 'head-session',
+            live: {
+              kind: 'prompt',
+              tone: 'running',
+              relative: 'now',
+              absolute: '5:12 AM',
+              agent: 'Claude',
+              model,
+              label: 'Turn, now, Claude',
+              headline: 'Fix the hint',
+              status: 'Claude is answering',
+              reply,
+              at: 3_000,
+              since: 3_000,
+              files: [],
+            } as unknown as ComposerLive,
+            open: false,
+            toggle: () => {},
+            glyphs: { running: '*' },
+            sendToHost: () => {},
+          }),
+          host as unknown as HTMLElement,
+        ),
+      );
+      const textOf = (node: unknown) => (node ? fakeText(node as Parameters<typeof fakeText>[0]) : null);
+      return {
+        name: host.querySelector('button.head')?.getAttribute('aria-label') ?? null,
+        shown: textOf(host.querySelector('.head .agent')),
+        spoken: textOf(host.querySelector('.head .sr-only')),
+      };
+    };
+    assert.deepEqual(await drawn('Opus', ''), { name: null, shown: null, spoken: 'Claude' });
+    // A head that opens is a button, whose accessible name already carries the agent.
+    const opens = await drawn('Opus', 'Working on it');
+    assert.deepEqual([opens.shown, opens.spoken], [null, null]);
+    assert.match(opens.name ?? '', /Claude/);
+    assert.deepEqual(await drawn('', ''), { name: null, shown: 'Claude', spoken: null });
+  });
+});
+
 // A finished turn at the commit time `absolute`. Its record lists two unlinked subagents, one without run
 // detail, and a linked one. It lists a commit with a maker link, one without, and a maker-linked commit
 // with no folder to open, whose detail differs from its subject.
@@ -2557,7 +2618,7 @@ test('a run row joins its count and failure with a comma and sets the tool mix a
       runs.map((row) => row.tagName),
       ['button', 'button', 'button', 'button'],
     );
-    const rows = runs.map((row) => fakeText(row).replace(/^\S+(?=6)/, ''));
+    const rows = runs.map((row) => fakeText(row));
     assert.deepEqual(rows, [
       '6 tool calls, 2 failed 5 run · 1 edit',
       '6 tool calls, 2 failed',

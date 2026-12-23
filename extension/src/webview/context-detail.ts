@@ -1,3 +1,4 @@
+import { summaryMark } from './icons.ts';
 import { inlineText } from './inline-text.ts';
 import { contextShare, type ContextDetail, type ContextMessage } from '../domain/context-detail.ts';
 import { formatTokens } from '../view/tokens.ts';
@@ -66,7 +67,7 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
         const summary = el('summary', '');
         const parent = el('span', 'context-category-row');
         drawRow(parent, row);
-        summary.append(parent);
+        summary.append(summaryMark(document), parent);
         const children = el('div', 'context-message-children');
         children.append(el('p', 'context-included', 'Included in Messages. Shares of all used context.'));
         const childList = el('ul', 'context-categories');
@@ -88,7 +89,9 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     host.append(breakdown);
     notes.classList.add('context-caveats');
     const measurement = el('details', 'context-measurement');
-    measurement.append(el('summary', '', 'Measurement details'), notes);
+    const measurementHead = el('summary', '');
+    measurementHead.append(summaryMark(document), 'Measurement details');
+    measurement.append(measurementHead, notes);
     host.append(measurement);
     reserveNotes = el('ul', 'context-notes context-caveats');
     notes.append(

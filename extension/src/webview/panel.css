@@ -18,8 +18,7 @@
      than for words on this background. An icon token carries no promise of
      contrast as text, so the literal below is picked to read on its own. */
   --bad: #f88070;
-  /* Caution and nothing else: a figure near its ceiling, a pick that needs care, and the
-     control that stops a turn. Running wore this tone once and gave it back, so a reader who
+  /* Caution and nothing else: a figure near its ceiling and a pick that needs care. Running wore this tone once and gave it back, so a reader who
      meets it is being warned rather than told that work is under way. A yellow, and never a
      brown, because --busy below is the brown and the two must not meet. The worst ground it
      sits on is the context chip, whose own ground is an 18% wash of this same colour: the word
@@ -3017,14 +3016,29 @@ button.sha:focus-visible {
   border-radius: 3px;
   background: none;
 }
+#composer-collapse .menucaret,
+#composer-restore .menucaret {
+  display: block;
+  width: 1.2em;
+  height: 1.2em;
+  margin: auto;
+}
 #composer-collapse {
   position: absolute;
   z-index: 1;
-  top: 0.5em;
-  right: 0.7em;
+  top: 1em;
+  right: 1.25em;
   width: 1.7em;
   height: 1.7em;
   padding: 0;
+}
+/* The corner of the prompt box, which moves down under a request card or an attachment. */
+@supports (position-anchor: --prompt-box) {
+  #composer-collapse {
+    position-anchor: --prompt-box;
+    top: calc(anchor(top) + 1em - 7px);
+    right: calc(anchor(right) + 1.25em - 10px);
+  }
 }
 #composer-restore {
   position: absolute;
@@ -3039,7 +3053,10 @@ button.sha:focus-visible {
 #composer-collapse:hover,
 #composer-restore:hover {
   color: var(--vscode-foreground);
-  border-color: var(--edge);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  /* VS Code registers no toolbar tone for its high-contrast themes, so they draw the gray fallback. They define
+     this color, and a custom theme can too. */
+  border-color: var(--vscode-contrastActiveBorder, transparent);
 }
 #composer-collapse:focus-visible,
 #composer-restore:focus-visible {
@@ -3093,8 +3110,7 @@ button.sha:focus-visible {
    gives any width and the title takes the rest, so at the sidebar width the title gives way
    and both keep their full text: a number cut short is worse than a title cut short. */
 /* One line height for the whole row, inherited by all four of its parts. Left to itself the
-   twist takes the metrics of whichever font the machine draws its glyph in, and the row is
-   then a different height on every machine. */
+   parts could take different line heights and change the height of the row. */
 .caskhead {
   display: flex;
   align-items: baseline;
@@ -3112,7 +3128,7 @@ button.sha:focus-visible {
 }
 .cask .twist {
   flex: none;
-  width: 0.9em;
+  width: 1em;
   color: var(--idle);
   font-size: var(--t-body);
 }
@@ -3565,6 +3581,27 @@ button.cctx:hover {
   width: 0.95em;
   height: 0.95em;
   vertical-align: -0.12em;
+  pointer-events: none;
+}
+.foldmark {
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
+  pointer-events: none;
+}
+/* A `summary` with the mark drops the browser's own triangle. */
+summary:has(> .foldmark) {
+  list-style: none;
+}
+summary:has(> .foldmark)::-webkit-details-marker {
+  display: none;
+}
+summary > .foldmark {
+  margin-right: 0.25em;
+}
+details:not([open]) > summary > .foldmark > .open,
+details[open] > summary > .foldmark > .shut {
+  display: none;
 }
 
 /* The tag over a draft's box: one chip saying what this session is. The four controls
@@ -3594,7 +3631,7 @@ button.cctx:hover {
   min-height: var(--prompt-floor, 4.2em);
   max-height: calc(14.5em + 12px);
   margin: 0;
-  padding: 6px 8px;
+  padding: 6px var(--prompt-end) 6px 8px;
   font: inherit;
   font-size: 0.95em;
   line-height: 1.45;
@@ -3610,6 +3647,9 @@ button.cctx:hover {
   outline: none;
 }
 .cwrap {
+  /* The room at the end of each line for the collapse button in the corner. The text and the layers drawn over it share
+     it, so their lines wrap alike. */
+  --prompt-end: max(8px, calc(2.7em - 9px));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -3621,7 +3661,7 @@ button.cctx:hover {
   inset: 0 auto 0 0;
   overflow: hidden;
   pointer-events: none;
-  padding: 6px 8px;
+  padding: 6px var(--prompt-end) 6px 8px;
   font: inherit;
   font-size: 0.95em;
   line-height: 1.45;
@@ -3651,6 +3691,7 @@ button.cctx:hover {
   outline-offset: 1px;
 }
 .cinput {
+  anchor-name: --prompt-box;
   overflow: hidden;
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--edge));
@@ -3842,6 +3883,10 @@ button.cctx:hover {
 .clive .headline {
   cursor: default;
 }
+/* The model keeps the right end of the row when the head names no agent. */
+.clive .head .model {
+  margin-left: auto;
+}
 .clive .head:hover .when {
   color: inherit;
 }
@@ -4026,6 +4071,8 @@ button.cctx:hover {
   stroke-linejoin: round;
 }
 .csend.stop svg {
+  width: 1em;
+  height: 1em;
   fill: currentColor;
   stroke: none;
 }
@@ -4052,13 +4099,13 @@ button.cctx:hover {
 .csend[disabled]:hover {
   background: var(--vscode-button-background, #0e639c);
 }
-.csend.stop {
-  color: var(--warn);
-  background: none;
-  border-color: var(--warn);
+.csend.stop,
+.csend.stop[disabled]:hover {
+  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
 }
 .csend.stop:hover {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  background: color-mix(in srgb, var(--vscode-foreground) 24%, transparent);
 }
 /* Said once, quietly, under the controls. A reader who already knows it stops reading it. */
 
@@ -4133,6 +4180,10 @@ button.cctx:hover {
   margin-left: auto;
   font-size: var(--t-body);
   color: var(--idle);
+}
+.sbtwist .menucaret {
+  width: 1.1em;
+  height: 1.1em;
 }
 /* The caution bands, from the same table and in the same tones as the context chip and the
    composer's window figure. The panel keeps one vocabulary for getting full: a scale of its
@@ -4916,6 +4967,15 @@ button.sbread:hover {
   font-size: var(--t-body);
   cursor: pointer;
 }
+/* The hover tone lies over the field's own ground, and stays while the list is open. */
+.choice-trigger:hover:not(:disabled),
+.choice-trigger[aria-expanded='true']:not(:disabled) {
+  background-image: linear-gradient(
+    var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2)),
+    var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2))
+  );
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
 .choice-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4936,6 +4996,30 @@ button.sbread:hover {
   max-height: min(24em, calc(100vh - 12px));
   overflow-y: auto;
   z-index: 9;
+}
+/* A headed list scrolls under its heading. The limit grows by the heading, so the rows keep the room they had. */
+.choicepop.has-head:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: min(calc(24em + 0.92em * 1.35 + 15px), calc(100vh - 12px));
+}
+.choicepop .pickhead {
+  flex: none;
+  line-height: 1.35;
+}
+.choicelist {
+  min-height: 0;
+  overflow-y: auto;
+}
+/* In a window this short the padding gives the heading its room, so the five Permissions rows still fit. */
+@media (max-height: 348px) {
+  .choicepop .pickhead {
+    padding-block: 6px 5px;
+  }
+  .choicepop.has-head .choiceoption {
+    padding-block: 5px;
+  }
 }
 .choiceoption.is-active {
   background: var(--vscode-list-focusBackground, var(--vscode-list-hoverBackground));
@@ -5930,8 +6014,7 @@ body {
 }
 .railbucket .twist {
   flex: none;
-  width: 0.9em;
-  letter-spacing: 0;
+  width: 1em;
 }
 /* The label is the one thing that gives way, the way a card's title gives way to the figures
    beside it. Every heading has to be the same height: they rest at the same line and the
@@ -6673,17 +6756,19 @@ button.railfilterlabel:focus-visible {
   display: block;
 }
 .context-messages summary {
+  position: relative;
   cursor: pointer;
-  list-style-position: outside;
+  list-style: none;
 }
-.context-messages summary::marker {
-  content: '\25B8';
-  /* Keep the arrow inside the popover's 12px padding. */
-  font-family: system-ui, sans-serif;
-  font-size: min(1em, 10px);
-}
-.context-messages[open] summary::marker {
-  content: '\25BE';
+/* The mark hangs before the row, inside the popover's 12px padding, so the figures keep their columns. */
+.context-messages summary > .foldmark {
+  position: absolute;
+  top: 0.2em;
+  right: 100%;
+  width: min(1em, 11px);
+  margin: 0;
+  /* It hangs outside its summary, so it takes the pointer itself to toggle the row. */
+  pointer-events: inherit;
 }
 .context-messages summary:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);

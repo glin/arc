@@ -17,6 +17,7 @@ import { quotesPromptHeading } from '../view/comments.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import type { CommentRenderer } from './comments.ts';
 import { captureDisclosures, enhanceSummary, restoreDisclosures, type DisclosureSnapshot } from './summary.ts';
+import { foldMark } from './icons.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
 import type { StatDetailList } from './stat-detail.ts';
 import type { PanelToHost } from './protocol.ts';
@@ -1541,9 +1542,7 @@ function ActivitySection({
                       ? CARD_GLYPHS.running
                       : row.status === 'interrupted'
                         ? CARD_GLYPHS.interrupted
-                        : open
-                          ? CARD_GLYPHS.disclosureOpen
-                          : CARD_GLYPHS.disclosureClosed,
+                        : foldMark(open),
                 ),
                 h('span', { class: 'actverb' }, [
                   row.line,

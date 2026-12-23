@@ -1,3 +1,4 @@
+import { foldMark } from './icons.ts';
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { completedQuestionAnswer, questionAnswered } from '../domain/ask-answer.ts';
@@ -96,7 +97,6 @@ function AskCardView(props: {
   view: ComposerView;
   card: AskCard;
   state: RequestState;
-  twist: { open: string; shut: string };
   cross: string;
   sendToHost(message: PanelToHost): void;
   focusAfter(control: string): void;
@@ -458,7 +458,7 @@ function AskCardView(props: {
           },
         },
         [
-          h('span', { class: 'twist' }, open ? props.twist.open : props.twist.shut),
+          h('span', { class: 'twist' }, foldMark(open)),
           h('div', { class: 'casktitle' }, card.title),
           foldCount ? h('span', { class: 'caskcount' }, foldCount) : null,
           h('span', { class: 'caskstate' }, state),
@@ -473,7 +473,6 @@ function RequestList(props: {
   view: ComposerView;
   states: Map<string, RequestState>;
   options: RequestOptions;
-  twist: { open: string; shut: string };
   focusAfter(control: string): void;
   announceMove(words: string): void;
   submitted(control: string): void;
@@ -503,7 +502,6 @@ function RequestList(props: {
         view: props.view,
         card,
         state,
-        twist: props.twist,
         cross: props.options.cross,
         sendToHost: props.options.sendToHost,
         focusAfter: props.focusAfter,
@@ -596,7 +594,6 @@ export function createRequestRenderer(options: RequestOptions): RequestRenderer 
             view: current,
             states,
             options,
-            twist: { open: '\u25BE', shut: '\u25B8' },
             focusAfter,
             announceMove,
             submitted(control: string) {

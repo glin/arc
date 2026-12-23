@@ -124,7 +124,7 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
       sendToHost(message) { window.__posted.push(message); },
     });
     const queue = createQueueLiveRenderer({
-      document, list, glyphs: CARD_GLYPHS, twist: { open: '\u25be', shut: '\u25b8' }, comments,
+      document, list, glyphs: CARD_GLYPHS, comments,
       replaceLive(session, live) {
         if (!composer || composer.sessionId !== session) return null;
         composer = { ...composer, live };

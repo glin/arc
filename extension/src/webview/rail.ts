@@ -1,6 +1,7 @@
 import { keyText } from '../domain/keys.ts';
 import { Component, Fragment, h, render, type ComponentChildren } from 'preact';
-import { nativeMenuIcon, pressNativeMenu, menuCaretIcon } from './native-menu.ts';
+import { nativeMenuIcon, pressNativeMenu } from './native-menu.ts';
+import { foldMark, menuCaretIcon } from './icons.ts';
 import { navigationIndex, plainNavigationKey } from './navigation.ts';
 import type { SessionLauncherView } from '../view/launcher.ts';
 import { newSessionKeyshortcut, newSessionName, UNREADY_LAUNCHER_WORDS } from '../view/launcher.ts';
@@ -325,7 +326,6 @@ interface RailOptions {
   events: RailEvents;
   platform: string;
   words: RailWords;
-  twist: { open: string; shut: string };
   cross: string;
   initial: {
     filter: string;
@@ -930,7 +930,6 @@ function BucketHead({
   view,
   drawn,
   owner,
-  options,
 }: {
   bucket: RailSection<RailCardView>;
   folded: boolean;
@@ -938,7 +937,6 @@ function BucketHead({
   // Number of mounted session rows. Folded and empty groups expose no controlled list.
   drawn: number;
   owner: { toggleBucket(id: string): void };
-  options: RailOptions;
 }): ComponentChildren {
   const control = bucket.id;
   const sortName = view?.sort && view.sort !== 'inherit' ? railSortName(bucket.sort) : '';
@@ -960,7 +958,7 @@ function BucketHead({
       onClick: () => owner.toggleBucket(bucket.id),
     },
     [
-      h('span', { class: 'twist', 'aria-hidden': 'true' }, folded ? options.twist.shut : options.twist.open),
+      h('span', { class: 'twist', 'aria-hidden': 'true' }, foldMark(!folded)),
       h('span', { class: 'railbucketname' }, bucket.label),
       h('span', { class: 'railbucketcount' }, `· ${bucket.count}`),
     ],
@@ -3530,7 +3528,6 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
           view,
           drawn: rowsByBucket.get(bucket.id)?.length ?? 0,
           owner,
-          options,
           key: `bucket:${bucket.id}`,
         }),
       );

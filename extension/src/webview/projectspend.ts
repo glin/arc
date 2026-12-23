@@ -17,7 +17,7 @@ import {
 } from '../view/projectspend.ts';
 import { formatCompactRelative } from '../view/time.ts';
 import type { Clock } from './clock.ts';
-import { menuCaretIcon } from './native-menu.ts';
+import { summaryMarkIcon, menuCaretIcon } from './icons.ts';
 
 interface ProjectSpendEvents {
   document(
@@ -235,7 +235,7 @@ function PricingDetails({
       open: owner.snapshot().pricingOpen,
       onToggle: (event: Event) => owner.setPricingOpen((event.currentTarget as HTMLDetailsElement).open),
     },
-    [h('summary', { 'data-control': 'projectspend:pricing' }, 'Pricing details'), ...body],
+    [h('summary', { 'data-control': 'projectspend:pricing' }, [summaryMarkIcon(), 'Pricing details']), ...body],
   );
 }
 

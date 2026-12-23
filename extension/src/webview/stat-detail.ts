@@ -1,3 +1,4 @@
+import { summaryMark } from './icons.ts';
 import { formatCacheSpan, formatRelative } from '../view/time.ts';
 import { cacheHitText, diffHalves, type CacheHitDetail } from '../view/stat-detail.ts';
 import { ARRIVAL_WORD, NO_BREAK_SPACE } from '../view/card-presentation.ts';
@@ -556,7 +557,9 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     const disclosure = el('details', 'projectspendpricing chippopnotes');
     // A hover shows the closed summary. A pinned popover restores the panel's open state.
     disclosure.open = pinned && (notesOpen.get(document) ?? false);
-    disclosure.appendChild(el('summary', '', NOTES_SUMMARY));
+    const notesHead = el('summary');
+    notesHead.append(summaryMark(document), NOTES_SUMMARY);
+    disclosure.appendChild(notesHead);
     const list = el('ul', 'projectspendratelist');
     for (const line of notes) {
       list.appendChild(el('li', '', line));
@@ -597,9 +600,10 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     const item = el('li', 'costmore');
     const disclosure = el('details', 'projectspendpricing');
     const summary = el('summary');
+    const mark = summaryMark(document);
     const show = () => {
       disclosure.open = moreOpen;
-      summary.textContent = moreOpen ? more.close : more.open;
+      summary.replaceChildren(mark, moreOpen ? more.close : more.open);
       for (const row of folded) row.hidden = !moreOpen;
     };
     summary.addEventListener('click', (event) => {
