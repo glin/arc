@@ -704,7 +704,7 @@ test('coverage retains a checked revision until its replacement publishes', () =
   assert.equal(coverage.get(shown), undefined, 'a current build kept an obsolete revision check');
 });
 
-test('coverage keeps the previous age and checks when the list changes during preparation', () => {
+test('coverage advances when three replaced builds include the joined file', () => {
   const coverage = new SpendCoverage();
   const shown = lifetimeRecord('a', 1);
   const added = lifetimeRecord('b', 1);
@@ -719,13 +719,14 @@ test('coverage keeps the previous age and checks when the list changes during pr
   const previous = coverage.oldest(null);
   assert.equal(previous, 100);
 
-  coverage.discover(['a', 'b'], 300);
+  const beforeJoin = coverage.publishedMembership;
+  coverage.discover(['a', 'b'], 500);
   coverage.account('b');
   coverage.publish();
-  coverage.set(shown, 300);
+  coverage.set(shown, 500);
   coverage.set(added, 200);
   let visible = true;
-  const preparing = coverage.prepare([shown], () => visible);
+  const preparing = coverage.prepare([shown, retired], () => visible, beforeJoin);
   assert.equal(preparing.next().done, false);
   assert.equal(preparing.next().done, false);
   visible = false;
@@ -733,10 +734,30 @@ test('coverage keeps the previous age and checks when the list changes during pr
   assert.equal(coverage.oldest(previous), 100, 'the old list advanced the age for new membership');
   coverage.account('a');
   assert.equal(coverage.oldest(previous), 100, 'the old list cleared the pending publication');
-  assert.equal(coverage.get(retired), 100, 'the replaced list pruned retained evidence');
 
-  Array.from(coverage.prepare([shown, added]));
-  assert.equal(coverage.oldest(previous), 200);
+  let files = [shown, added];
+  for (const at of [200, 300, 400]) {
+    const membership = coverage.publishedMembership;
+    visible = true;
+    const preparing = coverage.prepare(files, () => visible, membership);
+    assert.equal(preparing.next().done, false);
+    const next = lifetimeRecord('b', at);
+    coverage.set(next, at + 100);
+    files = [shown, next];
+    visible = false;
+    Array.from(preparing);
+    assert.equal(coverage.oldest(previous), at, 'the replaced build left the age on the former membership');
+    assert.equal(coverage.get(retired), 100, 'the replaced list pruned the latest check of a retired file');
+  }
+
+  const beforeRemoval = coverage.publishedMembership;
+  coverage.discover(['a'], 600);
+  coverage.account('a', true);
+  Array.from(coverage.prepare(files, () => false, beforeRemoval));
+  assert.equal(coverage.oldest(previous), 500, 'the replaced build rolled back displayed membership');
+
+  Array.from(coverage.prepare(files));
+  assert.equal(coverage.oldest(previous), 500);
   assert.equal(coverage.get(retired), undefined);
 });
 

@@ -5140,9 +5140,13 @@ export class SpendCoverage {
   private pending = new Set<string>();
   private membership = 0;
   private displayedMembership = 0;
-  private publishedMembership = 0;
+  private published = 0;
   private needsPublication = false;
   discoveryAt: number | null = null;
+
+  get publishedMembership(): number {
+    return this.published;
+  }
 
   private key(record: SpendFileIndex): string {
     return JSON.stringify([record.file, record.sourceIdentity, record.size, record.mtimeMs, record.missingAt]);
@@ -5178,24 +5182,29 @@ export class SpendCoverage {
   account(file: string, omitted = false): void {
     if (this.pending.delete(file) && !omitted) this.needsPublication = true;
     if (!this.pending.size && !this.needsPublication) {
-      this.publishedMembership = this.membership;
+      this.published = this.membership;
       this.displayedMembership = this.membership;
     }
   }
 
   publish(): void {
-    if (!this.pending.size) this.publishedMembership = this.membership;
+    if (!this.pending.size) this.published = this.membership;
   }
 
-  *prepare(files: readonly SpendFileIndex[], isVisible = () => true): Generator<void> {
-    const membership = this.publishedMembership;
+  *prepare(
+    files: readonly SpendFileIndex[],
+    isVisible = () => true,
+    buildMembership = this.published,
+  ): Generator<void> {
+    const membership = this.published;
     const index: typeof this.displayed = { heap: [], positions: new Map() };
     this.preparing = index;
     for (const record of files) {
       this.update(index, this.key(record), this.get(record) ?? -Infinity);
       yield;
     }
-    if (isVisible()) {
+    let visible = isVisible();
+    if (visible) {
       const retained = new Set<string>();
       const removedFiles: string[] = [];
       for (const [file, key] of this.latest) {
@@ -5212,7 +5221,8 @@ export class SpendCoverage {
         yield;
       }
       // Apply removals together. The list or evidence can change between steps.
-      if (isVisible()) {
+      visible = isVisible();
+      if (visible) {
         for (const file of removedFiles) {
           const key = this.latest.get(file);
           if (key && !this.members.has(file) && !index.positions.has(key)) this.latest.delete(file);
@@ -5225,6 +5235,10 @@ export class SpendCoverage {
           if (membership === this.membership) this.needsPublication = false;
         }
       }
+    }
+    if (!visible) {
+      this.displayedMembership = Math.max(this.displayedMembership, buildMembership);
+      if (buildMembership === this.membership) this.needsPublication = false;
     }
     this.displayed = index;
     this.preparing = null;

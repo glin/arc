@@ -43460,6 +43460,79 @@ test('Project cost discards a build when history changes and refreshes within th
   }
 });
 
+test('Project cost publishes a changed history setting after a build slice throws', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  try {
+    const error = new Error('Project cost slice failed');
+    let historyDays = 0;
+    const provider = projectSpendSnapshotHarness(
+      {
+        snapshotHistoryDays: () => historyDays,
+        prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
+          if (!historyDays) {
+            for (let step = 0; step < 256; step++) yield;
+            throw error;
+          }
+          return yield* prepareProjectSpendViewSteps(...args);
+        },
+      },
+      ['restartProjectSpendOffer'],
+    );
+    provider.scheduleProjectSpendMidnight = () => {};
+    provider.scheduleProjectSpendIndex = () => {};
+    provider.projectSpendQueue = [];
+    provider.projectSpendQueued = new Set();
+    const begin = vi.fn<() => void>();
+    const end = vi.fn<() => void>();
+    provider.performanceCounters = { beginProjectSpendView: begin, endProjectSpendView: end };
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersByTime(100);
+    provider.invalidateProjectSpendSnapshot(false, 'data');
+    assert.throws(
+      () => vi.advanceTimersToNextTimer(),
+      (thrown) => thrown === error,
+    );
+    const owed = provider.projectSpendBuildOwed;
+    assert.ok(owed, 'the failed build dropped its kept update');
+    vi.advanceTimersByTime(500);
+    assert.equal(begin.mock.calls.length, 1, 'the failed build retried at once');
+
+    historyDays = 1;
+    provider.projectSpendVisibleFiles = [snapshotSpendFile(8)];
+    provider.restartProjectSpendOffer();
+    vi.advanceTimersByTime(100);
+    assert.equal(provider.posts.at(-1).projectSpend.windows[0].dollars, 8, 'the changed setting did not publish');
+    assert.equal(provider.posts.at(-1).projectSpend.indexing, false);
+    assert.equal(end.mock.calls.length, 2);
+    assert.equal(provider.projectSpendBuildOwed, undefined);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost clears the busy message after an integrity offer queues no work', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  try {
+    const provider = projectSpendSnapshotHarness({}, ['scheduleProjectSpendIndex', 'projectSpendBusy']);
+    const promote = vi.fn<(_files: string[]) => void>();
+    provider.spendIntegrity = { promote };
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersByTime(100);
+    provider.scheduleProjectSpendIndex(new Map(), new Set(['source.jsonl']));
+    provider.postProjectSpend();
+    const busy = provider.posts.at(-1);
+    assert.equal(busy.projectSpend.indexingStatus, 'Updating…');
+    vi.advanceTimersByTime(0);
+    assert.equal(promote.mock.calls.length, 1);
+    assert.equal(provider.posts.at(-1).type, 'projectSpend');
+    assert.equal(provider.posts.at(-1).projectSpend.indexingStatus, null, 'the panel still shows Updating');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('Project cost snapshot reads and repeated selections never advance a pending background build', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));
@@ -43596,9 +43669,20 @@ test('Project cost publishes its own list and converges during repeated index en
     vi.advanceTimersToNextTimer();
     assert.ok(provider.projectSpendBuild, 'the fixture finished before the first index end');
     for (let change = 0; change < 20; change++) {
+      if (change === 10) {
+        const before = provider.posts.length;
+        vi.advanceTimersByTime(started[0] + 30_000 - Date.now());
+        assert.ok(provider.projectSpendBuild, 'the interval build finished in its first slice');
+        const posts = provider.posts.slice(before);
+        assert.deepEqual(
+          posts.map((post: any) => [post.type, post.projectSpend.indexingStatus]),
+          [['projectSpend', 'Updating…']],
+          'the panel did not receive one busy message when the interval build started',
+        );
+      }
       const at = started[0] + 3 + change * 3_000;
       vi.advanceTimersByTime(at - Date.now());
-      provider.projectSpendFiles = [snapshotSpendFile(8 + change)];
+      provider.projectSpendFiles = [snapshotSpendFile(8 + change, '2026-10-21', change === 9 ? 2000 : 1)];
       provider.projectSpendIndexing = true;
       provider.finishProjectSpendIndex();
       vi.advanceTimersByTime(500);
@@ -43624,6 +43708,57 @@ test('Project cost publishes its own list and converges during repeated index en
     assert.equal(published.length, started.length, 'a started build failed to publish');
     assert.deepEqual(recordWork.mock.calls.filter(([name]) => name === 'projectSpendViewDeferred').length, 40);
     assert.equal(vi.getTimerCount(), 0, 'settled input left another build queued');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost publishes the final list after the interval ends during a build', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  try {
+    let holdSlice = true;
+    const provider = projectSpendSnapshotHarness(
+      {
+        pruneSpendFilesWithResult,
+        setTimeout: (run: () => void, delay: number) => {
+          if (delay === 0 && holdSlice) {
+            holdSlice = false;
+            return setTimeout(run, 30_001);
+          }
+          return setTimeout(run, delay);
+        },
+      },
+      ['finishProjectSpendIndex'],
+    );
+    provider.scheduleProjectSpendSave = () => {};
+    provider.postRailIfSpendPendingMoved = () => {};
+    const starts: number[] = [];
+    provider.compressedSpendPick = (files: readonly SpendFileIndex[]) => {
+      starts.push(Date.now());
+      return files;
+    };
+    provider.projectSpendFiles = [snapshotSpendFile(5, '2026-10-21', 256)];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersByTime(100);
+    const first = starts[0];
+    provider.projectSpendFiles = [snapshotSpendFile(8)];
+    provider.projectSpendIndexing = true;
+    provider.finishProjectSpendIndex();
+    vi.advanceTimersByTime(30_000);
+    assert.deepEqual(starts, [first]);
+    assert.ok(provider.projectSpendBuild, 'the first build ended before the interval');
+    const post = provider.postProjectSpend.bind(provider);
+    let firstPublishedAt = 0;
+    provider.postProjectSpend = () => {
+      firstPublishedAt ||= Date.now();
+      post();
+    };
+    vi.runAllTimers();
+    assert.deepEqual(starts, [first, firstPublishedAt + 1], 'the kept build did not start after publication');
+    assert.equal(provider.posts.at(-1).projectSpend.windows[0].dollars, 8, 'the final list never published');
+    assert.equal(provider.posts.at(-1).projectSpend.indexingStatus, null);
   } finally {
     vi.useRealTimers();
   }
@@ -44022,7 +44157,7 @@ test('Project cost snapshot publishes current truncation when midnight arrives l
   }
 });
 
-function compressedProjectSpendHarness() {
+function compressedProjectSpendHarness(extraMethods: string[] = []) {
   const provider = projectSpendSnapshotHarness(
     {
       snapshotHistoryDays: () => 0,
@@ -44045,6 +44180,7 @@ function compressedProjectSpendHarness() {
       'projectSpendBusy',
       'scheduleProjectSpendMidnight',
       'finishProjectSpendIndex',
+      ...extraMethods,
     ],
   );
   provider.compressedFacts = new Map();
@@ -44052,7 +44188,7 @@ function compressedProjectSpendHarness() {
   provider.compressedSpendPicks = new WeakMap();
   provider.codexMetas = { revision: 1, keys: () => [], peek: () => null };
   provider.compressedLoadPending = true;
-  const deliver = (spend: SpendFileIndex) => {
+  const loadMessage = (spend: SpendFileIndex) => {
     const file = `${spend.file}.zst`;
     const entry = compressedFactDisplay({
       ...compressedEntryVersions(),
@@ -44061,23 +44197,25 @@ function compressedProjectSpendHarness() {
       complete: true,
       spend: { ...spend, file },
     });
-    assert.ok(provider.takeCompressedLoadMessage({ kind: 'compressed-load', entries: [entry] }, true));
+    return { kind: 'compressed-load', entries: [entry] };
   };
+  const deliver = (spend: SpendFileIndex) => assert.ok(provider.takeCompressedLoadMessage(loadMessage(spend), true));
   const startBuild = () => {
     for (let turn = 0; !provider.projectSpendBuild && turn < 3; turn++) vi.advanceTimersToNextTimer();
     assert.ok(provider.projectSpendBuild, 'the build did not reach a yield');
   };
   const finishBuild = () => {
-    const before = provider.posts.length;
-    for (let slice = 0; provider.posts.length === before; slice++) {
+    const before = provider.projectSpendSnapshot;
+    for (let slice = 0; provider.projectSpendSnapshot === before; slice++) {
       assert.ok(slice < 128 && vi.getTimerCount() > 0, 'Project cost did not publish a completed build');
+      const posts = provider.posts.length;
       vi.advanceTimersToNextTimer();
+      if (provider.projectSpendSnapshot !== before) assert.equal(provider.posts.length, posts + 1);
     }
-    assert.equal(provider.posts.length, before + 1);
     assert.equal(provider.posts.at(-1).type, 'projectSpend');
     return provider.posts.at(-1).projectSpend;
   };
-  return { provider, deliver, startBuild, finishBuild };
+  return { provider, deliver, startBuild, finishBuild, loadMessage };
 }
 
 function snapshotCodexSpend(file: string, dollars: number, date = '2026-10-21'): SpendFileIndex {
@@ -44136,6 +44274,52 @@ test('Project cost publishes its first build while compressed startup messages a
     vi.useRealTimers();
   }
 });
+
+test.each(['a waiting update', 'an update held by a build', 'no update'])(
+  'Project cost ends compressed loading with %s',
+  async (scenario) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+    try {
+      const { provider, startBuild, finishBuild, loadMessage } = compressedProjectSpendHarness(['loadCompressedFacts']);
+      provider.invalidateProjectSpendSnapshot();
+      checkProjectSpendPublication(finishBuild(), ['$5.00', '$5.00', '$5.00'], true);
+      if (scenario === 'an update held by a build') {
+        provider.invalidateProjectSpendSnapshot();
+        startBuild();
+      }
+      provider.noteCompressedDecoderMissing = () => {};
+      provider.compressedLoadRequest = () => ({});
+      provider.noteCompressedLoad = () => {};
+      provider.armCompressedFollow = () => {};
+      provider.resumeCompressedAdoptions = () => {};
+      provider.refreshCompressedFacts = () => provider.postProjectSpend();
+      provider.progressiveWorker = {
+        run: async (
+          _request: unknown,
+          _generation: number,
+          _signal: AbortSignal,
+          progress: (message: unknown) => void,
+        ) => {
+          if (scenario !== 'no update') progress({ value: loadMessage(snapshotCodexSpend('three.jsonl', 3)) });
+          return {};
+        },
+      };
+      await provider.loadCompressedFacts({});
+      const busy = scenario !== 'no update';
+      const posted = provider.posts.at(-1);
+      assert.equal(posted.type, 'projectSpend');
+      checkProjectSpendPublication(posted.projectSpend, ['$5.00', '$5.00', '$5.00'], busy);
+      const before = provider.posts.length;
+      await vi.advanceTimersByTimeAsync(500);
+      const final = busy ? '$8.00' : '$5.00';
+      checkProjectSpendPublication(provider.posts.at(-1).projectSpend, [final, final, final], false);
+      if (!busy) assert.equal(provider.posts.length, before, 'the load asked for a build without an update');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('Project cost publishes the first new UTC hour build during compressed startup loading', () => {
   vi.useFakeTimers();

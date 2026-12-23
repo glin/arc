@@ -7214,6 +7214,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     this.compressedLoadPending = false;
+    if (this.projectSpendBuildOwed) this.invalidateProjectSpendSnapshot();
     this.performanceCounters?.recordWork('compressedLoadMs', Math.round(performance.now() - started));
     this.armCompressedFollow();
     this.resumeCompressedAdoptions();
@@ -17786,6 +17787,17 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendBuildOwed = undefined;
     this.projectSpendRollingRefresh = owed.rollingOnly;
     const epoch = this.projectSpendEpoch;
+    const runStep = (name: string, run: () => void): void => {
+      try {
+        timedHostStep(this.performanceCounters, name, run, 'projectSpendView');
+      } catch (error) {
+        if (this.projectSpendRebuild) clearTimeout(this.projectSpendRebuild);
+        this.projectSpendRebuild = null;
+        this.projectSpendBuild = null;
+        this.performanceCounters?.endProjectSpendView?.();
+        throw error;
+      }
+    };
     const start = (): void => {
       if (this.disposed || epoch !== this.projectSpendEpoch) return;
       const interval = (this.projectSpendBuildInterval ??= new BoundedTrailingScheduler(
@@ -17797,8 +17809,10 @@ export class PanelProvider implements vscode.Disposable {
             epoch === this.projectSpendEpoch &&
             !this.projectSpendBuild &&
             !this.projectSpendRebuild
-          )
+          ) {
             this.scheduleProjectSpendBuild();
+            if (this.projectSpendBuild) this.postProjectSpend();
+          }
         },
       ));
       interval.cancel();
@@ -17829,6 +17843,8 @@ export class PanelProvider implements vscode.Disposable {
       tomorrow.setDate(tomorrow.getDate() + 1);
       // Complete display arrays remain stable while resumable indexing replaces its records.
       const files = this.projectSpendVisibleFiles;
+      const checks = this.spendChecks;
+      const membership = checks?.publishedMembership;
       // The filter runs before the figures are prepared, so a linked print result counts when its direct record is out.
       const counted = this.outsideSpend?.select(files, revision) ?? files;
       // A thread with a compressed entry shows its largest complete total. The pick never enters the ledger.
@@ -17872,7 +17888,6 @@ export class PanelProvider implements vscode.Disposable {
           if (result.done) {
             if (!current) {
               current = result.value;
-              const checks = this.spendChecks;
               const isVisible = () => files === this.projectSpendVisibleFiles;
               projection = (function* () {
                 const next = yield* prepareProjectSpendViewSteps(counted, price, {
@@ -17881,7 +17896,7 @@ export class PanelProvider implements vscode.Disposable {
                   calendarOnly: true,
                   historyCutoff: projectSpendHistoryCutoff(historyDays, tomorrow.getTime()),
                 });
-                if (checks) yield* checks.prepare(counted, isVisible);
+                if (checks) yield* checks.prepare(counted, isVisible, membership);
                 return next;
               })();
             } else {
@@ -17920,11 +17935,10 @@ export class PanelProvider implements vscode.Disposable {
         }
         this.projectSpendRebuild = setTimeout(runSlice, 0);
       };
-      const runSlice = (): void =>
-        timedHostStep(this.performanceCounters, 'projectSpendView:slice', slice, 'projectSpendView');
+      const runSlice = (): void => runStep('projectSpendView:slice', slice);
       slice();
     };
-    const runStart = () => timedHostStep(this.performanceCounters, 'projectSpendView:start', start, 'projectSpendView');
+    const runStart = () => runStep('projectSpendView:start', start);
     if (delay === undefined) runStart();
     else this.projectSpendRebuild = setTimeout(runStart, delay);
   }
@@ -18453,6 +18467,7 @@ export class PanelProvider implements vscode.Disposable {
       if (this.spendIntegrity) {
         const files = onlyFiles ?? new Set(listedRevisions.keys());
         this.spendIntegrity.promote([...files].map(normalizeFsPath));
+        if (!this.projectSpendBusy()) this.postProjectSpend();
         return;
       }
       if (revision !== this.projectSpendRevision) {
