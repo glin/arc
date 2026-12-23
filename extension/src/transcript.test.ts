@@ -8027,6 +8027,14 @@ test("headlineOf keeps a code span's own underscores and drops only its backtick
     'Phase 0 is done. Codex publishes CODEX_SESSION_ID, so both agents can name themselves.',
   );
   assert.equal(headlineOf('Run `a*b_c` to reproduce it.'), 'Run a*b_c to reproduce it.');
+  assert.equal(headlineOf('**x** and `npm'), 'x and npm');
+  assert.equal(headlineOf('**`a`**b'), '**a**b');
+  assert.equal(
+    headlineOf('Moved *.ts files into `lib/` and deleted src/*.'),
+    'Moved *.ts files into lib/ and deleted src/*.',
+  );
+  // The line holds the private-use character that stands in for a code span.
+  assert.equal(headlineOf('Keep \uE0000\uE000 beside `b`'), 'Keep \uE0000\uE000 beside b');
 });
 
 test('headlineOf keeps underscores and stray asterisks outside emphasis, and still strips real emphasis', () => {

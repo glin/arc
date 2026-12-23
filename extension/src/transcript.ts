@@ -6707,15 +6707,18 @@ function plainTitlePiece(text: string): string {
   return stripEmphasisMarkers(text.replace(IMAGE, '$1').replace(LINK, '$1'));
 }
 
+const CODE_SPAN = /`[^`\n]+`/.source;
+const SPLIT_AT_SPANS = new RegExp(`(${CODE_SPAN})`);
+
 // Transforms text outside balanced code spans. Code-span contents stay literal while their delimiting backticks are removed.
-// Title and headline readers supply different transforms.
 function withCodeSpansPreserved(line: string, transform: (piece: string) => string): string {
   return line
-    .split(/(`[^`\n]+`)/g)
+    .split(SPLIT_AT_SPANS)
     .map((piece, i) => (i % 2 ? piece.slice(1, -1) : transform(piece)))
     .join('');
 }
 
+// Discovery stores session titles, so a changed title rule needs new METADATA_GENERATIONS in derivedcache.ts.
 export function plainTitle(line: string): string {
   return withCodeSpansPreserved(line, plainTitlePiece);
 }
@@ -6748,7 +6751,7 @@ const CONTINUATION = /^\s+\S/;
 // Fence markers are omitted while reading opening-list content.
 const FENCE = /^\s*(```|~~~)/;
 
-// Removes structural Markdown at the raw line start, before splitting code spans.
+// Removes structural Markdown at the raw line start, before reading code spans.
 function stripStructuralMarkdown(line: string): string {
   return line
     .replace(BULLET, '') // bullet
@@ -6756,13 +6759,35 @@ function stripStructuralMarkdown(line: string): string {
     .replace(/^\s*\d+\.\s+/, ''); // ordered item
 }
 
+// A private-use character around a span's index stands in for a code span while emphasis is removed, so bold markers on
+// both sides of the span pair up. It is no word character, space or marker. One already in the line is held the same way.
+// Single markers pair only between spans, because they also stand for file wildcards.
+const SPLIT_AT_HELD = new RegExp(`(${CODE_SPAN}|\\uE000)`);
+const HELD_SPAN = /\uE000(\d+)\uE000/g;
+
 // Removes inline markup after structural markers. Escaped lines use the Markdown renderer.
 // Other lines remove emphasis and unmatched backticks while keeping balanced code spans literal.
 function stripInlineMarkdown(line: string): string {
   // Markdown escapes retain their meaning inside emphasis and link labels. Code spans remain literal.
   if (line.includes('\\')) return visibleTextOf(renderInlineMarkdown(line)).trim();
   const withLinkText = line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'); // link text
-  return withCodeSpansPreserved(withLinkText, (piece) => stripEmphasisMarkers(piece).replace(/`/g, '')).trim();
+  const held: string[] = [];
+  const masked = withLinkText
+    .split(SPLIT_AT_HELD)
+    .map((piece, i) => {
+      if (i % 2 === 0) return stripEmphasisMarkers(piece);
+      const text = piece.startsWith('`') ? piece.slice(1, -1) : piece;
+      return `\uE000${held.push(text) - 1}\uE000`;
+    })
+    .join('');
+  return masked
+    .replace(TRIPLE_STAR, '$1')
+    .replace(TRIPLE_LOW, '$1')
+    .replace(STRONG_STAR, '$1')
+    .replace(STRONG_LOW, '$1')
+    .replace(/`/g, '')
+    .replace(HELD_SPAN, (_, index) => held[Number(index)])
+    .trim();
 }
 
 function stripMarkdown(line: string): string {

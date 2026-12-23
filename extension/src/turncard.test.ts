@@ -3636,6 +3636,19 @@ test('a headline with inline markup carries headlineHtml, and a plain one carrie
   const tripled = toCard(turn({ summary: 'a ***bold em*** line' }), false, NOW);
   assert.equal(tripled.headline, 'a bold em line');
   assert.equal(tripled.headlineHtml, 'a <em><strong>bold em</strong></em> line');
+
+  // Emphasis around a code span is removed, and the code text stays literal.
+
+  for (const [source, headline, headlineHtml] of [
+    ['**Use `foo` now** ok', 'Use foo now ok', '<strong>Use <code>foo</code> now</strong> ok'],
+    ['***a `b` c*** d', 'a b c d', '<em><strong>a <code>b</code> c</strong></em> d'],
+    ['✅ **Done `x`** y', 'Done x y', '<strong>Done <code>x</code></strong> y'],
+    ['**a `x*y` b** d', 'a x*y b d', '<strong>a <code>x*y</code> b</strong> d'],
+  ]) {
+    const card = toCard(turn({ summary: source }), false, NOW);
+    assert.equal(card.headline, headline, source);
+    assert.equal(card.headlineHtml, headlineHtml, source);
+  }
 });
 
 test('the reported escaped session response retains a collapsed session anchor', () => {
