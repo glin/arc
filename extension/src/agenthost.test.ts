@@ -173,11 +173,13 @@ import {
   GuardedSends,
   agentMessageBinding,
   createMessageOpening,
+  guardedFactsWithCompaction,
   guardedRefusal,
   guardedPromptRefusal,
   requesterOf,
 } from './sessionwrites';
 import { queuedSubmissionBookFits } from './turnview';
+import { claudeBackgroundReports } from '../test/claude-background';
 import * as ts from 'typescript';
 import { LaunchPolicyStore } from './launchpolicystore.ts';
 import * as esbuild from 'esbuild';
@@ -4744,6 +4746,57 @@ test('accepted background metadata survives missing later reads and protects a r
   finishChild(children[0]);
 });
 
+// A background subagent that a message resumed has no launch record, so only Claude's task list names it.
+test.each(['running', 'idle', 'none', 'none, idle limit'] as const)(
+  "a resumed background subagent holds its child until the report after Claude's task list empties, report %s",
+  async (report) => {
+    vi.useFakeTimers();
+    const timer = new FakeAgentHostTimer();
+    const { host, children, envs } = fakeHost(undefined, undefined, { timer });
+    const opening = host.session('one', claudePlan(CLAUDE, { cwd: WS, sessionId: 'sess-1' }));
+    const [child] = children;
+    child.answerHandshake();
+    const session = await opening;
+    const reports = claudeBackgroundReports(
+      (record) => child.say(JSON.stringify({ session_id: 'sess-1', ...record }) + '\n'),
+      () => envs[0],
+    );
+    await session.prompt('resume the subagent');
+    reports.running();
+    reports.list('local_agent');
+    reports.endTurn();
+    settle(host, 'one');
+    assert.equal(session.guardedIdle(), null);
+    host.setIdleDuration(1);
+    for (let index = 0; index < timer.tasks.length; index++) timer.fire(index);
+    assert.strictEqual(host.get('one'), session, 'the idle limit closed a child whose subagent still runs');
+
+    let retirement: Promise<void> | undefined;
+    if (report !== 'none, idle limit') retirement = host.retireSession('one');
+    reports.list();
+    assert.equal(session.state().backgroundAgents, undefined);
+    assert.strictEqual(host.get('one'), session, 'the child closed before the turn that reads the result');
+    if (report === 'running') {
+      reports.running();
+      assert.strictEqual(host.get('one'), session, 'the child closed as that turn started');
+      reports.endTurn();
+    } else if (report === 'idle') child.say(sessionState('idle'));
+    else {
+      assert.deepEqual([timer.activeCount(), timer.tasks.at(-1)?.delayMs], [1, 5_000]);
+      timer.fire(timer.tasks.length - 1);
+      if (report === 'none, idle limit') {
+        assert.strictEqual(host.get('one'), session);
+        assert.equal(timer.tasks.at(-1)?.delayMs, 1, 'the release did not restart the idle limit');
+        timer.fire(timer.tasks.length - 1);
+      }
+    }
+    assert.equal(host.get('one'), null);
+    assert.equal(child.ended, true);
+    finishChild(child);
+    await retirement;
+  },
+);
+
 // Opens a child whose current turn launched one background command that never reports its end.
 async function childWithBackgroundJob(options: Parameters<typeof fakeHost>[2] = {}, fresh = false) {
   const { host, children } = fakeHost(undefined, undefined, options);
@@ -6522,6 +6575,72 @@ test('a Codex async question stays open after its turn ends, and answering it st
   );
 });
 
+// The panel host's own agent message methods over one hosted child, with the panel state they read.
+function agentMessagePanel(session: AgentSession, revision: () => string, controls: () => number): any {
+  const id = session.state().sessionId!;
+  const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
+  const file = ts.createSourceFile('panelhost.ts', source, ts.ScriptTarget.Latest, true);
+  const owner = file.statements.find(
+    (one): one is ts.ClassDeclaration => ts.isClassDeclaration(one) && one.name?.text === 'PanelProvider',
+  )!;
+  const names = [
+    'sendAgentMessage',
+    'agentMessageUnavailable',
+    'messageTargetRefusal',
+    'agentMessageWaiting',
+    'queueAgentMessage',
+    'queueHandoffInProgress',
+  ];
+  const body = owner.members
+    .filter((one) => one.name && names.includes(one.name.getText(file)))
+    .map((one) => one.getText(file))
+    .join('\n');
+  const scope = {
+    crypto: { randomUUID: () => 'queued-message' },
+    guardedRefusal,
+    guardedPromptRefusal,
+    requesterOf,
+    payloadSha256,
+    queueSubmissionAfter,
+    queueEntryBlocksLater,
+    queuedSubmissionBookFits,
+    normalizeQueuedSubmissions,
+    slashSendRefusal: () => null,
+    isSlashPrompt: () => false,
+  };
+  const Host = runInNewContext(esbuild.transformSync(`class Host { ${body} }; Host;`, { loader: 'ts' }).code, scope);
+  const panel: any = new Host();
+  Object.assign(panel, {
+    repositoryScopeReady: true,
+    queues: {},
+    agentMessages: new Map(),
+    queueHandoffs: new Set(),
+    pendingQueueDrains: new Set(),
+    clearSettlements: new Map(),
+    live: {},
+    stateFor: () => ({ ...session.state(), agent: session.agent, queued: panel.queues[id] ?? [] }),
+    membershipOf: () => 'present',
+    guardedTargetFacts: () => ({
+      current: true,
+      archived: false,
+      scope: 'scope',
+      sourceRevision: revision(),
+      latestTurn: 'turn-1',
+      queued: panel.queues[id]?.length ?? 0,
+      pendingSubmissions: 0,
+      pendingControls: controls() + Number(panel.pendingQueueDrains.has(id)),
+      background: false,
+      writerConflict: false,
+    }),
+    writeDrafts: async () => {},
+    flushQueue: () => {},
+    flushAgentQueue: () => {},
+    post: async () => {},
+    usagePayload: () => ({}),
+  });
+  return panel;
+}
+
 // The channel uses the production admission methods with the native child fixture.
 async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>[2] = {}) {
   const native = fakeHost(undefined, undefined, {
@@ -6580,40 +6699,13 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
       },
     }) + '\n',
   );
-  const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
-  const file = ts.createSourceFile('panelhost.ts', source, ts.ScriptTarget.Latest, true);
-  const owner = file.statements.find(
-    (one): one is ts.ClassDeclaration => ts.isClassDeclaration(one) && one.name?.text === 'PanelProvider',
-  )!;
-  const names = [
-    'sendAgentMessage',
-    'agentMessageUnavailable',
-    'messageTargetRefusal',
-    'agentMessageWaiting',
-    'queueAgentMessage',
-    'queueHandoffInProgress',
-  ];
-  const body = owner.members
-    .filter((one) => one.name && names.includes(one.name.getText(file)))
-    .map((one) => one.getText(file))
-    .join('\n');
-  const scope = {
-    crypto: { randomUUID: () => 'queued-message' },
-    guardedRefusal,
-    guardedPromptRefusal,
-    requesterOf,
-    payloadSha256,
-    queueSubmissionAfter,
-    queueEntryBlocksLater,
-    queuedSubmissionBookFits,
-    normalizeQueuedSubmissions,
-    slashSendRefusal: () => null,
-    isSlashPrompt: () => false,
-  };
-  const Host = runInNewContext(esbuild.transformSync(`class Host { ${body} }; Host;`, { loader: 'ts' }).code, scope);
-  const panel: any = new Host();
   let revision = 'original';
   let control = 0;
+  const panel = agentMessagePanel(
+    session,
+    () => revision,
+    () => control,
+  );
   let replacement = false;
   const policy = new GuardedSends<typeof session>('window', () => (replacement ? null : session));
   const binding = agentMessageBinding(
@@ -6628,34 +6720,6 @@ async function pendingQuestionMessageHost(lifecycle: Parameters<typeof fakeHost>
     () => false,
     () => 'answer-client',
   );
-  Object.assign(panel, {
-    repositoryScopeReady: true,
-    queues: {},
-    agentMessages: new Map(),
-    queueHandoffs: new Set(),
-    pendingQueueDrains: new Set(),
-    clearSettlements: new Map(),
-    live: {},
-    stateFor: () => ({ ...session.state(), agent: 'codex', queued: panel.queues['thread-7'] ?? [] }),
-    membershipOf: () => 'present',
-    guardedTargetFacts: () => ({
-      current: true,
-      archived: false,
-      scope: 'scope',
-      sourceRevision: revision,
-      latestTurn: 'turn-1',
-      queued: panel.queues['thread-7']?.length ?? 0,
-      pendingSubmissions: 0,
-      pendingControls: control + Number(panel.pendingQueueDrains.has('thread-7')),
-      background: false,
-      writerConflict: false,
-    }),
-    writeDrafts: async () => {},
-    flushQueue: () => {},
-    flushAgentQueue: () => {},
-    post: async () => {},
-    usagePayload: () => ({}),
-  });
   policy.facts = panel.guardedTargetFacts;
   const request = {
     id: 'window:answer',
@@ -7442,8 +7506,12 @@ test('what a launch asks for in the environment reaches the child it starts', as
   await first;
   assert.deepEqual(
     envs[0],
-    { CODEX_MANAGED_BY_NPM: '1', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
-    'the agent is otherwise told nothing about how it was installed, and Claude is asked to report when it goes idle',
+    {
+      CODEX_MANAGED_BY_NPM: '1',
+      CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+      CLAUDE_CODE_BG_TASKS_REPORT_RUNNING: '0',
+    },
+    'the agent is otherwise told nothing about how it was installed, and Claude is asked to report when its turn ends',
   );
 
   const second = host.session('two', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
@@ -14019,7 +14087,7 @@ function compactionThroughHost(
     },
     options.now,
   );
-  const { host, children } = fakeHost(undefined, options.now, {
+  const { host, children, envs } = fakeHost(undefined, options.now, {
     onNativeObservation: (key, event) => {
       const child = host.get(key);
       if (child) compaction.observeNative(child, event);
@@ -14050,6 +14118,7 @@ function compactionThroughHost(
     compaction,
     host,
     children,
+    envs,
     setCurrent: (c: CompactChild) => (current = c),
   };
 }
@@ -14737,6 +14806,71 @@ test.each([true, false])('joined reader compaction in the shared running turn, a
     await h.compaction.drain('sess-1');
     assert.equal(sentTexts(h.children[0]).at(-1), '/compact');
   }
+});
+
+test('a requested self-compaction and the message behind it reach Claude while a background subagent still runs', async () => {
+  const h = await joinedCompaction({ automatic: true });
+  const [child] = h.children;
+  const reports = claudeBackgroundReports(
+    (record) => child.say(JSON.stringify({ session_id: 'sess-1', ...record }) + '\n'),
+    () => h.envs[0],
+  );
+  const waiting = () => h.compaction.requests.waitingSessions().includes('sess-1');
+  const panel = agentMessagePanel(
+    h.session,
+    () => 'revision',
+    () => 0,
+  );
+  const policy = new GuardedSends<AgentSession>('window', () => h.session);
+  policy.facts = guardedFactsWithCompaction(panel.guardedTargetFacts, waiting);
+  const binding = agentMessageBinding(
+    policy,
+    h.session,
+    h.host,
+    () => false,
+    () => 'message-uuid',
+  );
+  await h.send('Start the subagent, then compact yourself.');
+  h.replay();
+  reports.running();
+  reports.list('local_agent');
+  h.tool('compact', h.literal(h.ids[0]));
+  assert.deepEqual(h.admission(h.ids[0]), [undefined, 'queued']);
+  assert.equal(panel.agentMessageWaiting('sess-1', binding), 'The session has pending work.');
+  child.say(
+    JSON.stringify({
+      type: 'user',
+      parent_tool_use_id: null,
+      session_id: 'sess-1',
+      tool_use_result: { interrupted: false },
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'compact', content: 'queued', is_error: false }],
+      },
+    }) + '\n',
+  );
+  reports.endTurn();
+  await vi.waitFor(() => assert.equal(sentTexts(child).at(-1), '/compact'));
+
+  await tick();
+  reports.running();
+  child.say(JSON.stringify({ type: 'system', subtype: 'compact_boundary', session_id: 'sess-1' }) + '\n');
+  reports.endTurn({ result: '', num_turns: 0, local_command: 'compact' });
+  assert.equal(waiting(), false);
+  const sending = panel.sendAgentMessage(
+    {
+      id: 'window:message',
+      requester: 'coordinator',
+      requesterProvider: 'claude',
+      params: { sessionId: 'sess-1', prompt: 'next order', delivery: 'auto' },
+    },
+    binding,
+  );
+  await vi.waitFor(() => assert.equal(sentTexts(child).at(-1), 'next order'));
+  h.replay();
+  assert.equal((await sending).status, 'accepted');
+  assert.equal(h.session.state().backgroundAgents, true, 'the subagent ended before the message arrived');
+  h.host.dispose();
 });
 
 test.each([

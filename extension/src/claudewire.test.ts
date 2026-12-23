@@ -1218,6 +1218,30 @@ test('an init message with an explicit empty skill list reports it as a real ans
   );
 });
 
+test('a background task list reports its size and whether it names a subagent or a workflow, and a malformed list reports nothing', () => {
+  const h = harness();
+  const list = (tasks: unknown) =>
+    h.wire.receive(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', session_id: SESSION, tasks }));
+  for (const tasks of [undefined, null, {}, 'local_agent', 1]) list(tasks);
+  assert.deepEqual(
+    h.events.filter((e) => e.kind === 'backgroundTasks'),
+    [],
+  );
+  list([{ task_id: 'one', task_type: 'local_bash' }]);
+  list([{ task_id: 'one', task_type: 'local_bash' }, null, { task_id: 'two', task_type: 'local_agent' }]);
+  list([{ task_id: 'three', task_type: 'local_workflow' }]);
+  list([]);
+  assert.deepEqual(
+    h.events.filter((e) => e.kind === 'backgroundTasks'),
+    [
+      { kind: 'backgroundTasks', count: 1, subagent: false },
+      { kind: 'backgroundTasks', count: 3, subagent: true },
+      { kind: 'backgroundTasks', count: 1, subagent: true },
+      { kind: 'backgroundTasks', count: 0, subagent: false },
+    ],
+  );
+});
+
 test('the session state report reads idle, running and a turn waiting on a permission answer', () => {
   const h = harness();
   for (const state of ['running', 'requires_action', 'idle', 'unknown']) {

@@ -2401,7 +2401,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return failedPromptDelivery(draft.profile.agent, error);
     }
   };
-  // The turn in the session the composer is aimed at, and no other. Stopping every
+  // The turn in the session the composer is aimed at, or its background subagents, and no other. Stopping every
   // busy child would stop work the reader was not looking at and did not ask to stop.
   panel.onStopTurn = (agent, sessionId) =>
     reportFailures(async () => {

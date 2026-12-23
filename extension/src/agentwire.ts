@@ -302,6 +302,9 @@ export type WireEvent =
       settledTurnIds?: readonly number[];
       settledOutcomes?: readonly SettledOutcome[];
     }
+  // Claude's complete list of its open background tasks, sent at each change. `subagent` is true when it names a
+  // subagent or a workflow.
+  | { kind: 'backgroundTasks'; count: number; subagent: boolean }
   | { kind: 'rateLimit'; limit: RateLimit | null; creditResetsAtSeconds: number | null }
   // Claude Remote Control state on one child. The event carries no session link.
   | { kind: 'remoteControl'; state: 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain' }

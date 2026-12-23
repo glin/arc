@@ -33,6 +33,7 @@ export class GuardChild {
   }
   sessionId = 'worker';
   exited = false;
+  background: { backgroundPending?: boolean; backgroundAgents?: boolean } = {};
   lastError: string | null = null;
   commands: { name: string; builtin?: boolean }[] = [];
   skills: string[] = [];
@@ -43,6 +44,7 @@ export class GuardChild {
       lastError: this.lastError,
       commands: this.commands,
       skills: this.skills,
+      ...this.background,
     };
   }
   guardedIdle() {

@@ -527,6 +527,9 @@ const PROMPT_RECEIPTS = 16;
 // The origin Claude Code writes on a prompt a person typed. See `ClaudeWire.prompt`.
 const HUMAN_ORIGIN = { kind: 'human' } as const;
 
+// The task types that Claude lists for a background subagent and a background workflow.
+const SUBAGENT_TASK_TYPES: ReadonlySet<unknown> = new Set(['local_agent', 'local_workflow']);
+
 // Whether a replayed user message holds this guarded text, as a string or as one text block. A slash prompt
 // also matches the replay its command was rewritten to. Any other prompt also matches its own text without
 // outer whitespace, because Claude trims a prompt that it takes into a running turn. The replay is compared
@@ -1475,9 +1478,16 @@ export class ClaudeWire {
           this.emit({ kind: 'thinking' });
         }
         if (subtype === 'bridge_state') this.bridgeState(m);
+        if (subtype === 'background_tasks_changed' && Array.isArray(m.tasks))
+          this.emit({
+            kind: 'backgroundTasks',
+            count: m.tasks.length,
+            subagent: m.tasks.some((task) => SUBAGENT_TASK_TYPES.has(obj(task)?.task_type)),
+          });
         // Sent only when the child runs with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS`. `idle` follows
-        // the last `result` once no prompt waits in the CLI, and it does not wait for background
-        // tasks. `requires_action` is a running turn that waits on a permission answer.
+        // the last `result` once no prompt waits in the CLI. It never waits for a background command. It waits
+        // for a background subagent or workflow unless the child runs with `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0`.
+        // `requires_action` is a running turn that waits on a permission answer.
         if (subtype === 'session_state_changed') {
           const state = str(m.state);
           if (state === 'idle') {

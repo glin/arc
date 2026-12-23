@@ -4,7 +4,7 @@
 
 ## Sending, queueing, and stopping
 
-[`webview/composer.ts`](../extension/src/webview/composer.ts) handles Send and Stop keys. The panel-wide send chord uses Command+Enter on macOS and Ctrl+Enter on Windows and Linux. Other editable controls and open comment editors retain their keys. Every Stop targets the message's session.
+[`webview/composer.ts`](../extension/src/webview/composer.ts) handles Send and Stop keys. The panel-wide send chord uses Command+Enter on macOS and Ctrl+Enter on Windows and Linux. Other editable controls and open comment editors retain their keys. Every Stop targets the message's session. While no turn runs and Claude lists a running background subagent or workflow, a prompt box without text or files offers Stop, and Stop ends the session's background subagents and workflows. A background command alone offers no Stop.
 
 While the agent is busy, a prompt can bypass the local queue only if the queue is empty. An answer to an open Claude request joins the running turn ahead of queued work.
 

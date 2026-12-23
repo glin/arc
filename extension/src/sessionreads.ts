@@ -175,6 +175,8 @@ export interface HostedSessionObservation {
   busy: boolean;
   exited: boolean;
   effortCacheRebuild?: EffortCacheRebuild;
+  // Claude's list of open background tasks names a subagent or a workflow.
+  backgroundAgents?: boolean;
 }
 
 export interface SessionRunWitness {

@@ -7936,6 +7936,7 @@ export class PanelProvider implements vscode.Disposable {
       this.askLevels[row.agentKey],
     );
     const claudeCwd = row.agentKey === 'claude' ? this.ownCwdForSession(row.agentKey, row.id) : null;
+    const activityKey = runningKey(row.agentKey, row.id);
     return {
       agent: row.agentKey,
       profile,
@@ -7950,7 +7951,8 @@ export class PanelProvider implements vscode.Disposable {
       draftCommentIds: this.draftCommentIds[row.id] ?? [],
       queueHandoffs: this.queueHandoffs,
       history: promptHistory(this.promptsBySession.get(row.id) ?? [], this.sentPrompts[row.id] ?? []),
-      running: sessionRunning([...this.running], row.agentKey, row.id),
+      running: this.running.has(activityKey),
+      backgroundAgents: this.hostedObservations?.get(activityKey)?.backgroundAgents === true,
       clearing: this.clearSettlements?.has(row.id) ?? false,
       comments: this.saved.comments,
       session: row.label,

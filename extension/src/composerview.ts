@@ -924,6 +924,8 @@ export interface ComposerState {
   notice?: string | null;
   // Whether a turn is running in this session now.
   running: boolean;
+  // Whether background subagents or workflows run in this session. The reader can stop them while no turn runs.
+  backgroundAgents?: boolean;
   // A clear waits for both agent acceptance and the successor session. It stays outside
   // `live` because the command produces no turn card.
   clearing?: boolean;
@@ -4323,9 +4325,11 @@ function sendName(state: ComposerState, name: string, enabled: boolean): string 
 // Share the Send or Stop decision between the control and its request-answer explanation.
 function sendState(state: ComposerState): { stopping: boolean; enabled: boolean; cancelCompactionAt?: number } {
   const cancelCompactionAt = readerCompactionPress(state.live)?.at;
-  // Ordinary Stop requires running work, no prompt text, and no attachments. Comments alone retain Stop.
+  // Ordinary Stop requires a running turn or background subagents or workflows, no prompt text, and no attachments.
+  // Comments alone retain Stop.
   const stopping =
-    cancelCompactionAt !== undefined || (state.running && !state.onScreen.trim() && !(state.assets?.length ?? 0));
+    cancelCompactionAt !== undefined ||
+    ((state.running || state.backgroundAgents === true) && !state.onScreen.trim() && !(state.assets?.length ?? 0));
   // Stop stays enabled. Send is enabled when sendAction accepts the submission.
   return { stopping, enabled: stopping || sendAction(state) !== 'nothing', cancelCompactionAt };
 }
@@ -4382,7 +4386,7 @@ function composerBox(state: ComposerState, name: string): ComposerBox {
     actionLabel: stopping ? STOP_LABEL : SEND_LABEL,
     actionName: stopping
       ? cancelCompactionAt === undefined
-        ? `Stop the turn ${name} is running.`
+        ? `Stop the ${running ? 'turn' : 'subagents'} ${name} is running.`
         : 'Cancel the compaction'
       : `${sendName(state, name, enabled)}${overAsk ? ` ${overAsk}` : ''}`,
     actionControl: stopping ? 'stop' : 'send',
@@ -4991,13 +4995,14 @@ export function runningSessionsSince(
   return out;
 }
 
-// Return busy, non-exited children matching the agent and recorded session id.
-export function busyInSession<T extends { agent: string; sessionId: string | null; busy: boolean; exited: boolean }>(
-  states: readonly T[],
-  agent: string,
-  session: string,
-): T[] {
-  return states.filter((s) => s.busy && !s.exited && s.agent === agent && s.sessionId === session);
+// Return the non-exited children that Stop can end work in, matching the agent and recorded session id. Such a child is
+// busy or runs background subagents or workflows.
+export function busyInSession<
+  T extends { agent: string; sessionId: string | null; busy: boolean; exited: boolean; backgroundAgents?: boolean },
+>(states: readonly T[], agent: string, session: string): T[] {
+  return states.filter(
+    (s) => (s.busy || s.backgroundAgents === true) && !s.exited && s.agent === agent && s.sessionId === session,
+  );
 }
 
 // Offer Claude Code before Codex in the agent picker.

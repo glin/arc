@@ -48,6 +48,7 @@ export function hostedPanelLink(panel: HostedPanel): HostedPanelLink {
             busy: state.busy,
             exited: state.exited,
             ...(state.effortCacheRebuild ? { effortCacheRebuild: state.effortCacheRebuild } : {}),
+            ...(state.backgroundAgents ? { backgroundAgents: true } : {}),
           });
         }
       }

@@ -42,6 +42,8 @@ import { parseSessionRequest, WindowChannel } from './sessionrequests.ts';
 import { reply, request, createWindowFixtures } from '../test/window-channel';
 
 import { GuardChild, guardFixture, guardedRequest } from '../test/guarded-send';
+import { claudeBackgroundReports } from '../test/claude-background';
+import { AgentSession, claudePlan } from './agenthost';
 
 const HOSTED_BACKGROUND = ['none', 'live', 'pending'] as const;
 
@@ -363,6 +365,76 @@ test('hosted background work reads the live children of the exact session, and p
     [[child('two', { backgroundPending: true }), child(null, { backgroundPending: true })], 'none'],
   ] as const)
     assert.equal(hostedBackgroundOf(states, 'one'), expected, JSON.stringify(states));
+});
+
+// A Claude session whose first turn is running.
+async function workingClaudeSession() {
+  const written: { type?: string; request_id?: string }[] = [];
+  let environment: Record<string, string> = {};
+  let out: (chunk: string) => void = () => undefined;
+  const say = (record: object) => out(JSON.stringify({ session_id: 'worker', ...record }) + '\n');
+  const session = new AgentSession(
+    'worker',
+    claudePlan({ command: 'claude', leadingArgs: [], env: {} }, { cwd: '/ws', resume: 'worker' }),
+    (_command, _args, _cwd, env) => {
+      environment = env;
+      return {
+        stdin: { write: (line: string) => void written.push(JSON.parse(line)), end: () => undefined },
+        stdout: { setEncoding: () => undefined, on: (_event, listener) => void (out = listener) },
+        stderr: { setEncoding: () => undefined, on: () => undefined },
+        kill: () => undefined,
+        on: () => undefined,
+      };
+    },
+    () => undefined,
+    () => undefined,
+  );
+  const opening = session.start();
+  say({ type: 'control_response', response: { subtype: 'success', request_id: written[0].request_id, response: {} } });
+  await opening;
+  const reports = claudeBackgroundReports(say, () => environment);
+  await session.prompt('start the work');
+  reports.running();
+  return { session, say, reports };
+}
+
+test('a task list that names a resumed subagent refuses an observed follow-up and an unforced archive', async () => {
+  const { session, reports } = await workingClaudeSession();
+  reports.list('local_agent');
+  reports.endTurn();
+  assert.equal(session.guardedIdle(), null);
+  assert.equal(hostedBackgroundOf([session.state()], 'worker'), 'pending');
+  const row = { facts: 'current', runStatus: 'done', attention: 'idle' } as SessionListingRow;
+  assert.equal(
+    archiveRefusal(row, false, hostedBackgroundOf([session.state()], 'worker')),
+    ARCHIVE_HOSTED_WORK_UNKNOWN,
+  );
+
+  const { child, writes, send } = guardFixture();
+  const { backgroundPending, backgroundAgents } = session.state();
+  child.background = { backgroundPending, backgroundAgents };
+  assert.equal((await send()).reason, GUARDED_SEND_REASONS.busy);
+  assert.equal(writes.length, 0);
+  void session.dispose();
+});
+
+test('an open background launch record alone does not refuse an observed follow-up', async () => {
+  const { session, say, reports } = await workingClaudeSession();
+  say({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { content: [{ type: 'tool_use', name: 'Agent', id: 'launch', input: { run_in_background: true } }] },
+  });
+  reports.endTurn();
+  const { backgroundPending, backgroundAgents } = session.state();
+  assert.deepEqual([backgroundPending, backgroundAgents], [true, undefined]);
+  const { child, writes, send } = guardFixture();
+  child.background = { backgroundPending, backgroundAgents };
+  const sending = send();
+  await vi.waitFor(() => assert.equal(writes.length, 1));
+  writes[0].settle({ outcome: 'accepted', nativeTurnId: null, reason: '' });
+  assert.equal((await sending).status, 'accepted');
+  void session.dispose();
 });
 
 test('archive refuses background subagents and background commands with and without force, and never suggests force', () => {

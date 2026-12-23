@@ -3830,6 +3830,11 @@ test('a session is reached by the session it is in, not by the key it was starte
     'a child started from the palette is out of reach of its own session',
   );
   assert.deepEqual(busyInSession(states, 'claude', 'session-b'), [], 'a quiet session is stopped');
+  assert.deepEqual(
+    busyInSession([{ ...states[1], backgroundAgents: true }], 'claude', 'session-b').map((s) => s.key),
+    ['claude:session-b'],
+    'a session whose background subagents run is out of reach of Stop',
+  );
   assert.deepEqual(busyInSession(states, 'claude', 'session-c'), [], 'a child that has gone is stopped');
   assert.deepEqual(
     busyInSession(states, 'codex', 'session-a').map((s) => s.key),

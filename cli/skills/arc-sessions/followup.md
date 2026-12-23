@@ -18,7 +18,7 @@ Read the session first with `arc session SESSION_ID --turns 5 --window WINDOW_ID
 
 Read the `status` field. `accepted` means the agent received the prompt, not that its work succeeded. `refused` means no prompt was sent, and `reason` says why. Each observation serves one follow-up attempt. It also goes stale when the reader gives that session or this one input through the panel, or when that session ends a turn or takes a follow-up. Read the session again and write the new follow-up from that reply. `unknown` means delivery is uncertain. Report it to the reader. While the current window activation retains a result, a retry with the same request ID and prompt file returns it without sending again. Arc refuses later follow-ups to that session until the reader directs it in the panel, for example with a prompt, an answer, or Stop. A setting change alone does not lift that block.
 
-A follow-up with `--observation` uses the session's existing process and never opens or forks one. It cannot prevent an independent resume outside that window. Arc judges idle state from Claude idle reports, Codex root turns, and the panel's queues and status. Work that none of these report stays invisible to that check.
+A follow-up with `--observation` uses the session's existing process and never opens or forks one. It cannot prevent an independent resume outside that window. Arc judges idle state from Claude idle reports, the subagents and workflows in Claude's background task list, Codex root turns, and the panel's queues and status. Work that none of these report stays invisible to that check.
 
 ## Answer a pending question
 

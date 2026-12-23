@@ -323,8 +323,8 @@ export const ARCHIVE_HOSTED_WORK_UNKNOWN =
   'Arc still runs this session and cannot tell whether background work in it ended. Archiving can end that work. Use --force only when the reader confirmed that the work can end.';
 
 // What the window's live child of a session says about background work.
-// `pending` means an identified background launch has no recorded end. `live` means the child records no such launch,
-// which does not rule out work: Codex children record none, and a Claude child misses a subagent that a message resumed.
+// `pending` means an identified background launch has no recorded end, or Claude's list of open background tasks holds
+// the child. `live` means neither does, which does not rule out work, because Codex children record none.
 export type HostedBackground = 'pending' | 'live' | 'none';
 
 // Matches the session ID without the agent, as archive retirement does.
@@ -592,6 +592,7 @@ export interface GuardedChild {
     sessionId: string | null;
     exited: boolean;
     ready?: boolean;
+    backgroundAgents?: boolean;
     lastError: string | null;
     commands: SlashSendTarget['commands'];
     skills: SlashSendTarget['skills'];
@@ -1070,6 +1071,7 @@ export class GuardedSends<C extends GuardedChild = GuardedChild> {
         facts.queued > 0 ||
         facts.pendingSubmissions > 0 ||
         facts.pendingControls > 0 ||
+        state.backgroundAgents === true ||
         facts.background === true);
     // Any known busy state reports busy ahead of the changed reason.
     if (moved && !busy) return GUARDED_SEND_REASONS.changed;

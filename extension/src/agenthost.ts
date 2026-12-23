@@ -382,7 +382,10 @@ export interface SessionState {
   // The accepted prompts for which Arc had recorded no ending when the child exited. When Codex prompts share
   // one native turn, its ending is recorded for one of them, so the others stay listed after that turn ends.
   unansweredTurnIds?: readonly number[];
+  // An identified background launch has no recorded end, or Claude's list of open background tasks holds the child.
   backgroundPending?: boolean;
+  // Claude's list of open background tasks names a subagent or a workflow.
+  backgroundAgents?: boolean;
   // The process id of the child that writes the transcript. A wrapper launch reports none.
   pid?: number;
   // The launched command starts another process that writes the transcript, or Arc cannot tell which program it names.
@@ -562,13 +565,20 @@ export function codexAskMode(mode: AskMode): {
 }
 
 // The CLI reports when it goes idle only when asked. That report ends prompts that joined a running turn.
+// The second variable makes that report follow the turn while a background subagent or workflow still runs. Without
+// it the CLI reports idle only after the last of them ends.
 // A requested cache lifetime replaces a launch value under any letter case.
 function claudePlanEnv(env: Record<string, string>, options: SpawnOptions): Record<string, string> {
   const lifetime = claudeCacheLifetime({ ...process.env, ...env }, options.cacheLifetime, options.agentRun === true);
   const kept = lifetime
     ? Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== CACHE_TTL_ENV))
     : env;
-  return { ...kept, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', ...(lifetime ? { [CACHE_TTL_ENV]: lifetime } : {}) };
+  return {
+    ...kept,
+    CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+    CLAUDE_CODE_BG_TASKS_REPORT_RUNNING: '0',
+    ...(lifetime ? { [CACHE_TTL_ENV]: lifetime } : {}),
+  };
 }
 
 // Claude Code: one child per session, speaking its stream-json protocol.
@@ -1193,6 +1203,9 @@ const AGENT_HOST_TIMER: AgentHostTimer = {
   clear: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
 
+// How long an emptied background task list holds its child when no state report or turn end follows.
+const TASK_LIST_RELEASE_MS = 5_000;
+
 // How often Arc asks again for MCP status that is still settling, and for how long. A settling
 // read measures its window from the child's opening exchange, a pending refresh from its first answer.
 const MCP_SETTLE_DELAY_MS = 250;
@@ -1396,6 +1409,46 @@ export class AgentSession {
     return this.background;
   }
 
+  // The hold of Claude's background task list. A list that names a task holds the child. Claude empties the list
+  // before it reports the turn that reads the last result, so an emptied list holds until the next state report or
+  // turn end, or until TASK_LIST_RELEASE_MS passes.
+  private taskList: 'none' | 'open' | 'emptied' = 'none';
+  private taskListTimer: unknown;
+  private listsSubagent = false;
+
+  private holdsBackground(): boolean {
+    return this.taskList !== 'none' || [...this.background.values()].some((work) => work.pending);
+  }
+
+  private observeTaskList(count: number, subagent: boolean): void {
+    const held = this.holdsBackground();
+    const listed = this.listsSubagent;
+    this.listsSubagent = subagent;
+    if (count > 0) {
+      this.clearTaskListTimer();
+      this.taskList = 'open';
+    } else if (this.taskList === 'open') {
+      this.taskList = 'emptied';
+      this.taskListTimer = this.timer.set(() => {
+        if (this.releaseTaskList()) this.changed(true);
+      }, TASK_LIST_RELEASE_MS);
+    }
+    if (listed !== subagent || held !== this.holdsBackground()) this.changed();
+  }
+
+  // Ends the hold of an emptied list. Returns whether that released the last background hold.
+  private releaseTaskList(): boolean {
+    if (this.taskList !== 'emptied') return false;
+    this.clearTaskListTimer();
+    this.taskList = 'none';
+    return !this.holdsBackground();
+  }
+
+  private clearTaskListTimer(): void {
+    if (this.taskListTimer !== undefined) this.timer.clear(this.taskListTimer);
+    this.taskListTimer = undefined;
+  }
+
   readonly usageSource = ++nextUsageSource;
   readonly usageFolder: string;
   private readonly usageConfigPath?: string;
@@ -1516,6 +1569,7 @@ export class AgentSession {
     retainedBackground?: ClaudeBackgroundWork,
     private readonly observeNative?: (event: NativeEvent) => void,
     private readonly readClaudeAccount?: ClaudeAccountReader,
+    private readonly timer: AgentHostTimer = AGENT_HOST_TIMER,
   ) {
     if (plan.sessionId && retainedBackground) this.background.set(plan.sessionId, retainedBackground);
     this.key = key;
@@ -1624,7 +1678,8 @@ export class AgentSession {
       ready: this.ready,
       exited: this.exited,
       ...(this.unansweredTurnIds.length ? { unansweredTurnIds: this.unansweredTurnIds } : {}),
-      ...([...this.background.values()].some((work) => work.pending) ? { backgroundPending: true } : {}),
+      ...(this.holdsBackground() ? { backgroundPending: true } : {}),
+      ...(this.listsSubagent ? { backgroundAgents: true } : {}),
       ...(this.wrapper ? { wrapper: true } : this.child?.pid !== undefined ? { pid: this.child.pid } : {}),
     };
   }
@@ -2614,13 +2669,21 @@ export class AgentSession {
         this.report(event, owner);
       return;
     }
+    if (event.kind === 'backgroundTasks') {
+      this.observeTaskList(event.count, event.subagent);
+      return;
+    }
     if (event.kind === 'sessionState') {
       if (this.driver.hasOpenTurns) return;
+      const released = this.releaseTaskList();
       if (event.state === 'running') {
-        if (this.agentRunning) return;
+        if (this.agentRunning) {
+          if (released) this.changed(true);
+          return;
+        }
         this.agentRunning = true;
         this.busy = true;
-        this.changed();
+        this.changed(released);
         return;
       }
       // Before the report, so that nothing reading this session sees it idle with a pick still waiting.
@@ -2632,7 +2695,7 @@ export class AgentSession {
         settledTurnIds: settledOutcomes.map((one) => one.turnId),
         ...(settledOutcomes.length ? { settledOutcomes } : {}),
       });
-      this.changed();
+      this.changed(released);
       return;
     }
     // Native events retain one exact live turn owner.
@@ -2642,9 +2705,9 @@ export class AgentSession {
         if (native.provider !== 'claude' || native.sessionId !== this.driver.sessionId()) return;
         let work = this.background.get(native.sessionId);
         if (!work) this.background.set(native.sessionId, (work = new ClaudeBackgroundWork()));
-        const pending = work.pending;
+        const held = this.holdsBackground();
         work.observe(native.evidence, `${this.usageSource}:${native.generation}`);
-        if (pending !== work.pending) this.changed(pending && !work.pending);
+        if (held !== this.holdsBackground()) this.changed(held);
         return;
       }
       if (
@@ -2776,6 +2839,7 @@ export class AgentSession {
         this.busy = this.driver.hasOpenTurns();
       }
     }
+    const released = event.kind === 'turnEnd' && this.releaseTaskList();
     if (event.kind === 'turnEnd') {
       if (this.driver.hasOpenTurns) {
         this.busy = this.driver.hasOpenTurns();
@@ -2856,7 +2920,7 @@ export class AgentSession {
     }
     this.report(event, endedTurnId, dispatchTurnId);
     for (const turnId of alsoEnded) this.report(event, turnId);
-    this.changed();
+    this.changed(released);
   }
 
   private finish(error: string | null): void {
@@ -2864,6 +2928,9 @@ export class AgentSession {
       return;
     }
     this.exited = true;
+    this.clearTaskListTimer();
+    this.taskList = 'none';
+    this.listsSubagent = false;
     this.preparingTurns.clear();
     this.openTurns.clear();
     this.agentTurn = null;
@@ -4245,6 +4312,7 @@ export class AgentHost {
         retainedBackground,
         (event) => this.options.onNativeObservation?.(key, event),
         this.options.readClaudeAccount ?? readClaudeAccountKey,
+        this.timer,
       );
       onStarted?.(session);
       return session;

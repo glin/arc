@@ -3853,7 +3853,6 @@ import {
   recentProfiles,
   customProfileName,
   promptHistory,
-  sessionRunning,
   sessionSettings,
   withSessionSettings,
   sessionSettingsForProfile,
@@ -4004,7 +4003,7 @@ import {
 } from './turncard.ts';
 import { withRecoveredCommits } from './childartifacts.ts';
 import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
-import { handoffRefusalMessage, pressIsMidTurn, pressesAfter } from './composerview.ts';
+import { busyInSession, handoffRefusalMessage, pressIsMidTurn, pressesAfter } from './composerview.ts';
 import { compaction, livePress, powershellDispatchExecution, subagentCommitTurn, turn } from './turnfixtures.ts';
 import { ClaudeWire } from './claudewire.ts';
 import {
@@ -4090,7 +4089,8 @@ vi.stubGlobal('PANEL_CSS', '');
 vi.stubGlobal('PANEL_JS', '');
 vi.stubGlobal('PANEL_DEV_SERVER_URL', null);
 let PanelProvider: typeof import('./panelhost.ts').PanelProvider;
-import { SessionReadObservations } from './sessionwrites.ts';
+import { agentMessageBinding, SessionReadObservations } from './sessionwrites.ts';
+import { claudeBackgroundReports } from '../test/claude-background';
 import { endKeepaliveOnReaderInput } from './keepalive.ts';
 import { AGENT_SOURCE_LIMITS, AgentReadSources } from './sessionreads.ts';
 import { createReadState } from './webview/read-state.ts';
@@ -26378,7 +26378,7 @@ function stateForRow(
     'currentContextOf',
     'nextTurnBasisOf',
     'sessionSettings',
-    'sessionRunning',
+    'runningKey',
     'promptHistory',
     'normalizeWorkspace',
     'storedAskValue',
@@ -26388,7 +26388,7 @@ function stateForRow(
     currentContextOf,
     nextTurnBasisOf,
     sessionSettings,
-    sessionRunning,
+    runningKey,
     promptHistory,
     normalizeWorkspace,
     storedAskValue,
@@ -46263,8 +46263,13 @@ async function claudeBehindPanel(readerCompaction = false) {
     hostSessions: new Map([[host, 'source']]),
     readyHosts: new Set([host]),
     sessionRows: [{ id: 'source', label: 'source', agentKey: 'claude' }],
+    exitedSinceKeys: new Map(),
+    exitedNow: new Set(),
+    clearReopenedStop() {},
+    admittedRunSource: () => undefined,
   });
   const written: Record<string, any>[] = [];
+  let launched: Record<string, string> = {};
   let out: (chunk: string) => void = () => undefined;
   const child = {
     stdin: { write: (line: string) => void written.push(JSON.parse(line)), end: () => undefined },
@@ -46278,11 +46283,16 @@ async function claudeBehindPanel(readerCompaction = false) {
     kill: () => undefined,
     on: () => undefined,
   };
-  const publish = () => provider.setRunning(session.state().busy ? ['claude:source'] : []);
+  const link = hostedPanelLink(provider as unknown as Parameters<typeof hostedPanelLink>[0]);
+  const hosted = { states: () => [session.state()], get: () => session };
+  const publish = () => link.publish(hosted);
   const session: AgentSession = new AgentSession(
     'source',
     claudePlan({ command: 'claude', leadingArgs: [], env: {} }, { cwd: 'C:\\ws', resume: 'source' }),
-    () => child,
+    (_command, _args, _cwd, env) => {
+      launched = env;
+      return child;
+    },
     (event) => {
       publish();
       if (event.kind === 'turnEnd' || (event.kind === 'sessionState' && event.state === 'idle'))
@@ -46320,8 +46330,116 @@ async function claudeBehindPanel(readerCompaction = false) {
     await provider.onMessage({ type: 'sendPrompt', session: 'source', text, revision, attempt }, host);
   };
   const sentTexts = () => written.filter((line) => line.type === 'user').map((line) => line.message.content[0].text);
-  return { provider, say, type, sentTexts, host, written, session };
+  const reports = claudeBackgroundReports(
+    (record) => say({ session_id: 'source', ...record }),
+    () => launched,
+  );
+  return { provider, say, type, sentTexts, host, written, session, hosted, reports };
 }
+
+test('a queued agent message reaches Claude when its turn ends while a background subagent still runs', async () => {
+  const { provider, type, sentTexts, session, reports } = await claudeBehindPanel();
+  Object.assign(provider, {
+    agentMessages: new Map(),
+    membershipOf: () => 'present',
+    guardedTargetFacts: () => ({
+      current: true,
+      archived: false,
+      scope: 'scope',
+      sourceRevision: 'revision',
+      latestTurn: null,
+      queued: provider.queues.source?.length ?? 0,
+      pendingSubmissions: 0,
+      pendingControls: Number(provider.pendingQueueDrains.has('source')),
+      background: true,
+      writerConflict: false,
+    }),
+  });
+  const binding = agentMessageBinding(
+    new GuardedSends<AgentSession>('window', () => session),
+    session,
+    {
+      find: () => session,
+      withActivity: async (_key, work) => work(session),
+      guardedQuestion: () => null,
+      guardedAnswer: () => assert.fail('no question is open'),
+    },
+    () => false,
+    () => 'message-uuid',
+  );
+  try {
+    await type('start a background subagent');
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent']));
+    reports.running();
+    reports.list('local_agent');
+    const queued = await provider.queueAgentMessage(
+      {
+        id: 'window:message',
+        requester: 'coordinator',
+        requesterProvider: 'claude',
+        params: { sessionId: 'source', prompt: 'next order' },
+      },
+      binding,
+    );
+    assert.equal(queued.status, 'queued');
+    assert.deepEqual(sentTexts(), ['start a background subagent'], 'the message joined the running turn');
+    reports.endTurn();
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent', 'next order']));
+    assert.equal(session.state().backgroundAgents, true, 'the subagent ended before the message arrived');
+  } finally {
+    void session.dispose();
+  }
+});
+
+test('Stop stays in the prompt box while only a background subagent runs, and ends it', async () => {
+  const { provider, say, type, sentTexts, host, written, session, hosted, reports } = await claudeBehindPanel();
+  const drawn: { action: string; name: string }[] = [];
+  provider.assetCompletions.complete = () => {};
+  provider.usagePayload = () => composerView(provider.stateFor('source'))?.box;
+  provider.post = async (message: { type: string; usage: { actionControl: string; actionName: string } }) => {
+    if (message.type === 'usage') drawn.push({ action: message.usage.actionControl, name: message.usage.actionName });
+  };
+  const last = () => drawn.at(-1)?.action;
+  let stopping: Promise<void> | undefined;
+  const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const wiring = statementFrom(extensionSource, extensionSource.indexOf('panel.onStopTurn ='));
+  new Function(
+    'panel',
+    'host',
+    'busyInSession',
+    'reportFailures',
+    esbuild.transformSync(wiring, { loader: 'ts' }).code,
+  )(provider, hosted, busyInSession, (work: () => Promise<void>) => (stopping = work()));
+  try {
+    await type('start the work');
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start the work']));
+    reports.running();
+    reports.list('local_bash');
+    reports.endTurn();
+    assert.equal(session.state().busy, false);
+    assert.equal(last(), 'send', 'a background command alone offered Stop');
+
+    reports.list('local_bash', 'local_agent');
+    assert.deepEqual(drawn.at(-1), { action: 'stop', name: 'Stop the subagents Claude is running.' });
+    reports.list('local_bash');
+    assert.equal(last(), 'send', 'Stop stayed after the subagent left the list');
+    reports.list('local_agent');
+    assert.equal(last(), 'stop');
+
+    const box = (state: object) => composerView({ ...provider.stateFor('source'), ...state })?.box.actionControl;
+    assert.equal(box({ onScreen: 'next prompt' }), 'send');
+
+    await provider.onMessage({ type: 'stopTurn', session: 'source' }, host);
+    const interrupts = written.filter((line) => line.request?.subtype === 'interrupt');
+    assert.equal(interrupts.length, 1);
+    reports.list();
+    say({ type: 'control_response', response: { subtype: 'success', request_id: interrupts[0].request_id } });
+    await stopping;
+    assert.equal(last(), 'send');
+  } finally {
+    void session.dispose();
+  }
+});
 
 test('legacy Codex compaction keeps ordinary Stop and drains the queue after completion', async () => {
   const { provider } = queueRecoveryProvider();
