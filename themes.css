@@ -18,11 +18,11 @@
 --vscode-editor-selectionBackground:#264f78;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#cca700;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#ea5c0055;
 --vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
---vscode-editor-font-family:Consolas,"Courier New",monospace;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
 }
 body[data-theme="onedark"]{background:var(--vscode-editor-background);color:var(--vscode-foreground);}
 :root[data-theme="onedark"]{
---vscode-descriptionForeground:#abb2bf;--vscode-editor-background:#23272e;--vscode-sideBar-background:#1e2227;--vscode-editorWidget-background:#1e2227;--vscode-widget-border:#80808059;--vscode-focusBorder:#3e4452;--vscode-textLink-foreground:#61afef;--vscode-list-hoverBackground:#2c313a;--vscode-list-activeSelectionBackground:#2c313a;--vscode-list-activeSelectionForeground:#d7dae0;--vscode-list-inactiveSelectionBackground:#323842;--vscode-button-background:#404754;--vscode-button-secondaryBackground:#30333d;--vscode-button-secondaryForeground:#c0bdbd;--vscode-input-background:#1d1f23;--vscode-input-foreground:#abb2bf;--vscode-input-border:#80808059;--vscode-dropdown-background:#1e2227;--vscode-dropdown-border:#1e2227;--vscode-textBlockQuote-border:#4b5362;--vscode-editorWarning-foreground:#d19a66;--vscode-settings-headerForeground:#fff;--vscode-editorHoverWidget-background:#1e2227;--vscode-editorHoverWidget-border:#181a1f;--vscode-editor-selectionBackground:#67769660;--vscode-editor-findMatchHighlightBackground:#ffffff22;
+--vscode-descriptionForeground:#abb2bf;--vscode-editor-background:#23272e;--vscode-sideBar-background:#1e2227;--vscode-editorWidget-background:#1e2227;--vscode-widget-border:#80808059;--vscode-focusBorder:#3e4452;--vscode-textLink-foreground:#61afef;--vscode-list-hoverBackground:#2c313a;--vscode-list-activeSelectionBackground:#2c313a;--vscode-list-activeSelectionForeground:#d7dae0;--vscode-list-inactiveSelectionBackground:#323842;--vscode-button-background:#404754;--vscode-button-secondaryBackground:#30333d;--vscode-button-secondaryForeground:#c0bdbd;--vscode-input-background:#1d1f23;--vscode-input-foreground:#abb2bf;--vscode-input-border:#80808059;--vscode-dropdown-background:#1e2227;--vscode-dropdown-border:#1e2227;--vscode-textBlockQuote-border:#4b5362;--vscode-editorWarning-foreground:#d19a66;--vscode-settings-headerForeground:#fff;--vscode-editorHoverWidget-background:#1e2227;--vscode-editorHoverWidget-border:#181a1f;--vscode-editor-selectionBackground:#67769660;--vscode-editor-findMatchHighlightBackground:#ffffff22;--vscode-list-focusBackground:#323842;--vscode-menu-foreground:#abb2bf;--vscode-textCodeBlock-background:#0a0a0a66;--vscode-button-hoverBackground:#4d5565;--vscode-dropdown-foreground:#f0f0f0;--vscode-editorWidget-border:#cccccc33;--vscode-input-placeholderForeground:#cccccc80;--vscode-charts-yellow:#d19a66;--vscode-errorForeground:#f48771;
 }
 :root[data-theme="dark"]{
 --vscode-foreground:#cccccc;--vscode-descriptionForeground:#9d9d9d;
@@ -44,7 +44,7 @@ body[data-theme="onedark"]{background:var(--vscode-editor-background);color:var(
 --vscode-editor-selectionBackground:#264f78;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#cca700;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#ea5c0055;
 --vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
---vscode-editor-font-family:Consolas,"Courier New",monospace;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
 }
 body[data-theme="dark"]{background:var(--vscode-editor-background);color:var(--vscode-foreground);}
 :root[data-theme="light"]{
@@ -67,6 +67,6 @@ body[data-theme="dark"]{background:var(--vscode-editor-background);color:var(--v
 --vscode-editor-selectionBackground:#add6ff;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#bf8803;--vscode-charts-blue:#0063d3;--vscode-charts-orange:#ea5c0055;
 --vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
---vscode-editor-font-family:Consolas,"Courier New",monospace;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
 }
 body[data-theme="light"]{background:var(--vscode-editor-background);color:var(--vscode-foreground);}
