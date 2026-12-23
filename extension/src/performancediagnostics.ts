@@ -364,6 +364,7 @@ export const HOST_STEP_FLOOR_MS = 500;
 export const PROCESS_START_STEP_FLOOR_MS = 100;
 export const HOST_STEPS_KEPT = 10;
 export const GC_PAUSE_FLOOR_MS = 100;
+const MAJOR_GC_HEAP_MAX_AGE_MS = 50;
 export const GC_PAUSES_KEPT = 5;
 
 export function gcPauseKind(kind: number | undefined): GcPauseKind {
@@ -434,13 +435,21 @@ export interface ProcessStartSite {
   caller: string;
 }
 
+const HOST_STEP_TOTALS = {
+  projectSpendView: ['projectSpendViewMs', 'projectSpendViewMaxMs'],
+  projectSpendIndex: ['projectSpendIndexMs', 'projectSpendIndexMaxMs'],
+} as const;
+
+type HostStepTotal = keyof typeof HOST_STEP_TOTALS;
+
 // Runs `run` as the named host step of `counters`. Without a `hostStep` method, it only runs `run`.
 export function timedHostStep<T>(
-  counters: { hostStep?: <R>(name: string, run: () => R) => R } | null | undefined,
+  counters: { hostStep?: <R>(name: string, run: () => R, total?: HostStepTotal) => R } | null | undefined,
   name: string,
   run: () => T,
+  total?: HostStepTotal,
 ): T {
-  return typeof counters?.hostStep === 'function' ? counters.hostStep(name, run) : run();
+  return typeof counters?.hostStep === 'function' ? counters.hostStep(name, run, total) : run();
 }
 
 // Catalog refresh stages include started work, coalesced requests, unchanged content, posted renders, deadline abandonment,
@@ -857,6 +866,7 @@ export class PanelPerformanceCounters {
   private rowsGapCount = 0;
   private readonly work = new Map<string, number>();
   private readonly gauges = new Map<string, number>();
+  private projectSpendViewStarted: number | null = null;
   private readonly loopDelay: LoopDelayHistogram;
   private ledgerSaveCount = 0;
   private readonly refreshes = new Map<string, OperationCounts>();
@@ -1054,13 +1064,33 @@ export class PanelPerformanceCounters {
     };
   }
 
-  hostStep<T>(name: string, run: () => T): T {
+  hostStep<T>(name: string, run: () => T, total?: HostStepTotal): T {
     const started = this.now();
     try {
       return run();
     } finally {
-      this.noteHostStep(name, started, this.now(), HOST_STEP_FLOOR_MS);
+      const ended = this.now();
+      if (total) {
+        const [work, gauge] = HOST_STEP_TOTALS[total];
+        const elapsed = ended - started;
+        this.recordWork(work, elapsed);
+        if (elapsed > (this.gauges.get(gauge) ?? -Infinity)) this.recordGauge(gauge, elapsed);
+      }
+      this.noteHostStep(name, started, ended, HOST_STEP_FLOOR_MS);
     }
+  }
+
+  beginProjectSpendView(): void {
+    this.projectSpendViewStarted = this.now();
+  }
+
+  endProjectSpendView(): void {
+    if (this.projectSpendViewStarted === null) return;
+    const elapsed = this.now() - this.projectSpendViewStarted;
+    this.projectSpendViewStarted = null;
+    this.recordWork('projectSpendViewWallMs', elapsed);
+    if (elapsed > (this.gauges.get('projectSpendViewWallMaxMs') ?? -Infinity))
+      this.recordGauge('projectSpendViewWallMaxMs', elapsed);
   }
 
   // A host step that started at `startedAt` on the clock of `clockMs` ends now. A step that spans a wait times its whole
@@ -1180,6 +1210,21 @@ export class PanelPerformanceCounters {
   // disposal changes nothing.
   private noteGcPause(pause: GcPauseRecord): void {
     if (this.disposed) return;
+    if (pause.kind === 'major') {
+      this.recordWork('majorGcObserved');
+      if (this.now() - (pause.startMs + pause.durationMs) > MAJOR_GC_HEAP_MAX_AGE_MS) {
+        this.recordWork('majorGcHeapSkipped');
+      } else {
+        const heap = mebibytes(this.samplers.heapUsed?.());
+        if (heap !== null) {
+          this.recordGauge('heapAfterMajorGcMiB:last', heap);
+          if (heap < (this.gauges.get('heapAfterMajorGcMiB:min') ?? Infinity))
+            this.recordGauge('heapAfterMajorGcMiB:min', heap);
+          if (heap > (this.gauges.get('heapAfterMajorGcMiB:max') ?? -Infinity))
+            this.recordGauge('heapAfterMajorGcMiB:max', heap);
+        }
+      }
+    }
     if (pause.startMs >= this.loopTickAt) {
       this.gcSinceTickMs += pause.durationMs;
       this.gcSinceTickCount++;

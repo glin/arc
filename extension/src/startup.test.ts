@@ -42726,6 +42726,201 @@ function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraM
   return provider;
 }
 
+test('Project cost diagnostics count index slices and completed files separately', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  let clock = 0;
+  const counters = new PanelPerformanceCounters(0, 'project-cost', undefined, () => clock);
+  try {
+    const indexed: string[] = [];
+    const provider = projectSpendSnapshotHarness(
+      {
+        indexSpendFile: (previous: SpendFileIndex | undefined, file: string) => {
+          clock += 600;
+          indexed.push(file);
+          const complete = file !== 'a.jsonl' || previous !== undefined;
+          return {
+            record: { ...snapshotSpendFile(5), file: normalizeSpendFile(file), complete },
+            stateChanged: true,
+            complete,
+            found: true,
+          };
+        },
+        normalizeSpendFile,
+        createCodexUsageLineReducer: () => null,
+        spendRecordChangesRail: () => false,
+        spendRecordHoldsLongLine,
+        invalidateSpendFileNormalization: () => {},
+        fs: {
+          statSync: () => {
+            throw new Error('Source unavailable');
+          },
+        },
+      },
+      ['indexNextProjectSpendFile', 'scheduleNextProjectSpendFile'],
+    );
+    provider.performanceCounters = counters;
+    provider.projectSpendStorageDir = 'storage';
+    provider.projectSpendFiles = [];
+    provider.projectSpendQueue = ['a.jsonl', 'b.jsonl', 'c.jsonl'].map((file) => ({ file, agent: 'codex' }));
+    provider.projectSpendQueued = new Set(
+      provider.projectSpendQueue.map(({ file }: { file: string }) => normalizeSpendFile(file)),
+    );
+    provider.scheduleProjectSpendSave = () => {};
+    provider.finishProjectSpendIndex = () => {};
+    provider.projectSpendHydrated = true;
+
+    provider.scheduleNextProjectSpendFile();
+    await vi.runAllTimersAsync();
+
+    const { work, gauges, largestHostSteps } = counters.snapshot();
+    assert.deepEqual(indexed, ['a.jsonl', 'b.jsonl', 'c.jsonl', 'a.jsonl']);
+    assert.deepEqual(
+      [work.projectSpendIndexFiles, work.projectSpendIndexChanged, work.projectSpendIndexSlices],
+      [3, 4, 4],
+    );
+    assert.equal(work.projectSpendIndexMs, 2400);
+    assert.equal(gauges.projectSpendIndexMaxMs, 600);
+    assert.ok(largestHostSteps.some(({ name }) => name === 'projectSpendIndex'));
+  } finally {
+    counters.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost diagnostics count requests and time builds that publish', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  let elapsedWork = 0;
+  const clock = () => performance.now() + elapsedWork;
+  const counters = new PanelPerformanceCounters(0, 'project-cost', undefined, clock);
+  try {
+    const hostSteps = vi.spyOn(counters, 'hostStep');
+    let viewSteps = 0;
+    const provider = projectSpendSnapshotHarness({
+      prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
+        const build = prepareProjectSpendViewSteps(...args);
+        for (;;) {
+          viewSteps++;
+          elapsedWork += 600;
+          const result = build.next();
+          if (result.done) return result.value;
+          yield;
+        }
+      },
+    });
+    provider.performanceCounters = counters;
+    provider.projectSpendVisibleFiles = [snapshotSpendFile(5, '2026-10-21', 150)];
+    let started = 0;
+    let pickWork = 0;
+    const wallTimes: number[] = [];
+    provider.compressedSpendPick = (files: readonly SpendFileIndex[]) => {
+      started = clock();
+      const duration = wallTimes.length === 0 ? 50 : 25;
+      pickWork += duration;
+      elapsedWork += duration;
+      return files;
+    };
+    const postProjectSpend = provider.postProjectSpend.bind(provider);
+    provider.postProjectSpend = () => {
+      wallTimes.push(clock() - started);
+      postProjectSpend();
+    };
+
+    provider.projectSpendHydrated = false;
+    provider.invalidateProjectSpendSnapshot(true);
+    assert.equal(counters.snapshot().work.projectSpendViewRequests, undefined);
+    provider.projectSpendHydrated = true;
+    provider.invalidateProjectSpendSnapshot();
+    provider.invalidateProjectSpendSnapshot(true);
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild, 'the build published before the revision changed');
+    provider.projectSpendRevision++;
+    await vi.runAllTimersAsync();
+
+    const { work, gauges, largestHostSteps } = counters.snapshot();
+    assert.equal(work.projectSpendViewRollingRequests, 1);
+    assert.equal(work.projectSpendViewRequests, 3);
+    assert.equal(
+      work.projectSpendViewCompleted,
+      provider.posts.filter((post: { type: string }) => post.type === 'projectSpend').length,
+    );
+    assert.equal(work.projectSpendViewBuilds, work.projectSpendViewCompleted);
+    assert.equal(work.projectSpendViewRestarts, 1);
+    assert.equal(work.projectSpendViewMs, 600 * viewSteps + pickWork);
+    const viewHostSteps = largestHostSteps.filter(({ name }) => name.startsWith('projectSpendView:'));
+    assert.equal(gauges.projectSpendViewMaxMs, Math.max(...viewHostSteps.map(({ durationMs }) => durationMs)));
+    assert.ok(viewHostSteps.some(({ name }) => name === 'projectSpendView:start'));
+    assert.ok(viewHostSteps.some(({ name }) => name === 'projectSpendView:slice'));
+    assert.equal(
+      work.projectSpendViewSlices,
+      hostSteps.mock.calls.filter(([name]) => name.startsWith('projectSpendView:')).length,
+    );
+    assert.equal(
+      work.projectSpendViewWallMs,
+      wallTimes.reduce((sum, ms) => sum + ms, 0),
+    );
+    assert.equal(gauges.projectSpendViewWallMaxMs, Math.max(...wallTimes));
+    assert.ok(work.projectSpendViewWallMs > work.projectSpendViewMs);
+  } finally {
+    counters.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test('Project cost diagnostics count one discarded build when the view retries', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-10-21T12:00:00'));
+  const counters = new PanelPerformanceCounters(0, 'project-cost', undefined, () => performance.now());
+  try {
+    const provider = projectSpendSnapshotHarness();
+    provider.performanceCounters = counters;
+    let started = 0;
+    provider.compressedSpendPick = (files: readonly SpendFileIndex[]) => {
+      started = performance.now();
+      return files;
+    };
+    provider.projectSpendFiles = [snapshotSpendFile(5, '2026-10-21', 150)];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild, 'the fixture finished before the visible files changed');
+    provider.projectSpendFiles = [snapshotSpendFile(8)];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    vi.advanceTimersToNextTimer();
+    const retried = counters.snapshot();
+    const retryMs = performance.now() - started;
+    assert.ok(retryMs > 0);
+    assert.equal(retried.work.projectSpendViewWallMs, retryMs);
+    assert.equal(retried.gauges.projectSpendViewWallMaxMs, retryMs);
+    assert.equal(retried.work.projectSpendViewSlices, 1);
+    await vi.runAllTimersAsync();
+
+    assert.equal(provider.projectSpendPayload().windows[0].dollars, 8);
+    const { work, gauges } = counters.snapshot();
+    assert.equal(work.projectSpendViewRestarts, 1);
+    assert.equal(work.projectSpendViewBuilds, work.projectSpendViewCompleted + 1);
+
+    provider.projectSpendFiles = [snapshotSpendFile(8, '2026-10-21', 150)];
+    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    provider.invalidateProjectSpendSnapshot();
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild, 'the fixture finished before cancellation');
+    vi.advanceTimersToNextTimer();
+    assert.ok(provider.projectSpendBuild, 'the fixture finished in the second slice');
+    provider.cancelProjectSpendRebuild();
+    const cancelled = counters.snapshot();
+    const cancelMs = performance.now() - started;
+    assert.ok(cancelMs > 0);
+    assert.equal(cancelled.work.projectSpendViewWallMs, work.projectSpendViewWallMs + cancelMs);
+    assert.equal(cancelled.gauges.projectSpendViewWallMaxMs, Math.max(gauges.projectSpendViewWallMaxMs, cancelMs));
+    assert.equal(vi.getTimerCount(), 0);
+  } finally {
+    counters.dispose();
+    vi.useRealTimers();
+  }
+});
+
 test('Project cost snapshot reads and repeated selections never advance a pending background build', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));

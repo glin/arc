@@ -861,6 +861,7 @@ function lateTicks(
     initialLoop = { idle: 0, active: 0 },
     gcFails = false,
     reading = undefined as ((host: TickHost) => void) | undefined,
+    heapUsed = undefined as HostSamplers['heapUsed'],
   } = {},
 ) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
@@ -878,6 +879,7 @@ function lateTicks(
   };
   let firstReading = reading;
   const samplers: HostSamplers = {
+    heapUsed,
     cpuUsage: () => {
       const run = firstReading;
       firstReading = undefined;
@@ -1601,6 +1603,53 @@ test('the capture says whether the garbage collection observer registered', () =
     } finally {
       done();
     }
+  }
+});
+
+test('major collections count and sample the heap even below the pause floor', () => {
+  const mib = 1024 ** 2;
+  let heap = 100.24 * mib;
+  const heapUsed = vi.fn<() => number>(() => heap);
+  const { counters, host, advance, done } = lateTicks(0, undefined, { heapUsed });
+  const collect = host.gc!;
+  try {
+    const reading = () => {
+      const { work, gauges } = counters.snapshot();
+      return [
+        work.majorGcObserved,
+        work.majorGcHeapSkipped,
+        gauges['heapAfterMajorGcMiB:last'],
+        gauges['heapAfterMajorGcMiB:min'],
+        gauges['heapAfterMajorGcMiB:max'],
+        heapUsed.mock.calls.length,
+      ];
+    };
+    advance(160);
+    collect({ startMs: 10, durationMs: 150, kind: 'minor' });
+    assert.deepEqual(reading(), [undefined, undefined, undefined, undefined, undefined, 0]);
+    advance(91);
+    collect({ startMs: 200, durationMs: 1, kind: 'major' });
+    assert.deepEqual(reading(), [1, undefined, 100.2, 100.2, 100.2, 1]);
+    heap = 230.76 * mib;
+    advance(199);
+    collect({ startMs: 300, durationMs: 150, kind: 'major' });
+    heap = 185 * mib;
+    advance(51);
+    collect({ startMs: 500, durationMs: 1, kind: 'major' });
+    assert.deepEqual(reading(), [3, undefined, 185, 100.2, 230.8, 3]);
+    heap = 300 * mib;
+    advance(151);
+    collect({ startMs: 600, durationMs: 1, kind: 'major' });
+    assert.deepEqual(reading(), [4, 1, 185, 100.2, 230.8, 3]);
+    heap = Number.NaN;
+    advance(49);
+    collect({ startMs: 700, durationMs: 1, kind: 'major' });
+    assert.deepEqual(reading(), [5, 1, 185, 100.2, 230.8, 4]);
+    counters.dispose();
+    collect({ startMs: 800, durationMs: 150, kind: 'major' });
+    assert.deepEqual(reading(), [5, 1, 185, 100.2, 230.8, 4]);
+  } finally {
+    done();
   }
 });
 

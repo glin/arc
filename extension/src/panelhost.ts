@@ -17615,6 +17615,7 @@ export class PanelProvider implements vscode.Disposable {
   private cancelProjectSpendRebuild(): void {
     if (this.projectSpendRebuild) clearTimeout(this.projectSpendRebuild);
     this.projectSpendRebuild = null;
+    if (this.projectSpendBuild) this.performanceCounters?.endProjectSpendView?.();
     this.projectSpendBuild = null;
     this.projectSpendRollingRefresh = false;
   }
@@ -17622,12 +17623,15 @@ export class PanelProvider implements vscode.Disposable {
   // Each slice checks its four-millisecond deadline between steps and advances at most 128 steps.
   private invalidateProjectSpendSnapshot(rollingOnly = false): void {
     if (this.disposed || !this.projectSpendWorkspace || !this.projectSpendHydrated) return;
+    this.performanceCounters?.recordWork?.('projectSpendViewRequests');
+    if (rollingOnly) this.performanceCounters?.recordWork?.('projectSpendViewRollingRequests');
     if (!rollingOnly) this.projectSpendRollingRefresh = false;
     if (this.projectSpendRebuild) return;
     this.projectSpendRollingRefresh = rollingOnly;
     const epoch = this.projectSpendEpoch;
     const start = (): void => {
       if (this.disposed || epoch !== this.projectSpendEpoch) return;
+      this.performanceCounters?.beginProjectSpendView?.();
       this.projectSpendRebuild = null;
       const revision = this.projectSpendRevision;
       const compressedRevision = this.compressedFactsRevision;
@@ -17662,6 +17666,7 @@ export class PanelProvider implements vscode.Disposable {
         historyCutoff: projectSpendHistoryCutoff(historyDays, now),
       });
       this.projectSpendBuild = build;
+      this.performanceCounters?.recordWork?.('projectSpendViewBuilds');
       let current: ProjectSpendView | null = null;
       let projection: Generator<void, ProjectSpendView> = build;
       const accepts = (): boolean => {
@@ -17680,6 +17685,8 @@ export class PanelProvider implements vscode.Disposable {
       };
       const retry = (): void => {
         if (epoch !== this.projectSpendEpoch || this.projectSpendBuild !== build) return;
+        this.performanceCounters?.recordWork?.('projectSpendViewRestarts');
+        this.performanceCounters?.endProjectSpendView?.();
         this.projectSpendBuild = null;
         this.invalidateProjectSpendSnapshot();
       };
@@ -17687,6 +17694,7 @@ export class PanelProvider implements vscode.Disposable {
         if (this.disposed || epoch !== this.projectSpendEpoch || this.projectSpendBuild !== build) return;
         this.projectSpendRebuild = null;
         if (!accepts()) return retry();
+        this.performanceCounters?.recordWork?.('projectSpendViewSlices');
         const deadline = performance.now() + 4;
         for (let work = 0; work < 128; work++) {
           const result = projection.next();
@@ -17722,20 +17730,30 @@ export class PanelProvider implements vscode.Disposable {
                 date: localDate(tomorrow),
                 view: Object.freeze(result.value),
               };
+              this.performanceCounters?.endProjectSpendView?.();
               this.projectSpendBuild = null;
               if (needsRollingRefresh) this.invalidateProjectSpendSnapshot(true);
+              this.performanceCounters?.recordWork?.('projectSpendViewCompleted');
               this.postProjectSpend();
-              if (revision !== this.projectSpendRevision) this.invalidateProjectSpendSnapshot();
+              if (revision !== this.projectSpendRevision) {
+                this.performanceCounters?.recordWork?.('projectSpendViewRestarts');
+                this.invalidateProjectSpendSnapshot();
+              }
               return;
             }
           }
           if (performance.now() >= deadline) break;
         }
-        this.projectSpendRebuild = setTimeout(slice, 0);
+        this.projectSpendRebuild = setTimeout(runSlice, 0);
       };
+      const runSlice = (): void =>
+        timedHostStep(this.performanceCounters, 'projectSpendView:slice', slice, 'projectSpendView');
       slice();
     };
-    this.projectSpendRebuild = setTimeout(start, 100);
+    this.projectSpendRebuild = setTimeout(
+      () => timedHostStep(this.performanceCounters, 'projectSpendView:start', start, 'projectSpendView'),
+      100,
+    );
   }
 
   private postProjectSpend(): void {
@@ -18450,7 +18468,13 @@ export class PanelProvider implements vscode.Disposable {
   private scheduleNextProjectSpendFile(): void {
     const epoch = this.projectSpendEpoch;
     this.projectSpendTick = setTimeout(() => {
-      if (!this.disposed && epoch === this.projectSpendEpoch) this.indexNextProjectSpendFile();
+      if (!this.disposed && epoch === this.projectSpendEpoch)
+        timedHostStep(
+          this.performanceCounters,
+          'projectSpendIndex',
+          () => this.indexNextProjectSpendFile(),
+          'projectSpendIndex',
+        );
     }, 0);
   }
 
@@ -18518,6 +18542,7 @@ export class PanelProvider implements vscode.Disposable {
       this.scheduleNextProjectSpendFile();
       return;
     }
+    this.performanceCounters?.recordWork?.('projectSpendIndexSlices');
     if (at >= 0) {
       this.projectSpendFiles[at] = result.record;
     } else {
@@ -18525,6 +18550,7 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendFiles.push(result.record);
     }
     if (result.record !== previous) {
+      this.performanceCounters?.recordWork?.('projectSpendIndexChanged');
       this.projectSpendRevision++;
       this.invalidateProjectSpendSnapshot();
     }
@@ -18535,6 +18561,7 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendRailOwed = true;
     }
     if (result.complete) {
+      this.performanceCounters?.recordWork?.('projectSpendIndexFiles');
       if (result.record.complete !== false || result.record.missingAt !== undefined) this.spendChecks?.account(key);
       this.projectSpendQueued.delete(key);
       // Requeue this file if it grew during indexing instead of waiting for the next integrity pass.
