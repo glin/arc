@@ -537,7 +537,11 @@ export interface WorkerTiming {
   workerWait(kind: string, postedAt: number, arrivedAt: number, bytes: number | null): void;
   workerStarted(): void;
   workerEnded?(cause: WorkerEndCause, kind?: ProgressiveRequest['kind']): void;
+  workerKept?(cause: 'abort' | 'deadline', kind: ProgressiveRequest['kind']): void;
+  firstScanOpen?(): boolean;
 }
+
+const CANCEL_REPLY_MS = 10_000;
 
 type WorkerEndCause =
   | 'abort'
@@ -888,6 +892,28 @@ export class ProgressiveWorker {
   private workerMemoryRequestId: number | null = null;
   private recentWindows: WindowReadObservation[] = [];
   private readonly worktreeLists = new Set<Promise<WorktreeListOutcome>>();
+  private disposal?: 'saving-openings' | 'closed';
+  private discoveryYieldHeld = false;
+  private readonly heldRequests = new Set<{
+    kind: ProgressiveRequest['kind'];
+    start(): void;
+    settle(error?: Error): void;
+  }>();
+  private readonly cancelReplies = new Map<
+    number,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      immediate?: ReturnType<typeof setImmediate>;
+      cause: 'abort' | 'deadline';
+      kind: ProgressiveRequest['kind'];
+    }
+  >();
+  private keepaliveIdleStop?: () => void;
+
+  get awaitingCancelReply(): boolean {
+    return this.cancelReplies.size > 0;
+  }
+
   private pending = new Map<
     number,
     {
@@ -1048,7 +1074,8 @@ export class ProgressiveWorker {
   }
 
   yieldDiscovery(): void {
-    this.worker?.postMessage({ yieldDiscovery: true });
+    if (this.cancelReplies.size) this.discoveryYieldHeld = true;
+    else this.worker?.postMessage({ yieldDiscovery: true });
   }
 
   retainMetadataRecovery(sessionIds: string[]): void {
@@ -1069,9 +1096,9 @@ export class ProgressiveWorker {
   }
 
   // Runs one worktree list of the repository scope in the running worker, with the environment that the host holds now.
-  // Returns null when no worker runs, so this request never starts a worker. A request with no reply after
-  // WORKTREE_LIST_DEADLINE_MS settles as `expired`, the worker keeps running, and a later reply changes nothing. The
-  // deadline is a time of `Date.now`, which the worker reads too, so the worker starts no Git process after it.
+  // Returns null when no worker runs. A held list can start the replacement worker after a cancel reply deadline.
+  // A list with no reply after WORKTREE_LIST_DEADLINE_MS settles as `expired`. Its expiry leaves the worker running.
+  // Both sides use Date.now for the deadline. The worker starts no Git process after the deadline.
   listWorktrees(folder: string, args: string[]): Promise<WorktreeListOutcome> | null {
     if (!this.worker) return null;
     const controller = new AbortController();
@@ -1115,12 +1142,12 @@ export class ProgressiveWorker {
     if (signal.aborted) return Promise.resolve(null);
     const read = new AbortController();
     const result = this.run({ kind: 'window', input }, generation, read.signal);
-    const worker = this.worker;
     let abort!: () => void;
     const cancelled = new Promise<null>((resolve) => {
       abort = () => {
         resolve(null);
-        void this.afterWorktreeLists(worker, () => read.abort());
+        if (this.cancelReplies.size) read.abort();
+        else void this.afterWorktreeLists(this.worker, () => read.abort());
       };
     });
     signal.addEventListener('abort', abort, { once: true });
@@ -1129,15 +1156,23 @@ export class ProgressiveWorker {
   }
 
   stopAfterKeepaliveRead(canStop: () => boolean): void {
-    if (!this.worker || !canStop()) return;
-    void this.afterWorktreeLists(this.worker, () => {
-      if (this.idle && canStop()) this.stop('idle');
+    const worker = this.worker;
+    if (!worker || !canStop()) return;
+    void this.afterWorktreeLists(worker, () => {
+      if (this.worker !== worker) return;
+      if (this.awaitingCancelReply) {
+        this.keepaliveIdleStop = () => {
+          if (this.worker === worker) this.stopAfterKeepaliveRead(canStop);
+        };
+      } else if (this.idle && canStop()) {
+        this.stop('idle');
+      }
     });
   }
 
   private async afterWorktreeLists(worker: Worker | null, run: () => void): Promise<void> {
     while (this.worker === worker && this.worktreeLists.size) await Promise.allSettled(this.worktreeLists);
-    if (this.worker === worker) run();
+    run();
   }
 
   run(
@@ -1146,8 +1181,36 @@ export class ProgressiveWorker {
     signal: AbortSignal,
     progress?: (value: ProgressiveResult) => void,
   ): Promise<ProgressiveResult | null> {
+    if (signal.aborted || (this.disposal && (this.disposal === 'closed' || request.kind !== 'codex-openings-save')))
+      return Promise.resolve(null);
+    if (this.cancelReplies.size) {
+      return new Promise((resolve, reject) => {
+        const remove = () => {
+          this.heldRequests.delete(held);
+          signal.removeEventListener('abort', cancel);
+        };
+        const cancel = () => held.settle();
+        const held = {
+          kind: request.kind,
+          start: () => {
+            remove();
+            try {
+              resolve(this.run(request, generation, signal, progress));
+            } catch (error) {
+              reject(error);
+            }
+          },
+          settle: (error?: Error) => {
+            remove();
+            if (error) reject(error);
+            else resolve(null);
+          },
+        };
+        this.heldRequests.add(held);
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+    }
     if (request.kind !== 'claude-children') return this.runAdmitted(request, generation, signal, progress);
-    if (signal.aborted) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
       const start = () => {
         signal.removeEventListener('abort', cancel);
@@ -1219,6 +1282,7 @@ export class ProgressiveWorker {
           progress?: boolean;
           windowEntered?: boolean;
           windowRead?: WorkerWindowRead;
+          cancelled?: number;
           repeatedCoverage?: string;
           dispatchSpend?: [string, import('./codex').CodexDispatchSpendEntry];
           compressedDecode?: number;
@@ -1226,6 +1290,22 @@ export class ProgressiveWorker {
           compressedFacts?: CompressedFactsBatch;
           postedAt?: number;
         }) => {
+          if (message.cancelled !== undefined) {
+            if (this.worker !== worker) return;
+            if (typeof message.postedAt === 'number')
+              this.timing?.workerWait('cancelled', message.postedAt, performance.timeOrigin + performance.now(), null);
+            const reply = this.cancelReplies.get(message.cancelled);
+            if (!reply) return;
+            clearTimeout(reply.timer);
+            clearImmediate(reply.immediate);
+            this.cancelReplies.delete(message.cancelled);
+            this.hostStep('workerMessage:cancelled', () => this.timing?.workerKept?.(reply.cause, reply.kind));
+            this.startHeldRequests();
+            const stop = this.keepaliveIdleStop;
+            this.keepaliveIdleStop = undefined;
+            stop?.();
+            return;
+          }
           const arrivedAt = performance.timeOrigin + performance.now();
           const kind = message.compressedFacts
             ? 'compressedFacts'
@@ -1257,7 +1337,7 @@ export class ProgressiveWorker {
             }
             if (message.compressedDecode !== undefined) {
               this.onCompressedDecode?.();
-              worker.postMessage({ compressedDecodeAck: message.compressedDecode });
+              if (!this.disposal) worker.postMessage({ compressedDecodeAck: message.compressedDecode });
               return;
             }
             if (message.dispatchSpend) {
@@ -1348,6 +1428,8 @@ export class ProgressiveWorker {
         if (this.worker !== worker) {
           return;
         }
+        this.clearCancelReplies();
+        this.settleHeldRequests(error);
         this.state = 'failed';
         this.timing?.workerEnded?.('error');
         terminalFailure = this.failure('error', error);
@@ -1370,8 +1452,11 @@ export class ProgressiveWorker {
         if (this.worker !== worker) {
           return;
         }
+        this.clearCancelReplies();
+        const hadHeldRequests = this.heldRequests.size > 0;
+        this.settleHeldRequests();
         this.timing?.workerEnded?.('exit');
-        if (exitCode !== 0 || this.pending.size) {
+        if (exitCode !== 0 || this.pending.size || hadHeldRequests) {
           this.state = 'failed';
           this.failure('exit', { name: 'WorkerExit' }, exitCode);
         } else this.state = 'idle';
@@ -1430,7 +1515,13 @@ export class ProgressiveWorker {
           request.kind !== 'claude-children' &&
           request.kind !== 'worktree-list'
         ) {
-          this.stop(signal.reason === 'deadline' ? 'deadline' : 'abort', request.kind);
+          const worker = this.worker;
+          const cause = signal.reason === 'deadline' ? 'deadline' : 'abort';
+          if (worker && this.timing?.firstScanOpen?.()) {
+            this.waitForCancelReply(id, worker, cause, request.kind);
+          } else {
+            this.stop(cause, request.kind);
+          }
         }
       };
       signal.addEventListener('abort', abort, { once: true });
@@ -1466,7 +1557,13 @@ export class ProgressiveWorker {
       const posting = this.pending.get(id);
       if (posting) posting.posted = this.unmeasuredNow();
       try {
-        this.hostStep(`workerPost:${request.kind}`, () => this.worker!.postMessage(message));
+        this.hostStep(`workerPost:${request.kind}`, () => {
+          if (request.kind === 'claude-children' && this.discoveryYieldHeld) {
+            this.discoveryYieldHeld = false;
+            this.yieldDiscovery();
+          }
+          this.worker!.postMessage(message);
+        });
       } catch (error) {
         this.failure('request', error);
         const held = this.pending.get(id);
@@ -1535,7 +1632,56 @@ export class ProgressiveWorker {
     }
   }
 
-  stop(cause: WorkerEndCause = 'dispose', kind?: ProgressiveRequest['kind']): void {
+  private waitForCancelReply(
+    id: number,
+    worker: Worker,
+    cause: 'abort' | 'deadline',
+    kind: ProgressiveRequest['kind'],
+  ): void {
+    const timer = setTimeout(() => {
+      reply.immediate = setImmediate(() => {
+        if (this.cancelReplies.get(id) !== reply || this.worker !== worker) return;
+        this.stopWorker(cause, kind, true);
+        this.startHeldRequests();
+      });
+      reply.immediate.unref?.();
+    }, CANCEL_REPLY_MS);
+    const reply = { timer, cause, kind, immediate: undefined as ReturnType<typeof setImmediate> | undefined };
+    timer.unref?.();
+    this.cancelReplies.set(id, reply);
+  }
+
+  private startHeldRequests(): void {
+    for (const held of this.heldRequests) {
+      if (this.cancelReplies.size) return;
+      held.start();
+    }
+  }
+
+  private settleHeldRequests(error?: Error): void {
+    this.discoveryYieldHeld = false;
+    for (const held of this.heldRequests) held.settle(error);
+  }
+
+  private clearCancelReplies(): void {
+    this.keepaliveIdleStop = undefined;
+    for (const reply of this.cancelReplies.values()) {
+      clearTimeout(reply.timer);
+      clearImmediate(reply.immediate);
+    }
+    this.cancelReplies.clear();
+  }
+
+  stop(cause?: WorkerEndCause, kind?: ProgressiveRequest['kind']): void {
+    // The provider stops session reads before it finishes saving its opening records.
+    if (cause === 'dispose') this.disposal ??= 'saving-openings';
+    if (cause === 'shutdown') this.disposal = 'closed';
+    this.stopWorker(cause ?? 'dispose', kind);
+  }
+
+  private stopWorker(cause: WorkerEndCause, kind?: ProgressiveRequest['kind'], keepHeld = false): void {
+    this.clearCancelReplies();
+    if (!keepHeld) this.settleHeldRequests();
     this.state = 'cancelled';
     this.discoveryReplyAt = undefined;
     this.discoveryWaiter?.cancel();
@@ -1563,11 +1709,12 @@ export class ProgressiveWorker {
   // True when a request other than a worktree list of the repository scope waits for the worker.
   private holdsWorker(): boolean {
     for (const held of this.pending.values()) if (held.kind !== 'worktree-list') return true;
+    for (const held of this.heldRequests) if (held.kind !== 'worktree-list') return true;
     return false;
   }
 
-  // True when no request other than a worktree list waits for the worker.
+  // True when no cancel reply, discovery work, or request other than a worktree list remains.
   get idle(): boolean {
-    return !this.holdsWorker() && !this.discoveryWaiter && !this.discoveryActive;
+    return !this.awaitingCancelReply && !this.holdsWorker() && !this.discoveryWaiter && !this.discoveryActive;
   }
 }

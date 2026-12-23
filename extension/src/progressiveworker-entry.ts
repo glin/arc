@@ -3622,6 +3622,7 @@ async function handleMessage(message: {
 }): Promise<void> {
   if (message.cancel !== undefined) {
     requests.get(message.cancel)?.abort();
+    postToHost({ cancelled: message.cancel });
     return;
   }
   const controller = new AbortController();

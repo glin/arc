@@ -1911,6 +1911,8 @@ export class PanelProvider implements vscode.Disposable {
         this.performanceCounters?.recordWorkerWait?.(kind, postedAt, arrivedAt, bytes),
       workerStarted: () => this.performanceCounters?.recordWork('workerStarts'),
       workerEnded: (cause, kind) => this.performanceCounters?.recordWork(`workerEnd:${cause}:${kind ?? 'none'}`),
+      workerKept: (cause, kind) => this.performanceCounters?.recordWork(`workerKept:${cause}:${kind}`),
+      firstScanOpen: () => this.dispatchDiscoveryPending && !this.claudeChildrenDiscovered,
     },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
@@ -2295,6 +2297,7 @@ export class PanelProvider implements vscode.Disposable {
   private claudeChildren: ClaudeChildSessionFile[] = [];
   // Defer child-sensitive cache pruning until the first Claude child discovery completes.
   private claudeChildrenDiscovered = false;
+  private coverageRedrawOwed = false;
   // The links of the last settled discovery reply, saved with the derived cache. The first catalog of an activation can publish
   // from the set that the previous activation saved.
   private savedLinks?: SavedDiscoveryLinks;
@@ -6010,11 +6013,13 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // A bounded read skips records the repeated-record map does not reach yet. When the map of the extension
-  // host or of the progressive worker reaches the end of a file, drop the search entries and session-list
-  // facts read from that file, and draw once. The held facts stay on screen until the new read replaces them.
-  // Coverage changes no membership, so the refresh reuses the held catalog and sends no discovery request of its own. When
-  // the worker's map covers a dispatched member, the worker reads its activity again in its next spend pass. The member's
-  // held facts expire, and the refresh sends that pass while members stay settled. The host's own map changes no worker fact.
+  // host or the worker reaches the end of a file, drop its search entries and expire its session-list facts.
+  // The held facts stay on screen until the new read replaces them. A coverage refresh requests catalog reuse.
+  // A missing named file can require a walk.
+  // During the first scan, coverage queues a background refresh and marks one forced redraw due when the scan closes.
+  // After the first scan, coverage requests a forced refresh. Either refresh can send a discovery or spend request.
+  // When the worker's map covers a dispatched member, the worker reads its activity again in its next spend pass.
+  // The host's own map changes no worker fact.
   private repeatedCoverage(file: string, source: 'worker' | 'host'): void {
     this.corpus.delete(file);
     const held = this.titles.get(file);
@@ -6028,7 +6033,12 @@ export class PanelProvider implements vscode.Disposable {
       const facts = this.dispatchFacts.get(reference.sessionId);
       if (facts) this.dispatchFacts.set(reference.sessionId, { ...facts, refreshAt: 0 });
     }
-    this.refreshFrom('repeated-record-coverage', true, true, [file]);
+    if (this.dispatchDiscoveryPending && !this.claudeChildrenDiscovered) {
+      this.coverageRedrawOwed = true;
+      void this.refreshAs('repeated-record-coverage', false, true, [file], false, false, null, true);
+    } else {
+      this.refreshFrom('repeated-record-coverage', true, true, [file]);
+    }
   }
 
   // The Git runner of the repository scope. A running session reader worker starts the Git process of each scope read, so the
@@ -16027,6 +16037,7 @@ export class PanelProvider implements vscode.Disposable {
       this.startupFailureGeneration === this.refreshGeneration ||
       !this.anyVisible()
     ) {
+      if (this.discoveryRunTimer !== undefined && !this.anyVisible()) this.endDiscoveryRun('abort');
       this.progressiveWorker.endDiscoveryReplyGap?.();
       return;
     }
@@ -19468,13 +19479,20 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
-  // The host set of compressed rollouts, when the current worker has not answered a request that carried this revision.
+  // Send the host's compressed rollout list until the worker answers with this revision.
+  // A request held for a cancel reply carries the list to either worker.
   private compressedRolloutsToSend(): { compressed?: string[]; compressedStores?: CompressedStorePaths } {
     const stores = this.compressedStorePaths();
     if (!stores) return {};
     const worker = this.progressiveWorker.currentThreadId ?? null;
     const sent = this.compressedRolloutsSent;
-    if (sent && sent.worker === worker && sent.revision === this.compressedRolloutsRevision) return {};
+    if (
+      sent &&
+      sent.worker === worker &&
+      sent.revision === this.compressedRolloutsRevision &&
+      !this.progressiveWorker.awaitingCancelReply
+    )
+      return {};
     return { compressed: [...this.compressedRollouts], compressedStores: stores };
   }
 
@@ -19798,6 +19816,11 @@ export class PanelProvider implements vscode.Disposable {
     this.applyDispatchFacts(progress.dispatchFacts ?? []);
     this.claudeChildren = progress.children;
     this.claudeChildrenDiscovered = true;
+    const coverageRedrawOwed = this.coverageRedrawOwed;
+    this.coverageRedrawOwed = false;
+    const requestCoverageRedraw = () => {
+      if (coverageRedrawOwed && !this.disposed) this.refreshFrom('repeated-record-coverage', true, true);
+    };
     if (!this.dispatchDiscoveryPending) {
       // A settled reply verifies the links that the first catalog published from the saved set, and replaces the saved set. A
       // reply under other roots verifies nothing that the catalog published and counts nothing. The published child rows keep
@@ -19851,27 +19874,34 @@ export class PanelProvider implements vscode.Disposable {
       );
     };
     const sizeCurrent = !!progress.roots;
-    const admittedRoots = new Set([
-      ...(await this.prepareHumanPrompts(
-        discoveryRoots.filter(listed),
-        sizeCurrent,
-        signal,
-        humanPromptWork,
-        generation,
-        undefined,
-        'skip',
-      )),
-      ...(await this.prepareHumanPrompts(
-        discoveryRoots.filter((root) => !listed(root)),
-        sizeCurrent,
-        signal,
-        humanPromptWork,
-        generation,
-      )),
-    ]);
+    let admittedRoots: Set<SessionFile>;
+    try {
+      admittedRoots = new Set([
+        ...(await this.prepareHumanPrompts(
+          discoveryRoots.filter(listed),
+          sizeCurrent,
+          signal,
+          humanPromptWork,
+          generation,
+          undefined,
+          'skip',
+        )),
+        ...(await this.prepareHumanPrompts(
+          discoveryRoots.filter((root) => !listed(root)),
+          sizeCurrent,
+          signal,
+          humanPromptWork,
+          generation,
+        )),
+      ]);
+    } catch (error) {
+      requestCoverageRedraw();
+      throw error;
+    }
     if (signal.aborted || generation !== this.refreshGeneration) {
       // The rows stop reading the saved sources at the first complete reply, even when the host drops the reply.
       this.savedRowSources = null;
+      requestCoverageRedraw();
       return false;
     }
     const roots = this.withHeldCompressedRows(discoveryRoots.filter((root) => admittedRoots.has(root)));
@@ -19953,6 +19983,7 @@ export class PanelProvider implements vscode.Disposable {
       if (sidecars && !signal.aborted && generation === this.refreshGeneration)
         this.settledDiscovery = { scope, folders, worker, members, stamps, sidecars, receipts, settledAt: Date.now() };
     }
+    requestCoverageRedraw();
     return true;
   }
 

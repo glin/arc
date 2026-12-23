@@ -625,6 +625,36 @@ test.each(['hide', 'scope change', 'dispose'] as const)(
   },
 );
 
+test('loss of the only ready panel ends the discovery run before the next coverage event', async () => {
+  vi.useFakeTimers();
+  const fixture = scopeRouteFixture();
+  const { provider } = fixture;
+  try {
+    attachDiscoveryPanel(provider);
+    Object.assign(provider, {
+      catalog: { sessions: [], folders: [] },
+      authoritativeCatalog: [],
+      dispatchDiscoveryPending: true,
+      railPaintArrived: true,
+      repositoryScopeReady: true,
+    });
+    let reply!: (discovered: boolean) => void;
+    provider.prepareClaudeChildren = () => new Promise<boolean>((resolve) => (reply = resolve));
+    const pending = provider.continueDiscovery();
+    assert.equal(fixture.work('discoveryRun'), 1, 'the scan never opened a run');
+    provider.readyHosts.clear();
+    reply(true);
+    await pending;
+    provider.repeatedCoverage('transcript.jsonl', 'worker');
+    assert.equal(fixture.work('discoveryRunEnd:request'), 0, 'coverage ended a run with no ready panel');
+    assert.equal(fixture.work('discoveryRunEnd:abort'), 1, 'losing the ready panel left the discovery run open');
+  } finally {
+    fixture.restore();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 test.each([
   ['abort', true, 'starts'],
   ['deadline', true, 'starts'],
@@ -694,6 +724,175 @@ test.each([
       Object.entries(provider.performanceCounters.snapshot().work).filter(([name]) => name.startsWith('workerEnd:')),
       [[`workerEnd:${cause}:${kind}`, 1]],
     );
+  } finally {
+    fixture.restore();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['answer', 'timeout', 'abort', 'dispose', 'error', 'exit'] as const)(
+  'a session read waits for an earlier cancel to settle by %s',
+  async (ending) => {
+    vi.useFakeTimers();
+    const fixture = scopeRouteFixture();
+    const { provider, threads } = fixture;
+    try {
+      provider.dispatchDiscoveryPending = true;
+      await fixture.start();
+      const [first] = threads;
+      const worker = provider.progressiveWorker;
+      const session = { file: 'missing.jsonl', sessionId: 'missing', agent: 'claude', size: 0, mtimeMs: 0 };
+      const previous = new AbortController();
+      const reading = worker.run({ kind: 'starts', session }, 1, previous.signal);
+      previous.abort('deadline');
+      assert.equal(await reading, null);
+      const { cancel } = first.posted.at(-1);
+      const next = new AbortController();
+      const request = worker.run({ kind: 'starts', session }, 2, next.signal);
+      const result = request.catch((error: unknown) => error);
+      const following =
+        ending === 'answer' ? worker.run({ kind: 'starts', session }, 3, new AbortController().signal) : null;
+      assert.equal(first.posted.at(-1).cancel, cancel, 'the new read reached the worker before the cancel reply');
+      assert.equal(worker.idle, false, 'the worker reported idle with a held read');
+      worker.stopAfterKeepaliveRead(() => true);
+      assert.equal(worker.currentThreadId, first.threadId, 'the keepalive ended a worker with a held read');
+      const answer = () =>
+        first.emit('message', { cancelled: cancel, postedAt: performance.timeOrigin + performance.now() });
+      const terminalError = new Error('The worker failed.');
+      switch (ending) {
+        case 'answer':
+          vi.advanceTimersByTime(10_000);
+          answer();
+          assert.equal(fixture.work('workerKept:deadline:starts'), 1, 'the deadline turn lost the cancel reply');
+          break;
+        case 'timeout':
+          vi.advanceTimersByTime(10_001);
+          break;
+        case 'abort':
+          next.abort();
+          assert.equal(await result, null);
+          answer();
+          break;
+        case 'dispose':
+          vi.advanceTimersByTime(10_000);
+          provider.dispose();
+          assert.equal(vi.getTimerCount(), 0, 'disposal left the cancel deadline armed');
+          assert.equal(await worker.run({ kind: 'starts', session }, 4, new AbortController().signal), null);
+          break;
+        case 'error':
+          first.emit('error', terminalError);
+          break;
+        case 'exit':
+          first.emit('exit', 1);
+          break;
+      }
+      const posted = threads.flatMap((thread) =>
+        thread.posted.filter((message) => message.generation === 2).map((message) => ({ thread, message })),
+      );
+      if (ending === 'answer' || ending === 'timeout') {
+        assert.equal(posted.length, 1, 'the held read did not reach a worker');
+        const [{ thread, message }] = posted;
+        assert.equal(thread, ending === 'answer' ? first : threads[1]);
+        const reply = { generation: 2, revision: null, value: { kind: 'stale' } };
+        thread.emit('message', { id: message.id, result: reply });
+        assert.deepEqual(await result, reply, 'the held read did not receive its reply');
+        if (following) {
+          assert.deepEqual(
+            thread.posted.filter((message) => message.generation >= 2).map((message) => message.generation),
+            [2, 3],
+            'the worker received held reads out of order',
+          );
+          const { id } = thread.posted.at(-1);
+          thread.emit('message', { id, result: { ...reply, generation: 3 } });
+          assert.deepEqual(await following, { ...reply, generation: 3 });
+        }
+      } else {
+        assert.equal(posted.length, 0, 'a settled held read reached a worker');
+        assert.equal(await result, ending === 'error' ? terminalError : null);
+      }
+      vi.advanceTimersByTime(10_001);
+      assert.equal(fixture.work('workerEnd:deadline:starts'), ending === 'timeout' ? 1 : 0);
+    } finally {
+      fixture.restore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a refresh that replaces an overdue read receives discovery without a loading failure', async () => {
+  vi.useFakeTimers();
+  const fixture = scopeRouteFixture();
+  const { provider, threads } = fixture;
+  try {
+    await fixture.start();
+    provider.dispatchDiscoveryPending = true;
+    const compressed = ['session.jsonl.zst'];
+    const compressedStores = { facts: 'compressed-facts', openings: 'compressed-openings' };
+    provider.compressedRollouts = new Set(compressed);
+    provider.compressedStorePaths = () => compressedStores;
+    const first = provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
+    const [originalThread] = threads;
+    const initial = originalThread.posted.find((message) => message.request?.kind === 'claude-children');
+    assert.deepEqual(initial?.request.compressed, compressed);
+    const discoveryReply = {
+      kind: 'claude-children',
+      complete: false,
+      compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+      children: [],
+      references: [],
+      referenceEntries: [],
+      continuation: true,
+      compressedNames: 'held',
+    };
+    originalThread.emit('message', {
+      id: initial.id,
+      result: { generation: initial.generation, revision: null, value: discoveryReply },
+    });
+    await first;
+    assert.equal(provider.compressedRolloutsToSend().compressed, undefined, 'the first thread still needs the list');
+    const oldRefresh = new AbortController();
+    provider.claimCatalogRefresh(oldRefresh);
+    const session = { file: 'missing.jsonl', sessionId: 'missing', agent: 'claude', size: 0, mtimeMs: 0 };
+    const abandoned = provider.progressiveWorker.run({ kind: 'starts', session }, 1, oldRefresh.signal);
+    const failure = vi.spyOn(provider, 'failSessionLoading');
+    let discovery: Promise<boolean> | undefined;
+    provider.refresh = () => {
+      discovery = provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
+      return discovery;
+    };
+    provider.pendingRefresh = {
+      reason: 'transcript',
+      force: false,
+      reuseCatalog: true,
+      changedPaths: null,
+      metadataAfterRender: false,
+    };
+    await vi.advanceTimersByTimeAsync(30_000);
+    assert.equal(await abandoned, null);
+    assert.ok(discovery, 'the pending refresh did not start at the deadline');
+    provider.progressiveWorker.yieldDiscovery();
+    await vi.advanceTimersByTimeAsync(10_001);
+    const thread = threads[1];
+    const message = thread?.posted.find((message) => message.request?.kind === 'claude-children');
+    assert.ok(message, 'the next thread did not receive the pending refresh discovery request');
+    assert.deepEqual(message.request.compressed, compressed, 'the replacement worker did not receive the rollout list');
+    assert.deepEqual(message.request.compressedStores, compressedStores);
+    assert.ok(
+      thread.posted.slice(0, thread.posted.indexOf(message)).some((message) => message.yieldDiscovery),
+      'the yield did not reach the replacement thread with the held discovery request',
+    );
+    thread.emit('message', {
+      id: message.id,
+      result: {
+        generation: message.generation,
+        revision: null,
+        value: { ...discoveryReply, complete: true, continuation: false },
+      },
+    });
+    assert.equal(await discovery, true, 'the pending refresh did not accept the discovery reply');
+    assert.equal(failure.mock.calls.length, 0, 'the overdue read caused a loading failure in the pending refresh');
   } finally {
     fixture.restore();
     vi.clearAllTimers();
@@ -1002,10 +1201,15 @@ test('a hidden window stops its session reader when an opening save ends while a
   }
 });
 
-test.each(['completes', 'is cancelled'])(
+test.each([
+  ['completes', false, false],
+  ['is cancelled', false, false],
+  ['is cancelled during the first scan in a hidden window', true, false],
+  ['is cancelled during the first scan before a panel becomes visible', true, true],
+] as const)(
   'a keepalive read that %s lets a pending worktree list finish',
-  async (ending) => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  async (ending, firstScan, becomesVisible) => {
+    vi.useFakeTimers();
     const fixture = scopeRouteFixture();
     const { provider } = fixture;
     try {
@@ -1014,6 +1218,7 @@ test.each(['completes', 'is cancelled'])(
       fs.writeFileSync(file, '');
       const session = { file, cwd, sessionId: 'keepalive', agent: 'claude', size: 0, mtimeMs: 0 };
       provider.dispatchSource = () => session;
+      provider.dispatchDiscoveryPending = firstScan;
       const controller = new AbortController();
       const reading = provider.readKeepaliveFacts(session, controller.signal);
       provider.repositoryScope.snapshot([SCOPE_FOLDER]);
@@ -1021,7 +1226,7 @@ test.each(['completes', 'is cancelled'])(
       const [thread] = fixture.threads;
       const read = thread.posted.find((message) => message.request?.kind === 'window');
       assert.ok(read, 'the keepalive read reached no worker');
-      if (ending === 'is cancelled') controller.abort();
+      if (ending !== 'completes') controller.abort();
       else {
         thread.emit('message', {
           id: read.id,
@@ -1038,9 +1243,22 @@ test.each(['completes', 'is cancelled'])(
       assert.equal(await reading, null);
       await vi.advanceTimersByTimeAsync(0);
       assert.deepEqual(provider.repositoryScope.snapshot([SCOPE_FOLDER]).roots, [SCOPE_FOLDER, SCOPE_WORKTREE]);
-      assert.equal(provider.progressiveWorker.currentThreadId, null, 'the hidden worker did not stop after the list');
+      if (firstScan) {
+        assert.equal(thread.posted.at(-1).cancel, read.id, 'the worker did not receive the keepalive cancellation');
+        assert.equal(provider.progressiveWorker.currentThreadId, thread.threadId, 'the worker ended before answering');
+        if (becomesVisible) attachDiscoveryPanel(provider);
+        thread.emit('message', { cancelled: read.id });
+        assert.equal(fixture.work('workerKept:abort:window'), 1);
+      }
+      assert.equal(
+        provider.progressiveWorker.currentThreadId,
+        becomesVisible ? thread.threadId : null,
+        'the worker did not follow panel visibility after the keepalive read',
+      );
+      if (firstScan) assert.equal(fixture.work('workerEnd:idle:none'), becomesVisible ? 0 : 1);
     } finally {
       fixture.restore();
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   },
@@ -11535,6 +11753,7 @@ test(
       claudeParents: [],
       repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
       targetedRefreshPaths: [parentFile],
+      coverageRedrawOwed: false,
       claudeChildReferenceEntries: new Map(),
       claudeChildStatWrites: new Map(),
       humanScans: new Map(),
@@ -11827,6 +12046,7 @@ test.each([
       claudeParents: [],
       repositoryScope: { snapshot: () => ({ ready: true, roots: [directory], revision: 1 }) },
       targetedRefreshPaths: [parentFile],
+      coverageRedrawOwed: false,
       claudeChildReferenceEntries: new Map(),
       claudeChildStatWrites: new Map(),
       humanScans: new Map(),
@@ -12110,6 +12330,7 @@ function dispatchedRefreshFixture(sessions: any[], worker: ProgressiveWorker, tu
     trail: visitPlace(emptyTrail(), 'parent'),
     dispatchFacts: new Map(),
     claudeChildReferences: [],
+    coverageRedrawOwed: false,
     claudeChildReferenceEntries: new Map(),
     claudeChildStatWrites: new Map(),
     humanScans: new Map(),
@@ -15405,6 +15626,7 @@ test("the host counts a dispatched session in its parent's cost once and files i
       refreshGeneration: 1,
       repositoryScopeRoots: [],
       claudeParents: [session('parent')],
+      coverageRedrawOwed: false,
       claudeChildReferenceEntries: new Map(),
       claudeChildStatWrites: new Map(),
       derivedCacheCheckpointState: { markChanged() {} },
@@ -37674,7 +37896,7 @@ test('selection and accepted worker results avoid unnecessary catalog walks', ()
   const reusing = [...panelHostSource.matchAll(/this\.refresh(?:From|As)\('[^']+', (?:true|false), true\b/g)];
   assert.equal(
     reusing.length,
-    26,
+    28,
     `${reusing.length} refresh callers reuse the held catalog. Selection, older-page loading, ` +
       'the accepted selected-worker follow-up, row delta recovery, repeated-record coverage, the listing after the cold opening pass, a poll at unchanged ' +
       'directories, a compressed facts batch, the redraw of a shown row that a batch changed, and the commit and model list updates, which change cards and no session row, must not repeat catalog enumeration.',
@@ -51520,6 +51742,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
     newSessionSpendSources: new NewSessionSpendSources(),
     claudeParents: sources,
     catalog: { sessions: sources },
+    coverageRedrawOwed: false,
     claudeChildReferenceEntries: new Map(),
     claudeChildStatWrites: new Map(),
     commitRepositories: new CommitRepositories({ run: async () => null }, () => {}),

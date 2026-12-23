@@ -3947,6 +3947,9 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       get currentThreadId() {
         return worker.currentThreadId;
       },
+      get awaitingCancelReply() {
+        return held.awaitingCancelReply;
+      },
       run: (request: ProgressiveRequest, generation: number, signal: AbortSignal, progress?: (value: any) => void) =>
         request.kind === 'compressed-load'
           ? worker.run(request, generation, signal, (value) => {
@@ -4085,6 +4088,9 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       get currentThreadId() {
         return worker.currentThreadId;
       },
+      get awaitingCancelReply() {
+        return held.awaitingCancelReply;
+      },
       run: (request: ProgressiveRequest, generation: number, signal: AbortSignal, progress?: (value: any) => void) =>
         request.kind === 'compressed-load'
           ? worker.run(request, generation, signal, (value) => {
@@ -4177,6 +4183,9 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     provider.progressiveWorker = {
       get currentThreadId() {
         return worker.currentThreadId;
+      },
+      get awaitingCancelReply() {
+        return worker.awaitingCancelReply;
       },
       run: (request: ProgressiveRequest, ...rest: [number, AbortSignal, ((value: any) => void)?]) => {
         if (request.kind === 'claude-children' && request.compressed) sent.push([...request.compressed].sort());
@@ -6612,7 +6621,7 @@ function completeDiscoveryHarness(
       coverageRevision = 0; enumeratedAdmissionComplete = true; claudeChildren = []; compressedRollouts = new Set();
       compressedLoadPending = false; compressedRenderSeen = false; compressedFollowTimer = null; compressedRolloutsRevision = 0; compressedFacts = new Map(); compressedFactsRevision = 0; adoptionsUnsettled = new Map(); compressedSpendPicks = new WeakMap(); compressedLaunch = 'launch-test'; compressedWalk = null; compressedRowsDirty = null; compressedRowsHeld = new Map(); compressedNameOnly = new Set(); compressedFactsRefreshDue = false; compressedLoadCursor = null; lifetimeDisplayPick = null;
       authoritativeCatalog = null; attachmentHandoffs = new Set(); titles = new Map();
-      metadataRevision = 0; drawnMetadataRevision = 0; startupProgressAt = 0; firstProjectEpoch = 1;
+      metadataRevision = 0; drawnMetadataRevision = 0; startupProgressAt = 0; firstProjectEpoch = 1; coverageRedrawOwed = false;
       derivedCacheCheckpointState = { markChanged() {} };
       // Messages record the session rows the panel holds after rebuilding each row delta.
       heldRows = new RowDeltaReceiver();
@@ -13769,6 +13778,7 @@ function bumpedCatalogHarness(
     updateSessionSpendSources() {},
     threadNames: { names: new Map(), fullNames: new Map() },
     progressiveWorker: {
+      awaitingCancelReply: false,
       run: (_request: ProgressiveRequest, generation: number) =>
         Promise.resolve({
           generation,
@@ -17218,7 +17228,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
   },
 );
 
-test('discovery sends the compressed list only when the set changed since the last send to the current worker', () => {
+test('discovery with no cancel reply due sends the compressed list when the set or worker changes', () => {
   const { provider } = heldWalkHarness({ COMPRESSED_FACTS_STORE, COMPRESSED_OPENINGS_STORE, arcHome }, [
     'compressedRolloutsToSend',
     'walkKeepsDiscovery',
@@ -17227,7 +17237,7 @@ test('discovery sends the compressed list only when the set changed since the la
     'compressedStorePaths',
   ]);
   provider.derivedCacheFile = path.join('cache', 'derived.json');
-  provider.progressiveWorker = { currentThreadId: 1 };
+  provider.progressiveWorker = { currentThreadId: 1, awaitingCancelReply: false };
   provider.compressedRollouts = new Set(['a.jsonl.zst', 'b.jsonl.zst']);
   provider.compressedRolloutsRevision = 3;
   provider.compressedRolloutsSent = null;
@@ -17472,6 +17482,7 @@ test('a superseded discovery request sends the compressed list again with the ne
   provider.progressiveWorker = {
     ...provider.progressiveWorker,
     currentThreadId: 1,
+    awaitingCancelReply: false,
     endDiscoveryReplyGap() {},
     run: (request: { compressed?: string[] }) => {
       requests.push(request);
@@ -37267,6 +37278,161 @@ async function untilDiscoveryStep(condition: () => boolean, message: string): Pr
   for (let step = 0; step < 50 && !condition(); step++) await vi.advanceTimersByTimeAsync(1);
   assert.ok(condition(), message);
 }
+
+test('repeated-record coverage waits behind the first dispatch scan run', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters, discovery, healthy, first } = await publishedDiscoveryHarness(['repeatedCoverage']);
+    provider.corpus = new Map();
+    const reply = holdDiscoveryReply(provider);
+    provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>();
+    const continuation = provider.continueDiscovery();
+    await untilDiscoveryStep(() => provider.discoveryRunTimer !== undefined, 'the first scan opened no run');
+    for (let event = 0; event < 10; event++) {
+      provider.repeatedCoverage(healthy.file, 'host');
+      provider.repeatedCoverage(first.file, 'worker');
+    }
+    const requestEnds = counters.snapshot().work['discoveryRunEnd:request'] ?? 0;
+    const waiting = provider.pendingRefresh;
+    discovery.pending = false;
+    reply();
+    await continuation;
+    assert.equal(requestEnds, 0, 'coverage ended the first dispatch scan run');
+    assert.equal(waiting?.backgroundOnly, true, 'coverage queued a foreground refresh');
+    assert.equal(waiting?.force, false, 'coverage queued a forced refresh');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('coverage during the first dispatch scan draws the new title without forcing a refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    const session = { file: 'held.jsonl', sessionId: 'held', agent: 'claude', size: 100, mtimeMs: 1, dev: 1, ino: 2 };
+    let title = 'Held title';
+    const run = vi.fn<(request: ProgressiveRequest, generation: number) => Promise<ProgressiveResult>>(
+      async (_request, generation) => ({
+        generation,
+        revision: session,
+        value: {
+          kind: 'metadata',
+          fullHead: true,
+          coverage: { whole: true, windowBytes: session.size },
+          entry: {
+            ...session,
+            label: title,
+            fullLabel: title,
+            foldedLabel: title.toLowerCase(),
+            nameSource: title === 'Held title' ? 'prompt' : 'custom',
+            nameAt: title === 'Held title' ? 0 : 40,
+            activityMs: null,
+            agentRun: false,
+            stats: null,
+            outcome: null,
+          },
+        },
+      }),
+    );
+    const provider = titlePublicationHarness([session], run, undefined, { methods: ['repeatedCoverage'] });
+    provider.corpus = new Map();
+    provider.prepareRailEnrichment = async () => ({ changed: false, stale: [] });
+    const label = () =>
+      provider.messages.filter((message: { type: string }) => message.type === 'render').at(-1)?.rail[0]?.label;
+    await provider.refresh(true);
+    assert.equal(label(), 'Held title');
+    const signature = provider.lastSignature;
+    const drawn = provider.drawnMetadataRevision;
+    provider.dispatchDiscoveryPending = true;
+    title = 'New title';
+    run.mockClear();
+    const refresh = vi.spyOn(provider, 'refresh');
+    provider.repeatedCoverage(session.file, 'worker');
+    await refresh.mock.results[0]?.value;
+    assert.deepEqual(refresh.mock.calls, [[false, true, false, false]], 'coverage forced the title refresh');
+    assert.equal(provider.lastSignature, signature, 'the held listing changed during the title refresh');
+    assert.equal(label(), title, 'the new title did not reach the session list');
+    assert.equal(run.mock.calls[0]?.[0].kind, 'metadata', 'coverage did not reread the title');
+    assert.equal(provider.drawnMetadataRevision, drawn + 1);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['applied', 'no coverage', 'aborted', 'superseded', 'first read fails', 'second read fails'] as const)(
+  'the first complete dispatch reply requests one forced redraw only when coverage is owed (%s)',
+  async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const { provider, discovery, healthy } = await publishedDiscoveryHarness(['repeatedCoverage']);
+      provider.corpus = new Map();
+      provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>();
+      const coverage = outcome !== 'no coverage';
+      const prepare = provider.prepareHumanPrompts.bind(provider);
+      let reads = 0;
+      provider.prepareHumanPrompts = async (...args: unknown[]) => {
+        if (provider.claudeChildrenDiscovered) {
+          reads++;
+          if (outcome === 'aborted' && reads === 1) provider.discoveryContinuation.abort();
+          if (outcome === 'superseded' && reads === 2) provider.refreshGeneration++;
+          if ((outcome === 'first read fails' && reads === 1) || (outcome === 'second read fails' && reads === 2))
+            throw new Error('Prompt admission failed.');
+        }
+        return prepare(...args);
+      };
+      const reply = holdDiscoveryReply(provider);
+      const continuation = provider.continueDiscovery();
+      if (coverage) {
+        provider.repeatedCoverage(healthy.file, 'host');
+        provider.repeatedCoverage(healthy.file, 'worker');
+      }
+      const refresh = vi.spyOn(provider, 'refreshFrom');
+      discovery.pending = false;
+      reply();
+      await continuation;
+      provider.prepareHumanPrompts = prepare;
+      const redraws = () => refresh.mock.calls.filter(([reason]) => reason === 'repeated-record-coverage');
+      assert.deepEqual(
+        redraws(),
+        coverage ? [['repeated-record-coverage', true, true]] : [],
+        'the first complete reply did not request the owed redraw once',
+      );
+      await untilDiscoveryStep(() => provider.refreshController === null, 'the redraw held the refresh slot');
+      await provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
+      assert.deepEqual(
+        redraws(),
+        coverage ? [['repeated-record-coverage', true, true]] : [],
+        'another complete reply requested a second coverage redraw',
+      );
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('repeated-record coverage forces a refresh after the first complete dispatch reply', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, discovery, healthy } = await publishedDiscoveryHarness(['repeatedCoverage']);
+    provider.corpus = new Map();
+    discovery.pending = false;
+    discovery.continuation = true;
+    assert.equal(await provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal), true);
+    assert.equal(provider.dispatchDiscoveryPending, true, 'the complete reply did not ask for another pass');
+    const refresh = vi.spyOn(provider, 'refreshFrom').mockImplementation(() => {});
+    provider.repeatedCoverage(healthy.file, 'worker');
+    assert.deepEqual(
+      refresh.mock.calls,
+      [['repeated-record-coverage', true, true, [healthy.file]]],
+      'coverage after the first complete reply did not force a refresh',
+    );
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
 
 test('the first dispatch scan yields once at its time limit and runs the waiting transcript refresh', async () => {
   vi.useFakeTimers();

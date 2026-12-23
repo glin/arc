@@ -65,6 +65,7 @@ import {
   type ProgressiveCursor,
   type CompressedFactsBatch,
   type ProgressiveValue,
+  type WorkerTiming,
 } from './progressiveworker';
 import {
   readSession,
@@ -438,6 +439,146 @@ test('a worker replacement during a receipt batch ends the old scan, and the res
   } finally {
     channel.close();
     worker.stop();
+  }
+});
+
+function receiptDeadlineHarness({ reply = true } = {}) {
+  const root = tempDir('receipt-deadline-');
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  for (let index = 0; index < 32; index++) fx.launch(fx.parent, fx.child);
+  const limit = 'receiptSteps >= RECEIPT_STEPS';
+  const starts = 'const request = message.request;';
+  assert.ok(source.includes(limit) && source.includes(starts));
+  const workerEnded = vi.fn<NonNullable<WorkerTiming['workerEnded']>>();
+  const workerKept = vi.fn<NonNullable<WorkerTiming['workerKept']>>();
+  const workerWait = vi.fn<WorkerTiming['workerWait']>();
+  const timing = { workerWait, workerStarted: () => {}, workerEnded, workerKept, firstScanOpen: () => true };
+  const cancel = 'requests.get(message.cancel)?.abort();';
+  assert.ok(source.includes(cancel));
+  const worker = new ProgressiveWorker(
+    `process.env.ARC_HOME=${JSON.stringify(fx.home)};${quietReceiptClock()}performance.now=()=>0;` +
+      source
+        .replace(limit, 'receiptSteps >= 16')
+        .replace(cancel, reply ? cancel : `${cancel}return;`)
+        .replace(
+          starts,
+          `${starts}if(request.kind==='starts')await new Promise(resolve=>controller.signal.addEventListener('abort',resolve,{once:true}));`,
+        ),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    timing,
+  );
+  const scan = async (generation: number) => {
+    const result = await worker.run(
+      {
+        kind: 'claude-children',
+        parents: fx.catalog,
+        catalog: fx.catalog,
+        repositoryRoots: [root],
+        discoveryBytes: 32 * 1024,
+        sliceReply: true,
+      },
+      generation,
+      new AbortController().signal,
+    );
+    assert.ok(result?.value.kind === 'claude-children-progress' || result?.value.kind === 'claude-children-delta');
+    return result.value.charges?.receiptScanOpens ?? 0;
+  };
+  const expireStarts = async () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort('deadline'), 100);
+    const reading = worker.run({ kind: 'starts', session: fx.parent }, 2, controller.signal);
+    vi.advanceTimersByTime(100);
+    assert.equal(await reading, null);
+  };
+  const stop = () => stopWorker(worker, new AbortController().signal);
+  return { worker, scan, expireStarts, workerEnded, workerKept, workerWait, stop };
+}
+
+test('a starts deadline between discovery requests keeps the receipt scan open', async () => {
+  vi.useFakeTimers();
+  const { worker, scan, expireStarts, workerKept, workerWait, stop } = receiptDeadlineHarness();
+  try {
+    const opened = await scan(1);
+    assert.equal(opened, 1, 'the first request opened no receipt scan');
+    const thread = worker.currentThreadId;
+    await expireStarts();
+    const reopened = await scan(3);
+    assert.equal(opened + reopened, 1, 'the starts deadline reopened the receipt scan');
+    assert.equal(worker.currentThreadId, thread);
+    assert.deepEqual(workerKept.mock.calls, [['deadline', 'starts']]);
+    assert.ok(
+      workerWait.mock.calls.some(([kind]) => kind === 'cancelled'),
+      'the cancel reply has no wait sample',
+    );
+    assert.equal(vi.getTimerCount(), 0, 'the cancel reply left its timer armed');
+  } finally {
+    await stop();
+    vi.useRealTimers();
+  }
+});
+
+test('an unanswered starts cancellation ends the worker at ten seconds and reopens the receipt scan', async () => {
+  vi.useFakeTimers();
+  const { worker, scan, expireStarts, workerEnded, workerKept, stop } = receiptDeadlineHarness({ reply: false });
+  try {
+    assert.equal(await scan(1), 1);
+    const thread = worker.currentThreadId;
+    await expireStarts();
+    vi.advanceTimersByTime(9_999);
+    assert.equal(worker.currentThreadId, thread, 'the worker ended before the cancel reply deadline');
+    vi.advanceTimersByTime(2);
+    assert.equal(worker.currentThreadId, null, 'the cancel reply deadline did not end the worker');
+    assert.deepEqual(workerEnded.mock.calls, [['deadline', 'starts']]);
+    assert.equal(workerKept.mock.calls.length, 0);
+    assert.equal(await scan(3), 1, 'the replacement worker did not open the scan');
+  } finally {
+    await stop();
+    vi.useRealTimers();
+  }
+});
+
+test('a cancel reply from a replaced thread leaves the current worker and its timer alone', async () => {
+  vi.useFakeTimers();
+  const { worker, scan, expireStarts, workerEnded, workerKept, workerWait, stop } = receiptDeadlineHarness({
+    reply: false,
+  });
+  const state = worker as unknown as { worker: import('node:worker_threads').Worker; nextId: number };
+  try {
+    await scan(1);
+    await expireStarts();
+    const oldReply = state.worker.listeners('message')[0];
+    const oldId = state.nextId;
+    await stop();
+    assert.equal(vi.getTimerCount(), 0, 'the stopped worker left its cancel reply timer armed');
+    await scan(3);
+    const thread = worker.currentThreadId;
+    await expireStarts();
+    const postedAt = performance.timeOrigin + performance.now();
+    state.worker.emit('message', { cancelled: oldId, postedAt });
+    oldReply({ cancelled: oldId, postedAt });
+    // A reply with the pending id still needs to come from the current thread.
+    oldReply({ cancelled: state.nextId, postedAt });
+    assert.equal(worker.currentThreadId, thread, 'an old reply ended the replacement worker');
+    assert.equal(workerKept.mock.calls.length, 0, 'an old reply kept the replacement worker');
+    assert.ok(
+      workerWait.mock.calls.filter(([kind]) => kind === 'cancelled').length === 1,
+      'only the cancel reply delivered by the current thread must count',
+    );
+    vi.advanceTimersByTime(10_001);
+    assert.deepEqual(workerEnded.mock.calls, [
+      ['dispose', undefined],
+      ['deadline', 'starts'],
+    ]);
+  } finally {
+    await stop();
+    vi.useRealTimers();
   }
 });
 
@@ -2829,6 +2970,7 @@ async function receiptDiscoveryHost(
     refreshGeneration: 0,
     repositoryScopeRoots: roots,
     claudeParents: catalog,
+    coverageRedrawOwed: false,
     claudeChildReferenceEntries: new Map(),
     claudeChildStatWrites: new Map(),
     claudeChildren: [],
@@ -6754,17 +6896,17 @@ const timestamp = (at: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISO
 const STOP_WORKER_MS = 10_000;
 
 // Stops the worker and waits for its thread to exit, so a test removes its folder only after the worker closed its files.
-async function stopWorker(worker: ProgressiveWorker): Promise<void> {
+async function stopWorker(worker: ProgressiveWorker, deadline?: AbortSignal): Promise<void> {
   const thread = (worker as unknown as { worker: import('node:worker_threads').Worker | null }).worker;
   // A stop that throws aborts the wait, so the test fails once with the error of the stop.
   const failed = new AbortController();
   const exited = thread
-    ? once(thread, 'exit', { signal: AbortSignal.any([failed.signal, AbortSignal.timeout(STOP_WORKER_MS)]) }).catch(
-        (error: unknown) => {
-          if ((error as Error | null)?.name !== 'AbortError') throw error;
-          throw new Error(`The worker thread did not exit within ${STOP_WORKER_MS} ms of its stop.`);
-        },
-      )
+    ? once(thread, 'exit', {
+        signal: AbortSignal.any([failed.signal, deadline ?? AbortSignal.timeout(STOP_WORKER_MS)]),
+      }).catch((error: unknown) => {
+        if ((error as Error | null)?.name !== 'AbortError') throw error;
+        throw new Error(`The worker thread did not exit within ${STOP_WORKER_MS} ms of its stop.`);
+      })
     : undefined;
   try {
     worker.stop();
