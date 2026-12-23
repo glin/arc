@@ -19349,31 +19349,6 @@ test('a refused opening read leaves admission incomplete', () => {
   }
 });
 
-test('a cut-off rollout that gains its complete opening record lists its session at the next walk', () => {
-  const { root, file } = rootWithHead(cutOffOpening(100 * 1024));
-  const cache = new CodexMetaCache();
-  const list = () =>
-    codexSessionFiles(
-      root,
-      ['c:/repo'],
-      (rollout, stat, inFolders) => cache.listingOpening(rollout, stat, inFolders),
-      undefined,
-      undefined,
-      undefined,
-      (rollout) => cache.openingGap(rollout),
-    );
-  const before = list();
-  assert.equal(before.admission, 'complete');
-  assert.deepEqual(listedIds(before), [UUID_A]);
-  fs.writeFileSync(
-    file,
-    `${JSON.stringify(meta({ id: UUID_B, base_instructions: { text: 'x'.repeat(100 * 1024) } }))}\n`,
-  );
-  const after = list();
-  assert.equal(after.admission, 'complete');
-  assert.deepEqual(listedIds(after).sort(), [UUID_A, UUID_B].sort(), 'the completed opening record gave no row');
-});
-
 test('an opening read whose first line ends inside 16 KiB reads that window alone and allocates no buffer', async () => {
   const file = writeRollout([meta()]);
   fs.appendFileSync(file, ignoredCodexLineOfBytes(64 * 1024));
@@ -19467,23 +19442,35 @@ test('a held answer with no session reads the file again when it changes at the 
   );
 });
 
-test('an opening record with no working directory is read again when the file changes', () => {
-  const { root, file } = rootWithHead(`${JSON.stringify(meta({ id: UUID_B, cwd: undefined }))}\n`);
+test.each([
+  {
+    opening: 'an opening record with no working directory',
+    before: () => `${JSON.stringify(meta({ id: UUID_B, cwd: undefined }))}\n`,
+    after: () => `${JSON.stringify(meta({ id: UUID_B }))}\n`,
+    unsaved: true,
+  },
+  {
+    opening: 'a cut-off opening record',
+    before: () => cutOffOpening(100 * 1024),
+    after: () => `${JSON.stringify(meta({ id: UUID_B, base_instructions: { text: 'x'.repeat(100 * 1024) } }))}\n`,
+    unsaved: false,
+  },
+])('$opening is read again when the file changes', ({ before, after, unsaved }) => {
+  const { root, file } = rootWithHead(before());
   const cache = new CodexMetaCache();
   const first = listThrough(root, cache);
   assert.equal(first.admission, 'complete');
   assert.deepEqual(listedIds(first), [UUID_A]);
   const saved = cache.snapshot();
-  fs.writeFileSync(file, `${JSON.stringify(meta({ id: UUID_B }))}\n`);
-  assert.deepEqual(
-    listedIds(listThrough(root, cache)).sort(),
-    [UUID_A, UUID_B].sort(),
-    'the opening that gained a working directory gave no row',
-  );
-  assert.ok(
-    saved.every(([rollout]) => rollout !== file),
-    'the cache saved an opening with no working directory',
-  );
+  fs.writeFileSync(file, after());
+  const second = listThrough(root, cache);
+  assert.equal(second.admission, 'complete');
+  assert.deepEqual(listedIds(second).sort(), [UUID_A, UUID_B].sort(), 'the completed opening record gave no row');
+  if (unsaved)
+    assert.ok(
+      saved.every(([rollout]) => rollout !== file),
+      'the cache saved an opening with no working directory',
+    );
 });
 
 test('a stored opening with no working directory at the stat of the current file is read at the first listing', () => {

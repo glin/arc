@@ -17806,31 +17806,30 @@ test.each([
   }
 });
 
-test('a Bedrock session prices each response once at 1.1 times list on a regional profile', () => {
-  const { turn, cost } = bedrockSessionCost(BEDROCK_SESSION);
-  assert.deepEqual(
-    turn.usageParts?.map((part) => [part.model, part.inferenceClass, part.usage.requests]),
-    [['claude-opus-5-5', 'bedrock-regional', 2]],
-  );
-  assert.ok(Math.abs(cost - BEDROCK_LIST_PRICE * 1.1) < 1e-9, `priced at ${cost}`);
-});
-
-test('a commercial Bedrock profile pays 1.1 times list except on global., and a session with no profile does too', () => {
-  const profiles: Array<[string, number]> = [
-    ['global.anthropic.claude-opus-5-5[1m]', 1],
-    ['apac.anthropic.claude-opus-5-5', 1.1],
-    ['eu.anthropic.claude-opus-5-5', 1.1],
-    ['anthropic.claude-opus-5-5', 1.1],
-  ];
-  for (const [profile, multiplier] of profiles) {
-    const { cost } = bedrockSessionCost(BEDROCK_SESSION.replace('us.anthropic.claude-opus-5-5[1m]', profile));
-    assert.ok(Math.abs(cost - BEDROCK_LIST_PRICE * multiplier) < 1e-9, `${profile} priced at ${cost}`);
-  }
-  const unnamed = BEDROCK_SESSION.split('\n')
-    .filter((line) => !line.includes('"modelId"'))
-    .join('\n');
-  assert.ok(Math.abs(bedrockSessionCost(unnamed).cost - BEDROCK_LIST_PRICE * 1.1) < 1e-9);
-});
+test.each([
+  ['us.anthropic.claude-opus-5-5[1m]', 1.1, 'bedrock-regional'],
+  ['global.anthropic.claude-opus-5-5[1m]', 1, null],
+  ['apac.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
+  ['eu.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
+  ['anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
+  [null, 1.1, 'bedrock-regional'],
+] as const)(
+  'a Bedrock session on profile %s prices each response once at %s times list',
+  (profile, multiplier, fee) => {
+    // A null profile is a session that records none.
+    const text = profile
+      ? BEDROCK_SESSION.replace('us.anthropic.claude-opus-5-5[1m]', profile)
+      : BEDROCK_SESSION.split('\n')
+          .filter((line) => !line.includes('"modelId"'))
+          .join('\n');
+    const { turn, cost } = bedrockSessionCost(text);
+    assert.deepEqual(
+      turn.usageParts?.map((part) => [part.model, part.inferenceClass, part.usage.requests]),
+      [['claude-opus-5-5', fee, 2]],
+    );
+    assert.ok(Math.abs(cost - BEDROCK_LIST_PRICE * multiplier) < 1e-9, `priced at ${cost}`);
+  },
+);
 
 test('a GovCloud profile of a model that AWS does not list there keeps the regional charge', () => {
   const text = (profile: string) =>

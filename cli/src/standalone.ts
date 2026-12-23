@@ -459,17 +459,27 @@ export async function standaloneProcessIdentity(
         : null;
     }
     if (process.platform === 'darwin') {
-      const read = async () =>
-        (
-          await execute('ps', ['-ww', '-p', String(pid), '-o', 'lstart=', '-o', 'comm=', '-o', 'args='], {
+      // lstart follows the locale, and macOS ps cuts comm to 16 characters unless it is the last column.
+      const read = async (...columns: string[]) => {
+        const { stdout } = await execute(
+          'ps',
+          ['-ww', '-p', String(pid), ...['lstart=', ...columns].flatMap((column) => ['-o', column])],
+          {
+            env: { ...process.env, LC_ALL: 'C' },
             timeout: Math.max(1, Math.min(5000, deadline - Date.now())),
             maxBuffer: 48 * 1024,
-          })
-        ).stdout.trim();
-      const before = await read();
-      if (!before || before.slice(0, 24) !== (await read()).slice(0, 24)) return null;
-      const match = /^(.{24})\s+(\S+)\s+(.+)$/.exec(before);
-      return match ? { startedAt: match[1], command: match[2], commandLine: match[3] } : null;
+          },
+        );
+        return /^(.{24})\s+(\S.*)$/.exec(stdout.trim());
+      };
+      const name = await read('comm=');
+      const line = await read('comm=', 'args=');
+      if (!name || !line || name[1] !== line[1]) return null;
+      const [, startedAt, command] = name;
+      // The second read repeats the cut name, so a process that started another program between the reads gives null.
+      const cut = `${command.slice(0, 16)} `;
+      const commandLine = line[2].slice(cut.length).trim();
+      return line[2].startsWith(cut) && commandLine ? { startedAt, command, commandLine } : null;
     }
   } catch {
     /* Missing native identity supplies no process ownership. */

@@ -866,6 +866,14 @@ test('pressing the next-turn price opens its working inside the panel', { timeou
           notes: [...node.querySelectorAll('.chippopnotes li')].map((one) => one.textContent),
           stacked: node.classList.contains('chippop-stacked'),
           itemHeadJustify: firstHead ? getComputedStyle(firstHead).justifyContent : null,
+          flexStart: (() => {
+            // Chrome 159 reports flex-start as flow-start, so the expectation is this browser's own name for it.
+            const probe = document.body.appendChild(document.createElement('div'));
+            probe.style.cssText = 'display: flex; justify-content: flex-start';
+            const name = getComputedStyle(probe).justifyContent;
+            probe.remove();
+            return name;
+          })(),
           scrollable: node.scrollHeight > node.clientHeight,
           inside: box.left >= -1 && box.right <= window.innerWidth + 1
             && box.top >= -1 && box.bottom <= bar.getBoundingClientRect().top + 1,
@@ -883,6 +891,7 @@ test('pressing the next-turn price opens its working inside the panel', { timeou
         notes: string[];
         stacked: boolean;
         itemHeadJustify: string | null;
+        flexStart: string;
         scrollable: boolean;
         inside: boolean;
       };
@@ -907,7 +916,12 @@ test('pressing the next-turn price opens its working inside the panel', { timeou
         `the working does not keep the alternate cache estimate at ${width}px`,
       );
       assert.equal(pop.stacked, true, `the next-turn working keeps its values in a second column at ${width}px`);
-      assert.equal(pop.itemHeadJustify, 'flex-start', `the next-turn labels and values are pushed apart at ${width}px`);
+      assert.match(pop.flexStart, /^fl(?:ex|ow)-start$/);
+      assert.equal(
+        pop.itemHeadJustify,
+        pop.flexStart,
+        `the next-turn labels and values are pushed apart at ${width}px`,
+      );
       assert.deepEqual(pop.lines, detailLines ?? [], `the next-turn working retains a removed detail at ${width}px`);
       assert.equal(pop.notes.length, 1, `the working drops its estimate note at ${width}px`);
       assert.doesNotMatch(

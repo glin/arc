@@ -1844,8 +1844,9 @@ test(
         `review-the-change ×2, ${RECORDED_SKILL_PATH}`,
       );
 
-      // Control-click requests opening the skill beside the current editor.
-      await opens.nth(0).click({ modifiers: ['Control'] });
+      // Control-click, or Command-click on macOS, requests opening the skill beside the current editor. On macOS, Control-click
+      // opens the context menu.
+      await opens.nth(0).click({ modifiers: ['ControlOrMeta'] });
       await page.evaluate(SETTLED);
       assert.deepEqual(await page.evaluate(`window.__posted.filter((m) => m.type === 'openSkill').at(-1)`), {
         type: 'openSkill',
@@ -5111,6 +5112,7 @@ test('Auto sits the record beside the prose only where the card holds both', { t
     await page.setContent(themed(pageHtml()));
     const payload = renderPayload() as { cards: { key: string }[] };
     const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
+    const stacked = new Map<string, { height: number; parts: [string, number, number][] }>();
     for (const { cardLayout, width, beside, bound } of COLUMN_BUDGET) {
       await layoutAt(page, width);
       Object.assign(payload, { timelineLayout: { cardLayout, promptPosition: 'above' } });
@@ -5139,6 +5141,9 @@ test('Auto sits the record beside the prose only where the card holds both', { t
         viewportWidth: number;
       };
       const where = `${cardLayout} at ${width}px`;
+      if (width === 340) {
+        stacked.set(cardLayout, await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`));
+      }
       if (beside) {
         assert.ok(
           seen.filesLeft >= seen.activityRight,
@@ -5156,6 +5161,16 @@ test('Auto sits the record beside the prose only where the card holds both', { t
         `the open long card is ${Math.round(seen.height)}px tall under ${where}, over its ${bound}px bound`,
       );
     }
+    const one = stacked.get('one-column');
+    assert.ok(
+      one?.parts.some(([name]) => name.includes('recordfiles')),
+      'One column drew no Files section to compare',
+    );
+    assert.deepEqual(
+      stacked.get('two-columns'),
+      one,
+      'Auto stacked at 340px puts a section somewhere One column does not',
+    );
   } finally {
     await browser.close();
   }
@@ -5263,38 +5278,6 @@ test(
     }
   },
 );
-
-test('Auto on a card too narrow for both draws every section where One column does', { timeout: 60_000 }, async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
-    return;
-  }
-  try {
-    const page = await browser.newPage();
-    await page.setContent(pageHtml());
-    await layoutAt(page, 340);
-    const payload = renderPayload() as { cards: { key: string }[] };
-    const selector = `[data-key=${JSON.stringify(payload.cards[LONG_TURN_INDEX].key)}]`;
-    await showLayout(page, payload, selector, 'one-column');
-    const one = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
-      height: number;
-      parts: [string, number, number][];
-    };
-    await showLayout(page, payload, selector, 'two-columns');
-    const two = (await page.evaluate(`${BODY_GEOMETRY}(${JSON.stringify(selector)})`)) as {
-      height: number;
-      parts: [string, number, number][];
-    };
-    assert.ok(
-      one.parts.some(([name]) => name.includes('recordfiles')),
-      'One column drew no Files section to compare',
-    );
-    assert.deepEqual(two, one, 'Auto stacked at 340px puts a section somewhere One column does not');
-  } finally {
-    await browser.close();
-  }
-});
 
 // Read the container threshold from the panel stylesheet.
 

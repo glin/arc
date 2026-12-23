@@ -9435,6 +9435,7 @@ test('live speed belongs to the confirmed model and current tier selection', () 
   const state = composerState({
     agent: 'codex',
     model: '',
+    ran: { model: 'gpt-6.1-sol', effort: 'xhigh' },
     models: [{ value: 'gpt-6.1-sol', label: 'Sol', description: '', efforts: [] }],
     live: [
       {
@@ -9455,11 +9456,15 @@ test('live speed belongs to the confirmed model and current tier selection', () 
   state.settings = {
     ...state.settings,
     confirmedModel: 'gpt-6.1-sol',
+    confirmedEffort: 'xhigh',
     confirmedProvider: 'openai',
     confirmedServiceTier: 'priority',
-    confirmedSpeed: 'Mixed speeds',
-    serviceTier: 'default',
   };
+  const unselected = composerView(state, AT)!.live[0];
+  assert.equal(unselected.speed, 'Fast');
+  assert.equal(Object.hasOwn(unselected, 'effort'), false);
+  state.settings.confirmedSpeed = 'Mixed speeds';
+  state.settings.serviceTier = 'default';
   assert.equal(composerView(state, AT)!.live[0].speed, undefined);
   state.settings.serviceTier = 'priority';
   assert.equal(composerView(state, AT)!.live[0].speed, 'Fast');
@@ -9560,25 +9565,6 @@ test('pending Bedrock priority never takes the OpenAI Fast alias', () => {
   };
   assert.doesNotMatch(composerView(state)!.picks[0].detail + composerView(state)!.picks[0].name, /Fast/);
   assert.equal(composerView(state)!.nextTurn, null);
-});
-
-test('live cards carry confirmed speed without introducing effort', () => {
-  const live = liveOf({
-    agent: 'codex',
-    model: '',
-    ran: { model: 'gpt-6.1-sol', effort: 'xhigh' },
-    settings: {
-      ...EMPTY_SESSION_SETTINGS,
-      confirmedModel: 'gpt-6.1-sol',
-      confirmedEffort: 'xhigh',
-      confirmedProvider: 'openai',
-      confirmedServiceTier: 'priority',
-    },
-    live: [press({ agent: 'codex' })],
-  });
-  assert.ok(live);
-  assert.equal(live.speed, 'Fast');
-  assert.equal(Object.hasOwn(live, 'effort'), false);
 });
 
 test('interrupted reported models inherit no earlier speed', () => {
@@ -9715,30 +9701,29 @@ test('/fast keeps the saved speed and retires a child that cannot adopt it', asy
   assert.equal(book().one.serviceTier, 'priority');
 });
 
-test.each(['malformed', 'conflicting', 'unsupported'] as const)(
-  '/fast refuses %s speed evidence without a saved change',
-  async (status) => {
-    const { steps, log } = fastSteps();
-    const outcome = await toggleFastSelection({ ...steps, evidence: async () => ({ status }) });
-    assert.equal(outcome.outcome, 'refused');
-    assert.deepEqual(log, []);
-  },
-);
+const NO_OFFER = 'Codex does not offer service tier priority for model-a.';
 
-test('/fast refuses a failed reading and a refused model without a saved change', async () => {
-  const { steps, log, book } = fastSteps();
-  assert.equal((await toggleFastSelection({ ...steps, evidence: async () => null })).outcome, 'refused');
-  const noOffer = await toggleFastSelection({
-    ...steps,
-    stage: async () => {
-      throw new Error('Codex does not offer service tier priority for model-a.');
+test.each<[string, Partial<Parameters<typeof toggleFastSelection>[0]>, string[], string?]>([
+  ['malformed speed evidence', { evidence: async () => ({ status: 'malformed' }) }, []],
+  ['conflicting speed evidence', { evidence: async () => ({ status: 'conflicting' }) }, []],
+  ['unsupported speed evidence', { evidence: async () => ({ status: 'unsupported' }) }, []],
+  ['a failed reading', { evidence: async () => null }, []],
+  [
+    'a refused model',
+    {
+      stage: async () => {
+        throw new Error(NO_OFFER);
+      },
     },
-  });
-  assert.deepEqual(noOffer, {
-    outcome: 'refused',
-    notice: 'Speed not changed. Codex does not offer service tier priority for model-a.',
-  });
-  assert.deepEqual(log, ['read']);
+    ['read'],
+    `Speed not changed. ${NO_OFFER}`,
+  ],
+])('/fast refuses %s without a saved change', async (_name, over, expected, notice) => {
+  const { steps, log, book } = fastSteps();
+  const outcome = await toggleFastSelection({ ...steps, ...over });
+  assert.equal(outcome.outcome, 'refused');
+  if (notice) assert.deepEqual(outcome, { outcome: 'refused', notice });
+  assert.deepEqual(log, expected);
   assert.deepEqual(book(), {});
 });
 

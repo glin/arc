@@ -33,7 +33,7 @@ import {
   DiscoveryQueue,
   RolloutDerivation,
 } from './compressedbackfill.ts';
-import { readCompressedFirstRecord, streamCompressedRollout } from './compressedrollouts.ts';
+import { streamCompressedRollout } from './compressedrollouts.ts';
 import {
   compressedSpendDisplayFiles,
   indexSpendFile,
@@ -4036,12 +4036,16 @@ function fileComparisonRule(platform: NodeJS.Platform) {
 }
 // The same path with each separator of the host replaced by the other separator.
 const otherSeparators = (file: string) => (file.includes('\\') ? file.replace(/\\/g, '/') : file.replace(/\//g, '\\'));
+// The same path with only its last separator replaced. On macOS and Linux a path without slashes is one name, and one name
+// can pass the 255 byte limit of a file name.
+const otherLastSeparator = (file: string) =>
+  file.replace(/[\\/](?=[^\\/]*$)/, (separator) => (separator === '/' ? '\\' : '/'));
 
-// Under the POSIX rule a backslash is a name character. So a row whose path has the other separators names another file, and
+// Under the POSIX rule a backslash is a name character. So a row whose path has another last separator names another file, and
 // the read stops at the file comparison. The catalog then names the startup file itself.
-test('a launch that stopped at the file comparison under the POSIX rule links after only the separators of its row change', async () => {
+test('a launch that stopped at the file comparison under the POSIX rule links after only a separator of its row changes', async () => {
   const { fx, worker, host, absent, grown, stops } = await unlinkedLaunchHarness(
-    (absent) => [{ ...absent, file: otherSeparators(absent.file) }],
+    (absent) => [{ ...absent, file: otherLastSeparator(absent.file) }],
     { transform: fileComparisonRule('linux') },
   );
   try {
@@ -11039,6 +11043,9 @@ test('large partial Codex records keep bounded cursors across parents and a work
 
 test('Claude child discovery runs in the worker and reuses unchanged transcript reads', async () => {
   const directory = tempDir('panel-progressive-claude-discovery-');
+  // A folder outside any Git checkout, so repository identity reads no file that the observer counts.
+  const repository = path.join(directory, 'repo');
+  fs.mkdirSync(repository);
   const parents = Array.from({ length: 6 }, (_unused, parentIndex) => {
     const sessionId = `parent-${parentIndex}`;
     const file = path.join(directory, `${sessionId}.jsonl`);
@@ -11066,7 +11073,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
       fs.mkdirSync(childDirectory, { recursive: true });
       fs.writeFileSync(
         path.join(childDirectory, `agent-${childId}.jsonl`),
-        `${JSON.stringify({ type: 'user', cwd: 'C:/repo' })}\n`,
+        `${JSON.stringify({ type: 'user', cwd: repository })}\n`,
       );
     }
     fs.writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
@@ -11089,7 +11096,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
       { observedReads, observedParentReads, observedChildReads }); return observedPost.call(this,message); };` + source;
   const worker = new ProgressiveWorker(observedSource);
   try {
-    const request = { kind: 'claude-children' as const, parents, repositoryRoots: ['C:/repo'] };
+    const request = { kind: 'claude-children' as const, parents, repositoryRoots: [repository] };
     const first = await completeDiscovery(worker, request, 1, new AbortController().signal);
     assert.ok(first?.value.kind === 'claude-children');
     assert.equal(first.value.children.length, 24);
@@ -11146,7 +11153,7 @@ test('Claude child discovery runs in the worker and reuses unchanged transcript 
         .join('\n') + '\n',
     );
     const appendedChild = path.join(directory, appendedParent.sessionId, 'subagents', `agent-${appendedChildId}.jsonl`);
-    fs.writeFileSync(appendedChild, `${JSON.stringify({ type: 'user', cwd: 'C:/repo' })}\n`);
+    fs.writeFileSync(appendedChild, `${JSON.stringify({ type: 'user', cwd: repository })}\n`);
     const appendedStat = revisionOf(fs.statSync(appendedParent.file, { bigint: true }));
     parents[1] = { ...appendedParent, mtimeMs: appendedStat.mtimeMs, size: appendedStat.size };
     const changedWorker = new ProgressiveWorker(observedSource);
@@ -13768,159 +13775,6 @@ for (const agent of ['claude', 'codex'] as const) {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
-  test.runIf(agent === 'claude')(
-    'Claude dormant checkpoints recover the window selected in skipped bytes',
-    async () => {
-      const attachment = (modelId: string) => ({
-        type: 'attachment',
-        timestamp: timestamp(0),
-        attachment: { type: 'model', identity: { modelId } },
-      });
-      const reply = (id: string) => ({
-        type: 'assistant',
-        timestamp: timestamp(2),
-        message: {
-          role: 'assistant',
-          id,
-          model: 'claude-opus-5',
-          stop_reason: 'end_turn',
-          content: [{ type: 'text', text: 'Finished' }],
-        },
-      });
-      const lines = (records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n') + '\n';
-      for (const [before, skipped] of [
-        ['claude-opus-5[1m]', 'claude-opus-5'],
-        ['claude-opus-5', 'claude-opus-5[1m]'],
-      ]) {
-        const directory = tempDir('panel-progressive-attachment-');
-        const file = path.join(directory, 'session.jsonl');
-        fs.writeFileSync(file, lines([attachment(before), ...opening(agent), reply('answer')]));
-        const worker = new ProgressiveWorker(source);
-        const input = (): ProgressiveInput => {
-          const { mtimeMs, size } = revisionOf(fs.statSync(file, { bigint: true }));
-          return {
-            session: { file, sessionId: 'session', agent, mtimeMs, size },
-            folders: [],
-            children: [],
-            maxTurns: 40,
-            tailBytes: 2048,
-          };
-        };
-        try {
-          const initial = await worker.run({ kind: 'window', input: input() }, 1, new AbortController().signal);
-          assert.ok(initial?.value.kind === 'window');
-          assert.equal(initial.value.read.turns[0].modelAttachment, before);
-          const next = opening(agent).map((record) => JSON.parse(JSON.stringify(record).replaceAll('prompt', 'next')));
-          fs.appendFileSync(
-            file,
-            lines([
-              attachment(skipped),
-              { type: 'ignored', text: 'x'.repeat(32 * 1024) },
-              ...next,
-              reply('next-answer'),
-            ]),
-          );
-          const later = await worker.run(
-            { kind: 'window', input: input(), checkpoint: initial.value.checkpoint },
-            2,
-            new AbortController().signal,
-          );
-          assert.ok(later?.value.kind === 'window');
-          assert.ok(later.value.readBytes <= 2048);
-          assert.deepEqual(
-            later.value.read.turns.map((turn) => turn.modelAttachment),
-            [skipped],
-            `a skipped switch to ${skipped} kept ${before}`,
-          );
-        } finally {
-          await stopWorker(worker);
-          fs.rmSync(directory, { recursive: true, force: true });
-        }
-      }
-    },
-  );
-  test.runIf(agent === 'claude')(
-    'a rewrite between append validation and cold recovery publishes no mixed-revision window',
-    async () => {
-      const directory = tempDir('panel-progressive-recovery-race-');
-      const file = path.join(directory, 'session.jsonl');
-      const closed = {
-        type: 'assistant',
-        timestamp: timestamp(2),
-        message: {
-          role: 'assistant',
-          id: 'answer',
-          model: 'claude-opus-5',
-          stop_reason: 'end_turn',
-          content: [{ type: 'text', text: 'Finished' }],
-        },
-      };
-      fs.writeFileSync(file, [...opening(agent), closed].map((record) => JSON.stringify(record)).join('\n') + '\n');
-      const input = (): ProgressiveInput => {
-        const { mtimeMs, size } = revisionOf(fs.statSync(file, { bigint: true }));
-        return {
-          session: { file, sessionId: 'session', agent, mtimeMs, size },
-          folders: [],
-          children: [],
-          maxTurns: 40,
-          tailBytes: 1024,
-        };
-      };
-      const initialWorker = new ProgressiveWorker(source);
-      try {
-        const initial = await initialWorker.run({ kind: 'window', input: input() }, 1, new AbortController().signal);
-        assert.ok(initial?.value.kind === 'window');
-        fs.appendFileSync(file, JSON.stringify({ type: 'ignored', text: 'x'.repeat(32 * 1024) }) + '\n');
-        const requested = input();
-        const requestedIdentity = revisionOf(fs.statSync(file, { bigint: true }));
-        const stable = await initialWorker.run(
-          { kind: 'window', input: requested, checkpoint: initial.value.checkpoint },
-          2,
-          new AbortController().signal,
-        );
-        assert.ok(stable?.value.kind === 'window');
-        assert.equal(stable.value.reset, true, 'the excluded append did not enter cold recovery');
-        assert.deepEqual(stable.value.appendFrom, initial.revision, 'cold recovery lost its validated append revision');
-        const replacement =
-          [
-            ...opening(agent).map((record) => ({ ...record, promptId: 'replacement' })),
-            { ...closed, message: { ...closed.message, id: 'replacement-answer' } },
-            { type: 'ignored', text: 'y'.repeat(64 * 1024) },
-          ]
-            .map((record) => JSON.stringify(record))
-            .join('\n') + '\n';
-        const seam =
-          'const tail = compressed ? compressed.source.tail(tailBytes, true) : tailOf(session.file, tailBytes, true);';
-        const racedSource = source.replace(
-          seam,
-          `require('node:fs').writeFileSync(session.file, ${JSON.stringify(replacement)}); ${seam}`,
-        );
-        assert.notEqual(racedSource, source, 'the worker bundle no longer exposes the recovery seam');
-        const racingWorker = new ProgressiveWorker(racedSource);
-        try {
-          const result = await racingWorker.run(
-            { kind: 'window', input: requested, checkpoint: initial.value.checkpoint },
-            2,
-            new AbortController().signal,
-          );
-          assert.equal(result?.value.kind, 'stale', 'a recovery read from a later rewrite was published');
-          assert.equal('appendFrom' in (result?.value ?? {}), false, 'a stale result serialized append proof');
-          const rewritten = revisionOf(fs.statSync(file, { bigint: true }));
-          assert.ok(rewritten.size > requested.session.size, 'the rewrite did not grow the same file');
-          assert.deepEqual(
-            { dev: rewritten.dev, ino: rewritten.ino },
-            { dev: requestedIdentity.dev, ino: requestedIdentity.ino },
-            'the fixture replaced the file identity instead of rewriting it in place',
-          );
-        } finally {
-          racingWorker.stop();
-        }
-      } finally {
-        initialWorker.stop();
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    },
-  );
   test(`${agent} worker recovers a newest turn beyond its tail and retains its append checkpoint`, async () => {
     const directory = tempDir('panel-progressive-large-');
     const file = path.join(directory, 'session.jsonl');
@@ -14130,6 +13984,152 @@ for (const agent of ['claude', 'codex'] as const) {
     }
   });
 }
+
+test('Claude dormant checkpoints recover the window selected in skipped bytes', async () => {
+  const agent = 'claude';
+  const attachment = (modelId: string) => ({
+    type: 'attachment',
+    timestamp: timestamp(0),
+    attachment: { type: 'model', identity: { modelId } },
+  });
+  const reply = (id: string) => ({
+    type: 'assistant',
+    timestamp: timestamp(2),
+    message: {
+      role: 'assistant',
+      id,
+      model: 'claude-opus-5',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'Finished' }],
+    },
+  });
+  const lines = (records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+  for (const [before, skipped] of [
+    ['claude-opus-5[1m]', 'claude-opus-5'],
+    ['claude-opus-5', 'claude-opus-5[1m]'],
+  ]) {
+    const directory = tempDir('panel-progressive-attachment-');
+    const file = path.join(directory, 'session.jsonl');
+    fs.writeFileSync(file, lines([attachment(before), ...opening(agent), reply('answer')]));
+    const worker = new ProgressiveWorker(source);
+    const input = (): ProgressiveInput => {
+      const { mtimeMs, size } = revisionOf(fs.statSync(file, { bigint: true }));
+      return {
+        session: { file, sessionId: 'session', agent, mtimeMs, size },
+        folders: [],
+        children: [],
+        maxTurns: 40,
+        tailBytes: 2048,
+      };
+    };
+    try {
+      const initial = await worker.run({ kind: 'window', input: input() }, 1, new AbortController().signal);
+      assert.ok(initial?.value.kind === 'window');
+      assert.equal(initial.value.read.turns[0].modelAttachment, before);
+      const next = opening(agent).map((record) => JSON.parse(JSON.stringify(record).replaceAll('prompt', 'next')));
+      fs.appendFileSync(
+        file,
+        lines([attachment(skipped), { type: 'ignored', text: 'x'.repeat(32 * 1024) }, ...next, reply('next-answer')]),
+      );
+      const later = await worker.run(
+        { kind: 'window', input: input(), checkpoint: initial.value.checkpoint },
+        2,
+        new AbortController().signal,
+      );
+      assert.ok(later?.value.kind === 'window');
+      assert.ok(later.value.readBytes <= 2048);
+      assert.deepEqual(
+        later.value.read.turns.map((turn) => turn.modelAttachment),
+        [skipped],
+        `a skipped switch to ${skipped} kept ${before}`,
+      );
+    } finally {
+      await stopWorker(worker);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a rewrite between append validation and cold recovery publishes no mixed-revision window', async () => {
+  const agent = 'claude';
+  const directory = tempDir('panel-progressive-recovery-race-');
+  const file = path.join(directory, 'session.jsonl');
+  const closed = {
+    type: 'assistant',
+    timestamp: timestamp(2),
+    message: {
+      role: 'assistant',
+      id: 'answer',
+      model: 'claude-opus-5',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'Finished' }],
+    },
+  };
+  fs.writeFileSync(file, [...opening(agent), closed].map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const input = (): ProgressiveInput => {
+    const { mtimeMs, size } = revisionOf(fs.statSync(file, { bigint: true }));
+    return {
+      session: { file, sessionId: 'session', agent, mtimeMs, size },
+      folders: [],
+      children: [],
+      maxTurns: 40,
+      tailBytes: 1024,
+    };
+  };
+  const initialWorker = new ProgressiveWorker(source);
+  try {
+    const initial = await initialWorker.run({ kind: 'window', input: input() }, 1, new AbortController().signal);
+    assert.ok(initial?.value.kind === 'window');
+    fs.appendFileSync(file, JSON.stringify({ type: 'ignored', text: 'x'.repeat(32 * 1024) }) + '\n');
+    const requested = input();
+    const requestedIdentity = revisionOf(fs.statSync(file, { bigint: true }));
+    const stable = await initialWorker.run(
+      { kind: 'window', input: requested, checkpoint: initial.value.checkpoint },
+      2,
+      new AbortController().signal,
+    );
+    assert.ok(stable?.value.kind === 'window');
+    assert.equal(stable.value.reset, true, 'the excluded append did not enter cold recovery');
+    assert.deepEqual(stable.value.appendFrom, initial.revision, 'cold recovery lost its validated append revision');
+    const replacement =
+      [
+        ...opening(agent).map((record) => ({ ...record, promptId: 'replacement' })),
+        { ...closed, message: { ...closed.message, id: 'replacement-answer' } },
+        { type: 'ignored', text: 'y'.repeat(64 * 1024) },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join('\n') + '\n';
+    const seam =
+      'const tail = compressed ? compressed.source.tail(tailBytes, true) : tailOf(session.file, tailBytes, true);';
+    const racedSource = source.replace(
+      seam,
+      `require('node:fs').writeFileSync(session.file, ${JSON.stringify(replacement)}); ${seam}`,
+    );
+    assert.notEqual(racedSource, source, 'the worker bundle no longer exposes the recovery seam');
+    const racingWorker = new ProgressiveWorker(racedSource);
+    try {
+      const result = await racingWorker.run(
+        { kind: 'window', input: requested, checkpoint: initial.value.checkpoint },
+        2,
+        new AbortController().signal,
+      );
+      assert.equal(result?.value.kind, 'stale', 'a recovery read from a later rewrite was published');
+      assert.equal('appendFrom' in (result?.value ?? {}), false, 'a stale result serialized append proof');
+      const rewritten = revisionOf(fs.statSync(file, { bigint: true }));
+      assert.ok(rewritten.size > requested.session.size, 'the rewrite did not grow the same file');
+      assert.deepEqual(
+        { dev: rewritten.dev, ino: rewritten.ino },
+        { dev: requestedIdentity.dev, ino: requestedIdentity.ino },
+        'the fixture replaced the file identity instead of rewriting it in place',
+      );
+    } finally {
+      racingWorker.stop();
+    }
+  } finally {
+    initialWorker.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('a running identified Claude child does not make the worker read its transcript for effort', async () => {
   const directory = tempDir('panel-progressive-running-child-');
@@ -20902,19 +20902,6 @@ test('a failed opening read takes the retries and saves no current opening', asy
     assert.equal(harness.openings.length, 0, 'a failed retry saved a current opening');
   } finally {
     harness.backfill.dispose();
-  }
-});
-
-test('a zstd error on an opening read reports a failed read', async () => {
-  const directory = tempDir('first-record-');
-  const file = path.join(directory, 'broken.jsonl.zst');
-  fs.writeFileSync(file, 'not a zstd frame, but long enough to reach the decoder');
-  const report: { failed?: boolean } = {};
-  try {
-    assert.equal(await readCompressedFirstRecord(file, 1024, report), null);
-    assert.equal(report.failed, true, 'a zstd error read as a rollout without an opening');
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 

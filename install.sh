@@ -152,7 +152,8 @@ main() {
     fi
     local skill_receipt=''
     if [ -n "$ARC_INSTALL_TEMP" ]; then skill_receipt="$ARC_INSTALL_TEMP/skills.json"; fi
-    node - "$ARC_INSTALL_EDITORS" "$ARC_INSTALL_SKILLS" "$ARC_INSTALL_HOOKS" "$ARC_INSTALL_CANCEL" "$skill_receipt" "${SKILL_AGENTS[*]:-}" "$ARC_INSTALL_OUTPUT" "${EDITOR_RESULTS[@]}" <<'RECEIPT' || true
+    # Under set -u, the macOS Bash 3.2 rejects a plain expansion of an empty array.
+    node - "$ARC_INSTALL_EDITORS" "$ARC_INSTALL_SKILLS" "$ARC_INSTALL_HOOKS" "$ARC_INSTALL_CANCEL" "$skill_receipt" "${SKILL_AGENTS[*]:-}" "$ARC_INSTALL_OUTPUT" ${EDITOR_RESULTS[@]+"${EDITOR_RESULTS[@]}"} <<'RECEIPT' || true
 const fs = require('node:fs');
 process.stdout.on('error', () => {});
 process.stderr.on('error', () => {});

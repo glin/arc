@@ -1,5 +1,5 @@
 import { Fragment, h, render, type ComponentChild, type ComponentChildren } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   ARRIVAL_WORD,
   NO_BREAK_SPACE,
@@ -1777,7 +1777,8 @@ function Card({
   const glyph = CARD_GLYPHS[compaction ? 'compaction' : (card.status as keyof typeof CARD_GLYPHS)] || '\u25CB';
 
   useLayoutEffect(() => options.read?.subscribe(repaint), []);
-  useEffect(() => options.comments?.subscribe(repaint), []);
+  // An effect after paint would miss a comment that changes between the card's mount and its first paint.
+  useLayoutEffect(() => options.comments?.subscribe(repaint), []);
   useLayoutEffect(() => {
     updates.set(host, repaint);
     return () => {

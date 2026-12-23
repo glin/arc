@@ -31083,19 +31083,7 @@ test('late browser attachment notices follow an adopted session', () => {
   );
 });
 
-test('Context detail keeps the figure together and the Messages row aligned', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'webview', 'context-detail.ts'), 'utf8');
-  sourceMatch(source, /const used = native\?\.used \?\? value\.used;/, 'the figure loses the reported used count');
-  sourceMatch(
-    source,
-    /const capacity = native\?\.capacity \?\? value\.capacity;/,
-    'the figure loses the reported accounting window',
-  );
-  sourceMatch(
-    source,
-    /el\(\s*'span',\s*'chippopvalue',\s*`\$\{wholePercent\(used \/ capacity\)\}% of \$\{formatTokens\(capacity\)\} \(\$\{formatTokens\(used\)\}\)`,?\s*\)/,
-    'the visible Context figure omits its percentage, window or used count',
-  );
+test('Messages detail keeps its row aligned', () => {
   const compensation =
     /\.context-messages\s+(?:summary|\.context-category-row)\s*\{[^{}]*?(?:margin-left:\s*-|\bwidth:\s*calc\(\s*100%\s*-)/;
   assert.equal(styleSource.match(compensation)?.[0], undefined, 'the Messages marker shifts its row');
@@ -31135,15 +31123,17 @@ test('Messages detail omits exact-zero children and retains small positive share
   );
   assert.equal(detail.messageBreakdown?.length, 7);
   const host = document.createElement('div');
+  // The native detail's figures replace these fallback figures.
   drawContextDetail(document, host, {
-    used: 1_000_000,
-    capacity: 2_000_000,
+    used: 200_000,
+    capacity: 4_000_000,
     detail,
     loading: false,
     compact: false,
     run() {},
   });
   const rendered = host as unknown as FakeElement;
+  assert.equal(fakeFind(rendered, '.chippopvalue')!.textContent, '50% of 2M (1M)');
   const children = fakeFind(rendered, '.context-message-children')!;
   const rows = fakeFindAll(children, 'li');
   assert.equal(rows.length, 2);
@@ -32332,13 +32322,23 @@ test('typed /clear runs at once past a failed prompt that waits for Edit or Drop
   await vi.waitFor(() => assert.deepEqual(requests, ['reset unnamed:source']));
 });
 
-test('a refused admission save of a Codex /new still runs the reset and the prompts behind it', async () => {
-  const { provider, requests } = resetRequests();
-  refuseSaves(provider, 1);
-  provider.sendPrompt('/new review', 'source', 1);
-  provider.sendPrompt('later prompt', 'source', 2);
-  await vi.waitFor(() => assert.deepEqual(requests, ['reset review:source', 'later prompt:first']));
-});
+test.each(['admission', 'settlement'] as const)(
+  'a refused %s save of a Codex /new still runs the reset and delivers the prompts behind it',
+  async (refused) => {
+    const { provider, requests } = resetRequests();
+    if (refused === 'admission') refuseSaves(provider, 1);
+    else {
+      const settle = provider.finishClearSettlement;
+      provider.finishClearSettlement = (settlement: { session: string }) => {
+        if (settlement.session === 'first' && provider.clearSettlements.has('first')) refuseSaves(provider, 1);
+        settle.call(provider, settlement);
+      };
+    }
+    provider.sendPrompt('/new review', 'source', 1);
+    provider.sendPrompt('later prompt', 'source', 2);
+    await vi.waitFor(() => assert.deepEqual(requests, ['reset review:source', 'later prompt:first']));
+  },
+);
 
 test('a Codex /new whose saves are all refused shows the failure, and Drop releases the later prompt', async () => {
   const { provider, requests } = resetRequests();
@@ -32357,18 +32357,6 @@ test('a Codex /new whose saves are all refused shows the failure, and Drop relea
   provider.queues = normalizePanelState({ queues: provider.queues }).queues;
   provider.dequeue(provider.queues.source[0].id, 'source');
   await vi.waitFor(() => assert.deepEqual(requests, ['later prompt:source']));
-});
-
-test('a refused save after a reset still delivers the later prompt to the successor', async () => {
-  const { provider, requests } = resetRequests();
-  const settle = provider.finishClearSettlement;
-  provider.finishClearSettlement = (settlement: { session: string }) => {
-    if (settlement.session === 'first' && provider.clearSettlements.has('first')) refuseSaves(provider, 1);
-    settle.call(provider, settlement);
-  };
-  provider.sendPrompt('/new review', 'source', 1);
-  provider.sendPrompt('later prompt', 'source', 2);
-  await vi.waitFor(() => assert.deepEqual(requests, ['reset review:source', 'later prompt:first']));
 });
 
 test('a refused Drop save releases the later prompt and keeps the files that storage still names', async () => {

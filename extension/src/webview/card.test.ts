@@ -1958,6 +1958,40 @@ function drawHeads(
   return { renderer, draw };
 }
 
+test('a turn card draws a comment that changes right after the card mounts', async () => {
+  await withFakeDocument(async (doc) => {
+    const listeners = new Set<() => void>();
+    const noop = () => {};
+    let sweeps = 0;
+    const renderer = createCardRenderer({
+      post: noop,
+      layout: () => ({ cardLayout: 'compact', promptPosition: 'above' }),
+      statDetails: { mount: () => noop, update: noop },
+      read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
+      comments: {
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        connectCard: noop,
+        writeContext: noop,
+        renderAnnotations: () => sweeps++,
+        refreshSelection: noop,
+        headTitle: (card: CardView) => card.statusWord,
+      },
+    } as never);
+    // This draw runs outside `act`, which would also run the effects that wait for a paint.
+    renderer.draw(doc.createElement('div') as unknown as CardHost, headCard(), {
+      isExpanded: () => true,
+      setExpanded: noop,
+      expandedChanged: noop,
+    });
+    assert.equal(sweeps, 1);
+    await act(() => listeners.forEach((listener) => listener()));
+    assert.equal(sweeps, 2, 'the card missed a comment change before its first paint');
+  });
+});
+
 // Each titled element that is or sits under a panel hint anchor, and each panel hint anchor under a
 // titled element, named by its class. Either pair opens two tooltips from one hover.
 function titlesUnderHints(node: FakeElement, inHint = false, inTitle = false): string[] {

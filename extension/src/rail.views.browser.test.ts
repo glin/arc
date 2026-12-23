@@ -4,7 +4,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Page } from 'playwright-core';
-import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { browserOrNone, LINE_END, LINE_START, SETTLED } from '../test/browser.ts';
 import { FIXTURE_CLOCK, MAX_RAIL_FILTER_NAME } from './panelfixture.ts';
 import { CARD_ACTIONS } from './turncard.ts';
 import { VIEW_NOTES, type SavedView } from './domain/views.ts';
@@ -1153,29 +1153,43 @@ test(
         return { control: document.activeElement.dataset.control, value: input.value,
           start: input.selectionStart, end: input.selectionEnd };
       })()`);
+      // The editor leaves both keys to the browser. macOS can answer them by scrolling, so the caret moves on the macOS keys.
+      await page.evaluate(`(() => {
+        window.__fieldKeys = [];
+        window.addEventListener('keydown', (event) => window.__fieldKeys.push([event.key, event.defaultPrevented]));
+      })()`);
       await page.keyboard.press('Home');
-      assert.deepEqual(await caret(), { control: 'view-name', value: 'Composer', start: 0, end: 0 });
       await page.keyboard.press('End');
+      assert.deepEqual(await page.evaluate('window.__fieldKeys'), [
+        ['Home', false],
+        ['End', false],
+      ]);
+      assert.equal(await at(), 'view-name');
+      await page.keyboard.press(LINE_START);
+      assert.deepEqual(await caret(), { control: 'view-name', value: 'Composer', start: 0, end: 0 });
+      await page.keyboard.press(LINE_END);
       assert.deepEqual(await caret(), { control: 'view-name', value: 'Composer', start: 8, end: 8 });
 
-      await page.locator('[data-control="view-order"]').focus();
-      await page.keyboard.press('End');
-      assert.deepEqual(
+      // The order list also keeps its native keys. A closed list on macOS holds its value on Home and End, and the arrow keys
+      // open its menu. On Windows and Linux these keys change the value.
+      const order = async () =>
         await page.evaluate(`(() => {
         const select = document.querySelector('[data-control="view-order"]');
         return { active: document.activeElement.dataset.control, value: select.value };
-      })()`),
-        { active: 'view-order', value: 'needs-you' },
-      );
+      })()`);
+      const mac = process.platform === 'darwin';
+      await page.locator('[data-control="view-order"]').focus();
+      await page.evaluate('window.__fieldKeys.length = 0');
+      await page.keyboard.press('End');
+      assert.deepEqual(await order(), { active: 'view-order', value: mac ? 'inherit' : 'needs-you' });
       await page.keyboard.press('Home');
       await page.keyboard.press('ArrowDown');
-      assert.deepEqual(
-        await page.evaluate(`(() => {
-        const select = document.querySelector('[data-control="view-order"]');
-        return { active: document.activeElement.dataset.control, value: select.value };
-      })()`),
-        { active: 'view-order', value: 'latest' },
-      );
+      assert.deepEqual(await order(), { active: 'view-order', value: mac ? 'inherit' : 'latest' });
+      assert.deepEqual(await page.evaluate('window.__fieldKeys'), [
+        ['End', false],
+        ['Home', false],
+        ['ArrowDown', false],
+      ]);
       assert.deepEqual(failures, []);
     } finally {
       await browser.close();

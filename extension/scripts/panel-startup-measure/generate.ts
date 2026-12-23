@@ -15,7 +15,7 @@ import {
   type BudgetSource,
 } from '../../src/budgetworkspace.ts';
 import { CODEX_USAGE_ASSOCIATION_LIMIT } from '../../src/codex.ts';
-import { zstdFrames } from '../../src/compressedrollouts.ts';
+import { compressedRolloutsReadable, createZstdDecoder, zstdFrames } from '../../src/compressedrollouts.ts';
 import { DispatchReceipts } from '../../src/dispatchreceipts.ts';
 import { comparableKeyPath, folderKeys, relatesToScope, repositoryScopeKeys } from '../../src/repositorykey.ts';
 import { projectSlug } from '../../src/transcript.ts';
@@ -678,8 +678,8 @@ export async function fixtureIdentity(root: string): Promise<string> {
     const descriptor = fs.openSync(file, 'r');
     const read = fs.readSync(descriptor, head, 0, 4, 0);
     fs.closeSync(descriptor);
-    const codec = zstdCodec();
-    if (file.endsWith('.jsonl.zst') && read === 4 && head.equals(ZSTD_MAGIC) && codec) {
+    const compressed = file.endsWith('.jsonl.zst') && read === 4 && head.equals(ZSTD_MAGIC);
+    if (compressed && compressedRolloutsReadable()) {
       // A truncated rollout gives the decoded text of its complete frames and a fixed mark, so its identity does not
       // depend on how many bytes a decoder emits before it stops.
       const bytes = fs.readFileSync(file);
@@ -689,7 +689,7 @@ export async function fixtureIdentity(root: string): Promise<string> {
       const body = complete ? bytes : bytes.subarray(0, frames.end());
       if (body.length)
         await new Promise<void>((resolve, reject) => {
-          const decoder = codec.createZstdDecompress();
+          const decoder = createZstdDecoder()!;
           decoder.on('data', (chunk: Buffer) => take(lines.push(chunk)));
           decoder.on('end', () => resolve());
           decoder.on('error', reject);

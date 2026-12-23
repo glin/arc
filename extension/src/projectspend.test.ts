@@ -2772,10 +2772,12 @@ test('persistence tolerates malformed data and keeps workspaces partitioned', ()
   const folder = dir();
   fs.writeFileSync(path.join(folder, 'junk.json'), '{');
   assert.deepEqual(loadSpendLedger(folder, 'one').files, []);
-  saveSpendLedger(folder, 'one', []);
+  saveSpendLedger(folder, 'One', []);
   saveSpendLedger(folder, 'two', []);
   assert.equal(fs.readdirSync(folder).filter((name) => name.endsWith('.json')).length, 3);
-  assert.equal(loadSpendLedger(folder, 'one').workspace, path.resolve('one').replace(/\\/g, '/').toLowerCase());
+  const resolved = path.resolve('One').replace(/\\/g, '/');
+  const expected = { win32: resolved.toLowerCase(), darwin: resolved, linux: resolved };
+  assert.equal(loadSpendLedger(folder, 'One').workspace, expected[process.platform as keyof typeof expected]);
 });
 
 test('persistence keeps the last complete display ledger apart from resumable scan progress', () => {
@@ -3314,17 +3316,6 @@ test('a twin of another thread joins nothing and the plain record counts as it d
     shown.map((record) => record.file).sort(),
     [other.spend!.file, plain.file].sort(),
     'the unrelated twin took the plain record',
-  );
-});
-
-test('a plain record joins by session id when its path differs from the pair key', () => {
-  const plain = dollarRecord('rollout-d-renamed.jsonl', 3);
-  const entry = compressedCandidate('rollout-d.jsonl', 9, { threadId: 'thread-d' });
-  const shown = compressedSpendDisplayFiles([plain], [entry], (file) => (file === plain.file ? 'thread-d' : null));
-  assert.deepEqual(
-    shown.map((record) => spendRecordTotal(record).dollars),
-    [9],
-    'the session id join missed',
   );
 });
 

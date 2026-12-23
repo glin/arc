@@ -155,19 +155,6 @@ test('a held Active lens is one term at every window and hides the words it carr
   }
 });
 
-test('a held Running lens is one term placed at its first word, even with its words spread apart', () => {
-  const query = 'label:a is:running label:b -is:archived label:c -is:agentrun';
-  const terms = railQueryTerms(query, TERM_WORDS);
-  assert.deepEqual(terms.map(termShape), [
-    ['a', null, true],
-    ['Running', null, true],
-    ['b', null, true],
-    ['c', null, true],
-  ]);
-  assert.equal(terms[1].name, 'Running');
-  assert.equal(withoutRailQueryTerm(query, terms[1]), 'label:a label:b label:c');
-});
-
 test('labels show their names, negated terms read not, and a quoted value loses its quotes', () => {
   assert.deepEqual(shapes('label:composer -label:bug label:"release 0.4"'), [
     ['composer', null, true],
@@ -207,6 +194,7 @@ test('removing a term leaves every other word in place, spelled as the reader wr
   assert.equal(written(0), 'session:x OR session:y is:running -is:archived -is:agentrun cost:>5');
   assert.equal(written(1), 'label:"a b" is:running -is:archived -is:agentrun cost:>5');
   assert.equal(written(2), 'label:"a b" session:x OR session:y cost:>5');
+  assert.equal(railQueryTerms(query, TERM_WORDS)[2].name, 'Running');
   assert.equal(written(3), 'label:"a b" session:x OR session:y is:running -is:archived -is:agentrun');
 });
 

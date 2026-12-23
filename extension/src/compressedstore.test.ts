@@ -1067,11 +1067,9 @@ for (const [platform, removal, present] of SEGMENT_REMOVALS) {
   });
 }
 
-for (const [platform, removal] of SEGMENT_REMOVALS.filter(([, , present]) => !present)) {
-  test(`a segment removed during a paused write keeps the entry queued under a held lease (${platform}, ${removal})`, async () => {
-    assert.deepEqual(await pausedWriteOutcome(`store-paused-removed-${platform}`, false, () => {}), REQUEUED);
-  });
-}
+test('a segment removed during a paused write keeps the entry queued under a held lease', async () => {
+  assert.deepEqual(await pausedWriteOutcome('store-paused-removed', false, () => {}), REQUEUED);
+});
 
 test('a compaction whose named shard is gone retires no input', async () => {
   const { directory, make, names } = storeFixture('store-shard-gone', {

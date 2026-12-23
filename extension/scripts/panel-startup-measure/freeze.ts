@@ -6,7 +6,7 @@ import type { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
 import { codexSessionsRoot, readCodexSessionMeta } from '../../src/codex.ts';
-import { zstdFrames } from '../../src/compressedrollouts.ts';
+import { createZstdDecoder, zstdFrames } from '../../src/compressedrollouts.ts';
 import { DISPATCH_ID } from '../../src/dispatchreceipts.ts';
 import { turnKey } from '../../src/domain/read.ts';
 import { arcHome } from '../../src/store.ts';
@@ -213,17 +213,16 @@ function copyExact(source: string, target: string): FrozenSource {
 
 const zstd: {
   createZstdCompress?: (options: { params: Record<number, number> }) => Transform;
-  createZstdDecompress?: () => Transform;
   constants: typeof zlib.constants & { ZSTD_c_compressionLevel?: number };
 } = zlib;
 // Codex writes its compressed rollouts at zstd level 3.
 export const CODEX_ZSTD_LEVEL = 3;
 
 export function zstdCodec() {
-  const { createZstdCompress, createZstdDecompress } = zstd;
+  const { createZstdCompress } = zstd;
   const level = zstd.constants.ZSTD_c_compressionLevel;
-  if (!createZstdCompress || !createZstdDecompress || level === undefined) return null;
-  return { createZstdCompress, createZstdDecompress, level };
+  if (!createZstdCompress || level === undefined) return null;
+  return { createZstdCompress, level };
 }
 
 // Decode a compressed rollout, rewrite its paths, and encode it again at the Codex level. A rollout that the rewrite
@@ -234,8 +233,10 @@ async function copyCompressed(
   rewrite: (text: string) => string,
 ): Promise<FrozenSource> {
   const codec = zstdCodec();
-  if (!codec) throw new Error(`This Node.js has no zstd, so the freezer cannot move the paths in ${source}.`);
-  const { createZstdCompress, createZstdDecompress, level } = codec;
+  const decoder = createZstdDecoder();
+  if (!codec || !decoder)
+    throw new Error(`This Node.js has no zstd, so the freezer cannot move the paths in ${source}.`);
+  const { createZstdCompress, level } = codec;
   const hash = createHash('sha256');
   const frozenHash = createHash('sha256');
   const lines = lineRewriter(rewrite);
@@ -255,7 +256,7 @@ async function copyCompressed(
           yield chunk;
         }
       },
-      createZstdDecompress(),
+      decoder,
       async function* (chunks: AsyncIterable<Buffer>) {
         for await (const chunk of chunks) {
           const text = lines.push(chunk);
