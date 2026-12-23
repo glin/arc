@@ -455,7 +455,7 @@ async function main(): Promise<void> {
                   : 1350,
           height:
             scene === 'main'
-              ? 826
+              ? 990
               : scene === 'review' || scene === 'files'
                 ? 1000
                 : scene === 'comment' || scene === 'comment-editor'

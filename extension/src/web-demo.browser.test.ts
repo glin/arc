@@ -490,6 +490,12 @@ describe('read-only web demo', () => {
           });
         };
         const main = page.locator('#list .turn').first();
+        // Only a build that loaded the highlighter wraps fenced code in token spans.
+        const turns = page.locator('#list .turn');
+        await turns.nth(0).locator('pre .tok-add').first().waitFor();
+        await turns.nth(0).locator('pre .tok-del').first().waitFor();
+        await turns.nth(1).locator('pre [class^="tok-"]').first().waitFor();
+        await turns.nth(2).locator('pre [class^="tok-"]').first().waitFor();
         await main.locator('.chips [data-metric="rate"]').click();
         await page.locator('#chippop.pinned').waitFor({ state: 'visible' });
         await page.locator('#chippop .chippopitemhead').getByText('Output', { exact: true }).waitFor();

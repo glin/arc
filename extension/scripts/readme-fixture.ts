@@ -838,8 +838,19 @@ demoHaikuTestUsage.byContextBand = { short: { ...demoHaikuTestUsage } };
 const demoCodexReadStateTurn: Turn = {
   ...readStateTurn,
   agents: readStateAgents.filter((agent) => agent.id !== 'background-review'),
-  summary:
-    'Finished sessions stay unread when you switch views. Opening a result clears only its own unread mark.\n\nRegression tests cover both behaviors.',
+  summary: `Finished sessions stay unread when you switch views. Opening a result clears only its own unread mark.
+
+\`\`\`diff
+--- a/extension/src/webview/read-state.ts
++++ b/extension/src/webview/read-state.ts
+@@ -41,3 +41,3 @@
+ export function switchView(state: SessionState, view: View) {
+-  return { ...state, view, unread: new Set() };
++  return { ...state, view };
+ }
+\`\`\`
+
+Regression tests cover both behaviors.`,
   steps: [
     { ordinal: 16, name: 'rg', detail: 'read-state view-switching test', at: start + 3 * 60_000, status: 'done' },
     {
@@ -1079,7 +1090,19 @@ export const DEMO_TURNS: Record<string, Turn[]> = {
       startedAt: start - 35 * 60_000,
       endedAt: start - 28 * 60_000,
       prompt: 'Reproduce the unread mark disappearing after switching views.',
-      summary: 'Switching views removes the unread mark before the result opens. The reproduction uses two sessions.',
+      summary: `Switching views removes the unread mark before the result opens. Here is the bug report:
+
+\`\`\`markdown
+## Unread mark disappears after switching views
+
+1. Finish two sessions and open neither result.
+2. Switch to another view, then switch back.
+
+- Expected: both sessions keep their unread marks.
+- Actual: \`switchView\` resets \`unread\` to an empty set.
+
+See [the read-state test](extension/src/webview/read-state.test.ts).
+\`\`\``,
       model: 'gpt-6-astra',
       effort: 'high',
       contextTokens: 30_000,
@@ -1103,7 +1126,14 @@ export const DEMO_TURNS: Record<string, Turn[]> = {
       startedAt: start - 65 * 60_000,
       endedAt: start - 58 * 60_000,
       prompt: 'Map how opening a result changes its session unread state.',
-      summary: 'Read marks belong to each response. The session stays unread while another response remains unread.',
+      summary: `Read marks belong to each response. The session stays unread while another response remains unread.
+
+\`\`\`ts
+// A session is unread while any of its responses is unread.
+export function isUnread(session: Session, unread: ReadonlySet<string>) {
+  return session.responses.some((response) => unread.has(response.id));
+}
+\`\`\``,
       model: 'gpt-6-astra',
       effort: 'high',
       contextTokens: 18_000,
@@ -1404,8 +1434,15 @@ export const DEMO_TURNS: Record<string, Turn[]> = {
       endedAt: start + 10 * 60_000,
       prompt:
         'Check the demo review finding in fresh context. Focus on marking a response unread and the Unread filter.',
-      summary:
-        'The follow-up needs the response read marks and session unread state to change together.\n\nCheck opening a response, marking it unread, and switching sessions before selecting Unread.',
+      summary: `The follow-up needs the response read marks and session unread state to change together.
+
+Check opening a response, marking it unread, and switching sessions before selecting Unread. Then run the demo test:
+
+\`\`\`bash
+cd extension
+# Keep the screenshots for the review.
+ARC_DEMO_SHOTS="$HOME/demo-shots" node test.mjs browser src/web-demo.browser.test.ts
+\`\`\``,
       model: 'claude-opus-5-5',
       effort: 'high',
       usage: { ...emptyUsage(), requests: 2, input: 4_000, cacheWrite1h: 9_000, cacheRead: 9_000, output: 1_500 },
