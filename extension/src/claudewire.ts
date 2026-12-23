@@ -395,6 +395,8 @@ export function readModels(payload: unknown, readAt: number): ModelList | null {
       label: str(model.displayName) ?? value,
       description: str(model.description) ?? '',
       efforts,
+      // Claude omits the report for a model without support.
+      fastMode: model.supportsFastMode === true,
     });
   }
   if (!models.length) {

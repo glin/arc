@@ -91,6 +91,7 @@ import {
   formatWhen,
   modelSpeed,
   recordedModelSpeed,
+  recordedModelTier,
   modelTierKey,
   modelWithSpeed,
   speedName,
@@ -5897,6 +5898,8 @@ export interface ComposerRuntimeFacts {
   confirmedServiceTier?: string | null;
   confirmedProvider?: string | null;
   confirmedSpeed?: string | null;
+  // The one tier that all of the turn's requests on `confirmedModel` recorded, or null.
+  confirmedTier?: string | null;
   confirmedEffort: string | null;
   context: CurrentContextSelection | null;
   nextTurn: NextTurnBasis | null;
@@ -5956,6 +5959,7 @@ export function composerRuntimeBySession(
       confirmedServiceTier: newest?.model ? (newest.contextRequest?.serviceTier ?? null) : null,
       confirmedProvider: newest?.model ? (newest.provider ?? null) : null,
       confirmedSpeed: newest?.model ? recordedModelSpeed(newest.model, ownTurnModelTiers(newest)) : null,
+      confirmedTier: newest?.model ? recordedModelTier(newest.model, ownTurnModelTiers(newest)) : null,
       confirmedEffort: newest?.effort ?? null,
       context: currentContextOf(newest, compaction),
       nextTurn: nextTurnBasisOf(newest, compaction),

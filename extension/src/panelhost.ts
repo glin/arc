@@ -25,13 +25,7 @@ import {
   type CompressedFactDisplay,
   type CompressedStorePaths,
 } from './compressedstore';
-import {
-  canonicalServiceTier,
-  serviceTierRefusal,
-  cacheLifetimeRefusal,
-  launchPolicy,
-  type ServiceTier,
-} from './launchpolicy';
+import { canonicalServiceTier, serviceTierRefusal, cacheLifetimeRefusal, launchPolicy } from './launchpolicy';
 import { scopedLaunchCwd, startingWorktree } from './repositoryscope';
 import { OutsideSpend, type SpendOpening } from './outsidespend';
 import { heldSessionScope, type SessionScope } from './sessionscope';
@@ -515,6 +509,7 @@ import {
   ComposerState,
   SessionSettingBook,
   SessionSettingSelection,
+  SpeedSelection,
   sessionSettings,
   withSessionSettings,
   LiveKind,
@@ -984,12 +979,19 @@ const RECORDED_REPLY_RETRY_MS = 1_000;
 // it back to that adapter and drops it when the source revision changes.
 type HistoryCursor = ClaudeHistoryCursor | CodexHistoryCursor;
 
-// A copy of `value` with the session's current speed selection. No selection leaves the field absent.
-function carryServiceTier<T extends { serviceTier?: ServiceTier }>(value: T, tier: ServiceTier | undefined): T {
+// A copy of `value` with the session's current speed selection. A field without a selection stays absent.
+function carrySpeed<T extends SpeedSelection>(value: T, current: SpeedSelection): T {
   const copy = { ...value };
-  if (tier === undefined) delete copy.serviceTier;
-  else copy.serviceTier = tier;
-  return copy;
+  delete copy.serviceTier;
+  delete copy.fastMode;
+  delete copy.fastPickedAt;
+  const { serviceTier, fastMode, fastPickedAt } = current;
+  return {
+    ...copy,
+    ...(serviceTier === undefined ? {} : { serviceTier }),
+    ...(fastMode === undefined ? {} : { fastMode }),
+    ...(fastPickedAt === undefined ? {} : { fastPickedAt }),
+  };
 }
 
 // Turns and compactions share the timeline. Both render their summary as Markdown.
@@ -7971,6 +7973,7 @@ export class PanelProvider implements vscode.Disposable {
         confirmedServiceTier: runtime?.confirmedServiceTier ?? null,
         confirmedProvider: runtime?.confirmedProvider ?? null,
         confirmedSpeed: runtime?.confirmedSpeed ?? null,
+        confirmedTier: runtime?.confirmedTier ?? null,
       },
       askMode: permissionMode,
       effectiveMode: this.codexEffectiveModes?.[row.id] ?? null,
@@ -8943,7 +8946,7 @@ export class PanelProvider implements vscode.Disposable {
       profile.model !== next.model ||
       profile.effort !== next.effort ||
       profile.permissionMode !== next.permissionMode;
-    // Speed belongs to Codex. A draft that moves to Claude has no speed to carry.
+    // `serviceTier` is Codex's speed. A draft that moves to Claude has none to carry.
     const tier = next.agent === 'codex' && draft.serviceTier !== undefined ? { serviceTier: draft.serviceTier } : {};
     if (changed)
       this.newDrafts[session] = {
@@ -10476,6 +10479,9 @@ export class PanelProvider implements vscode.Disposable {
       nextTurn: runtime?.nextTurn ?? null,
       settings: {
         ...state.settings,
+        // The selected speed depends on the recorded model when the session has no model pick.
+        confirmedModel: runtime?.confirmedModel ?? null,
+        confirmedModelAttachment: runtime?.confirmedModelAttachment ?? null,
         childModel: this.childModel(
           state.agent,
           state.sessionId,
@@ -10489,7 +10495,10 @@ export class PanelProvider implements vscode.Disposable {
     if (prospective?.coldOnly)
       return {
         lastRequestAt: prospective.basis.lastRequestAt,
-        refusal: 'The model or effort changed after the last model request, so the next request has no warm cache.',
+        refusal:
+          prospective.coldOnly === 'speed-change'
+            ? "The selected speed differs from the last turn's speed, so the next request has no warm cache."
+            : 'The model or effort changed after the last model request, so the next request has no warm cache.',
       };
     return keepaliveFactsOf(prospective?.basis ?? null);
   }
@@ -11649,7 +11658,7 @@ export class PanelProvider implements vscode.Disposable {
           // A /fast that finished while the prompt was saved decides the speed of this launch.
           const ready = {
             ...captured,
-            settings: carryServiceTier(captured.settings, current.settings.serviceTier),
+            settings: carrySpeed(captured.settings, current.settings),
             submittedRecoveryId: attempt.id,
             running: current.running,
             live: current.live,
@@ -11659,7 +11668,7 @@ export class PanelProvider implements vscode.Disposable {
             asks: current.asks,
           };
           const held = draft && this.newDrafts[session];
-          const launchDraft = draft && held ? carryServiceTier(draft, held.serviceTier) : draft;
+          const launchDraft = draft && held ? carrySpeed(draft, held) : draft;
           this.sendPrompt(text, session, revision, source, ready, assets, launchDraft, attempt.id);
           result = 'pending';
         } finally {

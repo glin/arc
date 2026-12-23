@@ -60,14 +60,30 @@ export function speedName(provider: string | null | undefined, tier: string | nu
   return provider == null && canonical === 'fast' ? 'Fast' : null;
 }
 
+// The displayed model's own requests. A request without a model leaves them unknown, which gives none.
+function modelRequests(
+  model: string | null,
+  parts: readonly ModelTierIdentity[] | undefined,
+): readonly ModelTierIdentity[] {
+  if (!model || !parts || parts.some((part) => !normalizeModelIdentity(part.model))) return [];
+  return parts.filter((part) => normalizeModelIdentity(part.model) === normalizeModelIdentity(model));
+}
+
+// The one price tier that all of the displayed model's own requests recorded. Null for several tiers or an unknown one.
+export function recordedModelTier(
+  model: string | null,
+  parts: readonly ModelTierIdentity[] | undefined,
+): string | null {
+  const tiers = new Set(modelRequests(model, parts).map((part) => canonicalPriceTier(part.provider, part.serviceTier)));
+  return tiers.size === 1 ? [...tiers][0] : null;
+}
+
 // Only the displayed model's own requests establish its recorded speed.
 export function recordedModelSpeed(
   model: string | null,
   parts: readonly ModelTierIdentity[] | undefined,
 ): string | null {
-  if (!model || parts?.some((part) => !normalizeModelIdentity(part.model))) return null;
-  const held =
-    parts?.filter((part) => normalizeModelIdentity(part.model ?? '') === normalizeModelIdentity(model)) ?? [];
+  const held = modelRequests(model, parts);
   if (!held.length) return null;
   const speeds = held.map((part) => speedName(part.provider, part.serviceTier));
   if (speeds.some((speed) => speed === null)) return null;

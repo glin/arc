@@ -30722,6 +30722,57 @@ test('an effort report from the running Claude child turns the next-turn figure 
   }
 });
 
+test('keepalive refuses a Claude session whose selected speed is not the speed of its last turn', () => {
+  const start = Date.UTC(2026, 9, 1, 10, 0, 0);
+  const reducer = createClaudeSessionReducer('kept');
+  const provider = keptSessionProvider();
+  // The default row reports no fast mode, so the recorded model has to answer for a session without a pick.
+  const row = { label: 'Opus', description: '', efforts: [] };
+  provider.models.claude = [
+    { ...row, value: 'default', resolvedModel: 'claude-opus-5-6', fastMode: false },
+    { ...row, value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', fastMode: true },
+  ];
+  provider.picks = { kept: { ...sessionSettings({}, 'kept'), fastMode: true, fastPickedAt: start - 1 } };
+  const refusalAfter = (offset: number, speed: string) => {
+    const id = `turn-${offset}`;
+    const content = [{ type: 'text', text: id }];
+    const usage = {
+      cache_read_input_tokens: 333_990,
+      cache_creation: { ephemeral_1h_input_tokens: 10 },
+      output_tokens: 0,
+      speed,
+      service_tier: 'priority',
+    };
+    for (const record of [
+      { type: 'user', promptId: id, message: { role: 'user', content } },
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          id: `m-${id}`,
+          model: 'claude-opus-5-5',
+          stop_reason: 'end_turn',
+          content,
+          usage,
+        },
+      },
+    ])
+      reducer.pushLine(JSON.stringify({ ...record, timestamp: new Date(start + offset).toISOString() }));
+    // A hidden panel holds no runtime for the session, so the keepalive read supplies the recorded model.
+    const state = provider.stateForRow({ id: 'kept', label: 'Kept', agentKey: 'claude' });
+    assert.equal(state.settings.confirmedModel, null);
+    const facts = provider.keepaliveFactsFromRead(state, { sessionId: 'kept', file: 'kept.jsonl' }, {}, reducer.read());
+    return 'refusal' in facts ? facts.refusal : null;
+  };
+  assert.match(String(refusalAfter(0, 'standard')), /^The selected speed differs from the last turn's speed/);
+  // A shown panel reads the same turn, which recorded its API service tier instead of a speed.
+  provider.composerRuntime = composerRuntimeBySession(reducer.read().turns, new Map());
+  const shown = composerView(provider.stateForRow({ id: 'kept', label: 'Kept', agentKey: 'claude' }))!;
+  assert.match(shown.picks[0].detail, /^Fast is selected\. The last turn did not run fast\./);
+  provider.composerRuntime = undefined;
+  assert.equal(refusalAfter(1_000, 'fast'), null, 'a matching speed still refused');
+});
+
 const OPUS_LAUNCH: SessionProfile = {
   agent: 'claude',
   model: 'opus',
@@ -55097,6 +55148,45 @@ test.each([
     assert.deepEqual(restored(), [], 'the prompt returned to the prompt box');
   },
 );
+
+test('a Claude speed that changes while a draft Send is saved reaches the launch and the adopted settings', async () => {
+  const { provider, session } = typedRenameProvider('claude');
+  const profile: SessionProfile = { ...OPUS_LAUNCH };
+  const draft = newSessionDraft(session, 'C:/ws', null, 1, profile);
+  const before = { fastMode: true, fastPickedAt: 1 };
+  const after = { fastMode: false, fastPickedAt: 2 };
+  const hold = (speed: typeof before) => {
+    provider.newDrafts = { [session]: { ...draft, ...speed } };
+    provider.picks = { [session]: { ...sessionSettingsForProfile(profile), ...speed } };
+  };
+  const speedOf = ({ fastMode, fastPickedAt }: Partial<typeof before>) => ({ fastMode, fastPickedAt });
+  hold(before);
+  const launched: unknown[] = [];
+  const adopted: unknown[] = [];
+  Object.assign(provider, {
+    draftProfiles: { [session]: profile },
+    models: { claude: [], codex: [] },
+    defaultContext: undefined,
+    refreshFrom() {},
+    adoptDraft: (_draft: string, _actual: string, _submitted: unknown, settings: typeof before) =>
+      adopted.push(speedOf(settings)),
+    onSendDraftPrompt: async (sent: typeof before) => {
+      launched.push(speedOf(sent));
+      return { delivered: true, session: 'adopted-session' };
+    },
+  });
+  const retain = provider.importPromptRecovery.bind(provider);
+  provider.importPromptRecovery = async (records: unknown[]) => {
+    hold(after);
+    return retain(records);
+  };
+  const host = { webview: {} };
+  provider.hosts = [host];
+  const attempt = { id: 'claude-speed', order: 1, source: session, revision: 2, text: 'launch this' };
+  await provider.acceptSubmission('launch this', session, 2, session, host, attempt);
+  await vi.waitFor(() => assert.equal(adopted.length, 1));
+  assert.deepEqual([launched, adopted], [[after], [after]]);
+});
 
 test('a model name change redraws compaction cost names with the held catalog', () => {
   const { provider } = queueRecoveryProvider();

@@ -535,11 +535,20 @@ export interface Menu {
   empty: string;
 }
 
+// The speed the reader chose. An absent field means that the reader chose none.
+export interface SpeedSelection {
+  // Codex's speed, in Codex's own names.
+  serviceTier?: ServiceTier;
+  // Claude's speed. True is Fast, and false is Standard.
+  fastMode?: boolean;
+  // When the reader's last Claude speed choice was accepted.
+  fastPickedAt?: number;
+}
+
 // Selected settings belong to one session. Pending values wait for a turn to
 // confirm them. Confirmed values come from the transcript and remain outside
 // this stored shape.
-export interface SessionSettingSelection {
-  serviceTier?: ServiceTier;
+export interface SessionSettingSelection extends SpeedSelection {
   selectedModel: string;
   selectedEffort: string;
   // Retain a draft's permission choice for a replacement child.
@@ -575,6 +584,8 @@ export interface AppliedSessionSettings extends SessionSettingSelection {
   confirmedServiceTier?: string | null;
   confirmedProvider?: string | null;
   confirmedSpeed?: string | null;
+  // The one tier that all of the last turn's requests on `confirmedModel` recorded, or null.
+  confirmedTier?: string | null;
 }
 
 export type SessionSettingBook = Record<string, SessionSettingSelection>;
@@ -755,6 +766,52 @@ export function fastModelChoice(models: readonly ModelChoice[], model: string): 
     modelRan(models, model) ??
     (model ? null : (models.find((item) => item.isDefault) ?? null))
   );
+}
+
+// The API rejects fast requests on Opus 4.8, while Claude's model list still reports support for it.
+// https://platform.claude.com/docs/en/build-with-claude/fast-mode
+const FAST_REJECTED_MODEL = 'claude-opus-4-8';
+
+// The catalog row for a model that Claude lists, picked or recorded.
+function claudeModelRow(models: readonly ModelChoice[], model: string): ModelChoice | null {
+  return chosenModel(models, model) ?? modelAttached(models, model);
+}
+
+// The catalog row of a Claude model that can run in fast mode. Null also covers a model without a row.
+export function claudeFastModel(models: readonly ModelChoice[], model: string): ModelChoice | null {
+  const row = claudeModelRow(models, model);
+  return row?.fastMode && !sameModelIdentity(row.resolvedModel ?? row.value, FAST_REJECTED_MODEL) ? row : null;
+}
+
+// The speed selected for the next turn, as a price tier. Undefined means that the reader chose none. A Claude model
+// that does not qualify runs at Standard. A model with unknown support, without a row or with a row that holds no
+// answer, keeps Fast, because Claude can still bill it.
+export function selectedTier(
+  state: Pick<ComposerState, 'agent' | 'models' | 'settings' | 'defaults'>,
+): ServiceTier | 'fast' | 'standard' | undefined {
+  const { settings, models } = state;
+  if (state.agent !== 'claude') return settings.serviceTier;
+  if (settings.fastMode === undefined) return undefined;
+  if (!settings.fastMode) return 'standard';
+  const model =
+    settings.childModel?.attachment ||
+    settings.childModel?.model ||
+    settings.selectedModel ||
+    settings.confirmedModelAttachment ||
+    settings.confirmedModel ||
+    state.defaults?.base?.model ||
+    'default';
+  if (claudeFastModel(models, model)) return 'fast';
+  const row = claudeModelRow(models, model);
+  const rejected = sameModelIdentity(row?.resolvedModel ?? row?.value ?? model, FAST_REJECTED_MODEL);
+  return row?.fastMode === undefined && !rejected ? 'fast' : 'standard';
+}
+
+// A recorded tier in the terms of `selectedTier`. A Claude request that did not run fast can record its API service
+// tier instead of a speed, and each of those tiers runs at Standard speed.
+function recordedTier(agent: AgentKind, tier: string | null | undefined): string | null | undefined {
+  if (agent !== 'claude') return tier;
+  return tier === 'fast' ? 'fast' : 'standard';
 }
 
 // Why a session without a child cannot select a speed. Standard needs no catalog entry. Other speeds need the catalog's
@@ -1680,8 +1737,7 @@ export function handoffRefusalMessage(refusal: HandoffRefusal, sending: boolean)
 
 import type { LaunchPolicy, RequestedCacheLifetime, ServiceTier } from './launchpolicy';
 
-export interface NewSessionDraft {
-  serviceTier?: ServiceTier;
+export interface NewSessionDraft extends SpeedSelection {
   policy?: LaunchPolicy;
   agentRun?: boolean;
   // A lifetime requested by a window start. Claude launches of this draft set it.
@@ -2275,7 +2331,7 @@ interface ProspectiveNextTurn {
   basis: NextTurnBasis;
   // `unlisted-model` is a Claude pick that no later turn confirmed. It differs from the recorded model and has no catalog
   // row, so no model prices the turn.
-  coldOnly: 'model-change' | 'effort-change' | 'unlisted-model' | null;
+  coldOnly: 'model-change' | 'effort-change' | 'speed-change' | 'unlisted-model' | null;
 }
 
 // Whether the running Claude child's report covers `model`. A report can name a Bedrock or Vertex deployment of it.
@@ -2287,12 +2343,16 @@ function rebuildCovers(rebuild: EffortCacheRebuild | null | undefined, model: st
 }
 
 // The running child's model prices the next turn, then the selected model.
-// A changed model replaces pricing identity and clears cache state. Effort changes retain the recorded model and write tier.
+// A changed model replaces pricing identity and clears cache state. Effort and speed changes retain the recorded model and write tier.
 export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn | null {
   const recorded = state.nextTurn;
   if (!recorded) return null;
+  const tier = selectedTier(state);
+  // Claude keeps a separate cache for each speed. A recorded tier that already runs at the selected speed keeps its price.
+  const speedChanged =
+    state.agent === 'claude' && tier !== undefined && tier !== recordedTier(state.agent, recorded.serviceTier);
   const basis =
-    state.settings.serviceTier === undefined ? recorded : { ...recorded, serviceTier: state.settings.serviceTier };
+    tier === undefined || (state.agent === 'claude' && !speedChanged) ? recorded : { ...recorded, serviceTier: tier };
   const child = state.settings.childModel;
   const selected = child ? null : chosenModel(state.models, state.settings.selectedModel);
   // A pick without a row names no known model. A model that came only from the launch is no pick, and only a Claude pick
@@ -2316,6 +2376,8 @@ export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn |
       coldOnly: 'model-change',
     };
   }
+  // A compaction has already left the next turn uncached.
+  if (speedChanged && !basis.afterCompaction) return { basis: { ...basis, readBack: false }, coldOnly: 'speed-change' };
   if (state.agent === 'claude' && basis.effort) {
     const pending = state.settings.pendingEffort;
     const effort = pending ?? (state.settings.selectedEffort || state.settings.confirmedEffort);
@@ -2668,7 +2730,7 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
   const waiting = menu.items.length === 0;
   // Describe a recorded model only when the label uses confirmed state.
   const read = readConfirmed && (running !== null || recorded !== '');
-  const selectedTier = state.settings.serviceTier;
+  const tier = selectedTier(state);
   const provider = state.nextTurn
     ? state.nextTurn.provider
     : (state.settings.confirmedProvider ?? (state.agent === 'codex' ? 'openai' : null));
@@ -2677,23 +2739,38 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
     selectedIdentity && sameModelIdentity(selectedIdentity, state.settings.confirmedModel),
   );
   const tierPending =
-    selectedTier !== undefined &&
+    tier !== undefined &&
     (state.settings.confirmedSpeed === null ||
-      canonicalPriceTier(provider, selectedTier) !==
-        canonicalPriceTier(state.settings.confirmedProvider, state.settings.confirmedServiceTier));
+      canonicalPriceTier(provider, tier) !==
+        canonicalPriceTier(
+          state.settings.confirmedProvider,
+          recordedTier(state.agent, state.settings.confirmedServiceTier),
+        ));
+  const recordedSpeed =
+    state.settings.confirmedSpeed !== undefined
+      ? state.settings.confirmedSpeed
+      : speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier);
+  // A Claude pick that no catalog row ties to the recorded model has no recorded speed to show.
+  const unmatched = state.agent === 'claude' && tier !== undefined && !read && !confirmedSelection;
+  const forNextTurn = tierPending || pending || unmatched;
   const speed =
-    selectedTier !== undefined && (tierPending || pending)
-      ? speedName(provider, selectedTier)
-      : read || confirmedSelection
-        ? state.settings.confirmedSpeed !== undefined
-          ? state.settings.confirmedSpeed
-          : speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier)
-        : null;
-  const speedDetail = speed
-    ? tierPending || pending
-      ? `${speed} selected for the next turn.`
-      : `Recorded speed: ${speed}.`
-    : '';
+    tier !== undefined && forNextTurn ? speedName(provider, tier) : read || confirmedSelection ? recordedSpeed : null;
+  // Claude can run a turn at Standard while Fast is selected. Only a turn that began after the pick shows that.
+  // Requests at several tiers, or at an unknown one, show nothing.
+  const { answeredTurnStartedAt, confirmedTier, fastPickedAt } = state.settings;
+  const fellBack =
+    tier === 'fast' &&
+    confirmedTier != null &&
+    recordedTier(state.agent, confirmedTier) === 'standard' &&
+    fastPickedAt !== undefined &&
+    turnConfirmsPick(answeredTurnStartedAt, fastPickedAt);
+  const speedDetail = !speed
+    ? ''
+    : fellBack
+      ? 'Fast is selected. The last turn did not run fast.'
+      : forNextTurn
+        ? `${speed} selected for the next turn.`
+        : `Recorded speed: ${speed}.`;
   const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran on' : '';
   return {
     control: 'model',
@@ -4114,10 +4191,14 @@ function liveCard(
   const confirmed = Boolean(
     identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),
   );
+  const tier = selectedTier(state);
   const tierMatches =
-    state.settings.serviceTier === undefined ||
-    canonicalPriceTier(state.settings.confirmedProvider, state.settings.serviceTier) ===
-      canonicalPriceTier(state.settings.confirmedProvider, state.settings.confirmedServiceTier);
+    tier === undefined ||
+    canonicalPriceTier(state.settings.confirmedProvider, tier) ===
+      canonicalPriceTier(
+        state.settings.confirmedProvider,
+        recordedTier(state.agent, state.settings.confirmedServiceTier),
+      );
   const speed =
     confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
   const compactSpeed = speed === 'Standard' ? null : speed;
@@ -4347,10 +4428,11 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   };
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
   const applied = defaultsForModel(state.models, profile.model, state.defaults);
+  const tier = selectedTier(state);
   const speedNote =
-    state.settings.serviceTier === undefined
+    tier === undefined
       ? ''
-      : `${speedName('openai', state.settings.serviceTier)} selected for the next turn.`;
+      : `${speedName(profile.agent === 'codex' ? 'openai' : null, tier)} selected for the next turn.`;
   const noEffortToSet =
     noEffort &&
     !!resolvedChoice(state.models, profile.model, state.defaults) &&

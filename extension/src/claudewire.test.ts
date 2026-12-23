@@ -2488,6 +2488,16 @@ test('the model list arrives in the words the CLI uses for its own models', () =
   assert.match(list.models[0].description, /1M context/);
 });
 
+test('a model carries whether Claude reports it for fast mode', () => {
+  const [fast] = MODEL_ANSWER.models;
+  const { supportsFastMode: _omitted, ...plain } = { ...fast, value: 'sonnet' };
+  const list = readModels({ models: [fast, plain, { ...plain, value: 'haiku', supportsFastMode: false }] }, 1);
+  assert.deepEqual(
+    list?.models.map((model) => model.fastMode),
+    [true, false, false],
+  );
+});
+
 test('an effort level Claude offers carries its name and no sentence of the panel making', () => {
   const list = readModels(MODEL_ANSWER, 1);
   assert.deepEqual(list?.models[0].efforts, [

@@ -251,7 +251,7 @@ A start or stop whose reply is lost returns a transport receipt instead. It hold
 
 `nextAt` shows the next scheduled read or wake. During a facts wait, it shows the next scheduled retry even while a read is pending. During a read with no scheduled retry, it is `null`.
 
-A start refuses a session without a single live child in the window, an archived, dispatched, or blocked session, a session without usable prompt cache information, a five-minute cache, a cache after compaction, a model or effort pick after the last model request, a model without a price, a cold cache, a tick that costs more than it saves, and an `arc.agentIdleMinutes` value shorter than the time the cache stays warm after a request.
+A start refuses a session without a single live child in the window, an archived, dispatched, or blocked session, a session without usable prompt cache information, a five-minute cache, a cache after compaction, a model or effort pick after the last model request, a selected Claude speed that differs from the last turn's speed, a model without a price, a cold cache, a tick that costs more than it saves, and an `arc.agentIdleMinutes` value shorter than the time the cache stays warm after a request.
 
 | Stop reason | Cause |
 | --- | --- |

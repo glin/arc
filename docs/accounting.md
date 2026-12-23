@@ -44,7 +44,7 @@ Context describes one request's retained input, not lifetime token volume. Prese
 
 The recorded context window takes precedence over model metadata. A newer compaction with unknown replacement context removes current context rather than reusing an older level. A later measurement restores it. Next-turn pricing requires a finished successful request or usable replacement context from a newer compaction. Open requests leave later tool input unmeasured. Add only the context-setting request's output when pricing the next request.
 
-An explicit saved service tier replaces the recorded tier for next-turn pricing, including an explicit default. Omission retains the recorded basis. Model and tier selections resolve together before pricing.
+An explicit saved service tier replaces the recorded tier for next-turn pricing, including an explicit default. A [selected Claude speed](cost-figures.md#read-the-next-turn-starting-price) also sets the tier. Omission retains the recorded basis. Model and tier selections resolve together before pricing.
 
 `nextTurnFloor` prices cached and uncached input through the same request bands, route multipliers, tiers, and cache rates as recorded usage. Unknown service-tier pricing removes the estimate. Recorded lifetime takes precedence over the model's fallback. Without either, the prompt box shows the cold estimate and retains a differing warm amount in detail. The panel switches cold 90 seconds before inferred expiry. Request timing establishes no cache identity or guaranteed reuse.
 

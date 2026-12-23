@@ -168,6 +168,7 @@ import {
   NextTurnLine,
   nextTurnStateAt,
   prospectiveNextTurn,
+  selectedTier,
 } from './composerview.ts';
 import { Ask, readModels } from './claudewire.ts';
 import { readModels as readCodexModels } from './codexwire.ts';
@@ -9576,6 +9577,172 @@ test('failed presses and restored selections keep pending speed with prices', ()
     if (selected === 'default') assert.equal(price, standard);
     else assert.notEqual(price, standard);
   }
+});
+
+const CLAUDE_SPEED_MODELS: ModelChoice[] = [
+  ...['default', 'opus'].map((value) => ({
+    value,
+    resolvedModel: 'claude-opus-5-6',
+    label: value,
+    description: '',
+    efforts: [],
+    fastMode: false,
+  })),
+  ...['claude-opus-5', 'claude-opus-4-8'].map((id) => ({
+    value: id,
+    resolvedModel: id,
+    label: id,
+    description: '',
+    efforts: [],
+    fastMode: true,
+  })),
+];
+
+// A Claude session whose last turn ran at `recorded`, with the reader's stored speed.
+function claudeSpeedState(
+  recorded: 'fast' | 'standard' | 'priority',
+  speed: Partial<ComposerState['settings']>,
+  over: ComposerStateInput & { recordedModel?: string } = {},
+): ComposerState {
+  const { recordedModel = 'claude-opus-5', ...rest } = over;
+  const state = composerState({
+    model: '',
+    models: CLAUDE_SPEED_MODELS,
+    nextTurn: { ...FLOOR_BASIS, model: recordedModel, tokens: 100_000, serviceTier: recorded },
+    live: [press({ agent: 'claude' })],
+    ...rest,
+  });
+  state.settings = {
+    ...state.settings,
+    confirmedModel: recordedModel,
+    confirmedProvider: null,
+    confirmedServiceTier: recorded,
+    confirmedSpeed: { fast: 'Fast', standard: 'Standard', priority: null }[recorded],
+    confirmedTier: recorded,
+    answeredTurnStartedAt: AT,
+    ...speed,
+  };
+  return state;
+}
+
+function speedShown(state: ComposerState) {
+  const view = composerView(state, AT)!;
+  const model = view.picks.find((pick) => pick.control === 'model')!;
+  const speed = [
+    'Fast is selected. The last turn did not run fast.',
+    'Fast selected for the next turn.',
+    'Standard selected for the next turn.',
+    'Recorded speed: Fast.',
+    'Recorded speed: Standard.',
+  ].filter((text) => model.detail.includes(text) && model.name.includes(text));
+  const { warm, cold } = view.nextTurn ?? {};
+  return [speed.join(' '), warm?.price ?? null, cold?.price ?? null, view.live[0]?.speed ?? null];
+}
+
+test('a stored Claude speed names and prices the next turn, uncached while it differs from the recorded speed', () => {
+  const before = { fastPickedAt: AT - 1 };
+  const after = { fastPickedAt: AT };
+  const cases: Array<[string, ComposerState, unknown[]]> = [
+    ['no choice', claudeSpeedState('standard', {}), ['Recorded speed: Standard.', '$0.05', '$1.00', null]],
+    ['no choice, ran fast', claudeSpeedState('fast', {}), ['Recorded speed: Fast.', '$0.10', '$2.00', 'Fast']],
+    [
+      'Fast picked after the turn',
+      claudeSpeedState('standard', { fastMode: true, ...after }),
+      ['Fast selected for the next turn.', null, '$2.00', null],
+    ],
+    [
+      'Fast fell back',
+      claudeSpeedState('standard', { fastMode: true, ...before }),
+      ['Fast is selected. The last turn did not run fast.', null, '$2.00', null],
+    ],
+    [
+      'Fast ran',
+      claudeSpeedState('fast', { fastMode: true, ...before }),
+      ['Recorded speed: Fast.', '$0.10', '$2.00', 'Fast'],
+    ],
+    [
+      'Standard picked after a fast turn',
+      claudeSpeedState('fast', { fastMode: false, ...after }),
+      ['Standard selected for the next turn.', null, '$1.00', null],
+    ],
+    [
+      'Standard ran',
+      claudeSpeedState('standard', { fastMode: false, ...before }),
+      ['Recorded speed: Standard.', '$0.05', '$1.00', null],
+    ],
+  ];
+  for (const [name, state, expected] of cases) assert.deepEqual(speedShown(state), expected, name);
+  // An unread speed is no evidence of a fallback.
+  const unread = claudeSpeedState('standard', { fastMode: true, ...before, confirmedSpeed: null, confirmedTier: null });
+  assert.equal(speedShown(unread)[0], 'Fast selected for the next turn.');
+});
+
+test('a Claude API service tier other than fast counts as the selected Standard', () => {
+  const basis = (fastMode?: boolean) => prospectiveNextTurn(claudeSpeedState('priority', { fastMode }));
+  assert.deepEqual(basis(false), basis());
+  assert.deepEqual([basis(true)?.basis.serviceTier, basis(true)?.coldOnly], ['fast', 'speed-change']);
+  const shown = (over: Partial<ComposerState['settings']> = {}) =>
+    speedShown(claudeSpeedState('priority', { fastMode: true, fastPickedAt: AT - 1, ...over }))[0];
+  assert.equal(shown(), 'Fast is selected. The last turn did not run fast.');
+  // Its last request ran at priority, and an earlier one ran fast.
+  assert.equal(shown({ confirmedTier: null }), 'Fast selected for the next turn.');
+  assert.equal(shown({ confirmedTier: null, confirmedSpeed: 'Mixed speeds' }), 'Fast selected for the next turn.');
+});
+
+test('a compaction leaves the selected Claude speed in the price and names no speed change', () => {
+  const state = claudeSpeedState('standard', { fastMode: true });
+  state.nextTurn = { ...state.nextTurn!, serviceTier: null, tier: null, afterCompaction: true };
+  const next = prospectiveNextTurn(state)!;
+  assert.deepEqual([next.basis.serviceTier, next.coldOnly], ['fast', null]);
+});
+
+test('the model of the next turn decides whether a stored Claude Fast applies', () => {
+  const ready = (model: string) => ({ base: { status: 'ready' as const, model, effort: null, reason: '' } });
+  const tier = (settings: Partial<ComposerState['settings']>, over: ComposerStateInput = {}) => {
+    const state = composerState({ model: '', models: CLAUDE_SPEED_MODELS, ...over });
+    return selectedTier({ ...state, settings: { ...state.settings, fastMode: true, ...settings } });
+  };
+  const child = (model: string) => ({ model, attachment: null });
+  assert.equal(tier({ selectedModel: 'claude-opus-5' }), 'fast');
+  assert.equal(tier({ selectedModel: 'opus' }), 'standard', 'Opus 5.6 reports no fast mode');
+  assert.equal(tier({ selectedModel: 'claude-opus-4-8' }), 'standard', 'the API rejects fast requests on Opus 4.8');
+  assert.equal(tier({ selectedModel: 'claude-unlisted' }), 'fast', 'a missing row reads as no support');
+  assert.equal(tier({ selectedModel: 'opus' }, { models: [] }), 'fast', 'an unread model list turned Fast off');
+  assert.equal(tier({ selectedModel: 'claude-opus-4-8' }, { models: [] }), 'standard', 'Opus 4.8 needed a row');
+  // A list saved without fast mode answers says nothing about support.
+  const saved = (resolvedModel: string) => ({
+    models: [{ value: 'opus', resolvedModel, label: 'Opus', description: '', efforts: [] }],
+  });
+  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-5')), 'fast', 'an unanswered row turned Fast off');
+  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-4-8')), 'standard');
+  assert.equal(tier({ childModel: child('claude-opus-5'), selectedModel: 'opus' }), 'fast', 'the child runs the turn');
+  assert.equal(tier({ childModel: child('claude-opus-5-6'), selectedModel: 'claude-opus-5' }), 'standard');
+  const base = ready('claude-opus-5-6');
+  assert.equal(tier({ confirmedModel: 'claude-opus-5' }, { defaults: base }), 'fast', 'the recorded model lost');
+  assert.equal(tier({}, { defaults: ready('claude-opus-5') }), 'fast', 'the applied default lost');
+  assert.equal(tier({}), 'standard', 'the default row did not answer');
+  // The figure and the label follow the same answer.
+  const unsupported = claudeSpeedState('standard', { fastMode: true }, { recordedModel: 'claude-opus-4-8' });
+  assert.equal(speedShown(unsupported)[0], 'Recorded speed: Standard.');
+  assert.equal(prospectiveNextTurn(unsupported)?.coldOnly, null);
+  const unlisted = claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] });
+  assert.equal(composerView(unlisted)!.picks[0].detail, 'Fast selected for the next turn.');
+  assert.equal(composerView(unlisted)!.nextTurn?.cold?.price, '$2.00');
+  // Without a list, no row ties the alias to the recorded model, so the detail names the selected speed.
+  const alias = claudeSpeedState('fast', { fastMode: true, selectedModel: 'opus' }, { models: [] });
+  assert.equal(composerView(alias)!.picks[0].detail, 'Fast selected for the next turn.');
+});
+
+test('a Claude draft names a stored speed and stays silent without one', () => {
+  const profile = draftProfile({ agent: 'claude', model: 'claude-opus-5', effort: '', permissionMode: '' });
+  const detail = (fastMode?: boolean) => {
+    const state = composerState({ models: CLAUDE_SPEED_MODELS, model: 'claude-opus-5', effort: '', profile });
+    state.settings = { ...state.settings, fastMode };
+    return composerView(state)!.picks.find((pick) => pick.control === 'model')!.detail;
+  };
+  assert.doesNotMatch(detail(), /Fast|Standard|speed/);
+  assert.equal(detail(true), 'Fast selected for the next turn.');
+  assert.equal(detail(false), 'Standard selected for the next turn.');
 });
 
 test('pending Bedrock priority never takes the OpenAI Fast alias', () => {
