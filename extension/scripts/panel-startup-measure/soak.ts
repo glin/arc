@@ -334,6 +334,7 @@ export const SNAPSHOT_WORK_PREFIXES = ['projectSpend', 'majorGc', 'discoveryRun'
 
 export const PROJECT_SPEND_COUNTERS = [
   'projectSpendViewRequests',
+  'projectSpendViewDeferred',
   'projectSpendViewBuilds',
   'projectSpendViewRestarts',
   'projectSpendViewCompleted',

@@ -82,6 +82,7 @@ import {
   spendLedgerPieces,
   SpendLedgerDuplicatePath,
   SpendLedgerSaveQueue,
+  SpendCoverage,
   NewSessionSpendSources,
   SessionSpendSourceIndex,
   sessionLifetimeDisplayFiles,
@@ -683,6 +684,61 @@ function lifetimeRecord(file: string, tokens: number, whole = true): SpendFileIn
     complete: whole,
   };
 }
+
+test('coverage retains a checked revision until its replacement publishes', () => {
+  const coverage = new SpendCoverage();
+  const shown = lifetimeRecord('a', 1);
+  const replacement = lifetimeRecord('a', 2);
+  coverage.discover(['a'], 300);
+  coverage.account('a', true);
+  coverage.publish();
+  coverage.set(shown, 100);
+  coverage.set(replacement, 200);
+  Array.from(coverage.prepare([shown], () => false));
+  assert.equal(coverage.oldest(null), 100, 'a newer revision erased the build input check');
+  assert.equal(coverage.get(shown), 100, 'a newer revision erased the build input check');
+  assert.equal(coverage.get(replacement), 200);
+
+  Array.from(coverage.prepare([replacement]));
+  assert.equal(coverage.oldest(null), 200);
+  assert.equal(coverage.get(shown), undefined, 'a current build kept an obsolete revision check');
+});
+
+test('coverage keeps the previous age and checks when the list changes during preparation', () => {
+  const coverage = new SpendCoverage();
+  const shown = lifetimeRecord('a', 1);
+  const added = lifetimeRecord('b', 1);
+  const retired = lifetimeRecord('c', 1);
+  coverage.discover(['a', 'c'], 100);
+  coverage.set(shown, 100);
+  coverage.set(retired, 100);
+  coverage.account('a');
+  coverage.account('c');
+  coverage.publish();
+  Array.from(coverage.prepare([shown, retired]));
+  const previous = coverage.oldest(null);
+  assert.equal(previous, 100);
+
+  coverage.discover(['a', 'b'], 300);
+  coverage.account('b');
+  coverage.publish();
+  coverage.set(shown, 300);
+  coverage.set(added, 200);
+  let visible = true;
+  const preparing = coverage.prepare([shown], () => visible);
+  assert.equal(preparing.next().done, false);
+  assert.equal(preparing.next().done, false);
+  visible = false;
+  Array.from(preparing);
+  assert.equal(coverage.oldest(previous), 100, 'the old list advanced the age for new membership');
+  coverage.account('a');
+  assert.equal(coverage.oldest(previous), 100, 'the old list cleared the pending publication');
+  assert.equal(coverage.get(retired), 100, 'the replaced list pruned retained evidence');
+
+  Array.from(coverage.prepare([shown, added]));
+  assert.equal(coverage.oldest(previous), 200);
+  assert.equal(coverage.get(retired), undefined);
+});
 
 test('held lifetime figures copy the record list, which the ledger edits in place', () => {
   const { read, calculated } = sessionFiguresReader();

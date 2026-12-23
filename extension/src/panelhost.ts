@@ -1097,6 +1097,7 @@ const PATCH_BUDGET_BYTES = 8 * 1024 * 1024;
 // How long a panel action waits for a worker read before it gives up.
 const ACTION_READ_DEADLINE_MS = 5_000;
 const TRANSCRIPT_WAKE_MAX_MS = 1_000;
+const PROJECT_SPEND_VIEW_INTERVAL_MS = 30_000;
 const DERIVED_CACHE_CHECKPOINT_MS = 5 * 60 * 1000;
 const DERIVED_CACHE_LIMITED_CHECKPOINT_MS = 2 * 60 * 1000;
 
@@ -3211,6 +3212,9 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendRebuild: ReturnType<typeof setTimeout> | null = null;
   private projectSpendBuild: Generator<void, ProjectSpendView> | null = null;
   private projectSpendRollingRefresh = false;
+  private projectSpendBuildInterval?: BoundedTrailingScheduler;
+  private projectSpendBuildOwed?: { now: boolean; rollingOnly: boolean };
+  private projectSpendFirstIndexEnd = false;
   private lifetimeFigures = new SessionFiguresCache<SessionPricedFigures, LifetimeFigures, SessionHeldFigures>();
   private discoveredCardFigures?: typeof this.lifetimeFigures;
   private dispatchedCardPrints = new Map<string, string>();
@@ -6972,7 +6976,7 @@ export class PanelProvider implements vscode.Disposable {
     if (this.compressedSnapshotOwed) {
       this.compressedSnapshotOwed = false;
       this.projectSpendRevision++;
-      this.invalidateProjectSpendSnapshot();
+      this.invalidateProjectSpendSnapshot(false, 'data');
     }
     // A snapshot rebuild posts the project spend when it ends.
     const rebuilding = this.projectSpendRebuild || this.projectSpendBuild;
@@ -7177,7 +7181,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     this.projectSpendRevision++;
-    this.invalidateProjectSpendSnapshot();
+    this.invalidateProjectSpendSnapshot(false, 'data');
   }
 
   private async loadCompressedFacts(stores: CompressedStorePaths): Promise<void> {
@@ -17549,6 +17553,7 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendRollingEvaluation = null;
     this.projectSpendTomorrow = null;
     this.projectSpendHydrated = !workspace || !this.projectSpendStorageDir;
+    this.projectSpendFirstIndexEnd = this.projectSpendHydrated;
     this.projectSpendHydrationReady = false;
     this.projectSpendRevision++;
     this.projectSpendQueue = [];
@@ -17645,6 +17650,7 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendVisibleFiles = visible.files;
       this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
       this.projectSpendHydrated = true;
+      this.projectSpendFirstIndexEnd = true;
       // The catalog refresh before this load had no records to test.
       this.noteOutsideSpend();
       this.resumeCompressedAdoptions();
@@ -17751,19 +17757,52 @@ export class PanelProvider implements vscode.Disposable {
     if (this.projectSpendBuild) this.performanceCounters?.endProjectSpendView?.();
     this.projectSpendBuild = null;
     this.projectSpendRollingRefresh = false;
+    this.projectSpendBuildInterval?.cancel();
+    this.projectSpendBuildInterval = undefined;
+    this.projectSpendBuildOwed = undefined;
   }
 
-  // Each slice checks its four-millisecond deadline between steps and advances at most 128 steps.
-  private invalidateProjectSpendSnapshot(rollingOnly = false): void {
+  private invalidateProjectSpendSnapshot(rollingOnly = false, reason: 'now' | 'data' = 'now'): void {
     if (this.disposed || !this.projectSpendWorkspace || !this.projectSpendHydrated) return;
     this.performanceCounters?.recordWork?.('projectSpendViewRequests');
     if (rollingOnly) this.performanceCounters?.recordWork?.('projectSpendViewRollingRequests');
-    if (!rollingOnly) this.projectSpendRollingRefresh = false;
-    if (this.projectSpendRebuild) return;
-    this.projectSpendRollingRefresh = rollingOnly;
+    const now = reason === 'now';
+    const deferred = !now && this.projectSpendBuildInterval?.pending;
+    if (deferred) this.performanceCounters?.recordWork?.('projectSpendViewDeferred');
+    if (this.projectSpendBuild || this.projectSpendRebuild) {
+      if (!rollingOnly && (now || !this.projectSpendBuild)) this.projectSpendRollingRefresh = false;
+      if (!this.projectSpendBuild) return;
+    }
+    const owed = this.projectSpendBuildOwed;
+    this.projectSpendBuildOwed = { now: now || !!owed?.now, rollingOnly: rollingOnly && (owed?.rollingOnly ?? true) };
+    if (this.projectSpendBuild || deferred) return;
+    this.scheduleProjectSpendBuild(100);
+  }
+
+  // Each slice checks its four-millisecond deadline between steps.
+  private scheduleProjectSpendBuild(delay?: number): void {
+    const owed = this.projectSpendBuildOwed;
+    if (!owed) return;
+    this.projectSpendBuildOwed = undefined;
+    this.projectSpendRollingRefresh = owed.rollingOnly;
     const epoch = this.projectSpendEpoch;
     const start = (): void => {
       if (this.disposed || epoch !== this.projectSpendEpoch) return;
+      const interval = (this.projectSpendBuildInterval ??= new BoundedTrailingScheduler(
+        PROJECT_SPEND_VIEW_INTERVAL_MS,
+        PROJECT_SPEND_VIEW_INTERVAL_MS,
+        () => {
+          if (
+            !this.disposed &&
+            epoch === this.projectSpendEpoch &&
+            !this.projectSpendBuild &&
+            !this.projectSpendRebuild
+          )
+            this.scheduleProjectSpendBuild();
+        },
+      ));
+      interval.cancel();
+      interval.offer();
       this.performanceCounters?.beginProjectSpendView?.();
       this.projectSpendRebuild = null;
       const revision = this.projectSpendRevision;
@@ -17808,7 +17847,6 @@ export class PanelProvider implements vscode.Disposable {
           !this.disposed &&
           epoch === this.projectSpendEpoch &&
           this.projectSpendBuild === build &&
-          files === this.projectSpendVisibleFiles &&
           historyDays === readSetting('projectCost.historyDays') &&
           price === publicProjectSpendPrice &&
           pricingUntil === publicPricingValidUntil(at) &&
@@ -17829,12 +17867,13 @@ export class PanelProvider implements vscode.Disposable {
         if (!accepts()) return retry();
         this.performanceCounters?.recordWork?.('projectSpendViewSlices');
         const deadline = performance.now() + 4;
-        for (let work = 0; work < 128; work++) {
+        for (;;) {
           const result = projection.next();
           if (result.done) {
             if (!current) {
               current = result.value;
               const checks = this.spendChecks;
+              const isVisible = () => files === this.projectSpendVisibleFiles;
               projection = (function* () {
                 const next = yield* prepareProjectSpendViewSteps(counted, price, {
                   now: tomorrow.getTime(),
@@ -17842,15 +17881,14 @@ export class PanelProvider implements vscode.Disposable {
                   calendarOnly: true,
                   historyCutoff: projectSpendHistoryCutoff(historyDays, tomorrow.getTime()),
                 });
-                if (checks) yield* checks.prepare(counted);
+                if (checks) yield* checks.prepare(counted, isVisible);
                 return next;
               })();
             } else {
               if (!accepts()) return retry();
               const acceptedAt = Date.now();
               const sameHour = acceptedAt >= now && hour === spendHourStart(acceptedAt);
-              const needsRollingRefresh =
-                !sameHour ||
+              const spendMoved =
                 compressedRevision !== this.compressedFactsRevision ||
                 (usedOpenings && openingsRevision !== this.codexMetas.revision);
               this.projectSpendSnapshot = Object.freeze(current);
@@ -17864,14 +17902,17 @@ export class PanelProvider implements vscode.Disposable {
                 view: Object.freeze(result.value),
               };
               this.performanceCounters?.endProjectSpendView?.();
+              if (!sameHour) this.invalidateProjectSpendSnapshot(true);
+              if (spendMoved) this.invalidateProjectSpendSnapshot(true, 'data');
               this.projectSpendBuild = null;
-              if (needsRollingRefresh) this.invalidateProjectSpendSnapshot(true);
+              const followUp = this.projectSpendBuildOwed;
+              if (followUp) {
+                this.performanceCounters?.recordWork?.('projectSpendViewRestarts');
+                if (followUp.now) this.scheduleProjectSpendBuild(100);
+                else if (!interval.pending) this.scheduleProjectSpendBuild(0);
+              }
               this.performanceCounters?.recordWork?.('projectSpendViewCompleted');
               this.postProjectSpend();
-              if (revision !== this.projectSpendRevision) {
-                this.performanceCounters?.recordWork?.('projectSpendViewRestarts');
-                this.invalidateProjectSpendSnapshot();
-              }
               return;
             }
           }
@@ -17883,10 +17924,9 @@ export class PanelProvider implements vscode.Disposable {
         timedHostStep(this.performanceCounters, 'projectSpendView:slice', slice, 'projectSpendView');
       slice();
     };
-    this.projectSpendRebuild = setTimeout(
-      () => timedHostStep(this.performanceCounters, 'projectSpendView:start', start, 'projectSpendView'),
-      100,
-    );
+    const runStart = () => timedHostStep(this.performanceCounters, 'projectSpendView:start', start, 'projectSpendView');
+    if (delay === undefined) runStart();
+    else this.projectSpendRebuild = setTimeout(runStart, delay);
   }
 
   private postProjectSpend(): void {
@@ -18266,7 +18306,7 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendQueue = this.projectSpendQueue.filter(({ file }) => !outside.has(normalizeSpendFile(file)));
     this.projectSpendQueued = new Set([...this.projectSpendQueued].filter((file) => !outside.has(file)));
     this.projectSpendRevision++;
-    this.invalidateProjectSpendSnapshot();
+    this.invalidateProjectSpendSnapshot(false, 'data');
   }
 
   // Cache catalog work outside selection. Archive membership does not change integrity priority.
@@ -18631,7 +18671,6 @@ export class PanelProvider implements vscode.Disposable {
             saves: this.spendLedgerSaves,
             recordChanged: () => {
               this.projectSpendRevision++;
-              this.invalidateProjectSpendSnapshot();
               this.scheduleProjectSpendSave();
             },
             sourcesChanged: (files) => {
@@ -18685,7 +18724,6 @@ export class PanelProvider implements vscode.Disposable {
     if (result.record !== previous) {
       this.performanceCounters?.recordWork?.('projectSpendIndexChanged');
       this.projectSpendRevision++;
-      this.invalidateProjectSpendSnapshot();
     }
     if (result.stateChanged) {
       this.scheduleProjectSpendSave();
@@ -18735,6 +18773,8 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private finishProjectSpendIndex(): void {
+    const reason = this.projectSpendFirstIndexEnd ? 'now' : 'data';
+    this.projectSpendFirstIndexEnd = false;
     this.claudeCostStateQueue?.reset();
     const pruned = pruneSpendFilesWithResult(
       this.projectSpendFiles,
@@ -18754,12 +18794,12 @@ export class PanelProvider implements vscode.Disposable {
     if (displayMoved) {
       this.projectSpendVisibleFiles = displayFiles;
       this.projectSpendRevision++;
-      this.invalidateProjectSpendSnapshot();
+      this.invalidateProjectSpendSnapshot(false, reason);
       this.scheduleProjectSpendSave();
     }
     if (this.projectSpendIndexing) {
       this.projectSpendIndexing = false;
-      this.invalidateProjectSpendSnapshot();
+      this.invalidateProjectSpendSnapshot(false, reason);
       this.postProjectSpend();
       const railOwed = this.projectSpendRailOwed || displayMoved;
       this.projectSpendRailOwed = false;
@@ -19629,12 +19669,12 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendVisibleFiles = invalidatedVisible;
       this.claudeCostStateQueue?.reset();
       this.projectSpendRevision++;
-      this.invalidateProjectSpendSnapshot();
+      this.invalidateProjectSpendSnapshot(false, 'data');
       this.scheduleProjectSpendSave();
     }
     if (this.sessionSpendSourceIndex.revision !== revision) {
       this.projectSpendRevision++;
-      this.invalidateProjectSpendSnapshot();
+      this.invalidateProjectSpendSnapshot(false, 'data');
       this.postDispatchedCostsIfMoved('spendSources');
     }
   }

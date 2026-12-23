@@ -48202,9 +48202,16 @@ async function outsideSpendFixture(recorded?: 'written' | 'physical') {
     provider.ensureProjectSpendWorkspace();
     provider.hydrateProjectSpend(workspace, provider.refreshGeneration, null);
   };
-  // The seven-day figure that the panel shows once the build that the change started ends.
+  // Read the figure after pending data changes publish.
   const figure = () => {
-    while (provider.projectSpendBuild || provider.projectSpendRebuild) vi.advanceTimersToNextTimer();
+    for (
+      let turn = 0;
+      provider.projectSpendBuild || provider.projectSpendRebuild || provider.projectSpendBuildOwed;
+      turn++
+    ) {
+      assert.ok(turn < 1_000 && vi.getTimerCount() > 0, 'the Project cost build did not finish');
+      vi.advanceTimersToNextTimer();
+    }
     const { dollars, display } = provider.projectSpendPayload().windows[1];
     return [dollars, display];
   };

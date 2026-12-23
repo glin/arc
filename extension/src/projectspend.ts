@@ -5157,9 +5157,6 @@ export class SpendCoverage {
 
   set(record: SpendFileIndex, at: number): void {
     const key = this.key(record);
-    const previous = this.latest.get(record.file);
-    if (previous && !this.displayed.positions.has(previous) && !this.preparing?.positions.has(previous))
-      this.checks.delete(previous);
     this.latest.set(record.file, key);
     this.checks.set(key, at);
     for (const index of [this.displayed, this.preparing]) {
@@ -5190,7 +5187,7 @@ export class SpendCoverage {
     if (!this.pending.size) this.publishedMembership = this.membership;
   }
 
-  *prepare(files: readonly SpendFileIndex[]): Generator<void> {
+  *prepare(files: readonly SpendFileIndex[], isVisible = () => true): Generator<void> {
     const membership = this.publishedMembership;
     const index: typeof this.displayed = { heap: [], positions: new Map() };
     this.preparing = index;
@@ -5198,22 +5195,39 @@ export class SpendCoverage {
       this.update(index, this.key(record), this.get(record) ?? -Infinity);
       yield;
     }
-    const latest = new Set<string>();
-    for (const [file, key] of this.latest) {
-      if (this.members.has(file) || index.positions.has(key)) latest.add(key);
-      else this.latest.delete(file);
-      yield;
-    }
-    for (const key of this.checks.keys()) {
-      if (!index.positions.has(key) && !latest.has(key)) this.checks.delete(key);
-      yield;
+    if (isVisible()) {
+      const retained = new Set<string>();
+      const removedFiles: string[] = [];
+      for (const [file, key] of this.latest) {
+        if (this.members.has(file) || index.positions.has(key)) retained.add(key);
+        else removedFiles.push(file);
+        yield;
+      }
+      const removedChecks: { file: string; key: string }[] = [];
+      for (const key of this.checks.keys()) {
+        if (!index.positions.has(key) && !retained.has(key)) {
+          const [file] = JSON.parse(key) as [string];
+          removedChecks.push({ file, key });
+        }
+        yield;
+      }
+      // Apply removals together. The list or evidence can change between steps.
+      if (isVisible()) {
+        for (const file of removedFiles) {
+          const key = this.latest.get(file);
+          if (key && !this.members.has(file) && !index.positions.has(key)) this.latest.delete(file);
+        }
+        for (const { file, key } of removedChecks) {
+          if (this.latest.get(file) !== key) this.checks.delete(key);
+        }
+        if (!this.pending.size) {
+          this.displayedMembership = membership;
+          if (membership === this.membership) this.needsPublication = false;
+        }
+      }
     }
     this.displayed = index;
     this.preparing = null;
-    if (!this.pending.size) {
-      this.displayedMembership = membership;
-      if (membership === this.membership) this.needsPublication = false;
-    }
   }
 
   oldest(previous: number | null): number | null {

@@ -123,7 +123,7 @@ async function measureBuild() {
     const deadline = started + 4;
     let result;
     buildTimerCalls++;
-    for (let step = 0; step < 128; step++) {
+    for (;;) {
       result = steps.next();
       buildSteps++;
       if (result.done || performance.now() >= deadline) break;

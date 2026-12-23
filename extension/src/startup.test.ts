@@ -247,6 +247,7 @@ import {
   completeProjectSpendDisplayFiles,
   projectSpendDisplayFiles,
   prepareProjectSpendViewSteps,
+  prepareProjectSpendView,
   truncateProjectSpendView,
   projectSpendWindows,
   localDate,
@@ -6829,6 +6830,8 @@ function completeDiscoveryHarness(
     MAX_ORPHAN_TAB_REPAIRS,
     timedHostStep,
     RepositoryCommits,
+    BoundedTrailingScheduler,
+    PROJECT_SPEND_VIEW_INTERVAL_MS: 30_000,
     saveSavedSpendSources,
     savedSpendSourcesOf,
     savedSpendFilesOf,
@@ -7050,6 +7053,7 @@ function completeDiscoveryHarness(
     'claudeOpeningReader',
   );
   names.push(...withCompanionMethods(names).slice(names.length));
+  if (names.includes('invalidateProjectSpendSnapshot')) names.push('scheduleProjectSpendBuild');
   const body = owner.members
     .filter((member) => member.name && names.includes(member.name.getText(file)))
     .map((member) => member.getText(file))
@@ -7124,6 +7128,7 @@ function completeDiscoveryHarness(
       projectSpendEpoch = 0; projectSpendSnapshot = null; projectSpendTomorrow = null;
       projectSpendSnapshotDate = null; projectSpendSnapshotPrice = null;
       projectSpendRebuild = null; projectSpendBuild = null;
+      projectSpendBuildInterval; projectSpendBuildOwed; projectSpendFirstIndexEnd = false;
       invalidateProjectSpendSnapshot() {} cancelProjectSpendRebuild() {}
       unknownProjectSpendSnapshot() { return null; }
       historyStructuralKeys = new Map(); dropped = 0; live = {};
@@ -33502,6 +33507,8 @@ test('source addition backlog retains published age until its accounting reaches
     provider.finishProjectSpendIndex();
     assert.equal(provider.spendCoverageAt, 100, 'completion advanced age before publication');
     await vi.advanceTimersByTimeAsync(500);
+    assert.equal(provider.spendCoverageAt, 100, 'waiting for the next build advanced age');
+    await vi.runAllTimersAsync();
     assert.equal(provider.spendCoverageAt, 200);
     const c = { ...a, file: 'c' };
     provider.spendChecks.discover(['a', 'b', 'c'], 300);
@@ -43108,6 +43115,7 @@ const PROJECT_SPEND_SNAPSHOT_METHODS = [
   'postProjectSpend',
   'unknownProjectSpendSnapshot',
   'invalidateProjectSpendSnapshot',
+  'scheduleProjectSpendBuild',
   'cancelProjectSpendRebuild',
   'displayedProjectSpendFiles',
 ];
@@ -43163,6 +43171,7 @@ function snapshotSpendFile(dollars: number, date = '2026-10-21', requests = 1): 
 }
 
 function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraMethods: string[] = []): any {
+  let sliceClock = 0;
   const provider = paintHarness(
     [...PROJECT_SPEND_SNAPSHOT_METHODS, 'setUsage', 'projectSpendHistoryCutoff', ...extraMethods],
     {
@@ -43173,6 +43182,8 @@ function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraM
       truncateProjectSpendView,
       projectSpendHistoryCutoff,
       publicProjectSpendPrice,
+      // The build reads the slice clock after each step.
+      performance: { now: () => (sliceClock += 1 / 64) },
       ...scope,
     },
   );
@@ -43186,7 +43197,14 @@ function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraM
   return provider;
 }
 
-test('Project cost diagnostics count index slices and completed files separately', async () => {
+async function finishProjectSpendBuild(provider: any): Promise<void> {
+  for (let turn = 0; provider.projectSpendBuild || provider.projectSpendRebuild; turn++) {
+    assert.ok(turn < 1_000 && vi.getTimerCount() > 0, 'the Project cost build did not finish');
+    await vi.advanceTimersToNextTimerAsync();
+  }
+}
+
+test('Project cost builds at the first index end after hydration and defers the next', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));
   let clock = 0;
@@ -43207,6 +43225,8 @@ test('Project cost diagnostics count index slices and completed files separately
           };
         },
         normalizeSpendFile,
+        loadSpendLedger: () => ({ files: [], completeFiles: [] }),
+        pruneSpendFilesWithResult: (files: SpendFileIndex[]) => ({ files, pruned: false }),
         createCodexUsageLineReducer: () => null,
         spendRecordChangesRail: () => false,
         spendRecordHoldsLongLine,
@@ -43217,31 +43237,63 @@ test('Project cost diagnostics count index slices and completed files separately
           },
         },
       },
-      ['indexNextProjectSpendFile', 'scheduleNextProjectSpendFile'],
+      ['hydrateProjectSpend', 'indexNextProjectSpendFile', 'scheduleNextProjectSpendFile', 'finishProjectSpendIndex'],
     );
     provider.performanceCounters = counters;
     provider.projectSpendStorageDir = 'storage';
     provider.projectSpendFiles = [];
-    provider.projectSpendQueue = ['a.jsonl', 'b.jsonl', 'c.jsonl'].map((file) => ({ file, agent: 'codex' }));
+    const files = ['a.jsonl', ...Array.from({ length: 23 }, (_, at) => `session-${at}.jsonl`)];
+    provider.projectSpendQueue = files.map((file) => ({ file, agent: 'codex' }));
     provider.projectSpendQueued = new Set(
       provider.projectSpendQueue.map(({ file }: { file: string }) => normalizeSpendFile(file)),
     );
     provider.scheduleProjectSpendSave = () => {};
-    provider.finishProjectSpendIndex = () => {};
-    provider.projectSpendHydrated = true;
-
+    provider.scheduleProjectSpendMidnight = () => {};
+    provider.scheduleProjectSpendIndex = () => {};
+    provider.postRailIfSpendPendingMoved = () => {};
+    provider.projectSpendHydrated = false;
+    provider.hydrateProjectSpend('project', provider.refreshGeneration, null);
+    vi.advanceTimersByTime(100);
+    assert.equal(counters.snapshot().work.projectSpendViewBuilds, 1);
+    const requests = counters.snapshot().work.projectSpendViewRequests;
+    provider.projectSpendIndexing = true;
     provider.scheduleNextProjectSpendFile();
-    await vi.runAllTimersAsync();
+    while (provider.projectSpendQueue.length) vi.advanceTimersToNextTimer();
+    assert.equal(counters.snapshot().work.projectSpendViewRequests, requests, 'an index slice asked for a build');
+    provider.claudeChildrenDiscovered = true;
+    provider.claudeCostStateQueue = {
+      advance: vi
+        .fn<(_files: unknown, _sources: unknown, effects: { recordChanged(): void }) => boolean>()
+        .mockImplementationOnce((_files, _sources, effects) => {
+          effects.recordChanged();
+          return true;
+        })
+        .mockReturnValue(false),
+      reset() {},
+    };
+    vi.advanceTimersToNextTimer();
+    assert.equal(counters.snapshot().work.projectSpendViewRequests, requests, 'a cost-state slice asked for a build');
+    vi.advanceTimersToNextTimer();
+    const firstIndexEnd = Date.now();
+    await vi.advanceTimersByTimeAsync(500);
+    assert.equal(counters.snapshot().work.projectSpendViewBuilds, 2, 'the first index end waited');
 
     const { work, gauges, largestHostSteps } = counters.snapshot();
-    assert.deepEqual(indexed, ['a.jsonl', 'b.jsonl', 'c.jsonl', 'a.jsonl']);
+    assert.deepEqual(indexed, [...files, 'a.jsonl']);
     assert.deepEqual(
       [work.projectSpendIndexFiles, work.projectSpendIndexChanged, work.projectSpendIndexSlices],
-      [3, 4, 4],
+      [24, 25, 25],
     );
-    assert.equal(work.projectSpendIndexMs, 2400);
+    assert.equal(work.projectSpendIndexMs, 15_000);
     assert.equal(gauges.projectSpendIndexMaxMs, 600);
     assert.ok(largestHostSteps.some(({ name }) => name === 'projectSpendIndex'));
+    provider.projectSpendIndexing = true;
+    provider.finishProjectSpendIndex();
+    assert.equal(provider.projectSpendPayload().indexing, false);
+    await vi.advanceTimersByTimeAsync(firstIndexEnd + 30_099 - Date.now());
+    assert.equal(counters.snapshot().work.projectSpendViewBuilds, 2, 'the second index end started too soon');
+    await vi.runAllTimersAsync();
+    assert.equal(counters.snapshot().work.projectSpendViewBuilds, 3);
   } finally {
     counters.dispose();
     vi.useRealTimers();
@@ -43294,8 +43346,8 @@ test('Project cost diagnostics count requests and time builds that publish', asy
     provider.invalidateProjectSpendSnapshot();
     provider.invalidateProjectSpendSnapshot(true);
     vi.advanceTimersToNextTimer();
-    assert.ok(provider.projectSpendBuild, 'the build published before the revision changed');
-    provider.projectSpendRevision++;
+    assert.ok(provider.projectSpendBuild, 'the build published before the next request');
+    provider.invalidateProjectSpendSnapshot();
     await vi.runAllTimersAsync();
 
     const { work, gauges, largestHostSteps } = counters.snapshot();
@@ -43328,40 +43380,67 @@ test('Project cost diagnostics count requests and time builds that publish', asy
   }
 });
 
-test('Project cost diagnostics count one discarded build when the view retries', async () => {
+test('Project cost discards a build when history changes and refreshes within the build interval', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));
   const counters = new PanelPerformanceCounters(0, 'project-cost', undefined, () => performance.now());
   try {
-    const provider = projectSpendSnapshotHarness();
+    let historyDays = 0;
+    const provider = projectSpendSnapshotHarness({ snapshotHistoryDays: () => historyDays }, [
+      'restartProjectSpendOffer',
+    ]);
+    provider.scheduleProjectSpendMidnight = () => {};
+    provider.scheduleProjectSpendIndex = () => {};
+    provider.projectSpendQueue = [];
+    provider.projectSpendQueued = new Set();
     provider.performanceCounters = counters;
     let started = 0;
     provider.compressedSpendPick = (files: readonly SpendFileIndex[]) => {
       started = performance.now();
       return files;
     };
-    provider.projectSpendFiles = [snapshotSpendFile(5, '2026-10-21', 150)];
+    provider.projectSpendFiles = [snapshotSpendFile(5, '2026-10-21', 700)];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
     provider.invalidateProjectSpendSnapshot();
     vi.advanceTimersToNextTimer();
-    assert.ok(provider.projectSpendBuild, 'the fixture finished before the visible files changed');
+    assert.ok(provider.projectSpendBuild, 'the fixture finished before history changed');
     provider.projectSpendFiles = [snapshotSpendFile(8)];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
+    historyDays = 1;
+    provider.restartProjectSpendOffer();
     vi.advanceTimersToNextTimer();
     const retried = counters.snapshot();
     const retryMs = performance.now() - started;
+    await vi.advanceTimersByTimeAsync(500);
+
+    assert.ok(
+      provider.posts
+        .filter((post: any) => post.type === 'projectSpend')
+        .every((post: any) => [null, 8].includes(post.projectSpend.windows[1].dollars)),
+      'the discarded history setting published a figure',
+    );
+    assert.equal(provider.projectSpendPayload().windows[0].dollars, 8);
     assert.ok(retryMs > 0);
     assert.equal(retried.work.projectSpendViewWallMs, retryMs);
     assert.equal(retried.gauges.projectSpendViewWallMaxMs, retryMs);
     assert.equal(retried.work.projectSpendViewSlices, 1);
-    await vi.runAllTimersAsync();
+    const retriedWork = counters.snapshot().work;
+    assert.equal(retriedWork.projectSpendViewRestarts, 1);
+    assert.equal(retriedWork.projectSpendViewBuilds, retriedWork.projectSpendViewCompleted + 1);
 
-    assert.equal(provider.projectSpendPayload().windows[0].dollars, 8);
+    provider.invalidateProjectSpendSnapshot(false, 'data');
+    historyDays = 2;
+    const post = provider.postProjectSpend;
+    provider.postProjectSpend = () => {};
+    provider.restartProjectSpendOffer();
+    provider.postProjectSpend = post;
+    await vi.advanceTimersByTimeAsync(500);
     const { work, gauges } = counters.snapshot();
-    assert.equal(work.projectSpendViewRestarts, 1);
-    assert.equal(work.projectSpendViewBuilds, work.projectSpendViewCompleted + 1);
+    assert.equal(work.projectSpendViewBuilds, 3, 'the new history setting waited for the build interval');
+    assert.equal(provider.projectSpendRollingEvaluation.historyDays, 2);
+    assert.equal(provider.projectSpendBuildOwed, undefined, 'the history change did not consume the kept request');
 
-    provider.projectSpendFiles = [snapshotSpendFile(8, '2026-10-21', 150)];
+    provider.projectSpendFiles = [snapshotSpendFile(8, '2026-10-21', 700)];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
     provider.invalidateProjectSpendSnapshot();
     vi.advanceTimersToNextTimer();
@@ -43414,7 +43493,7 @@ test('Project cost snapshot reads and repeated selections never advance a pendin
     assert.equal(steps, 0);
     vi.advanceTimersToNextTimer();
     assert.ok(Date.now() - invalidatedAt <= 1000, 'the rebuild did not start within one second');
-    assert.ok(steps > 0 && steps <= 128, 'the first background slice exceeded its explicit work budget');
+    assert.equal(steps, 256, 'the slice did not stop at its four-millisecond deadline');
     const afterSlice = steps;
     for (let repeat = 0; repeat < 3; repeat++) {
       await provider.refresh(true, true, true, true);
@@ -43464,7 +43543,6 @@ test.each(['resumable updates', 'unchanged completed index passes'])(
             offset: updates,
           };
           provider.projectSpendRevision++;
-          provider.invalidateProjectSpendSnapshot();
         } else {
           provider.projectSpendIndexing = true;
           provider.finishProjectSpendIndex();
@@ -43478,9 +43556,9 @@ test.each(['resumable updates', 'unchanged completed index passes'])(
         'continuing progress prevented publication',
       );
       assert.ok(Math.abs(provider.projectSpendPayload().windows[0].dollars - 5) < 1e-9);
-      assert.equal(provider.projectSpendPayload().indexing, true);
+      assert.equal(provider.projectSpendPayload().indexing, activity === 'resumable updates');
       if (activity === 'resumable updates') {
-        assert.ok(provider.projectSpendRebuild, 'the newer revision lost its owed rebuild');
+        assert.equal(provider.projectSpendBuildOwed, undefined, 'resumable progress asked for another build');
       }
       provider.cancelProjectSpendRebuild();
     } finally {
@@ -43489,27 +43567,63 @@ test.each(['resumable updates', 'unchanged completed index passes'])(
   },
 );
 
-test('Project cost snapshot discards a revision invalidated during aggregation', async () => {
+test('Project cost publishes its own list and converges during repeated index ends', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-21T12:00:00'));
   try {
-    const provider = projectSpendSnapshotHarness();
+    const started: number[] = [];
+    const published: number[] = [];
+    const provider = projectSpendSnapshotHarness(
+      {
+        snapshotHistoryDays: () => 0,
+        pruneSpendFilesWithResult: (files: SpendFileIndex[]) => ({ files, pruned: false }),
+      },
+      ['finishProjectSpendIndex'],
+    );
+    provider.postRailIfSpendPendingMoved = () => {};
+    provider.scheduleProjectSpendSave = () => {};
+    provider.compressedSpendPick = (files: readonly SpendFileIndex[]) => {
+      started.push(Date.now());
+      return files;
+    };
+    const recordWork = vi.fn<(name: string) => void>((name) => {
+      if (name === 'projectSpendViewCompleted') published.push(provider.projectSpendSnapshot.windows[0].dollars);
+    });
+    provider.performanceCounters = { recordWork };
     provider.projectSpendFiles = [snapshotSpendFile(5, '2026-10-21', 2000)];
     provider.projectSpendVisibleFiles = provider.projectSpendFiles;
     provider.invalidateProjectSpendSnapshot();
     vi.advanceTimersToNextTimer();
-    provider.projectSpendFiles = [snapshotSpendFile(8)];
-    provider.projectSpendVisibleFiles = provider.projectSpendFiles;
-    provider.projectSpendRevision++;
-    provider.invalidateProjectSpendSnapshot();
+    assert.ok(provider.projectSpendBuild, 'the fixture finished before the first index end');
+    for (let change = 0; change < 20; change++) {
+      const at = started[0] + 3 + change * 3_000;
+      vi.advanceTimersByTime(at - Date.now());
+      provider.projectSpendFiles = [snapshotSpendFile(8 + change)];
+      provider.projectSpendIndexing = true;
+      provider.finishProjectSpendIndex();
+      vi.advanceTimersByTime(500);
+      if (change === 0) {
+        assert.deepEqual(published, [5], 'the build did not publish its original list');
+        assert.equal(provider.projectSpendPayload().indexingStatus, null, 'the waiting request showed Updating');
+      }
+      assert.equal(provider.projectSpendPayload().indexing, false);
+    }
     await vi.runAllTimersAsync();
-    assert.equal(provider.projectSpendPayload().windows[0].dollars, 8);
+    const finalStart = started.at(-1)!;
+    const expected = prepareProjectSpendView(provider.projectSpendFiles, publicProjectSpendPrice, {
+      now: finalStart,
+      quotedAt: finalStart,
+    });
+    assert.deepEqual(provider.projectSpendPayload().windows, expected.windows, 'the final list did not publish');
+    assert.deepEqual(provider.projectSpendPayload().categories, expected.categories);
     assert.ok(
-      provider.posts
-        .filter((post: any) => post.type === 'projectSpend')
-        .every((post: any) => post.projectSpend.windows[0].dollars === 8),
-      'an obsolete amount published before the owed revision',
+      started.slice(1).every((at, i) => at - started[i] >= 30_000),
+      'two builds started within 30 seconds',
     );
+    assert.equal(started.length, 3, 'index ends did not share one trailing build per interval');
+    assert.equal(published.length, started.length, 'a started build failed to publish');
+    assert.deepEqual(recordWork.mock.calls.filter(([name]) => name === 'projectSpendViewDeferred').length, 40);
+    assert.equal(vi.getTimerCount(), 0, 'settled input left another build queued');
   } finally {
     vi.useRealTimers();
   }
@@ -43611,7 +43725,7 @@ test('GPT-6.2 unchanged Project cost snapshots reprice at the Ultrafast boundary
     assert.equal(lifetimePrice(), price());
     assert.equal(metadataPrice(), price());
     provider.invalidateProjectSpendSnapshot();
-    await vi.runAllTimersAsync();
+    await finishProjectSpendBuild(provider);
     assert.ok(Math.abs(provider.projectSpendPayload().windows[1].dollars - 0.6) < 1e-12);
     provider.scheduleProjectSpendMidnight();
     await vi.advanceTimersByTimeAsync(boundary - Date.now());
@@ -43827,7 +43941,7 @@ test('GPT-6.2 colliding source selections reprice Project cost and lifetime figu
       );
       amounts.push(amount);
       provider.invalidateProjectSpendSnapshot();
-      await vi.runAllTimersAsync();
+      await finishProjectSpendBuild(provider);
       amounts.push(provider.projectSpendPayload().windows[0].dollars);
     }
     assert.deepEqual(
@@ -43857,7 +43971,7 @@ test.each([
     provider.postDispatchedCostsIfMoved = dispatched;
     provider.refreshFrom = refresh;
     provider.invalidateProjectSpendSnapshot();
-    await vi.runAllTimersAsync();
+    await finishProjectSpendBuild(provider);
     assert.equal(provider.projectSpendPayload().windows[0].dollars, 5);
     const count = provider.posts.length;
     provider.scheduleProjectSpendMidnight();
@@ -43885,7 +43999,7 @@ test('Project cost snapshot publishes current truncation when midnight arrives l
   try {
     const provider = projectSpendSnapshotHarness({ snapshotHistoryDays: () => 6 }, ['scheduleProjectSpendMidnight']);
     provider.invalidateProjectSpendSnapshot();
-    await vi.runAllTimersAsync();
+    await finishProjectSpendBuild(provider);
     const timer = vi.spyOn(globalThis, 'setTimeout');
     provider.scheduleProjectSpendMidnight();
     const callback = timer.mock.calls.at(-1)![0];
@@ -43919,7 +44033,7 @@ function compressedProjectSpendHarness() {
       pruneSpendFilesWithResult,
       prepareProjectSpendViewSteps: function* (...args: Parameters<typeof prepareProjectSpendViewSteps>) {
         // Leave the build in progress so the next worker message arrives after its inputs were read.
-        for (let step = 0; step < 128; step++) yield;
+        for (let step = 0; step < 512; step++) yield;
         return yield* prepareProjectSpendViewSteps(...args);
       },
     },
@@ -43950,7 +44064,7 @@ function compressedProjectSpendHarness() {
     assert.ok(provider.takeCompressedLoadMessage({ kind: 'compressed-load', entries: [entry] }, true));
   };
   const startBuild = () => {
-    vi.advanceTimersToNextTimer();
+    for (let turn = 0; !provider.projectSpendBuild && turn < 3; turn++) vi.advanceTimersToNextTimer();
     assert.ok(provider.projectSpendBuild, 'the build did not reach a yield');
   };
   const finishBuild = () => {
@@ -44011,7 +44125,7 @@ test('Project cost publishes its first build while compressed startup messages a
     startBuild();
     deliver(snapshotCodexSpend('three.jsonl', 3));
     checkProjectSpendPublication(finishBuild(), ['$5.00', '$5.00', '$5.00'], true);
-    assert.ok(provider.projectSpendRebuild, 'the compressed message lost its follow-up build');
+    assert.ok(provider.projectSpendBuildOwed, 'the compressed message lost its follow-up build');
     startBuild();
     deliver(snapshotCodexSpend('four.jsonl', 4));
     checkProjectSpendPublication(provider.projectSpendPayload(), ['$5.00', '$5.00', '$5.00'], true);
@@ -44033,7 +44147,7 @@ test('Project cost publishes the first new UTC hour build during compressed star
     checkProjectSpendPublication(finishBuild(), ['$6.00', '$6.00', '$6.00'], true);
     provider.scheduleProjectSpendMidnight();
     // The load changes the compressed inputs after the spend build starts at the hour boundary.
-    vi.advanceTimersToNextTimer();
+    vi.advanceTimersByTime(boundary - Date.now());
     assert.equal(Date.now(), boundary);
     checkProjectSpendPublication(provider.posts.at(-1).projectSpend, ['Cost unknown', '$6.00', '$6.00'], true);
     startBuild();
@@ -44074,7 +44188,7 @@ test('Project cost publishes the compressed twin that wins while Codex openings 
       [2, 11, 11],
     );
     assert.deepEqual(published.categories[0].windows, published.windows);
-    assert.ok(provider.projectSpendRebuild, 'the opening revision lost its follow-up build');
+    assert.ok(provider.projectSpendBuildOwed, 'the opening revision lost its follow-up build');
     provider.compressedLoadPending = false;
     checkProjectSpendPublication(finishBuild(), ['$2.00', '$11', '$11'], false);
   } finally {
@@ -44097,7 +44211,7 @@ test('Project cost leaves settled calendar zeros visible during an idle openings
     startBuild();
     provider.codexMetas.revision++;
     checkProjectSpendPublication(finishBuild(), ['$0.00', '$0.00', '$0.00'], false);
-    assert.ok(provider.projectSpendRebuild);
+    assert.ok(provider.projectSpendBuildOwed);
     checkProjectSpendPublication(finishBuild(), ['$0.00', '$0.00', '$0.00'], false);
   } finally {
     vi.useRealTimers();
@@ -44127,6 +44241,7 @@ test('Project cost keeps all three figures in the post after index completion', 
     assert.equal(provider.posts.length, before + 1);
     const posted = provider.posts.at(-1).projectSpend;
     checkProjectSpendPublication(posted, ['$5.00', '$5.00', '$5.00'], true);
+    checkProjectSpendPublication(finishBuild(), ['$8.00', '$8.00', '$8.00'], false);
     checkProjectSpendPublication(finishBuild(), ['$9.00', '$9.00', '$9.00'], false);
   } finally {
     vi.useRealTimers();
@@ -44222,7 +44337,7 @@ test('an idle UTC hour masks expired spend until its replacement publishes', asy
     assert.equal(provider.projectSpendMidnight, nextHour, 'reading the figure rearmed its timer');
     assert.equal(dispatched, 0, 'an hourly wake published dispatched cost');
     assert.ok(provider.posts.every((post: any) => post.type === 'projectSpend'));
-    vi.advanceTimersToNextTimer();
+    vi.advanceTimersByTime(spendHourStart(Date.now()) + SPEND_HOUR_MS - Date.now());
     await vi.advanceTimersByTimeAsync(200);
     assert.equal(provider.posts.at(-1).projectSpend.windows[0].dollars, 0);
   } finally {
@@ -44261,7 +44376,10 @@ test('a rollback before evaluation reuses the settled legacy qualification in th
     unknown();
     assert.equal(provider.projectSpendMidnight, nextHour);
     const posts = provider.posts.length;
-    await vi.advanceTimersToNextTimerAsync();
+    for (let turn = 0; provider.projectSpendMidnight === nextHour; turn++) {
+      assert.ok(turn < 3 && vi.getTimerCount() > 0, 'the hourly refresh did not run');
+      await vi.advanceTimersToNextTimerAsync();
+    }
     assert.equal(provider.posts.length, posts + 1);
     assert.notEqual(provider.projectSpendMidnight, nextHour);
   } finally {
@@ -48062,7 +48180,7 @@ test('GPT-6.2 nested source selections bind quotes across hidden clock crossings
       assert.equal(provider.lifetimeDisplayFiles(), records, 'valid selection lost identity');
       crossing = false;
       provider.invalidateProjectSpendSnapshot();
-      await vi.runAllTimersAsync();
+      await finishProjectSpendBuild(provider);
       const windows: ProjectSpendView['windows'] = provider.projectSpendPayload().windows;
       for (const id of ['sevenDays', 'last24Hours']) {
         const window = windows.find((candidate) => candidate.id === id);
