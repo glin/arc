@@ -727,6 +727,61 @@ test('a highlighted fence keeps selection, comments and block Copy exact', { tim
 
 const COMMENT_TABLE = '| Name | Status |\n| --- | --- |\n| North | Pending |\n| South | Ready |';
 
+test(
+  'a triple-click on an Activity message highlights no newline beside its last block',
+  { timeout: 30_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no browser installed');
+      return;
+    }
+    try {
+      const bodies = {
+        paragraph: 'First paragraph here.\n\nLast **bold** *em* words.',
+        list: 'Intro line here.\n\n- first bullet\n- last **bold** *em* words',
+      };
+      for (const [name, markdown] of Object.entries(bodies)) {
+        const page = await browser.newPage();
+        await page.setViewportSize({ width: 900, height: 900 });
+        await page.setContent(themed(pageHtml()));
+        const payload = renderPayload() as { cards: Record<string, any>[]; comments: unknown[] };
+        payload.cards = payload.cards.slice(0, 1);
+        payload.comments = [];
+        const card = payload.cards[0];
+        card.summaryHtml = '<p>Final.</p>';
+        card.earlierAnswers = [];
+        card.saidMessages = [markdown, 'The next message in the log.'].map((text, index) => ({
+          id: `commentary:1:${index}`,
+          kind: 'commentary',
+          text,
+          summaryHtml: renderRichMarkdown(text),
+          at: NOW - 900_000 + index * 1000,
+          when: '2:20 PM',
+          absolute: 'earlier today',
+        }));
+        setLogMessages(card);
+        await page.evaluate((value) => window.postMessage(value, '*'), payload);
+        await page.locator('.turn .head').first().click();
+        const message = page.locator('.actrow.message:not(.answer) .summary').first();
+        const line = message.locator('p, li').last();
+        await line.waitFor({ state: 'visible' });
+        const lastBlock = () => message.evaluate((node) => node.lastElementChild!.tagName);
+        const before = await lastBlock();
+        await line.click({ position: { x: 8, y: 6 }, clickCount: 3 });
+        await page.locator('.quotebar .quoteact').first().click();
+        await page.locator('.notearea').waitFor({ state: 'visible' });
+        assert.equal(await lastBlock(), before, `${name}: a highlight span took the last block's place`);
+        const painted = await message.locator('.csel').allTextContents();
+        assert.equal(painted.join(''), name === 'list' ? 'last bold em words' : 'Last bold em words.', name);
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 async function openTableResponse(page: Page, markdown: string): Promise<string> {
   await page.setContent(themed(pageHtml()));
   const payload = renderPayload() as { cards: Array<{ key: string; summaryHtml: string }>; comments: unknown[] };

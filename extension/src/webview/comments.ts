@@ -164,17 +164,40 @@ export function outsideCommentMarks(node: Element | null): boolean {
 
 const QUOTE_BLOCKS = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, summary, .row, .prompt';
 
-// Whitespace between the parts of a table, a flex row or a grid counts toward offsets and draws no box.
-// A span around it creates a table box or another item with its own gap, which moves the parts beside it.
+// Whitespace between the parts of a table, a flex row or a grid, or collapsible whitespace beside a block,
+// counts toward offsets and draws no box.
+// A span around it creates a table box or another item with its own gap, or takes the last block's place as
+// the last child, which moves what stands beside it.
 function isUndrawnSpace(node: Text): boolean {
   const parent = node.parentElement;
-  if (!parent || /[^ \t\n\r\f]/.test(node.data)) {
+  const view = node.ownerDocument.defaultView;
+  if (!parent || !view || /[^ \t\n\r\f]/.test(node.data)) {
     return false;
   }
-  return (
-    parent.matches('table, thead, tbody, tfoot, tr, colgroup') ||
-    /(?:flex|grid)$/.test(node.ownerDocument.defaultView?.getComputedStyle(parent).display ?? '')
-  );
+  const style = view.getComputedStyle(parent);
+  if (parent.matches('table, thead, tbody, tfoot, tr, colgroup') || /(?:flex|grid)$/.test(style.display)) {
+    return true;
+  }
+  if (/^(?:pre|break-spaces)/.test(style.whiteSpace)) {
+    return false;
+  }
+  return besideBlock(node, view, 'previousSibling') || besideBlock(node, view, 'nextSibling');
+}
+
+// Look past other whitespace text, and past boxes that are not displayed or are out of the flow, such as a comment mark.
+function besideBlock(node: Text, view: Window & typeof globalThis, side: 'previousSibling' | 'nextSibling'): boolean {
+  for (let next = node[side]; next; next = next[side]) {
+    if (next instanceof view.Text && /[^ \t\n\r\f]/.test(next.data)) {
+      return false;
+    }
+    if (next instanceof view.Element) {
+      const style = view.getComputedStyle(next);
+      if (style.display !== 'none' && style.float === 'none' && !/^(?:absolute|fixed)$/.test(style.position)) {
+        return /^(?:block|flow-root|list-item|table|flex|grid)/.test(style.display);
+      }
+    }
+  }
+  return false;
 }
 
 const FENCE = '```';
