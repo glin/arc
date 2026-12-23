@@ -20,7 +20,7 @@ The 4,000-character limit applies to recall from recorded history. Recovery can 
 
 [`webview/state.ts`](../extension/src/webview/state.ts) joins browser and workspace recovery by immutable attempt identity. Host receipts preserve order and confirmed destinations through stale browser imports.
 
-[`panelhost.ts`](../extension/src/panelhost.ts) imports submitted text before replacing a tab. Failed storage retains incoming and previous tabs and publishes retained text. Recovery never dispatches work.
+[`panelhost.ts`](../extension/src/panelhost.ts) imports submitted text from a restored tab before adopting or replacing it. When the restored tab takes over from a working tab, Arc also imports submitted text from the working tab before closing it. If that save fails, Arc keeps both tabs open and publishes the retained text. Repair of a retained tab or a lost page cannot read text that only the old page holds. Recovery never dispatches work.
 
 ## Text editing
 

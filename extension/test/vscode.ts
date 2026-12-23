@@ -15,6 +15,9 @@ export const Uri = {
 export const ColorThemeKind = { Light: 1, HighContrastLight: 4 };
 export const FileType = { Directory: 2 };
 export const ViewColumn = { Active: 1 };
+export class TabInputWebview {
+  constructor(readonly viewType: string) {}
+}
 export class Range {
   readonly stub = true;
 }

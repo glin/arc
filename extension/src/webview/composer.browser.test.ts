@@ -9,6 +9,7 @@ import { revisionOf } from '../transcript.ts';
 import { composerRuntimeBySession } from '../turncard.ts';
 import { codexContextRecords } from '../turnfixtures.ts';
 import { tempDir } from '../temproot.ts';
+import { ARC_IDENTITY } from '../identity.ts';
 import * as vscode from 'vscode';
 import type { Locator, Page } from 'playwright-core';
 import { browserOrNone, pauseClock, SETTLED } from '../../test/browser.ts';
@@ -7177,12 +7178,13 @@ test.for([false, true])(
       revision: 1,
       text: ` ${index}\n` + 'x'.repeat(19_994) + '\n  ',
     }));
-    let stored: unknown = { submittedPrompts: failed ? [] : attempts };
+    const state = { submittedPrompts: failed ? [] : attempts };
+    const stored = new Map<string, unknown>([[ARC_IDENTITY.panelStateKey, state]]);
     const memento = {
-      get: () => structuredClone(stored),
-      update: async (_key: string, value: unknown) => {
+      get: (key: string) => structuredClone(stored.get(key)),
+      update: async (key: string, value: unknown) => {
         if (failed) throw new Error('full');
-        stored = structuredClone(value);
+        stored.set(key, structuredClone(value));
       },
     } as unknown as vscode.Memento;
     const owner = new PanelProvider('', {} as vscode.Uri, memento);
@@ -7213,7 +7215,7 @@ test.for([false, true])(
           message.type === 'importPromptRecovery' ? provider.onMessage(message, host) : undefined,
         );
         const initial = failed ? (index ? attempts.slice(1) : attempts.slice(0, 1)) : attempts;
-        const html = recoveryPage({ submittedPrompts: initial }, failed ? {} : stored).replace(
+        const html = recoveryPage({ submittedPrompts: initial }, failed ? {} : state).replace(
           'postMessage: (m) => window.__posted.push(m),',
           'postMessage: (m) => { window.__posted.push(m); window.__host(m); },',
         );
@@ -7257,7 +7259,9 @@ test.for([false, true])(
           0,
         );
       }
-      if (!failed) assert.deepEqual((stored as any).submittedPrompts, attempts);
+      if (!failed) {
+        assert.deepEqual((stored.get(ARC_IDENTITY.panelStateKey) as typeof state).submittedPrompts, attempts);
+      }
     } finally {
       owner.dispose();
       listener.mockRestore();

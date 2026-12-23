@@ -77,6 +77,7 @@ import * as crypto from 'node:crypto';
 import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
 import { createPanelVisibility } from './panelvisibility';
+import { decideOrphanTab, MAX_ORPHAN_TAB_REPAIRS } from './orphantab';
 import { StoppedTurnStore } from './stoppedturns';
 import { liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
 import { runningSessionsSince } from './composerview';
@@ -5898,6 +5899,7 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
 }
 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
+      arcTabs() { return []; }
       publishCachedLinks() { return null; }
       updateProjectSpendIntegrity() {}
       publishProjectSpendCoverage() {}
@@ -5955,6 +5957,7 @@ function guardedHarness<T extends object>(provider: T): T {
     discoveryRunTimer: undefined,
     discoveryTimeYield: undefined,
     railPaintArrived: false,
+    orphanTabRepairs: 0,
   })) {
     if (!(name in provider)) Reflect.set(provider, name, value);
   }
@@ -5993,6 +5996,8 @@ function guardedHarness<T extends object>(provider: T): T {
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
+  if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
+  if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
@@ -6209,6 +6214,8 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     'arcHome',
     'path',
     'readRolloutStat',
+    'decideOrphanTab',
+    'MAX_ORPHAN_TAB_REPAIRS',
     compiled,
   )(
     module,
@@ -6232,6 +6239,8 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     arcHome,
     path,
     readRolloutStat,
+    decideOrphanTab,
+    MAX_ORPHAN_TAB_REPAIRS,
   );
   const provider = guardedHarness(new module.exports.Harness());
   if (registerRefreshHandler) {
@@ -6320,6 +6329,8 @@ function completeDiscoveryHarness(
   assert.ok(owner);
   scope = {
     CommitRepositories,
+    decideOrphanTab,
+    MAX_ORPHAN_TAB_REPAIRS,
     timedHostStep,
     RepositoryCommits,
     saveSavedSpendSources,

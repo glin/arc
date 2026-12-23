@@ -2616,7 +2616,7 @@ import { usageAccountKey, type UsageAccount } from './usageaccount.ts';
 import { ClaudeProfileReader, gateUsageOnClaudeTier, type ClaudeProfileFiles } from './claudeprofile.ts';
 import { missingSetupValues } from './domain/session-setups.ts';
 import { ProjectSetupStore, SetupProjects, normalizeProjectPath, projectSetupKey } from './projectsetups.ts';
-import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity.ts';
+import { ARC_IDENTITY, MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity.ts';
 import {
   afterChunkReadPrelude,
   claudeDispatchTranscript,
@@ -3856,6 +3856,7 @@ import { SessionReadObservations } from './sessionwrites.ts';
 import { endKeepaliveOnReaderInput } from './keepalive.ts';
 import { AGENT_SOURCE_LIMITS, AgentReadSources } from './sessionreads.ts';
 import { createReadState } from './webview/read-state.ts';
+import { ORPHAN_TAB_GRACE_MS } from './orphantab.ts';
 let previousArcHome: string | undefined;
 beforeAll(async () => {
   previousArcHome = process.env.ARC_HOME;
@@ -42074,8 +42075,23 @@ test('a recovered browser resumes bounded health requests on its existing panel 
 });
 
 // A real provider with one Arc tab in a fake editor. The clock moves only with `pulse`.
-function lostPageFixture() {
-  vi.useFakeTimers({ toFake: ['Date'], now: 1_790_000_000_000 });
+function lostPageFixture(open = true) {
+  if (open) vi.useFakeTimers({ toFake: ['Date'], now: 1_790_000_000_000 });
+  else {
+    vi.useFakeTimers({
+      now: 1_790_000_000_000,
+      toFake: [
+        'Date',
+        'performance',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'setImmediate',
+        'clearImmediate',
+      ],
+    });
+  }
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
     .mockImplementation(() => {});
@@ -42167,7 +42183,7 @@ function lostPageFixture() {
   });
   vi.spyOn(provider.progressiveWorker, 'stop').mockImplementation(() => background.push('worker'));
   owner.setWindowStateHandler((state) => states.push(state));
-  owner.openInEditor(3);
+  if (open) owner.openInEditor(3);
   const hostOf = (index: number) =>
     provider.hosts.find((host: { webview: unknown }) => host.webview === opened[index].panel.webview);
   let sequence = 0;
@@ -42190,6 +42206,7 @@ function lostPageFixture() {
     states,
     background,
     notices,
+    tab,
     hostOf,
     pulse,
     answer,
@@ -42197,8 +42214,8 @@ function lostPageFixture() {
     refuse: (count: number) => (refusals = count),
     posts: (next: typeof post) => (post = next),
     // A tab that the editor restores.
-    restored: () => {
-      const panel = tab({});
+    restored: (options = {}) => {
+      const panel = tab(options);
       opened.push({ panel, show: null });
       return panel;
     },
@@ -42211,6 +42228,494 @@ function lostPageFixture() {
         .map((line) => JSON.parse(line)),
   };
 }
+
+function orphanTabFixture() {
+  const f = lostPageFixture(false);
+  const editorWindow = vscode.window as unknown as Record<string, unknown>;
+  const commands = vscode.commands as unknown as Record<string, unknown>;
+  type TestTab = { input: vscode.TabInputWebview; isActive: boolean };
+  type TabChange = { opened: TestTab[]; changed: TestTab[]; closed: TestTab[] };
+  const group = { viewColumn: 3, isActive: true, tabs: [] as TestTab[] };
+  const old = { input: new vscode.TabInputWebview('mainThreadWebview-arc.panel'), isActive: true };
+  group.tabs.push(old);
+  const listeners = new Set<(event: TabChange) => void>();
+  const roundTrip = vi.fn<() => Promise<string[]>>(async () => []);
+  commands.getCommands = roundTrip;
+  const close = vi.fn<(tab: TestTab, preserveFocus: boolean) => Promise<boolean>>(async (tab) => {
+    for (const group of tabGroups.all) group.tabs = group.tabs.filter((candidate) => candidate !== tab);
+    return true;
+  });
+  const tabGroups = {
+    all: [group],
+    onDidChangeTabs: (listener: (event: TabChange) => void) => {
+      listeners.add(listener);
+      return { dispose: () => void listeners.delete(listener) };
+    },
+    close,
+  };
+  editorWindow.tabGroups = tabGroups;
+  onTestFinished(() => {
+    delete editorWindow.tabGroups;
+    delete commands.getCommands;
+  });
+  return {
+    ...f,
+    group,
+    old,
+    tabGroups,
+    close,
+    roundTrip,
+    listeners,
+    changed: (change: Partial<TabChange>) => {
+      for (const listener of listeners) listener({ opened: [], changed: [], closed: [], ...change });
+    },
+  };
+}
+
+test('an active Arc tab left by the extension host gets a working panel', async () => {
+  const f = orphanTabFixture();
+  assert.equal(f.owner.healthCounts().retainedTabs, 1);
+  assert.equal(f.provider.editorPanel, null);
+  const newTab = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+  const currentOld = { ...f.old, isActive: false };
+  const adopt = f.owner.adoptPanel.bind(f.owner);
+  vi.spyOn(f.owner, 'adoptPanel').mockImplementation((...args) => {
+    void adopt(...args);
+    f.group.tabs = [newTab, currentOld];
+  });
+  const heldAtClose: unknown[] = [];
+  f.close.mockImplementation(async (tab) => {
+    heldAtClose.push(f.provider.editorPanel);
+    f.group.tabs = f.group.tabs.filter((candidate) => candidate !== tab);
+    return true;
+  });
+  f.provider.pageReplacedAt = Date.now();
+  f.owner.startOrphanTabRepair();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+  f.changed({ changed: [f.old] });
+  assert.equal(f.provider.editorPanel, null);
+  await vi.advanceTimersByTimeAsync(1);
+  assert.ok(f.provider.editorPanel, 'Arc still holds no panel after the grace period and round trip');
+  assert.equal(f.provider.editorPanel, f.opened[0].panel);
+  assert.equal(f.owner.healthCounts().attached, 1);
+  assert.equal(f.owner.healthCounts().retainedTabs, 1);
+  assert.deepEqual(f.opened[0].show, { viewColumn: 3, preserveFocus: true });
+  assert.equal(f.opened[0].panel.revealed, 0);
+  assert.equal(f.roundTrip.mock.calls.length, 1);
+  assert.deepEqual(f.adopted, ['tab-orphaned']);
+  assert.deepEqual(heldAtClose, [f.opened[0].panel]);
+  assert.equal(f.close.mock.calls[0][0], currentOld);
+  assert.equal(f.close.mock.calls[0][1], true);
+  assert.equal(f.group.tabs[0], newTab);
+  assert.equal(f.events().filter((line) => line.event === 'tabOrphaned').length, 1);
+  await f.ready(f.hostOf(0));
+  assert.equal(f.owner.healthCounts().ready, 1);
+});
+
+test('a hidden orphan tab waits until it is shown', async () => {
+  const f = orphanTabFixture();
+  f.old.isActive = false;
+  f.owner.startOrphanTabRepair();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.equal(f.opened.length, 0, 'a hidden orphan tab was replaced');
+  f.old.isActive = true;
+  f.changed({ changed: [f.old] });
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.equal(f.opened.length, 1);
+  assert.equal(f.close.mock.calls[0][0], f.old);
+});
+
+test('an orphan tab still gets repaired when its grace timer fires early', async () => {
+  const f = orphanTabFixture();
+  f.owner.startOrphanTabRepair();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+  vi.spyOn(globalThis.performance, 'now').mockReturnValueOnce(ORPHAN_TAB_GRACE_MS - 0.25);
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(f.opened.length, 0, 'Arc replaced the tab before its grace period ended');
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(f.opened.length, 1, 'the early callback left the Arc tab without a panel');
+});
+
+test('two visible orphan tabs leave the tab in the other group open', async () => {
+  const f = orphanTabFixture();
+  f.group.isActive = false;
+  const active = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+  f.tabGroups.all.push({ viewColumn: 4, isActive: true, tabs: [active] });
+  f.owner.startOrphanTabRepair();
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.deepEqual(f.opened[0].show, { viewColumn: 4, preserveFocus: true });
+  assert.deepEqual(f.close.mock.calls, [[active, true]]);
+  assert.equal(f.group.tabs[0], f.old);
+  f.old.isActive = false;
+  f.changed({ changed: [f.old] });
+  f.old.isActive = true;
+  f.changed({ changed: [f.old] });
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  assert.equal(f.opened.length, 1);
+  assert.equal(f.close.mock.calls.length, 1);
+});
+
+test('orphan repair replaces at most three distinct tabs in an activation', async () => {
+  const f = orphanTabFixture();
+  f.owner.startOrphanTabRepair();
+  for (let i = 0; i < 4; i++) {
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.opened.length, Math.min(i + 1, 3), 'Arc repaired a fourth orphan tab');
+    if (i === 3) break;
+    f.opened[i].panel.dispose();
+    const next = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+    f.group.tabs = [next];
+    f.changed({ opened: [next] });
+  }
+  assert.equal(f.close.mock.calls.length, 3);
+});
+
+test.each(['before grace ends', 'during the round trip'])(
+  'an orphan tab stays when the serializer arrives %s',
+  async (when) => {
+    const f = orphanTabFixture();
+    let answer!: (commands: string[]) => void;
+    let promptsSaved!: () => void;
+    f.roundTrip.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    f.provider.importPromptRecovery = () => new Promise<void>((resolve) => (promptsSaved = resolve));
+    const restored = f.tab(
+      { retainContextWhenHidden: true, enableFindWidget: true },
+      f.group.viewColumn - 1,
+    ) as unknown as vscode.WebviewPanel;
+    f.owner.startOrphanTabRepair();
+    if (when === 'during the round trip') {
+      await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+      assert.equal(f.roundTrip.mock.calls.length, 1);
+    }
+    const reviving = f.owner.revivePanel(restored, { submittedPrompts: [] });
+    assert.equal(f.provider.editorPanel, null);
+    answer([]);
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.opened.length, 0, 'Arc replaced a tab while the serializer was saving its prompts');
+    assert.equal(f.roundTrip.mock.calls.length, when === 'during the round trip' ? 1 : 0);
+    assert.equal(f.close.mock.calls.length, 0);
+    promptsSaved();
+    await reviving;
+    assert.equal(f.provider.editorPanel, restored);
+    assert.deepEqual(f.adopted, ['serializer']);
+  },
+);
+
+test.each(['restore fails', 'restored tab closes', 'restore fails during the round trip'])(
+  'a visible orphan tab gets a full grace period after the %s',
+  async (ending) => {
+    const f = orphanTabFixture();
+    const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true });
+    let promptsSaved!: () => void;
+    f.provider.importPromptRecovery = () => new Promise<void>((resolve) => (promptsSaved = resolve));
+    let answer: ((commands: string[]) => void) | undefined;
+    if (ending === 'restore fails during the round trip') {
+      f.roundTrip.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    }
+    f.owner.startOrphanTabRepair();
+    await vi.advanceTimersByTimeAsync(answer ? ORPHAN_TAB_GRACE_MS : ORPHAN_TAB_GRACE_MS / 2);
+    const reviving = f.owner.revivePanel(restored as unknown as vscode.WebviewPanel, { submittedPrompts: [] });
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS / 4);
+    if (ending.startsWith('restore fails')) {
+      const adopt = vi.spyOn(f.owner, 'adoptPanel').mockImplementationOnce(() => {
+        throw new Error('restore failed');
+      });
+      promptsSaved();
+      await assert.rejects(reviving, /restore failed/);
+      adopt.mockRestore();
+    } else {
+      restored.dispose();
+    }
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+    answer?.([]);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(f.opened.length, 0, 'Arc replaced the tab before a fresh grace period ended');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(f.opened.length, 1, 'the visible Arc tab got no check after the restore ended');
+    assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+    if (ending === 'restored tab closes') {
+      promptsSaved();
+      await reviving;
+      assert.deepEqual(f.adopted, ['tab-orphaned']);
+    }
+  },
+);
+
+test.each(['panel creation fails', 'the round trip rejects'])(
+  'an orphan tab retries on activation when %s',
+  async (failure) => {
+    const f = orphanTabFixture();
+    if (failure === 'panel creation fails') f.refuse(1);
+    else f.roundTrip.mockRejectedValueOnce(new Error('editor connection closed'));
+    f.owner.startOrphanTabRepair();
+    await vi.advanceTimersByTimeAsync(2 * ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.provider.editorPanel, null, 'Arc retried the repair without a tab activation');
+    assert.equal(f.close.mock.calls.length, 0);
+    f.old.isActive = false;
+    f.changed({ changed: [f.old] });
+    f.old.isActive = true;
+    f.changed({ changed: [f.old] });
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.opened.length, 1);
+    assert.equal(f.close.mock.calls[0][0], f.old);
+  },
+);
+
+test.each(['returns false', 'rejects'])(
+  'the orphan repair keeps its new panel if closing the old tab %s',
+  async (result) => {
+    const f = orphanTabFixture();
+    if (result === 'returns false') f.close.mockResolvedValueOnce(false);
+    else f.close.mockRejectedValueOnce(new Error('tab moved'));
+    f.owner.startOrphanTabRepair();
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.provider.editorPanel, f.opened[0].panel);
+    assert.equal(f.close.mock.calls.length, 1);
+    f.opened[0].panel.dispose();
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+    assert.equal(f.opened.length, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(f.opened.length, 2);
+    assert.deepEqual(f.close.mock.calls, [
+      [f.old, true],
+      [f.old, true],
+    ]);
+  },
+);
+
+test.each(
+  [
+    'disposes Arc',
+    'opens Arc',
+    'closes the tab',
+    'moves the tab',
+    'hides the tab',
+    'closes the tab after another appears',
+    'changes tab and input without a tab event',
+  ].flatMap((change) => [
+    [change, 'grace period'],
+    [change, 'round trip'],
+  ]),
+)('orphan repair reconsiders its target when the reader %s during the %s', async (change, phase) => {
+  const f = orphanTabFixture();
+  let answer!: (commands: string[]) => void;
+  if (phase === 'round trip') f.roundTrip.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const timers = vi.getTimerCount();
+  f.owner.startOrphanTabRepair();
+  if (phase === 'round trip') {
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+    assert.equal(f.roundTrip.mock.calls.length, 1);
+  }
+  let next: typeof f.old | undefined;
+  if (change === 'disposes Arc') {
+    f.owner.dispose();
+    assert.equal(f.listeners.size, 0);
+    assert.ok(vi.getTimerCount() <= timers, 'disposal left the grace timer running');
+  } else if (change === 'opens Arc') {
+    f.owner.openInEditor();
+  } else if (change === 'closes the tab') {
+    f.group.tabs = [];
+    f.changed({ closed: [f.old] });
+  } else if (change === 'moves the tab') {
+    f.group.tabs = [];
+    f.tabGroups.all.push({ viewColumn: 2, isActive: false, tabs: [f.old] });
+    f.changed({ changed: [f.old] });
+    next = f.old;
+  } else if (change === 'closes the tab after another appears') {
+    next = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+    f.tabGroups.all.push({ viewColumn: 2, isActive: false, tabs: [next] });
+    f.changed({ opened: [next] });
+    f.group.tabs = [];
+    f.changed({ closed: [f.old] });
+  } else if (change === 'changes tab and input without a tab event') {
+    next = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+    f.group.tabs = [next];
+    if (phase === 'grace period') await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  } else {
+    f.old.isActive = false;
+    f.changed({ changed: [f.old] });
+  }
+  if (phase === 'round trip') answer([]);
+  await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+  assert.equal(f.opened.length, change === 'opens Arc' ? 1 : 0);
+  assert.equal(f.close.mock.calls.length, 0);
+  await vi.advanceTimersByTimeAsync(1);
+  if (next) {
+    assert.equal(f.opened.length, 1, 'the visible Arc tab got no new grace period');
+    assert.deepEqual(f.opened[0].show, {
+      viewColumn: change === 'changes tab and input without a tab event' ? 3 : 2,
+      preserveFocus: true,
+    });
+    assert.deepEqual(f.close.mock.calls, [[next, true]]);
+  } else {
+    assert.equal(f.opened.length, change === 'opens Arc' ? 1 : 0);
+    assert.equal(f.close.mock.calls.length, 0);
+  }
+});
+
+test.each(['tab event first', 'panel disposal first'])(
+  'closing a working Arc tab starts orphan repair with %s',
+  async (order) => {
+    const f = orphanTabFixture();
+    const active = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
+    f.old.isActive = false;
+    f.group.tabs.push(active);
+    f.owner.openInEditor(3);
+    f.owner.startOrphanTabRepair();
+    const scan = vi.spyOn(f.provider, 'arcTabs');
+    const showOldTab = () => {
+      f.group.tabs = [f.old];
+      f.old.isActive = true;
+      f.changed({ changed: [f.old], closed: [active] });
+    };
+    if (order === 'tab event first') {
+      showOldTab();
+      assert.equal(scan.mock.calls.length, 0, 'Arc scanned the editor tabs while it held a panel');
+    }
+    f.opened[0].panel.dispose();
+    if (order === 'panel disposal first') showOldTab();
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS - 1);
+    assert.equal(f.opened.length, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(f.opened.length, 2, 'closing the working tab left the visible Arc tab without a panel');
+    assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+  },
+);
+
+test.each(['still capturing', 'attached after a capture failure'])(
+  'a serializer tab blocks orphan repair while %s after the held panel closes',
+  async (phase) => {
+    const f = orphanTabFixture();
+    f.owner.openInEditor(3);
+    let finishCapture!: () => void;
+    f.provider.capturePanelRecovery = () =>
+      new Promise<void>((resolve, reject) => {
+        finishCapture = resolve;
+        if (phase === 'attached after a capture failure') reject(new Error('storage full'));
+      });
+    const restored = f.tab({ retainContextWhenHidden: true, enableFindWidget: true }, f.group.viewColumn - 1);
+    await f.owner.revivePanel(restored as unknown as vscode.WebviewPanel);
+    await vi.advanceTimersByTimeAsync(0);
+    f.owner.startOrphanTabRepair();
+    f.opened[0].panel.dispose();
+    assert.equal(f.provider.editorPanel, null);
+    assert.equal(f.owner.healthCounts().attached, phase === 'still capturing' ? 0 : 1);
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS + 1);
+    assert.equal(f.opened.length, 1, 'Arc replaced a tab while a serializer tab was still protected');
+    assert.equal(f.close.mock.calls.length, 0);
+    if (phase === 'still capturing') {
+      finishCapture();
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(f.provider.editorPanel, restored);
+      assert.deepEqual(f.adopted, ['created', 'serializer']);
+      assert.equal(f.owner.healthCounts().attached, 1);
+    }
+  },
+);
+
+test.each([
+  'repair',
+  'command with a hidden retained tab',
+  'command without a retained tab',
+  'command, close and repair',
+  'restore',
+  'restore with the current origin',
+  'restore with stale options',
+  'invalid repair',
+  'missing repair',
+  'repair with a failed write',
+])('the page and question recovery use the right origin on %s', async (route) => {
+  for (const [key, value] of Object.entries({ PANEL_DEV_SERVER_URL: null, PANEL_CSS: '', PANEL_JS: '' })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    onTestFinished(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  const f = orphanTabFixture();
+  const key = STORED_STATE_KEYS.recoveryOrigin;
+  const saved = new Map<string, unknown>();
+  const memento = {
+    get: vi.fn<(key: string) => unknown>((key) => saved.get(key)),
+    update: vi.fn<(key: string, value: unknown) => Promise<void>>(async (key, value) => void saved.set(key, value)),
+  };
+  const previous = new PanelProvider('', {} as vscode.Uri, memento as unknown as vscode.Memento);
+  onTestFinished(() => previous.dispose());
+  previous.recoveryOrigin = 'a'.repeat(32);
+  Object.assign(previous, {
+    attach() {},
+    importPromptRecovery: async () => {},
+  });
+  const options = { retainContextWhenHidden: true, enableFindWidget: true };
+  if (route === 'restore') {
+    const reviving = previous.revivePanel(f.tab(options) as unknown as vscode.WebviewPanel, {
+      recoveryOrigin: 'c'.repeat(32),
+      submittedPrompts: [],
+    });
+    assert.equal(saved.get(key), 'c'.repeat(32), 'Arc did not save the restored origin before importing prompts');
+    await reviving;
+  } else {
+    void previous.adoptPanel(f.tab(options) as unknown as vscode.WebviewPanel, 'created');
+  }
+  assert.equal(saved.get(key), previous.recoveryOrigin);
+  if (route === 'invalid repair') saved.set(key, 'invalid');
+  if (route === 'missing repair') saved.delete(key);
+  if (route === 'repair with a failed write') memento.update.mockRejectedValueOnce(new Error('storage full'));
+  const original = f.owner.recoveryOrigin;
+  const originChanged = vi.fn<(origin: string) => void>();
+  f.owner.onRecoveryOrigin = originChanged;
+  f.provider.memento = memento;
+  memento.get.mockClear();
+  delete f.provider.shell;
+
+  let expected = original;
+  if (route.startsWith('command')) {
+    if (route === 'command without a retained tab') {
+      f.group.tabs = [];
+    } else {
+      expected = previous.recoveryOrigin;
+      f.old.isActive = false;
+    }
+    f.owner.openInEditor();
+    if (route === 'command, close and repair') {
+      f.owner.startOrphanTabRepair();
+      f.old.isActive = true;
+      f.opened[0].panel.dispose();
+      await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+      assert.equal(f.opened.length, 2);
+      assert.deepEqual(f.adopted, ['created', 'tab-orphaned']);
+      assert.deepEqual(f.close.mock.calls, [[f.old, true]]);
+    }
+  } else if (route.startsWith('restore')) {
+    expected = route === 'restore with the current origin' ? original : 'b'.repeat(32);
+    const restored = route === 'restore with stale options' ? f.tab({}) : f.restored(options);
+    await f.owner.revivePanel(restored as unknown as vscode.WebviewPanel, { recoveryOrigin: expected });
+  } else {
+    if (route.startsWith('repair')) expected = previous.recoveryOrigin;
+    f.owner.startOrphanTabRepair();
+    await vi.advanceTimersByTimeAsync(ORPHAN_TAB_GRACE_MS);
+  }
+  assert.equal(f.opened.length, route === 'command, close and repair' ? 2 : 1);
+  for (const { panel } of f.opened) {
+    assert.ok(
+      panel.webview.html.includes(`"recoveryOrigin":"${expected}"`),
+      'the page received the wrong recovery origin',
+    );
+  }
+  const originChanges = expected === original ? [] : [[expected]];
+  assert.deepEqual(
+    originChanged.mock.calls,
+    originChanges,
+    'Arc changed the recovery store for an origin already in use',
+  );
+  if (route !== 'repair with a failed write') assert.equal(saved.get(key), expected);
+  const reads = route.startsWith('restore') || route === 'command without a retained tab' ? 0 : f.opened.length;
+  assert.deepEqual(
+    memento.get.mock.calls,
+    Array.from({ length: reads }, () => [key]),
+  );
+});
 
 test('a visible page that stops answering is replaced in its column with its session and draft, and its tab asks for no focus', async () => {
   const f = lostPageFixture();
@@ -42408,7 +42913,7 @@ test('a restored tab takes the place of a lost page at once', async () => {
   await f.pulse(7);
   const restored = f.restored();
   f.background.length = 0;
-  f.owner.adoptPanel(restored as any, 'serializer');
+  void f.owner.adoptPanel(restored as any, 'serializer');
   assert.equal(f.opened[0].panel.disposed, true);
   assert.equal(f.provider.editorPanel, restored);
   assert.deepEqual(f.provider.hosts, [f.hostOf(1)]);
@@ -42433,7 +42938,7 @@ test.each([
   await f.ready(f.hostOf(0));
   await f.pulse(6);
   const restored = f.restored();
-  f.owner.adoptPanel(restored as any, 'serializer');
+  void f.owner.adoptPanel(restored as any, 'serializer');
   if (change.during === 'a hidden loss') f.opened[0].panel.show(false);
   await f.pulse();
   assert.equal(f.lost(), 1);
@@ -42462,7 +42967,7 @@ test('a restored tab that closes during its wait leaves the Arc tab in place', a
   f.provider.capturePanelRecovery = () => waited;
   await f.ready(f.hostOf(0));
   const restored = f.restored();
-  f.owner.adoptPanel(restored as any, 'serializer');
+  void f.owner.adoptPanel(restored as any, 'serializer');
   restored.dispose();
   answer();
   await waited;
@@ -42483,7 +42988,7 @@ test.each(['a replacement hides before it is ready', 'a lost tab that stayed hid
     if (path === 'a hidden restored tab is ready') {
       const restored = f.restored();
       restored.visible = false;
-      f.owner.adoptPanel(restored as any, 'serializer');
+      void f.owner.adoptPanel(restored as any, 'serializer');
       assert.deepEqual(f.background, []);
       await f.ready(f.hostOf(1));
     } else f.opened.at(-1)!.panel.show(false);
@@ -43045,7 +43550,10 @@ test('host health distinguishes retained tabs from actual provider attachments a
     'healthCounts():',
     'function healthCounts():',
   );
-  const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const input = statementFrom(panelHostSource, panelHostSource.indexOf('function arcTabInput('));
+  const compiled = ts.transpileModule(`${input}\n${source}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
   class WebviewTab {
     constructor(readonly viewType: string) {}
   }
@@ -43089,6 +43597,7 @@ test('provider registration routes retained-tab counts and build identity into d
   const directory = tempDir('host-health-registration');
   let health!: HostHealth;
   let attached = 0;
+  const registration: string[] = [];
   class RegisteredProvider {
     constructor(...args: any[]) {
       health = args[12];
@@ -43097,6 +43606,9 @@ test('provider registration routes retained-tab counts and build identity into d
       return { attached, ready: attached, retainedTabs: 2, panels: [] };
     }
     healthPulse() {}
+    startOrphanTabRepair() {
+      registration.push('repair');
+    }
   }
   const scope = {
     performance,
@@ -43119,7 +43631,12 @@ test('provider registration routes retained-tab counts and build identity into d
     commandRegistrar: () => () => ({}),
     vscode: {
       workspace: { workspaceFolders: [], registerTextDocumentContentProvider() {} },
-      window: { createOutputChannel: () => ({ appendLine() {} }), registerWebviewPanelSerializer() {} },
+      window: {
+        createOutputChannel: () => ({ appendLine() {} }),
+        registerWebviewPanelSerializer() {
+          registration.push('serializer');
+        },
+      },
       commands: { registerCommand() {} },
       ViewColumn: { Beside: 2 },
     },
@@ -43131,6 +43648,7 @@ test('provider registration routes retained-tab counts and build identity into d
       directory,
       { root: directory },
     );
+    assert.deepEqual(registration, ['serializer', 'repair']);
     health.sample();
     await health.written();
     let record = JSON.parse(fs.readFileSync(health.file, 'utf8'));
@@ -44614,7 +45132,9 @@ test('serializer recovery imports durably before stale-option disposal and remai
             if (failure) throw new Error('full');
           },
         },
-        adoptPanel: () => events.push('adopt'),
+        adoptPanel: () => {
+          events.push('adopt');
+        },
         openInEditor: () => events.push('replace'),
         health,
       });
@@ -45910,12 +46430,12 @@ test.each([false, true])(
       text: ` ${index}\n` + 'x'.repeat(19_994) + '\n  ',
     }));
     assert.ok(attempts.every((attempt) => attempt.text.length === 20_000));
-    let stored: unknown = normalizePanelState({});
+    const stored = new Map<string, unknown>([[ARC_IDENTITY.panelStateKey, normalizePanelState({})]]);
     const memento = {
-      get: () => structuredClone(stored),
-      update: async (_key: string, value: unknown) => {
+      get: (key: string) => structuredClone(stored.get(key)),
+      update: async (key: string, value: unknown) => {
         if (failed) throw new Error('full');
-        stored = structuredClone(value);
+        stored.set(key, structuredClone(value));
       },
     } as unknown as vscode.Memento;
     const owner = new PanelProvider('', {} as vscode.Uri, memento);

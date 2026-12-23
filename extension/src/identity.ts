@@ -9,6 +9,7 @@ export const MEASUREMENT_ENVIRONMENT = {
 
 // Workspace and global saved-state keys. Changing a key stops reading values stored under the old spelling.
 export const STORED_STATE_KEYS = {
+  recoveryOrigin: 'arc.recoveryOrigin',
   responseRates: 'arc.responseRates.v1',
   usage: 'arc.usage',
   usageResetAt: 'arc.usageResetAt',

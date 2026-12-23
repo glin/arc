@@ -56,6 +56,7 @@ import {
   type PageHeap,
   type PageSilence,
 } from './pagehealth';
+import { decideOrphanTab, findArcTab, MAX_ORPHAN_TAB_REPAIRS, type ArcTab, type OrphanTabCheck } from './orphantab';
 import { createPanelVisibility } from './panelvisibility';
 import { SESSION_UNREAD_CALLER_UNAVAILABLE, type SessionUnreadSnapshot, type WindowState } from './sessionrequests';
 import {
@@ -1545,15 +1546,36 @@ const STATE_KEY = ARC_IDENTITY.panelStateKey;
 // Delay before an unsent prompt is saved to workspace storage.
 const DRAFT_SAVE_MS = 1000;
 const PANEL_TITLE = ARC_IDENTITY.productName;
+// Enable the editor's find widget through PANEL_OPTIONS. Session filters and transcript search do not search the displayed text.
 const PANEL_OPTIONS = {
   retainContextWhenHidden: true,
   enableFindWidget: true,
 } satisfies vscode.WebviewPanelOptions;
 
-// Identify a newly created tab, a restored tab, a replacement for a restored tab
-// with stale panel options, or a replacement for a tab whose page was lost.
-// Startup diagnostics retain this origin.
-type PanelOrigin = 'created' | 'serializer' | 'serializer-replaced' | 'page-lost';
+// Startup diagnostics distinguish command-opened tabs and serializer restores.
+// Replacements identify stale serializer options, a lost page, or a retained tab without a panel.
+type PanelOrigin = 'created' | 'serializer' | 'serializer-replaced' | 'page-lost' | 'tab-orphaned';
+
+function createEditorPanel(show: Parameters<typeof vscode.window.createWebviewPanel>[2]): vscode.WebviewPanel {
+  return vscode.window.createWebviewPanel(PANEL_TYPE, PANEL_TITLE, show, PANEL_OPTIONS);
+}
+
+function arcTabInput(tab: vscode.Tab): vscode.TabInputWebview | undefined {
+  const input = tab.input;
+  if (
+    input instanceof vscode.TabInputWebview &&
+    (input.viewType === PANEL_TYPE || input.viewType === `mainThreadWebview-${PANEL_TYPE}`)
+  ) {
+    return input;
+  }
+  return undefined;
+}
+
+interface PendingOrphanTab {
+  check: OrphanTabCheck<vscode.Tab>;
+  timer?: ReturnType<typeof setTimeout>;
+  replacing?: boolean;
+}
 
 interface PanelHealth {
   id: number;
@@ -1922,6 +1944,11 @@ export class PanelProvider implements vscode.Disposable {
   } | null = null;
   // The editor tab that the open command reveals on subsequent presses.
   private editorPanel: vscode.WebviewPanel | null = null;
+  private orphanTabListener?: vscode.Disposable;
+  private pendingOrphanTab?: PendingOrphanTab;
+  private visibleArcTabs: ArcTab<vscode.Tab>[] = [];
+  private orphanTabRepairs = 0;
+  private revivingPanels?: Map<vscode.WebviewPanel, vscode.Disposable>;
   private readonly editorIconPaths: { light: vscode.Uri; dark: vscode.Uri };
   // The tab's adoption origin. Revealing the tab preserves this value.
   private editorPanelOrigin: PanelOrigin | null = null;
@@ -4815,6 +4842,11 @@ export class PanelProvider implements vscode.Disposable {
     this.childSources = undefined;
     this.rowSenders = undefined;
     if (this.disposed) return;
+    this.orphanTabListener?.dispose();
+    this.orphanTabListener = undefined;
+    this.cancelOrphanTabCheck();
+    for (const listener of this.revivingPanels?.values() ?? []) listener.dispose();
+    this.revivingPanels?.clear();
     if (this.coldPassPaintWait) clearTimeout(this.coldPassPaintWait);
     this.coldPassPaintWait = null;
     this.readerPages = undefined;
@@ -5528,6 +5560,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // Reveal the existing editor tab, or create and adopt one when none is held.
   openInEditor(column: vscode.ViewColumn = vscode.ViewColumn.Active, origin: PanelOrigin = 'created'): void {
+    this.cancelOrphanTabCheck();
     if (this.editorPanel) {
       // Log the revealed panel's original adoption source. This call does not adopt a panel.
       this.diagnostics.log('panelRevealed', { origin: this.editorPanelOrigin });
@@ -5535,14 +5568,10 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     // A restored tab can arrive after this call creates a panel. adoptPanel handles the competing tabs.
-    const panel = vscode.window.createWebviewPanel(
-      // Enable the editor's find widget through PANEL_OPTIONS. Session filters and transcript search do not search the displayed text.
-      PANEL_TYPE,
-      PANEL_TITLE,
-      column,
-      PANEL_OPTIONS,
-    );
-    this.adoptPanel(panel, origin);
+    if (origin === 'created' && this.arcTabs().length) {
+      this.applyRecoveryOrigin(this.memento?.get(STORED_STATE_KEYS.recoveryOrigin));
+    }
+    void this.adoptPanel(createEditorPanel(column), origin);
   }
 
   showProjectSpend(): void {
@@ -5756,33 +5785,44 @@ export class PanelProvider implements vscode.Disposable {
   // Restore tabs whose saved options match PANEL_OPTIONS. Replace other tabs to apply the current options.
   // Retain submitted prompts in workspace storage before disposing the restored browser.
   async revivePanel(panel: vscode.WebviewPanel, state?: unknown): Promise<void> {
-    const restored = state && typeof state === 'object' && 'recoveryOrigin' in state ? state.recoveryOrigin : null;
-    if (typeof restored === 'string' && /^[a-f0-9]{32}$/.test(restored)) {
-      this.recoveryOrigin = restored;
-      this.onRecoveryOrigin?.(restored);
-    }
-    // Separates the editor's call to restore a tab from the panel's opening, which can wait for saved prompts.
-    this.startupHistory?.stage('panelRevived');
-    const request = this.health?.begin('serializer');
+    const reviving = (this.revivingPanels ??= new Map());
+    const finish = () => {
+      const listener = reviving.get(panel);
+      if (!listener) return;
+      reviving.delete(panel);
+      listener.dispose();
+      if (!reviving.size) this.checkForOrphanTab();
+    };
+    reviving.set(panel, panel.onDidDispose(finish));
+    this.cancelOrphanTabCheck();
+    let adoption: void | Promise<void> = undefined;
+    let request: ReturnType<HostHealth['begin']> | undefined;
     let outcome: 'returned' | 'failed' = 'returned';
     try {
+      const restored = state && typeof state === 'object' && 'recoveryOrigin' in state ? state.recoveryOrigin : null;
+      if (this.applyRecoveryOrigin(restored)) void this.saveRecoveryOrigin();
+      // Separates the editor's call to restore a tab from the panel's opening, which can wait for saved prompts.
+      this.startupHistory?.stage('panelRevived');
+      request = this.health?.begin('serializer');
       if (state && typeof state === 'object' && 'submittedPrompts' in state) {
         try {
           await this.importPromptRecovery(state.submittedPrompts);
         } catch {
           outcome = 'failed';
+          if (!reviving.has(panel)) return;
           void vscode.window.showInformationMessage(
             'Arc: the prompts kept in this tab could not be saved. Keep this tab open and copy them before closing it.',
           );
-          this.adoptPanel(panel, 'serializer');
+          adoption = this.adoptPanel(panel, 'serializer');
           return;
         }
       }
+      if (!reviving.has(panel)) return;
       const matches = (Object.keys(PANEL_OPTIONS) as (keyof typeof PANEL_OPTIONS)[]).every(
         (key) => panel.options[key] === PANEL_OPTIONS[key],
       );
       if (matches) {
-        this.adoptPanel(panel, 'serializer');
+        adoption = this.adoptPanel(panel, 'serializer');
         return;
       }
       const column = panel.viewColumn ?? vscode.ViewColumn.Active;
@@ -5793,12 +5833,31 @@ export class PanelProvider implements vscode.Disposable {
       outcome = 'failed';
       throw error;
     } finally {
+      if (adoption) void adoption.then(finish, finish);
+      else finish();
       if (request) this.health?.settle(request, outcome);
     }
   }
 
+  private applyRecoveryOrigin(origin: unknown): boolean {
+    if (typeof origin !== 'string' || !/^[a-f0-9]{32}$/.test(origin)) return false;
+    if (this.recoveryOrigin !== origin) {
+      this.recoveryOrigin = origin;
+      this.onRecoveryOrigin?.(origin);
+    }
+    return true;
+  }
+
+  private async saveRecoveryOrigin(): Promise<void> {
+    try {
+      await this.memento?.update(STORED_STATE_KEYS.recoveryOrigin, this.recoveryOrigin);
+    } catch {
+      // The current panel keeps its recovery origin if workspace storage fails.
+    }
+  }
+
   // Adopt a created or restored editor tab and log its source for startup diagnostics.
-  adoptPanel(panel: vscode.WebviewPanel, origin: PanelOrigin): void {
+  adoptPanel(panel: vscode.WebviewPanel, origin: PanelOrigin): void | Promise<void> {
     panel.iconPath = this.editorIconPaths;
     if (this.editorPanel && this.editorPanel !== panel) {
       const previous = this.editorPanel;
@@ -5812,31 +5871,27 @@ export class PanelProvider implements vscode.Disposable {
         }
         let closed = false;
         const closing = panel.onDidDispose(() => (closed = true));
-        // Settles the arriving tab when it closed during the wait, or when the tab that it waited for is lost or no longer
-        // the Arc tab.
-        const overtaken = () => {
+        const settle = (captured: boolean): void | Promise<void> => {
           closing.dispose();
-          if (closed) return true;
-          if (this.editorPanel === previous && !this.healthPanels?.get(previousHost)?.lost) return false;
-          this.adoptPanel(panel, origin);
-          return true;
-        };
-        void this.capturePanelRecovery(previousHost)
-          .then(() => {
-            if (overtaken()) return;
+          if (closed || this.disposed) return;
+          if (this.editorPanel !== previous || this.healthPanels?.get(previousHost)?.lost) {
+            return this.adoptPanel(panel, origin);
+          }
+          if (captured) {
             previous.dispose();
             if (this.editorPanel === previous) this.editorPanel = null;
-            this.adoptPanel(panel, origin);
-          })
-          .catch(() => {
-            if (overtaken()) return;
-            this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
-            panel.reveal();
-            void vscode.window.showInformationMessage(
-              'Arc: the recent prompts could not be saved. Keep this tab open and copy them before closing it.',
-            );
-          });
-        return;
+            return this.adoptPanel(panel, origin);
+          }
+          this.attach(panelHost(panel, () => this.onUsagePanelFocus?.()));
+          panel.reveal();
+          void vscode.window.showInformationMessage(
+            'Arc: the recent prompts could not be saved. Keep this tab open and copy them before closing it.',
+          );
+        };
+        return this.capturePanelRecovery(previousHost).then(
+          () => settle(true),
+          () => settle(false),
+        );
       }
     }
     this.diagnostics.log('panelAdopted', { origin });
@@ -5846,6 +5901,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.editorPanel = panel;
     this.editorPanelOrigin = origin;
+    void this.saveRecoveryOrigin();
     // Clear the editor-tab reference only when the disposed panel still owns it.
     panel.onDidDispose(() => {
       if (this.editorPanel === panel) {
@@ -6069,6 +6125,139 @@ export class PanelProvider implements vscode.Disposable {
     return panel;
   }
 
+  startOrphanTabRepair(): void {
+    this.orphanTabListener = vscode.window.tabGroups?.onDidChangeTabs?.(() => {
+      if (this.orphanTabBlocked()) return;
+      const tabs = this.arcTabs();
+      const shown = tabs.filter((tab) => tab.visible);
+      const becameVisible = shown.some((tab) => !findArcTab(this.visibleArcTabs, tab));
+      this.visibleArcTabs = shown;
+      const pending = this.pendingOrphanTab;
+      if (pending) {
+        if (this.orphanTabDecision(tabs, pending.check).action === 'nothing') {
+          this.cancelOrphanTabCheck();
+          this.checkForOrphanTab(tabs);
+        }
+        return;
+      }
+      if (becameVisible) this.checkForOrphanTab(tabs);
+    });
+    this.checkForOrphanTab();
+  }
+
+  private arcTabs(): ArcTab<vscode.Tab>[] {
+    return (vscode.window.tabGroups?.all ?? []).flatMap((group) =>
+      group.tabs.flatMap((tab) => {
+        const input = arcTabInput(tab);
+        return input
+          ? [{ tab, input, column: group.viewColumn, visible: tab.isActive, activeGroup: group.isActive }]
+          : [];
+      }),
+    );
+  }
+
+  private holdsPanel(): boolean {
+    return !!this.editorPanel || this.hosts.length > 0;
+  }
+
+  private orphanTabBlocked(): boolean {
+    return (
+      this.disposed ||
+      this.holdsPanel() ||
+      !!this.revivingPanels?.size ||
+      this.orphanTabRepairs >= MAX_ORPHAN_TAB_REPAIRS
+    );
+  }
+
+  private orphanTabDecision(tabs: ArcTab<vscode.Tab>[], waiting?: OrphanTabCheck<vscode.Tab>) {
+    return decideOrphanTab({
+      tabs,
+      heldPanel: this.disposed || this.holdsPanel(),
+      serializerPending: !!this.revivingPanels?.size,
+      repairs: this.orphanTabRepairs,
+      now: globalThis.performance.now(),
+      waiting,
+    });
+  }
+
+  private checkForOrphanTab(tabs?: ArcTab<vscode.Tab>[]): void {
+    if (this.pendingOrphanTab || this.orphanTabBlocked()) return;
+    tabs ??= this.arcTabs();
+    this.visibleArcTabs = tabs.filter((tab) => tab.visible);
+    const decision = this.orphanTabDecision(tabs);
+    if (decision.action !== 'wait') return;
+    const pending: PendingOrphanTab = { check: decision.check };
+    this.pendingOrphanTab = pending;
+    this.armOrphanTabTimer(pending);
+  }
+
+  private armOrphanTabTimer(pending: PendingOrphanTab): void {
+    pending.timer = setTimeout(
+      () => {
+        pending.timer = undefined;
+        void this.repairOrphanTab(pending);
+      },
+      Math.ceil(pending.check.dueAt - globalThis.performance.now()),
+    );
+  }
+
+  private cancelOrphanTabCheck(): void {
+    const pending = this.pendingOrphanTab;
+    if (!pending || pending.replacing) return;
+    if (pending.timer !== undefined) clearTimeout(pending.timer);
+    this.pendingOrphanTab = undefined;
+  }
+
+  private async repairOrphanTab(pending: PendingOrphanTab): Promise<void> {
+    const before = this.orphanTabDecision(this.arcTabs(), pending.check);
+    if (before.action === 'wait') {
+      this.armOrphanTabTimer(pending);
+      return;
+    }
+    let recheck = before.action === 'nothing';
+    try {
+      if (recheck) return;
+      try {
+        // The reply shares the editor connection with any serializer request the editor already sent.
+        await vscode.commands.getCommands(true);
+      } catch {
+        return;
+      }
+      if (this.pendingOrphanTab !== pending) return;
+      const decision = this.orphanTabDecision(this.arcTabs(), pending.check);
+      if (decision.action !== 'replace') {
+        recheck = true;
+        return;
+      }
+      const { target } = decision.check;
+      pending.replacing = true;
+      let panel: vscode.WebviewPanel;
+      try {
+        panel = createEditorPanel({ viewColumn: target.column, preserveFocus: true });
+      } catch {
+        return;
+      }
+      this.applyRecoveryOrigin(this.memento?.get(STORED_STATE_KEYS.recoveryOrigin));
+      void this.adoptPanel(panel, 'tab-orphaned');
+      this.orphanTabRepairs++;
+      recheck = true;
+      this.health?.event('tabOrphaned');
+      // Find the original input in the current tab model after adoption.
+      const old = findArcTab(this.arcTabs(), target);
+      if (!old) return;
+      try {
+        await vscode.window.tabGroups.close(old.tab, true);
+      } catch {
+        // Keep the new panel if the editor refuses to close the old tab.
+      }
+    } finally {
+      if (this.pendingOrphanTab === pending) {
+        this.pendingOrphanTab = undefined;
+        if (recheck) this.checkForOrphanTab();
+      }
+    }
+  }
+
   healthCounts(): {
     attached: number;
     ready: number;
@@ -6078,13 +6267,7 @@ export class PanelProvider implements vscode.Disposable {
   } {
     let retainedTabs: number | null = null;
     try {
-      retainedTabs = vscode.window.tabGroups.all
-        .flatMap((group) => group.tabs)
-        .filter(
-          (tab) =>
-            tab.input instanceof vscode.TabInputWebview &&
-            (tab.input.viewType === PANEL_TYPE || tab.input.viewType === `mainThreadWebview-${PANEL_TYPE}`),
-        ).length;
+      retainedTabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter(arcTabInput).length;
     } catch {
       /* Tab ownership remains unavailable in hosts without this API. */
     }
@@ -6152,12 +6335,7 @@ export class PanelProvider implements vscode.Disposable {
     if (this.disposed || !lost || lost.webview !== host.webview) return;
     let panel: vscode.WebviewPanel;
     try {
-      panel = vscode.window.createWebviewPanel(
-        PANEL_TYPE,
-        PANEL_TITLE,
-        { viewColumn: lost.viewColumn ?? vscode.ViewColumn.Active, preserveFocus: true },
-        PANEL_OPTIONS,
-      );
+      panel = createEditorPanel({ viewColumn: lost.viewColumn ?? vscode.ViewColumn.Active, preserveFocus: true });
     } catch {
       // The editor refused the new tab at once. The old tab stays, and the next pulse tries again while the tab is visible.
       // A failure after this call returns raises no error here.
@@ -6178,7 +6356,7 @@ export class PanelProvider implements vscode.Disposable {
     const health = this.healthPanel(host);
     if (health.lost) this.pageReplacedAt = Date.now();
     this.editorPanel = null;
-    this.adoptPanel(panel, origin);
+    void this.adoptPanel(panel, origin);
     const next = this.hosts.find((open) => open.webview === panel.webview);
     const session = this.hostSessions.get(host);
     const previous = this.hostPreviousSessions.get(host);
@@ -6374,6 +6552,7 @@ export class PanelProvider implements vscode.Disposable {
           this.metadataRecoveryQueue = [];
           this.progressiveWorker.stop('panel-close');
         }
+        this.checkForOrphanTab();
       }),
     );
     host.webview.html = this.shell(host.webview);
@@ -24574,6 +24753,7 @@ export function registerPanel(
         },
       }),
     );
+    provider.startOrphanTabRepair();
   } catch (error) {
     // The editor disposes subscriptions only after activation returns.
     for (const subscription of subscriptions.reverse()) {

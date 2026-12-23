@@ -271,6 +271,7 @@ const HEALTH_EVENTS = [
   'ack',
   'postFailed',
   'pageLost',
+  'tabOrphaned',
   'begin',
   'settled',
   'clean',
