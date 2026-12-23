@@ -13,6 +13,7 @@
 --vscode-testing-iconPassed:#73c991;--vscode-testing-iconFailed:#f14c4c;--vscode-errorForeground:#f85149;--vscode-editorWarning-foreground:#cca700;
 --vscode-progressBar-background:#0078d4;
 --vscode-gitDecoration-addedResourceForeground:#81b88b;--vscode-gitDecoration-modifiedResourceForeground:#e2c08d;--vscode-gitDecoration-deletedResourceForeground:#c74e39;
+--vscode-debugTokenExpression-name:#c586c0;--vscode-debugTokenExpression-string:#ce9178;--vscode-debugTokenExpression-boolean:#4e94ce;--vscode-debugTokenExpression-number:#b5cea8;
 --vscode-settings-headerForeground:#ffffff;--vscode-editorHoverWidget-background:#202020;--vscode-editorHoverWidget-border:#454545;
 --vscode-editor-selectionBackground:#264f78;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#cca700;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#ea5c0055;
@@ -38,6 +39,7 @@ body[data-theme="onedark"]{background:var(--vscode-editor-background);color:var(
 --vscode-testing-iconPassed:#73c991;--vscode-testing-iconFailed:#f14c4c;--vscode-errorForeground:#f85149;--vscode-editorWarning-foreground:#cca700;
 --vscode-progressBar-background:#0078d4;
 --vscode-gitDecoration-addedResourceForeground:#81b88b;--vscode-gitDecoration-modifiedResourceForeground:#e2c08d;--vscode-gitDecoration-deletedResourceForeground:#c74e39;
+--vscode-debugTokenExpression-name:#c586c0;--vscode-debugTokenExpression-string:#ce9178;--vscode-debugTokenExpression-boolean:#4e94ce;--vscode-debugTokenExpression-number:#b5cea8;
 --vscode-settings-headerForeground:#ffffff;--vscode-editorHoverWidget-background:#202020;--vscode-editorHoverWidget-border:#454545;
 --vscode-editor-selectionBackground:#264f78;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#cca700;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#ea5c0055;
@@ -60,6 +62,7 @@ body[data-theme="dark"]{background:var(--vscode-editor-background);color:var(--v
 --vscode-testing-iconPassed:#73c991;--vscode-testing-iconFailed:#f14c4c;--vscode-errorForeground:#f85149;--vscode-editorWarning-foreground:#bf8803;
 --vscode-progressBar-background:#005fb8;
 --vscode-gitDecoration-addedResourceForeground:#587c0c;--vscode-gitDecoration-modifiedResourceForeground:#895503;--vscode-gitDecoration-deletedResourceForeground:#ad0707;
+--vscode-debugTokenExpression-name:#9b46b0;--vscode-debugTokenExpression-string:#a31515;--vscode-debugTokenExpression-boolean:#0000ff;--vscode-debugTokenExpression-number:#098658;
 --vscode-settings-headerForeground:#1f1f1f;--vscode-editorHoverWidget-background:#f8f8f8;--vscode-editorHoverWidget-border:#e5e5e5;
 --vscode-editor-selectionBackground:#add6ff;--vscode-editor-findMatchHighlightBackground:#ea5c0055;
 --vscode-charts-yellow:#bf8803;--vscode-charts-blue:#0063d3;--vscode-charts-orange:#ea5c0055;
