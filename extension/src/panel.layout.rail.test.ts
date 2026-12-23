@@ -182,7 +182,7 @@ test('the new-session menu stays reachable at wide and narrow widths', { timeout
     t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
     return;
   }
-  const shortcut = process.platform === 'darwin' ? 'Command+N' : 'Ctrl+N';
+  const shortcut = process.platform === 'darwin' ? '\u2318N' : 'Ctrl+N';
   const primaryName = `New session with the current setup (${shortcut})`;
   try {
     const page = await browser.newPage();

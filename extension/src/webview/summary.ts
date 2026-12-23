@@ -1,3 +1,4 @@
+import { opensBeside } from '../domain/keys.ts';
 import type { PanelToHost } from './protocol.ts';
 import { isLocalLinkPath, webLinkUrl, linkBrowserKind, type LinkDestination } from '../domain/link-path.ts';
 import { parseSessionLink, sessionLinkContext } from '../domain/session-link.ts';
@@ -183,7 +184,7 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
       options.post({
         type: 'openImage',
         path: image.dataset.image || '',
-        beside: event.ctrlKey || event.metaKey,
+        beside: opensBeside(event),
       });
       return;
     }
@@ -201,10 +202,10 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
         options.post({
           type: 'openLink',
           destination: { kind: 'fileCitation', path: link.dataset.link || '' },
-          beside: event.ctrlKey || event.metaKey,
+          beside: opensBeside(event),
         });
       } else {
-        options.post({ type: 'openLink', href: link.dataset.link || '', beside: event.ctrlKey || event.metaKey });
+        options.post({ type: 'openLink', href: link.dataset.link || '', beside: opensBeside(event) });
       }
     }
   };

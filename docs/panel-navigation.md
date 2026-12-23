@@ -56,6 +56,8 @@ Keyboard copy of selected timeline text runs in the panel before VS Code restore
 
 ### Native context and menu order
 
+Right-click opens the native menu of a session list card, turn heading, or session heading. On Windows and Linux, `Shift+F10` opens it on all three, because Chromium sends `contextmenu` for that key. On a Mac, Arc opens it for a focused session list card or turn heading, and `Shift+F10` opens none on a session heading. A session heading's always-visible three-dots button opens the same menu and gives Mac readers a keyboard route to it.
+
 Turn actions opens the heading's native menu from a sibling button after the complete timing group. Opening it preserves selected response text without opening the turn or marking it read. Recorded turns and compactions retain their existing command eligibility. Read-only exports and pending submissions have no Turn actions button.
 
 Arc enables menu items using the turn card, session heading, session list row, file link, or summary link that opened the menu. Editor selection elsewhere supplies no target. Route commands to the panel that opened the menu.
@@ -96,8 +98,6 @@ Copy-path actions use one extension-prepared spelling. Ordinary Markdown links r
 In local desktop windows, file rows and local response links offer Reveal in File Explorer on Windows, Reveal in Finder on macOS, and Open Containing Folder on Linux. The entry passes the file or folder that Copy Path copies to VS Code's own reveal command. A missing target shows a notice instead.
 
 ### Session details
-
-Headings open the same native menu through right-click, `Shift+F10`, or the always-visible three-dots button. Session list cards use right-click or `Shift+F10`. The button gives Mac readers the heading menu without that chord.
 
 Show session details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
 

@@ -54,7 +54,7 @@ Plain pointer hints wait 300 ms. Compact card hints wait 500 ms on Windows and L
 
 The session name hint gives the full name, then the full local activity time when available. Another registered starting checkout adds `Started in`. Its hover shows plain worktree text. Its pinned name links the worktree and shows the complete selectable destination. The default checkout, ordinary subfolders, and unknown opening identities add no line. Name hints retain closing parentheses and break paths after internal slashes or backslashes. Their regular-weight name stops at eight lines.
 
-Turn head hints give the plain action, the status, and the clock times, then describe Shift+click or Shift+Enter for every shown turn. Shift+Space performs that same action. A turn's clock times are its start and last activity. A compaction gives its compaction time. Keyboard focus reads a turn's accessible name, which holds the start time, then the status, last activity, and Shift lines of its hint. A live response hint gives the time its prompt was sent. Focus reads only its accessible name, which holds that time.
+Turn head hints give the plain action, the status, and the clock times, then describe Shift+click or Shift+Enter (Shift+click or ⇧Enter on a Mac) for every shown turn. Shift+Space performs that same action. A turn's clock times are its start and last activity. A compaction gives its compaction time. Keyboard focus reads a turn's accessible name, which holds the start time, then the status, last activity, and Shift lines of its hint. A live response hint gives the time its prompt was sent. Focus reads only its accessible name, which holds that time.
 
 ### Label editor
 
@@ -86,7 +86,7 @@ The menu is a dialog holding one radio group of native buttons. Each row's acces
 
 ### Quick filters
 
-Shift+Enter and Shift+Space on a quick filter button perform the same action as Shift+click. Holding the key performs the action once. While another lens is held, an unpressed button's hint and accessible description say "Shift+click or Shift+Enter adds it to the current filter".
+Shift+Enter and Shift+Space on a quick filter button perform the same action as Shift+click. Holding the key performs the action once. While another lens is held, an unpressed button's hint and accessible description say "Shift+click or Shift+Enter adds it to the current filter", or "Shift+click or ⇧Enter adds it to the current filter" on a Mac.
 
 ### Filter terms
 

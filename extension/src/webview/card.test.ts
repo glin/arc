@@ -1926,9 +1926,11 @@ function drawHeads(
   everyOpen: { value: boolean },
   cardLayout: CardLayout = 'compact',
   expanded = false,
+  platform = 'Win32',
 ) {
   const noop = () => {};
   const renderer = createCardRenderer({
+    platform,
     post: noop,
     layout: () => ({ cardLayout, promptPosition: 'above' }),
     statDetails: { mount: () => noop, update: noop },
@@ -2063,7 +2065,7 @@ test('nothing inside a turn, compaction or live response head with a panel hint 
     }
     assert.equal(
       compactionHost.querySelector('button.head')?.getAttribute('data-hint-detail'),
-      ['compaction', 'Compacted 9:00 AM', shownTurnsDetail(false)].join('\n'),
+      ['compaction', 'Compacted 9:00 AM', shownTurnsDetail(false, 'Win32')].join('\n'),
     );
     const live = liveHost.querySelector('button.head');
     assert.equal(live?.getAttribute('data-hint-detail'), 'Sent 5:12 AM');
@@ -2369,7 +2371,7 @@ test('the turn head hint names its times between the status and the Shift line',
     const head = (await draw(headCard())).querySelector('button.head');
     assert.equal(
       head?.getAttribute('data-hint-detail'),
-      ['finished', 'Started 5:01 AM, last active 5:10 AM', shownTurnsDetail(false)].join('\n'),
+      ['finished', 'Started 5:01 AM, last active 5:10 AM', shownTurnsDetail(false, 'Win32')].join('\n'),
     );
   });
 });
@@ -2387,7 +2389,7 @@ test('keyboard focus on a turn head hears its start and last activity times once
     const head = host.querySelector('.cardheading > button.head')!;
     assert.equal(
       head.getAttribute('data-hint-description'),
-      ['finished', 'Last active 5:10 AM', shownTurnsDetail(false)].join('\n'),
+      ['finished', 'Last active 5:10 AM', shownTurnsDetail(false, 'Win32')].join('\n'),
     );
     assert.equal(spokenCount(head, '5:01 AM'), 1, 'the start time');
     assert.equal(spokenCount(head, '5:10 AM'), 1, 'the last activity time');
@@ -2402,7 +2404,7 @@ test('keyboard focus on a turn head hears its start and last activity times once
     );
     assert.equal(
       head.getAttribute('data-hint-description'),
-      ['finished', 'Last active Nov 27 5:10 AM', shownTurnsDetail(false)].join('\n'),
+      ['finished', 'Last active Nov 27 5:10 AM', shownTurnsDetail(false, 'Win32')].join('\n'),
     );
     assert.equal(spokenCount(head, 'Nov 27 5:01 AM'), 1, 'the new start time');
     assert.equal(spokenCount(head, 'Nov 27 5:10 AM'), 1, 'the new last activity time');
@@ -2421,8 +2423,14 @@ test('a host update to the turn times rewrites the head hint, and later Shift li
     const times = 'Started Nov 27 5:01 AM, last active Nov 27 5:10 AM';
     const spoken = 'Last active Nov 27 5:10 AM';
     renderer.refreshClock(host as unknown as CardHost, later);
-    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(false)].join('\n'));
-    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(false)].join('\n'));
+    assert.equal(
+      head.getAttribute('data-hint-detail'),
+      ['finished', times, shownTurnsDetail(false, 'Win32')].join('\n'),
+    );
+    assert.equal(
+      head.getAttribute('data-hint-description'),
+      ['finished', spoken, shownTurnsDetail(false, 'Win32')].join('\n'),
+    );
     assert.equal(
       host.querySelector('.when')?.getAttribute('title'),
       null,
@@ -2439,17 +2447,64 @@ test('a host update to the turn times rewrites the head hint, and later Shift li
     const hosts = new Map([[later.key, host as unknown as CardHost]]);
     everyOpen.value = true;
     await act(() => renderer.refresh(host as unknown as CardHost));
-    syncShownLines([later], hosts, new Set([later.key]));
-    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(true)].join('\n'));
-    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(true)].join('\n'));
+    syncShownLines([later], hosts, new Set([later.key]), 'Win32');
+    assert.equal(
+      head.getAttribute('data-hint-detail'),
+      ['finished', times, shownTurnsDetail(true, 'Win32')].join('\n'),
+    );
+    assert.equal(
+      head.getAttribute('data-hint-description'),
+      ['finished', spoken, shownTurnsDetail(true, 'Win32')].join('\n'),
+    );
 
     // Another turn closed, which rewords the Shift line without a redraw.
     everyOpen.value = false;
-    syncShownLines([later], hosts, new Set());
-    assert.equal(head.getAttribute('data-hint-detail'), ['finished', times, shownTurnsDetail(false)].join('\n'));
-    assert.equal(head.getAttribute('data-hint-description'), ['finished', spoken, shownTurnsDetail(false)].join('\n'));
+    syncShownLines([later], hosts, new Set(), 'Win32');
+    assert.equal(
+      head.getAttribute('data-hint-detail'),
+      ['finished', times, shownTurnsDetail(false, 'Win32')].join('\n'),
+    );
+    assert.equal(
+      head.getAttribute('data-hint-description'),
+      ['finished', spoken, shownTurnsDetail(false, 'Win32')].join('\n'),
+    );
     assert.equal(head.querySelector('.when')?.getAttribute('title'), null);
   });
+});
+
+test('the Shift line follows the platform through a draw, a clock update and a turn that opens', async () => {
+  for (const [platform, enter] of [
+    ['MacIntel', '\u21e7Enter'],
+    ['Win32', 'Shift+Enter'],
+    ['Linux x86_64', 'Shift+Enter'],
+  ] as const) {
+    await withFakeDocument(async (doc) => {
+      const { renderer, draw } = drawHeads(doc, { value: false }, 'compact', false, platform);
+      // A compaction head drawn with no time takes its line from the clock update, which puts it before the Shift line.
+      const fields = { kind: 'compaction', statusWord: 'compaction', summaryHtml: '<p>What carried over</p>' } as const;
+      const compaction = await draw(headCard({ ...fields, durationDetail: '' }));
+      renderer.refreshClock(
+        compaction as unknown as CardHost,
+        headCard({ ...fields, durationDetail: 'Compacted 9:00 AM' }),
+      );
+      assert.equal(
+        compaction.querySelector('button.head')?.getAttribute('data-hint-detail'),
+        ['compaction', 'Compacted 9:00 AM', `Shift+click or ${enter} expands every shown turn`].join('\n'),
+        platform,
+      );
+
+      const card = headCard();
+      const host = await draw(card);
+      syncShownLines([card], new Map([[card.key, host as unknown as CardHost]]), new Set([card.key]), platform);
+      assert.equal(
+        host.querySelector('.cardheading > button.head')?.getAttribute('data-hint-detail'),
+        ['finished', 'Started 5:01 AM, last active 5:10 AM', `Shift+click or ${enter} collapses every shown turn`].join(
+          '\n',
+        ),
+        platform,
+      );
+    });
+  }
 });
 
 function runRow(id: string, figure: string, mix: string) {

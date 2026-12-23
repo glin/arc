@@ -5,11 +5,15 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import * as path from 'node:path';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { keyText } from './domain/keys.ts';
 import { CARD_ACTIONS } from './turnview.ts';
 import { startCodeHighlighting } from './codehighlight.ts';
 import { imageFileFor, renderRichMarkdown } from './richtext.ts';
 import { NOW, pageHtml, renderPayload } from './panelfixture.ts';
 import { layoutAt, setLogMessages, BoundedBlock, SnappedBlock, Measured, TALL_PICTURE } from '../test/layout.ts';
+
+// The words the panel draws depend on the platform of the browser, which is this machine's.
+const HOST = process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64';
 
 // A resized message must offer access to clipped content and remove fully clipped controls from the tab order.
 
@@ -455,7 +459,11 @@ test('the section head opens the section, and a Shift press moves every message'
     // The hint and accessible name describe the heading actions in each disclosure state.
 
     assert.equal(start.hint, CARD_ACTIONS.saidCollapse, 'the head does not say what a plain press does');
-    assert.equal(start.detail, CARD_ACTIONS.saidWholeDetail, 'the head does not say what a Shift press does');
+    assert.equal(
+      start.detail,
+      keyText(CARD_ACTIONS.saidWholeDetail, HOST),
+      'the head does not say what a Shift press does',
+    );
     assert.ok(
       String(start.name).endsWith(`, ${CARD_ACTIONS.saidCollapse}`),
       `the head is announced as "${start.name}", which does not say what the next press does`,
@@ -472,7 +480,11 @@ test('the section head opens the section, and a Shift press moves every message'
 
     assert.equal(opened.cut, 2, 'a message that fits offers Show less after a bulk press, and hides under the reader');
     assert.equal(opened.onHead, true, 'the bulk press took focus off the head it was pressed on');
-    assert.equal(opened.detail, CARD_ACTIONS.saidLessDetail, 'the head still offers to open what is already open');
+    assert.equal(
+      opened.detail,
+      keyText(CARD_ACTIONS.saidLessDetail, HOST),
+      'the head still offers to open what is already open',
+    );
 
     // Shift with Space must toggle once. The browser activates buttons when Space is released.
 
@@ -484,7 +496,11 @@ test('the section head opens the section, and a Shift press moves every message'
     // Bulk collapse must keep focus on the Activity log heading.
 
     assert.equal(shut.onHead, true, 'focus is somewhere else after a bulk collapse');
-    assert.equal(shut.detail, CARD_ACTIONS.saidWholeDetail, 'the head still offers to shut what is already shut');
+    assert.equal(
+      shut.detail,
+      keyText(CARD_ACTIONS.saidWholeDetail, HOST),
+      'the head still offers to shut what is already shut',
+    );
 
     // A plain press collapses the Activity log and keeps heading focus.
     await page.keyboard.press('Enter');
@@ -499,7 +515,7 @@ test('the section head opens the section, and a Shift press moves every message'
     );
     assert.equal(
       collapsed.detail,
-      CARD_ACTIONS.saidOpenWholeDetail,
+      keyText(CARD_ACTIONS.saidOpenWholeDetail, HOST),
       'the shut head does not offer to open the section with every message whole',
     );
   } finally {

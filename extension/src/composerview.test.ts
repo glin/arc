@@ -8116,7 +8116,7 @@ test('path completion rows carry visible and accessible filesystem words', () =>
         name: 'work',
         directory: true,
         label: 'work/',
-        accessibleName: 'Directory work/',
+        accessibleName: 'Folder work/',
         completion: '~/Projects/work/',
       },
       {

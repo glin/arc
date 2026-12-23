@@ -55,6 +55,8 @@ import { CARD_GLYPHS, contextClass } from '../view/card-presentation.ts';
 import { sameSessionQueryContext, type SessionQueryContext } from '../domain/session-query.ts';
 import { PROMPT_ASSET_LIMITS } from '../domain/prompt-assets.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
+import { primaryModifier } from '../domain/keys.ts';
+import { openMenuFromKey } from './native-menu.ts';
 import type { SavedStateService } from './state.ts';
 import { startPageUsageMetrics } from './panel-usage-metrics.ts';
 import { usagePopoverKind } from '../view/panel-usage-keys.ts';
@@ -140,9 +142,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const vscode = Object.freeze({ postMessage: kernel.sendToHost });
   onDocument('keydown', (raw) => {
     const event = raw as KeyboardEvent;
-    const copyModifier = /^Mac/.test(navigator.platform)
-      ? event.metaKey && !event.ctrlKey
-      : event.ctrlKey && !event.metaKey;
+    const copyModifier = primaryModifier(event, navigator.platform);
     if (
       event.defaultPrevented ||
       event.isComposing ||
@@ -177,6 +177,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       event.stopPropagation();
     }
   });
+  onDocument('keydown', (raw) => openMenuFromKey(raw as KeyboardEvent, navigator.platform));
   // All subscribed ages and durations share one panel clock.
   const clock = createClock({ document });
   // Shares the content-search owner between host-message dispatch and timeline rendering.
@@ -510,6 +511,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     open,
     initial: sessionState.initialComments,
     cross: CROSS,
+    platform: navigator.platform,
     unreadWord: ACTIONS.statusUnread,
     events: { document: onDocument, window: onWindow },
     post(message) {
@@ -619,6 +621,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
 
   const cardOptions: CardRendererOptions = {
     readOnly: kernel.readOnly,
+    platform: navigator.platform,
     layout: () => layout,
     post(message, source) {
       if (source) usageMetrics?.showFrom(source);

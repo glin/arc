@@ -12,6 +12,7 @@ import {
   repositoryWorkFigures,
 } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
+import { keyText, opensBeside } from '../domain/keys.ts';
 import { quotesPromptHeading } from '../view/comments.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import type { CommentRenderer } from './comments.ts';
@@ -121,6 +122,8 @@ export type CardHost = HTMLElement;
 
 export interface CardRendererOptions {
   readOnly?: boolean;
+  // The browser's platform string, which words the keys in hints.
+  platform: string;
   // The second argument names where a session request starts, for the panel usage metrics.
   post(message: PanelToHost, source?: string): void;
   // The reader opened or closed one turn. A redraw, a restored state, and a Shift press that changes every turn do not call it.
@@ -1147,7 +1150,7 @@ function ActivitySection({
                           type: 'openSkill',
                           key: card.key,
                           path: skill.path!,
-                          beside: event.ctrlKey || event.metaKey,
+                          beside: opensBeside(event),
                         });
                       },
                     }
@@ -1236,13 +1239,16 @@ function ActivitySection({
       : filter === 'messages'
         ? `, ${cardWords().logShowingMessages}`
         : '';
-  const shiftAction = !shown
-    ? cardWords().saidOpenWholeDetail
-    : anyMore
-      ? cardWords().saidWholeDetail
-      : anyFull
-        ? cardWords().saidLessDetail
-        : '';
+  const shiftAction = keyText(
+    !shown
+      ? cardWords().saidOpenWholeDetail
+      : anyMore
+        ? cardWords().saidWholeDetail
+        : anyFull
+          ? cardWords().saidLessDetail
+          : '',
+    options.platform,
+  );
   type ActivitySummaryPart =
     | { key: string; kind: 'message'; count: string; choice: 'messages' | 'replies'; pressed: boolean }
     | { key: string; kind: 'tool'; category: NonNullable<CardView['activityToolCategories']>[number] }
@@ -1697,8 +1703,8 @@ interface CardOpenState {
 }
 
 // The turn head hint's line for the Shift press, worded for what the press does next.
-export function shownTurnsDetail(everyOpen: boolean): string {
-  return everyOpen ? cardWords().collapseShownDetail : cardWords().expandShownDetail;
+export function shownTurnsDetail(everyOpen: boolean, platform: string): string {
+  return keyText(everyOpen ? cardWords().collapseShownDetail : cardWords().expandShownDetail, platform);
 }
 
 // The turn head hint's line for the clock times the head draws only as ages.
@@ -1717,14 +1723,14 @@ function headSpokenTimeLine(card: CardView): string {
 // Swaps the time line of a turn head hint detail and keeps the lines around it, because other
 // writers keep the status and Shift lines current. A detail without the old line gets the new
 // one before its Shift line.
-function withHeadTimeLine(detail: string, was: string, line: string): string {
+function withHeadTimeLine(detail: string, was: string, line: string, platform: string): string {
   const lines = detail ? detail.split('\n') : [];
   const at = was ? lines.lastIndexOf(was) : -1;
   if (at >= 0) {
     lines.splice(at, 1, ...(line ? [line] : []));
   } else if (line) {
     const last = lines.at(-1);
-    const shift = last === shownTurnsDetail(true) || last === shownTurnsDetail(false);
+    const shift = last === shownTurnsDetail(true, platform) || last === shownTurnsDetail(false, platform);
     lines.splice(shift ? lines.length - 1 : lines.length, 0, line);
   }
   return lines.join('\n');
@@ -1861,7 +1867,7 @@ function Card({
   ];
   const status = options.readonlyBody ? card.statusWord : options.comments!.headTitle(card);
   const toggleShown = !options.readonlyBody && expandable ? openState.toggleShown : undefined;
-  const shownLine = toggleShown ? shownTurnsDetail(openState.everyShownOpen?.() ?? false) : '';
+  const shownLine = toggleShown ? shownTurnsDetail(openState.everyShownOpen?.() ?? false, options.platform) : '';
   const clock = clocks.get(host) ?? card;
   const timeLine = expandable ? headTimeLine(clock) : '';
   const spokenTimeLine = expandable ? headSpokenTimeLine(clock) : '';
@@ -2006,22 +2012,28 @@ function Card({
 }
 
 // Swaps the time line `was` for `line` in one turn head hint attribute.
-function writeHeadTimeLine(head: Element, name: string, was: string | undefined, line: string): void {
+function writeHeadTimeLine(head: Element, name: string, was: string | undefined, line: string, platform: string): void {
   const text = head.getAttribute(name);
   if (text === null || line === was) return;
-  const next = withHeadTimeLine(text, was ?? '', line);
+  const next = withHeadTimeLine(text, was ?? '', line, platform);
   if (next !== text) head.setAttribute(name, next);
 }
 
 // Update clock-derived labels, tooltips and timestamp attributes without redrawing the card.
 // The content fingerprint excludes clock-derived fields so poll updates preserve text selections.
 // `prior` holds the clock fields that the head hint detail shows now.
-function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefined): void {
+function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefined, platform: string): void {
   const head = host.querySelector('.head');
   const hinted = !!head?.hasAttribute('data-hint');
   if (head && hinted) {
-    writeHeadTimeLine(head, 'data-hint-detail', prior && headTimeLine(prior), headTimeLine(card));
-    writeHeadTimeLine(head, 'data-hint-description', prior && headSpokenTimeLine(prior), headSpokenTimeLine(card));
+    writeHeadTimeLine(head, 'data-hint-detail', prior && headTimeLine(prior), headTimeLine(card), platform);
+    writeHeadTimeLine(
+      head,
+      'data-hint-description',
+      prior && headSpokenTimeLine(prior),
+      headSpokenTimeLine(card),
+      platform,
+    );
   }
   if (head && card.label && head.getAttribute('aria-label') !== card.label) {
     head.setAttribute('aria-label', card.label);
@@ -2149,7 +2161,7 @@ export function createCardRenderer(options: CardRenderOptions): CardRenderer {
       updates.get(host)?.();
     },
     refreshClock(host, card) {
-      writeCardClock(host, card, clocks.get(host));
+      writeCardClock(host, card, clocks.get(host), options.platform);
       clocks.set(host, card);
     },
     remove(host) {

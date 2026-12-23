@@ -1315,9 +1315,9 @@ test('Codex completes skills with dollar or slash while commands remain slash-on
     await prompt.press('Enter');
     assert.equal(await prompt.inputValue(), '$check-guide-docs ');
     await prompt.press('x');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), '$check-guide-docs ');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), '$che');
     await prompt.press('Enter');
     await prompt.press('Enter');
@@ -2045,9 +2045,9 @@ test(
       );
       assert.match(held.value, /^alpha beta/);
       assert.deepEqual([held.start, held.end], [2, 8]);
-      await page.locator('#prompt').press('Control+z');
+      await page.locator('#prompt').press('ControlOrMeta+z');
       assert.equal(await page.locator('#prompt').inputValue(), '');
-      await page.locator('#prompt').press('Control+y');
+      await page.locator('#prompt').press('ControlOrMeta+Shift+z');
       assert.match(await page.locator('#prompt').inputValue(), /^alpha beta/);
 
       await page.evaluate(`(() => {
@@ -2188,7 +2188,7 @@ test('slash-form catalog skills stay inspectable inside the live textarea', { ti
       beforeEscapeType,
       'typing after Escape did not edit the native textarea',
     );
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), beforeEscapeType);
     await skill.press('Enter');
     assert.equal(await skill.getAttribute('aria-pressed'), 'true');
@@ -2222,7 +2222,7 @@ test('slash-form catalog skills stay inspectable inside the live textarea', { ti
     assert.notEqual(await skill.evaluate((node) => getComputedStyle(node).outlineStyle), 'none');
     await prompt.fill('plain');
     assert.equal(await skill.count(), 0);
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), 'Use /land, not /compact or src/land/file.');
     assert.equal(await skill.count(), 1);
     await prompt.press('Enter');
@@ -2553,19 +2553,19 @@ test(
         ['false', 'true', 'false'],
         'pasting a repeated skill before the first token moved its pin to the pasted token',
       );
-      await prompt.press('Control+z');
+      await prompt.press('ControlOrMeta+z');
       assert.deepEqual(
         await repeated.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-pressed'))),
         ['true', 'false'],
         'undo moved the pin away from the original first token',
       );
-      await prompt.press('Control+y');
+      await prompt.press('ControlOrMeta+Shift+z');
       assert.deepEqual(
         await repeated.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-pressed'))),
         ['false', 'true', 'false'],
         'redo moved the pin to the pasted token',
       );
-      await prompt.press('Control+z');
+      await prompt.press('ControlOrMeta+z');
 
       await page.keyboard.press('Escape');
       pinnedPoint = await moveTo(page, repeated.nth(1));
@@ -2596,7 +2596,7 @@ test(
         ['false', 'false', 'true'],
         'pasting before repeated skills moved a later pin to another token',
       );
-      await prompt.press('Control+z');
+      await prompt.press('ControlOrMeta+z');
       assert.deepEqual(
         await repeated.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-pressed'))),
         ['false', 'true'],
@@ -2609,7 +2609,7 @@ test(
       assert.deepEqual(await repeated.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-pressed'))), [
         'false',
       ]);
-      await prompt.press('Control+z');
+      await prompt.press('ControlOrMeta+z');
       assert.deepEqual(
         await repeated.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-pressed'))),
         ['false', 'false'],
@@ -4150,13 +4150,13 @@ test('adoption preserves a newer durable draft after normal navigation', { timeo
     await post(page, durable);
     assert.equal(await prompt.inputValue(), 'destination draft stays');
     assert.equal(await page.locator('.cselectionlayer .cselected').count(), 0, 'the old draft stayed highlighted');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.notEqual(
       await prompt.inputValue(),
       'destination draft stays',
       'navigation replaced the destination undo history with the provisional draft history',
     );
-    await prompt.press('Control+Shift+z');
+    await prompt.press('ControlOrMeta+Shift+z');
     assert.equal(await prompt.inputValue(), 'destination draft stays');
   } finally {
     await browser.close();
@@ -4587,18 +4587,18 @@ test('history, undo, redo, queued restore, and send act on the live textarea', {
     await prompt.fill('first');
     await page.clock.fastForward(520);
     await prompt.fill('first second');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), 'first');
-    await prompt.press('Control+y');
+    await prompt.press('ControlOrMeta+Shift+z');
     assert.equal(await prompt.inputValue(), 'first second');
 
     await prompt.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(0, 0));
     await prompt.press('ArrowUp');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     const undoneWalk = await prompt.inputValue();
     await prompt.press('ArrowUp');
     assert.equal(await prompt.inputValue(), undoneWalk, 'Up continued a stale walk after undo');
-    await prompt.press('Control+y');
+    await prompt.press('ControlOrMeta+Shift+z');
     const redoneWalk = await prompt.inputValue();
     await prompt.press('ArrowUp');
     assert.equal(await prompt.inputValue(), redoneWalk, 'Up continued a stale walk after redo');
@@ -4606,7 +4606,7 @@ test('history, undo, redo, queued restore, and send act on the live textarea', {
     await prompt.fill('one\ntwo\nthree');
     await prompt.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(6, 6));
     await prompt.evaluate(`document.getElementById('prompt').dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'c', ctrlKey: true, bubbles: true, cancelable: true
+      key: 'c', [/^Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, bubbles: true, cancelable: true
     }))`);
     assert.deepEqual(
       await prompt.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
@@ -4703,7 +4703,7 @@ test('a prompt-history walk suppresses local path completion', { timeout: 60_000
           name: 'child',
           directory: true,
           label: 'child/',
-          accessibleName: 'Directory child/',
+          accessibleName: 'Folder child/',
           completion: './stashed/child/',
         },
       ],
@@ -4772,9 +4772,9 @@ test('a path completion is one undo step after typed input', { timeout: 60_000 }
     assert.equal(await prompt.inputValue(), './work');
     await prompt.press('s');
     assert.equal(await prompt.inputValue(), './works');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), './work');
-    await prompt.press('Control+z');
+    await prompt.press('ControlOrMeta+z');
     assert.equal(await prompt.inputValue(), './wor');
   } finally {
     await browser.close();
@@ -4806,13 +4806,13 @@ test(
         name: 'work',
         directory: true,
         label: 'work/',
-        accessibleName: 'Directory work/',
+        accessibleName: 'Folder work/',
         completion: '~/Projects/work/',
       };
       await post(page, { type: 'pathCompletion', ...request, rows: [row] });
       assert.equal(await prompt.getAttribute('aria-activedescendant'), 'slashrow0');
       assert.equal(await page.locator('#slashpop').getAttribute('aria-label'), 'Completions available for Claude');
-      assert.equal(await page.locator('.slashrow').getAttribute('aria-label'), 'Directory work/');
+      assert.equal(await page.locator('.slashrow').getAttribute('aria-label'), 'Folder work/');
       const requestsBeforeRefocus = await page.evaluate(
         `window.__posted.filter((message) => message.type === 'pathCompletion').length`,
       );
@@ -4859,7 +4859,7 @@ test(
         text: string;
       };
       assert.equal(draft.text, '~/Projects/work/');
-      await prompt.press('Control+z');
+      await prompt.press('ControlOrMeta+z');
       assert.equal(await prompt.inputValue(), '~/Projects/wo');
 
       await prompt.fill('./with');
@@ -4875,7 +4875,7 @@ test(
             name: 'space',
             directory: true,
             label: 'space/',
-            accessibleName: 'Directory space/',
+            accessibleName: 'Folder space/',
             completion: './with space/',
           },
         ],
@@ -4900,7 +4900,7 @@ test(
             name: 'child',
             directory: true,
             label: 'child/',
-            accessibleName: 'Directory child/',
+            accessibleName: 'Folder child/',
             completion: './with space/child/',
           },
         ],
@@ -4921,7 +4921,7 @@ test(
             name: 'work',
             directory: true,
             label: 'work/',
-            accessibleName: 'Directory work/',
+            accessibleName: 'Folder work/',
             completion: './with space/work/',
           },
         ],
@@ -5480,7 +5480,13 @@ test(
         node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         node.setSelectionRange(0, 5);
-        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true }));
+        node.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'x',
+            [/^Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true,
+            bubbles: true,
+          }),
+        );
         node.dispatchEvent(new Event('cut'));
         return { start: node.selectionStart, end: node.selectionEnd };
       });
@@ -5695,7 +5701,13 @@ test('dismissing the Composer menu leaves later text selections intact', { timeo
       node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       node.setSelectionRange(13, 18);
-      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true }));
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'x',
+          [/^Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true,
+          bubbles: true,
+        }),
+      );
       node.dispatchEvent(new Event('cut', { bubbles: true }));
       node.setRangeText('', node.selectionStart, node.selectionEnd, 'end');
       return node.value;
@@ -5708,7 +5720,13 @@ test('dismissing the Composer menu leaves later text selections intact', { timeo
         node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         if (action === 'cut') {
-          node.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true }));
+          node.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'x',
+              [/^Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true,
+              bubbles: true,
+            }),
+          );
         }
         node.dispatchEvent(new Event(action, { bubbles: true }));
         node.setRangeText(action === 'paste' ? 'new' : '', node.selectionStart, node.selectionEnd, 'end');
@@ -7411,3 +7429,63 @@ test(
     }
   },
 );
+
+// VS Code's webview page cancels Control+P and Control+F as they bubble, and a Mac sends no `contextmenu` for
+// Shift+F10. The window listener stands in for the page, and the synthetic events are the panel's own.
+test('a Mac keeps its caret keys and opens menus with Shift+F10', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    for (const [platform, mac] of [
+      ['MacIntel', true],
+      ['Win32', false],
+      ['Linux x86_64', false],
+    ] as const) {
+      const page = await browser.newPage();
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.setContent(
+        pageHtml().replace(
+          '<head>',
+          `<head><script>Object.defineProperty(navigator, 'platform', { value: '${platform}' });</script>`,
+        ),
+      );
+      await post(page, renderPayload());
+      await page.evaluate(`
+        window.__keys = [];
+        window.__caret = [];
+        window.__menus = [];
+        window.addEventListener('keydown', (event) => window.__keys.push(event.key));
+        document.addEventListener('keydown', (event) => {
+          if (event.ctrlKey && (event.key === 'p' || event.key === 'f')) window.__caret.push(event);
+        }, true);
+        document.addEventListener('contextmenu', (event) => {
+          if (!event.isTrusted) window.__menus.push(event.target === document.activeElement);
+        }, true);
+      `);
+      const prompt = page.locator('#prompt');
+      await prompt.press('Control+p');
+      await prompt.press('Control+f');
+      await prompt.press('Control+b');
+      assert.deepEqual(
+        await page.evaluate(`window.__keys.filter((key) => key.length === 1)`),
+        mac ? ['b'] : ['p', 'f', 'b'],
+        platform,
+      );
+      if (mac) {
+        assert.deepEqual(await page.evaluate(`window.__caret.map((event) => event.defaultPrevented)`), [false, false]);
+      }
+      for (const selector of ['.railcard', '.cardheading > button.head']) {
+        await page.evaluate(`window.__menus.length = 0`);
+        await page.locator(selector).first().press('Shift+F10');
+        // Each entry says whether the menu's target held focus.
+        assert.deepEqual(await page.evaluate(`window.__menus`), mac ? [true] : [], `${platform} ${selector}`);
+      }
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

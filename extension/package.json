@@ -208,12 +208,12 @@
       },
       {
         "command": "arc.labelSession",
-        "title": "Edit labels…",
+        "title": "Edit labels...",
         "category": "Arc Session"
       },
       {
         "command": "arc.renameSession",
-        "title": "Rename…",
+        "title": "Rename...",
         "category": "Arc Session"
       },
       {
@@ -246,7 +246,7 @@
       },
       {
         "command": "arc.renameView",
-        "title": "Edit view…"
+        "title": "Edit view..."
       },
       {
         "command": "arc.deleteView",

@@ -51,6 +51,7 @@ import {
   matchCommandNames,
   remoteControlRequest,
   renameRequest,
+  SEND_HINT,
 } from './domain/composer-editing';
 import type { ServiceTierEvidence } from './view/model-picks';
 import { isLocalLinkPath } from './domain/link-path';
@@ -2808,9 +2809,6 @@ function placeholderFor(agent: string, name: string, running: boolean, commands:
     : `Ask ${name} anything, or type / for its commands`;
 }
 
-// Shared wording for sending and inserting a new line.
-const SEND_HINT = 'Enter sends, Shift and Enter for a new line';
-
 const SEND_LABEL = 'Send';
 const STOP_LABEL = 'Stop';
 
@@ -5274,7 +5272,7 @@ export function pathEntries(
       name: entry.name,
       directory: entry.directory,
       label,
-      accessibleName: `${entry.directory ? 'Directory' : 'File'} ${label}`,
+      accessibleName: `${entry.directory ? 'Folder' : 'File'} ${label}`,
       completion: `${prefix}${label}`,
     };
   });

@@ -56,11 +56,14 @@ else
 code|/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 code|$HOME/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 code-insiders|/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders
+code-insiders|$HOME/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders
 cursor|/Applications/Cursor.app/Contents/Resources/app/bin/cursor
+cursor|$HOME/Applications/Cursor.app/Contents/Resources/app/bin/cursor
 positron|/Applications/Positron.app/Contents/Resources/app/bin/positron
 positron|/Applications/Positron.app/Contents/Resources/app/bin/code
 positron|$HOME/Applications/Positron.app/Contents/Resources/app/bin/code
 codium|/Applications/VSCodium.app/Contents/Resources/app/bin/codium
+codium|$HOME/Applications/VSCodium.app/Contents/Resources/app/bin/codium
 EOF
   if [[ "${#editors[@]}" -eq 0 ]]; then
     echo "No editor CLI found. Install its shell command or pass its full path as EDITOR." >&2

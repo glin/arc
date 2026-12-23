@@ -248,6 +248,7 @@ test('response citations retain literal destinations through mouse, keyboard and
 });
 import type { CompactionFact } from './projectspend.ts';
 import { RAIL_FOLDS, RAIL_MIN_WIDTH, RAIL_WIDTH_MIN } from './view/rail.ts';
+import { keyText } from './domain/keys.ts';
 import { CARD_ACTIONS } from './view/card-words.ts';
 import { ROVING_SELECTOR } from './webview/navigation.ts';
 import {
@@ -267,6 +268,9 @@ import { contextAt, manifestMenu, menuGroups } from '../scripts/web-demo-menu.ts
 import { readFileSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import * as path from 'node:path';
+
+// The words the panel draws depend on the platform of the browser, which is this machine's.
+const HOST = process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64';
 
 type Payload = ReturnType<typeof renderPayload> & {
   cards: Array<
@@ -1160,7 +1164,9 @@ for (const gainsBody of [true, false]) {
           gainsBody,
           'published Activity left stale body availability in the session menu',
         );
-        const line = gainsBody ? CARD_ACTIONS.expandShownDetail : CARD_ACTIONS.collapseShownDetail;
+        const line = gainsBody
+          ? keyText(CARD_ACTIONS.expandShownDetail, HOST)
+          : keyText(CARD_ACTIONS.collapseShownDetail, HOST);
         assert.ok((await older.locator('button.head').getAttribute('data-hint-detail'))!.endsWith(line));
         if (gainsBody) {
           await shiftPress();
@@ -1175,7 +1181,7 @@ for (const gainsBody of [true, false]) {
           assert.equal(await offersExpand(), false);
           assert.ok(
             (await older.locator('button.head').getAttribute('data-hint-detail'))!.endsWith(
-              CARD_ACTIONS.collapseShownDetail,
+              keyText(CARD_ACTIONS.collapseShownDetail, HOST),
             ),
           );
         }
@@ -1185,7 +1191,7 @@ for (const gainsBody of [true, false]) {
         assert.equal(await offersExpand(), true);
         assert.ok(
           (await older.locator('button.head').getAttribute('data-hint-detail'))!.endsWith(
-            CARD_ACTIONS.expandShownDetail,
+            keyText(CARD_ACTIONS.expandShownDetail, HOST),
           ),
         );
       } finally {
@@ -1885,7 +1891,9 @@ test('the session menu entries open and close every shown turn and follow each r
       { expand: false, collapse: true },
       'the menu still offers Expand with every turn open',
     );
-    assert.ok((await lastHead.getAttribute('data-hint-detail'))!.endsWith(CARD_ACTIONS.collapseShownDetail));
+    assert.ok(
+      (await lastHead.getAttribute('data-hint-detail'))!.endsWith(keyText(CARD_ACTIONS.collapseShownDetail, HOST)),
+    );
 
     // Marking one open turn unread closes it, so the menu offers Expand again and the Shift line says so.
     const key = await session.locator('article.turn.is-open.is-read').first().getAttribute('data-key');
@@ -1894,7 +1902,7 @@ test('the session menu entries open and close every shown turn and follow each r
     await page.evaluate(SETTLED);
     assert.deepEqual(await offers(), { expand: true, collapse: true });
     assert.ok(
-      (await lastHead.getAttribute('data-hint-detail'))!.endsWith(CARD_ACTIONS.expandShownDetail),
+      (await lastHead.getAttribute('data-hint-detail'))!.endsWith(keyText(CARD_ACTIONS.expandShownDetail, HOST)),
       'a turn head still offers to collapse every turn after one of them closed',
     );
 

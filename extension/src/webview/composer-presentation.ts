@@ -1,4 +1,5 @@
-import { sendChordKeyshortcut, sendChordSentence } from '../domain/composer-editing.ts';
+import { SEND_HINT, sendChordKeyshortcut, sendChordSentence } from '../domain/composer-editing.ts';
+import { keyText } from '../domain/keys.ts';
 import { formatCacheSpan } from '../view/time.ts';
 import { PROMPT_FLOOR_MIN_EM, clampPromptFloor, promptFloorAfterKey, promptFloorLines } from '../view/composer-size.ts';
 import type { AttachmentRenderer } from './attachments.ts';
@@ -100,7 +101,11 @@ export function createComposerAction(
       sendWaitsForStaging(view.agent, composer.prompt.value, attachments.isStaging(view.sessionId));
     node.disabled = !view.box.actionEnabled || waits;
     const sends = !waits && view.box.actionKind !== 'stop' && view.box.actionEnabled;
-    const actionName = waits ? view.filePendingName : view.box.actionName;
+    // The name holds session words, so rewrite the keys of the send hint alone.
+    const actionName = (waits ? view.filePendingName : view.box.actionName).replace(
+      SEND_HINT,
+      keyText(SEND_HINT, platform),
+    );
     const spoken = sends ? `${actionName} ${line}` : actionName;
     node.setAttribute('aria-label', spoken);
     if (sends) {

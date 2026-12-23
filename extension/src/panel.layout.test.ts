@@ -2375,13 +2375,13 @@ test(
           true,
           `the durable identity change moved focus out of the follow-up at ${width}px`,
         );
-        await prompt.press('Control+z');
+        await prompt.press('ControlOrMeta+z');
         assert.notEqual(
           await prompt.inputValue(),
           'follow-up draft stays',
           `the durable identity change discarded the follow-up undo state at ${width}px`,
         );
-        await prompt.press('Control+Shift+z');
+        await prompt.press('ControlOrMeta+Shift+z');
         assert.equal(
           await prompt.inputValue(),
           'follow-up draft stays',

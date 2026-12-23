@@ -1,3 +1,4 @@
+import { keyText } from '../domain/keys.ts';
 import { Component, Fragment, h, render, type ComponentChildren } from 'preact';
 import { nativeMenuIcon, pressNativeMenu } from './native-menu.ts';
 import { navigationIndex, plainNavigationKey } from './navigation.ts';
@@ -2024,7 +2025,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     unreadHint: options.words.railCountUnreadHint,
     inputHint: options.words.railCountInputHint,
     pressedHint: options.words.railCountPressedHint,
-    addHint: options.words.railCountAddHint,
+    addHint: keyText(options.words.railCountAddHint, options.platform),
     removeHint: options.words.railCountRemoveHint,
     activeWithin: options.words.railActiveWithin,
     activeHour: options.words.railActiveHour,

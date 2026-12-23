@@ -1320,7 +1320,7 @@ describe('read-only web demo', () => {
     const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'));
 
     await page.locator('#list .sessionrow .session').first().click({ button: 'right' });
-    expect(await menu.getByRole('menuitem').allTextContents()).toContain('Edit labels…');
+    expect(await menu.getByRole('menuitem').allTextContents()).toContain('Edit labels...');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     // The menu key on a focused heading opens the menu with its first entry focused. The arrows move

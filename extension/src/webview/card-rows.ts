@@ -1,6 +1,7 @@
 // File, subagent and commit rows for turn-card sections and chip popovers.
 // Row controls post the message that opens their file, commit or session.
 
+import { opensBeside } from '../domain/keys.ts';
 import { Fragment, h, render, type ComponentChild } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import {
@@ -136,7 +137,7 @@ export function FileRow({
           key: cardKey,
           path: file.path,
           ...(sourceSessionId ? { sourceSessionId } : {}),
-          beside: event.ctrlKey || event.metaKey,
+          beside: opensBeside(event),
         });
       },
     },
@@ -178,7 +179,7 @@ export function TurnDiffAction({ cardKey, post }: { cardKey: string; post: RowPo
         'data-control': `diff:${cardKey}`,
         onClick(event: MouseEvent) {
           stop(event);
-          post({ type: 'openTurnDiff', key: cardKey, beside: event.ctrlKey || event.metaKey });
+          post({ type: 'openTurnDiff', key: cardKey, beside: opensBeside(event) });
         },
       },
       CARD_ACTIONS.turnDiff,
@@ -686,7 +687,7 @@ export function CommitRow({ cardKey, commit, post }: { cardKey: string; commit: 
               key: cardKey,
               sha: commit.objectSha ?? commit.sha,
               dir: commit.dir as string,
-              beside: event.ctrlKey || event.metaKey,
+              beside: opensBeside(event),
             });
           },
         },

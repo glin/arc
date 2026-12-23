@@ -1,3 +1,8 @@
+import { editingModifier, isMac, keyText, primaryModifier, type KeyPress } from './keys.ts';
+
+// Shared wording for sending and inserting a new line.
+export const SEND_HINT = 'Enter sends, Shift and Enter for a new line';
+
 export interface HistoryPress {
   at: number;
   take: boolean;
@@ -41,14 +46,6 @@ export interface UndoStack {
   done: UndoStep[];
   undone: UndoStep[];
   at: number;
-}
-
-interface KeyIntent {
-  key: string;
-  ctrlKey?: boolean;
-  metaKey?: boolean;
-  altKey?: boolean;
-  shiftKey?: boolean;
 }
 
 export function textEdit(before: string, after: string, caret: number): TextEdit {
@@ -151,15 +148,16 @@ export function undoTake(stack: UndoStack, back: boolean): UndoStep | null {
   return stack.done[stack.done.length - 1] ?? null;
 }
 
-export function undoIntent(event: KeyIntent | null): '' | 'undo' | 'redo' {
-  if (!event || !(event.ctrlKey || event.metaKey) || event.altKey) {
+// A Mac redoes with Shift and Z alone. Elsewhere Y redoes too.
+export function undoIntent(event: KeyPress | null, platform: string): '' | 'undo' | 'redo' {
+  if (!event || !editingModifier(event, platform) || event.altKey) {
     return '';
   }
   const key = event.key.toLowerCase();
   if (key === 'z') {
     return event.shiftKey ? 'redo' : 'undo';
   }
-  if (key === 'y' && !event.shiftKey) {
+  if (key === 'y' && !event.shiftKey && !isMac(platform)) {
     return 'redo';
   }
   return '';
@@ -174,8 +172,8 @@ export function lineRange(text: string, caret: number, cut: boolean): { start: n
   return { start: cut && start !== 0 ? start - 1 : start, end: text.length };
 }
 
-export function lineIntent(event: KeyIntent | null): '' | 'cut' | 'copy' {
-  if (!event || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+export function lineIntent(event: KeyPress | null, platform: string): '' | 'cut' | 'copy' {
+  if (!event || !editingModifier(event, platform) || event.altKey || event.shiftKey) {
     return '';
   }
   const key = event.key.toLowerCase();
@@ -331,17 +329,12 @@ export function matchCommandNames(names: readonly string[], typed: string): stri
   return [...starts, ...contains];
 }
 
-// macOS submission shortcuts use Command. Other platforms use Ctrl.
-function macPlatform(platform: string): boolean {
-  return /^Mac/.test(platform || '');
-}
-
 export function sendChordLabel(platform: string): string {
-  return macPlatform(platform) ? 'Command and Enter' : 'Ctrl and Enter';
+  return keyText('Ctrl and Enter', platform);
 }
 
 export function sendChordKeyshortcut(platform: string): string {
-  return macPlatform(platform) ? 'Meta+Enter' : 'Control+Enter';
+  return isMac(platform) ? 'Meta+Enter' : 'Control+Enter';
 }
 
 // What the send control adds to its spoken name. The host view words the rest of that name,
@@ -350,9 +343,9 @@ export function sendChordSentence(platform: string): string {
   return `${sendChordLabel(platform)} sends from anywhere in the panel.`;
 }
 
-export function isSendChord(event: KeyIntent | null, platform: string): boolean {
+export function isSendChord(event: KeyPress | null, platform: string): boolean {
   if (!event || event.key !== 'Enter' || event.altKey || event.shiftKey) {
     return false;
   }
-  return macPlatform(platform) ? Boolean(event.metaKey) && !event.ctrlKey : Boolean(event.ctrlKey) && !event.metaKey;
+  return primaryModifier(event, platform);
 }

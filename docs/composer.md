@@ -24,7 +24,9 @@ The 4,000-character limit applies to recall from recorded history. Recovery can 
 
 ## Text editing
 
-Arc owns per-session undo and redo because moving or assigning the text field invalidates native history. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) owns edit grouping, history keys, and line cut/copy rules.
+Arc owns per-session undo and redo because moving or assigning the text field invalidates native history. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) owns edit grouping, history keys, and line cut/copy rules. [`domain/keys.ts`](../extension/src/domain/keys.ts) owns which modifier each platform takes.
+
+VS Code's webview page cancels Control+P and Control+F in a bubbling `keydown` listener on every platform. On a Mac, the prompt text field stops both events from reaching it, so the caret moves.
 
 Recall changes displayed text separately from the retained draft. Displayed text controls Send. The retained draft survives session changes and reloads. End recall on the edit event, even when subsequent edits restore identical text. Text comparison alone cannot identify reader changes.
 

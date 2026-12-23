@@ -1,3 +1,4 @@
+import { keyText } from '../domain/keys.ts';
 import { actionable, editableTarget, panelTop, visibleEndOf } from './dom.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
@@ -114,6 +115,7 @@ export interface CommentRendererOptions {
   attachSlash(area: HTMLTextAreaElement): void;
   releaseSlash(area: HTMLTextAreaElement | null): void;
   attachLineClipboard(area: HTMLTextAreaElement): void;
+  platform: string;
   // Whether the source session carries a label.
   labeled(session: string): boolean;
 }
@@ -1028,11 +1030,16 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const acts = el('div', 'noteacts');
     const save = el('button', 'notesave', COMMENT_ACTIONS.save);
     save.type = 'submit';
-    actionable(save, `${COMMENT_ACTIONS.save}. ${COMMENT_ACTIONS.editorKeys}`, null, (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onSave(area.value);
-    });
+    actionable(
+      save,
+      `${COMMENT_ACTIONS.save}. ${keyText(COMMENT_ACTIONS.editorKeys, options.platform)}`,
+      null,
+      (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onSave(area.value);
+      },
+    );
     acts.appendChild(save);
     form.appendChild(acts);
     form.addEventListener('submit', (event) => {

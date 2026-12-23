@@ -436,7 +436,7 @@ test('a path completion list stays inside a narrow panel with a long name', { ti
           name,
           directory: true,
           label: `${name}/`,
-          accessibleName: `Directory ${name}/`,
+          accessibleName: `Folder ${name}/`,
           completion: `~/Projects/${name}/`,
         },
       ],

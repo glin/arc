@@ -1,3 +1,4 @@
+import { keyText } from '../domain/keys.ts';
 import type { ModelChoice } from '../domain/model-catalog';
 import { effortLabel, modelLabel, type DefaultContext } from './model-picks';
 import { missingSetupValue, type CompleteSetupValues, type SetupValueName } from '../domain/session-setups';
@@ -173,7 +174,7 @@ export interface LauncherChoice {
 }
 
 export function newSessionShortcut(platform: string): string {
-  return /^Mac/.test(platform || '') ? 'Command+N' : 'Ctrl+N';
+  return keyText('Ctrl+N', platform);
 }
 
 export function newSessionKeyshortcut(platform: string): string {

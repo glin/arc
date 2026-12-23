@@ -207,7 +207,7 @@ const PATH_ROW: Extract<HostToPanel, { type: 'pathCompletion' }>['rows'][number]
   name: 'work',
   directory: true,
   label: 'work/',
-  accessibleName: 'Directory work/',
+  accessibleName: 'Folder work/',
   completion: '~/Projects/work/',
 };
 

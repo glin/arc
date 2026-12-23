@@ -3744,6 +3744,7 @@ import {
   promptToken,
   sendChordKeyshortcut,
   sendChordLabel,
+  SEND_HINT,
   sendChordSentence,
   textEdit,
   UNDO_DEPTH,
@@ -3754,6 +3755,8 @@ import {
   undoStart,
   undoTake,
 } from './domain/composer-editing.ts';
+import { isCaretKey, isMenuKey, keyText } from './domain/keys.ts';
+import { COMMENT_ACTIONS } from './view/comments.ts';
 import type { TextEdit, UndoStack, UndoStep } from './domain/composer-editing.ts';
 import {
   composerRuntimeBySession,
@@ -11253,7 +11256,7 @@ test('narrow panels keep the launcher inside the sticky panel bar', () => {
   const name = 'New session with the current setup';
   assert.equal(newSessionName(name, 'Win32'), 'New session with the current setup (Ctrl+N)');
   assert.equal(newSessionName(name, 'Linux x86_64'), 'New session with the current setup (Ctrl+N)');
-  assert.equal(newSessionName(name, 'MacIntel'), 'New session with the current setup (Command+N)');
+  assert.equal(newSessionName(name, 'MacIntel'), 'New session with the current setup (\u2318N)');
   assert.equal(newSessionKeyshortcut('Win32'), 'Control+N');
   assert.equal(newSessionKeyshortcut('MacIntel'), 'Meta+N');
   assert.equal(
@@ -21667,11 +21670,7 @@ test('a diff opened from the panel names the group it lands in', () => {
     /const column = msg\.beside \? vscode\.ViewColumn\.Beside : this\.column\(\);/,
     'a modifier press no longer opens the file to the side',
   );
-  sourceMatch(
-    cardRowsSource,
-    /beside: event\.ctrlKey \|\| event\.metaKey/,
-    'a file row does not send whether a modifier was held',
-  );
+  sourceMatch(cardRowsSource, /beside: opensBeside\(event\)/, 'a file row does not send whether a modifier was held');
   sourceMatch(
     panelHostSource,
     /workbench\.action\.splitEditorRight/,
@@ -22734,7 +22733,7 @@ test("the session menu button is the walk's next stop after the heading", () => 
 test("the session menu button opens the row's own context menu on a press", () => {
   const body = declarationSource(
     fs.readFileSync(path.join(__dirname, 'webview', 'native-menu.ts'), 'utf8'),
-    'pressNativeMenu',
+    'openNativeMenu',
   );
   sourceMatch(
     body,
@@ -36681,37 +36680,137 @@ test('a change ends what the reader had taken back, and the steps have a ceiling
   );
 });
 
-test('undo and redo are read off the press the same way on both platforms', () => {
+const PLATFORMS = ['MacIntel', 'Win32', 'Linux x86_64'] as const;
+
+// Each row gives the expected answer on macOS, Windows and Linux, in that order.
+type PlatformRow<T> = [Record<string, unknown>, T, T, T];
+
+function eachPlatform<T>(rows: PlatformRow<T>[], key: string, read: (event: never, platform: string) => T) {
+  for (const [over, ...expected] of rows) {
+    const event = { key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...over };
+    for (const [at, platform] of PLATFORMS.entries()) {
+      assert.equal(read(event as never, platform), expected[at], `${platform} ${JSON.stringify(over)}`);
+    }
+  }
+}
+
+test('undo and redo take the keys of each platform', () => {
   const { undoIntent } = undoParts();
-  const press = (over: Record<string, unknown>) => ({
-    key: 'z',
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    altKey: false,
-    ...over,
-  });
-
-  assert.equal(undoIntent(press({ ctrlKey: true })), 'undo', 'Ctrl and Z is not undo');
-  assert.equal(undoIntent(press({ metaKey: true })), 'undo', 'Cmd and Z is not undo, so a Mac has no undo');
-  assert.equal(undoIntent(press({ ctrlKey: true, shiftKey: true })), 'redo', 'Ctrl, Shift and Z is not redo');
-  assert.equal(undoIntent(press({ metaKey: true, shiftKey: true })), 'redo', 'Cmd, Shift and Z is not redo');
-  assert.equal(undoIntent(press({ key: 'y', ctrlKey: true })), 'redo', 'Ctrl and Y is not redo');
-  assert.equal(
-    undoIntent(press({ key: 'Z', ctrlKey: true })),
-    'undo',
-    'the press is read off the letter as it arrives, so Caps Lock takes undo away',
+  eachPlatform<string>(
+    [
+      [{ ctrlKey: true }, '', 'undo', 'undo'],
+      [{ metaKey: true }, 'undo', 'undo', 'undo'],
+      [{ ctrlKey: true, shiftKey: true }, '', 'redo', 'redo'],
+      [{ metaKey: true, shiftKey: true }, 'redo', 'redo', 'redo'],
+      [{ key: 'Z', ctrlKey: true }, '', 'undo', 'undo'],
+      [{ key: 'Z', metaKey: true }, 'undo', 'undo', 'undo'],
+      [{ key: 'y', ctrlKey: true }, '', 'redo', 'redo'],
+      [{ key: 'y', metaKey: true }, '', 'redo', 'redo'],
+      [{ ctrlKey: true, metaKey: true }, '', 'undo', 'undo'],
+      [{}, '', '', ''],
+      [{ ctrlKey: true, altKey: true }, '', '', ''],
+      [{ metaKey: true, altKey: true }, '', '', ''],
+      [{ key: 'y', ctrlKey: true, shiftKey: true }, '', '', ''],
+      [{ key: 'x', ctrlKey: true }, '', '', ''],
+    ],
+    'z',
+    undoIntent,
   );
+  assert.equal(undoIntent(null, 'Win32'), '', 'a listener handed nothing at all answers with a move');
+});
 
-  assert.equal(undoIntent(press({})), '', 'a bare Z is taken as undo, so the letter cannot be typed');
-  assert.equal(undoIntent(press({ ctrlKey: true, altKey: true })), '', 'a press with Alt held is taken as undo');
-  assert.equal(
-    undoIntent(press({ key: 'y', ctrlKey: true, shiftKey: true })),
-    '',
-    'Ctrl, Shift and Y is taken as redo',
+test('Mac caret keys and the menu key are read on a Mac alone', () => {
+  assert.equal(isCaretKey({ key: 'P', ctrlKey: true }, 'MacIntel'), true);
+  eachPlatform(
+    [
+      [{ ctrlKey: true }, true, false, false],
+      [{ key: 'f', ctrlKey: true }, true, false, false],
+      [{ metaKey: true }, false, false, false],
+      [{ ctrlKey: true, shiftKey: true }, false, false, false],
+      [{ ctrlKey: true, altKey: true }, false, false, false],
+      [{ key: 'n', ctrlKey: true }, false, false, false],
+    ],
+    'p',
+    isCaretKey,
   );
-  assert.equal(undoIntent(press({ key: 'x', ctrlKey: true })), '', 'a press that is not Z or Y is answered');
-  assert.equal(undoIntent(null), '', 'a listener handed nothing at all answers with a move');
+  eachPlatform(
+    [
+      [{ shiftKey: true }, true, false, false],
+      [{}, false, false, false],
+      [{ shiftKey: true, ctrlKey: true }, false, false, false],
+      [{ key: 'F9', shiftKey: true }, false, false, false],
+    ],
+    'F10',
+    isMenuKey,
+  );
+});
+
+test('key words change on a Mac and stay byte for byte elsewhere', () => {
+  const rows: [string, string][] = [
+    ['New session (Ctrl+N)', 'New session (\u2318N)'],
+    ['Ctrl and Enter sends', '\u2318Enter sends'],
+    [SEND_HINT, 'Enter sends, \u21e7Enter for a new line'],
+    [COMMENT_ACTIONS.editorKeys, 'Enter saves, \u21e7Enter for a new line'],
+    [CARD_ACTIONS.saidWholeDetail, 'Shift+click or \u21e7Enter shows every message whole'],
+    [CARD_ACTIONS.saidLessDetail, 'Shift+click or \u21e7Enter shows less on every message'],
+    [CARD_ACTIONS.saidOpenWholeDetail, 'Shift+click or \u21e7Enter opens it with every message whole'],
+    [CARD_ACTIONS.expandShownDetail, 'Shift+click or \u21e7Enter expands every shown turn'],
+    [CARD_ACTIONS.collapseShownDetail, 'Shift+click or \u21e7Enter collapses every shown turn'],
+    [CARD_ACTIONS.railCountAddHint, 'Shift+click or \u21e7Enter adds it to the current filter'],
+  ];
+  for (const [written, mac] of rows) {
+    assert.equal(keyText(written, 'MacIntel'), mac);
+    assert.equal(keyText(written, 'Win32'), written);
+    assert.equal(keyText(written, 'Linux x86_64'), written);
+  }
+});
+
+test('the comment Save name and the quick filter add hint are worded for the platform', () => {
+  sourceMatch(commentsSource, /keyText\(COMMENT_ACTIONS\.editorKeys, options\.platform\)/);
+  sourceMatch(script, /createCommentRenderer\(\{[^;]*?platform: navigator\.platform,/);
+  sourceMatch(railSource, /addHint: keyText\(options\.words\.railCountAddHint, options\.platform\)/);
+});
+
+test('menu titles end in three dots, as VS Code titles do', () => {
+  const titles: string[] = manifest.contributes.commands.map((one: { title: string }) => one.title);
+  for (const title of ['Edit labels...', 'Rename...', 'Edit view...']) assert.ok(titles.includes(title), title);
+  assert.deepEqual(
+    titles.filter((title) => title.includes('\u2026')),
+    [],
+  );
+});
+
+test('webview and domain code treat Control and Command as one key in the shared helper alone', () => {
+  const offenders: string[] = [];
+  const tree = inventorySourceTree(__dirname);
+  const scanned = tree.components.filter(
+    (file) => /^(webview|domain)\/.*\.ts$/.test(file) && !file.endsWith('.test.ts') && file !== 'domain/keys.ts',
+  );
+  assert.ok(scanned.includes('webview/composer.ts') && scanned.includes('domain/composer-editing.ts'));
+  const isOr = (node: ts.Node): node is ts.BinaryExpression =>
+    ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.BarBarToken;
+  const operands = (node: ts.Expression): ts.Expression[] =>
+    isOr(node) ? [...operands(node.left), ...operands(node.right)] : [node];
+  for (const file of scanned) {
+    const source = ts.createSourceFile(
+      file,
+      fs.readFileSync(path.join(__dirname, file), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const visit = (node: ts.Node) => {
+      if (isOr(node) && !isOr(node.parent)) {
+        const read = new Set(operands(node).map((one) => (ts.isPropertyAccessExpression(one) ? one.name.text : '')));
+        // A chain that names Alt too asks whether any modifier is held, which refuses a press.
+        if (read.has('ctrlKey') && read.has('metaKey') && !read.has('altKey')) {
+          offenders.push(`${file}: ${node.getText()}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  assert.deepEqual(offenders, []);
 });
 
 // The page-level send chord follows platform conventions.
@@ -36728,12 +36827,12 @@ test('the send chord takes one modifier per platform and refuses the other one',
 
   assert.equal(sendChordLabel('Win32'), 'Ctrl and Enter', 'Windows is not told about Ctrl and Enter');
   assert.equal(sendChordLabel('Linux x86_64'), 'Ctrl and Enter', 'Linux is not told about Ctrl and Enter');
-  assert.equal(sendChordLabel('MacIntel'), 'Command and Enter', 'a Mac is not told about Command and Enter');
+  assert.equal(sendChordLabel('MacIntel'), '\u2318Enter', 'a Mac is not told about Command and Enter');
   assert.equal(sendChordKeyshortcut('Win32'), 'Control+Enter', 'Windows announces the wrong key');
   assert.equal(sendChordKeyshortcut('Linux x86_64'), 'Control+Enter', 'Linux announces the wrong key');
   assert.equal(sendChordKeyshortcut('MacIntel'), 'Meta+Enter', 'a Mac announces the wrong key');
   assert.equal(sendChordSentence('Win32'), 'Ctrl and Enter sends from anywhere in the panel.');
-  assert.equal(sendChordSentence('MacIntel'), 'Command and Enter sends from anywhere in the panel.');
+  assert.equal(sendChordSentence('MacIntel'), '\u2318Enter sends from anywhere in the panel.');
 
   assert.equal(isSendChord(press({ ctrlKey: true }), 'Win32'), true, 'Ctrl and Enter does not send on Windows');
   assert.equal(isSendChord(press({ ctrlKey: true }), 'Linux x86_64'), true, 'Ctrl and Enter does not send on Linux');
@@ -36805,29 +36904,22 @@ test('the line under the caret is taken with the break that separates it from it
 });
 
 test('cut and copy are read off the press, and every other press is left alone', () => {
-  const press = (over: Record<string, unknown>) => ({
-    key: 'x',
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    altKey: false,
-    ...over,
-  });
-
-  assert.equal(lineIntent(press({ ctrlKey: true })), 'cut', 'Ctrl and X is not cut');
-  assert.equal(lineIntent(press({ metaKey: true })), 'cut', 'Cmd and X is not cut, so a Mac has no line cut');
-  assert.equal(lineIntent(press({ key: 'c', ctrlKey: true })), 'copy', 'Ctrl and C is not copy');
-  assert.equal(
-    lineIntent(press({ key: 'C', metaKey: true })),
-    'copy',
-    'the press is read off the letter as it arrives, so Caps Lock takes the line copy away',
+  eachPlatform<string>(
+    [
+      [{ ctrlKey: true }, '', 'cut', 'cut'],
+      [{ metaKey: true }, 'cut', 'cut', 'cut'],
+      [{ key: 'c', ctrlKey: true }, '', 'copy', 'copy'],
+      [{ key: 'C', metaKey: true }, 'copy', 'copy', 'copy'],
+      [{}, '', '', ''],
+      [{ ctrlKey: true, shiftKey: true }, '', '', ''],
+      [{ metaKey: true, shiftKey: true }, '', '', ''],
+      [{ ctrlKey: true, altKey: true }, '', '', ''],
+      [{ key: 'v', metaKey: true }, '', '', ''],
+    ],
+    'x',
+    lineIntent,
   );
-
-  assert.equal(lineIntent(press({})), '', 'a bare X is taken, so the letter cannot be typed');
-  assert.equal(lineIntent(press({ ctrlKey: true, shiftKey: true })), '', 'Ctrl, Shift and X is taken as a line cut');
-  assert.equal(lineIntent(press({ ctrlKey: true, altKey: true })), '', 'a press with Alt held is taken as a line cut');
-  assert.equal(lineIntent(press({ key: 'v', ctrlKey: true })), '', 'paste is answered as though it were a cut');
-  assert.equal(lineIntent(null), '', 'a listener handed nothing at all answers with a press');
+  assert.equal(lineIntent(null, 'Win32'), '', 'a listener handed nothing at all answers with a press');
 });
 
 test('the Composer and comment box install the shared line clipboard wiring', () => {
@@ -36838,7 +36930,7 @@ test('the Composer and comment box install the shared line clipboard wiring', ()
   );
   sourceMatch(
     browserComposerSource,
-    /(?<![\w.])attachLineClipboard\(prompt\);/,
+    /(?<![\w.])attachLineClipboard\(prompt, options\.platform\);/,
     'the composer does not carry the shared line cut and copy',
   );
 });

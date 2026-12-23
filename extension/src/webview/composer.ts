@@ -17,6 +17,7 @@ import {
   undoStart,
   undoTake,
 } from '../domain/composer-editing.ts';
+import { isCaretKey } from '../domain/keys.ts';
 import type { UndoStack } from '../domain/composer-editing.ts';
 import { claudeCommandIsSkill } from '../domain/claude-skills.ts';
 import { historySaid } from '../view/composer-editing.ts';
@@ -295,7 +296,7 @@ function renderedNode<T extends Element>(document: Document, child: ComponentChi
   return node as T;
 }
 
-function attachLineClipboard(box: HTMLTextAreaElement): void {
+function attachLineClipboard(box: HTMLTextAreaElement, platform: string): void {
   let copiedLine: { start: number; end: number; caret: number } | null = null;
   let menuSelection: { start: number; end: number; caret: number } | null = null;
   let interaction = 0;
@@ -355,7 +356,7 @@ function attachLineClipboard(box: HTMLTextAreaElement): void {
   });
   box.addEventListener('keydown', (event) => {
     clearMenu(true);
-    const taking = lineIntent(event);
+    const taking = lineIntent(event, platform);
     if (!taking || box.selectionStart !== box.selectionEnd) {
       return;
     }
@@ -1288,6 +1289,11 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
   });
   prompt.addEventListener('keydown', (event) => {
     clearMenuHighlight();
+    // VS Code's webview page cancels these keys as they bubble, so keep them from it and let the text box move.
+    if (isCaretKey(event, options.platform)) {
+      event.stopPropagation();
+      return;
+    }
     const pinnedSkill = skillLayer.querySelector('[aria-pressed="true"]');
     if (event.key === 'Escape' && !pinnedSkill && !slashPopover.hidden && slashKeydown(event)) {
       return;
@@ -1296,7 +1302,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       event.preventDefault();
       return;
     }
-    const wanted = undoIntent(event);
+    const wanted = undoIntent(event, options.platform);
     if (wanted) {
       event.preventDefault();
       event.stopPropagation();
@@ -1327,7 +1333,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
   for (const action of ['copy', 'cut', 'paste', 'beforeinput']) {
     prompt.addEventListener(action, clearMenuHighlight);
   }
-  attachLineClipboard(prompt);
+  attachLineClipboard(prompt, options.platform);
   attachSlash(prompt, false);
   options.events.document('selectionchange', () => {
     if (document.activeElement === prompt) {
@@ -1748,7 +1754,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       slashAt = 0;
       drawSlash();
     },
-    attachLineClipboard,
+    attachLineClipboard: (area) => attachLineClipboard(area, options.platform),
   };
   return controller;
 }

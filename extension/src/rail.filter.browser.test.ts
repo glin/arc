@@ -1,6 +1,7 @@
 // Session list queries, completion, cost filters, header counts, and lenses.
 // Shared helpers live in `../test/rail.ts`.
 
+import { keyText } from './domain/keys.ts';
 import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Locator, Page } from 'playwright-core';
@@ -1394,7 +1395,10 @@ test(
         );
         assert.deepEqual(await page.locator('.railcard .railname').allTextContents(), ['Active unread']);
       };
-      const shiftHint = CARD_ACTIONS.railCountAddHint;
+      const shiftHint = keyText(
+        CARD_ACTIONS.railCountAddHint,
+        process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64',
+      );
       const description = (control: Locator) =>
         control.evaluate((button) =>
           (button.getAttribute('aria-describedby') ?? '')

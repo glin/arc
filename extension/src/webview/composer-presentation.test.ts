@@ -1,9 +1,12 @@
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
+import { SEND_HINT } from '../domain/composer-editing.ts';
+import { createComposerAction } from './composer-presentation.ts';
 
-// These text scans check the send button's staging decision and draft-update subscriptions without mounting a browser document.
+// The send button's name is drawn on a stand-in button. Text scans check its staging decision and draft-update
+// subscriptions without mounting a browser document.
 
 function functionBody(source: string, startMarker: string, nextMarker: string | null): string {
   const at = source.indexOf(startMarker);
@@ -103,4 +106,47 @@ test('the composer writes the prompt value only through setPromptValue', () => {
     /if \(slashBox === prompt\) \{\s*setPromptValue\(completed\);\s*\} else \{\s*$/,
     'takeCommand writes slashBox.value directly when slashBox is the prompt',
   );
+});
+
+test("the send button's name words its keys for the platform", () => {
+  class Button {
+    dataset: Record<string, string> = {};
+    classList = { toggle() {} };
+    attributes = new Map<string, string>();
+    disabled = false;
+    setAttribute(name: string, value: string) {
+      this.attributes.set(name, value);
+    }
+    removeAttribute(name: string) {
+      this.attributes.delete(name);
+    }
+  }
+  vi.stubGlobal('HTMLButtonElement', Button);
+  try {
+    for (const [platform, enter] of [
+      ['MacIntel', '\u21e7Enter'],
+      ['Win32', 'Shift and Enter'],
+      ['Linux x86_64', 'Shift and Enter'],
+    ] as const) {
+      const action = createComposerAction(
+        {} as Document,
+        platform,
+        { prompt: { value: '' } } as never,
+        { isStaging: () => false } as never,
+      );
+      const view = {
+        agent: 'claude',
+        sessionId: 'session',
+        box: { actionKind: 'send', actionEnabled: false, actionName: `Send. ${SEND_HINT}.` },
+      };
+      const node = action(view as never, new Button() as never);
+      assert.equal(
+        (node as unknown as Button).attributes.get('aria-label'),
+        `Send. Enter sends, ${enter} for a new line.`,
+        platform,
+      );
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

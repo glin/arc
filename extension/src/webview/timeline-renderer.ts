@@ -232,10 +232,15 @@ function setShownTurns(
 
 // Rewords the Shift line in each drawn turn head hint and description of a session after one turn
 // opened or closed, without drawing the cards again.
-export function syncShownLines(cards: CardView[], hosts: Map<string, CardHost>, open: Set<string>): void {
+export function syncShownLines(
+  cards: CardView[],
+  hosts: Map<string, CardHost>,
+  open: Set<string>,
+  platform: string,
+): void {
   const everyOpen = allOpen(cards, open);
-  const line = shownTurnsDetail(everyOpen);
-  const stale = shownTurnsDetail(!everyOpen);
+  const line = shownTurnsDetail(everyOpen, platform);
+  const stale = shownTurnsDetail(!everyOpen, platform);
   for (const card of cards) {
     const head = hosts.get(card.key)?.querySelector<HTMLElement>('.cardheading > button.head');
     for (const name of ['hintDetail', 'hintDescription'] as const) {
@@ -678,7 +683,7 @@ function SessionHeading({
   }, [supplied.id, options, hosts, toggles]);
   // Every heading draw follows a change in which shown turns are open, so the Shift lines follow it here.
   useLayoutEffect(() => {
-    syncShownLines(current.current.cards, hosts, options.open);
+    syncShownLines(current.current.cards, hosts, options.open, options.cardOptions.platform);
   });
   // A press on the name pins the whole name open in the figure popover, where it scrolls and selects.
   const worktree = session.row?.startWorktree;

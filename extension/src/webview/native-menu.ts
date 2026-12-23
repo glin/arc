@@ -1,4 +1,5 @@
 import { h } from 'preact';
+import { isMenuKey } from '../domain/keys.ts';
 
 // The shared three-dot artwork for native action menus.
 export function nativeMenuIcon() {
@@ -11,9 +12,22 @@ export function nativeMenuIcon() {
 
 let pendingFocus: AbortController | null = null;
 
-// Open the native menu at the pressed control's bottom-left corner.
 export function pressNativeMenu(event: MouseEvent) {
-  const target = event.currentTarget as HTMLElement;
+  openNativeMenu(event.currentTarget as HTMLElement);
+}
+
+// Shift+F10 on a focused session card or turn heading, for the platform whose browser sends no `contextmenu` for it.
+export function openMenuFromKey(event: KeyboardEvent, platform: string) {
+  if (event.defaultPrevented || !isMenuKey(event, platform)) return;
+  const target = (event.target as Element | null)?.closest<HTMLElement>('.railcard, .cardheading > button.head');
+  if (!target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  openNativeMenu(target);
+}
+
+// Open the native menu at a control's bottom-left corner.
+function openNativeMenu(target: HTMLElement) {
   const document = target.ownerDocument;
   const window = document.defaultView;
   pendingFocus?.abort();

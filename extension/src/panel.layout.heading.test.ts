@@ -4,6 +4,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
 import { browserOrNone, pauseClock, SETTLED } from '../test/browser.ts';
+import { keyText } from './domain/keys.ts';
 import { CARD_ACTIONS } from './turnview.ts';
 import { formatCacheSpan } from './view/time.ts';
 import { composerView, pickMenu } from './composerview.ts';
@@ -30,6 +31,9 @@ import {
   AGENT_MENU,
   NEXT_TURN,
 } from '../test/layout.ts';
+
+// The words the panel draws depend on the platform of the browser, which is this machine's.
+const HOST = process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64';
 
 test('a draft draws its tag over four enabled pickers and no window figure', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
@@ -283,7 +287,7 @@ test(
           `the session heading still offers the bulk turn action at ${width}px`,
         );
         assert.ok(
-          shut.turnDetail.endsWith(CARD_ACTIONS.expandShownDetail),
+          shut.turnDetail.endsWith(keyText(CARD_ACTIONS.expandShownDetail, HOST)),
           `the turn head hint ends "${shut.turnDetail}" at ${width}px while every turn is shut`,
         );
         await page.locator('#list .session').hover();
@@ -317,7 +321,7 @@ test(
         assert.ok(open.headHeight > 0, `the heading has no height of its own at ${width}px`);
         assert.equal(open.cards, shut.cards, `the press took cards off the list at ${width}px`);
         assert.ok(
-          open.turnDetail.endsWith(CARD_ACTIONS.collapseShownDetail),
+          open.turnDetail.endsWith(keyText(CARD_ACTIONS.collapseShownDetail, HOST)),
           `the turn head hint ends "${open.turnDetail}" at ${width}px while every turn is open`,
         );
 
@@ -341,7 +345,7 @@ test(
         const one = (await page.evaluate(READING)) as Reading;
         assert.equal(one.shown, 1, `opening one turn by its own head row drew ${one.shown} of them at ${width}px`);
         assert.ok(
-          one.turnDetail.endsWith(CARD_ACTIONS.expandShownDetail),
+          one.turnDetail.endsWith(keyText(CARD_ACTIONS.expandShownDetail, HOST)),
           `the turn head hint ends "${one.turnDetail}" at ${width}px while one turn of many is open`,
         );
         await page.locator('#list .turn button.head').first().click();

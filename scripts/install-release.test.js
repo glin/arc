@@ -262,3 +262,21 @@ test('plugin candidate archive and catalog preserve the standalone runtime layou
     fs.rmSync(output, { recursive: true, force: true });
   }
 });
+
+test('both installers look for every macOS editor in the system and user Applications folders', () => {
+  for (const file of [installer, path.join(__dirname, '..', 'install.sh')]) {
+    const found = new Map();
+    for (const [, editor, root] of fs
+      .readFileSync(file, 'utf8')
+      .matchAll(/^([a-z-]+)\|(\$HOME)?\/Applications\/[^\r\n]+\.app\//gm)) {
+      found.set(editor, (found.get(editor) ?? new Set()).add(root ? 'user' : 'system'));
+    }
+    assert.deepEqual(
+      Object.fromEntries([...found].map(([editor, roots]) => [editor, [...roots].sort()])),
+      Object.fromEntries(
+        ['code', 'code-insiders', 'cursor', 'positron', 'codium'].map((editor) => [editor, ['system', 'user']]),
+      ),
+      file,
+    );
+  }
+});
