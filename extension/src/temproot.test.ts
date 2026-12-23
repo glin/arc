@@ -29,10 +29,12 @@ test('every Vitest config in the repository runs inside its own temporary direct
   }).split('\n');
   const configs = files.filter((file) => /(^|\/)vitest\.config\.[cm]?[jt]s$/.test(file));
   assert.ok(configs.includes('extension/vitest.config.ts'), `no Vitest config found in ${configs.join(', ')}`);
-  const offenders = configs.filter(
-    (file) => !/globalSetup:.*temp-run\.ts/.test(fs.readFileSync(path.join(REPOSITORY, file), 'utf8')),
-  );
+  const lacking = (line: RegExp): string[] =>
+    configs.filter((file) => !line.test(fs.readFileSync(path.join(REPOSITORY, file), 'utf8')));
+  const offenders = lacking(/globalSetup:.*temp-run\.ts/);
   assert.deepEqual(offenders, [], `${offenders.join(', ')} must list extension/test/temp-run.ts in globalSetup`);
+  const loose = lacking(/^\s*setupFiles:.*strict-assert\.ts/m);
+  assert.deepEqual(loose, [], `${loose.join(', ')} must list extension/test/strict-assert.ts in setupFiles`);
 });
 
 test('a test worker writes its temporary files inside the run directory', () => {

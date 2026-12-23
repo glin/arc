@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globalSetup: [fileURLToPath(new URL('./extension/test/temp-run.ts', import.meta.url))],
+    setupFiles: [fileURLToPath(new URL('./extension/test/strict-assert.ts', import.meta.url))],
     globals: true,
     include: ['plugins/**/*.test.js', 'scripts/**/*.test.js', 'test/**/*.test.js'],
     maxWorkers: 1,

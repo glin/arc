@@ -3005,8 +3005,8 @@ test(
         activityControls: string;
         viewState: string;
         viewAction: string;
-        rowName: string | null;
-        rowTabIndex: number | null;
+        rowName: string | null | undefined;
+        rowTabIndex: number | undefined;
       }
       const initial = (await page.evaluate(READ)) as ActivityReading;
       assert.equal(initial.activityExpanded, 'true', 'a running activity log did not use its open default');
@@ -3031,7 +3031,7 @@ test(
       assert.equal(defaulted.listHidden, false);
       assert.equal(defaulted.viewState, CARD_ACTIONS.logMessagesView);
       assert.equal(defaulted.viewAction, CARD_ACTIONS.logShowAllActivity);
-      assert.equal(defaulted.rowName, null, 'the done default kept a tool row in the messages-only view');
+      assert.equal(defaulted.rowName, undefined, 'the done default kept a tool row in the messages-only view');
 
       await page.click('#list .turn .actviewaction');
       await page.evaluate(SETTLED);

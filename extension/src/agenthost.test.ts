@@ -15867,7 +15867,7 @@ function extensionRemoteControl(
   ].map((needle) => statementFrom(source, source.indexOf(needle)));
   const code = esbuild.transformSync(statements.join('\n'), { loader: 'ts' }).code;
   runInNewContext(code, scope);
-  return (
+  return async (
     session: string,
     observer: (...delivered: unknown[]) => void,
     cwd: string | null = null,
@@ -15875,7 +15875,11 @@ function extensionRemoteControl(
     current: () => boolean = () => true,
     archived = false,
     reuseOnly = false,
-  ) => panel.onRemoteControl(session, observer, cwd, draft, current, archived, reuseOnly);
+  ) => {
+    const answer = await panel.onRemoteControl(session, observer, cwd, draft, current, archived, reuseOnly);
+    // The callback runs in another context, so copy its objects into this one for strict comparisons.
+    return { ...answer, result: { ...answer.result } };
+  };
 }
 
 function fireActiveTimers(timer: FakeAgentHostTimer): void {

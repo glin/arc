@@ -14,8 +14,10 @@ test('each Vitest project selects only tests in its package', () => {
     root,
     /include: \['plugins\/\*\*\/\*\.test\.js', 'scripts\/\*\*\/\*\.test\.js', 'test\/\*\*\/\*\.test\.js'\]/,
   );
-  // The shared run setup lives under extension/test. Every other root option must stay inside the root package.
-  assert.doesNotMatch(root.replace(/^ *globalSetup: .*$/m, ''), /extension|cli/);
+  // The shared setup files live under extension/test. Every other root option must stay inside the root package.
+  const SHARED_SETUP =
+    /^ *(?:globalSetup|setupFiles): \[fileURLToPath\(new URL\('\.\/extension\/test\/[\w-]+\.ts', import\.meta\.url\)\)\],$/gm;
+  assert.doesNotMatch(root.replace(SHARED_SETUP, ''), /extension|cli/);
   assert.match(extension, /include: \['src\/\*\*\/\*\.test\.ts'\]/);
   assert.match(cli, /include: \['test\/\*\*\/\*\.test\.\{ts,mjs\}'\]/);
 });

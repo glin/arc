@@ -11177,15 +11177,16 @@ test('a child line reducer replaces a repeated cumulative response after restore
   const resumed = createClaudeUsageLineReducer(first.snapshot(), { childTranscript: true });
   const replacement = resumed.pushLine(growing(10));
   assert.equal(replacement.length, 2);
+  // The correction negates each field, and the sign of a zero has no meaning.
   assert.deepEqual(replacement[0].usage, {
     requests: -1,
     input: -3,
-    cacheWrite1h: 0,
-    cacheWrite5m: 0,
-    cacheWrite30m: 0,
-    cacheRead: 0,
+    cacheWrite1h: -0,
+    cacheWrite5m: -0,
+    cacheWrite30m: -0,
+    cacheRead: -0,
     output: -4,
-    thinking: 0,
+    thinking: -0,
   });
   assert.deepEqual(replacement[1].usage, {
     requests: 1,

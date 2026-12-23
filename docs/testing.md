@@ -47,6 +47,8 @@ A passing complete suite requires no policy file. Remaining failures require an 
 
 A permitted unrelated failure leaves the suite status nonzero while the acceptance command returns zero. Use this acceptance command as the unchanged shared `run-gate.py` verification command. For rebased delivery, pass the enclosing `run-gate.py` invocation through `carry-review.sh --verify`. This writes the candidate receipt that landing preflight requires.
 
+Every Vitest lane runs `extension/test/strict-assert.ts`, which makes `equal` and `deepEqual` of `node:assert` strict.
+
 For extension-only checks, run:
 
 ```bash

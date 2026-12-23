@@ -8,6 +8,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globalSetup: [fileURLToPath(new URL('./test/temp-run.ts', import.meta.url))],
+    setupFiles: [fileURLToPath(new URL('./test/strict-assert.ts', import.meta.url))],
     include: ['src/**/*.test.ts'],
     // Cap direct Vitest and IDE runs at four workers.
     // extension/test.mjs sets the lane cap and honors VITEST_MAX_WORKERS.

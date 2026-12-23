@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globalSetup: [fileURLToPath(new URL('../extension/test/temp-run.ts', import.meta.url))],
+    setupFiles: [fileURLToPath(new URL('../extension/test/strict-assert.ts', import.meta.url))],
     include: ['test/**/*.test.{ts,mjs}'],
     // Vitest otherwise starts one worker per core but one. A lane on this machine runs at most four.
     maxWorkers: 4,
