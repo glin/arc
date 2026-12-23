@@ -3218,7 +3218,8 @@ test('a card projects its heading agent separately from its complete identity', 
   const codex = toCard(turn({ agent: 'codex', model: 'gpt-5.6-sol', effort: 'high' }), false, NOW);
   assert.equal(claude.agent, 'Claude');
   assert.equal(codex.agent, 'Codex');
-  assert.equal(claude.headingAgent, 'Claude');
+  assert.equal(claude.headingAgent, null);
+  assert.equal(toCard(turn({ model: null }), false, NOW).headingAgent, 'Claude');
   assert.equal(codex.headingAgent, null);
   assert.equal(toCard(turn({ agent: 'codex', model: null }), false, NOW).headingAgent, 'Codex');
   assert.equal(toCompactionCard(compaction(), NOW).headingAgent, null);

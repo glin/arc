@@ -1008,7 +1008,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     clock,
     railMount: railRenderer.projectSpendMount,
     events: { document: onDocument, window: onWindow },
-    twist: TWIST.open,
     selectionWithin(node) {
       return node ? commentsRenderer.selectionWithin(node) : false;
     },
@@ -1025,7 +1024,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     events: { document: onDocument },
     list: list,
     platform: navigator.platform,
-    twist: TWIST.shut,
     pickerName: ACTIONS.picker,
     projectSpend: projectSpend,
     sendToHost: function (message) {

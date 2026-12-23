@@ -1944,20 +1944,28 @@ function Card({
           h('span', { class: 'glyph' }, glyph),
           h('span', { class: 'timing' }, timing),
           card.headingAgent ? h('span', { class: 'agent' }, card.headingAgent) : null,
-          card.model
+          card.model || card.effort || card.speed
             ? h(
                 'span',
-                {
-                  class: 'model',
-                  title: expandable
-                    ? undefined
-                    : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
-                },
-                card.model,
+                { class: 'cardprofile' },
+                inlineText<ComponentChild>([
+                  card.model
+                    ? h(
+                        'span',
+                        {
+                          class: 'model',
+                          title: expandable
+                            ? undefined
+                            : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
+                        },
+                        card.model,
+                      )
+                    : null,
+                  card.effort ? h('span', { class: 'effort' }, card.effort) : null,
+                  card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
+                ]),
               )
             : null,
-          card.effort ? h('span', { class: 'effort' }, card.effort) : null,
-          card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
         ]),
       ),
       hasMenu

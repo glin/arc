@@ -477,7 +477,9 @@ describe('read-only web demo', () => {
         await page.locator('#demo-theme').selectOption(theme);
         await page.locator('#list .turn').first().waitFor();
         expect(await page.locator('#list .turn').count()).toBe(3);
-        expect(await page.locator('#list .turn').first().textContent()).toContain('Claude');
+        expect(
+          await page.locator('#list .turn h3.cardheading button.head').first().getAttribute('aria-label'),
+        ).toContain('Claude');
         const capture = async (state: string) => {
           if (!process.env.ARC_DEMO_SHOTS) return;
           fs.mkdirSync(process.env.ARC_DEMO_SHOTS, { recursive: true });

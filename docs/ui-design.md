@@ -54,7 +54,7 @@ A read-only session list figure must not acquire an independent press target ins
 
 Use an X to close, a magnifying glass to search, and a gear for settings. Use words for unfamiliar actions and named choices, including periods and settings values. Never draw a new icon. Reuse one that the panel has, or copy an official [VS Code icon](https://github.com/microsoft/vscode-codicons) without changes to its shape. Credit each copied icon in [the icon credits](../extension/icons/README.md). Give icon buttons accessible names and panel hints through the [keyboard and screen-reader contract](panel-accessibility.md#keyboard-and-screen-reader-contract). Hide decorative icons from the accessible name.
 
-The prompt box's downward caret opens a menu. The session list's twisting caret folds a group. Do not add a caret as decoration.
+A downward chevron opens a menu or a popover. A twisting triangle folds a group or shows the account usage popover. Do not add a caret as decoration.
 
 ## Transient popovers
 

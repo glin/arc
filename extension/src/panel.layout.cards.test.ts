@@ -3611,7 +3611,7 @@ test(
         // Every run on the row, with the two time facts read one level down: the box holding
         // them can shrink below its own text, and the text then carries on across whatever
         // stands to the right of it.
-        const runs = [when, duration, ...head.querySelectorAll(':scope > .agent, :scope > .model, :scope > .effort')]
+        const runs = [when, duration, ...head.querySelectorAll(':scope > .agent, .cardprofile > .model, .cardprofile > .effort')]
           .filter(Boolean)
           .map((node) => ({ text: (node.textContent || '').replace(/s+/g, ' ').trim(), box: node.getBoundingClientRect() }));
         let painted = null;

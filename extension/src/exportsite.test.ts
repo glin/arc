@@ -1476,7 +1476,7 @@ test('exported cards retain heading identity and response link labels without li
   const card = exportCard(toCard(turn({ summary }), false, 1));
   assert.match(card.summaryHtml ?? '', /Claude cache controls/);
   assert.doesNotMatch(card.summaryHtml ?? '', /arc-session:|<a|data-link/);
-  assert.equal(card.headingAgent, 'Claude');
+  assert.equal(card.headingAgent, null);
   const codex = exportCard(toCard(turn({ agent: 'codex', model: 'gpt-5.6-sol' }), false, 1));
   assert.equal(codex.headingAgent, null);
   assert.equal(codex.agent, 'Codex');

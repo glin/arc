@@ -1,5 +1,6 @@
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { menuCaretIcon } from './native-menu.ts';
 
 interface PickerEvents {
   place(): void;
@@ -267,7 +268,7 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
     [
       h('span', { class: 'choice-label' }, props.label),
       ' ',
-      h('span', { class: 'cchev', 'aria-hidden': 'true' }, '\u25be'),
+      h('span', { class: 'cchev', 'aria-hidden': 'true' }, menuCaretIcon()),
     ],
   );
 }

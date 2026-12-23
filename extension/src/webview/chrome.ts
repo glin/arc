@@ -39,6 +39,7 @@ import {
   type SetupValueName,
 } from '../domain/session-setups.ts';
 import type { PanelRailCard } from './protocol.ts';
+import { menuCaretIcon } from './native-menu.ts';
 
 export interface CompactSession {
   id: string;
@@ -155,7 +156,6 @@ interface ChromeOptions {
   };
   list: HTMLElement;
   platform: string;
-  twist: string;
   pickerName: string;
   sendToHost(message: PanelToHost): void;
   showSession(session: string): void;
@@ -251,7 +251,6 @@ function CompactControls(props: {
   view: SessionLauncherView | null;
   state: CompactState;
   platform: string;
-  twist: string;
   pickerName: string;
   launcherExpanded: boolean;
   projectSpend: ProjectSpendRenderer;
@@ -295,7 +294,7 @@ function CompactControls(props: {
               'data-hint': view?.words.menuName,
               onClick: (event: MouseEvent) => props.openLauncher(event.currentTarget as HTMLElement),
             },
-            props.twist,
+            menuCaretIcon(),
           ),
         ])
       : null,
@@ -372,7 +371,6 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         view: launcherView,
         state: compactState,
         platform: options.platform,
-        twist: options.twist,
         pickerName: options.pickerName,
         launcherExpanded: launcherSnapshot.open && launcherSnapshot.anchor === compactMenuNode,
         sendToHost: options.sendToHost,

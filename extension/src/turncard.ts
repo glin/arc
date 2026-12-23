@@ -532,7 +532,7 @@ export interface TurnCard {
   lastAbsolute: string; // the same moment as a clock time, carried on the turn head's hover
   label: string; // what the head row is announced by, since a glyph says nothing
   agent: string; // which agent recorded the turn, in words
-  headingAgent: string | null; // visible agent name beside the model
+  headingAgent: string | null; // visible agent name on a card with no model
   model: string | null;
   effort: string | null;
   headline: string;
@@ -5693,7 +5693,7 @@ export function toCard(
     ...(turn.processEndedAt !== undefined ? { processEndedAt: turn.processEndedAt } : {}),
     ...(isUnsettled(turn) ? { unsettled: true as const } : {}),
     agent: AGENT_NAMES[turn.agent],
-    headingAgent: turn.agent === 'codex' && model ? null : AGENT_NAMES[turn.agent],
+    headingAgent: model ? null : AGENT_NAMES[turn.agent],
     model,
     effort: turn.effort,
     speed,

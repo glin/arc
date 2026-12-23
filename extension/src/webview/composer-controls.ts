@@ -11,6 +11,7 @@ import { found } from './dom.ts';
 import { WarningSign } from './stat-chip.ts';
 import { inlineText } from './inline-text.ts';
 import { CONTEXT_HOVER_DELAY_MS } from './hints.ts';
+import { menuCaretIcon } from './native-menu.ts';
 
 const CHOSEN = '\u2713';
 const TWIST = { open: '\u25BE', shut: '\u25B8' };
@@ -587,7 +588,7 @@ function ControlsView(props: {
                 if (!rows.length) props.pickPopover.focus();
               },
             },
-            [pick.label, pick.disabled ? null : h('span', { class: 'cchev' }, TWIST.open)],
+            [pick.label, pick.disabled ? null : h('span', { class: 'cchev' }, menuCaretIcon())],
           ),
     ),
     // Not a pick: it has no menu, and a press opens its popover through the stat-detail renderer.

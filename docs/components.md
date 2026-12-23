@@ -48,7 +48,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/development-state.ts` | Development reload choice, browser-state preference, and render-driven scroll restoration | no |
 | `webview/development.ts` | Vite browser entry that patches CSS and reloads one panel lifetime for component updates | no |
 | `webview/main.ts` | Packaged browser entry | no |
-| `webview/native-menu.ts` | Shared three-dot artwork and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
+| `webview/native-menu.ts` | Shared three-dot and menu chevron artwork, and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
 | `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |

@@ -17,6 +17,7 @@ import {
 } from '../view/projectspend.ts';
 import { formatCompactRelative } from '../view/time.ts';
 import type { Clock } from './clock.ts';
+import { menuCaretIcon } from './native-menu.ts';
 
 interface ProjectSpendEvents {
   document(
@@ -32,7 +33,6 @@ interface ProjectSpendOptions {
   clock: Pick<Clock, 'subscribe'>;
   railMount: HTMLElement;
   events: ProjectSpendEvents;
-  twist: string;
   selectionWithin(node: HTMLElement | null): boolean;
   // The limits constrain the Project cost dialog to the viewport.
   placeFloat(popover: HTMLElement, anchor: DOMRect, bottomLimit?: number, topLimit?: number): void;
@@ -48,7 +48,6 @@ interface ProjectSpendSnapshot {
   railVisible: boolean;
   indexingWord: string;
   age: string;
-  twist: string;
 }
 
 type ProjectSpendPlace = 'rail' | 'compact';
@@ -123,7 +122,7 @@ function ProjectSpendFaceView({
               face.value,
               face.when ? h(Fragment, {}, [' ', h('span', { class: 'projectspendwhen' }, face.when)]) : null,
             ]),
-            h('span', { class: 'projectspendtwist' }, snapshot.twist),
+            h('span', { class: 'projectspendtwist' }, menuCaretIcon()),
           ],
         )
       : null,
@@ -433,7 +432,6 @@ export function createProjectSpendRenderer(options: ProjectSpendOptions): Projec
     railVisible,
     indexingWord: displayedIndexingWord,
     age: ageText,
-    twist: options.twist,
   });
   const withinSubject = () =>
     options.selectionWithin(faces.rail) || options.selectionWithin(faces.compact) || options.selectionWithin(dialog);

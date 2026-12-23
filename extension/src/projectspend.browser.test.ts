@@ -1,7 +1,5 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import type { Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import {
@@ -20,13 +18,6 @@ import {
   renderPayload,
   themed,
 } from './panelfixture.ts';
-
-const source = fs.readFileSync(path.join(__dirname, 'webview', 'panel.ts'), 'utf8');
-const DOWN_CARET = (() => {
-  const found = /const TWIST = \{ open: '([^']+)'/.exec(source);
-  assert.ok(found, 'the panel no longer declares TWIST, so nothing here knows which caret a face should wear');
-  return JSON.parse(`"${found[1]}"`) as string;
-})();
 
 interface SpendLayout {
   rail: { left: number; right: number } | null;
@@ -153,7 +144,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
         name: button.getAttribute('aria-label'), text: button.textContent, left: h.left, right: h.right, buttonRight: b.right,
         label: button.querySelector('.projectspendname').textContent,
         when: (button.querySelector('.projectspendwhen') || {}).textContent || null,
-        twist: button.querySelector('.projectspendtwist').textContent };
+        twist: button.querySelector('.projectspendtwist .menucaret')?.getAttribute('aria-hidden') ?? null };
     })()`)) as {
       tag: string;
       expanded: string | null;
@@ -165,7 +156,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       buttonRight: number;
       label: string;
       when: string | null;
-      twist: string;
+      twist: string | null;
     } | null;
     assert.ok(rail, 'the rail has no Project cost disclosure');
     assert.equal(rail.tag, 'BUTTON', 'Project cost is not a real button in the rail');
@@ -184,9 +175,8 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       'the collapsed rail face does not show the supplied 24-hour value',
     );
     assert.equal(rail.when, '· 24h', 'the rail face does not say which period the figure covers');
-    // The Project cost face uses the prompt box picker caret in both states.
-
-    assert.equal(rail.twist, DOWN_CARET, 'the collapsed Project cost face wears the rail fold twist');
+    // The Project cost face uses the menu chevron in both states.
+    assert.equal(rail.twist, 'true', 'the collapsed Project cost face has no hidden menu chevron');
     assert.ok(
       rail.left >= wide.rail.left - 1 && rail.right <= wide.rail.right + 1 && rail.buttonRight <= wide.rail.right + 1,
       'the collapsed Project cost row exceeds the rail width',

@@ -1077,7 +1077,7 @@ button.railtermmore:hover {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 .turn.done {
-  border-left-color: var(--ok);
+  border-left-color: var(--edge);
 }
 .turn.failed {
   border-left-color: var(--bad);
@@ -1095,7 +1095,7 @@ button.railtermmore:hover {
 /* The row wraps rather than letting its runs paint over each other. Every fact on it refuses
    to break inside itself, so a row too narrow for all of them shrank each box below its own
    text and the text carried on past the edge: at 340px a running card read
-   `running for 20mClaude`. Wrapped, the agent and its model drop to a second line and the
+   `running for 20mClaude`. Wrapped, the agent or model group drops to a second line and the
    row grows by one line at exactly the widths where it did not fit. */
 .head {
   display: flex;
@@ -1134,9 +1134,6 @@ button.railtermmore:hover {
   .has-turnmenu > .turnmenu {
     opacity: 1;
   }
-}
-.cardheading > .head > .timing + .model {
-  margin-left: auto;
 }
 button.head {
   cursor: pointer;
@@ -1207,8 +1204,7 @@ button.head:hover .durationfact {
 .dim {
   color: var(--idle);
 }
-/* The agent starts the right-aligned metadata. A heading without the agent gives its model
-   the alignment margin instead. */
+/* A card with no model names its agent, and the agent starts the right-aligned metadata. */
 .agent {
   margin-left: auto;
   color: var(--idle);
@@ -1221,8 +1217,27 @@ button.head:hover .durationfact {
   font-size: var(--t-body);
   white-space: nowrap;
 }
-/* Effort and speed follow the model at its text size. The first metadata field carries
-   the margin that aligns the group. */
+/* Model, effort and speed wrap to a second line as one group at the right end of the row. */
+.cardprofile {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px 9px;
+  max-width: 100%;
+  margin-left: auto;
+}
+.agent + .cardprofile {
+  margin-left: 0;
+}
+/* A name wider than the card breaks inside itself, so its start stays in view. */
+.cardprofile > .model {
+  min-width: 0;
+  margin-left: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Effort and speed follow the model at its text size. */
 .effort,
 .speed {
   color: var(--idle);
@@ -3542,6 +3557,11 @@ button.cctx:hover {
   font-size: var(--t-small);
   margin-left: 0.15em;
 }
+.menucaret {
+  width: 0.95em;
+  height: 0.95em;
+  vertical-align: -0.12em;
+}
 
 /* The tag over a draft's box: one chip saying what this session is. The four controls
    under it each say one setting, so the tag says none of them. */
@@ -5796,7 +5816,7 @@ body {
   position: relative;
   flex-wrap: wrap;
   row-gap: 1px;
-  padding-right: 24px;
+  padding-right: calc(12px + 0.95em);
 }
 .projectspendrailhost .projectspendname {
   flex: 0 0 auto;
@@ -5829,8 +5849,8 @@ body {
 }
 .projectspendcompacthost .projectspendbutton {
   width: auto;
-  gap: 5px;
-  padding: 3px 4px;
+  gap: 2px;
+  padding: 3px 2px 3px 4px;
   border-radius: 3px;
 }
 .railempty {

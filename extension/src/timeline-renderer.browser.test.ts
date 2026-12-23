@@ -4942,7 +4942,7 @@ test('turn menus cover static and compaction headings while Codex retains comple
         ...base,
         key: 's1:other-agent',
         agent: 'Claude',
-        headingAgent: 'Claude',
+        headingAgent: null,
         label: 'Claude GPT-6.1-Terra-Codex ultra Fast',
       },
       {
@@ -4972,13 +4972,13 @@ test('turn menus cover static and compaction headings while Codex retains comple
       assert.equal(await host.locator('.agent').count(), card.headingAgent ? 1 : 0);
       if (card.model) {
         const identity = `${card.agent} ${card.model} ultra Fast`;
-        assert.equal(await host.locator('.head > .model').textContent(), card.model);
+        assert.equal(await host.locator('.head .model').textContent(), card.model);
         // A head that opens has a panel hint, so its model has no native title, and its accessible name keeps the identity.
         if (await host.locator('.head').evaluate((node) => node.hasAttribute('data-hint'))) {
-          assert.equal(await host.locator('.head > .model').getAttribute('title'), null);
+          assert.equal(await host.locator('.head .model').getAttribute('title'), null);
           assert.ok((await host.locator('.head').getAttribute('aria-label'))?.includes(identity));
         } else {
-          assert.equal(await host.locator('.head > .model').getAttribute('title'), identity);
+          assert.equal(await host.locator('.head .model').getAttribute('title'), identity);
         }
       }
     }

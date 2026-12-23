@@ -1,6 +1,6 @@
 import { keyText } from '../domain/keys.ts';
 import { Component, Fragment, h, render, type ComponentChildren } from 'preact';
-import { nativeMenuIcon, pressNativeMenu } from './native-menu.ts';
+import { nativeMenuIcon, pressNativeMenu, menuCaretIcon } from './native-menu.ts';
 import { navigationIndex, plainNavigationKey } from './navigation.ts';
 import type { SessionLauncherView } from '../view/launcher.ts';
 import { newSessionKeyshortcut, newSessionName, UNREADY_LAUNCHER_WORDS } from '../view/launcher.ts';
@@ -3169,7 +3169,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
                     'data-hint': view?.words.menuName,
                     onClick: (event: MouseEvent) => options.launcher.toggle(event.currentTarget as HTMLElement),
                   },
-                  options.twist.shut,
+                  menuCaretIcon(),
                 ),
               ]),
           ]),
@@ -3266,7 +3266,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
                           }
                         },
                       },
-                      options.twist.shut,
+                      menuCaretIcon(),
                     ),
                   ])
                 : countButton(count),
