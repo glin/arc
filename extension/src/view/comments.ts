@@ -100,6 +100,13 @@ function flattened(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+// The words inside the outer fence of a quote or block. A saved quote that is cut loses its closing fence.
+export function fencedWords(quote: string): string | null {
+  const cut = quote.endsWith(COMMENT_CUT) ? quote.slice(0, -COMMENT_CUT.length) : quote;
+  const code = /^```[^`\n]*\n([\s\S]*?)(?:\n`{1,3})?$/.exec(cut)?.[1];
+  return code === undefined ? null : flattened(code);
+}
+
 function startsIn(block: string, next: string, quote: string): boolean {
   if (!next) {
     return false;
@@ -129,6 +136,10 @@ function wordCharacter(value: string | undefined): boolean {
 
 function matchingOffsets(text: string, wanted: string): number[] {
   const matches: number[] = [];
+  // indexOf finds an empty string at every start, so the loop would not end.
+  if (!wanted) {
+    return matches;
+  }
   for (let from = text.indexOf(wanted); from >= 0; from = text.indexOf(wanted, from + 1)) {
     const before = text[from - 1];
     const after = text[from + wanted.length];
@@ -140,6 +151,27 @@ function matchingOffsets(text: string, wanted: string): number[] {
     }
   }
   return matches;
+}
+
+// Saved offsets count a code block without its fence, after earlier blocks with theirs.
+function matchInCode(blocks: readonly string[], want: string, offset?: number): number {
+  const codes = blocks.map(fencedWords);
+  if (offset === undefined) {
+    const equal = codes.indexOf(want);
+    return equal >= 0 ? equal : codes.findIndex((code) => code !== null && matchingOffsets(code, want).length > 0);
+  }
+  let closest = { index: -1, distance: Infinity };
+  let beginning = 0;
+  for (const [index, code] of codes.entries()) {
+    for (const at of code === null ? [] : matchingOffsets(code, want)) {
+      const distance = Math.abs(beginning + at - offset);
+      if (distance < closest.distance) {
+        closest = { index, distance };
+      }
+    }
+    beginning += flattened(blocks[index]).length + 1;
+  }
+  return closest.index;
 }
 
 function matchIn(flat: readonly string[], want: string, contains: boolean, offset?: number): number {
@@ -203,6 +235,11 @@ export function blockOfQuote(blocks: readonly string[], quote: string, offset?: 
   const want = flattened(cut);
   if (!want) {
     return -1;
+  }
+  const code = fencedWords(quote);
+  const inCode = code ? matchInCode(blocks, code, offset) : -1;
+  if (inCode >= 0) {
+    return inCode;
   }
   const flat = blocks.map(flattened);
   const found = matchIn(flat, want, true, offset);

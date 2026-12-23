@@ -692,25 +692,39 @@ test('a highlighted fence keeps selection, comments and block Copy exact', { tim
     const copied = await page.evaluate(() => (window as any).__posted.find((m: any) => m.type === 'copy').text);
     assert.equal(copied, code);
 
-    // The selection crosses every token of the block, from the start of the first to the end of the last.
-    await page.evaluate(() => {
-      const range = document.createRange();
-      range.setStart(document.querySelector('.turn .summary .tok-keyword')!.firstChild!, 0);
-      range.setEndAfter(document.querySelector('.turn .summary pre code')!.lastChild!);
-      getSelection()!.removeAllRanges();
-      getSelection()!.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-      document
-        .querySelector('.turn .summary .tok-keyword')!
-        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
-    });
-    await page.evaluate((key) => window.postMessage({ type: 'openComment', key }, '*'), card.key);
-    await page.locator('.notearea').fill('Rename it.');
-    await page.locator('.notesave').click();
-    await page.waitForFunction(() => (window as any).__posted.some((m: any) => m.type === 'note'));
-    const note = await page.evaluate(
-      () => (window as any).__posted.filter((m: any) => m.type === 'note').at(-1).note.note,
-    );
+    // Selects the words in one code block, or else every token of the block, and saves a comment on them.
+    const comment = async (block: number, words: string) => {
+      await page.evaluate(
+        ([block, words]) => {
+          (window as any).__posted.length = 0;
+          const code = document.querySelectorAll('.turn .summary pre code')[block];
+          const range = document.createRange();
+          range.setStart(code.querySelector('.tok-keyword')!.firstChild!, 0);
+          range.setEndAfter(code.lastChild!);
+          const from = code.textContent.indexOf(words);
+          const to = from + words.length;
+          const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+          let at = 0;
+          for (let node = words ? walker.nextNode() : null; node; node = walker.nextNode()) {
+            const { length } = node as Text;
+            if (from >= at && from < at + length) range.setStart(node, from - at);
+            if (to > at && to <= at + length) range.setEnd(node, to - at);
+            at += length;
+          }
+          getSelection()!.removeAllRanges();
+          getSelection()!.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+          code.querySelector('.tok-keyword')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+        },
+        [block, words] as const,
+      );
+      await page.evaluate((key) => window.postMessage({ type: 'openComment', key }, '*'), card.key);
+      await page.locator('.notearea').fill('Rename it.');
+      await page.locator('.notesave').click();
+      await page.waitForFunction(() => (window as any).__posted.some((m: any) => m.type === 'note'));
+      return page.evaluate(() => (window as any).__posted.filter((m: any) => m.type === 'note').at(-1).note.note);
+    };
+    const note = await comment(0, '');
     assert.equal(note.quote, `\`\`\`\n${code.trimEnd()}\n\`\`\``);
 
     payload.comments = [note];
@@ -720,6 +734,20 @@ test('a highlighted fence keeps selection, comments and block Copy exact', { tim
     await page.locator('.turn .summary .tok-string .cmark').waitFor();
     const marked = await page.locator('.turn .summary .cmark').allTextContents();
     assert.equal(marked.join('').replace(/\s+/g, ' ').trim(), code.replace(/\s+/g, ' ').trim());
+
+    // Part of a line in a second block, whose words an earlier block holds too.
+    payload.comments = [];
+    const two = `\`\`\`ts\n${code}\`\`\`\n\n\`\`\`ts\nif (first) {\n  let second = 2;\n}\n\`\`\``;
+    card.summaryHtml = renderRichMarkdown(two, undefined, false, 'highlighted');
+    await page.evaluate((value) => window.postMessage(value, '*'), payload);
+    const blocks = page.locator('.turn .summary pre');
+    await blocks.nth(1).locator('.tok-keyword').first().waitFor();
+    payload.comments = [await comment(1, 'second = 2')];
+    await page.evaluate((value) => window.postMessage(value, '*'), payload);
+    await page.locator('.turn .summary .linemark').waitFor();
+    assert.equal(await blocks.nth(1).locator('.linemark').count(), 1);
+    assert.equal((await blocks.nth(1).locator('.cmark').allTextContents()).join(''), 'second = 2');
+    assert.equal(await blocks.nth(0).locator('.linemark, .cmark').count(), 0);
   } finally {
     await browser.close();
   }

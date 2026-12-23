@@ -22,7 +22,7 @@ import {
   looksLikeComments,
 } from './turncomments.ts';
 import { TURN_AT, comment } from './turnfixtures.ts';
-import { quotesPromptHeading } from './view/comments.ts';
+import { quotesPromptHeading, quoteSpan } from './view/comments.ts';
 
 test('the text a note is anchored to is found by its part, or not claimed at all', () => {
   const card = {
@@ -65,6 +65,22 @@ test('a stored offset chooses the repeated line where the comment began', () => 
     -1,
     'a substring inside another word was treated as the selected word',
   );
+});
+
+test('a quote of part of a code block finds the code it was selected from', () => {
+  const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
+  const words = fence('words');
+  assert.equal(blockOfQuote(['prose', fence('code words here')], words, 11), 1, 'a word in a one-line fence');
+  assert.equal(blockOfQuote([fence('first line\ncode words here')], words, 16), 0, 'a word in a second line');
+  // The second fence starts at 14, so its `words` sits at 19 and the whole first fence at 0.
+  assert.equal(blockOfQuote([words, fence('code words')], words, 19), 1, 'a nearer partial match lost');
+  assert.equal(blockOfQuote([words, fence('code words')], words, 0), 0);
+  assert.equal(blockOfQuote([fence('code words'), words], words), 1, 'an equal block lost without an offset');
+  assert.equal(blockOfQuote(['words', fence('code words')], words, 0), 1, 'a code quote landed on prose');
+  assert.equal(blockOfQuote([fence('catalogue')], fence('log'), 0), -1, 'part of an identifier matched');
+  const readme = fence('Run:\n```sh\nnpm test\n```');
+  assert.equal(blockOfQuote(['prose', readme], fence('npm'), 16), 1, 'a word in a block with an inner fence');
+  assert.equal(quoteSpan('words', ''), null, 'an empty code quote');
 });
 
 test('both visible prompt headings keep the prompt-section comment identity', () => {

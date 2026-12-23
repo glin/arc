@@ -29680,8 +29680,9 @@ test('persisted repeated-paragraph comments retain their block across model spee
       .join('\n'),
     { loader: 'ts' },
   ).code;
-  const mark = new Function('quoteSpan', 'withoutMarker', 'textRuns', 'wrapText', 'lineMark', markCode)(
+  const mark = new Function('quoteSpan', 'fencedWords', 'withoutMarker', 'textRuns', 'wrapText', 'lineMark', markCode)(
     rules.quoteSpan,
+    rules.fencedWords,
     rules.withoutMarker,
     () => rowRuns,
     (_root: unknown, from: number, to: number) => painted.push({ from, to }),
@@ -29843,8 +29844,17 @@ test('persisted repeated-paragraph comments retain their block across model spee
           const runs = values.map((data, index) => ({
             node: { data, length: data.length, parentElement: { closest: () => index === 1 } },
           }));
-          const tint = new Function('quoteSpan', 'withoutMarker', 'textRuns', 'wrapText', 'lineMark', markCode)(
+          const tint = new Function(
+            'quoteSpan',
+            'fencedWords',
+            'withoutMarker',
+            'textRuns',
+            'wrapText',
+            'lineMark',
+            markCode,
+          )(
             rules.quoteSpan,
+            rules.fencedWords,
             rules.withoutMarker,
             () => runs,
             (_root: unknown, from: number, to: number) => painted.push({ from, to }),
@@ -29873,7 +29883,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
 });
 
 test('a comment on a row with a session link tints the commented words', async () => {
-  const { quoteSpan, withoutMarker } = await import('./view/comments.ts');
+  const { quoteSpan, fencedWords, withoutMarker } = await import('./view/comments.ts');
   type Kind = 'text' | 'link' | 'speed';
   const code = esbuild.transformSync(
     ['textRuns', 'wrapText', 'spansIn', 'markBlock']
@@ -29923,6 +29933,7 @@ test('a comment on a row with a session link tints the commented words', async (
     const scope = {
       quoteSpan,
       withoutMarker,
+      fencedWords,
       document,
       NodeFilter: { SHOW_TEXT: 4 },
       isUndrawnSpace: () => false,
@@ -29995,6 +30006,7 @@ test('a comment on a row with a session link tints the commented words', async (
   const repeated = 'Open Check '.length + 2;
   assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5', offset: repeated }]), '', 'words of the link');
   assert.equal(tinted(rows.linked, [{ quote: 'Sonnet 5.5' }]), 'Sonnet 5.5', 'a saved comment without an offset');
+  assert.equal(tinted([['const area = a * b;', 'text']], [{ quote: '```\na * b\n```' }]), 'a * b', 'code');
 });
 
 test('every message in the Activity log accepts a comment mark, not only a reply', () => {

@@ -102,7 +102,7 @@
   "extension/src/panel.layout.comments.test.ts": {
     "reason": "Comment controls must preserve native selection, focus, and saved comment interaction. Selection paint and saved comment tints must preserve Markdown table structure. A triple-click paragraph selection must reach comment actions across a card boundary. A triple-click on an Activity message must highlight no newline beside its last block, which needs native selection and computed display. Saved comments must retain repeated response and subagent-row anchors across recorded speed changes. Speed-only comments must retain their row through elapsed-time, figure and completion updates.",
     "cases": 40,
-    "matricesSha256": "ce8197882c560569b88e87794da505f150603c7b3f9654956eebf5db0f75348d"
+    "matricesSha256": "73c474601fb9fff24cd9d65902214958decd992affca42b47882e0e8a8ab18a1"
   },
   "extension/src/panel.layout.heading.test.ts": {
     "reason": "Session headings must retain accessible controls and browser interaction across responsive states.",

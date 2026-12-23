@@ -5,6 +5,7 @@ import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
 import {
   answerPart,
   blockOfQuote,
+  fencedWords,
   COMMENT_ACTIONS,
   commentableMessageId,
   commentsOn,
@@ -1517,7 +1518,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     stable.text = stable.text.trimEnd();
     return (note: QuoteAnchor) => {
       const relative = note.offset === undefined ? undefined : Math.max(0, note.offset - partOffset);
-      const words = (quote: string) => withoutMarker(quote.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
+      // Markdown characters in a fenced quote are part of the code. A quote of two blocks has fences of its own.
+      const words = (quote: string) => {
+        const code = fencedWords(quote);
+        return code !== null && [visible, stable].some((view) => view.text.includes(code))
+          ? code
+          : withoutMarker(quote.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
+      };
       const wanted = words(note.matchQuote ?? note.quote ?? '');
       if (mapped && relative !== undefined) {
         // A comment on words of a control takes no tint, even when the same words follow the control.
