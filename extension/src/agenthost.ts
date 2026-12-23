@@ -100,6 +100,7 @@ import {
   readInitialCustomTitle,
   readCompleteLines,
   ClaudeBackgroundWork,
+  claudeTaskEnd,
   type BackgroundCommand,
 } from './transcript';
 import { ARC_IDENTITY } from './identity';
@@ -2751,10 +2752,11 @@ export class AgentSession {
       const native = event.event;
       if (native.kind === 'background') {
         if (native.provider !== 'claude' || native.sessionId !== this.driver.sessionId()) return;
-        let work = this.background.get(native.sessionId);
-        if (!work) this.background.set(native.sessionId, (work = new ClaudeBackgroundWork()));
+        const current = this.backgroundWork(native.sessionId);
         const held = this.holdsBackground();
-        work.observe(native.evidence, `${this.usageSource}:${native.generation}`);
+        // After `/clear`, an end carries the new session id, and its launch is held under the earlier one.
+        for (const work of claudeTaskEnd(native.evidence) ? this.background.values() : [current])
+          work.observe(native.evidence, `${this.usageSource}:${native.generation}`);
         if (held !== this.holdsBackground()) this.changed(held);
         return;
       }

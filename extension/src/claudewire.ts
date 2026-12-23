@@ -69,7 +69,13 @@ import {
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
 import { fastRequest } from './domain/composer-editing';
 import { ClaudeResponseClock } from './outputrate';
-import { claudeTaskNotification, isSlashPrompt, replayedPromptMatches } from './transcript';
+import {
+  CLAUDE_TASK_END_STATUSES,
+  claudeTaskEnd,
+  claudeTaskNotification,
+  isSlashPrompt,
+  replayedPromptMatches,
+} from './transcript';
 
 type ClaudePromptBlock = Record<string, unknown>;
 
@@ -1600,7 +1606,7 @@ export class ClaudeWire {
       });
   }
 
-  // A task notice that Claude absorbs during a turn reaches the stream only as a replayed root user record.
+  // The user record of a task notice that Claude absorbs during a turn reaches the stream only as a replay.
   private replayedTaskNotice(message: Json): void {
     const sessionId = str(message.session_id);
     if (
@@ -1637,15 +1643,23 @@ export class ClaudeWire {
     };
     const backgroundResult = obj(message.tool_use_result);
     const backgroundRecord =
-      arr(obj(message.message)?.content).some((block) => obj(obj(block)?.input)?.run_in_background === true) ||
+      arr(obj(message.message)?.content).some((value) => {
+        const block = obj(value);
+        // An error result ends a background launch that started no task.
+        return (
+          obj(block?.input)?.run_in_background === true || (block?.type === 'tool_result' && block.is_error === true)
+        );
+      }) ||
       backgroundResult?.status === 'async_launched' ||
       backgroundResult?.status === 'launched' ||
       typeof backgroundResult?.backgroundTaskId === 'string' ||
       obj(message.origin)?.kind === 'task-notification';
     if (
-      backgroundRecord &&
-      (message.type === 'assistant' || message.type === 'user') &&
-      message.parent_tool_use_id === null
+      message.type === 'system'
+        ? claudeTaskEnd(message)
+        : backgroundRecord &&
+          (message.type === 'assistant' || message.type === 'user') &&
+          message.parent_tool_use_id === null
     )
       this.emit({ kind: 'native', event: { ...base, kind: 'background' } });
     if (message.type === 'assistant' && message.parent_tool_use_id === null) {
@@ -1744,7 +1758,7 @@ export class ClaudeWire {
       message.type === 'system' &&
       message.subtype === 'task_notification' &&
       (message.parent_tool_use_id === undefined || message.parent_tool_use_id === null) &&
-      ['completed', 'failed', 'stopped'].includes(String(message.status))
+      CLAUDE_TASK_END_STATUSES.has(message.status)
         ? { toolId: str(message.tool_use_id), taskId: str(message.task_id), status: message.status }
         : null;
     const notice = userNotice ?? systemNotice;

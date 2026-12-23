@@ -2342,22 +2342,28 @@ export class ClaudeBackgroundWork {
           this.tasks.set(task, key);
           this.toolTasks.set(key, task);
           if (!this.completed.has(key)) this.open.add(key);
+        } else if (block.is_error === true) {
+          // A call that fails before its task starts gets no later end message.
+          this.complete(key);
         }
       }
     }
-    const notice = claudeTaskNotification(record);
-    if (!notice) return;
-    const tool = `tool:${notice.toolId}`,
-      child = `child:${notice.taskId}`;
-    const mapped = this.tasks.get(notice.taskId);
-    const mappedTask = this.toolTasks.get(tool);
-    if ((mapped !== undefined && mapped !== tool) || (mappedTask !== undefined && mappedTask !== notice.taskId)) return;
-    for (const key of [tool, child]) {
-      if (this.open.has(key) && !this.ambiguous.has(key)) {
-        this.open.delete(key);
-        this.completed.add(key);
-      }
-    }
+    const end = claudeTaskEnd(record);
+    if (!end) return;
+    // An end without a tool id takes the tool call that a launch result recorded for its task.
+    const mapped = this.tasks.get(end.taskId);
+    const tool = end.toolId === null ? mapped : `tool:${end.toolId}`;
+    const mappedTask = tool === undefined ? undefined : this.toolTasks.get(tool);
+    if ((mapped !== undefined && mapped !== tool) || (mappedTask !== undefined && mappedTask !== end.taskId)) return;
+    if (tool !== undefined) this.complete(tool);
+    this.complete(`child:${end.taskId}`);
+  }
+
+  // A key that is not open is remembered too, because a transcript read from before the end can offer it later.
+  private complete(key: string): void {
+    if (this.ambiguous.has(key)) return;
+    this.open.delete(key);
+    this.completed.add(key);
   }
 }
 
@@ -6572,6 +6578,29 @@ export function claudeTaskNotification(
     ['completed', 'failed', 'killed'].includes(fields.status ?? '')
     ? { toolId: fields.toolId, taskId: fields.taskId, status: fields.status! }
     : null;
+}
+
+// The statuses with which Claude's `task_notification` system message reports the end of a task.
+export const CLAUDE_TASK_END_STATUSES: ReadonlySet<unknown> = new Set(['completed', 'failed', 'stopped']);
+
+// Reads the end of a root task from a task notice, or from the `task_notification` system message that Claude sends
+// at each end. The tool id is null when Claude reports a subagent that an earlier process left unfinished.
+export function claudeTaskEnd(record: Record<string, unknown>): { toolId: string | null; taskId: string } | null {
+  const notice = claudeTaskNotification(record);
+  if (notice) return notice;
+  const { tool_use_id: toolId = null, task_id: taskId } = record;
+  if (
+    record.type !== 'system' ||
+    record.subtype !== 'task_notification' ||
+    (record.parent_tool_use_id ?? null) !== null ||
+    record.owned_by_subagent === true ||
+    !CLAUDE_TASK_END_STATUSES.has(record.status) ||
+    typeof taskId !== 'string' ||
+    !taskId ||
+    (toolId !== null && (typeof toolId !== 'string' || !toolId))
+  )
+    return null;
+  return { toolId, taskId };
 }
 
 function claudeTaskFields(

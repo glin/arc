@@ -4801,8 +4801,8 @@ test.each(['running', 'idle', 'none', 'none, idle limit'] as const)(
   },
 );
 
-// Opens a child whose current turn launched one background command that never reports its end.
-async function childWithBackgroundJob(options: Parameters<typeof fakeHost>[2] = {}, fresh = false) {
+// Opens a child whose current turn launched one background command that never reports its end, unless `launched` is false.
+async function childWithBackgroundJob(options: Parameters<typeof fakeHost>[2] = {}, fresh = false, launched = true) {
   const { host, children } = fakeHost(undefined, undefined, options);
   const opening = host.session('one', claudePlan(CLAUDE, { cwd: WS, ...(fresh ? {} : { sessionId: 'sess-1' }) }));
   children[0].answerHandshake();
@@ -4811,6 +4811,7 @@ async function childWithBackgroundJob(options: Parameters<typeof fakeHost>[2] = 
     children[0].say(JSON.stringify({ session_id: 'sess-1', parent_tool_use_id: null, ...record }) + '\n');
   await session.prompt('start the job');
   if (fresh) say({ type: 'system', subtype: 'init' });
+  if (!launched) return { host, children, child: children[0], session, say };
   say({
     type: 'assistant',
     message: {
@@ -4934,6 +4935,159 @@ test('a background task that ends during its turn releases its hold from the rep
   timer.fire(timer.tasks.length - 1);
   assert.equal(host.get('one'), null);
   assert.equal(child.ended, true);
+  finishChild(child);
+});
+
+// The message Claude sends each time a background task ends. Outside a turn it is the only one.
+const taskEnd = (change: object = {}) => ({
+  type: 'system',
+  subtype: 'task_notification',
+  task_id: 'job-task',
+  tool_use_id: 'launch',
+  status: 'completed',
+  ...change,
+});
+
+test.each([
+  ['completes', {}],
+  ['fails', { status: 'failed' }],
+  ['is stopped', { status: 'stopped' }],
+  ['completes after /clear', { session_id: 'sess-2' }],
+])('a background task that %s while its session is idle lets the child retire at the idle limit', async (_, change) => {
+  vi.useFakeTimers();
+  const timer = new FakeAgentHostTimer();
+  const { host, child, session, say } = await childWithBackgroundJob({ idleDurationMs: 120, timer });
+  child.say(COMPLETED_RESULT);
+  settle(host, 'one');
+  if ('session_id' in change) {
+    say({ type: 'system', subtype: 'init', ...change });
+    settle(host, 'one');
+  }
+  assert.equal(timer.activeCount(), 0, 'an idle window started behind the background hold');
+  say(taskEnd(change));
+  assert.equal(Boolean(session.state().backgroundPending), false, 'the end left the hold open');
+  assert.deepEqual([timer.activeCount(), timer.tasks.at(-1)?.delayMs], [1, 120]);
+  timer.fire(timer.tasks.length - 1);
+  assert.equal(host.get('one'), null);
+  assert.equal(child.ended, true);
+  finishChild(child);
+});
+
+test('a background launch that fails before its task starts lets the child retire at the idle limit', async () => {
+  vi.useFakeTimers();
+  const timer = new FakeAgentHostTimer();
+  const { host, child, session, say } = await childWithBackgroundJob({ idleDurationMs: 120, timer }, false, false);
+  say({
+    type: 'assistant',
+    message: {
+      content: [{ type: 'tool_use', name: 'Agent', id: 'launch', input: { run_in_background: true } }],
+    },
+  });
+  assert.equal(session.state().backgroundPending, true);
+  say({
+    type: 'user',
+    tool_use_result: 'Error: the agent type does not exist',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'launch', is_error: true }] },
+  });
+  host.retainBackgroundWork('claude', 'sess-1', [{ id: 'launch', startedAt: 1 }], []);
+  child.say(COMPLETED_RESULT);
+  settle(host, 'one');
+  assert.equal(Boolean(session.state().backgroundPending), false, 'the failed launch left a hold that nothing ends');
+  timer.fire(timer.tasks.length - 1);
+  assert.equal(host.get('one'), null);
+  assert.equal(child.ended, true);
+  finishChild(child);
+});
+
+test.each([
+  ['another task id', { task_id: 'other-task' }],
+  ['a subagent as its owner', { owned_by_subagent: true }],
+])('a task message with %s leaves the background hold open', async (_, change) => {
+  vi.useFakeTimers();
+  const { host, child, session, say } = await childWithBackgroundJob();
+  say(taskEnd(change));
+  assert.equal(session.state().backgroundPending, true);
+  host.dispose();
+  finishChild(child);
+});
+
+test.each(['while idle', 'during a turn'])(
+  'a task that ends %s keeps its child until Claude finishes the turn that reads the result',
+  async (when) => {
+    vi.useFakeTimers();
+    const { host, child, session, say } = await childWithBackgroundJob();
+    const reports = claudeBackgroundReports(say, () => ({ CLAUDE_CODE_BG_TASKS_REPORT_RUNNING: '0' }));
+    reports.running();
+    reports.list('local_bash');
+    if (when === 'while idle') reports.endTurn();
+    settle(host, 'one');
+    const retirement = host.retireSession('one');
+    say(taskEnd());
+    reports.list();
+    assert.strictEqual(host.get('one'), session, 'the child closed before the turn that reads the result');
+    if (when === 'while idle') reports.running();
+    child.say(COMPLETED_RESULT);
+    assert.strictEqual(host.get('one'), session, 'the child closed before Claude reported idle');
+    child.say(sessionState('idle'));
+    assert.equal(host.get('one'), null);
+    assert.equal(child.ended, true);
+    finishChild(child);
+    await retirement;
+  },
+);
+
+test('Stop keeps the hold of a running command, and the later end of each task releases its own', async () => {
+  vi.useFakeTimers();
+  const { host, child, session, say } = await childWithBackgroundJob();
+  say({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', name: 'Agent', id: 'agent', input: { run_in_background: true } }] },
+  });
+  say({
+    type: 'user',
+    tool_use_result: { status: 'async_launched', agentId: 'child' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'agent' }] },
+  });
+  child.say(COMPLETED_RESULT);
+  settle(host, 'one');
+  const stopping = session.interrupt();
+  child.answerControl('interrupt', {});
+  await stopping;
+  say(taskEnd({ task_id: 'child', tool_use_id: 'agent', status: 'stopped' }));
+  assert.equal(session.state().backgroundPending, true, 'Stop released the command, which still runs');
+  say(taskEnd());
+  assert.equal(Boolean(session.state().backgroundPending), false, 'the later ends left a hold open');
+  host.dispose();
+  finishChild(child);
+});
+
+test.each([
+  ['a system message', 'system', true, {}],
+  ['a user notice', 'user', true, {}],
+  ['a system message without a tool id', 'system', true, { tool_use_id: undefined }],
+  ['a system message before any launch', 'system', false, {}],
+  ['a user notice before any launch', 'user', false, {}],
+  ['a system message without a tool id before any launch', 'system', false, { tool_use_id: undefined }],
+] as const)('a transcript read from before the end opens no hold after %s', async (_, form, launched, change) => {
+  vi.useFakeTimers();
+  const { host, child, session, say } = await childWithBackgroundJob({}, false, launched);
+  say(
+    form === 'system'
+      ? taskEnd(change)
+      : {
+          type: 'user',
+          origin: { kind: 'task-notification' },
+          message: {
+            content:
+              '<task-notification><task-id>job-task</task-id><tool-use-id>launch</tool-use-id><status>completed</status></task-notification>',
+          },
+        },
+  );
+  // Without a launch, an end that names only the task cannot identify its tool call.
+  const commands = launched || !('tool_use_id' in change) ? [{ id: 'launch', startedAt: 1 }] : [];
+  host.retainBackgroundWork('claude', 'sess-1', commands, ['job-task']);
+  assert.equal(Boolean(session.state().backgroundPending), false, 'the older read opened a hold that nothing ends');
+  host.dispose();
   finishChild(child);
 });
 

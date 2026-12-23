@@ -1062,6 +1062,7 @@ import {
   sessionOutcomeOf,
   sessionStatFactsOf,
   ClaudeBackgroundWork,
+  claudeTaskEnd,
   shortenTo,
   plainTitle,
   normalizeSessionTitle,
@@ -18728,7 +18729,47 @@ test('a later child or submission cannot release a reused unresolved background 
       },
     });
     assert.equal(work.pending, true, 'an older completion released the ambiguous later launch');
+    work.observe({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'old-task',
+      tool_use_id: 'shared',
+      status: 'completed',
+    });
+    assert.equal(work.pending, true, "Claude's message for the older task released the ambiguous later launch");
   }
+});
+
+test('a system task notification reads as the end of a root task only with a terminal status and exact ids', () => {
+  const message = {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'task',
+    tool_use_id: 'command',
+    status: 'completed',
+  };
+  const both = { toolId: 'command', taskId: 'task' };
+  const taskOnly = { toolId: null, taskId: 'task' };
+  const cases: [object, ReturnType<typeof claudeTaskEnd>][] = [
+    [{}, both],
+    [{ status: 'failed' }, both],
+    [{ status: 'stopped' }, both],
+    [{ parent_tool_use_id: null, owned_by_subagent: false }, both],
+    [{ tool_use_id: undefined }, taskOnly],
+    [{ tool_use_id: null }, taskOnly],
+    [{ type: 'user' }, null],
+    [{ subtype: 'task_started' }, null],
+    [{ status: 'running' }, null],
+    [{ status: undefined }, null],
+    [{ parent_tool_use_id: 'agent' }, null],
+    [{ owned_by_subagent: true }, null],
+    [{ task_id: undefined }, null],
+    [{ task_id: '' }, null],
+    [{ tool_use_id: '' }, null],
+    [{ tool_use_id: 7 }, null],
+  ];
+  for (const [change, expected] of cases)
+    assert.deepEqual(claudeTaskEnd({ ...message, ...change }), expected, JSON.stringify(change));
 });
 
 // A clock that moves only inside the injected filesystem calls, with a record of each directory read and each pause.
