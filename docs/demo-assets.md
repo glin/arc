@@ -78,6 +78,10 @@ node --import tsx scripts/demo-catalog-check.ts --cwd <launch-folder>
 
 Refresh stale snapshots with `--refresh`, then review their model and default changes. Offline export does not check catalog freshness. Tests read the refreshed snapshots, so also follow [Adding or advancing a model](development.md#adding-or-advancing-a-model).
 
+The check also prints a notice for each sample model whose family has a newer version in the demo catalog. The sample models are those that the sample turns, their subagents, and their usage records name, the next-turn picture's model, and the pinned setups' models. Hidden models do not count. The notice does not change the exit code. Move the sample to the newer model in `readme-fixture.ts`, or keep the older model when the sample needs it.
+
+Compare the sample usage limits and plan names with `arc usage --json` from a current account. The command omits Claude's profile tier. [Usage status bar](account-usage.md#usage-status-bar) says how the tier tells Max from Ultra.
+
 Classify every `PanelToHost` message in `extension/scripts/web-demo-host.ts`. Add an adapter branch for each handled message. Keep agent launch, file, and terminal actions as silent no-ops.
 
 Save pin refuses changes to the sample pins and re-enables the form.

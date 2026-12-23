@@ -48,52 +48,28 @@ export const LIGHT_MODERN_THEME = `:root{
 }
 body{background:var(--vscode-editor-background);color:var(--vscode-foreground);}`;
 
-// One Dark Pro Darker with its bordered look, layered over the Dark Modern table.
+// One Dark Pro Darker with its bordered look. A name the theme sets no color for holds the editor's dark default.
 // The bordered theme sets no widget or input border, so Arc draws its own grey #80808059 there.
-// The table names that grey so that the Dark Modern borders do not show through.
-// From textCodeBlock-background on, the theme sets no color. Those are the editor's dark defaults, which the Dark Modern
-// colors would hide.
-export const ONE_DARK_PRO_DARKER_COLORS: Readonly<Record<string, string>> = {
-  descriptionForeground: '#abb2bf',
-  'editor-background': '#23272e',
-  'sideBar-background': '#1e2227',
-  'editorWidget-background': '#1e2227',
-  'widget-border': '#80808059',
-  focusBorder: '#3e4452',
-  'textLink-foreground': '#61afef',
-  'list-hoverBackground': '#2c313a',
-  'list-activeSelectionBackground': '#2c313a',
-  'list-activeSelectionForeground': '#d7dae0',
-  'list-inactiveSelectionBackground': '#323842',
-  'button-background': '#404754',
-  'button-secondaryBackground': '#30333d',
-  'button-secondaryForeground': '#c0bdbd',
-  'input-background': '#1d1f23',
-  'input-foreground': '#abb2bf',
-  'input-border': '#80808059',
-  'dropdown-background': '#1e2227',
-  'dropdown-border': '#1e2227',
-  'textBlockQuote-border': '#4b5362',
-  'editorWarning-foreground': '#d19a66',
-  'settings-headerForeground': '#fff',
-  'editorHoverWidget-background': '#1e2227',
-  'editorHoverWidget-border': '#181a1f',
-  'editor-selectionBackground': '#67769660',
-  'editor-findMatchHighlightBackground': '#ffffff22',
-  'list-focusBackground': '#323842',
-  'menu-foreground': '#abb2bf',
-  'textCodeBlock-background': '#0a0a0a66',
-  'button-hoverBackground': '#4d5565',
-  'dropdown-foreground': '#f0f0f0',
-  'editorWidget-border': '#cccccc33',
-  'input-placeholderForeground': '#cccccc80',
-  'charts-yellow': '#d19a66',
-  errorForeground: '#f48771',
-};
-
-export const ONE_DARK_PRO_DARKER_THEME = `${DARK_MODERN_THEME}
-:root{
-${Object.entries(ONE_DARK_PRO_DARKER_COLORS)
-  .map(([name, value]) => `--vscode-${name}:${value};`)
-  .join('')}
-}`;
+export const ONE_DARK_PRO_DARKER_THEME = `:root{
+--vscode-foreground:#cccccc;--vscode-descriptionForeground:#abb2bf;
+--vscode-editor-background:#23272e;--vscode-sideBar-background:#1e2227;
+--vscode-editorWidget-background:#1e2227;--vscode-editorWidget-foreground:#cccccc;--vscode-editorWidget-border:#cccccc33;
+--vscode-widget-border:#80808059;--vscode-focusBorder:#3e4452;--vscode-textLink-foreground:#61afef;
+--vscode-list-hoverBackground:#2c313a;--vscode-list-activeSelectionBackground:#2c313a;--vscode-list-activeSelectionForeground:#d7dae0;
+--vscode-list-inactiveSelectionBackground:#323842;--vscode-list-focusBackground:#323842;--vscode-menu-foreground:#abb2bf;
+--vscode-button-background:#404754;--vscode-button-foreground:#ffffff;--vscode-button-hoverBackground:#4d5565;
+--vscode-button-secondaryBackground:#30333d;--vscode-button-secondaryForeground:#c0bdbd;
+--vscode-input-background:#1d1f23;--vscode-input-foreground:#abb2bf;--vscode-input-border:#80808059;--vscode-input-placeholderForeground:#cccccc80;
+--vscode-dropdown-background:#1e2227;--vscode-dropdown-foreground:#f0f0f0;--vscode-dropdown-border:#1e2227;
+--vscode-toolbar-hoverBackground:rgba(90,93,94,0.31);--vscode-textCodeBlock-background:#0a0a0a66;--vscode-textBlockQuote-border:#4b5362;
+--vscode-testing-iconPassed:#73c991;--vscode-testing-iconFailed:#c24038;--vscode-errorForeground:#f48771;--vscode-editorWarning-foreground:#d19a66;
+--vscode-progressBar-background:#0e70c0;
+--vscode-gitDecoration-addedResourceForeground:#81b88b;--vscode-gitDecoration-modifiedResourceForeground:#e2c08d;--vscode-gitDecoration-deletedResourceForeground:#c74e39;
+--vscode-debugTokenExpression-name:#c586c0;--vscode-debugTokenExpression-string:#ce9178;--vscode-debugTokenExpression-boolean:#4e94ce;--vscode-debugTokenExpression-number:#b5cea8;
+--vscode-settings-headerForeground:#fff;--vscode-editorHoverWidget-background:#1e2227;--vscode-editorHoverWidget-border:#181a1f;
+--vscode-editor-selectionBackground:#67769660;--vscode-editor-findMatchHighlightBackground:#ffffff22;
+--vscode-charts-yellow:#d19a66;--vscode-charts-blue:#59a4f9;--vscode-charts-orange:#d18616;
+--vscode-font-family:"Segoe WPF","Segoe UI",system-ui,sans-serif;--vscode-font-size:13px;
+--vscode-editor-font-family:Menlo,Monaco,Consolas,"Courier New",monospace;
+}
+body{background:var(--vscode-editor-background);color:var(--vscode-foreground);}`;

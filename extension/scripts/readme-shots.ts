@@ -440,7 +440,7 @@ async function main(): Promise<void> {
   // Disable GPU rasterization to reduce antialiasing differences between captures.
   const launched = await launchAnyBrowser({ args: ['--disable-gpu-rasterization'] });
   if (!launched) throw new Error('README screenshots require Edge, Chrome, or bundled Chromium.');
-  const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-readme-shots-'));
+  const staged = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'arc-readme-shots-'));
   try {
     for (const scene of README_SCENES) {
       const context = await launched.browser.newContext({

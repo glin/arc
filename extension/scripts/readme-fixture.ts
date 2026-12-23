@@ -368,7 +368,7 @@ const commentTurn: Turn = {
 ${changesTurn.summary}`,
 };
 
-const NEXT_TURN_MODEL = 'claude-fable-5-2';
+export const NEXT_TURN_MODEL = 'claude-fable-5-2';
 const SCENE_MODEL = 'claude-opus-5-6';
 const nextTurn: Turn = {
   ...changesTurn,
@@ -1715,7 +1715,7 @@ Object.assign(DEMO_DEFAULT_EXPIRY, {
   unavailable: demoExpirySummary.unavailable,
 });
 
-const DEMO_PINNED_SETUPS: PinnedSetup[] = [
+export const DEMO_PINNED_SETUPS: PinnedSetup[] = [
   { id: 'claude-opus-high', agent: 'claude', model: 'claude-opus-5-6', effort: 'high', permissionMode: 'auto' },
   { id: 'codex-sol-high', agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', permissionMode: 'never' },
 ];

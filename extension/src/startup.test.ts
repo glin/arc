@@ -22324,38 +22324,25 @@ function holdEnrichment(provider: any): { held: () => boolean; release: () => vo
   return { held: () => held, release };
 }
 
-// Holds each catalog refresh deadline for the test to run. Every other timer keeps its own time.
-function catchRefreshDeadlines(): { deadlines: (() => void)[]; restore: () => void } {
-  const schedule = globalThis.setTimeout;
-  const deadlines: (() => void)[] = [];
-  const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback: () => void, delay?: number) => {
-    if (delay !== CATALOG_REFRESH_DEADLINE_MS) return schedule(callback, delay);
-    deadlines.push(callback);
-    return schedule(() => {}, 0);
-  });
-  return { deadlines, restore: () => timeout.mockRestore() };
-}
-
 test('polls while an unchanged refresh holds the slot queue no successor, and the next poll is quiet', async () => {
   const { start, poll, settle, at, counters, provider } = quietPollHarness();
-  let restore = () => {};
   try {
-    await start();
+    await start(true);
     const holder = holdEnrichment(provider);
-    const caught = catchRefreshDeadlines();
-    restore = caught.restore;
     // The first poll after the startup walk has no quiet basis, so it starts the refresh that the test holds. The harness
     // `poll` waits for that refresh, so the test calls the poll directly.
     void provider.pollCatalog();
     await vi.waitFor(() => assert.ok(holder.held(), 'the first poll started no refresh'));
     const holding: AbortController = provider.refreshController;
-    assert.equal(caught.deadlines.length, 1, 'the held refresh set no deadline');
+    const holderDeadline = provider.refreshDeadline;
+    assert.ok(holderDeadline, 'the held refresh set no deadline');
     // The two polls land one and two poll intervals after the holder started.
     at(Date.now() + 5_000);
     await provider.pollCatalog();
     at(Date.now() + 5_000);
     await provider.pollCatalog();
     assert.equal(provider.pendingRefresh, null, 'a poll queued a refresh behind the one in flight');
+    assert.equal(provider.refreshDeadline, holderDeadline, 'a poll moved the deadline of the held refresh');
     holder.release();
     await settle();
     assert.equal(holding.signal.aborted, false, 'a poll replaced a refresh within its deadline');
@@ -22364,24 +22351,23 @@ test('polls while an unchanged refresh holds the slot queue no successor, and th
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 1, 'poll:quiet': 1, refreshes: 1 });
   } finally {
-    restore();
     vi.useRealTimers();
   }
 });
 
 test('an ordinary poll replaces a refresh that holds the slot past its deadline', async () => {
-  const { start, poll, settle, counters, provider } = quietPollHarness();
-  let restore = () => {};
+  const { start, poll, settle, at, counters, provider } = quietPollHarness();
   try {
-    await start();
+    await start(true);
     const holder = holdEnrichment(provider);
-    const caught = catchRefreshDeadlines();
-    restore = caught.restore;
     void provider.pollCatalog();
     await vi.waitFor(() => assert.ok(holder.held(), 'the first poll started no refresh'));
     const stuck: AbortController = provider.refreshController;
-    assert.equal(caught.deadlines.length, 1, 'the held refresh set no deadline');
-    caught.deadlines[0]();
+    assert.ok(provider.refreshDeadline, 'the held refresh set no deadline');
+    await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_DEADLINE_MS);
+    at(Date.now());
+    assert.equal(provider.refreshController, stuck, 'the holder left the slot with no trigger waiting');
+    assert.equal(provider.refreshDeadline, null, 'the refresh deadline did not expire');
     assert.equal(stuck.signal.aborted, false, 'an overdue refresh was abandoned with no trigger waiting');
     await provider.pollCatalog();
     assert.equal(stuck.signal.aborted, true, 'an ordinary poll did not replace the overdue refresh');
@@ -22396,16 +22382,14 @@ test('an ordinary poll replaces a refresh that holds the slot past its deadline'
     await poll();
     assert.equal(quietPolls(counters)['poll:quiet'], 1, 'the replacement refresh recorded no quiet basis');
   } finally {
-    restore();
     vi.useRealTimers();
   }
 });
 
 test('an ordinary poll during a discovery continuation still refreshes once the continuation yields', async () => {
   const { start, poll, settle, at, counters, provider } = quietPollHarness({}, ['continueDiscovery']);
-  let restore = () => {};
   try {
-    await start();
+    await start(true);
     await poll();
     await poll();
     const before = quietPolls(counters).refreshes;
@@ -22414,11 +22398,10 @@ test('an ordinary poll during a discovery continuation still refreshes once the 
     provider.dispatchDiscoveryPending = true;
     let yields = 0;
     provider.progressiveWorker.yieldDiscovery = () => yields++;
-    const caught = catchRefreshDeadlines();
-    restore = caught.restore;
+    assert.equal(provider.refreshDeadline, null, 'a deadline stood before the continuation');
     const continuation: Promise<void> = provider.continueDiscovery();
     assert.ok(provider.discoveryContinuation, 'the continuation did not take the slot');
-    assert.equal(caught.deadlines.length, 1, 'the continuation set no deadline');
+    assert.ok(provider.refreshDeadline, 'the continuation set no deadline');
     at(Date.now() + 5_000);
     await provider.pollCatalog();
     const { work } = counters.snapshot();
@@ -22431,7 +22414,6 @@ test('an ordinary poll during a discovery continuation still refreshes once the 
     await settle();
     assert.equal(quietPolls(counters).refreshes, before + 1, 'the poll behind the continuation never refreshed');
   } finally {
-    restore();
     vi.useRealTimers();
   }
 });

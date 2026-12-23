@@ -11,6 +11,8 @@ import { childEnv } from '../src/agenthost.ts';
 import { CodexWire, appServerArgs, readModels as codexModels, type CodexDefaultsSnapshot } from '../src/codexwire.ts';
 import type { DefaultContext } from '../src/view/model-picks.ts';
 import { DEMO_DEFAULTS, DEMO_MODELS, codexDefaultContext } from './demo-catalog.ts';
+import { DEMO_PINNED_SETUPS, DEMO_TURNS, NEXT_TURN_MODEL } from './readme-fixture.ts';
+import { normalizeModelIdentity } from '../src/domain/model-identity.ts';
 
 const refresh = process.argv.includes('--refresh');
 const cwdIndex = process.argv.indexOf('--cwd');
@@ -163,6 +165,68 @@ export function finishCodexHome(prepared: PreparedCodexHome, saveAccount: boolea
   return problems;
 }
 
+interface ListedModel {
+  value: string;
+  resolvedModel?: string;
+  hidden?: boolean;
+}
+
+// A model ID names a family and a version, such as gpt-sol and 6.2 in gpt-6.2-sol. A window suffix or a snapshot date is not part of the version.
+function familyVersion(id: string): { family: string; version: number[] } | null {
+  const match = /^([a-z]+(?:-[a-z]+)*)-(\d+(?:[.-]\d+)*)((?:-[a-z]+)*)$/.exec(normalizeModelIdentity(id));
+  return match && { family: match[1] + match[3], version: match[2].split(/[.-]/).map(Number) };
+}
+
+function compareVersions(left: number[], right: number[]): number {
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+// Each sample model whose family has a newer version among the listed models that are not hidden, with the newest one.
+export function outdatedSampleModels(
+  samples: Iterable<string>,
+  listed: readonly ListedModel[],
+): { sample: string; newer: string }[] {
+  const outdated: { sample: string; newer: string }[] = [];
+  for (const sample of new Set(samples)) {
+    const own = familyVersion(sample);
+    if (!own) continue;
+    let newest = { id: '', version: own.version };
+    for (const model of listed) {
+      if (model.hidden) continue;
+      const id = model.resolvedModel ?? model.value;
+      const other = familyVersion(id);
+      if (other?.family === own.family && compareVersions(other.version, newest.version) > 0)
+        newest = { id, version: other.version };
+    }
+    if (newest.id) outdated.push({ sample, newer: newest.id });
+  }
+  return outdated;
+}
+
+function sampleModels(): string[] {
+  const turns = Object.values(DEMO_TURNS)
+    .flat()
+    .flatMap((turn) => [
+      turn.model,
+      ...(turn.usageParts ?? []).map((part) => part.model),
+      ...turn.agents.flatMap((agent) => [
+        agent.model,
+        agent.ownModel,
+        ...agent.spend.flatMap((spend) => [spend.model, ...(spend.usageParts ?? []).map((part) => part.model)]),
+      ]),
+    ]);
+  return [...turns, NEXT_TURN_MODEL, ...DEMO_PINNED_SETUPS.map((setup) => setup.model)].filter(
+    (model): model is string => !!model,
+  );
+}
+
+// The models that the sample notice compares against. A refresh replaces an agent's list with the one it wrote.
+const listedModels: Record<'claude' | 'codex', readonly ListedModel[]> = { ...DEMO_MODELS };
+
 async function check(agent: 'claude' | 'codex'): Promise<void> {
   const launch =
     agent === 'codex'
@@ -240,6 +304,7 @@ async function check(agent: 'claude' | 'codex'): Promise<void> {
       const directory = path.join(__dirname, 'demo-catalog');
       const projected = defaultsSnapshot(context, snapshot);
       fs.writeFileSync(path.join(directory, `${agent}-models.json`), JSON.stringify(raw, null, 2) + '\n');
+      listedModels[agent] = decoded.models;
       fs.writeFileSync(path.join(directory, `${agent}-defaults.json`), JSON.stringify(projected, null, 2) + '\n');
       if (snapshot)
         fs.writeFileSync(
@@ -287,5 +352,7 @@ async function main(): Promise<void> {
       process.exitCode = 2;
     }
   }
+  for (const { sample, newer } of outdatedSampleModels(sampleModels(), [...listedModels.claude, ...listedModels.codex]))
+    console.log(`notice: the sample sessions use ${sample}, and the demo catalog lists the newer ${newer}.`);
 }
 if (require.main === module) void main();

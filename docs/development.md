@@ -197,7 +197,7 @@ Refresh the provider snapshots in `extension/scripts/demo-catalog/` with the [ca
 - **Model family, ID shape, or Bedrock prefix.** Update `friendlyModel`, `gptModelName`, and `BEDROCK_MODEL_PREFIX` in `extension/src/turnformat.ts`. Also check `BEDROCK_PREFIX` in `extension/src/domain/model-identity.ts`, which matches only `anthropic.` IDs. The support matrix in `pricing.test.ts` fails when a Claude model or a supported Bedrock ID has no reading name. It tries `us.anthropic.` for Claude. For OpenAI it tries `openai.`, both bare and after `global.` or a two-letter prefix. No test covers another new prefix. No test checks the reading name of a direct OpenAI ID that has no Bedrock support. [Turn cards](turn-cards.md#card-sources) and [Data sources](data-sources.md#source-catalog) describe the names.
 - **Bedrock region label.** When Codex publishes a new region suffix that Arc must shorten, update `codexModelLabel` in `extension/src/codexwire.ts`. No test fails for a new suffix.
 
-Fixed sample data, such as test and demo fixtures and the `--model` examples in command help, needs no change.
+Fixed sample data, such as test fixtures and the `--model` examples in command help, needs no change. The demo's sample sessions are an exception: review them as [Updating the demo](demo-assets.md#updating-the-demo) describes.
 
 ## Environment overrides
 

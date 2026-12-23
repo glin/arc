@@ -7,6 +7,7 @@ import {
   claudeCheckLaunch,
   codexCheckLaunch,
   finishCodexHome,
+  outdatedSampleModels,
   prepareCodexHome,
   shouldWriteAccountBack,
 } from '../scripts/demo-catalog-check.ts';
@@ -105,4 +106,44 @@ test('catalog check launches Claude without user settings or personal model and 
     [],
   );
   assert.equal(launch.env.PATH, '/bin');
+});
+
+test('catalog check names each sample model that has a newer listed version of its family', () => {
+  const claude = [
+    { value: 'opus', resolvedModel: 'claude-opus-7-1' },
+    { value: 'claude-opus-7', resolvedModel: 'claude-opus-7' },
+    { value: 'haiku', resolvedModel: 'claude-haiku-6' },
+    { value: 'fable', resolvedModel: 'claude-fable-6[1m]' },
+  ];
+  const codex = [
+    { value: 'gpt-8.1-sol' },
+    { value: 'gpt-8.3-sol' },
+    { value: 'gpt-8.2-sol' },
+    { value: 'gpt-9-sol', hidden: true },
+    { value: 'gpt-9-luna' },
+    { value: 'codex-auto-review' },
+  ];
+  assert.deepEqual(
+    outdatedSampleModels(
+      [
+        'claude-opus-7',
+        'claude-opus-7',
+        'claude-haiku-5-5-20260101',
+        'claude-sonnet-7',
+        'claude-fable-5[1m]',
+        'gpt-8.2-sol-2026-01-01',
+        'gpt-8.1-sol',
+        'gpt-9-luna',
+        'codex-auto-review',
+      ],
+      [...claude, ...codex],
+    ),
+    [
+      { sample: 'claude-opus-7', newer: 'claude-opus-7-1' },
+      { sample: 'claude-haiku-5-5-20260101', newer: 'claude-haiku-6' },
+      { sample: 'claude-fable-5[1m]', newer: 'claude-fable-6[1m]' },
+      { sample: 'gpt-8.2-sol-2026-01-01', newer: 'gpt-8.3-sol' },
+      { sample: 'gpt-8.1-sol', newer: 'gpt-8.3-sol' },
+    ],
+  );
 });
