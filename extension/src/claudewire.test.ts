@@ -1157,6 +1157,25 @@ test('the init message reports the effective permission mode separately from the
   );
 });
 
+test('a boolean init field and the change message report whether an effort change rebuilds the cache', () => {
+  const reports = (...messages: Record<string, unknown>[]) => {
+    const h = harness();
+    for (const message of messages)
+      h.wire.receive(JSON.stringify({ type: 'system', session_id: SESSION, model: 'claude-opus-5-6', ...message }));
+    return h.events.filter((event) => event.kind === 'effortCache');
+  };
+  const init = (value?: unknown) => ({ subtype: 'init', per_turn_effort_active: value });
+  assert.deepEqual(reports(init(false)), [{ kind: 'effortCache', rebuild: { model: 'claude-opus-5-6' } }]);
+  assert.deepEqual(reports(init(true)), [{ kind: 'effortCache', rebuild: null }]);
+  for (const value of [undefined, null, 0, 1, '', 'false', {}])
+    assert.deepEqual(reports(init(value)), [], `${JSON.stringify(value)} was read as a report`);
+  assert.deepEqual(reports({ ...init(false), model: undefined }), [], 'a false without a model covered some model');
+  assert.deepEqual(reports({ subtype: 'status', per_turn_effort_active: false }), [], 'another message answered');
+  const everyModel = [{ kind: 'effortCache', rebuild: { model: null } }];
+  assert.deepEqual(reports({ subtype: 'per_turn_effort_changed', model: undefined }), everyModel);
+  assert.deepEqual(reports({ subtype: 'per_turn_effort_changed', per_turn_effort_active: true, extra: 1 }), everyModel);
+});
+
 test('the init message reports the working-directory skill list, including a plugin-qualified name', () => {
   const h = harness();
   h.wire.receive(

@@ -564,6 +564,7 @@ import {
   Ask,
   AskAnswer,
   CodexEffectiveMode,
+  type EffortCacheRebuild,
   McpServer,
   ModelChoice,
   PromptEntry,
@@ -7964,6 +7965,7 @@ export class PanelProvider implements vscode.Disposable {
         confirmedModel: runtime?.confirmedModel ?? null,
         confirmedModelAttachment: runtime?.confirmedModelAttachment ?? null,
         childModel: this.childModel?.(row.agentKey, row.id, runtime?.lastReply ?? null, pick.modelPickedAt) ?? null,
+        effortCacheRebuild: this.effortCacheRebuild?.(row.agentKey, row.id) ?? null,
         answeredTurnStartedAt: runtime?.lastReply?.turnStartedAt,
         confirmedEffort: runtime?.confirmedEffort ?? null,
         confirmedServiceTier: runtime?.confirmedServiceTier ?? null,
@@ -8006,6 +8008,13 @@ export class PanelProvider implements vscode.Disposable {
       modelPickedAt,
     );
     return recorded ? { model: reply.model, attachment: reply.attachment } : null;
+  }
+
+  // The report in force from the session's running Claude child about an effort change. An exited child stays in the
+  // observations, and its report no longer holds. The next-turn figure and the keepalive facts both read it.
+  private effortCacheRebuild(agent: AgentKind, session: string): EffortCacheRebuild | null {
+    const observation = this.hostedObservations?.get(runningKey(agent, session));
+    return observation && !observation.exited ? (observation.effortCacheRebuild ?? null) : null;
   }
 
   // Update account figures without reading transcripts.

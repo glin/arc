@@ -29,7 +29,7 @@ import type { SessionStatus } from './domain/session-query.ts';
 import { railStatusRuns } from './domain/session-query.ts';
 import { onlyGrew } from './derivedcache.ts';
 import { READ_OBSERVATION_BYTES, type ReadObservationFacts } from './sessionwrites.ts';
-import type { Ask } from './agentwire';
+import type { Ask, EffortCacheRebuild } from './agentwire';
 import { READ_LIMIT, type AgentReadSource } from './domain/read.ts';
 import { createClaudeRepeatedFilter, ClaudeRepeatedPrefix } from './clauderepeated.ts';
 import { meterRead } from './readmeter.ts';
@@ -174,6 +174,7 @@ export interface HostedSessionObservation {
   token: number;
   busy: boolean;
   exited: boolean;
+  effortCacheRebuild?: EffortCacheRebuild;
 }
 
 export interface SessionRunWitness {

@@ -244,6 +244,11 @@ export type NativeEvent = {
 
 export type CommandDiscoveryOutcome = 'unanswered' | 'success' | 'failed';
 
+// The running Claude process reported that an effort change rebuilds the prompt cache. A null model covers every model.
+export interface EffortCacheRebuild {
+  model: string | null;
+}
+
 export type WireEvent =
   | { kind: 'native'; event: NativeEvent }
   | { kind: 'responseStarted'; sourceId: string }
@@ -263,6 +268,8 @@ export type WireEvent =
   // session's first prompt. Codex never emits this: its skills arrive through its own
   // catalog instead.
   | { kind: 'skills'; skills: string[] }
+  // Whether an effort change rebuilds the running Claude process's prompt cache. Null withdraws an earlier report.
+  | { kind: 'effortCache'; rebuild: EffortCacheRebuild | null }
   // Claude reports the effective mode after settings and launch flags resolve. It remains
   // separate from Arc's stored override because an empty override still has live behavior.
   | { kind: 'permissionMode'; sessionId: string; mode: string }

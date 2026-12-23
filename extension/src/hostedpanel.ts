@@ -42,7 +42,13 @@ export function hostedPanelLink(panel: HostedPanel): HostedPanelLink {
         const key = runningKey(state.agent, state.sessionId);
         const held = observations.get(key);
         if (!held || (held.exited && (!state.exited || token > held.token))) {
-          observations.set(key, { key, token, busy: state.busy, exited: state.exited });
+          observations.set(key, {
+            key,
+            token,
+            busy: state.busy,
+            exited: state.exited,
+            ...(state.effortCacheRebuild ? { effortCacheRebuild: state.effortCacheRebuild } : {}),
+          });
         }
       }
       const hosted = [...observations.values()];

@@ -8388,6 +8388,27 @@ test('hosted session publication keeps instance tokens through idle and both eve
   }
 });
 
+test('a hosted observation carries the effort report of the process it names', () => {
+  const report = { model: 'claude-opus-5-6' };
+  const base = { agent: 'claude', sessionId: 'parent', busy: false };
+  const old = { ...base, key: 'old', exited: true, effortCacheRebuild: { model: null } };
+  const live = { ...base, key: 'live', exited: false, effortCacheRebuild: report };
+  const observed = (...states: Record<string, unknown>[]) => {
+    const seen: any[] = [];
+    const link = hostedPanelLink({ setRunning: (_, all) => seen.push(...all), setExited() {}, noteHostedStop() {} });
+    const instances = new Map(states.map((state) => [state.key, { state: () => state }]));
+    link.publish({ states: () => states, get: (key: string) => instances.get(key) } as any);
+    return seen.map((one) => [one.exited, one.effortCacheRebuild]);
+  };
+  assert.deepEqual(observed(live), [[false, report]]);
+  for (const states of [
+    [old, live],
+    [live, old],
+  ])
+    assert.deepEqual(observed(...states), [[false, report]], 'the exited process answered for the live one');
+  assert.deepEqual(observed(old, { ...live, effortCacheRebuild: undefined }), [[false, undefined]]);
+});
+
 test.each(
   (['claude', 'codex'] as const).flatMap((agent) => [
     ...(['missing metadata', 'older reader window'] as const).map((symptom) => ({
@@ -30476,6 +30497,53 @@ test('a restored Claude session enables its model picker when the catalog arrive
   assert.equal(model?.disabled, false);
 });
 
+// A panel provider that draws one session named `kept` and applies hosted publications.
+function keptSessionProvider(): any {
+  const efforts = [{ value: 'high', label: 'high', description: '' }];
+  return Object.assign(Object.create(PanelProvider.prototype), {
+    picks: {},
+    newDrafts: {},
+    sessionOrigins: {},
+    drafts: {},
+    boxText: {},
+    sentPrompts: {},
+    attachmentNotices: {},
+    draftCommentIds: {},
+    queues: {},
+    history: new Map(),
+    cache: new Map(),
+    promptsBySession: new Map(),
+    running: new Set(),
+    runningSinceKeys: new Map(),
+    exitedSinceKeys: new Map(),
+    exitedNow: new Set(),
+    saved: { comments: [] },
+    askLevels: {},
+    skillLists: {},
+    mcpServers: {},
+    live: {},
+    asks: [],
+    models: {
+      claude: [
+        { value: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts },
+        { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', label: 'Sonnet 5.5', description: '', efforts },
+      ],
+      codex: [{ value: 'gpt-6-astra', label: 'GPT-6 Astra', description: '', efforts }],
+    },
+    promptAssets: () => [],
+    ownCwdForSession: () => null,
+    claudeCommandsFor: () => [],
+    commandsFor: () => [],
+    admittedRunSource: () => undefined,
+    clearReopenedStop: () => {},
+    markStartedPresses: () => {},
+    dropSpentPresses: () => {},
+    refreshFrom: () => {},
+    usagePayload: () => ({}),
+    post: async () => {},
+  });
+}
+
 test('a Claude child that outlives a model list change keeps its own model in the prompt box until the reader picks', () => {
   const start = Date.UTC(2026, 9, 1, 10, 0, 0);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -30501,49 +30569,7 @@ test('a Claude child that outlives a model list change keeps its own model in th
       for (const record of records) reducer.pushLine(JSON.stringify(record));
       provider.composerRuntime = composerRuntimeBySession(reducer.read().turns, new Map());
     };
-    const efforts = [{ value: 'high', label: 'high', description: '' }];
-    const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
-      picks: {},
-      newDrafts: {},
-      sessionOrigins: {},
-      drafts: {},
-      boxText: {},
-      sentPrompts: {},
-      attachmentNotices: {},
-      draftCommentIds: {},
-      queues: {},
-      history: new Map(),
-      cache: new Map(),
-      promptsBySession: new Map(),
-      running: new Set(),
-      runningSinceKeys: new Map(),
-      exitedSinceKeys: new Map(),
-      exitedNow: new Set(),
-      saved: { comments: [] },
-      askLevels: {},
-      skillLists: {},
-      mcpServers: {},
-      live: {},
-      asks: [],
-      models: {
-        claude: [
-          { value: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts },
-          { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', label: 'Sonnet 5.5', description: '', efforts },
-        ],
-        codex: [{ value: 'gpt-6-astra', label: 'GPT-6 Astra', description: '', efforts }],
-      },
-      promptAssets: () => [],
-      ownCwdForSession: () => null,
-      claudeCommandsFor: () => [],
-      commandsFor: () => [],
-      admittedRunSource: () => undefined,
-      clearReopenedStop: () => {},
-      markStartedPresses: () => {},
-      dropSpentPresses: () => {},
-      refreshFrom: () => {},
-      usagePayload: () => ({}),
-      post: async () => {},
-    });
+    const provider = keptSessionProvider();
     const publish = (at: number, token: number, busy: boolean, exited = false, agent = 'claude') => {
       clock.mockReturnValue(at);
       const key = `${agent}:kept`;
@@ -30622,6 +30648,63 @@ test('a Claude child that outlives a model list change keeps its own model in th
     assert.deepEqual(shown('codex'), ['GPT-6 Astra', 'uncached']);
     provider.models = { ...listed, codex: [] };
     assert.equal(shown('codex')[1], 'warm', 'a dropped Codex model list removed the recorded price');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('an effort report from the running Claude child turns the next-turn figure and the keepalive facts uncached', () => {
+  const start = Date.UTC(2026, 9, 1, 10, 0, 0);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const reducer = createClaudeSessionReducer('kept');
+    const content = [{ type: 'text', text: 'one' }];
+    const usage = {
+      cache_read_input_tokens: 333_990,
+      cache_creation: { ephemeral_1h_input_tokens: 10 },
+      output_tokens: 0,
+    };
+    const model = 'claude-opus-5-6';
+    for (const record of [
+      { type: 'user', promptId: 'one', message: { role: 'user', content } },
+      {
+        type: 'assistant',
+        effort: 'high',
+        message: { role: 'assistant', id: 'm-one', model, stop_reason: 'end_turn', content, usage },
+      },
+    ])
+      reducer.pushLine(JSON.stringify({ ...record, timestamp: new Date(start).toISOString() }));
+    const provider = keptSessionProvider();
+    provider.composerRuntime = composerRuntimeBySession(reducer.read().turns, new Map());
+    provider.picks = { kept: { ...sessionSettings({}, 'kept'), selectedEffort: 'low' } };
+    let drawn: string | null = null;
+    const row = () => provider.stateForRow({ id: 'kept', label: 'Kept', agentKey: 'claude' });
+    provider.usagePayload = () => (composerView(row())!.nextTurn?.warm ? 'warm' : 'uncached');
+    provider.post = async (message: any) => {
+      drawn = message.usage;
+    };
+    const refreshed = vi.spyOn(provider, 'refreshFrom');
+    // The figure of the payload that this publication posts, and the keepalive answer after it.
+    const publish = (effortCacheRebuild?: { model: string | null }, exited = false) => {
+      drawn = null;
+      const key = 'claude:kept';
+      const hosted = [{ key, token: 1, busy: false, exited, effortCacheRebuild }];
+      provider.setRunning([], hosted);
+      const figure = drawn;
+      provider.setExited(exited ? [key] : [], hosted);
+      const source = { sessionId: 'kept', file: 'kept.jsonl' };
+      const facts = provider.keepaliveFactsFromRead(row(), source, {}, reducer.read());
+      return [figure, 'refusal' in facts ? 'refused' : 'allowed'];
+    };
+    const table = ['warm', 'allowed'];
+    assert.deepEqual(publish(), table);
+    assert.deepEqual(publish({ model }), ['uncached', 'refused']);
+    assert.deepEqual(publish(), table, 'a withdrawn report still priced the turn');
+    assert.deepEqual(publish({ model: null }), ['uncached', 'refused']);
+    assert.equal(refreshed.mock.calls.length, 0, 'the running sessions changed');
+    assert.deepEqual(publish({ model: null }, true), table, 'an exited process still answered');
+    provider.setRunning([], []);
+    assert.equal(row().settings.effortCacheRebuild, null, 'a session with no hosted process has a report');
   } finally {
     clock.mockRestore();
   }

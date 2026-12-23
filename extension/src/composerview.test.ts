@@ -8989,6 +8989,35 @@ test('Claude effort picks immediately price the next turn uncached at its record
   }
 });
 
+test('a report from the running Claude child prices an effort change uncached on a model that keeps its cache', () => {
+  const model = 'claude-opus-5-6';
+  const coldOnly = (
+    effortCacheRebuild: ComposerState['settings']['effortCacheRebuild'],
+    selectedEffort = 'low',
+    selectedModel = '',
+  ) => {
+    const state = composerState({ models: CLAUDE_CATALOG, nextTurn: { ...FLOOR_BASIS, model, effort: 'high' } });
+    const settings = { ...state.settings, selectedModel, selectedEffort, effortCacheRebuild };
+    return prospectiveNextTurn({ ...state, settings })!.coldOnly;
+  };
+  assert.equal(coldOnly(undefined), null, 'the table lost its answer without a report');
+  assert.equal(coldOnly(null), null);
+  for (const reported of [
+    model,
+    `${model}[1m]`,
+    `us.anthropic.${model}`,
+    `us.anthropic.${model}-v1:0`,
+    `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.${model}-v1:0`,
+    `${model}@20261101`,
+    null,
+  ])
+    assert.equal(coldOnly({ model: reported }), 'effort-change', String(reported));
+  for (const other of ['claude-sonnet-5-6', 'us.anthropic.claude-sonnet-5-6-v1:0'])
+    assert.equal(coldOnly({ model: other }), null, `a report for ${other} reached this model`);
+  assert.equal(coldOnly({ model: null }, 'high'), null, 'an unchanged effort lost its cache');
+  assert.equal(coldOnly({ model: null }, 'low', 'sonnet'), 'model-change');
+});
+
 test('effort pricing requires a known changed Claude request effort', () => {
   const state = composerState({
     models: PRICE_MODELS,

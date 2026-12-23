@@ -59,6 +59,7 @@ import {
   NativeEvent,
   Ask,
   AskAnswer,
+  type EffortCacheRebuild,
   McpServer,
   type CliFile,
   ModelChoice,
@@ -373,6 +374,8 @@ export interface SessionState {
   commandOutcome: import('./agentwire').CommandDiscoveryOutcome;
   // Claude's `init` skill list. Empty until the child's first `init` message.
   skills: string[];
+  // Present while this process's last report says that an effort change rebuilds the prompt cache.
+  effortCacheRebuild?: EffortCacheRebuild;
   lastError: string | null;
   ready: boolean;
   exited: boolean;
@@ -388,8 +391,10 @@ export interface SessionState {
 
 type RateLimitWireEvent = Extract<WireEvent, { kind: 'rateLimit' }>;
 
+type EffortCacheWireEvent = Extract<WireEvent, { kind: 'effortCache' }>;
+
 type SessionWireEvent =
-  | Exclude<WireEvent, RateLimitWireEvent>
+  | Exclude<WireEvent, RateLimitWireEvent | EffortCacheWireEvent>
   | (RateLimitWireEvent & {
       usageAccount: UsageAccount;
       usageReadAt: number;
@@ -1423,6 +1428,7 @@ export class AgentSession {
   readonly commandScope: string;
   private commandOutcome: import('./agentwire').CommandDiscoveryOutcome = 'unanswered';
   private skills: string[] = [];
+  private effortCacheRebuild: EffortCacheRebuild | null = null;
   private commandVersion = 0;
   private busy = false;
   // Answers the driver is still sending to an ask that outlived its turn. The session counts
@@ -1613,6 +1619,7 @@ export class AgentSession {
       commandScope: this.commandScope,
       commandOutcome: this.commandOutcome,
       skills: this.skills,
+      ...(this.effortCacheRebuild ? { effortCacheRebuild: this.effortCacheRebuild } : {}),
       lastError: this.lastError,
       ready: this.ready,
       exited: this.exited,
@@ -2556,6 +2563,16 @@ export class AgentSession {
         if (this.heldUsage.length === 64) this.heldUsage.shift();
         this.heldUsage.push({ event, readAt });
       }
+      return;
+    }
+    // The state carries this value, so no listener receives the event. Claude repeats it on every `init`.
+    if (event.kind === 'effortCache') {
+      const held = this.effortCacheRebuild;
+      if (held?.model === event.rebuild?.model) return;
+      // A report for one model never narrows a report that covers every model.
+      if (event.rebuild && held?.model === null) return;
+      this.effortCacheRebuild = event.rebuild;
+      this.changed();
       return;
     }
     if (!replay && event.kind === 'native') this.observeNative?.(event.event);

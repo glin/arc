@@ -626,7 +626,8 @@ function bedrockEffortKeepsCache(claudeCodeVersion: string | null): boolean {
 }
 
 // Google Cloud, the apps gateway, HIPAA, and disabled experimental betas have no separate recorded signal.
-// Those undetectable routes retain the direct-model policy here.
+// Those undetectable routes retain the direct-model policy here. `prospectiveNextTurn` applies the running Claude
+// process's own report before this policy.
 export function effortChangeKeepsCache(
   model: string | null,
   provider: string | null,

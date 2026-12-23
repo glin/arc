@@ -2238,6 +2238,52 @@ test('a Claude session retains its command classification and its init skill lis
   assert.deepEqual(session.state().skills, ['ship', 'review']);
 });
 
+test('a Claude process keeps a rebuild report about effort changes in its state until a true report or a new process', async () => {
+  const fake = fakeHost();
+  const start = async (key: string) => {
+    const starting = fake.host.session(key, claudePlan(CLAUDE, { cwd: WS, sessionId: 'sess-1' }));
+    fake.children.at(-1)!.answerHandshake();
+    return starting;
+  };
+  const session = await start('first');
+  const child = fake.children[0];
+  const say = (message: Record<string, unknown>) => {
+    const before = fake.states.length;
+    child.say(JSON.stringify({ type: 'system', session_id: 'sess-1', ...message }) + '\n');
+    return fake.states.length - before;
+  };
+  const init = (value?: boolean, model = 'claude-opus-5-6') =>
+    say({ subtype: 'init', model, per_turn_effort_active: value });
+  const refused = () => say({ subtype: 'per_turn_effort_changed' });
+  const held = () => session.state().effortCacheRebuild;
+
+  const plain = init();
+  assert.equal(held(), undefined);
+  assert.equal(init(false), plain + 1, 'a new report published no state');
+  assert.deepEqual(held(), { model: 'claude-opus-5-6' });
+  assert.deepEqual(fake.states.at(-1)!.effortCacheRebuild, { model: 'claude-opus-5-6' });
+  assert.equal(init(false), plain, 'an equal report published the state again');
+  init();
+  assert.deepEqual(held(), { model: 'claude-opus-5-6' }, 'an init without the field withdrew the report');
+  init(false, 'claude-sonnet-5-6');
+  assert.deepEqual(held(), { model: 'claude-sonnet-5-6' });
+  assert.equal(refused(), 1);
+  assert.deepEqual(held(), { model: null });
+  assert.equal(refused(), 0, 'a repeated change message published the state again');
+  assert.equal(init(false), plain, 'a report for one model published the state again');
+  assert.deepEqual(held(), { model: null }, 'a report for one model narrowed the change message');
+  init();
+  assert.deepEqual(held(), { model: null }, 'an init without the field withdrew the change message');
+  assert.equal(init(true), plain + 1);
+  assert.equal(held(), undefined, 'a true report left the earlier one in place');
+  assert.equal(init(true), plain);
+
+  refused();
+  assert.ok(!fake.events.some(({ event }) => (event.kind as string) === 'effortCache'), 'a listener got the report');
+  child.exit(0);
+  assert.equal((await start('second')).state().effortCacheRebuild, undefined);
+});
+
 test('a guarded skill reaches model work through its rewritten replay and the output naming its input', async () => {
   const fake = fakeHost();
   const starting = fake.host.session('guarded', claudePlan(CLAUDE, { cwd: WS, sessionId: 'worker-session' }));

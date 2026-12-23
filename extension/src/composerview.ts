@@ -22,6 +22,7 @@ import {
   Ask,
   AskAnswer,
   CodexEffectiveMode,
+  type EffortCacheRebuild,
   EffortChoice,
   McpServer,
   ModelChoice,
@@ -43,7 +44,14 @@ import { PermissionMode, type RemoteControlResult } from './claudewire';
 // `mcpview.ts` prepares the Servers control and menu. This module places the control
 // on the row. Type-only imports there prevent a runtime dependency cycle.
 import { mcpMenu, mcpPick } from './mcpview';
-import { WINDOW_SUFFIX, modelWindowOf, normalizeModelIdentity, sameModelIdentity } from './domain/model-identity';
+import {
+  WINDOW_SUFFIX,
+  bedrockModelOf,
+  modelWindowOf,
+  namesDeploymentOf,
+  normalizeModelIdentity,
+  sameModelIdentity,
+} from './domain/model-identity';
 import { AgentKind, Turn, TurnAsk, cleanPrompt } from './transcript';
 import {
   fastRequest,
@@ -563,6 +571,8 @@ export interface AppliedSessionSettings extends SessionSettingSelection {
   // The model that the session's running Claude child recorded, when no model pick followed it. The child keeps this
   // model while it runs, whatever its launch alias names in the model list.
   childModel?: ChildModel | null;
+  // The running Claude child's report that an effort change rebuilds the prompt cache.
+  effortCacheRebuild?: EffortCacheRebuild | null;
   // When the session's newest answered turn began.
   answeredTurnStartedAt?: number;
   confirmedEffort: string | null;
@@ -2274,6 +2284,14 @@ interface ProspectiveNextTurn {
   coldOnly: 'model-change' | 'effort-change' | 'unlisted-model' | null;
 }
 
+// Whether the running Claude child's report covers `model`. A report can name a Bedrock or Vertex deployment of it.
+function rebuildCovers(rebuild: EffortCacheRebuild | null | undefined, model: string | null): boolean {
+  if (!rebuild) return false;
+  if (rebuild.model === null) return true;
+  const reported = bedrockModelOf(rebuild.model)?.model ?? rebuild.model;
+  return sameModelIdentity(reported, model) || namesDeploymentOf(reported, model);
+}
+
 // The running child's model prices the next turn, then the selected model.
 // A changed model replaces pricing identity and clears cache state. Effort changes retain the recorded model and write tier.
 export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn | null {
@@ -2310,7 +2328,14 @@ export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn |
     if (
       effort &&
       effort !== basis.effort &&
-      !effortChangeKeepsCache(basis.model, basis.provider, basis.inferenceClass, basis.bedrock, basis.claudeCodeVersion)
+      (rebuildCovers(state.settings.effortCacheRebuild, basis.model) ||
+        !effortChangeKeepsCache(
+          basis.model,
+          basis.provider,
+          basis.inferenceClass,
+          basis.bedrock,
+          basis.claudeCodeVersion,
+        ))
     ) {
       return { basis: { ...basis, readBack: false }, coldOnly: 'effort-change' };
     }

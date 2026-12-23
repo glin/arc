@@ -1493,6 +1493,13 @@ export class ClaudeWire {
         if (skills !== null) {
           this.emit({ kind: 'skills', skills });
         }
+        // A false field answers for the frame's own model. An absent field is unknown and withdraws nothing.
+        const model = str(m.model);
+        if (subtype === 'init' && m.per_turn_effort_active === true) this.emit({ kind: 'effortCache', rebuild: null });
+        if (subtype === 'init' && m.per_turn_effort_active === false && model)
+          this.emit({ kind: 'effortCache', rebuild: { model } });
+        // Sent when the API refuses the per-turn effort. It covers every model until an `init` reports true.
+        if (subtype === 'per_turn_effort_changed') this.emit({ kind: 'effortCache', rebuild: { model: null } });
         const permissionMode = subtype === 'init' ? str(m.permissionMode) : null;
         if (permissionMode && this.session) {
           this.emit({ kind: 'permissionMode', sessionId: this.session, mode: permissionMode });
