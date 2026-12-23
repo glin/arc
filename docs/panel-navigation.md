@@ -65,13 +65,13 @@ Arc enables menu items using the turn card, session heading, session list row, f
 Session menus order their groups as follows:
 
 1. Pin, read, and archive toggles.
-2. Expand every shown turn and Collapse every shown turn, on headings only.
-3. Rename and Edit labels, with trailing ellipses.
-4. New session with the same labels.
-5. Copy session ID and Show session details.
-6. Export session as HTML, on saved headings only, with a trailing ellipsis.
+2. Expand Every Shown Turn and Collapse Every Shown Turn, on headings only.
+3. Rename and Edit Labels, with trailing ellipses.
+4. New Session with the Same Labels.
+5. Copy Session ID and Show Session Details.
+6. Export Session as HTML, on saved headings only, with a trailing ellipsis.
 
-Use short verb phrases without “this session”. Put the most-used entry first within a group.
+Use short verb phrases without “this session”, capitalized as [UI text](ui-design.md#ui-text) describes. Put the most-used entry first within a group.
 
 Offer only the applicable toggle direction. Heading `sessionRead` uses explicit words and stays absent when nothing is markable. Session list sections determine their read entries. Plain `arcRail` rows offer neither read direction. Rename requires `sessionPersisted`. Bulk turn entries require a shown turn with a body that their direction changes. Opening turns marks them read. Each panel owns its own open turns.
 
@@ -79,9 +79,9 @@ Read, pin, and archive actions update shared extension state and the affected su
 
 ### New sessions from existing work
 
-Ordinary turn and response summary file links offer Send to a new session with the same labels before Send to a new session. Selected response text offers the same entries. Both create editable drafts, retain source-turn navigation, and inherit the source setup and recorded working directory. Only the first snapshots every source label from extension state. Without selected text, a line offers neither selected-text action.
+Ordinary turn and response summary file links offer Send to a New Session with the Same Labels before Send to a New Session. Selected response text offers the same entries. Both create editable drafts, retain source-turn navigation, and inherit the source setup and recorded working directory. Only the first snapshots every source label from extension state. Without selected text, a line offers neither selected-text action.
 
-Turn cards, compaction cards, headings, and session list cards offer New session with the same labels, even without source labels. It needs no selection. Selection hides it only on finished turn cards while Send entries apply. Changed-file rows and rendered links retain their own menus.
+Turn cards, compaction cards, headings, and session list cards offer New Session with the Same Labels, even without source labels. It needs no selection. Selection hides it only on finished turn cards while Send entries apply. Changed-file rows and rendered links retain their own menus.
 
 This action creates an empty draft with the source setup, recorded directory, and all source labels. A draft source supplies its own directory. The new draft has no source turn and names the source session as its reader-started parent. A missing directory or current setup creates nothing and shows a message.
 
@@ -99,7 +99,7 @@ In local desktop windows, file rows and local response links offer Reveal in Fil
 
 ### Session details
 
-Show session details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
+Show Session Details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
 
 ## Hosting the panel
 

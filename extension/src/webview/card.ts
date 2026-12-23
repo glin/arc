@@ -58,6 +58,7 @@ export interface CardWords {
   activitySkillsPopover: string;
   promptLess: string;
   promptMore: string;
+  laterAsksShowOne: string;
   laterAsksShow: string;
   lastActive: string;
   startedIn: string;
@@ -101,7 +102,6 @@ export interface CardWords {
   railPinHint: string;
   railPinDetail: string;
   railUnpinHint: string;
-  railUnpinDetail: string;
   labelOpen: string;
   railFilterTake: string;
   sessionLabelFilterDetail: string;
@@ -505,7 +505,9 @@ function PromptLead({ card, expanded, options }: { card: CardView; expanded: boo
               setAsksChoice(!asksShown);
             },
           },
-          asksShown ? cardWords().laterAsksHide : `${asks.length} ${cardWords().laterAsksShow}`,
+          asksShown
+            ? cardWords().laterAsksHide
+            : `${asks.length} ${asks.length === 1 ? cardWords().laterAsksShowOne : cardWords().laterAsksShow}`,
         )
       : null,
     asks.length

@@ -2334,7 +2334,7 @@ test(
       };
     })()`)) as { heading: string; tools: boolean; inside: boolean; gap: number; scrolls: boolean; selected: string };
       assert.deepEqual(measured, {
-        heading: 'Recorded tool invocations',
+        heading: 'Tool calls',
         tools: true,
         inside: true,
         gap: measured.gap,

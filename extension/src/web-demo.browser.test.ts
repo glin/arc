@@ -78,7 +78,7 @@ describe('read-only web demo', () => {
       const pending = downloadPage.waitForEvent('download');
       await downloadPage
         .locator('.demo-menu')
-        .getByRole('menuitem', { name: 'Export session as HTML...', exact: true })
+        .getByRole('menuitem', { name: 'Export Session as HTML...', exact: true })
         .click();
       const download = await pending;
       expect(download.suggestedFilename()).toBe(`export-${session}.html`);
@@ -167,7 +167,7 @@ describe('read-only web demo', () => {
       expect(
         await offline
           .locator('.demo-menu')
-          .getByRole('menuitem', { name: 'Export session as HTML...', exact: true })
+          .getByRole('menuitem', { name: 'Export Session as HTML...', exact: true })
           .count(),
       ).toBe(0);
       expect(manifest.deliberatelyOmitted).toEqual(
@@ -839,7 +839,7 @@ describe('read-only web demo', () => {
         const headingText = await heading.textContent();
         await heading.focus();
         await heading.press(MENU_KEY);
-        await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add a comment' }).press('Enter');
+        await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add a Comment' }).press('Enter');
         await area.waitFor({ state: 'visible' });
         expect(await heading.locator('.csel').count()).toBeGreaterThan(1);
         expect(await tintedSpaces(), 'the comment box added parts to a row').toEqual([]);
@@ -1258,15 +1258,15 @@ describe('read-only web demo', () => {
     await expect.poll(() => heading.getAttribute('data-hint-detail')).not.toContain('unread');
     expect(await unreadFilter.count()).toBe(0);
     await heading.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Mark as unread' }).click();
+    await menu.getByRole('menuitem', { name: 'Mark as Unread' }).click();
     await expect.poll(cacheUnread).toBe(true);
     expect(await unreadFilter.count()).toBe(1);
     await heading.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Mark as read' }).click();
+    await menu.getByRole('menuitem', { name: 'Mark as Read' }).click();
     await expect.poll(cacheUnread).toBe(false);
     expect(await unreadFilter.count()).toBe(0);
     await cache.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Mark as unread' }).click();
+    await menu.getByRole('menuitem', { name: 'Mark as Unread' }).click();
     await expect.poll(cacheUnread).toBe(true);
   });
 
@@ -1320,7 +1320,7 @@ describe('read-only web demo', () => {
     const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'));
 
     await page.locator('#list .sessionrow .session').first().click({ button: 'right' });
-    expect(await menu.getByRole('menuitem').allTextContents()).toContain('Edit labels...');
+    expect(await menu.getByRole('menuitem').allTextContents()).toContain('Edit Labels...');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     // The menu key on a focused heading opens the menu with its first entry focused. The arrows move
@@ -1337,10 +1337,10 @@ describe('read-only web demo', () => {
     await menu.waitFor({ state: 'detached' });
     expect(await page.evaluate(() => document.activeElement?.matches('#list .sessionrow .session'))).toBe(true);
     await page.locator('[data-control="sessionmenu:arc-read-state"]').click();
-    await menu.getByRole('menuitem', { name: 'Copy session ID' }).click();
+    await menu.getByRole('menuitem', { name: 'Copy Session ID' }).click();
     await expect.poll(clipboard).toBe('arc-read-state');
     await page.locator('[data-control="sessionmenu:arc-read-state"]').click();
-    await menu.getByRole('menuitem', { name: 'Show session details' }).click();
+    await menu.getByRole('menuitem', { name: 'Show Session Details' }).click();
     const details = page.locator('#sessiondetails');
     await details.waitFor();
     await details.getByRole('button', { name: 'Copy command' }).click();
@@ -1356,7 +1356,7 @@ describe('read-only web demo', () => {
     if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
     const response = page.locator('#list .turn .summary p').first();
     await response.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Copy the summary' }).click();
+    await menu.getByRole('menuitem', { name: 'Copy the Summary' }).click();
     const summary = await page.evaluate(
       () =>
         (window as unknown as { __ARC_DEMO_SAMPLES__: { payloads: Record<string, { cards: { summary?: string }[] }> } })
@@ -1373,7 +1373,7 @@ describe('read-only web demo', () => {
       document.dispatchEvent(new Event('selectionchange'));
     });
     await response.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Send to a new session with the same labels' }).click();
+    await menu.getByRole('menuitem', { name: 'Send to a New Session with the Same Labels' }).click();
     expect(await page.locator('#demo-notice').count()).toBe(0);
     expect(await page.locator('#list .sessionrow').count()).toBe(1);
     expect(ignored).toEqual([]);
@@ -1387,13 +1387,13 @@ describe('read-only web demo', () => {
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.goto(`${base}/`);
     await page.locator('[data-control="viewmenu:review"]').click();
-    await page.locator('.demo-menu').getByRole('menuitem', { name: 'Edit view', exact: false }).click();
+    await page.locator('.demo-menu').getByRole('menuitem', { name: 'Edit View', exact: false }).click();
     await page.locator('[data-control="view-name"]').fill('Navigation work');
     await page.locator('[data-control="view-order"]').selectOption('cost-desc');
     await page.locator('[data-control="view-save"]').click();
     await page.locator('[data-control="rail:arc-cache-run"]').first().click();
     await page.locator('[data-control="viewmenu:review"]').click();
-    await page.locator('.demo-menu').getByRole('menuitem', { name: 'Edit view', exact: false }).click();
+    await page.locator('.demo-menu').getByRole('menuitem', { name: 'Edit View', exact: false }).click();
     expect(await page.locator('[data-control="view-name"]').inputValue()).toBe('Navigation work');
     expect(await page.locator('[data-control="view-order"]').inputValue()).toBe('cost-desc');
     await page.close();

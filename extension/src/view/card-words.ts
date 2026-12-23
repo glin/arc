@@ -24,9 +24,9 @@ export const CARD_ACTIONS = {
   // performs none. It is there so the row's record has a heading when the reader opens it.
   subagentRecord: "This subagent's record",
   activityBreakdown: 'Show tool breakdown',
-  activityBreakdownTable: 'Recorded tool invocations',
-  activityBreakdownRunning: 'Recorded tool invocations so far',
-  activityBreakdownDifference: 'Activity groups can differ.',
+  activityBreakdownTable: 'Tool calls',
+  activityBreakdownRunning: 'Tool calls so far',
+  activityBreakdownDifference: 'These can differ from the counts on the Activity heading.',
   activityRecorded: 'recorded',
   activityRecordedSoFar: 'recorded so far',
   // The skills a turn loaded, which the Activity heading opens beside the tool counts. A
@@ -88,7 +88,8 @@ export const CARD_ACTIONS = {
   promptLess: 'Show less',
   // The press under a prompt drawn before the response. It shows what the reader typed while
   // the turn ran, which the prompt lead folds to one line. The count leads the words.
-  laterAsksShow: 'more asked while it ran',
+  laterAsksShowOne: 'more prompt while it ran',
+  laterAsksShow: 'more prompts while it ran',
   laterAsksHide: 'Hide what was asked while it ran',
   picker: 'Session to show',
   // What a plain press on a turn head does, which leads the head's hint.
@@ -140,7 +141,6 @@ export const CARD_ACTIONS = {
   railPinHint: 'Pin',
   railPinDetail: 'Keeps it at the top of the list',
   railUnpinHint: 'Unpin',
-  railUnpinDetail: 'Returns it to its place by activity',
   // Identify a session started by an agent. Use the agent-name slot, with the agent included in the accessible name.
   agentRun: 'run by an agent',
   // Prefix the running duration in a compact row hover. hoverMore follows the folded-label count, as in +2 more.

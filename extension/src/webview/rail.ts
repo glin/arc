@@ -296,7 +296,6 @@ interface RailWords extends SessionRenameWords, RailHoverWords {
   railPinHint: string;
   railPinDetail: string;
   railUnpinHint: string;
-  railUnpinDetail: string;
   railViewSave: string;
   railViewName: string;
   railViewNameKey: string;
@@ -531,7 +530,7 @@ function actionProps(
   hotkey: string | null,
   keyshortcut: string | null,
   hint: string,
-  detail: string,
+  detail: string | undefined,
 ): Record<string, unknown> {
   return {
     'aria-label': railActionLabel(action, card, hotkey),
@@ -884,7 +883,7 @@ export function RailRow({
               'P',
               pinShortcut,
               card.pinnedTop ? options.words.railUnpinHint : options.words.railPinHint,
-              card.pinnedTop ? options.words.railUnpinDetail : options.words.railPinDetail,
+              card.pinnedTop ? undefined : options.words.railPinDetail,
             ),
             onClick: () => (owner as RailRenderer & { togglePinned(card: RailCardView): void }).togglePinned(card),
           },
@@ -1343,8 +1342,10 @@ function RailFilterPicker({
       h(
         'div',
         { class: 'railfiltermatch', role: 'radiogroup', 'aria-labelledby': 'railfiltersortname' },
-        RAIL_SORTS.map((sort) =>
-          h(
+        RAIL_SORTS.map((sort) => {
+          const name =
+            sort === 'needs-you' ? `${railSortName(sort)}: needs input, then unread, then running` : railSortName(sort);
+          return h(
             'button',
             {
               type: 'button',
@@ -1354,15 +1355,12 @@ function RailFilterPicker({
               'aria-checked': String(lens.sort === sort),
               'data-control': `railfilter-order:${sort}`,
               // The visible sort name is abbreviated. Accessible names and hints carry the full direction.
-              'data-hint': railSortName(sort),
+              'data-hint': name,
               onClick: () => menu.setRailFilterSort(sort),
             },
-            [
-              h('span', { 'aria-hidden': 'true' }, railSortShortName(sort)),
-              h('span', { class: 'sr-only' }, railSortName(sort)),
-            ],
-          ),
-        ),
+            [h('span', { 'aria-hidden': 'true' }, railSortShortName(sort)), h('span', { class: 'sr-only' }, name)],
+          );
+        }),
       ),
     ]),
     // Both row densities use the same card markup. The stylesheet reads the session list's data-density.

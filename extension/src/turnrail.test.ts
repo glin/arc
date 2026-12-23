@@ -1144,7 +1144,7 @@ test('rail cards project cost, turns, then current context and omit missing figu
       chip(
         'cost',
         '$1.87+',
-        'Cost unavailable for unlisted-model · provider not recorded: reliable list-price estimate unavailable. Some usage could not be priced, so the estimated total may be low.',
+        'Cost unavailable for unlisted-model · provider not recorded: no reliable list price for this usage. Some usage could not be priced, so the estimated total may be low.',
       ),
       chip('commits', '1 commit'),
     ],
@@ -1179,7 +1179,7 @@ test('rail cards project cost, turns, then current context and omit missing figu
   );
   assert.match(
     railCardName(rail[0]),
-    /whole session cost \$1\.87\+, Cost unavailable for unlisted-model · provider not recorded: reliable list-price estimate unavailable\. Some usage could not be priced, so the estimated total may be low, 8 turns, current context 62% ctx/,
+    /whole session cost \$1\.87\+, Cost unavailable for unlisted-model · provider not recorded: no reliable list price for this usage\. Some usage could not be priced, so the estimated total may be low, 8 turns, current context 62% ctx/,
   );
   assert.deepEqual(
     railStatChips(stats.b).map((stat) => stat.metric),

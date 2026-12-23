@@ -220,9 +220,7 @@ function PricingDetails({
   if (lines.length === 1) {
     body.push(h('p', { class: 'projectspendrate', key: 'rate' }, `Rate: ${lines[0]}.`));
   } else if (lines.length) {
-    body.push(
-      h('p', { class: 'projectspendrate', key: 'rates-head' }, 'Rates used, in the order the panel applies them:'),
-    );
+    body.push(h('p', { class: 'projectspendrate', key: 'rates-head' }, 'Pricing sources:'));
     body.push(
       h(
         'ul',
@@ -257,16 +255,6 @@ function ProjectSpendDialog({ owner }: { owner: ProjectSpendRenderer }): Compone
         period.id !== 'last24Hours' && !!period.unpricedRequests && windows.some((column) => column.id === period.id),
     ),
   );
-  const bounded = categories
-    .concat(spend ? [{ id: 'total', label: 'Total', windows }] : [])
-    .some((category) =>
-      categoryWindows(category).some(
-        (period) =>
-          period.status === 'atLeast' &&
-          (period.id !== 'last24Hours' ||
-            (snapshot.period === period.id && windows.some((column) => column.id === period.id))),
-      ),
-    );
   const word = snapshot.indexingWord;
   const children: ComponentChildren[] = [];
   if (spend) {
@@ -339,9 +327,6 @@ function ProjectSpendDialog({ owner }: { owner: ProjectSpendRenderer }): Compone
           ],
         ),
       );
-      if (bounded) {
-        children.push(h('p', { class: 'projectspendrate', key: 'bounded' }, 'Dotted figures are lower bounds.'));
-      }
       const meta: ComponentChildren[] = [];
       if (spend.earliestRecord) {
         meta.push(
@@ -363,7 +348,8 @@ function ProjectSpendDialog({ owner }: { owner: ProjectSpendRenderer }): Compone
         meta.push(h('span', { class: 'projectspendupdating', key: 'status' }, word));
       } else if (spend.lastIndexedAt) {
         const at = spend.lastIndexedAt;
-        const age = `Updated ${snapshot.age}`;
+        // Lowercase after the middle dot.
+        const age = `${meta.length ? 'updated' : 'Updated'} ${snapshot.age}`;
         const full = new Date(at).toLocaleString();
         meta.push(
           h(

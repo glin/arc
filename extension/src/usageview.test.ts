@@ -118,7 +118,7 @@ test('each group names its oldest displayed reading while the footer names the o
   const codex = usage({ agent: 'codex' });
   const bar = usageBar([claude, codex], NOW)!;
   assert.equal(bar.age, 'updated 3h ago');
-  assert.equal(bar.read, 'updated 3h ago \u00b7 press to read again');
+  assert.equal(bar.read, 'updated 3h ago \u00b7 refresh');
   assert.deepEqual(
     bar.groups.map((group) => group.age),
     ['3h ago', ''],
@@ -128,7 +128,7 @@ test('each group names its oldest displayed reading while the footer names the o
     mixed.groups.map((group) => group.age),
     ['3h ago', '25m ago'],
   );
-  assert.equal(mixed.read, 'updated 3h ago \u00b7 press to read again');
+  assert.equal(mixed.read, 'updated 3h ago \u00b7 refresh');
   const boundary = usage({ agent: 'codex', windows: [reading({ readAt: NOW - USAGE_FRESH_MS })] });
   assert.equal(usageBar([boundary], NOW)!.groups[0].age, '');
   assert.ok(bar.groups[0].exact);
@@ -144,7 +144,7 @@ test('each group names its oldest displayed reading while the footer names the o
   });
   assert.equal(book.bar(NOW)?.age, '');
   assert.ok(book.bar(NOW)?.groups.every((group) => group.age === ''));
-  assert.equal(book.bar(NOW)?.read, 'updated just now · press to read again');
+  assert.equal(book.bar(NOW)?.read, 'updated just now · refresh');
 });
 
 test('failed and empty groups omit the provider prefix while accessible refresh wording keeps it', () => {
@@ -347,7 +347,7 @@ test('a successful refresh updates figures and reading times without a separate 
     assert.equal(group.lines[0].percent, 23);
     assert.equal(group.lines[0].resets, 'resets in 4h');
   }
-  assert.match(current.read, /press to read again/);
+  assert.match(current.read, /refresh/);
   assert.equal(current.refresh?.busy, false);
   assert.ok(current.refresh?.announcement);
 });
@@ -1024,9 +1024,9 @@ test('the age on the line and the age on the control are one wording', () => {
 
 test('the control that reads again always says so, and says how old the figure is', () => {
   const read = (ms: number) => usageBar([usage({ windows: [reading({ readAt: NOW - ms })] })], NOW)?.read;
-  assert.equal(read(0), 'updated just now · press to read again');
-  assert.equal(read(USAGE_FRESH_MS), 'updated just now · press to read again');
-  assert.equal(read(240_000), 'updated 4m ago · press to read again');
+  assert.equal(read(0), 'updated just now · refresh');
+  assert.equal(read(USAGE_FRESH_MS), 'updated just now · refresh');
+  assert.equal(read(240_000), 'updated 4m ago · refresh');
 });
 
 test('the bar is announced by every figure on the collapsed line, and by what the press does', () => {
@@ -1034,10 +1034,10 @@ test('the bar is announced by every figure on the collapsed line, and by what th
   // bar gets none of it, so every figure has to be in the name.
   assert.equal(
     usageBar([CLAUDE, CODEX], NOW)?.name,
-    'Claude, 10% of the session, 7% of the week. ' +
-      'Codex, 38% of the session, 10% of the week. Press to show every limit.',
+    'Claude, 10% of the 5-hour limit, 7% of the weekly limit. ' +
+      'Codex, 38% of the 5-hour limit, 10% of the weekly limit. Press to show every limit.',
   );
-  assert.equal(usageBar([CLAUDE], NOW)?.briefs[0].name, 'Claude, 10% of the session, 7% of the week');
+  assert.equal(usageBar([CLAUDE], NOW)?.briefs[0].name, 'Claude, 10% of the 5-hour limit, 7% of the weekly limit');
 });
 
 test('an aged bar says its age out loud, and the moment behind it', () => {

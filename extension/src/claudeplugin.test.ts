@@ -466,7 +466,7 @@ test.each([
 ])('another marketplace source stays unchanged (%s)', async (source) => {
   const f = fixture();
   f.markets([{ name: 'arc', ...source }]);
-  await assert.rejects(f.setup.install(f.target, f.signal), /another source/);
+  await assert.rejects(f.setup.install(f.target, f.signal), /already has an arc marketplace at /);
   assert.equal(f.mutations().length, 0);
 });
 
@@ -523,9 +523,17 @@ test('fixture directory identity comes from an independent expected root', async
   other.markets([{ name: 'arc', source: 'directory', path: f.target.cwd }]);
   await assert.rejects(
     new ClaudePluginSetup(other.run, other.target.cwd, other.read).install(other.target, other.signal),
-    /another source/,
+    {
+      message: `Claude Code already has an arc marketplace at ${f.target.cwd}. Arc needs ${other.target.cwd} to set up its hooks.`,
+    },
   );
   assert.equal(other.mutations().length, 0);
+  // The command line installer keeps its recovery advice.
+  const installer = new ClaudePluginSetup(other.run, other.target.cwd, other.read, undefined, undefined, true);
+  await assert.rejects(
+    installer.install(other.target, other.signal),
+    /another source.*--no-hooks.*docs\/installation\.md/,
+  );
 });
 
 test('unpublished source output remains a retryable failure', async () => {
@@ -546,7 +554,7 @@ test('lost external Node after installation preserves the plugin and refuses com
     if (command.command === 'node' && f.nodeReads() > 0) throw new Error('ENOENT');
     return undefined;
   });
-  await assert.rejects(f.setup.install(f.target, f.signal), /snapshot plugin is installed and enabled.*Node.js/);
+  await assert.rejects(f.setup.install(f.target, f.signal), /Claude hooks are installed and enabled.*Node.js/);
   assert.equal((await f.setup.detect(f.target, f.signal)).state, 'enabled');
 });
 
@@ -834,12 +842,14 @@ test('ordinary local setup reaches installation through the production default c
     assert.equal(fs.existsSync(path.join(f.target.home, '.arc-snapshot-setup.lock')), false);
     await owner.check(true);
     assert.equal(reports.length, 2);
+    // Only the installation report mentions file capture, and setup never checks it.
+    assert.match(reports[0].message, /File capture has not been checked\./);
     for (const report of reports) {
       assert.equal(report.error, false);
-      assert.match(report.message, /snapshot plugin is installed and enabled/i);
+      assert.match(report.message, /Claude hooks are installed and enabled/i);
       assert.doesNotMatch(
         report.message,
-        /snapshots are (?:installed|ready|available)|hooks? (?:are )?(?:ready|running|working)|snapshot capture (?:is ready|has been checked)/i,
+        /snapshots are (?:installed|ready|available)|hooks? (?:are )?(?:ready|running|working)|(?:snapshot|file) capture (?:is ready|has been checked)/i,
       );
     }
   } finally {
@@ -1177,7 +1187,7 @@ test(
       a.f.entries([a.f.entry]);
       return JSON.stringify({ command: 'install', outcome: 'ok' });
     });
-    await assert.rejects(a.setup.install(a.f.target, a.f.signal), /different snapshot files/);
+    await assert.rejects(a.setup.install(a.f.target, a.f.signal), /different files for Claude hooks/);
     assert.deepEqual(fs.readFileSync(path.join(a.tools.tools, 'active.json')), active);
     assert.equal(a.tools.registration(a.f.target.home)?.complete, false);
     assert.equal(fs.existsSync(path.join(a.tools.tools, '.install.lock')), false);
@@ -1207,7 +1217,7 @@ test('bundled software ownership is acquired before configuration ownership acro
   }
   const foreign = bundledFixture('B');
   foreign.f.markets([{ name: 'arc', source: 'directory', path: a.tools.configuration(a.f.target.home).source }]);
-  await assert.rejects(foreign.setup.install(foreign.f.target, foreign.f.signal), /another source/);
+  await assert.rejects(foreign.setup.install(foreign.f.target, foreign.f.signal), /already has an arc marketplace at /);
   assert.equal(foreign.f.mutations().length, 0);
 });
 
@@ -2228,4 +2238,15 @@ test('activation runs a collection pass after private preparation', async () => 
   });
   assert.equal(fs.statSync(path.join(r.tools, 'used', r.ids[0])).mtimeMs, later.now());
   assert.ok(fs.existsSync(path.join(r.tools, 'used', '.migrated')));
+});
+
+test('a shared setup error names Claude hooks when the hooks setup reports it', async () => {
+  const f = fixture();
+  const advice = 'Use an external Node.js runtime first on PATH.';
+  const setup = new ClaudePluginSetup(f.run, undefined, f.read, {} as BundledTools, () => {
+    throw new Error(`Arc setup cannot use Node.js from this project. ${advice}`);
+  });
+  await assert.rejects(setup.install(f.target, f.signal), {
+    message: `Setup of Claude hooks cannot use Node.js from this project. ${advice}`,
+  });
 });

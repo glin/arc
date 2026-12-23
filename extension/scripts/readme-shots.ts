@@ -320,7 +320,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     if (!labels || !title) throw new Error('The session heading has no Labels control.');
     await page.mouse.click(labels.x + labels.width + 120, title.y + title.height / 2, { button: 'right' });
     await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Edit labels...', 'New session with the same labels', 'Show session details']);
+    await menuHolds(page, ['Edit Labels...', 'New Session with the Same Labels', 'Show Session Details']);
   }
   if (scene === 'response-menu') {
     await installMenu(page);
@@ -336,8 +336,8 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     if (!box) throw new Error('The response is not visible.');
     await page.mouse.click(box.x + 160, box.y + box.height / 2, { button: 'right' });
     await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Send to a new session with the same labels', 'Send to a new session', 'Copy the summary']);
-    await page.locator('.demo-menu [role="menuitem"]', { hasText: 'with the same labels' }).hover();
+    await menuHolds(page, ['Send to a New Session with the Same Labels', 'Send to a New Session', 'Copy the Summary']);
+    await page.locator('.demo-menu [role="menuitem"]', { hasText: 'with the Same Labels' }).hover();
   }
   await page.evaluate(SETTLED);
   const file = path.join(dir, `readme-${scene}.webp`);

@@ -10397,7 +10397,7 @@ test('typed owners hold UI-7-I request and control state', () => {
 test('one scoped command serves the panel controls and the new-session shortcut', () => {
   const id = 'arc.newSession';
   const command = manifest.contributes.commands.find((one: { command: string }) => one.command === id);
-  assert.equal(command?.title, 'New session');
+  assert.equal(command?.title, 'New Session');
   assert.equal(command?.icon, undefined, 'the command still carries an editor-title icon it never draws');
   const title = manifest.contributes.menus['editor/title'].filter((one: { command: string }) => one.command === id);
   assert.deepEqual(title, [], 'New session is still drawn outside the panel in the editor title');
@@ -17452,7 +17452,7 @@ test('turn handoff commands validate context and preserve labels only when reque
     'Arc: this link can no longer be sent.',
     'Arc: this link can no longer be sent.',
     'Arc: this link can no longer be sent.',
-    "Arc: Arc cannot reuse this session's setup. Use New with... to choose a setup.",
+    "Arc: cannot reuse this session's setup. Choose one from the menu beside New.",
   ]);
 
   notices.length = 0;
@@ -17664,7 +17664,7 @@ test('turn handoff commands validate context and preserve labels only when reque
   const refusals = [
     'Arc: this session has no recorded folder, so Arc cannot start a new session from it.',
     "Arc: this session is not in this window's session list, so Arc cannot start a new session from it.",
-    "Arc: Arc cannot reuse this session's setup. Use New with... to choose a setup.",
+    "Arc: cannot reuse this session's setup. Choose one from the menu beside New.",
   ];
   assert.deepEqual(notices, refusals);
   // A labeled draft has no recorded folder yet, so the new draft takes the one the draft holds.
@@ -19597,7 +19597,7 @@ for (const live of [false, true]) {
       assert.equal(bar.age, 'updated 10m ago');
       assert.equal(bar.groups[0].status, '');
       assert.equal(bar.refresh?.announcement, '');
-      assert.equal(bar.refresh?.name, 'Read again');
+      assert.equal(bar.refresh?.name, '');
       assert.equal(bar.refresh?.busy, false);
       assert.deepEqual(book.toAsk(['claude'], now, false), []);
       assert.deepEqual(book.toAsk(['claude'], now, true), ['claude']);
@@ -28186,10 +28186,10 @@ test('the card menu offers the read state and the copy, and none of it in the pa
   const titles = new Map<string, string>(
     manifest.contributes.commands.map((c: { command: string; title: string }) => [c.command, c.title]),
   );
-  assert.equal(titles.get('arc.markTurnRead'), 'Mark as read');
-  assert.equal(titles.get('arc.markTurnUnread'), 'Mark as unread');
-  assert.equal(titles.get('arc.copyTurnSummary'), 'Copy the summary');
-  assert.equal(titles.get('arc.commentOnTurn'), 'Add a comment');
+  assert.equal(titles.get('arc.markTurnRead'), 'Mark as Read');
+  assert.equal(titles.get('arc.markTurnUnread'), 'Mark as Unread');
+  assert.equal(titles.get('arc.copyTurnSummary'), 'Copy the Summary');
+  assert.equal(titles.get('arc.commentOnTurn'), 'Add a Comment');
 
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
   const whenOf = (command: string) => menu.filter((m) => m.command === command).map((m) => m.when);
@@ -28548,8 +28548,8 @@ test('the rail card and the session heading both offer the read state the sessio
   );
   // Session read commands share their menu labels.
   // Categories distinguish session commands from turn commands in Keyboard Shortcuts.
-  assert.equal(titles.get('arc.markSessionRead'), 'Mark as read');
-  assert.equal(titles.get('arc.markSessionUnread'), 'Mark as unread');
+  assert.equal(titles.get('arc.markSessionRead'), 'Mark as Read');
+  assert.equal(titles.get('arc.markSessionUnread'), 'Mark as Unread');
   const categories = new Map<string, string | undefined>(
     manifest.contributes.commands.map((c: { command: string; category?: string }) => [c.command, c.category]),
   );
@@ -28766,7 +28766,7 @@ test('the rail card and the session heading offer Copy session ID beside details
   );
   assert.deepEqual(copyTitle, {
     command: 'arc.copySessionId',
-    title: 'Copy session ID',
+    title: 'Copy Session ID',
     category: 'Arc Session',
   });
   const title = manifest.contributes.commands.find(
@@ -28774,7 +28774,7 @@ test('the rail card and the session heading offer Copy session ID beside details
   );
   assert.deepEqual(title, {
     command: 'arc.showSessionDetails',
-    title: 'Show session details',
+    title: 'Show Session Details',
     category: 'Arc Session',
   });
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
@@ -28870,11 +28870,11 @@ test('the session heading offers Expand and Collapse every shown turn after tria
   const commands = manifest.contributes.commands as { command: string; title: string; category?: string }[];
   assert.deepEqual(
     commands.find((command) => command.command === 'arc.expandShownTurns'),
-    { command: 'arc.expandShownTurns', title: 'Expand every shown turn', category: 'Arc Session' },
+    { command: 'arc.expandShownTurns', title: 'Expand Every Shown Turn', category: 'Arc Session' },
   );
   assert.deepEqual(
     commands.find((command) => command.command === 'arc.collapseShownTurns'),
-    { command: 'arc.collapseShownTurns', title: 'Collapse every shown turn', category: 'Arc Session' },
+    { command: 'arc.collapseShownTurns', title: 'Collapse Every Shown Turn', category: 'Arc Session' },
   );
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
   const heading = `(webviewSection == '${SESSION_MENU_SECTIONS.live}' || webviewSection == '${SESSION_MENU_SECTIONS.archived}')`;
@@ -28993,8 +28993,8 @@ test('the Composer context menu offers the visibility action for its current sta
   assert.deepEqual(
     commands.filter((command) => command.command === 'arc.hideComposer' || command.command === 'arc.showComposer'),
     [
-      { command: 'arc.hideComposer', title: 'Collapse prompt box' },
-      { command: 'arc.showComposer', title: 'Restore prompt box' },
+      { command: 'arc.hideComposer', title: 'Collapse Prompt Box' },
+      { command: 'arc.showComposer', title: 'Restore Prompt Box' },
     ],
   );
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
@@ -29173,7 +29173,7 @@ test('the rail card and the session heading both offer pinning, and none of it i
     manifest.contributes.commands.map((c: { command: string; title: string }) => [c.command, c.title]),
   );
   // Pin native menu labels separately from the session-list button's accessible names.
-  assert.equal(titles.get('arc.pinSession'), 'Pin to top');
+  assert.equal(titles.get('arc.pinSession'), 'Pin to Top');
   assert.equal(titles.get('arc.unpinSession'), 'Unpin');
   // Pin command categories identify the session in Keyboard Shortcuts.
   const categories = new Map<string, string | undefined>(
@@ -36856,7 +36856,7 @@ test('the comment Save name and the quick filter add hint are worded for the pla
 
 test('menu titles end in three dots, as VS Code titles do', () => {
   const titles: string[] = manifest.contributes.commands.map((one: { title: string }) => one.title);
-  for (const title of ['Edit labels...', 'Rename...', 'Edit view...']) assert.ok(titles.includes(title), title);
+  for (const title of ['Edit Labels...', 'Rename...', 'Edit View...']) assert.ok(titles.includes(title), title);
   assert.deepEqual(
     titles.filter((title) => title.includes('\u2026')),
     [],

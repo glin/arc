@@ -3509,7 +3509,7 @@ test('agent questions stay above the prompt and submit only complete answers', {
       );
       assert.match(
         (await page.locator('#ask-announcer').textContent()) ?? '',
-        /Bash wants to run/,
+        /Claude wants to use Bash/,
         `the permission arrival is not announced at ${width}px`,
       );
       const firstPermission = page.locator('.cask[data-ask="layout-permission"]');

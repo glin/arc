@@ -3,7 +3,7 @@
 Export a saved Claude or Codex session from its heading in the session view. Live and archived sessions qualify. Unsent new sessions have no export action. An unavailable or ambiguous saved source prevents export.
 
 1. Open **Session actions** beside the session heading, or right-click the heading.
-2. Choose **Export session as HTML...**.
+2. Choose **Export Session as HTML...**.
 3. Read the privacy warning, then choose **Export** to continue.
 4. Choose a destination folder in **Choose an export folder**, then select **Export here**.
 5. Wait for completion, then choose **Open** in the notification to open the saved page in your browser.

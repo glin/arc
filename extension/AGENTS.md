@@ -42,6 +42,8 @@ Put logic in a module that does not import `vscode`. Keep `vscode` glue small an
 
 Read [UI design](../docs/ui-design.md) before adding or changing panel UI.
 
+Follow [UI text](../docs/ui-design.md#ui-text) before writing or changing any text a reader sees.
+
 Make every visible control keyboard reachable and screen-reader readable. Use real buttons, visible focus, and accessible names that include visible information. Follow the panel reachability patterns in `docs/panel-accessibility.md`.
 
 Follow host conventions for platform labels and shortcuts.
@@ -60,6 +62,6 @@ Use the shared relative-age formatter. Show full local time in a native tooltip 
 
 Order and word a context menu entry by the convention in `docs/panel-navigation.md`'s "Context menus and copy" section.
 
-Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers, except inside an element with a panel hint or on an element that holds one. Do not put native `title` on a button. Drop a hint that repeats visible control text.
+Use `data-hint` and `data-hint-detail` for controls. Use native `title` for read-only text and rows in open popovers, except inside an element with a panel hint or on an element that holds one. Do not put native `title` on a button.
 
 In user-facing copy, never say chip. Say Compact for the Card layout setting, or name the figure.

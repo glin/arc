@@ -3555,7 +3555,7 @@ function costDetailList(
         }
       : {}),
     notes: [
-      ...(speedUnknown ? ['Speed was not fully recorded.'] : []),
+      ...(speedUnknown ? ['Some usage does not record its speed setting.'] : []),
       ...(toolRows.length || delegatedTools.length ? [TOOL_RESULT_NOTE] : []),
       ...(hasCacheRead ? [CACHED_INPUT_READ_EXPLANATION] : []),
       ...(hasPublicAutoReview ? [AUTO_REVIEW_RATE_NOTE] : []),
@@ -3847,8 +3847,8 @@ export function sessionCacheExpiryStats(facts: CacheExpiryFacts): SessionStatChi
       { label: 'Cost added', value: costAddedLabel(facts), valueTitle: CACHE_EXPIRY_COST_ADDED_HINT },
       ...(facts.longestGapMs === null
         ? []
-        : [{ label: 'Longest qualifying gap', value: formatExpiryGap(facts.longestGapMs) }]),
-      ...(facts.excluded > 0 ? [{ label: 'Excluded ambiguous events', value: String(facts.excluded) }] : []),
+        : [{ label: 'Longest counted gap', value: formatExpiryGap(facts.longestGapMs) }]),
+      ...(facts.excluded > 0 ? [{ label: 'Gaps not counted', value: String(facts.excluded) }] : []),
     ],
     footer: [
       ...(facts.incompleteSources
@@ -3871,7 +3871,7 @@ export function sessionCacheExpiryStats(facts: CacheExpiryFacts): SessionStatChi
         : []),
     ],
     ...(allReturns((item) => item.request.agent === 'codex')
-      ? { notes: ['The record does not identify every cache-key change.'] }
+      ? { notes: ['Codex does not record every change that can end cache reuse.'] }
       : {}),
   };
   return [
@@ -4276,7 +4276,7 @@ export function toCompactionCard(c: Compaction, now: number = Date.now(), labels
     c.trigger === 'auto'
       ? 'Compacted automatically.'
       : c.trigger === 'manual'
-        ? 'Compacted by hand.'
+        ? 'Compacted manually.'
         : c.trigger === 'refusal'
           ? 'Compacted after a refusal.'
           : trigger === 'Unknown'
@@ -4284,15 +4284,15 @@ export function toCompactionCard(c: Compaction, now: number = Date.now(), labels
             : `Compacted (${trigger}).`;
   const size =
     c.contextBefore && c.contextAfter
-      ? `${formatTokens(c.contextBefore)} of session became a ${formatTokens(c.contextAfter)} summary.`
+      ? `${formatTokens(c.contextBefore)} of context became a ${formatTokens(c.contextAfter)} summary.`
       : c.contextAfter
         ? `The resulting context was ${formatTokens(c.contextAfter)}.`
         : c.summary && c.contextBefore
-          ? `${formatTokens(c.contextBefore)} of session was replaced by a summary of itself.`
+          ? `${formatTokens(c.contextBefore)} of context was replaced by a summary.`
           : c.summary
-            ? 'The session was replaced by a summary of itself.'
+            ? 'The context was replaced by a summary.'
             : c.contextBefore
-              ? `${formatTokens(c.contextBefore)} of session was compacted.`
+              ? `${formatTokens(c.contextBefore)} of context was compacted.`
               : '';
   const relative = formatRelative(c.at, now);
   const duration = c.durationMs ? formatDuration(c.durationMs) : '';
@@ -4520,7 +4520,7 @@ const FILE_COUNT_CAUSES: Record<FileCountReason, (words: FileCauseWords) => stri
   // several cells and of several files at once.
   notebook: ({ count, files, was, its, plural }) =>
     `${count} ${files} ${was} ${plural ? 'notebooks' : 'a notebook'} edited with no record of what ${its} cells held before`,
-  zero: ({ count, files, was }) => `${count} ${files} ${was} edited with nothing a line count can see`,
+  zero: ({ count, files, was }) => `${count} ${files} ${was} edited in a way Arc cannot count`,
 };
 const FILE_COUNT_CAUSE_ORDER = Object.keys(FILE_COUNT_CAUSES) as FileCountReason[];
 
@@ -6361,7 +6361,7 @@ function unavailableReasons(cost: PricedSessionCost): string[] {
           : `${speedName(cost.part.provider, cost.part.serviceTier) ?? cost.part.serviceTier} service-tier price unavailable`,
       );
     } else {
-      reasons.push('reliable list-price estimate unavailable');
+      reasons.push('no reliable list price for this usage');
     }
   }
   if ((cost.part.unclassifiedCacheWrite ?? 0) > 0) {
@@ -6685,7 +6685,7 @@ const COMPACTION_ESTIMATE_FOOTER = 'Compaction costs are estimates. Claude Code 
 
 // Defines a cache expiry's cost, in an "Included above" row or in the session popover's warning.
 const CACHE_EXPIRY_ROW_NOTE =
-  "A cache expiry's cost is what resending the context cost above a cache read of the same tokens.";
+  "A cache expiry's cost is the estimated extra cost of resending context, compared with reading the same tokens from cache.";
 const COMPACTION_EXPIRY_OVERLAP_NOTE =
   'Compaction and cache expiry costs overlap when the compaction resends expired context. The total counts that request once.';
 
@@ -6725,8 +6725,6 @@ function includedAboveEntries(
           {
             label: `${compactions.count} compaction${compactions.count === 1 ? '' : 's'}`,
             value: overheadCostValue(compactions.cost),
-            valueTitle:
-              'A cold Claude compaction avoids the history cache-write charge included in a cold next turn. It still pays for uncached history and summary output.',
           },
         ]
       : []),

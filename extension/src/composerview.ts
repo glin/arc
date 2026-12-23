@@ -20,6 +20,7 @@ import { CODEX_COMMANDS } from './domain/codex-commands';
 import {
   AgentPrompt,
   Ask,
+  type PermissionAsk,
   AskAnswer,
   CodexEffectiveMode,
   type EffortCacheRebuild,
@@ -178,7 +179,7 @@ export interface AskMode {
   };
 }
 
-// Arc offers Auto, Manual, Edit automatically, and Plan for Claude. Each description
+// Arc offers Auto, Manual, Accept edits, and Plan for Claude. Each description
 // states what the mode runs without approval. Arc omits `bypassPermissions`, which
 // skips permission checks, and `dontAsk`, which denies actions requiring approval.
 export const CLAUDE_ASK_MODES: readonly AskMode[] = [
@@ -196,7 +197,7 @@ export const CLAUDE_ASK_MODES: readonly AskMode[] = [
   },
   {
     value: 'acceptEdits',
-    label: 'Edit automatically',
+    label: 'Accept edits',
     description: 'Claude edits files and runs common file commands without asking, and prompts for everything else',
     claude: 'acceptEdits',
   },
@@ -241,12 +242,7 @@ export const CODEX_ASK_MODES: readonly AskMode[] = [
   },
 ];
 
-// Each menu heading names its agent's permission choice. Claude asks how often
-// to request approval. Codex asks how actions receive approval.
-export const ASK_MODE_HEADS: Record<string, string> = {
-  claude: 'How much should Claude ask before it acts?',
-  codex: 'How should Codex actions be approved?',
-};
+export const ASK_MODE_HEAD = 'Permissions';
 
 const ASK_MODE_TABLES: Record<string, readonly AskMode[]> = {
   claude: CLAUDE_ASK_MODES,
@@ -1410,8 +1406,6 @@ export interface PromptDelivery {
 }
 
 const LAUNCH_AGENTS: readonly AgentKind[] = ['claude', 'codex'];
-// The inherited row names its source because it sits outside the titled sections.
-const INHERITED_SOURCE_NAME = 'Inherited';
 const PINNED_HEADING = 'Pinned setups';
 const RECENT_HEADING = 'Recent setups';
 // Refusal text for each setup value missing from the catalog.
@@ -1511,7 +1505,7 @@ function launchProfileRow(
   const reason = missing ? MISSING_SETUP_REASONS[missing] : '';
   if (section === 'inherited') {
     const label = 'Same setup as current';
-    const detail = [...facts, INHERITED_SOURCE_NAME].join(PROFILE_FACT_SEPARATOR);
+    const detail = facts.join(PROFILE_FACT_SEPARATOR);
     return { key, label, detail, name: `${label}. ${detail}`, profile: { ...profile } };
   }
   const heading = section === 'pinned' ? PINNED_HEADING : RECENT_HEADING;
@@ -1678,7 +1672,7 @@ export function handoffRefusalMessage(refusal: HandoffRefusal, sending: boolean)
   const messages: Record<HandoffRefusal, string> = {
     turn: 'Arc: the response this came from is no longer available, so Arc cannot send this to a new session.',
     source: `Arc: this session is not in this window's session list, so Arc cannot ${action}.`,
-    setup: "Arc: Arc cannot reuse this session's setup. Use New with... to choose a setup.",
+    setup: "Arc: cannot reuse this session's setup. Choose one from the menu beside New.",
     folder: `Arc: this session has no recorded folder, so Arc cannot ${action}.`,
   };
   return messages[refusal];
@@ -2472,7 +2466,7 @@ function effortEmpty(model: ModelChoice | null, name: string, named = false): st
     ? `${model.label} takes no effort setting.`
     : named
       ? `The effort cannot change until ${name} lists the model this session runs on.`
-      : `The effort is the model's, and ${name} has no model settled on yet.`;
+      : 'Effort choices are unavailable until Arc knows the model.';
 }
 
 function modelMenu(state: ComposerState, name: string): Menu {
@@ -2487,7 +2481,7 @@ function modelMenu(state: ComposerState, name: string): Menu {
     control: 'model',
     agent: state.agent,
     session: state.sessionId,
-    head: `Which model should ${name} run this session on?`,
+    head: 'Model',
     // Model rows use no caution styling.
     items: modelPicks(state.models, state.defaults, true).map((model) =>
       menuItem(
@@ -2516,8 +2510,7 @@ function effortMenu(state: ComposerState, name: string): Menu {
     agent: state.agent,
     session: state.sessionId,
     model: model?.value ?? '',
-    // Name the settled model in the question, or use the generic model label.
-    head: `How much should ${model ? model.label : 'the model'} work on a turn?`,
+    head: 'Effort',
     items: efforts.map((effort) => menuItem(effort, effort === chosen)),
     empty:
       efforts.length === 0
@@ -2539,7 +2532,7 @@ function askModeMenu(
     control: 'askmode',
     agent,
     session,
-    head: own(ASK_MODE_HEADS, agent) ?? ASK_MODE_HEADS.claude,
+    head: ASK_MODE_HEAD,
     // Permission rows use no caution styling.
     items: permissionModes(agent).map((mode) => menuItem(mode, mode === chosen)),
     // Every supported agent has permission choices. Unknown agents use the Claude choices.
@@ -2555,7 +2548,7 @@ function draftAgentMenu(state: ComposerState, profile: SessionProfile): Menu {
     control: 'agent',
     agent: profile.agent,
     session: state.sessionId,
-    head: 'Which agent should start this draft?',
+    head: 'Agent',
     // Agent rows show their names without descriptions.
     items: LAUNCH_AGENTS.map((agent) =>
       menuItem({ value: agent, label: agentName(agent), description: '' }, agent === profile.agent),
@@ -2572,7 +2565,7 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
     control: 'model',
     agent: profile.agent,
     session: state.sessionId,
-    head: `Which model should ${name} run this draft on?`,
+    head: 'Model',
     // The applied default can select a catalog row or a synthesized row by identity.
     items: rows.map((model) => menuItem(model, model.identity === chosen?.identity)),
     empty: rows.length === 0 ? modelEmpty(name) : '',
@@ -2589,8 +2582,7 @@ function draftEffortMenu(state: ComposerState, profile: SessionProfile, name: st
     agent: profile.agent,
     session: state.sessionId,
     model: model?.value ?? '',
-    // Use the draft's model in the question and its effort choices in the rows.
-    head: `How much should ${model ? model.readingLabel : 'the model'} work on a turn?`,
+    head: 'Effort',
     items: rows.map((effort) => menuItem(effort, effort.value === at)),
     empty: rows.length === 0 ? effortEmpty(model ? { ...model, label: model.readingLabel } : null, name) : '',
   };
@@ -2617,7 +2609,7 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
       return askModeMenu(profile.agent, profile.permissionMode, state.sessionId);
     }
     if (control === 'mcp') {
-      const menu = mcpMenu(state.mcpServers, profile.agent, drafted);
+      const menu = mcpMenu(state.mcpServers, profile.agent);
       return menu ? { ...menu, session: state.sessionId } : null;
     }
     return null;
@@ -2632,9 +2624,9 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
   if (control === 'askmode') {
     return askModeMenu(state.agent, state.askMode, state.sessionId, state.effectiveMode, true);
   }
-  // Use the shared server menu, omitting it when the agent reports no servers.
+  // Return the shared server menu for this session. With no reported servers, it holds only the empty note.
   if (control === 'mcp') {
-    const menu = mcpMenu(state.mcpServers, state.agent, name);
+    const menu = mcpMenu(state.mcpServers, state.agent);
     return menu ? { ...menu, session: state.sessionId } : null;
   }
   return null;
@@ -2715,9 +2707,7 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
         ? tierPending
           ? speedDetail
           : `What the last turn in this session ran on. ${speedDetail}${speedDetail ? ' ' : ''}Nothing has been picked for it yet.`
-        : [speedDetail, (child ? running : chosen)?.description || `Which model ${name} runs this session on`]
-            .filter(Boolean)
-            .join(' '),
+        : [speedDetail, (child ? running : chosen)?.description].filter(Boolean).join(' ') || 'Model',
     disabled: waiting,
     // Model controls use no caution styling.
     caution: false,
@@ -2761,11 +2751,11 @@ function effortPick(state: ComposerState, name: string): ComposerPick {
   return {
     control: 'effort',
     label,
-    name: `Effort: ${label}${application}. ` + `Press to change how much ${model.label} works on a turn.`,
+    name: `Effort: ${label}${application}. Press to change it.`,
     detail:
       !pending && read
         ? 'What the last turn in this session ran at. Nothing has been picked for it yet.'
-        : chosen?.description || `How much ${model.label} works on a turn`,
+        : chosen?.description || 'Effort',
     disabled: false,
     caution: false,
   };
@@ -2774,12 +2764,12 @@ function effortPick(state: ComposerState, name: string): ComposerPick {
 function askModePick(state: ComposerState): ComposerPick {
   const menu = askModeMenu(state.agent, state.askMode, state.sessionId, state.effectiveMode, true);
   const mode = liveAskMode(state.agent, state.askMode, state.effectiveMode, state.effectivePermissionMode);
-  // The accessible name includes the question, selected mode, and mode description.
+  // The accessible name includes the heading, selected mode, and mode description.
   const description = mode.description ? ` ${sentence(mode.description)}` : '';
   return {
     control: 'askmode',
     label: mode.label,
-    name: `${menu.head} ${mode.label}.${description} Press to change it.`,
+    name: `${menu.head}: ${mode.label}.${description} Press to change it.`,
     detail: mode.description || menu.head,
     disabled: menu.items.length === 0,
     // Permission controls use no caution styling.
@@ -2804,8 +2794,8 @@ function remoteControlControl(state: ComposerState): ComposerRemoteControl | nul
 }
 
 // Convert the shared servers pick into a prompt box control. Omit it when no pick exists. A displayed servers control is enabled.
-function mcpControl(state: ComposerState, name: string): ComposerPick | null {
-  const pick = mcpPick(state.mcpServers, name);
+function mcpControl(state: ComposerState): ComposerPick | null {
+  const pick = mcpPick(state.mcpServers);
   if (!pick) {
     return null;
   }
@@ -4378,12 +4368,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
       control: 'model',
       label: modelLabel,
       name: `Model: ${modelLabel}${DRAFT_SCOPE} ${speedNote}${speedNote ? ' ' : ''}${nameEnding('Press to start it on another model.', models.empty)}`,
-      detail: [
-        speedNote,
-        state.defaults?.base?.reason || model?.description || `Which model ${name} runs this draft on`,
-      ]
-        .filter(Boolean)
-        .join(' '),
+      detail: [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
       disabled: starting || noModel,
       caution: false,
     },
@@ -4394,7 +4379,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
       name: `Effort: ${noEffortToSet ? 'none to set' : effortLabel}${DRAFT_SCOPE} ${nameEnding('Press to start it at another effort.', efforts.empty)}`,
       detail: noEffort
         ? defaultsForModel(state.models, profile.model, state.defaults)?.reason || efforts.empty
-        : effort?.description || `How much ${model?.readingLabel ?? 'the model'} works on a turn`,
+        : effort?.description || 'Effort',
       disabled: starting || noEffort,
       caution: false,
     },
@@ -4402,7 +4387,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
       control: 'askmode',
       label: mode.label,
       // Include the permission menu heading, selected mode, and mode description in the accessible name.
-      name: `${modes.head} ${mode.label}${DRAFT_SCOPE}${mode.description ? ` ${sentence(mode.description)}` : ''} ${nameEnding('Press to change it.', modes.empty)}`,
+      name: `${modes.head}: ${mode.label}${DRAFT_SCOPE}${mode.description ? ` ${sentence(mode.description)}` : ''} ${nameEnding('Press to change it.', modes.empty)}`,
       detail: mode.description || modes.head,
       disabled: starting || modes.items.length === 0,
       caution: false,
@@ -4435,7 +4420,7 @@ export function composerView(state: ComposerState | null, now: number = Date.now
     ? draftProfilePicks(state, state.profile)
     : [modelPick(state, name, labels), effortPick(state, name), askModePick(state)];
   // Append the MCP control after the setup controls when server state is available.
-  const servers = mcpControl(state, state.profile ? agentName(state.profile.agent) : name);
+  const servers = mcpControl(state);
   if (servers) {
     picks.push(servers);
   }
@@ -4942,12 +4927,18 @@ export function agentChoices(): { agent: 'claude' | 'codex'; label: string; deta
 }
 
 // Build permission choices or the indexed question's choices and refusal action.
-export function askPrompt(ask: Ask, questionIndex = 0): AskPrompt {
+// Title a permission request by its agent. Codex asks only to run a command or to change files.
+function permissionTitle(ask: PermissionAsk, agent: string): string {
+  if (agent !== agentName('codex')) return `${agent} wants to use ${ask.displayName}`;
+  return `${agent} wants to ${ask.toolName === 'Edit' ? 'change files' : 'run a command'}`;
+}
+
+export function askPrompt(ask: Ask, questionIndex = 0, agent = agentName('claude')): AskPrompt {
   if (ask.kind === 'permission') {
     const presentation = activityDetail(ask.toolName, ask.input);
     const detail = presentation.exact;
     return {
-      title: `${ask.displayName} wants to run`,
+      title: permissionTitle(ask, agent),
       placeholder:
         detail || ask.description || (presentation.policy === 'required' ? 'Details unavailable' : 'Allow this?'),
       choices: [
@@ -5081,7 +5072,7 @@ function renderedQuestions(ask: Extract<Ask, { kind: 'question' }>): RenderedQue
 
 export function askCard(ask: Ask, agent: string): AskCard {
   if (ask.kind === 'permission') {
-    const prompt = askPrompt(ask);
+    const prompt = askPrompt(ask, 0, agent);
     const detail = prompt.placeholder;
     const presentation = activityDetail(ask.toolName, ask.input);
     return {
@@ -5090,7 +5081,8 @@ export function askCard(ask: Ask, agent: string): AskCard {
       title: prompt.title,
       detail,
       detailFormat: presentation.format === 'command' && presentation.exact === detail ? 'code' : 'prose',
-      name: `${agent} is waiting for you. ${prompt.title}${detail ? `. ${detail}` : ''}`,
+      // The title starts with the agent's name.
+      name: `Waiting for you. ${prompt.title}${detail ? `. ${detail}` : ''}`,
       questions: [],
       actions: prompt.choices.map((choice) => ({
         label: choice.label,
@@ -5305,7 +5297,7 @@ export function pathEntries(
 
 // Commands handled by existing panel controls rather than sent to the agent. The MCP command opens the server list.
 const PANEL_COMMANDS: Record<string, { control: string; description: string }> = {
-  mcp: { control: 'mcp', description: 'View MCP server status' },
+  mcp: { control: 'mcp', description: 'Manage MCP servers' },
 };
 
 // Claude commands Arc runs itself that Claude's published catalog omits. They are not panel
@@ -5324,7 +5316,10 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
   );
   const added = [
     ...(agent === 'codex' ? CODEX_COMMANDS.map((command) => [command.name, command.description] as const) : []),
-    ...Object.entries(PANEL_COMMANDS).map(([name, command]) => [name, command.description] as const),
+    ...Object.entries(PANEL_COMMANDS).map(
+      ([name, command]) =>
+        [name, agent === 'codex' && name === 'mcp' ? 'View MCP servers' : command.description] as const,
+    ),
     ...(agent === 'claude' ? Object.entries(CLAUDE_TOGGLE_COMMANDS) : []),
   ];
   for (const [name, description] of added) {

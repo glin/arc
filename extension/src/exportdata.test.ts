@@ -2164,7 +2164,10 @@ test('old dispatched exports explain missing own speed despite known billing tie
       assert.equal(card.speed, 'Fast');
       assert.equal(card.dispatched?.[0].speed, retainOwnIdentities ? 'Ultrafast' : undefined);
       const cost = card.chips!.find((chip) => chip.metric === 'cost')!;
-      assert.equal(cost.detailList!.notes!.includes('Speed was not fully recorded.'), !retainOwnIdentities);
+      assert.equal(
+        cost.detailList!.notes!.includes('Some usage does not record its speed setting.'),
+        !retainOwnIdentities,
+      );
       assert.equal(cost.label, `${formatCost(amount)}+`);
       assert.equal(manifest.relationships.find((value) => value.key === edge.key)!.ownership, 'delegated');
     } finally {

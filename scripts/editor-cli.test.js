@@ -1094,7 +1094,7 @@ const read = file => {
   if(relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) return undefined;
   try { return JSON.parse(fs.readFileSync(file,'utf8')); } catch(error) { if(error.code === 'ENOENT') return undefined; throw error; }
 };
-new ClaudePluginSetup(run,undefined,read,tools,()=>process.env.ARC_TEST_REAL_NODE)
+new ClaudePluginSetup(run,undefined,read,tools,()=>process.env.ARC_TEST_REAL_NODE,true)
   .install(target,new AbortController().signal).then(console.log).catch(error=>{console.error(error.message);process.exitCode=1});`,
     },
     bundle: true,
@@ -1663,7 +1663,7 @@ test.concurrent(
         else assert.doesNotMatch(r.commands, /plugin (?:install|update) /);
         assert.doesNotMatch(r.commands, /plugin enable|curl|npm ci/);
         assert.match(r.stdout, /Built extension version: 0.0.9/);
-        assert.match(r.stdout, /snapshot plugin is installed and enabled/);
+        assert.match(r.stdout, /Claude hooks are installed and enabled/);
         const [marketplace] = JSON.parse(fs.readFileSync(f.marketplaces));
         assert.equal(marketplace.source, 'directory');
         assert.ok(path.relative(path.join(f.dir, 'arc home'), marketplace.path).startsWith('tools'));
@@ -2594,7 +2594,7 @@ for (const conflict of ['disabled settings', 'project', 'local'])
       assert.match(r.stderr, /Arc extension is installed, but Claude snapshot plugin setup failed/);
       assert.match(
         r.stderr,
-        conflict === 'disabled settings' ? /snapshot plugin is disabled/ : /belongs to another installation or scope/,
+        conflict === 'disabled settings' ? /Claude hooks are disabled/ : /belong to another installation or scope/,
       );
       assert.doesNotMatch(r.commands, /plugin (?:marketplace (?:add|update|remove)|install|update|enable)/);
       for (const [index, file] of [settings, f.settings, f.plugins, f.marketplaces].entries())
@@ -2678,11 +2678,11 @@ test.concurrent(
       assert.match(old.stderr, /require Claude Code 2.1.224/);
       const oldRemote = await f.run(['--remote', '--hooks', 'code'], { ARC_TEST_CLAUDE_VERSION: '2.1.223' });
       assert.equal(oldRemote.status, 1);
-      assert.match(oldRemote.stderr, /needs Claude Code 2.1.268/);
+      assert.match(oldRemote.stderr, /need Claude Code 2.1.268/);
       assert.match(oldRemote.commands, /curl[\s\S]*npm[\s\S]*editor/);
       const local = await f.run(['--hooks', 'code'], { ARC_TEST_CLAUDE_VERSION: '2.1.223' });
       assert.equal(local.status, 1, local.stderr);
-      assert.match(local.stderr, /needs Claude Code 2.1.268/);
+      assert.match(local.stderr, /need Claude Code 2.1.268/);
       assert.equal(bash('PATH="$1"; command -v npm', bashPath(f.hostBin)), bashPath(f.hostBin) + '/npm');
       const npm = path.join(f.bin, 'npm');
       fs.unlinkSync(npm);

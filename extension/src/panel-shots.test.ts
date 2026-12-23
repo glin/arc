@@ -726,7 +726,7 @@ test('default demo history keeps distinct turns and provider-scoped expiry evide
   }
   assert.ok(DEMO_DEFAULT_EXPIRY.returns.every((item) => item.request.agent === 'claude' && item.request.model === 'claude-opus-5-5' && item.lifetime === '1h'));
   const codex = demoPayload('arc-codex-read-state') as typeof main;
-  assert.ok(codex.stats['arc-codex-read-state'].find((chip) => chip.metric === 'cache-expiry')!.detail.includes('cache-key'));
+  assert.ok(codex.stats['arc-codex-read-state'].find((chip) => chip.metric === 'cache-expiry')!.detail.includes('cache reuse'));
   assert.equal(main.cards[0].dispatched![0].sessionId, 'arc-demo-sketch');
   const child = demoPayload('arc-demo-sketch') as typeof main;
   assert.equal(child.sessions.find((row) => row.id === 'arc-demo-sketch')!.parent!.id, 'arc-read-state');

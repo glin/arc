@@ -303,7 +303,7 @@ function SessionPin({
       'aria-pressed': pinned ? 'true' : 'false',
       'aria-label': `${words.railPinHint}: ${title}`,
       'data-hint': pinned ? words.railUnpinHint : words.railPinHint,
-      'data-hint-detail': pinned ? words.railUnpinDetail : words.railPinDetail,
+      'data-hint-detail': pinned ? undefined : words.railPinDetail,
       onClick() {
         options.setPinned(session, !pinned);
       },

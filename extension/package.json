@@ -100,7 +100,7 @@
     "commands": [
       {
         "command": "arc.setupClaudeSnapshots",
-        "title": "Set up Claude hooks",
+        "title": "Set Up Claude Hooks",
         "category": "Arc"
       },
       {
@@ -115,12 +115,12 @@
       },
       {
         "command": "arc.showProjectSpend",
-        "title": "Project cost",
+        "title": "Show Project Cost",
         "category": "Arc"
       },
       {
         "command": "arc.newSession",
-        "title": "New session",
+        "title": "New Session",
         "category": "Arc"
       },
       {
@@ -157,23 +157,23 @@
       },
       {
         "command": "arc.sendResponseLinkWithLabels",
-        "title": "Send to a new session with the same labels"
+        "title": "Send to a New Session with the Same Labels"
       },
       {
         "command": "arc.sendResponseLink",
-        "title": "Send to a new session"
+        "title": "Send to a New Session"
       },
       {
         "command": "arc.sendSelectedTextWithLabels",
-        "title": "Send to a new session with the same labels"
+        "title": "Send to a New Session with the Same Labels"
       },
       {
         "command": "arc.sendSelectedText",
-        "title": "Send to a new session"
+        "title": "Send to a New Session"
       },
       {
         "command": "arc.newSessionWithLabels",
-        "title": "New session with the same labels",
+        "title": "New Session with the Same Labels",
         "category": "Arc Session"
       },
       {
@@ -186,29 +186,29 @@
       },
       {
         "command": "arc.markTurnRead",
-        "title": "Mark as read",
+        "title": "Mark as Read",
         "category": "Arc Turn"
       },
       {
         "command": "arc.markTurnUnread",
-        "title": "Mark as unread",
+        "title": "Mark as Unread",
         "category": "Arc Turn"
       },
       {
         "command": "arc.copyTurnSummary",
-        "title": "Copy the summary"
+        "title": "Copy the Summary"
       },
       {
         "command": "arc.commentOnTurn",
-        "title": "Add a comment"
+        "title": "Add a Comment"
       },
       {
         "command": "arc.copyTurnComments",
-        "title": "Copy the comments on this turn"
+        "title": "Copy the Comments on This Turn"
       },
       {
         "command": "arc.labelSession",
-        "title": "Edit labels...",
+        "title": "Edit Labels...",
         "category": "Arc Session"
       },
       {
@@ -218,48 +218,48 @@
       },
       {
         "command": "arc.showSessionDetails",
-        "title": "Show session details",
+        "title": "Show Session Details",
         "category": "Arc Session"
       },
       {
         "command": "arc.copySessionId",
-        "title": "Copy session ID",
+        "title": "Copy Session ID",
         "category": "Arc Session"
       },
       {
         "command": "arc.expandShownTurns",
-        "title": "Expand every shown turn",
+        "title": "Expand Every Shown Turn",
         "category": "Arc Session"
       },
       {
         "command": "arc.collapseShownTurns",
-        "title": "Collapse every shown turn",
+        "title": "Collapse Every Shown Turn",
         "category": "Arc Session"
       },
       {
         "command": "arc.hideComposer",
-        "title": "Collapse prompt box"
+        "title": "Collapse Prompt Box"
       },
       {
         "command": "arc.showComposer",
-        "title": "Restore prompt box"
+        "title": "Restore Prompt Box"
       },
       {
         "command": "arc.renameView",
-        "title": "Edit view..."
+        "title": "Edit View..."
       },
       {
         "command": "arc.deleteView",
-        "title": "Delete this view"
+        "title": "Delete This View"
       },
       {
         "command": "arc.markSessionRead",
-        "title": "Mark as read",
+        "title": "Mark as Read",
         "category": "Arc Session"
       },
       {
         "command": "arc.markSessionUnread",
-        "title": "Mark as unread",
+        "title": "Mark as Unread",
         "category": "Arc Session"
       },
       {
@@ -274,7 +274,7 @@
       },
       {
         "command": "arc.pinSession",
-        "title": "Pin to top",
+        "title": "Pin to Top",
         "category": "Arc Session"
       },
       {
@@ -289,19 +289,19 @@
       },
       {
         "command": "arc.goBack",
-        "title": "Go back",
+        "title": "Go Back",
         "category": "Arc",
         "icon": "$(arrow-left)"
       },
       {
         "command": "arc.goForward",
-        "title": "Go forward",
+        "title": "Go Forward",
         "category": "Arc",
         "icon": "$(arrow-right)"
       },
       {
         "command": "arc.exportSession",
-        "title": "Export session as HTML...",
+        "title": "Export Session as HTML...",
         "category": "Arc Session"
       },
       {

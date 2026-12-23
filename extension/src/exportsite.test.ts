@@ -2098,7 +2098,7 @@ test('dispatched cost notes use own tiers when a descendant has the largest mode
       const card = (data.get(manifest.sessions[0].pages[0].cards![0].id) as { card: CardView }).card;
       const cost = card.chips!.find((chip) => chip.metric === 'cost')!.detailList!;
       assert.equal(
-        cost.notes!.includes('Speed was not fully recorded.'),
+        cost.notes!.includes('Some usage does not record its speed setting.'),
         !['known', 'mixed'].includes(evidence),
         evidence,
       );

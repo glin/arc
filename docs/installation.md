@@ -21,7 +21,7 @@ When the installer reports component outcomes, it uses readable text by default.
 
 ## Snapshot installation
 
-The source installer runs bundled snapshot setup after editor installation when you pass `--hooks`. **Arc: Set up Claude hooks** and `setup.cjs --snapshots` also install global hooks for sessions started outside Arc. [Bundled tools](#bundled-tools) describes storage, ownership checks, and runtime requirements. Setup preserves disabled plugins. It never registers a checkout or temporary source copy as a marketplace. [Hook requirements](native-skills.md#snapshot-hook-requirements) covers hooks loaded automatically for Arc sessions.
+The source installer runs bundled snapshot setup after editor installation when you pass `--hooks`. **Arc: Set Up Claude Hooks** and `setup.cjs --snapshots` also install global hooks for sessions started outside Arc. [Bundled tools](#bundled-tools) describes storage, ownership checks, and runtime requirements. Setup preserves disabled plugins. It never registers a checkout or temporary source copy as a marketplace. [Hook requirements](native-skills.md#snapshot-hook-requirements) covers hooks loaded automatically for Arc sessions.
 
 Hosted catalogs require Claude Code 2.1.224 or later. Claude owns archive downloads and its installed plugin cache. `install.sh` checks marketplace ownership before it builds. `scripts/install-claude-hooks.sh` owns hosted registration and checks ownership again before it changes plugins. The first check does not replace the second. `plugins/arc-hooks/hooks/hooks.json` defines hook commands through `${CLAUDE_PLUGIN_ROOT}`.
 

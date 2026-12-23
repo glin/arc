@@ -1,5 +1,5 @@
 // Normalize reported MCP servers and build their panel control, menu rows, and toggle requests.
-// Preserve reported status words, including unfamiliar states.
+// Preserve reported status words for unfamiliar states.
 
 import { McpServer, arr, obj, str } from './agentwire';
 // Import menu types without creating a runtime cycle with `composerview.ts`.
@@ -10,11 +10,20 @@ const FAILED = 'failed';
 const DISABLED = 'disabled';
 const CONNECTED = 'connected';
 
-// Add explanatory text for starting and authentication states without replacing their reported status.
+// Add explanatory text for starting and authentication states.
 // Map lookup excludes inherited object keys.
 const STATE_NOTES = new Map<string, string>([
   ['pending', 'Still starting.'],
-  ['needs-auth', 'Wants a login, which cannot be given from here.'],
+  ['needs-auth', 'Sign in with /mcp in a Claude Code terminal.'],
+]);
+
+// Words for raw status codes. An empty word hides a code that needs no action.
+const STATE_WORDS = new Map<string, string>([
+  ['needs-auth', 'Needs authentication'],
+  ['notLoggedIn', 'Not signed in'],
+  ['bearerToken', ''],
+  ['oAuth', ''],
+  ['unsupported', ''],
 ]);
 
 // Reconnect action value sent by a menu press.
@@ -71,7 +80,7 @@ function failedCount(servers: readonly McpServer[]): number {
 // Include the failed count only when at least one server failed.
 function serversLabel(servers: readonly McpServer[]): string {
   const failed = failedCount(servers);
-  const count = countWord(servers.length, 'server');
+  const count = countWord(servers.length, 'MCP server');
   return failed ? `${count}, ${failed} failed` : count;
 }
 
@@ -98,7 +107,7 @@ export interface McpPick {
 }
 
 // Return no picker when the reported server list is empty.
-export function mcpPick(servers: readonly McpServer[], agentName: string): McpPick | null {
+export function mcpPick(servers: readonly McpServer[]): McpPick | null {
   if (!servers.length) {
     return null;
   }
@@ -111,14 +120,11 @@ export function mcpPick(servers: readonly McpServer[], agentName: string): McpPi
     : failed
       ? 'Press to switch one off or on, or to try the failed ones again.'
       : 'Press to switch one off or on.';
-  // Describe failures using the same status counted by the control.
-  const trouble = failed
-    ? ` ${countWord(failed, 'server')} failed, so ${failed === 1 ? 'its' : 'their'} tools cannot be called.`
-    : '';
+  const count = failed ? `${servers.length}, ${failed} failed` : `${servers.length}`;
   return {
     label,
-    name: `MCP servers: ${label}. ${press}`,
-    detail: `The servers ${agentName} can call tools on.${trouble}`,
+    name: `MCP servers: ${count}. ${press}`,
+    detail: readOnly ? 'View MCP servers' : 'Manage MCP servers',
     caution: failed > 0,
   };
 }
@@ -129,11 +135,12 @@ function saysTools(server: McpServer): boolean {
 }
 
 // Combine the reported status, known tool count, and scope.
-// Append state explanations and reported errors without replacing the status word.
+// Show mapped words for known codes, then append state notes and reported errors.
 function serverDescription(server: McpServer): string {
   const parts: string[] = [];
-  if (server.status) {
-    parts.push(server.status);
+  const status = STATE_WORDS.get(server.status) ?? server.status;
+  if (status) {
+    parts.push(status);
   }
   if (saysTools(server)) {
     parts.push(countWord(server.tools.length, 'tool'));
@@ -183,7 +190,7 @@ function serverRow(server: McpServer): MenuItem {
 
 // Build the reconnect action appended for failed servers in a mutable menu.
 function reconnectRow(failed: number): MenuItem {
-  const label = failed === 1 ? 'Reconnect the server that failed' : 'Reconnect the servers that failed';
+  const label = failed === 1 ? 'Reconnect failed server' : 'Reconnect failed servers';
   return {
     kind: 'action',
     value: MCP_RECONNECT,
@@ -197,18 +204,16 @@ function reconnectRow(failed: number): MenuItem {
 }
 
 // Build server rows in reported order, with an empty-menu answer when no servers are reported.
-export function mcpMenu(servers: readonly McpServer[], agent: string, agentName: string): Menu | null {
+export function mcpMenu(servers: readonly McpServer[], agent: string): Menu | null {
   const readOnly = agent === 'codex' || servers.every((server) => server.mutable === false);
   // An empty list still opens a menu through the agent command. `mcpPick` omits the empty picker.
   if (!servers.length) {
     return {
       control: 'mcp',
       agent,
-      head: readOnly
-        ? `Which servers can ${agentName} call tools on?`
-        : `Which servers should ${agentName} be able to call tools on?`,
+      head: 'MCP servers',
       items: [],
-      empty: `${agentName} has no MCP servers in this folder. Add one with the agent's own command line, and it will be here the next time the panel asks.`,
+      empty: 'No MCP servers reported for this folder.',
     };
   }
   const failed = failedCount(servers);
@@ -220,9 +225,7 @@ export function mcpMenu(servers: readonly McpServer[], agent: string, agentName:
   return {
     control: 'mcp',
     agent,
-    head: readOnly
-      ? `Which servers can ${agentName} call tools on?`
-      : `Which servers should ${agentName} be able to call tools on?`,
+    head: 'MCP servers',
     items,
     // Nonempty menus need no empty-state message.
     empty: '',

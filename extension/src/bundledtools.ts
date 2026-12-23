@@ -159,7 +159,7 @@ export function sessionSkillRelease(directory: string): SessionSkillRelease {
         .sort(),
     ) !== JSON.stringify(hookFiles)
   )
-    throw new Error('The Arc snapshot plugin contains unsupported files.');
+    throw new Error('The bundled Claude hooks contain unsupported files.');
   const hookManifest = jsonFile(path.join(release, 'plugin/.claude-plugin/plugin.json')) as Record<string, unknown>;
   if (
     hookManifest.name !== 'arc-hooks' ||
@@ -171,7 +171,7 @@ export function sessionSkillRelease(directory: string): SessionSkillRelease {
       (key) => !['name', 'displayName', 'version', 'description', 'author', 'license'].includes(key),
     )
   )
-    throw new Error('The Arc snapshot plugin has an unreadable identity.');
+    throw new Error('The bundled Claude hooks have an unreadable identity.');
   const hooks = jsonFile(path.join(release, 'plugin/hooks/hooks.json'));
   const capture = (script: string) => ({
     type: 'command',
@@ -187,7 +187,7 @@ export function sessionSkillRelease(directory: string): SessionSkillRelease {
       },
     })
   )
-    throw new Error('The Arc snapshot plugin has unsupported hooks.');
+    throw new Error('The bundled Claude hooks include unsupported hooks.');
   return Object.freeze({
     contentId,
     directory: release,
@@ -690,7 +690,7 @@ export class BundledTools {
       typeof data.contentId !== 'string'
     )
       throw new Error(
-        'Arc snapshot installation ownership is unreadable. Preserve this configuration and resolve it manually.',
+        'Arc cannot read which installation owns Claude hooks. Preserve this configuration and resolve it manually.',
       );
     return data;
   }
@@ -764,7 +764,7 @@ export class BundledTools {
 
   complete(home: string, observedPath: string, token: string): void {
     if (canonicalToolPath(observedPath) !== this.configuration(home).plugin || !this.matchesPlugin(observedPath))
-      throw new Error('Claude selected different snapshot files. Arc snapshot setup remains incomplete.');
+      throw new Error('Claude selected different files for Claude hooks. Arc setup remains incomplete.');
     const location = this.configuration(home);
     save(location.registration, {
       home: canonicalToolPath(home),
@@ -1069,9 +1069,7 @@ export function resolveToolRuntime(
       ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').map((extension) => 'node' + extension.toLowerCase())
       : [executable];
   if (platform === 'win32' && names.some((name) => fs.existsSync(path.join(cwd, name))))
-    throw new Error(
-      'Arc snapshot setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.',
-    );
+    throw new Error('Arc setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.');
   for (const entry of (env.PATH ?? env.Path ?? '').split(delimiter)) {
     const folder = entry.replace(/^"|"$/g, '');
     const searchFolder = path.resolve(cwd, folder);
@@ -1088,23 +1086,21 @@ export function resolveToolRuntime(
     const candidate = path.join(searchFolder, first);
     if (!path.isAbsolute(folder))
       throw new Error(
-        'Arc snapshot setup cannot use Node.js from a relative PATH folder. Use an external Node.js runtime first on PATH.',
+        'Arc setup cannot use Node.js from a relative PATH folder. Use an external Node.js runtime first on PATH.',
       );
     if (first !== executable)
       throw new Error(
-        'Arc snapshot setup needs the external Node.js executable first on PATH. Preserve other Node commands before retrying.',
+        'Arc setup needs the external Node.js executable first on PATH. Preserve other Node commands before retrying.',
       );
     const relative = path.relative(canonicalToolPath(cwd), canonicalToolPath(folder));
     if (relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)))
-      throw new Error(
-        'Arc snapshot setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.',
-      );
+      throw new Error('Arc setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.');
     if (fs.existsSync(candidate)) {
       const resolved = canonicalToolPath(candidate);
       const inside = path.relative(canonicalToolPath(cwd), resolved);
       if (inside === '' || (inside !== '..' && !inside.startsWith('..' + path.sep) && !path.isAbsolute(inside)))
         throw new Error(
-          'Arc snapshot setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.',
+          'Arc setup cannot use Node.js from this project. Use an external Node.js runtime first on PATH.',
         );
       return qualify(candidate, exactEnvironment ? env : undefined);
     }

@@ -51,17 +51,17 @@ const named = (servers: readonly McpServer[]): string[] => servers.map((s) => s.
 test('the menu answers an agent with no servers, and the picker row still draws no control', () => {
   // An empty server list still opens the /mcp menu. The prompt box picker row has no server control.
 
-  const empty = mcpMenu([], 'claude', 'Claude');
+  const empty = mcpMenu([], 'claude');
   assert.ok(empty, 'an agent with no servers opened no menu, so its own /mcp does nothing');
   assert.deepEqual(empty.items, [], 'a menu with no servers drew a row anyway');
-  assert.ok(empty.empty.includes('no MCP servers'), `the empty menu does not say why it is empty: ${empty.empty}`);
-  assert.ok(empty.head.includes('Claude'), 'the empty menu drops the agent it is about');
+  assert.equal(empty.head, 'MCP servers');
   assert.equal(
-    mcpMenu([], 'codex', 'Codex')?.head,
-    'Which servers can Codex call tools on?',
-    'an empty Codex status list promises configuration controls it cannot provide',
+    empty.empty,
+    'No MCP servers reported for this folder.',
+    'the empty menu does not say that no server is reported',
   );
-  assert.equal(mcpPick([], 'Claude'), null, 'a count of zero took a place on the picker row');
+  assert.equal(mcpMenu([], 'codex')?.empty, 'No MCP servers reported for this folder.');
+  assert.equal(mcpPick([]), null, 'a count of zero took a place on the picker row');
 });
 
 test('a connected server, a failed one and a switched-off one are read as the agent reported them', () => {
@@ -151,36 +151,30 @@ const FIVE: McpServer[] = [
   server({ name: 'old', status: 'disabled', tools: [], scope: 'local', title: '' }),
 ];
 
-const rows = (servers: readonly McpServer[]) => mcpMenu(servers, 'claude', 'Claude')?.items ?? [];
+const rows = (servers: readonly McpServer[]) => mcpMenu(servers, 'claude')?.items ?? [];
 
 test('a machine with no MCP servers gets no control at all', () => {
   // The prompt box picker row omits the server control when the list is empty.
 
-  assert.equal(mcpPick([], 'Claude'), null);
+  assert.equal(mcpPick([]), null);
 });
 
 test('the control counts the servers, and says server once where there is one', () => {
-  assert.equal(mcpPick([server()], 'Claude')?.label, '1 server');
-  assert.equal(mcpPick([server(), server({ name: 'db' })], 'Claude')?.label, '2 servers');
-  assert.equal(mcpPick(FIVE, 'Claude')?.label, '5 servers, 1 failed');
+  assert.equal(mcpPick([server()])?.label, '1 MCP server');
+  assert.equal(mcpPick([server(), server({ name: 'db' })])?.label, '2 MCP servers');
+  assert.equal(mcpPick(FIVE)?.label, '5 MCP servers, 1 failed');
 });
 
 test('the control says how much trouble there is, and says nothing where there is none', () => {
-  const well = mcpPick([server(), server({ name: 'db', status: 'pending', tools: [] })], 'Claude');
-  assert.equal(well?.label, '2 servers');
-  assert.equal(well?.detail, 'The servers Claude can call tools on.');
-  const badly = mcpPick(
-    [
-      server({ status: 'failed', error: 'Connection closed', tools: [] }),
-      server({ name: 'db', status: 'failed', error: 'spawn ENOENT', tools: [] }),
-    ],
-    'Claude',
-  );
-  assert.equal(badly?.label, '2 servers, 2 failed');
-  assert.equal(
-    badly?.detail,
-    'The servers Claude can call tools on. 2 servers failed, so their tools cannot be called.',
-  );
+  const well = mcpPick([server(), server({ name: 'db', status: 'pending', tools: [] })]);
+  assert.equal(well?.label, '2 MCP servers');
+  assert.equal(well?.detail, 'Manage MCP servers');
+  const badly = mcpPick([
+    server({ status: 'failed', error: 'Connection closed', tools: [] }),
+    server({ name: 'db', status: 'failed', error: 'spawn ENOENT', tools: [] }),
+  ]);
+  assert.equal(badly?.label, '2 MCP servers, 2 failed');
+  assert.equal(badly?.detail, 'Manage MCP servers');
 });
 
 test('the control raises the caution tone for a failure and for no other state', () => {
@@ -188,40 +182,41 @@ test('the control raises the caution tone for a failure and for no other state',
 
   for (const status of ['connected', 'pending', 'needs-auth', 'disabled', 'warming-up']) {
     assert.equal(
-      mcpPick([server({ status, tools: [] })], 'Claude')?.caution,
+      mcpPick([server({ status, tools: [] })])?.caution,
       false,
       `a server the agent called ${status} was drawn as a fault`,
     );
   }
-  assert.equal(mcpPick([server({ status: 'failed', error: 'Connection closed', tools: [] })], 'Claude')?.caution, true);
+  assert.equal(mcpPick([server({ status: 'failed', error: 'Connection closed', tools: [] })])?.caution, true);
 });
 
 test('the control names what it is and what it is set to, and says what a press does', () => {
-  assert.equal(mcpPick([server()], 'Claude')?.name, 'MCP servers: 1 server. Press to switch one off or on.');
+  assert.equal(mcpPick([server()])?.name, 'MCP servers: 1. Press to switch one off or on.');
   // With something down, the name has to mention the one row the reader opened the menu for.
   assert.equal(
-    mcpPick(FIVE, 'Claude')?.name,
-    'MCP servers: 5 servers, 1 failed. Press to switch one off or on, or to try the failed ones again.',
+    mcpPick(FIVE)?.name,
+    'MCP servers: 5, 1 failed. Press to switch one off or on, or to try the failed ones again.',
   );
 });
 
 test('a read-only Codex inventory is a status list and promises no switches', () => {
   const codex = [server({ status: 'ready', mutable: false, scope: '' })];
-  assert.equal(mcpPick(codex, 'Codex')?.name, 'MCP servers: 1 server. Press to inspect them.');
-  const menu = mcpMenu(codex, 'codex', 'Codex');
+  assert.equal(mcpPick(codex)?.name, 'MCP servers: 1. Press to inspect them.');
+  assert.equal(mcpPick(codex)?.detail, 'View MCP servers');
+  const menu = mcpMenu(codex, 'codex');
   assert.ok(menu);
-  assert.equal(menu.head, 'Which servers can Codex call tools on?');
+  assert.equal(menu.head, 'MCP servers');
   assert.equal(menu.items[0].kind, 'status');
   assert.equal(menu.items[0].name, 'files. ready, 1 tool.');
   assert.ok(!menu.items[0].name.includes('switch'));
 });
 
 test('the menu has one row per server, in the order the agent listed them', () => {
-  const menu = mcpMenu(FIVE, 'claude', 'Claude');
+  const menu = mcpMenu(FIVE, 'claude');
   assert.ok(menu);
   assert.equal(menu.control, 'mcp');
   assert.equal(menu.agent, 'claude');
-  assert.equal(menu.head, 'Which servers should Claude be able to call tools on?');
+  assert.equal(menu.head, 'MCP servers');
   assert.equal(menu.empty, '');
   const servers = menu.items.filter((i) => i.kind === 'toggle');
   assert.deepEqual(
@@ -268,7 +263,7 @@ test('each row says the state in the word the agent used, the tool count and the
     [
       'connected, 2 tools, project scope',
       'failed, user scope. Connection closed',
-      'needs-auth, user scope. Wants a login, which cannot be given from here.',
+      'Needs authentication, user scope. Sign in with /mcp in a Claude Code terminal.',
       'pending, local scope. Still starting.',
       'disabled, local scope',
     ],
@@ -284,7 +279,6 @@ test('the menu writes no state word the agent did not say', () => {
       server({ name: 'b', status: 'idle', tools: [], scope: 'user' }),
     ],
     'claude',
-    'Claude',
   );
   assert.ok(menu);
   assert.deepEqual(
@@ -328,11 +322,11 @@ test('the reconnect row is added once when something failed, and never when noth
   assert.deepEqual(one[0], {
     kind: 'action',
     value: 'reconnect',
-    label: 'Reconnect the server that failed',
+    label: 'Reconnect failed server',
     description: '',
     checked: false,
     caution: false,
-    name: 'Reconnect the server that failed. Press to try 1 server again.',
+    name: 'Reconnect failed server. Press to try 1 server again.',
   });
   // However many failed, there is one row asking for them all, and it sits at the foot where
   // the reader reaches it after reading what went wrong.
@@ -341,7 +335,7 @@ test('the reconnect row is added once when something failed, and never when noth
     server({ name: 'db', status: 'failed', error: 'spawn ENOENT', tools: [] }),
   ]);
   assert.equal(many.filter((i) => i.kind === 'action').length, 1);
-  assert.equal(many[many.length - 1].label, 'Reconnect the servers that failed');
+  assert.equal(many[many.length - 1].label, 'Reconnect failed servers');
   assert.equal(MCP_RECONNECT, 'reconnect');
 });
 
@@ -370,4 +364,12 @@ test('the servers a reconnect asks about are the failed ones, and only those', (
   );
   assert.deepEqual(failedServers([]), []);
   assert.deepEqual(failedServers(FIVE.filter((s) => s.status !== 'failed')), []);
+});
+
+test('Codex sign-in codes are read as words', () => {
+  const described = (status: string) =>
+    mcpMenu([server({ status, tools: [], scope: '', mutable: false })], 'codex')?.items[0].description;
+  assert.equal(described('notLoggedIn'), 'Not signed in');
+  for (const quiet of ['bearerToken', 'oAuth', 'unsupported']) assert.equal(described(quiet), '', quiet);
+  for (const kept of ['failed', 'starting', 'cancelled']) assert.equal(described(kept), kept);
 });

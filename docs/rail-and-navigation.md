@@ -118,7 +118,7 @@ Empty views without an effective filter retain folded headings for editing and d
 
 Saving requires an effective term. Search-only queries offer no Save as view. `domain/views.ts` owns suggested names and validation. Select suggested text so typing replaces it. Enter saves. Escape cancels.
 
-The extension owns views and preserves them when accepting panel state saves. Save, rename, and delete publish complete normalized lists to every panel. View changes participate in list-update comparison even when no card moves. Saved headings offer Edit view and Delete this view through right-click, keyboard context menus, and their three-dot button. Time buckets offer neither. Save and Cancel return focus to the live opening control after redraw.
+The extension owns views and preserves them when accepting panel state saves. Save, rename, and delete publish complete normalized lists to every panel. View changes participate in list-update comparison even when no card moves. Saved headings offer Edit View... and Delete This View through right-click, keyboard context menus, and their three-dot button. Time buckets offer neither. Save and Cancel return focus to the live opening control after redraw.
 
 ## Read and status state
 

@@ -5051,7 +5051,7 @@ function pinView(pinned: boolean, title: string): HeadingPin {
     pressed: String(pinned),
     name: `${CARD_ACTIONS.railPinHint}: ${title}`,
     hint: pinned ? CARD_ACTIONS.railUnpinHint : CARD_ACTIONS.railPinHint,
-    detail: pinned ? CARD_ACTIONS.railUnpinDetail : CARD_ACTIONS.railPinDetail,
+    detail: pinned ? undefined : CARD_ACTIONS.railPinDetail,
     title: null,
     blue: pinned,
   };

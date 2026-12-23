@@ -13512,16 +13512,13 @@ export class PanelProvider implements vscode.Disposable {
   // Reset panel preferences after confirmation. Clear host state before instructing browsers to save their reset copies.
   public async forgetState(): Promise<boolean> {
     const answer = await vscode.window.showWarningMessage(
-      'Reset everything Arc remembers about this workspace?',
+      'Reset the Arc panel for this workspace?',
       {
         modal: true,
         detail:
-          'This clears which sessions are pinned to the top, which are hidden,' +
-          ' and the labels you have put on them,' +
-          ' which turns you have read, which sessions are folded and which cards are open,' +
-          ' the width of the list, the text in its filter box,' +
-          ' and which session is on screen.' +
-          ' There is no way back.',
+          'This deletes pins, archive marks, labels, saved views, saved filters, saved account usage readings, read marks, the list width and which cards are open.' +
+          ' It also deletes comments that are not in a draft or a waiting prompt.' +
+          ' Drafts, waiting prompts and pinned setups stay. You cannot undo this.',
       },
       'Reset',
     );

@@ -280,9 +280,8 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       'Codex',
       'Total',
       'Records since Aug 3',
-      'Dotted figures are lower bounds.',
       RATE_CAVEAT,
-      'Rates used, in the order the panel applies them:',
+      'Pricing sources:',
       'Provider-reported, where recorded',
       'Workspace contract, effective Aug 1, 2026',
       'Anthropic list price, effective Aug 1, 2026',
@@ -346,7 +345,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     })()`)) as { text: string; title: string; name: string | null };
     assert.match(
       wideAge.text,
-      /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+      /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
       'the opened Project cost age is not relative',
     );
     assert.ok(
@@ -520,15 +519,11 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       () =>
         document.querySelector('.projectspendtotal .projectspendcell')?.getAttribute('aria-label') === 'At least $4.82',
     );
-    const lowerBoundNote = page.getByText('Dotted figures are lower bounds.', { exact: true });
     assert.equal(await rollingCell.getAttribute('aria-label'), 'At least $4.82');
-    assert.equal(await lowerBoundNote.count(), 0);
     const rollingPeriod = page.getByRole('button', { name: '24 hours', exact: true });
     const calendarPeriod = page.getByRole('button', { name: '7 days', exact: true });
     await rollingPeriod.click();
-    await lowerBoundNote.waitFor();
     await calendarPeriod.click();
-    await lowerBoundNote.waitFor({ state: 'hidden' });
 
     await page.evaluate(
       `window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: NOTHING_PRICED })}, '*')`,
@@ -579,11 +574,6 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.ok(
       behind.includes(NO_PRICE_NOTE),
       `the opened Pricing details reads "${behind}", so the reason for an unknown figure ` + 'is drawn nowhere at all',
-    );
-    assert.doesNotMatch(
-      unknown.text,
-      /Dotted figures are lower bounds/,
-      'a payload with no lower bound still says what a dotted figure means',
     );
 
     const focusUpdate = { ...PROJECT_SPEND, lastIndexedAt: NOW - 60_000 };
@@ -924,7 +914,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       })()`)) as { text: string; title: string; name: string | null };
       assert.match(
         age.text,
-        /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+        /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
         `the compact Project cost age is not relative at ${width}px`,
       );
       assert.ok(
@@ -1569,7 +1559,7 @@ test('the indexing word waits for a run worth reading and then holds the box sti
     const oldest = (await page.evaluate(SLOT)) as Slot;
     assert.match(
       oldest.text,
-      /^Updated \d+(?:w|mo|y) ago$/,
+      /^updated \d+(?:w|mo|y) ago$/,
       `the row says ${JSON.stringify(oldest.text)} for an index run of nearly a year ago, ` +
         'so nothing here measures a long age against the slot',
     );
@@ -1678,7 +1668,7 @@ test('a Project cost message that moved nothing leaves both surfaces standing', 
     );
     assert.match(
       after.text,
-      /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+      /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
       `the age reads "${after.text}" after an index time arrived on a box that was not rebuilt`,
     );
 
@@ -1897,8 +1887,8 @@ test('the Project cost popover reads as one table of agents against periods', { 
 
     assert.deepEqual(
       grid.notes,
-      ['Dotted figures are lower bounds.'],
-      'the line under the table no longer says what a dotted figure means, or it carries more than that',
+      [],
+      'the table gained a line under it, though each lower-bound cell explains itself on hover',
     );
 
     // The compact face opens the same table from the control bar.

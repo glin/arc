@@ -3152,7 +3152,7 @@ export class UsageReadQueue {
       this.timer = null;
       for (const [agent, state] of Object.entries(this.attempt?.agents ?? {})) {
         if (!this.pending(state.phase)) continue;
-        this.update(agent, id, 'failed', 'Usage reading timed out. Read again to retry.');
+        this.update(agent, id, 'failed', 'Usage reading timed out.');
         const waiting = this.deferred.get(agent);
         if (waiting?.attempt === id) this.failDeferred(agent, new Error('Usage reading timed out.'));
       }
@@ -3188,7 +3188,7 @@ export class UsageReadQueue {
     if (this.disposed || this.attempt?.id !== id || !this.pending(this.attempt.agents[agent]?.phase)) return;
     if (Date.now() >= this.expiresAt) {
       phase = 'failed';
-      detail = 'Usage reading timed out. Read again to retry.';
+      detail = 'Usage reading timed out.';
     }
     if (phase === 'failed' && this.excluded(agent)) {
       phase = 'excluded';

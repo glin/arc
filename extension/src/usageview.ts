@@ -225,18 +225,18 @@ function lineLabel(limit: RateLimit): string {
   return owns(GROUP_LABELS, group) ? GROUP_LABELS[group] : windowWord(limit.window);
 }
 
-const GROUP_SPOKEN: Record<string, string> = {
-  session: 'the session',
-  weekly: 'the week',
+const SPOKEN_DURATIONS: Record<string, string> = {
+  '5h': '5-hour',
+  '7d': 'weekly',
 };
 
-// Accessible wording for the limit's group or duration.
+// Accessible wording for the limit's duration. A session or weekly limit uses the duration its label shows.
 function spokenWindow(limit: RateLimit): string {
-  const group = groupOf(limit);
-  if (owns(GROUP_SPOKEN, group)) {
-    return GROUP_SPOKEN[group];
+  if (!owns(GROUP_LABELS, groupOf(limit))) {
+    return `the ${windowWord(limit.window)} window`;
   }
-  return `the ${windowWord(limit.window)} window`;
+  const word = statesDuration(limit.window) ? windowWord(limit.window) : GROUP_LABELS[groupOf(limit)];
+  return `the ${owns(SPOKEN_DURATIONS, word) ? SPOKEN_DURATIONS[word] : word} limit`;
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -677,14 +677,15 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
     briefs,
     groups,
     age,
-    read: busy ? 'Reading usage' : readWord ? `${readWord} · press to read again` : 'Read again',
+    read: busy ? 'Reading usage' : readWord ? `${readWord} · refresh` : 'Read again',
     name: said ? `${said}. Press to show every limit.` : 'Press to show every limit.',
     ...(refresh
       ? {
           refresh: {
             id: refresh.id,
             busy,
-            name: [summary, busy ? 'Reading usage' : 'Read again'].filter(Boolean).join('. '),
+            // The button's text already says `refresh` after a reading.
+            name: [summary, busy ? 'Reading usage' : readWord ? '' : 'Read again'].filter(Boolean).join('. '),
             announcement: busy ? '' : summary,
           },
         }

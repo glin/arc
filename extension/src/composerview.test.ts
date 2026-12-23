@@ -43,7 +43,7 @@ import {
   panelCommand,
   CLAUDE_ASK_MODES,
   CODEX_ASK_MODES,
-  ASK_MODE_HEADS,
+  ASK_MODE_HEAD,
   askModes,
   askMode,
   savedAskMode,
@@ -826,7 +826,7 @@ test('both agents are offered, with Claude first', () => {
 
 test('a permission ask offers a verdict, with the command as the thing being asked about', () => {
   const prompt = askPrompt(PERMISSION);
-  assert.equal(prompt.title, 'Bash wants to run');
+  assert.equal(prompt.title, 'Claude wants to use Bash');
   assert.equal(prompt.placeholder, 'echo permission-test');
   assert.deepEqual(
     prompt.choices.map((c) => c.label),
@@ -884,12 +884,12 @@ test('a permission ask has no question answer to give', () => {
 });
 
 test('a permission card carries immediate answers and says the agent is waiting for you', () => {
-  const card = askCard(PERMISSION, 'Claude Code');
+  const card = askCard(PERMISSION, 'Claude');
   assert.equal(card.kind, 'permission');
-  assert.equal(card.title, 'Bash wants to run');
+  assert.equal(card.title, 'Claude wants to use Bash');
   assert.equal(card.detail, 'echo permission-test');
   assert.equal(card.detailFormat, 'code');
-  assert.match(card.name, /Claude Code is waiting for you/);
+  assert.equal(card.name, 'Waiting for you. Claude wants to use Bash. echo permission-test');
   assert.deepEqual(
     card.actions.map((action) => action.label),
     ['Allow', 'Deny'],
@@ -1239,13 +1239,13 @@ test("a tab wears the agent's own label, and the question's number where the age
 });
 
 test('a permission card has no question to be on and nothing to count, and still folds', () => {
-  const card = askCard(PERMISSION, 'Claude Code');
+  const card = askCard(PERMISSION, 'Claude');
   assert.deepEqual(card.steps, []);
   assert.deepEqual(card.answeredWords, []);
   assert.equal(card.nextLabel, '');
   assert.equal(card.nextName, '');
-  assert.equal(card.openName, 'Bash wants to run. Press to show it.');
-  assert.equal(card.shutName, 'Bash wants to run. Press to hide it.');
+  assert.equal(card.openName, 'Claude wants to use Bash. Press to show it.');
+  assert.equal(card.shutName, 'Claude wants to use Bash. Press to hide it.');
   const question = askCard(QUESTION, 'Claude Code');
   assert.equal(question.openName, 'Claude Code asked a question. Press to show it.');
   assert.equal(question.shutName, 'Claude Code asked a question. Press to hide it.');
@@ -1465,13 +1465,17 @@ test('Claude sessions offer /remote-control and /rc once, and Codex sessions nev
   const polish = { kind: 'command' as const, name: 'polish', description: 'Clean the writing', argumentHint: '' };
   assert.deepEqual(availableCommands([polish], 'claude'), [
     polish,
-    { kind: 'command', name: 'mcp', description: 'View MCP server status', argumentHint: '' },
+    { kind: 'command', name: 'mcp', description: 'Manage MCP servers', argumentHint: '' },
     { kind: 'command', name: 'remote-control', description: said, argumentHint: '' },
     { kind: 'command', name: 'rc', description: said, argumentHint: '' },
   ]);
   assert.deepEqual(
     availableCommands([polish], 'codex').map((command) => command.name),
     ['polish', 'compact', 'clear', 'new', 'rename', 'mcp'],
+  );
+  assert.equal(
+    availableCommands([], 'codex').find((command) => command.name === 'mcp')?.description,
+    'View MCP servers',
   );
   const published = { kind: 'command' as const, name: 'RC', description: 'Claude wording', argumentHint: '' };
   assert.deepEqual(
@@ -1650,7 +1654,7 @@ test('each agent is asked in its own words, not in one vocabulary invented for b
 
   assert.deepEqual(
     CLAUDE_ASK_MODES.map((m) => m.label),
-    ['Auto', 'Manual', 'Edit automatically', 'Plan'],
+    ['Auto', 'Manual', 'Accept edits', 'Plan'],
   );
   assert.deepEqual(
     CODEX_ASK_MODES.map((m) => m.label),
@@ -1792,11 +1796,11 @@ test('custom Codex permissions name their approval and access behavior', () => {
   assert.equal(effectiveCodexDisplayMode(null), undefined);
 });
 
-test('the menu opens with the question that agent is actually being asked', () => {
-  assert.ok(ASK_MODE_HEADS.claude.includes('Claude'));
-  assert.ok(ASK_MODE_HEADS.codex.includes('Codex'));
-  // Each agent has a distinct permission question.
-  assert.notEqual(ASK_MODE_HEADS.claude, ASK_MODE_HEADS.codex);
+test('a permission request is titled by its agent, and Codex names what it wants to do', () => {
+  const codex = (toolName: string, displayName: string) =>
+    askPrompt({ ...PERMISSION, toolName, displayName }, 0, 'Codex').title;
+  assert.equal(codex('Bash', 'Shell'), 'Codex wants to run a command');
+  assert.equal(codex('Edit', 'File change'), 'Codex wants to change files');
 });
 
 test('Codex keeps no Arc fallback when the reader has not picked a mode', () => {
@@ -2274,7 +2278,7 @@ test('every control says both what it is and what it is set to', () => {
   const asking = drawn({ agent: 'codex', askMode: 'never' }).picks[2];
   const fullAccess = askMode('codex', 'never');
   assert.ok(fullAccess);
-  assert.ok(asking.name.startsWith(ASK_MODE_HEADS.codex));
+  assert.ok(asking.name.startsWith(ASK_MODE_HEAD));
   assert.equal(asking.label, 'Full Access');
   // The tooltip uses the selected mode's description.
 
@@ -2285,7 +2289,7 @@ test('every control says both what it is and what it is set to', () => {
   // Claude's accessible name includes its mode description too.
 
   const claudeAsking = drawn({ agent: 'claude', askMode: 'manual' }).picks[2];
-  assert.ok(claudeAsking.name.startsWith(ASK_MODE_HEADS.claude));
+  assert.ok(claudeAsking.name.startsWith(ASK_MODE_HEAD));
   assert.ok(
     claudeAsking.name.includes(askMode('claude', 'manual').description),
     'the accessible name drops the sentence the hover carries for Claude',
@@ -2386,9 +2390,9 @@ test('the servers control sits after the three settings the next turn runs under
   // The optional servers control follows the three settings.
 
   const servers = view.picks[3];
-  assert.ok(servers.label.includes('2 servers'), 'the control says how many servers there are');
-  assert.ok(servers.name.includes(servers.label), 'the control does not say what it is set to');
-  assert.ok(servers.detail.includes('Claude'), 'the hover does not say whose servers these are');
+  assert.ok(servers.label.includes('2 MCP servers'), 'the control says how many servers there are');
+  assert.ok(servers.name.startsWith('MCP servers: 2'), 'the control does not say what it is set to');
+  assert.equal(servers.detail, 'Manage MCP servers');
   // A visible servers control remains enabled.
 
   assert.equal(servers.disabled, false);
@@ -2409,7 +2413,7 @@ test('a server that has failed tones the control, and nothing else on the row is
 
   const healthy = drawn({ mcpServers: [SERVERS[0]] });
   assert.equal(healthy.picks[3].caution, false);
-  assert.equal(healthy.picks[3].label, '1 server');
+  assert.equal(healthy.picks[3].label, '1 MCP server');
 });
 
 // Require an open menu for these assertions.
@@ -2432,14 +2436,14 @@ test('a control the panel does not draw opens nothing, and neither does a window
   assert.equal(pickMenu('model', null), null, 'no session to open a menu from is an answer too');
 });
 
-test('each menu opens with the question its own control is asking', () => {
-  assert.equal(menu('askmode').head, ASK_MODE_HEADS.claude);
-  assert.equal(menu('askmode', { agent: 'codex' }).head, ASK_MODE_HEADS.codex);
-  // Model and effort menu headings identify their agent or model.
+test('each menu opens with a heading that names its setting', () => {
+  assert.equal(menu('askmode').head, ASK_MODE_HEAD);
+  assert.equal(menu('askmode', { agent: 'codex' }).head, ASK_MODE_HEAD);
+  // Model and effort menu headings name their setting.
 
-  assert.ok(menu('model').head.includes('Claude'));
-  assert.ok(menu('effort').head.includes('Opus 5'), 'the effort is the chosen model own');
-  assert.ok(menu('effort', { model: undefined, effort: undefined }).head.includes('model'));
+  assert.equal(menu('model').head, 'Model');
+  assert.equal(menu('effort').head, 'Effort');
+  assert.equal(menu('effort', { model: undefined, effort: undefined }).head, 'Effort');
 });
 
 test('the modes on offer are the agent own, in the agent own words', () => {
@@ -2608,7 +2612,7 @@ test('a row says everything a reader who cannot see it would otherwise miss', ()
   const edits = menu('askmode', { askMode: 'acceptEdits' }).items[3];
   assert.equal(
     edits.name,
-    'Edit automatically. Claude edits files and runs common file commands without asking, and prompts for everything else. Current setting.',
+    'Accept edits. Claude edits files and runs common file commands without asking, and prompts for everything else. Current setting.',
   );
   // Descriptions ending in a full stop receive no extra punctuation.
   const stopped = menu('model', {
@@ -2634,7 +2638,7 @@ test('the model menu offers the agent own list, and says who has not answered wh
   const waiting = menu('model', { models: [], model: undefined });
   assert.deepEqual(waiting.items, []);
   assert.ok(waiting.empty.includes('Claude'), 'the reader is not told who has not answered');
-  assert.ok(waiting.head.includes('Claude'), 'a menu with nothing in it still asks its question');
+  assert.equal(waiting.head, 'Model', 'a menu with nothing in it keeps its heading');
   assert.ok(menu('model', { models: [], model: undefined, agent: 'codex' }).empty.includes('Codex'));
 });
 
@@ -2646,7 +2650,7 @@ test('an effort menu with nothing to offer says which of the two reasons it is',
   // An absent model receives a separate explanation.
   const unsettled = menu('effort', { model: undefined, effort: undefined });
   assert.deepEqual(unsettled.items, []);
-  assert.ok(unsettled.empty.includes('Claude'));
+  assert.equal(unsettled.empty, 'Effort choices are unavailable until Arc knows the model.');
   assert.notEqual(unsettled.empty, quick.empty, 'two reasons are given one line, so one of them is wrong');
   // Effort rows retain the selected model's labels and descriptions.
   const levels = menu('effort');
@@ -2665,7 +2669,7 @@ test('a live Claude session offers the same effort rows Codex does', () => {
   // Live Claude sessions offer the selected model's effort choices.
 
   const live = menu('effort', { agent: 'claude' });
-  assert.equal(live.head, 'How much should Opus 5 work on a turn?');
+  assert.equal(live.head, 'Effort');
   assert.deepEqual(
     live.items.map((row) => row.kind),
     ['radio', 'radio'],
@@ -2683,7 +2687,7 @@ test('a live Claude session offers the same effort rows Codex does', () => {
     menu('effort', { agent: 'codex' }).items.map((row) => row.kind),
   );
   const pick = drawn({ agent: 'claude' }).picks[1];
-  assert.equal(pick.name, 'Effort: high. Press to change how much Opus 5 works on a turn.');
+  assert.equal(pick.name, 'Effort: high. Press to change it.');
   assert.equal(pick.detail, 'Thinks for longer before it answers');
 });
 
@@ -5546,7 +5550,7 @@ test('the primary launcher snapshots the effective setup of the current session'
     source: 'inherited',
   });
   assert.ok(view.primary?.name.includes('Same setup as current'));
-  for (const fact of ['Claude', 'Opus 5', 'high', 'Plan', 'Inherited']) {
+  for (const fact of ['Claude', 'Opus 5', 'high', 'Plan']) {
     assert.ok(view.primary?.name.includes(fact), `the primary accessible name omits ${fact}`);
   }
   assert.equal(
@@ -6390,7 +6394,7 @@ test('a draft wears its setup controls followed by its agent servers', () => {
       'Agent: Claude, for this draft. Press to start it with another agent.',
       'Model: Opus 5, for this draft. Press to start it on another model.',
       'Effort: high, for this draft. Press to start it at another effort.',
-      'How much should Claude ask before it acts? Auto, for this draft. ' +
+      'Permissions: Auto, for this draft. ' +
         'Claude acts without routine prompts, and a separate model reviews actions before they run. ' +
         'Press to change it.',
     ],
@@ -6402,7 +6406,7 @@ test('a draft wears its setup controls followed by its agent servers', () => {
     withServers.picks.map((pick) => pick.control),
     ['agent', 'model', 'effort', 'askmode', 'mcp'],
   );
-  assert.equal(withServers.picks[4].label, '2 servers, 1 failed');
+  assert.equal(withServers.picks[4].label, '2 MCP servers, 1 failed');
   const servers = pickMenu('mcp', composerState({ profile: draftProfile(), mcpServers: SERVERS }));
   assert.equal(servers?.control, 'mcp');
   assert.equal(servers?.session, 'session-1');
@@ -6485,7 +6489,7 @@ test('the tag says what the draft is and leaves the setup to the controls', () =
 
 test('the agent menu opens on a draft and on nothing else', () => {
   const opened = draftMenu('agent');
-  assert.equal(opened.head, 'Which agent should start this draft?');
+  assert.equal(opened.head, 'Agent');
   assert.deepEqual(
     opened.items.map((row) => row.value),
     ['claude', 'codex'],
@@ -6512,7 +6516,7 @@ test('a draft menu opens with the default row and ticks what the draft is set to
     ['opus-5', 'haiku-5'],
   );
   assert.equal(models.items[0].label, 'Opus 5');
-  assert.equal(models.head, 'Which model should Claude run this draft on?');
+  assert.equal(models.head, 'Model');
   assert.equal(models.session, 'session-1');
   assert.deepEqual(
     models.items.filter((row) => row.checked).map((row) => row.value),
@@ -6544,7 +6548,7 @@ test('a draft menu opens with the default row and ticks what the draft is set to
   // The draft permission menu reads its profile's permission value.
 
   const modes = draftMenu('askmode', { askMode: 'acceptEdits' }, { permissionMode: 'plan' });
-  assert.equal(modes.head, ASK_MODE_HEADS.claude);
+  assert.equal(modes.head, ASK_MODE_HEAD);
   assert.equal(modes.session, 'session-1');
   assert.deepEqual(
     modes.items.filter((row) => row.checked).map((row) => row.value),
@@ -6552,16 +6556,16 @@ test('a draft menu opens with the default row and ticks what the draft is set to
   );
 });
 
-test('a draft effort menu asks its own question off its own profile', () => {
+test('a draft effort menu reads its rows off its own profile', () => {
   // Draft effort choices read the profile independently of source-session state.
 
   const opened = draftMenu('effort', { model: 'haiku-5', effort: 'low' });
-  assert.equal(opened.head, 'How much should Opus 5 work on a turn?');
+  assert.equal(opened.head, 'Effort');
   assert.deepEqual(
     opened.items.map((row) => row.kind),
     ['radio', 'radio'],
   );
-  assert.equal(draftMenu('effort', {}, { model: '', effort: '' }).head, 'How much should the model work on a turn?');
+  assert.equal(draftMenu('effort', {}, { model: '', effort: '' }).head, 'Effort');
 });
 
 // The catalog includes two models sharing an effort level.
@@ -6758,7 +6762,7 @@ test('a draft whose first prompt has gone keeps its setup and refuses every pres
       'Agent: Claude, for this draft. It is starting and its setup cannot change now.',
       'Model: Opus 5, for this draft. It is starting and its setup cannot change now.',
       'Effort: high, for this draft. It is starting and its setup cannot change now.',
-      'How much should Claude ask before it acts? Auto, for this draft. ' +
+      'Permissions: Auto, for this draft. ' +
         'Claude acts without routine prompts, and a separate model reviews actions before they run. ' +
         'It is starting and its setup cannot change now.',
     ],
@@ -6786,7 +6790,7 @@ test('a draft with no model settled calls its effort the default rather than non
   assert.equal(fresh.picks[2].label, 'Effort not reported');
   assert.equal(
     fresh.picks[2].name,
-    "Effort: Effort not reported, for this draft. The effort is the model's, and Claude has no model settled on yet.",
+    'Effort: Effort not reported, for this draft. Effort choices are unavailable until Arc knows the model.',
   );
   // The effort control remains disabled until a model resolves.
   assert.equal(fresh.picks[2].disabled, true);
@@ -7566,14 +7570,9 @@ test("a running child's model names the prompt box, the live card and the price 
       return [model.label, view.live[0].model, view.nextTurn?.warm?.price ?? `${view.nextTurn?.cold?.price} uncached`];
     };
     assert.deepEqual(facts(running), [ranLabel, ranLabel, '$0.07'], at);
-    const [shownModel, shownEffort] = ['model', 'effort'].map((control) => {
-      const item = composerView(running)!.picks.find((one) => one.control === control)!;
-      return `${item.label} ${item.name} ${item.detail}`;
-    });
+    const item = composerView(running)!.picks.find((one) => one.control === 'model')!;
+    const shownModel = `${item.label} ${item.name} ${item.detail}`;
     assert.ok(!shownModel.includes(listed), `${at}: ${shownModel}`);
-    // The alias row supplies the effort levels, so the effort copy names that row.
-    assert.ok(shownEffort.includes(listed) && !shownEffort.includes(ranLabel), `${at}: ${shownEffort}`);
-    assert.ok(pickMenu('effort', running)!.head.includes(listed), at);
     // The saved selection stays the alias in the open menu, in a setup that inherits it, and at launch.
     const menu = pickMenu('model', running)!;
     assert.deepEqual(

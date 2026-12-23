@@ -1010,7 +1010,7 @@ test('the extension removes global setup and refreshes private tools with worksp
   assert.equal(
     manifest.contributes.commands.find((command: { command: string }) => command.command === 'arc.setupClaudeSnapshots')
       .title,
-    'Set up Claude hooks',
+    'Set Up Claude Hooks',
   );
   sourceMatch(source, /if \(!vscode\.workspace\.isTrusted\) return null/);
   sourceMatch(source, /let privatePreparation = privateTools\.refresh\(\)/);

@@ -98,7 +98,7 @@ export function pluginRunner(start: PluginSpawn = setupSpawn): PluginRunner {
   return (command, signal) =>
     new Promise((resolve, reject) => {
       if (signal.aborted) {
-        reject(new PluginProcessError('Claude snapshot setup was canceled.'));
+        reject(new PluginProcessError('Setup of Claude hooks was canceled.'));
         return;
       }
       let child: ChildProcessWithoutNullStreams;
@@ -124,7 +124,7 @@ export function pluginRunner(start: PluginSpawn = setupSpawn): PluginRunner {
         if (failure || code !== 0 || signal.aborted) {
           reject(
             new PluginProcessError(
-              failure ?? (stderr.trim() || stdout.trim() || 'Claude snapshot setup failed.'),
+              failure ?? (stderr.trim() || stdout.trim() || 'Setup of Claude hooks failed.'),
               command.mutation && !!failure,
             ),
           );
@@ -144,8 +144,8 @@ export function pluginRunner(start: PluginSpawn = setupSpawn): PluginRunner {
         if (!exited) child.kill('SIGKILL');
         settleFailure();
       };
-      const cancel = () => stop('Claude snapshot setup was canceled.');
-      const timer = setTimeout(() => stop('Claude snapshot setup exceeded its time limit.'), command.timeout);
+      const cancel = () => stop('Setup of Claude hooks was canceled.');
+      const timer = setTimeout(() => stop('Setup of Claude hooks exceeded its time limit.'), command.timeout);
       signal.addEventListener('abort', cancel, { once: true });
       [child.stdout, child.stderr].forEach((stream, index) =>
         stream.on('data', (value: Buffer | string) => {
@@ -153,7 +153,7 @@ export function pluginRunner(start: PluginSpawn = setupSpawn): PluginRunner {
           const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
           bytes[index] += chunk.length;
           if (bytes[index] > PLUGIN_OUTPUT_BYTES) {
-            stop('Claude snapshot setup returned too much output.');
+            stop('Setup of Claude hooks returned too much output.');
             return;
           }
           chunks[index].push(chunk);
@@ -187,10 +187,10 @@ function readJson(file: string): unknown | undefined {
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
-    if (size > PLUGIN_OUTPUT_BYTES) throw new Error(`${file} is too large to read for Claude snapshot setup.`);
+    if (size > PLUGIN_OUTPUT_BYTES) throw new Error(`${file} is too large to read for setup of Claude hooks.`);
     const buffer = Buffer.alloc(PLUGIN_OUTPUT_BYTES + 1);
     const count = fs.readSync(fd, buffer, 0, buffer.length, 0);
-    if (count > PLUGIN_OUTPUT_BYTES) throw new Error(`${file} is too large to read for Claude snapshot setup.`);
+    if (count > PLUGIN_OUTPUT_BYTES) throw new Error(`${file} is too large to read for setup of Claude hooks.`);
     return json(buffer.subarray(0, count).toString('utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -240,19 +240,18 @@ export function listedPlugin(value: unknown, cwd: string): PluginState {
     return unknown('Claude returned an unreadable plugin list.');
   try {
     const entries = value.filter((entry) => entry.id === PLUGIN && applicable(entry, cwd));
-    if (!entries.length)
-      return { state: 'missing', message: 'The Claude snapshot plugin is not installed for this folder.' };
+    if (!entries.length) return { state: 'missing', message: 'Claude hooks are not installed for this folder.' };
     const scopes = entries.map((entry) => entry.scope);
     if (new Set(scopes).size !== scopes.length || entries.some((entry) => entry.enabled !== entries[0].enabled))
-      return unknown('Claude returned conflicting snapshot plugin installations.');
+      return unknown('Claude returned conflicting installations of Claude hooks.');
     if (entries.some((entry) => entry.errors !== undefined && (!Array.isArray(entry.errors) || entry.errors.length)))
-      return unknown('Claude could not load the snapshot plugin.');
+      return unknown('Claude could not load Claude hooks.');
     if (entries.some((entry) => !fs.statSync(entry.readFromFolder || entry.installPath).isDirectory()))
-      return unknown('The Claude snapshot plugin folder is unavailable.');
+      return unknown('The folder for Claude hooks is unavailable.');
     return entries[0].enabled
       ? {
           state: 'enabled',
-          message: 'The Claude snapshot plugin is installed and enabled for this folder.',
+          message: 'Claude hooks are installed and enabled for this folder.',
           entries: entries.map((entry) => ({
             scope: entry.scope,
             path: canonicalPluginPath(entry.readFromFolder || entry.installPath),
@@ -262,7 +261,7 @@ export function listedPlugin(value: unknown, cwd: string): PluginState {
         }
       : {
           state: 'disabled',
-          message: 'The Claude snapshot plugin is disabled for this folder. Enable arc-hooks@arc in Claude to use it.',
+          message: 'Claude hooks are disabled for this folder. Enable arc-hooks@arc in Claude to use them.',
         };
   } catch (error) {
     return unknown(errorMessage(error));
@@ -295,7 +294,9 @@ function healthyRegistry(target: PluginTarget, read: PluginReadJson): boolean {
 
 function snapshotSettings(target: PluginTarget, read: PluginReadJson): boolean {
   if (Object.entries(target.env).some(([key, value]) => key.toUpperCase() === 'CLAUDE_CODE_PLUGIN_CACHE_DIR' && value))
-    throw new Error('Claude uses a redirected plugins folder. Set up snapshots through Claude for this configuration.');
+    throw new Error(
+      'Claude uses a redirected plugins folder. Set up Claude hooks through Claude for this configuration.',
+    );
   const files = [path.join(target.home, 'settings.json')];
   for (let folder = target.cwd; ; folder = path.dirname(folder)) {
     files.push(path.join(folder, '.claude', 'settings.json'), path.join(folder, '.claude', 'settings.local.json'));
@@ -306,9 +307,9 @@ function snapshotSettings(target: PluginTarget, read: PluginReadJson): boolean {
     const settings = read(file);
     if (settings === undefined) continue;
     if (!object(settings) || (settings.enabledPlugins !== undefined && !object(settings.enabledPlugins)))
-      throw new Error('Claude snapshot settings are unreadable.');
+      throw new Error('Claude settings for Claude hooks are unreadable.');
     if (settings.env !== undefined) {
-      if (!object(settings.env)) throw new Error('Claude snapshot settings are unreadable.');
+      if (!object(settings.env)) throw new Error('Claude settings for Claude hooks are unreadable.');
       // Setup does not resolve settings-derived runtime or storage overrides.
       if (
         Object.keys(settings.env).some((key) =>
@@ -323,12 +324,12 @@ function snapshotSettings(target: PluginTarget, read: PluginReadJson): boolean {
         )
       )
         throw new Error(
-          'Claude settings change the snapshot runtime or plugins folder. Set up snapshots through Claude for this configuration.',
+          'Claude settings change the runtime or plugins folder for Claude hooks. Set up Claude hooks through Claude for this configuration.',
         );
     }
     if (object(settings.enabledPlugins) && PLUGIN in settings.enabledPlugins) {
       const enabled = settings.enabledPlugins[PLUGIN];
-      if (typeof enabled !== 'boolean') throw new Error('Claude snapshot settings are unreadable.');
+      if (typeof enabled !== 'boolean') throw new Error('Claude settings for Claude hooks are unreadable.');
       if (!enabled) disabled = true;
     }
   }
@@ -346,6 +347,8 @@ export class ClaudePluginSetup {
     private readonly read: PluginReadJson = readJson,
     private readonly tools?: BundledTools,
     private readonly resolveNode = resolveToolRuntime,
+    // The command line installer keeps its own recovery advice for a marketplace conflict.
+    private readonly commandLine = false,
   ) {}
 
   private command(
@@ -355,7 +358,7 @@ export class ClaudePluginSetup {
     mutation = false,
     node = false,
   ): Promise<PluginOutput> {
-    if (signal.aborted) return Promise.reject(new PluginProcessError('Claude snapshot setup was canceled.'));
+    if (signal.aborted) return Promise.reject(new PluginProcessError('Setup of Claude hooks was canceled.'));
     return this.run(
       {
         command: node ? (target.runtime ?? 'node') : target.launch.command,
@@ -378,11 +381,11 @@ export class ClaudePluginSetup {
       const state = listedPlugin(json(result.stdout), target.cwd);
       if (state.state !== 'missing') return state;
       if (!healthyRegistry(target, this.read))
-        return unknown('Claude snapshot installation data is unreadable or disagrees with its plugin list.');
+        return unknown('Installation data for Claude hooks is unreadable or disagrees with the Claude plugin list.');
       if (disabled)
         return {
           state: 'disabled',
-          message: 'The Claude snapshot plugin is disabled for this folder. Enable arc-hooks@arc in Claude to use it.',
+          message: 'Claude hooks are disabled for this folder. Enable arc-hooks@arc in Claude to use them.',
         };
       return state;
     } catch (error) {
@@ -398,7 +401,7 @@ export class ClaudePluginSetup {
     } catch (error) {
       if (signal.aborted) throw error;
       throw new Error(
-        "Claude snapshot setup needs Node.js in the editor's launch environment. Install Node.js, restart the editor, then run Arc: Set up Claude hooks.",
+        "Claude hooks need Node.js in the editor's launch environment. Install Node.js, restart the editor, then run Arc: Set Up Claude Hooks.",
         { cause: error },
       );
     }
@@ -441,6 +444,12 @@ export class ClaudePluginSetup {
         type === 'directory' &&
         typeof source.path === 'string' &&
         canonicalPluginPath(source.path) === canonicalPluginPath(target.checkout);
+      if (!this.commandLine) {
+        const at = String(source.path ?? source.url ?? source.repo ?? 'an unreported location');
+        throw new Error(
+          `Claude Code already has an arc marketplace at ${at}. Arc needs ${expected} to set up its hooks.`,
+        );
+      }
       throw new Error(
         `${sameCheckout ? 'The arc marketplace uses this checkout. Local installation requires managed plugin storage.' : 'The arc marketplace uses another source.'} ` +
           `Actual source: ${actual}. Expected source: ${expected}. Claude home: ${target.home}. ` +
@@ -451,8 +460,19 @@ export class ClaudePluginSetup {
     return true;
   }
 
+  // Errors shared with other Arc setup name Claude hooks when this setup reports them.
   async install(target: PluginTarget, signal: AbortSignal): Promise<string> {
-    if (signal.aborted) throw new PluginProcessError('Claude snapshot setup was canceled.');
+    try {
+      return await this.installAdmitted(target, signal);
+    } catch (error) {
+      const message = errorMessage(error);
+      if (!message.startsWith('Arc setup ')) throw error;
+      throw new Error(message.replace('Arc setup', 'Setup of Claude hooks'), { cause: error });
+    }
+  }
+
+  private async installAdmitted(target: PluginTarget, signal: AbortSignal): Promise<string> {
+    if (signal.aborted) throw new PluginProcessError('Setup of Claude hooks was canceled.');
     snapshotSettings(target, this.read);
     if (this.tools) {
       const frozen = { ...target, runtime: this.resolveNode(target.env, target.cwd) };
@@ -466,7 +486,7 @@ export class ClaudePluginSetup {
     let retain = false;
     try {
       const state = await this.detect(target, signal);
-      if (signal.aborted) throw new PluginProcessError('Claude snapshot setup was canceled.');
+      if (signal.aborted) throw new PluginProcessError('Setup of Claude hooks was canceled.');
       let updating = false;
       if (state.state === 'enabled') {
         if (!this.tools) return state.message;
@@ -490,7 +510,7 @@ export class ClaudePluginSetup {
           (!recovering && (!previous.observedPath || canonicalPluginPath(entries[0].path) !== previous.observedPath))
         )
           throw new Error(
-            'The snapshot plugin belongs to another installation or scope. Preserve it and resolve its source in Claude.',
+            'Claude hooks belong to another installation or scope. Preserve them and resolve their source in Claude.',
           );
         if (
           previous.complete &&
@@ -505,7 +525,7 @@ export class ClaudePluginSetup {
       const match = /^(\d+\.\d+\.\d+)(?:\s+\(Claude Code\))?\s*$/.exec(version.stdout.trim());
       const reported = match ? parseVersion(match[1]) : null;
       if (!reported || compareVersion(reported, CLAUDE_SNAPSHOT_FLOOR) < 0)
-        throw new Error('Claude snapshot setup needs Claude Code 2.1.268 or later. Upgrade Claude, then retry.');
+        throw new Error('Claude hooks need Claude Code 2.1.268 or later. Upgrade Claude, then retry.');
       await this.node(target, signal);
       await this.marketplace(target, signal);
       this.tools?.publish(target.home, token);
@@ -537,27 +557,27 @@ export class ClaudePluginSetup {
         throw new Error(
           object(result) && typeof result.message === 'string'
             ? result.message
-            : 'Claude did not confirm snapshot installation.',
+            : 'Claude did not confirm installation of Claude hooks.',
         );
       const installed = await this.detect(target, signal);
       if (installed.state !== 'enabled') throw new Error(installed.message);
       if (this.tools) {
         const entries = installed.entries ?? [];
         if (entries.length !== 1 || entries[0].scope !== 'user')
-          throw new Error('Claude selected a different snapshot scope. Arc setup remains incomplete.');
+          throw new Error('Claude selected a different scope for Claude hooks. Arc setup remains incomplete.');
         if (!this.tools.matchesPlugin(entries[0].path))
-          throw new Error('Claude selected different snapshot files. Arc snapshot setup remains incomplete.');
+          throw new Error('Claude selected different files for Claude hooks. Arc setup remains incomplete.');
       }
       try {
         await this.node(target, signal);
       } catch (error) {
-        throw new Error(`${installed.message} ${errorMessage(error)} Snapshot capture has not been checked.`, {
+        throw new Error(`${installed.message} ${errorMessage(error)} File capture has not been checked.`, {
           cause: error,
         });
       }
-      if (signal.aborted) throw new PluginProcessError('Claude snapshot setup was canceled.');
+      if (signal.aborted) throw new PluginProcessError('Setup of Claude hooks was canceled.');
       if (this.tools) this.tools.complete(target.home, installed.entries![0].path, token);
-      return `${installed.message} Start a fresh Claude session or restart its running session to load it. Snapshot capture has not been checked. Earlier file baselines stay unavailable.`;
+      return `${installed.message} Start a fresh Claude session or restart its running session to load them. File capture has not been checked. Earlier file baselines stay unavailable.`;
     } catch (error) {
       retain = retainedToolOwnership(error);
       if (retain)
@@ -612,7 +632,7 @@ export class ClaudePluginOffer {
     const target = this.ports.target();
     if (!target) {
       if (explicit)
-        this.ports.report('Open a trusted project folder with Claude Code available to set up Claude snapshots.', true);
+        this.ports.report('Open a trusted project folder with Claude Code available to set up Claude hooks.', true);
       return Promise.resolve();
     }
     if (!explicit && (this.cached === target.key || this.offered || this.ports.dismissed(target.dismissalKey)))

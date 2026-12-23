@@ -9904,13 +9904,18 @@ test('an admitted late reading retires expired feedback without changing termina
   assert.equal(retained.id, id);
   assert.equal(retained.agents.claude.phase, 'failed');
   assert.equal(expired.agents.claude.superseded, undefined);
+  // The timeout leaves the next action to the visible button.
+  const timedOut = usageBar(book.usages(), Date.now(), expired)!;
+  assert.equal(timedOut.groups[0].status, 'Usage reading failed. Usage reading timed out.');
+  assert.match(timedOut.refresh!.name, /Claude: Usage reading failed\. Usage reading timed out\./);
+  assert.doesNotMatch(timedOut.refresh!.name, /again|retry/i);
   const bar = usageBar(book.usages(), Date.now(), retained)!;
   assert.doesNotMatch(bar.name, /Claude: Usage reading failed/);
   assert.deepEqual(
     bar.groups.map((group) => group.agent),
     ['claude', 'codex'],
   );
-  assert.equal(bar.read, 'updated just now · press to read again');
+  assert.equal(bar.read, 'updated just now · refresh');
   assert.equal(bar.groups[0].status, '');
   assert.match(bar.groups[1].status, /could not start/);
   const retry = queue.begin(['claude', 'codex'])!;

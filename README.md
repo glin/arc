@@ -35,7 +35,7 @@ codex login
 
 The Claude hooks let Arc show full file diffs. Arc loads them automatically for Claude sessions it starts.
 
-For Claude sessions started outside Arc, run **Arc: Set up Claude hooks** from the Command Palette or install with `--hooks`:
+For Claude sessions started outside Arc, run **Arc: Set Up Claude Hooks** from the Command Palette or install with `--hooks`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/glin/arc/main/install.sh | bash -s -- --hooks

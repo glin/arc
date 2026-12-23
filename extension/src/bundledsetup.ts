@@ -41,7 +41,9 @@ async function setup(): Promise<void> {
   if (launch.problem) throw new Error(launch.problem);
   const target = pluginTarget(process.cwd(), claudeConfigHome(), launch, os.hostname());
   target.checkout = checkout;
-  console.log(await new ClaudePluginSetup(undefined, undefined, undefined, tools).install(target, signal));
+  console.log(
+    await new ClaudePluginSetup(undefined, undefined, undefined, tools, undefined, true).install(target, signal),
+  );
 }
 void setup().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));

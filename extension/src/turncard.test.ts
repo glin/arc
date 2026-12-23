@@ -640,12 +640,12 @@ test('cache expiry presentation keeps exact, lower-bound, and recording-limit fa
   assert.deepEqual(chip.detailList?.heading, { label: 'Cache expiry', value: '3 affected requests' });
   assert.deepEqual(
     chip.detailList?.entries.map((entry) => entry.label),
-    ['Cache lifetimes', 'Cost added', 'Longest qualifying gap', 'Excluded ambiguous events'],
+    ['Cache lifetimes', 'Cost added', 'Longest counted gap', 'Gaps not counted'],
   );
-  assert.match(chip.detail, /Longest qualifying gap: 1d 2h/);
-  assert.ok(chip.detail.includes('The record does not identify every cache-key change.'));
+  assert.match(chip.detail, /Longest counted gap: 1d 2h/);
+  assert.ok(chip.detail.includes('Codex does not record every change that can end cache reuse.'));
   // The Codex caveat explains the count, so it folds into the notes.
-  assert.deepEqual(chip.detailList?.notes, ['The record does not identify every cache-key change.']);
+  assert.deepEqual(chip.detailList?.notes, ['Codex does not record every change that can end cache reuse.']);
   assert.deepEqual(chip.detailList?.footer, []);
   const lower = sessionCacheExpiryStats({
     ...exact,
@@ -754,7 +754,7 @@ test('the session cost popover names compactions and cache expiries under Includ
   assert.equal(list.footer?.[0], 'Compaction costs are estimates. Claude Code records no usage for a compaction.');
   assert.ok(
     list.notes?.includes(
-      "A cache expiry's cost is what resending the context cost above a cache read of the same tokens.",
+      "A cache expiry's cost is the estimated extra cost of resending context, compared with reading the same tokens from cache.",
     ),
   );
   // Without the counts there is no group, and the estimate note keeps its count and dollars.
@@ -1741,7 +1741,7 @@ for (const scope of ['turn', 'session'] as const)
       assert.ok(chart.tabs[0].parts[1].rows.some((row) => row.share > 0));
       assert.equal(chart.split, undefined);
       assert.doesNotMatch(JSON.stringify(chart.sections), /of the total/);
-      assert.match(detail.footer!.join('\n'), /unlisted-model.*reliable list-price estimate unavailable/);
+      assert.match(detail.footer!.join('\n'), /unlisted-model.*no reliable list price for this usage/);
     }
     if (scope === 'turn') {
       for (const [childOverrides, explanation] of [
@@ -4192,7 +4192,7 @@ test('the files figure names the replaceAll, notebook and zero causes in their o
   assert.deepEqual(files.detailList?.footer, [
     '1 file was edited with replace_all, which does not say how many times it matched, so its line counts are unknown.',
     '2 files were notebooks edited with no record of what their cells held before, so their line counts are unknown.',
-    '1 file was edited with nothing a line count can see, so its line counts are unknown.',
+    '1 file was edited in a way Arc cannot count, so its line counts are unknown.',
   ]);
 });
 
@@ -7499,7 +7499,7 @@ test('the cost chip includes child transcripts and its hover breaks the total do
     'Audit the parser · Haiku 4.5: $1.00',
     '  Cached input reads: $0 (0% cached)',
     '  Uncached input: $1.00',
-    'Speed was not fully recorded.',
+    'Some usage does not record its speed setting.',
     'Estimated from published model rates. Your actual charge may differ.',
   ];
   assert.deepEqual(costDetail(t), expectedDetail);
@@ -7518,7 +7518,10 @@ test('the cost chip includes child transcripts and its hover breaks the total do
         lines: costLines('Cached input reads: $0 (0% cached)', 'Uncached input: $1.00'),
       },
     ],
-    notes: ['Speed was not fully recorded.', 'Estimated from published model rates. Your actual charge may differ.'],
+    notes: [
+      'Some usage does not record its speed setting.',
+      'Estimated from published model rates. Your actual charge may differ.',
+    ],
   });
   assert.equal(cost?.headDetail, true);
   assert.match(cost!.name!, /Audit the parser .* Haiku 4\.5: \$1\.00/);
@@ -9502,7 +9505,7 @@ test('the cost detail follows the shared usage category order', () => {
     '  Uncached input: <$0.01',
     '  1-hour cache writes: $0.40',
     '  5-minute cache writes: $0.05',
-    'Speed was not fully recorded.',
+    'Some usage does not record its speed setting.',
     CACHED_INPUT_READ_EXPLANATION,
     'Estimated from published model rates. Your actual charge may differ.',
   ]);
@@ -9840,7 +9843,7 @@ test('a card carries its status as a word, for the head row hover', () => {
 test('a compaction says why it ran, what it cost and how long it took', () => {
   const card = toCompactionCard(compaction(), NOW);
   assert.equal(card.kind, 'compaction');
-  assert.equal(card.headline, 'Compacted by hand. 629k of session became a 14k summary.');
+  assert.equal(card.headline, 'Compacted manually. 629k of context became a 14k summary.');
   assert.equal(card.key, 'sess:compact:' + compaction().at);
   assert.equal(card.duration, '2m');
   assert.equal(card.durationWord, CARD_ACTIONS.ranFor);
@@ -9864,24 +9867,24 @@ test('a compaction says why it ran, what it cost and how long it took', () => {
 test('a compaction card names a refusal trigger and any other recorded trigger', () => {
   assert.equal(
     toCompactionCard(compaction({ trigger: 'refusal' }), NOW).headline,
-    'Compacted after a refusal. 629k of session became a 14k summary.',
+    'Compacted after a refusal. 629k of context became a 14k summary.',
   );
   assert.equal(
     toCompactionCard(compaction({ trigger: 'scheduled' }), NOW).headline,
-    'Compacted (Scheduled). 629k of session became a 14k summary.',
+    'Compacted (Scheduled). 629k of context became a 14k summary.',
   );
   assert.equal(
     toCompactionCard(compaction({ trigger: '' }), NOW).headline,
-    'Compacted. 629k of session became a 14k summary.',
+    'Compacted. 629k of context became a 14k summary.',
   );
 });
 
 test('a compaction that ran because the context filled up says so', () => {
   const card = toCompactionCard(compaction({ trigger: 'auto' }), NOW);
-  assert.equal(card.headline, 'Compacted automatically. 629k of session became a 14k summary.');
+  assert.equal(card.headline, 'Compacted automatically. 629k of context became a 14k summary.');
   assert.equal(
     card.label,
-    'Compaction, 4 hours ago, ran in 2m. Compacted automatically. 629k of session became a 14k summary.',
+    'Compaction, 4 hours ago, ran in 2m. Compacted automatically. 629k of context became a 14k summary.',
   );
 });
 
@@ -9903,18 +9906,18 @@ test('a compaction with no figures recorded still reads as a sentence', () => {
 
 test('a compaction headline distinguishes which resulting context facts were recorded', () => {
   const sizeOnly = toCompactionCard(compaction({ contextBefore: 0, contextAfter: 14_172, summary: '' }), NOW);
-  assert.equal(sizeOnly.headline, 'Compacted by hand. The resulting context was 14k.');
+  assert.equal(sizeOnly.headline, 'Compacted manually. The resulting context was 14k.');
   assert.equal(sizeOnly.summary, '');
 
   const summaryOnly = toCompactionCard(compaction({ contextBefore: 0, contextAfter: 0 }), NOW);
-  assert.equal(summaryOnly.headline, 'Compacted by hand. The session was replaced by a summary of itself.');
+  assert.equal(summaryOnly.headline, 'Compacted manually. The context was replaced by a summary.');
   assert.equal(summaryOnly.summary, '# What carried over');
 
   const neither = toCompactionCard(compaction({ contextAfter: 0, summary: '' }), NOW);
-  assert.equal(neither.headline, 'Compacted by hand. 629k of session was compacted.');
+  assert.equal(neither.headline, 'Compacted manually. 629k of context was compacted.');
 
   const complete = toCompactionCard(compaction(), NOW);
-  assert.equal(complete.headline, 'Compacted by hand. 629k of session became a 14k summary.');
+  assert.equal(complete.headline, 'Compacted manually. 629k of context became a 14k summary.');
 });
 
 test('cost is omitted for a model the price table does not know', () => {
@@ -11055,7 +11058,7 @@ test('a head row is announced by everything it shows, since its glyph says nothi
   const bare = toCard(turn({ model: null, summary: 'Done.' }), false, NOW);
   // Every turn card name includes its agent even when the model is absent.
   assert.equal(bare.label, 'Turn, finished, 5 hours ago, ran in 12m, started 2:32 PM, Claude. Done.');
-  assert.match(toCompactionCard(compaction(), NOW).label, /^Compaction, 4 hours ago, ran in 2m\. Compacted by hand\./);
+  assert.match(toCompactionCard(compaction(), NOW).label, /^Compaction, 4 hours ago, ran in 2m\. Compacted manually\./);
 });
 
 test('the duration phrase matches the turn status', () => {
@@ -11304,7 +11307,7 @@ test('indexed lifetime cost prices Auto Review and names every remaining unprice
   assert.match(chips[0].detail, /Codex Auto Review: <\$0\.01/);
   assert.match(
     chips[0].detail,
-    /Codex · unlisted-model-v7 · private-gateway: cost unavailable\n  Reliable list-price estimate unavailable\./,
+    /Codex · unlisted-model-v7 · private-gateway: cost unavailable\n  No reliable list price for this usage\./,
   );
   assert.equal(
     chips[0].detailList?.entries.filter((entry) => entry.label === 'Codex Auto Review').length,
@@ -11316,7 +11319,7 @@ test('indexed lifetime cost prices Auto Review and names every remaining unprice
   assert.match(chips[0].detail, /Estimated from published model rates\. Your actual charge may differ\./);
   assert.equal(
     chips[0].partialDetail,
-    'Cost unavailable for Codex · unlisted-model-v7 · private-gateway: reliable list-price estimate unavailable. Some usage could not be priced, so the estimated total may be low.',
+    'Cost unavailable for Codex · unlisted-model-v7 · private-gateway: no reliable list price for this usage. Some usage could not be priced, so the estimated total may be low.',
   );
   assert.deepEqual(chips[0].detailList?.heading, { label: 'Estimated total', value: '$1.00+' });
   assert.deepEqual(
@@ -11862,7 +11865,7 @@ test('lifetime cost retains raw dated identities when their reading names match'
   ])[0];
   assert.equal(
     unpriced.partialDetail,
-    'Cost unavailable for Claude · unlisted-model: reliable list-price estimate unavailable. Cost is also unavailable for 1 more. Some usage could not be priced, so the estimated total may be low.',
+    'Cost unavailable for Claude · unlisted-model: no reliable list price for this usage. Cost is also unavailable for 1 more. Some usage could not be priced, so the estimated total may be low.',
   );
 });
 
@@ -11894,7 +11897,7 @@ test('Codex Auto Review keeps a recorded third-party provider visible', () => {
   ])[0].detail;
   assert.match(
     detail,
-    /Cost unavailable for Codex Auto Review · private-gateway: reliable list-price estimate unavailable\./,
+    /Cost unavailable for Codex Auto Review · private-gateway: no reliable list price for this usage\./,
   );
   assert.doesNotMatch(detail, /OpenAI Codex rate card/);
 });
@@ -12000,7 +12003,7 @@ test('indexed lifetime cost leaves an unfamiliar single identity exact and omits
   const mixed = sessionCostStats([priced, unknown]);
   assert.match(
     mixed[0].detail,
-    /Cost unavailable for unlisted-model-v7 · private-gateway: reliable list-price estimate unavailable\./,
+    /Cost unavailable for unlisted-model-v7 · private-gateway: no reliable list price for this usage\./,
   );
   assert.match(mixed[0].detail, /Some usage could not be priced, so the estimated total may be low\./);
   assert.deepEqual(sessionCostStats([unknown]), []);
@@ -12176,10 +12179,7 @@ test('indexed lifetime cost does not call an indeterminate published tier an abs
     usage: { requests: 2, input: 300_000, cacheWrite1h: 0, cacheWrite5m: 0, cacheRead: 0, output: 1, thinking: 0 },
   };
   const detail = sessionCostStats([priced, indeterminateTier])[0].detail;
-  assert.match(
-    detail,
-    /Cost unavailable for GPT-5\.6-Sol · Amazon Bedrock: reliable list-price estimate unavailable\./,
-  );
+  assert.match(detail, /Cost unavailable for GPT-5\.6-Sol · Amazon Bedrock: no reliable list price for this usage\./);
   assert.match(detail, /Some usage could not be priced, so the estimated total may be low/);
   const runtime = { ...indeterminateTier, provider: 'amazon-bedrock-runtime' };
   assert.match(
@@ -12201,8 +12201,8 @@ test('indexed lifetime cost keeps structured identities distinct before display'
     { model: 'west / model', provider: 'acme', contextWindow: null, usage },
     { model: 'model', provider: 'acme / west', contextWindow: null, usage },
   ])[0].detail;
-  assert.match(detail, /Cost unavailable for west \/ model · acme: reliable list-price estimate unavailable\./);
-  assert.match(detail, /Cost unavailable for model · acme \/ west: reliable list-price estimate unavailable\./);
+  assert.match(detail, /Cost unavailable for west \/ model · acme: no reliable list price for this usage\./);
+  assert.match(detail, /Cost unavailable for model · acme \/ west: no reliable list price for this usage\./);
 });
 
 test('indexed lifetime cost distinguishes a missing model from a recorded unknown model', () => {
@@ -12220,16 +12220,13 @@ test('indexed lifetime cost distinguishes a missing model from a recorded unknow
     { model: null, provider: 'x', contextWindow: null, usage },
     { model: 'unknown', provider: 'x', contextWindow: null, usage },
   ])[0].detail;
+  assert.match(detail, /Cost unavailable for Model and provider not recorded: no reliable list price for this usage\./);
   assert.match(
     detail,
-    /Cost unavailable for Model and provider not recorded: reliable list-price estimate unavailable\./,
+    /Cost unavailable for unlisted-without-provider · provider not recorded: no reliable list price for this usage\./,
   );
-  assert.match(
-    detail,
-    /Cost unavailable for unlisted-without-provider · provider not recorded: reliable list-price estimate unavailable\./,
-  );
-  assert.match(detail, /Cost unavailable for model not recorded · x: reliable list-price estimate unavailable\./);
-  assert.match(detail, /Cost unavailable for unknown · x: reliable list-price estimate unavailable\./);
+  assert.match(detail, /Cost unavailable for model not recorded · x: no reliable list price for this usage\./);
+  assert.match(detail, /Cost unavailable for unknown · x: no reliable list price for this usage\./);
 });
 
 test('indexed lifetime cost keeps an exact fully-priced total unchanged', () => {
@@ -15436,7 +15433,7 @@ test('own speed uncertainty includes children and excludes other usage scopes', 
   const subject = turn({ agent: 'codex', model, provider: 'openai', usage: known.usage, usageParts: [known] });
   const notes = (costs: DispatchedTurnCost[] = []) =>
     costFigure(toCard(subject, false, NOW, [], null, false, new Set(), costs)).detailList!.notes!.includes(
-      'Speed was not fully recorded.',
+      'Some usage does not record its speed setting.',
     );
   assert.equal(notes(), false);
   subject.usage = { ...known.usage, requests: 2, input: 200 };
