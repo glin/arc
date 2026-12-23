@@ -98,7 +98,7 @@ Actions use existing regional button markup and styles. Links serve navigation. 
    too. A hand-drawn region shows the panel as it was when the author last looked. The shots
    driver marks every card read before it captures, so drop `is-read` from a copied card head.
 5. **Draw at the panel's real widths.** The rail's default and minimum are
-   `RAIL_WIDTH_DEFAULT` and `RAIL_WIDTH_MIN` in `extension/src/turnrail.ts`. The panel
+   `RAIL_WIDTH_DEFAULT` and `RAIL_WIDTH_MIN` in `extension/src/view/rail.ts`. The panel
    widths worth drawing are the ones the `SHOTS` array uses. Draw the narrow state. That is
    where a label wraps.
    Below `RAIL_MIN_WIDTH` the panel draws no rail at all. It replaces the column with a
@@ -186,6 +186,8 @@ generators, or design approaches. A single mockup does not need a comparison she
   builder first, and cite the file and line in the board text or the spec.
 - A before is the real page, never a drawing. Put before and after side by side when
   replacing something.
+- Take each new icon from a source that [UI design](../../../docs/ui-design.md#choose-the-pattern-by-its-job)
+  allows, and name that source in the build spec.
 - Never a picture from an image model. It cannot use the stylesheet, so every one of them
   is redrawn.
 - A popover in a mockup is `class="pop flow"` so it sits in the page flow, or
