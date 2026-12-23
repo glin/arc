@@ -101,6 +101,8 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `commitrepositories.ts` | Retains verified commit occurrences, validates their original sources and physical repositories, and supplies repository identity after worktree removal | no |
 | `sessioncoverage.ts` | Binds physical enumeration and admitted membership evidence to scope and revision, and decides source presence | no |
 | `repositoryscope.ts` | Refreshes discovery roots and registered checkout identities, classifies starting worktrees, and checks explicit launch folder destinations | no |
+| `sessionscope.ts` | Decides which working directories belong to a window's scope roots, and keeps each answer while the roots stand | no |
+| `outsidespend.ts` | Holds the sessions with saved spend that belong to another repository inside the window's folders, and leaves their records out of Project cost | no |
 | `parserstate.ts` | Clones resumable parser state without losing hidden associations, counts live retained payload, captures and restores hidden activity fields for checkpoints and worker transport, and supplies shared scan budgets | no |
 | `history.ts` | Exact-revision history cursors, semantic pages, transactional forward checkpoints, and opt-in metadata recovery slices with live source reduction and resumable payload accounting | no |
 | `exportlimits.ts` | Admission limits and typed failures for explicit saved-session captures | no |
@@ -140,7 +142,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `sessionreads.ts` | Paged programmatic session listings with signed cursors, independent transcript and live question reads, bounded exact source identity mappings, and the exact source stamps that a walk compares | no |
 | `sessionwrites.ts` | Session-write schema with scoped launch folders and read-only options, activation-bound request retention, archive refusal decisions, guarded message and named question delivery, guarded session opening, follow-up ownership, admission, and panel wiring | no |
 | `dispatchreceipts.ts` | Launch-private receipts, immutable report events, authoritative file identity checks, and read-only receipt relationship scans and root listings. The receipt root directory revision that a settled discovery holds for later walks, shared verification checkpoints, and bounded cache pruning. Retained claims, durable consumption dispositions, standalone capture checkpoints, and log alias publication | no |
-| `repositorykey.ts` | Resolves the repository key root and the comparison forms of a working folder, and decides whether a launch relates to a window's repository scope | no |
+| `repositorykey.ts` | Reads `.git` markers, resolves the repository key root and the comparison forms of a working folder, and decides whether a launch relates to a window's repository scope | no |
 | `hostedpanel.ts` | Publication of the hosted agent children of a window to its panel, and the stop of each busy child that closes with the window | no |
 | `dispatchhost.ts` | Exact hosted submission observation, native ending and saved-response agreement, and finite lifecycle waits | no |
 | `terminalownership.ts` | Bounded process ancestry, current terminal membership comparison, and independent process identity checks | no |

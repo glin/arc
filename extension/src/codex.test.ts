@@ -15858,6 +15858,57 @@ test('registered worktree roots admit sibling sessions and retain their cwd', ()
   );
 });
 
+// Codex sessions follow the folder rule of Claude sessions: a repository below the open folder keeps its own sessions.
+describe('Codex sessions of repositories below an open folder', { tags: ['subprocess'] }, () => {
+  const home = tempDir('home-');
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], {
+      encoding: 'utf8',
+    });
+  const repository = (dir: string) => {
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-q');
+    fs.writeFileSync(path.join(dir, 'file'), dir);
+    git(dir, 'add', 'file');
+    git(dir, 'commit', '-qm', 'Base');
+  };
+  const project = path.join(home, 'project');
+  const worktree = path.join(project, '.claude', 'worktrees', 'topic');
+  const sessions = [
+    [UUID_A, home],
+    [UUID_B, path.join(home, 'notes')],
+    [UUID_C, path.join(home, 'other')],
+    [UUID_D, project],
+    [UUID_E, path.join(project, 'sub')],
+    [UUID_F, path.join(project, 'vendored')],
+    [UUID_G, worktree],
+  ] as const;
+  let root: string;
+  beforeAll(() => {
+    fs.mkdirSync(path.join(home, 'notes'));
+    repository(path.join(home, 'other'));
+    repository(project);
+    fs.mkdirSync(path.join(project, 'sub'));
+    repository(path.join(project, 'vendored'));
+    git(project, 'worktree', 'add', '-q', '-b', 'topic', worktree);
+    root = sessionsRoot(
+      sessions.map(([id, cwd]) => ({ day: '2026/08/25', name: ROLLOUT(id), records: [meta({ id, cwd })] })),
+    );
+  });
+  const listed = (folders: string[]) =>
+    codexSessionFiles(root, folders)
+      .sessions.map((session) => session.sessionId)
+      .sort();
+
+  test('an open folder outside any repository lists its plain subfolders and no repository below it', () => {
+    assert.deepEqual(listed([home]), [UUID_A, UUID_B].sort());
+  });
+
+  test('an open repository lists its subfolders and its worktrees and no repository inside it', () => {
+    assert.deepEqual(listed([project]), [UUID_D, UUID_E, UUID_G].sort());
+  });
+});
+
 // The rollout walk admits year/month/day folders and one shard below them. It stops before a second shard level.
 
 test('a rollout is found one directory deeper than Codex files them, and no deeper', () => {

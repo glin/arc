@@ -1634,6 +1634,18 @@ export function restoreSavedSpend(ledger: unknown, json: string): void {
         if (record(item) && holdsBareBedrockBasis(JSON.stringify(item))) item.parserGeneration = 0;
 }
 
+// The folders of the sessions that Project cost leaves out. They only narrow a figure, and the host finds most of them again
+// from its openings, so a malformed list loads as empty and rejects no record.
+function outsideFoldersOf(value: unknown): Map<string, string> {
+  const valid =
+    Array.isArray(value) &&
+    value.every(
+      (entry): entry is [string, string] =>
+        Array.isArray(entry) && entry.length === 2 && entry.every((part) => typeof part === 'string' && part !== ''),
+    );
+  return new Map(valid ? value : []);
+}
+
 export function parseSpendLedger(
   value: unknown,
   workspace: string,
@@ -1698,5 +1710,5 @@ export function parseSpendLedger(
       }
     }
   }
-  return { workspace, parserGeneration, files, completeFiles };
+  return { workspace, parserGeneration, files, completeFiles, outsideFolders: outsideFoldersOf(value.outsideFolders) };
 }

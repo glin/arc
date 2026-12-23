@@ -143,6 +143,7 @@ import {
 } from './parserstate';
 import { ARC_IDENTITY } from './identity';
 import { codexHome } from './agentpaths';
+import { sessionScopeMatcher } from './sessionscope';
 import { isReaderCompactionTraceId } from './codexcompactiontrace';
 import { parseQuestionReply, type QuestionReply } from './codexreply';
 import { isCompressedRollout, isCompressedRolloutName } from './compressedrollouts';
@@ -1379,6 +1380,7 @@ export function codexSessionFiles(
     ? { status: 'incomplete', files: walked, uncertain: [root] }
     : enumerateRolloutFiles(root),
   openingGap?: (file: string) => CodexOpeningGap | null,
+  inScope: (cwd: string) => boolean = sessionScopeMatcher(folders),
 ): CodexListing {
   if (!metaOf) ({ metaOf, openingGap } = uncachedListingOpenings());
   const gapOf = openingGap ?? (() => 'refused' as const);
@@ -1391,23 +1393,12 @@ export function codexSessionFiles(
   const out: SessionFile[] = [];
   const sources: { file: string }[] = [];
   const subagents: CodexSubagentFile[] = [];
-  // Most rollouts share a few working directories, so each distinct cwd is matched once.
-  const inFolders = folderMatcher(folders);
-  const memberCwds = new Map<string, boolean>();
-  const cwdInFolders = (cwd: string): boolean => {
-    let member = memberCwds.get(cwd);
-    if (member === undefined) {
-      member = inFolders(cwd);
-      memberCwds.set(cwd, member);
-    }
-    return member;
-  };
   for (const file of walked) {
     if (isCompressedRollout(file)) continue;
     let stat: RolloutStat | null | undefined;
     const currentStat = () => (stat === undefined ? (stat = statOf(file)) : stat);
     // Check cached opening metadata before requesting a stat. Other workspaces need no stat read here.
-    const meta = metaOf(file, currentStat, cwdInFolders);
+    const meta = metaOf(file, currentStat, inScope);
     // No readable opening record means no cwd, and the path holds none either, so there is
     // nothing that puts the session in this workspace.
     if (!meta?.cwd) {
@@ -1418,7 +1409,7 @@ export function codexSessionFiles(
       }
       continue;
     }
-    if (!cwdInFolders(meta.cwd)) {
+    if (!inScope(meta.cwd)) {
       continue;
     }
     sources.push({ file });
@@ -1447,7 +1438,7 @@ export function codexSessionFiles(
       admission = 'incomplete';
       admissionGaps.stat = (admissionGaps.stat ?? 0) + 1;
     }
-    if (!stat || !codexRowAdmitted(meta, stat, cwdInFolders)) {
+    if (!stat || !codexRowAdmitted(meta, stat, inScope)) {
       continue;
     }
     const named = ROLLOUT_NAME.exec(path.basename(file));

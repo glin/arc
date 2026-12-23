@@ -25,6 +25,7 @@ import {
 } from '../../extension/src/sessionreads.ts';
 import {
   createClaudeSessionReducer,
+  folderMatcher,
   responseAnswerIndex,
   revisionOf,
   type Turn,
@@ -50,6 +51,8 @@ function responsesOf(turn: Turn): string[] {
 export async function readUnread(snapshot: SessionUnreadSnapshot) {
   const { source, roots } = snapshot;
   const { file, sessionId } = source;
+  // The window admitted this session. The command checks that its recorded folder still lies in the window's roots.
+  const inFolders = folderMatcher(roots);
   const compressed = source.agent === 'codex' && isCompressedRollout(file);
   const handle = await open(file, 'r').catch((error: NodeJS.ErrnoException) => {
     throw new Error(`Cannot open the session file (${error.code ?? 'read failed'}). Check file access and retry.`);
@@ -86,14 +89,14 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
             const opening = openingRecordOf(line);
             if (!opening) throw new Error('The session opening is unavailable. Retry the command.');
             if (compressed) opening.sessionId ??= COMPRESSED_ROLLOUT_NAME.exec(file)?.[1] ?? null;
-            const error = sessionReadOpeningError(source, opening, roots);
+            const error = sessionReadOpeningError(source, opening, inFolders);
             if (error) throw new Error(error);
             reducer = createCodexSessionReducer(sessionId, options, opening);
             qualified = true;
           } else {
             const opening = claudeSessionReadOpening(line, source);
             if (opening) {
-              const error = sessionReadOpeningError(source, opening, roots);
+              const error = sessionReadOpeningError(source, opening, inFolders);
               if (error) throw new Error(error);
               qualified = true;
             }

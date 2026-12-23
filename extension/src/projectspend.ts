@@ -339,6 +339,8 @@ export interface SpendLedger {
   // Last complete records supply display figures while partial rescans advance in files.
   // Filtering files by complete loses the previous complete record during a rescan.
   completeFiles: SpendFileIndex[];
+  // The recorded folder of each session that Project cost leaves out, by the canonical path of its transcript.
+  outsideFolders: ReadonlyMap<string, string>;
 }
 
 // Cache session figures by their source lists, record identities, and pending ownership.
@@ -2955,12 +2957,17 @@ function unreadSpendFile(file: string): boolean {
 }
 
 // The transcript that holds a Claude subagent transcript in its session folder.
-function subagentOwner(file: string): string | undefined {
+export function subagentOwner(file: string): string | undefined {
   const folder = /^(.*?)[\\/]subagents[\\/]/.exec(file)?.[1];
   return folder === undefined ? undefined : `${folder}.jsonl`;
 }
 
-export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now = Date.now()): PruneSpendFilesResult {
+// `excluded` names the records that Project cost leaves out. Such a record leaves with its last daily figure.
+export function pruneSpendFilesWithResult(
+  files: readonly SpendFileIndex[],
+  now = Date.now(),
+  excluded?: (file: string) => boolean,
+): PruneSpendFilesResult {
   const cutoff = projectSpendWindows(now)[2].startDate;
   const cutoffHour = spendHourStart(now - DAY_MILLISECONDS);
   let pruned = false;
@@ -2994,9 +3001,9 @@ export function pruneSpendFilesWithResult(files: readonly SpendFileIndex[], now 
   // An unfinished record holds only the buckets it has read again, and the display list can hold its complete copy.
   // It stays until every date that the copy can hold has left the calendar windows.
   const counts = (record: SpendFileIndex) =>
-    !record.missingAt ||
     record.buckets.length > 0 ||
-    (record.complete === false && localDate(record.missingAt) >= cutoff);
+    (!record.missingAt && !excluded?.(record.file)) ||
+    (record.complete === false && localDate(record.missingAt ?? record.mtimeMs) >= cutoff);
   // A saved supplement counts only beside the records of all its sources. A later derivation reads the records of the
   // deleted subagents of a transcript with recorded totals.
   const named = new Set<string>();
@@ -3089,6 +3096,7 @@ export function loadSpendLedger(
       parserGeneration: PROJECT_SPEND_LEDGER_GENERATION,
       files: [],
       completeFiles: [],
+      outsideFolders: new Map(),
     };
   }
 }
@@ -3106,12 +3114,15 @@ export interface SpendLedgerSnapshot {
   readonly present: readonly SpendFileIndex[];
   readonly shown: readonly SpendFileIndex[];
   readonly held: WeakSet<object>;
+  // The recorded folder of each session that Project cost leaves out. The figure and not the ledger leaves its records out.
+  readonly outside: ReadonlyMap<string, string>;
 }
 
 export function snapshotSpendLedger(
   files: readonly SpendFileIndex[],
   completeFiles: readonly SpendFileIndex[] = files.filter((record) => record.complete !== false),
   hold = false,
+  outside: ReadonlyMap<string, string> = new Map(),
 ): SpendLedgerSnapshot {
   // Array.from exposes sparse entries so filtering drops holes and unusable records before serialization.
   const present = Array.from(files).filter(usableSpendRecord);
@@ -3120,7 +3131,7 @@ export function snapshotSpendLedger(
   if (hold)
     for (const records of [present, shown])
       for (const record of records) if (record.costStateProgress) held.add(record.costStateProgress);
-  return { present, shown, held };
+  return { present, shown, held, outside };
 }
 
 // The refusal of a ledger save whose lists give two records of one list the same normalized path. The loader rejects
@@ -3210,7 +3221,14 @@ export function* spendLedgerPieces(
       storedSpendText(checkpoint(present[found])) === text;
     yield separator + (same ? String(found) : text);
   }
-  yield ']}';
+  yield ']';
+  // The list has no part in the records, so a build that does not know it still loads them.
+  let first = true;
+  for (const entry of snapshot.outside) {
+    yield (first ? ',"outsideFolders":[' : ',') + JSON.stringify(entry);
+    first = false;
+  }
+  yield first ? '}' : ']}';
 }
 
 // Saves the ledger in one synchronous call and returns the number of bytes written. A `meter` keeps the bytes of the
@@ -3221,8 +3239,9 @@ export function saveSpendLedger(
   files: readonly SpendFileIndex[],
   completeFiles: readonly SpendFileIndex[] = files.filter((record) => record.complete !== false),
   meter?: StreamedWriteMeter,
+  outside?: ReadonlyMap<string, string>,
 ): number {
-  const snapshot = snapshotSpendLedger(files, completeFiles);
+  const snapshot = snapshotSpendLedger(files, completeFiles, false, outside);
   // The save streams one record text at a time, because the whole ledger can exceed 100 MB.
   return writeFileStreamAtomically(
     spendLedgerFile(storageDirectory, workspace),

@@ -1800,15 +1800,19 @@ test('response session targets require a unique scoped accepted identity without
   const inside = (cwd: string) => cwd === 'project';
   const source = { sessionId: 'saved-id', agent: 'claude', cwd: 'project' };
   const other = { ...source, agent: 'codex' };
-  assert.equal(resolveResponseSession('saved-id', [source], [source], inside).kind, 'resolved');
-  assert.equal(resolveResponseSession('saved-id', [source], [other], inside).kind, 'ambiguous');
-  assert.equal(resolveResponseSession('saved-id', null, [source], inside).kind, 'resolved');
-  assert.equal(resolveResponseSession('saved-id', null, [], inside).kind, 'loading');
-  assert.equal(resolveResponseSession('saved-id', [], [{ ...source, cwd: 'elsewhere' }], inside).kind, 'missing');
-  assert.equal(resolveResponseSession('saved-id', [], [{ ...source, cwd: null }], inside).kind, 'missing');
-  assert.equal(resolveResponseSession('short', [source], [], inside).kind, 'missing');
+  assert.equal(resolveResponseSession('saved-id', [source], [source], inside, inside).kind, 'resolved');
+  assert.equal(resolveResponseSession('saved-id', [source], [other], inside, inside).kind, 'ambiguous');
+  assert.equal(resolveResponseSession('saved-id', null, [source], inside, inside).kind, 'resolved');
+  assert.equal(resolveResponseSession('saved-id', null, [], inside, inside).kind, 'loading');
   assert.equal(
-    resolveResponseSession('draft:provisional', [{ ...source, sessionId: 'draft:provisional' }], [], inside).kind,
+    resolveResponseSession('saved-id', [], [{ ...source, cwd: 'elsewhere' }], inside, inside).kind,
+    'missing',
+  );
+  assert.equal(resolveResponseSession('saved-id', [], [{ ...source, cwd: null }], inside, inside).kind, 'missing');
+  assert.equal(resolveResponseSession('short', [source], [], inside, inside).kind, 'missing');
+  assert.equal(
+    resolveResponseSession('draft:provisional', [{ ...source, sessionId: 'draft:provisional' }], [], inside, inside)
+      .kind,
     'missing',
   );
   assert.equal(pendingResponseSessionAdmitted(source, [other]), false);
@@ -3793,11 +3797,14 @@ import { emptyTrail, prunePlaces, stepBack, stepForward, trailPlace, visitPlace 
 import {
   aggregateUsageEvents,
   saveSpendLedger,
+  spendLedgerFile,
   normalizeSpendFile,
   normalizeWorkspace,
   NewSessionSpendSources,
   SessionSpendSourceIndex,
   SessionFiguresCache,
+  SpendCoverage,
+  PROJECT_SPEND_PARSER_GENERATIONS,
 } from './projectspend.ts';
 import type { PanelProvider as PanelProviderType } from './panelhost.ts';
 import type { WindowState } from './sessionrequests.ts';
@@ -14239,12 +14246,12 @@ test('both agents reach one list, and each session is read and named by its own 
   );
   sourceMatch(
     merge,
-    /enumerateSessionFilesFor\(projectsRoot\(\), roots, this\.claudeOpeningReader\(inRoots, openings, time\), workspaceFolders, time\)/,
+    /enumerateSessionFilesFor\(projectsRoot\(\), roots, this\.claudeOpeningReader\(inRoots, openings, time\), workspaceFolders, time, inRoots\)/,
     'Claude discovery either omits worktree roots or trusts a missing cwd outside the open folder',
   );
   sourceMatch(
     merge,
-    /enumerateSessionFilesForSteps\(projectsRoot\(\), roots, this\.claudeOpeningReader\(folderMatcher\(roots\), openings, time\), workspaceFolders, time\);/,
+    /const inScope = this\.sessionScope\(roots\);[\s\S]*enumerateSessionFilesForSteps\(projectsRoot\(\), roots, this\.claudeOpeningReader\(inScope, openings, time\), workspaceFolders, time, inScope\);/,
     'a walk either omits worktree roots or trusts a missing cwd outside the open folder',
   );
   sourceMatch(
@@ -23412,10 +23419,7 @@ test('a fresh session stays selected until its disk record is discoverable', () 
 
   const refreshAt = panelHostSource.indexOf('async refresh(');
   const refresh = panelHostSource.slice(refreshAt, panelHostSource.indexOf('private glanceAt(', refreshAt));
-  const clearAt = layoutIndexOf(
-    refresh,
-    "if (this.authoritativeCatalogScope === JSON.stringify(this.repositoryScopeRoots) && this.membershipOf(session, this.awaitingSessionRecords[session].agent) === 'present' && pendingResponseSessionAdmitted(this.awaitingSessionRecords[session], this.authoritativeCatalog ?? [])) { delete this.awaitingSessionRecords[session]; }",
-  );
+  const clearAt = refresh.indexOf('const startedRowDropped = this.settleStartedSessions(');
   const pendingAt = refresh.indexOf('const scopedPendingRecords =');
   const selectAt = refresh.indexOf('this.showing = pickShowing(');
   assert.ok(
@@ -47035,6 +47039,543 @@ test.each(['named', 'filename-free'] as const)(
   },
 );
 
+// The rollout of a Codex session that recorded `cwd`, under the folder that `coverageEnumerationFixture` lists.
+function writeCodexRecord(codex: string, session: string, cwd: string): string {
+  const day = path.join(codex, '2026', '08', '25');
+  fs.mkdirSync(day, { recursive: true });
+  const file = path.join(day, `rollout-2026-08-25T12-00-00-${session}.jsonl`);
+  const timestamp = '2026-08-25T12:00:00.000Z';
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ timestamp, type: 'session_meta', payload: { id: session, timestamp, cwd, source: 'cli' } }) + '\n',
+  );
+  return file;
+}
+
+test('a window lists no session of a repository inside its folder, and an incomplete refresh restores none', async () => {
+  const { provider, workspace, projects, codex } = await coverageEnumerationFixture();
+  const notes = path.join(workspace, 'notes');
+  const other = path.join(workspace, 'other');
+  fs.mkdirSync(notes);
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const listed = { claude: 'notes-claude', codex: '01a032c9-0001-7000-8000-000000000001' };
+  const excluded = { claude: 'other-claude', codex: '01a032c9-0002-7000-8000-000000000002' };
+  const rows: any[] = [];
+  for (const [ids, cwd] of [
+    [listed, notes],
+    [excluded, other],
+  ] as const) {
+    const directory = path.join(projects, renameTranscripts.projectSlug(cwd));
+    fs.mkdirSync(directory);
+    const file = path.join(directory, `${ids.claude}.jsonl`);
+    fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd }) + '\n');
+    for (const [agent, name] of [
+      ['claude', file],
+      ['codex', writeCodexRecord(codex, ids.codex, cwd)],
+    ] as const)
+      rows.push({ agent, sessionId: ids[agent], file: name, cwd, ...revisionOf(fs.statSync(name, { bigint: true })) });
+  }
+  const scope = JSON.stringify(provider.repositoryScopeRoots);
+  const ids = (sources: any[]) => sources.map((source) => source.sessionId).sort();
+  const published = provider.acceptSessionCoverage(provider.allSessions(), scope);
+  assert.deepEqual(ids(published), Object.values(listed).sort());
+  // The accepted catalog of an earlier refresh still names every row, and each transcript still exists.
+  provider.authoritativeCatalogScope = scope;
+  provider.authoritativeCatalog = rows;
+  provider.enumeratedAdmissionComplete = false;
+  assert.deepEqual(ids(provider.acceptSessionCoverage([], scope)), Object.values(listed).sort());
+});
+
+// A saved ledger with sessions of the open folder and of a repository inside it, and a provider that loads and walks it. The
+// dollars are powers of two, so a total names the records in it.
+async function outsideSpendFixture() {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: new Date(2026, 9, 21, 12) });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { provider, workspace, projects, codex, root } = await coverageEnumerationFixture();
+  const other = path.join(workspace, 'other');
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const claudeFile = (cwd: string, ...name: string[]) =>
+    path.join(projects, renameTranscripts.projectSlug(cwd), ...name);
+  const write = (file: string, cwd: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd }) + '\n');
+    return file;
+  };
+  const parent = write(claudeFile(workspace, 'parent.jsonl'), workspace);
+  // This subagent worked in the other repository, and its transcript lies in the folder of its parent.
+  const native = write(claudeFile(workspace, 'parent', 'subagents', 'agent-native.jsonl'), other);
+  // The folder of a removed worktree beside the open folder belongs to no scope root.
+  const removedWorktree = write(claudeFile(`${workspace}-topic`, 'topic.jsonl'), `${workspace}-topic`);
+  // No recorded folder is known for this session, because its transcript went before any window read it.
+  const unknown = claudeFile(other, 'unknown.jsonl');
+  const far = write(claudeFile(other, 'far.jsonl'), other);
+  const farNative = write(claudeFile(other, 'far', 'subagents', 'agent-far.jsonl'), other);
+  const farCodex = writeCodexRecord(codex, '01a032c9-0002-7000-8000-000000000002', other);
+  const files = [parent, native, removedWorktree, unknown, far, farNative, farCodex];
+  const now = Date.now();
+  const usage = (reportedCost: number, linkedSessionId?: string): any => ({
+    timestamp: now,
+    agent: 'Claude',
+    provider: 'anthropic',
+    model: 'claude-opus-5',
+    contextWindow: null,
+    billingClass: 'metered',
+    inferenceClass: null,
+    serviceTier: null,
+    reportedCost,
+    reportedCostBasis: 'list',
+    requestKey: null,
+    usage: { input: 1, output: 0, thinking: 0, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0 },
+    ...(linkedSessionId ? { linkedSessionId, linkedInvocationId: `print:${linkedSessionId}` } : {}),
+  });
+  const record = (file: string, dollars: number): any => {
+    // The parent holds the print result of the session `far`, which counts only while the direct record of `far` does not.
+    const buckets = aggregateUsageEvents(file === parent ? [usage(dollars), usage(0.25, 'far')] : [usage(dollars)]);
+    return {
+      file: normalizeSpendFile(file),
+      workspace: normalizeWorkspace(workspace),
+      size: 10,
+      mtimeMs: now,
+      // An unfinished line marks each figure that counts the record as a lower bound.
+      ...(file === farCodex ? { offset: 9, trailing: '{' } : { offset: 10, trailing: '' }),
+      buckets,
+      lifetimeBuckets: buckets,
+      indexedAt: now,
+      parserKind: 'claude',
+      parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.claude,
+    };
+  };
+  const storage = path.join(root, 'storage');
+  saveSpendLedger(
+    storage,
+    workspace,
+    files.map((file, at) => record(file, 2 ** at)),
+  );
+  const posts: any[] = [];
+  Object.assign(provider, {
+    subagentDirectories: {
+      files: (directory: string) =>
+        fs.existsSync(directory) ? fs.readdirSync(directory).map((name) => path.join(directory, name)) : [],
+      sweep() {},
+    },
+    projectSpendStorageDir: storage,
+    projectSpendRevision: 0,
+    projectSpendEpoch: 0,
+    projectSpendOffers: new Set(),
+    projectSpendQueue: [],
+    projectSpendQueued: new Set(),
+    projectSpendFiles: [],
+    projectSpendVisibleFiles: [],
+    projectSpendSaveScheduler: { pending: false, offer() {}, flush: () => false },
+    performanceCounters: { recordLedgerSave() {}, recordWork() {} },
+    compressedFactsRevision: 0,
+    compressedSpendPicks: new WeakMap(),
+    sessionSpendSources: [],
+    newSessionSpendSources: new NewSessionSpendSources(),
+    claudeSpendSources: [],
+    codexSpendSources: [],
+    codexSubagents: [],
+    hostSessions: new Map(),
+    cache: new Map(),
+    history: new Map(),
+    spendChecks: new SpendCoverage(),
+    post: async (message: any) => void posts.push(message),
+  });
+  for (const name of [
+    'scheduleProjectSpendIndex',
+    'resumeCompressedAdoptions',
+    'postRailIfSpendPendingMoved',
+    'postDispatchedCostsIfMoved',
+    'pruneDerivedTitles',
+    'evictOverBudget',
+    'refreshFrom',
+  ])
+    provider[name] = () => {};
+  const walk = () => {
+    const scope = JSON.stringify(provider.repositoryScopeRoots);
+    const all = provider.acceptSessionCoverage(provider.allSessions(), scope);
+    Object.assign(provider, { authoritativeCatalog: all, authoritativeCatalogScope: scope });
+    provider.claudeSpendSources = provider.enumeratedSpendSources.claude;
+    provider.updateProjectSpendIntegrity([]);
+    provider.evictCache(all, all);
+  };
+  const load = () => {
+    provider.ensureProjectSpendWorkspace();
+    provider.hydrateProjectSpend(workspace, provider.refreshGeneration, null);
+  };
+  // The seven-day figure that the panel shows once the build that the change started ends.
+  const figure = () => {
+    while (provider.projectSpendBuild || provider.projectSpendRebuild) vi.advanceTimersToNextTimer();
+    const { dollars, display } = provider.projectSpendPayload().windows[1];
+    return [dollars, display];
+  };
+  // Saves the ledger, by default as a closing window does. The next window starts with that ledger and with no opening.
+  const reload = async (closing = true) => {
+    assert.ok(provider.projectSpendSaveOwed, 'the change of the hidden sessions owes no save');
+    provider.disposed = provider.cacheShutdownFlushing = closing;
+    provider.commitProjectSpendCheckpoint('flush');
+    if (closing) provider.writeShutdownLedger();
+    else await provider.spendLedgerSaves.idle();
+    provider.disposed = provider.cacheShutdownFlushing = false;
+    clearTimeout(provider.projectSpendMidnight);
+    Object.assign(provider, {
+      projectSpendWorkspace: null,
+      outsideSpend: undefined,
+      heldSessionScope: undefined,
+      cwds: new Map(),
+      codexMetas: new provider.codexMetas.constructor(),
+    });
+    load();
+  };
+  const recorded = () => provider.projectSpendFiles.map((held: { file: string }) => held.file);
+  return {
+    provider,
+    posts,
+    other,
+    files,
+    kept: [parent, native, removedWorktree, unknown],
+    far,
+    farNative,
+    farCodex,
+    record,
+    walk,
+    load,
+    figure,
+    reload,
+    recorded,
+  };
+}
+
+const COUNTED: [number, string] = [1 + 2 + 4 + 8 + 0.25, '$15'];
+const EVERY_SESSION = [127, 'At least $127'];
+
+// The saved ledger is older than the scope rule, so it holds sessions that the window no longer lists.
+test.each(['before', 'after'] as const)(
+  'Project cost with a ledger that loads %s the walk leaves out the sessions of a repository inside the folder and keeps their records',
+  async (loads) => {
+    const { provider, posts, files, kept, walk, load, figure, reload, recorded } = await outsideSpendFixture();
+    for (const step of loads === 'before' ? [load, walk] : [walk, load]) step();
+    assert.deepEqual(figure(), COUNTED);
+    // The integrity check of a later pass reads none of the other sessions.
+    provider.updateProjectSpendIntegrity([]);
+    assert.deepEqual(
+      [...provider.spendSourcesByFile.keys()].sort(),
+      kept.map((file) => normalizeSpendFile(file)).sort(),
+    );
+    // The checked time of the figure needs a check of each record that it counts, and of no other.
+    for (const held of provider.projectSpendFiles) {
+      provider.spendChecks.account(held.file);
+      if (kept.some((file) => normalizeSpendFile(file) === held.file)) provider.spendChecks.set(held, Date.now());
+    }
+    provider.spendChecks.publish();
+    provider.invalidateProjectSpendSnapshot();
+    assert.deepEqual(figure(), COUNTED);
+    assert.notEqual(provider.projectSpendPayload().lastIndexedAt, null);
+    await reload();
+    assert.deepEqual(figure(), COUNTED);
+    assert.deepEqual(recorded(), files.map(normalizeSpendFile));
+    // At midnight the panel posts the figure that it prepared for the new day.
+    const midnight = new Date(2026, 9, 22).getTime();
+    vi.advanceTimersByTime(midnight - 1000 - Date.now());
+    posts.length = 0;
+    vi.advanceTimersByTime(1000);
+    assert.deepEqual(
+      posts.filter((post) => post.type === 'projectSpend').map((post) => post.projectSpend.windows[1].dollars),
+      [COUNTED[0]],
+    );
+  },
+);
+
+test('a session of a repository inside the folder stays out of Project cost after its transcript goes, and returns when the repository goes', async () => {
+  const { provider, other, files, far, farNative, farCodex, walk, load, figure, reload, recorded } =
+    await outsideSpendFixture();
+  walk();
+  // The saved openings of a warm start still name these transcripts, and the first walk drops the openings.
+  for (const file of [far, farNative, farCodex]) fs.rmSync(file);
+  walk();
+  assert.equal(provider.cwds.has(far), false);
+  assert.equal(provider.codexMetas.savedOpening(farCodex), null);
+  load();
+  assert.deepEqual(figure(), COUNTED);
+  await reload();
+  walk();
+  assert.deepEqual(figure(), COUNTED);
+  assert.deepEqual(recorded(), files.map(normalizeSpendFile));
+  fs.rmSync(path.join(other, '.git'), { recursive: true });
+  provider.scheduleProjectSpendSave();
+  await reload();
+  assert.deepEqual(figure(), EVERY_SESSION);
+});
+
+test.each(['load', 'index'] as const)(
+  'a record of a repository inside the folder leaves the ledger at the %s after its last daily figure leaves',
+  async (prunes) => {
+    const { provider, files, far, farNative, farCodex, walk, load, figure, reload, recorded } =
+      await outsideSpendFixture();
+    const ledger = spendLedgerFile(provider.projectSpendStorageDir, provider.folders()[0]);
+    const read = () => JSON.parse(fs.readFileSync(ledger, 'utf8'));
+    // The daily figures of a session of the other repository and of its subagent, and of one record of the window are older than every window.
+    const [, , removedWorktree] = files;
+    const old = [removedWorktree, far, farNative].map((file) => normalizeSpendFile(file));
+    const saved = read();
+    for (const held of saved.files)
+      if (old.includes(held.file)) for (const bucket of held.buckets) bucket.localDate = '2026-01-01';
+    fs.writeFileSync(ledger, JSON.stringify(saved));
+    load();
+    walk();
+    if (prunes === 'index') {
+      provider.finishProjectSpendIndex();
+      walk();
+    } else {
+      await reload();
+      walk();
+    }
+    await reload();
+    const left = files.filter((file) => file !== far && file !== farNative).map(normalizeSpendFile);
+    assert.deepEqual(recorded(), left);
+    assert.deepEqual(
+      read().files.map((held: { file: string }) => held.file),
+      left,
+    );
+    assert.deepEqual(
+      read().outsideFolders.map(([key]: [string]) => path.basename(key)),
+      [path.basename(normalizeSpendFile(farCodex))],
+    );
+    assert.deepEqual(figure(), [1 + 2 + 8 + 0.25, '$11']);
+  },
+);
+
+test.each(['before', 'after'] as const)(
+  'Project cost with a ledger that loads %s the walk leaves out a compressed rollout of a repository inside the folder',
+  async (loads) => {
+    const { provider, other, farCodex, record, walk, load, figure, reload } = await outsideSpendFixture();
+    // This rollout was compressed before the ledger held a record of it.
+    const early = path.join(
+      path.dirname(farCodex),
+      'rollout-2026-08-25T12-00-00-01a032c9-0003-7000-8000-000000000003.jsonl',
+    );
+    const readStore = () => {
+      for (const [file, dollars] of [
+        [farCodex, 64],
+        [early, 128],
+      ] as const)
+        provider.compressedFacts.set(`${file}.zst`, {
+          file: `${file}.zst`,
+          pairKey: compressedPairKey(`${file}.zst`),
+          threadId: path.basename(file),
+          opening: { cwd: other },
+          complete: true,
+          spend: { ...record(file, dollars), offset: 10, trailing: '' },
+        });
+    };
+    fs.rmSync(farCodex);
+    for (const file of [farCodex, early]) fs.writeFileSync(`${file}.zst`, '');
+    readStore();
+    if (loads === 'before') {
+      load();
+      // No walk read the Claude sessions of the other repository yet.
+      assert.equal(figure()[0], COUNTED[0] - 0.25 + 16 + 32);
+    }
+    walk();
+    assert.equal(provider.compressedFacts.size, 0);
+    if (loads === 'after') load();
+    assert.deepEqual(figure(), COUNTED);
+    // The next window reads the store and the ledger before its scope roots load.
+    provider.repositoryScopeRoots = [];
+    await reload(false);
+    readStore();
+    provider.compressedFacts.delete(`${early}.zst`);
+    assert.deepEqual(figure(), COUNTED);
+  },
+);
+
+test('a folder that arrives late and a change of the scope roots redraw Project cost, and an earlier check reads no hidden session', async () => {
+  const { provider, other, kept, far, walk, load, figure } = await outsideSpendFixture();
+  load();
+  assert.deepEqual(figure(), EVERY_SESSION);
+  provider.updateProjectSpendIntegrity([]);
+  provider.projectSpendQueue = [{ file: far, agent: 'claude' }];
+  provider.projectSpendQueued = new Set([normalizeSpendFile(far)]);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const { stat } = fs.promises;
+  const spy = vi.spyOn(fs.promises, 'stat').mockImplementation(async (...args: any[]) => {
+    await held;
+    return (stat as any)(...args);
+  });
+  onTestFinished(() => spy.mockRestore());
+  provider.startProjectSpendIndex = () => {};
+  const check = provider.checkProjectSpendSources([...provider.spendSourcesByFile.keys()], () => true);
+  walk();
+  assert.deepEqual(figure(), COUNTED);
+  release();
+  await check;
+  assert.deepEqual(
+    provider.projectSpendQueue.map(({ file }: { file: string }) => normalizeSpendFile(file)).sort(),
+    kept.map((file) => normalizeSpendFile(file)).sort(),
+  );
+  const { repositoryScopeRoots } = provider;
+  // The roots load again, and the answer that the panel shows stands.
+  provider.repositoryScopeRoots = [];
+  provider.updateProjectSpendIntegrity([]);
+  provider.invalidateProjectSpendSnapshot();
+  assert.deepEqual(figure(), COUNTED);
+  provider.repositoryScopeRoots = [...repositoryScopeRoots, other];
+  provider.updateProjectSpendIntegrity([]);
+  assert.deepEqual(figure(), EVERY_SESSION);
+});
+
+test('a ledger load resolves each transcript directory once to find the sessions of other repositories', async () => {
+  const { provider, other, walk, load, figure } = await outsideSpendFixture();
+  walk();
+  const directories = Array.from({ length: 6 }, (_, at) => path.join(other, `day-${at}`));
+  const openings = Array.from({ length: 6000 }, (_, at) => path.join(directories[at % 6], `${at}.jsonl`));
+  for (const directory of directories) fs.mkdirSync(directory);
+  for (const file of openings) provider.cwds.set(file, { cwd: other });
+  const ledger = spendLedgerFile(provider.projectSpendStorageDir, provider.folders()[0]);
+  const saved = JSON.parse(fs.readFileSync(ledger, 'utf8'));
+  // The text names each path in canonical form, so this fixture resolves none of them before the load.
+  const far = saved.files.pop();
+  for (const [at, directory] of directories.entries())
+    directories[at] = normalizeWorkspace(fs.realpathSync.native(directory));
+  // The other half of the sessions has no record, so no written path names a record.
+  for (let at = 0; at < 3000; at++) saved.files.push({ ...far, file: `${directories[at % 6]}/${at}.jsonl` });
+  saved.displayFiles = saved.files.map((_: unknown, at: number) => at);
+  fs.writeFileSync(ledger, JSON.stringify(saved));
+  const resolved = vi.spyOn(fs.realpathSync, 'native');
+  onTestFinished(() => resolved.mockRestore());
+  load();
+  provider.noteOutsideSpend();
+  const held = [...provider.cwds.keys(), ...provider.codexMetas.keys()].map((file) => path.dirname(file));
+  assert.ok(resolved.mock.calls.length <= new Set(held).size, `${resolved.mock.calls.length} paths were resolved`);
+  assert.deepEqual(figure(), COUNTED);
+});
+
+test.each(['claude', 'codex'] as const)(
+  'a %s session started in a repository inside the open folder keeps its row while work waits here, and then leaves',
+  async (agent) => {
+    const { provider, workspace, projects, codex } = await coverageEnumerationFixture();
+    const other = path.join(workspace, 'other');
+    const plain = path.join(workspace, 'plain');
+    fs.mkdirSync(plain);
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const sessions = new Map([
+      [plain, '01a032c9-0001-7000-8000-000000000001'],
+      [other, '01a032c9-0002-7000-8000-000000000002'],
+    ]);
+    const [plainSession, session] = sessions.values();
+    const launched: string[] = [];
+    const named: string[] = [];
+    const sent: string[] = [];
+    const controls: unknown[] = [];
+    Object.assign(provider, {
+      setupProject: 'project',
+      pendingModels: [],
+      readyHosts: new Set([{ webview: {} }]),
+      launcherFor: () => ({ view: sessionLauncherView(null, [], {}) }),
+      startedHere: new Set(),
+      trail: emptyTrail(),
+      stagingTokens: new Map(),
+      stagingOperations: new Map(),
+      refreshFrom() {},
+      onSendDraftPrompt: async (draft: NewSessionDraft, prompt: { text: string }) => {
+        launched.push(`${path.basename(draft.cwd)}: ${prompt.text}`);
+        return { delivered: true, session: sessions.get(draft.cwd), reason: '' };
+      },
+      onRenameStartedSession: async (_agent: string, started: string, cwd: string, title: string) => {
+        named.push(`${path.basename(cwd)}: ${title}`);
+        assert.equal(started, sessions.get(cwd));
+      },
+      onSendPrompt: async (_agent: string, target: string, _cwd: string, prompt: { text: string }) => {
+        sent.push(`${target}: ${prompt.text}`);
+        return { delivered: true, reason: '', session: target };
+      },
+      onStopTurn: (...stopped: unknown[]) => controls.push(['stop', ...stopped]),
+      onAnswerAsk: (...answered: unknown[]) => {
+        controls.push(['answer', ...answered]);
+        return true;
+      },
+    });
+    const results: unknown[] = [];
+    for (const [cwd, id] of sessions) {
+      const result = await provider.handleSessionRequest({
+        method: 'start',
+        requester: null,
+        params: {
+          prompt: 'work',
+          cwd,
+          name: 'Requested name',
+          setup: { kind: 'custom', agent, model: '', effort: '', permissionMode: '' },
+        },
+      });
+      assert.equal(result.sessionId, id);
+      results.push({ ...result, sessionId: '' });
+    }
+    assert.deepEqual(results[1], results[0], 'the launch reported another result than a launch in a plain subfolder');
+    assert.deepEqual(launched, ['plain: work', 'other: work']);
+    await vi.waitFor(() => assert.deepEqual(named, ['plain: Requested name', 'other: Requested name']));
+
+    const scope = JSON.stringify(provider.repositoryScopeRoots);
+    // Accepts a walk as a refresh does. A pending row needs the record, and the prompt box needs the state.
+    const publish = () => {
+      const all = provider.acceptSessionCoverage(provider.allSessions(), scope);
+      Object.assign(provider, { authoritativeCatalog: all, authoritativeCatalogScope: scope });
+      provider.settleStartedSessions();
+      const pending = Object.keys(provider.awaitingSessionRecords);
+      assert.equal(provider.stateFor(session) !== null, pending.includes(session));
+      return { pending, listed: all.map((source: { sessionId: string }) => source.sessionId) };
+    };
+    const kept = { pending: [session], listed: [plainSession] };
+    assert.deepEqual(publish(), { pending: [plainSession, session], listed: [] });
+
+    // The first turn runs when a walk reads the transcript.
+    provider.setRunning([runningKey(agent, session)]);
+    for (const [cwd, id] of sessions) {
+      if (agent === 'codex') writeCodexRecord(codex, id, cwd);
+      else {
+        const directory = path.join(projects, renameTranscripts.projectSlug(cwd));
+        fs.mkdirSync(directory);
+        fs.writeFileSync(path.join(directory, `${id}.jsonl`), JSON.stringify({ type: 'user', cwd }) + '\n');
+      }
+    }
+    assert.deepEqual(publish(), kept, 'the running turn lost its session');
+    const press = (name: string, msg: Record<string, unknown>) =>
+      new Function('msg', 'host', 'browserSession', handlerBody(panelHostSource, name)).call(
+        provider,
+        { session, ...msg },
+        { webview: {} },
+      );
+    press('stopTurn', {});
+    // An open request keeps the session without a running turn.
+    const ask = { id: 'request', kind: 'permission' };
+    provider.setAsks([{ session, ask }]);
+    provider.setRunning([]);
+    assert.deepEqual(publish(), kept, 'the open request lost its session');
+    assert.deepEqual(provider.stateFor(session).asks, [ask]);
+    press('answerAsk', { id: ask.id, answer: 'allow' });
+    assert.deepEqual(controls, [
+      ['stop', agent, session],
+      ['answer', session, ask.id, 'allow'],
+    ]);
+    provider.setAsks([]);
+
+    provider.queues[session] = queueSubmissionAfter([], 'follow-up', 'next', [], [], 1, false, {
+      agent,
+      owner: session,
+    });
+    assert.deepEqual(publish(), kept, 'the queued prompt lost its session');
+    provider.flushQueue(session);
+    await vi.waitFor(() => assert.deepEqual(sent, [`${session}: next`]));
+    await vi.waitFor(() => assert.equal(provider.readerWork(session), 'none'));
+    assert.deepEqual(publish(), { pending: [], listed: [plainSession] }, 'the session outlived its work');
+  },
+);
+
 test.each([false, true])('start confirms saved labels only after storage settles with refusal=%s', async (rejected) => {
   const provider: any = liveProviderFixture(livePress({ sessionId: 'reader', agent: 'codex' })).provider;
   let entered = false;
@@ -50436,7 +50977,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
   const refresh = methodBody('async refresh(');
   const acceptance = refresh.slice(
     refresh.indexOf('if (!metadataAfterRender) {'),
-    refresh.indexOf('for (const session of Object.keys(this.awaitingSessionRecords))'),
+    refresh.indexOf('const startedRowDropped = this.settleStartedSessions('),
   );
   const accept = new Function(
     'all',
@@ -52033,14 +52574,6 @@ test.each([false, true])(
       // The sections of the build run untimed.
       <T>(_part: string, run: () => T) => run(),
     );
-    const refresh = methodBody('async refresh(');
-    const acknowledgmentSource = ts.transpileModule(
-      `function acknowledge() { ${refresh.slice(refresh.indexOf('for (const session of Object.keys(this.awaitingSessionRecords))'), refresh.indexOf('const scopedDrafts ='))} }`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
-    ).outputText;
-    const acknowledge = new Function('pendingResponseSessionAdmitted', acknowledgmentSource + '\nreturn acknowledge;')(
-      pendingResponseSessionAdmitted,
-    );
     const root = tempDir('membership-collision-');
     const initialSource = {
       agent: 'claude' as const,
@@ -52086,6 +52619,7 @@ test.each([false, true])(
             uncertain: [],
             members: new Set(admitted ? [sessionCoverageMember(source)] : []),
           },
+          codexMetas: { savedOpening: () => null },
           newDrafts: {},
           awaitingSessionRecords: { collision: pending },
           sessionRows: [
@@ -52165,7 +52699,7 @@ test.each([false, true])(
           answer: 'yes',
         });
         assert.deepEqual(controls, [`stop:${ownerAgent}:collision`, 'answer:collision']);
-        acknowledge.call(provider);
+        provider.settleStartedSessions();
         assert.equal(provider.awaitingSessionRecords.collision, pending);
         assert.deepEqual(provider.authoritativeCatalog, admitted ? [source] : []);
         provider.running.clear();

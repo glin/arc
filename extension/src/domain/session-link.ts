@@ -71,12 +71,14 @@ export type ResponseSessionResolution =
   | { kind: 'resolved'; target: ResponseSessionTarget }
   | { kind: 'missing' | 'ambiguous' | 'loading' };
 
-// Catalog entries have already passed discovery admission. Pending starts require a recorded project directory.
+// Catalog entries have already passed discovery admission. Pending starts require a recorded project directory, which
+// `pendingInside` tests.
 export function resolveResponseSession(
   session: string,
   catalog: readonly ResponseSessionTarget[] | null,
   pending: readonly ResponseSessionTarget[],
   inside: (cwd: string) => boolean,
+  pendingInside: (cwd: string) => boolean,
 ): ResponseSessionResolution {
   if (!validTarget(session) || session.startsWith(DRAFT_SESSION_PREFIX)) return { kind: 'missing' };
   const matches = new Map<string, ResponseSessionTarget>();
@@ -84,7 +86,7 @@ export function resolveResponseSession(
     if (source.sessionId === session && (!source.cwd || inside(source.cwd))) matches.set(source.agent, source);
   }
   for (const source of pending) {
-    if (source.sessionId === session && source.cwd && inside(source.cwd)) matches.set(source.agent, source);
+    if (source.sessionId === session && source.cwd && pendingInside(source.cwd)) matches.set(source.agent, source);
   }
   if (matches.size > 1) return { kind: 'ambiguous' };
   if (matches.size === 1) return { kind: 'resolved', target: matches.values().next().value! };

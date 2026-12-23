@@ -33,6 +33,8 @@ import {
   type ServiceTier,
 } from './launchpolicy';
 import { scopedLaunchCwd, startingWorktree } from './repositoryscope';
+import { OutsideSpend, type SpendOpening } from './outsidespend';
+import { heldSessionScope, type SessionScope } from './sessionscope';
 import { SessionFilterRequests, FILTER_LIMITS, type FilterOperation } from './sessionfilter';
 import {
   listingQueryError,
@@ -209,7 +211,6 @@ import {
   promptScanLists,
   createClaudeUsageLineReducer,
   isInside,
-  folderMatcher,
   linkLocation,
   linkTargetIsHtml,
   linkTargetIsMarkdown,
@@ -3076,8 +3077,6 @@ export class PanelProvider implements vscode.Disposable {
   // metadata. A working catalog can move while that work is still in flight. Local drafts
   // compose with this accepted list, or with no existing rows before the first publication.
   private authoritativeCatalog: SessionFile[] | null = null;
-  // Working directories survive catalog invalidation until the replacement scope is ready.
-  private scopeSessionDirectories = new Map<string, string>();
   // The repository scope roots the authoritative catalog was listed under. Only a list complete under these roots holds the loading line.
   private authoritativeCatalogScope?: string;
   // The repository scope roots under which the published catalog was built from a complete discovery reply. A catalog reused after an
@@ -3118,10 +3117,12 @@ export class PanelProvider implements vscode.Disposable {
     sources: SessionPageSource[];
     discovery: string;
   };
-  // Scope membership of each recorded working directory under one scope roots string. It outlives each catalog, because a refresh
-  // publishes a new catalog array while sources share few working directories. The key is the exact recorded string, so platform
-  // case rules stay inside `folderMatcher`.
-  private sessionScopeMembers?: { roots: string; inScope: (cwd: string) => boolean; members: Map<string, boolean> };
+  // The membership test of recorded working directories, one for each list of scope roots. It outlives each catalog, so every
+  // check of this window gives a folder one answer until the roots change.
+  private heldSessionScope?: ReturnType<typeof heldSessionScope>;
+  private sessionScope(roots: readonly string[]): SessionScope {
+    return (this.heldSessionScope ??= heldSessionScope())(roots);
+  }
   // The file and kind of each failed session read that is logged. A failed metadata, turn start, enrichment, or recovery read is logged
   // once per file and kind until that kind of read succeeds, and it never keeps the session list loading.
   private sessionReadFailures = new Set<string>();
@@ -3169,6 +3170,8 @@ export class PanelProvider implements vscode.Disposable {
   private childCacheExpiryAttribution = new ChildCacheExpiryAttribution();
   private projectSpendFiles: SpendFileIndex[] = [];
   private projectSpendVisibleFiles: SpendFileIndex[] = [];
+  // The sessions of other repositories whose saved records Project cost leaves out.
+  private outsideSpend?: OutsideSpend;
   private projectSpendQueue: { file: string; agent: AgentKind; primary?: boolean }[] = [];
   private projectSpendQueued = new Set<string>();
   private projectSpendTick: ReturnType<typeof setTimeout> | null = null;
@@ -3391,7 +3394,11 @@ export class PanelProvider implements vscode.Disposable {
       : [];
     if (matches.length !== 1 || matches[0].agent !== record.provider || !this.sessionReadAdmitted(matches[0]))
       return null;
-    const facts = this.agentReadSources.resolve(this.readSource(matches[0]), () => this.readScopeKey(), roots);
+    const facts = this.agentReadSources.resolve(
+      this.readSource(matches[0]),
+      () => this.readScopeKey(),
+      this.sessionScope(roots),
+    );
     if (facts) {
       this.admittedReadSources.delete(record.sessionId);
       this.admittedReadSources.set(record.sessionId, facts);
@@ -3802,9 +3809,8 @@ export class PanelProvider implements vscode.Disposable {
       return 'This Arc window is not ready to change sessions.';
     const sources = this.authoritativeCatalogScope === JSON.stringify(scope.roots) ? this.authoritativeCatalog : null;
     if (!sources) return "Arc has not finished listing this window's sessions. Run arc sessions and retry.";
-    const matches = sources.filter(
-      (source) => source.sessionId === session && (!source.cwd || isInside(source.cwd, scope.roots)),
-    );
+    const inScope = this.sessionScope(scope.roots);
+    const matches = sources.filter((source) => source.sessionId === session && (!source.cwd || inScope(source.cwd)));
     return matches.length === 1
       ? matches[0]
       : 'This window lists no single session with that ID. Copy a complete ID from arc sessions and retry.';
@@ -4179,7 +4185,7 @@ export class PanelProvider implements vscode.Disposable {
     if (caller) {
       if (before !== scopeKey()) throw new Error('The repository scope changed. Retry the command.');
       if (!accepted) throw new Error(SESSION_PAGE_ERRORS.catalog);
-      const inScope = folderMatcher(scope.roots);
+      const inScope = this.sessionScope(scope.roots);
       const { sessionId } = request.params;
       const matches = accepted.filter(
         (source) =>
@@ -4205,7 +4211,7 @@ export class PanelProvider implements vscode.Disposable {
         request.params.turns!,
         scopeKey,
         request.requester,
-        scope.roots,
+        this.sessionScope(scope.roots),
         (facts) => this.observeGuardedRead(request, facts),
         (facts) => {
           const current = this.readFacts();
@@ -4455,15 +4461,8 @@ export class PanelProvider implements vscode.Disposable {
     const held = this.sessionPageIndex;
     if (held?.catalog === accepted && held.roots === roots) return held;
     const started = performance.now();
-    if (this.sessionScopeMembers?.roots !== roots)
-      this.sessionScopeMembers = { roots, inScope: folderMatcher(scopeRoots), members: new Map() };
-    const { inScope, members } = this.sessionScopeMembers;
-    const scoped = accepted.filter((source) => {
-      if (!source.cwd) return true;
-      let member = members.get(source.cwd);
-      if (member === undefined) members.set(source.cwd, (member = inScope(source.cwd)));
-      return member;
-    });
+    const inScope = this.sessionScope(scopeRoots);
+    const scoped = accepted.filter((source) => !source.cwd || inScope(source.cwd));
     let rows: Map<string, SessionFile> | undefined = new Map();
     let same = held?.roots === roots && held.rows !== undefined && held.rows.size === accepted.length;
     for (const source of accepted) {
@@ -5500,7 +5499,7 @@ export class PanelProvider implements vscode.Disposable {
       normalizeFsPath,
       process.platform !== 'win32',
       (file) => this.codexMetas.savedOpening(file)?.cwd,
-      folderMatcher(roots),
+      this.sessionScope(roots),
       (file) =>
         (kept ??= new Set([
           ...(this.enumeratedCollisions?.sources ?? []).map((source) => normalizeFsPath(source.file)),
@@ -6035,20 +6034,6 @@ export class PanelProvider implements vscode.Disposable {
       this.repositoryScopeRoots = scope.ready ? scope.roots : [];
       this.publishWindowState();
     }
-    if (scope.ready) {
-      const inScope = folderMatcher(scope.roots);
-      const removed = new Set(
-        [
-          ...(this.authoritativeCatalog ?? []),
-          ...[...(this.scopeSessionDirectories ?? [])].map(([sessionId, cwd]) => ({ sessionId, cwd })),
-          ...Object.values(this.newDrafts ?? {}),
-          ...Object.values(this.awaitingSessionRecords ?? {}),
-        ]
-          .filter((source) => source.cwd && !inScope(source.cwd))
-          .map((source) => ('sessionId' in source ? source.sessionId : source.draftId)),
-      );
-      for (const sessionId of removed) this.scopeSessionDirectories?.delete(sessionId);
-    }
     this.loadingLine.rescope(scope.ready ? JSON.stringify(scope.roots) : null, 'repository scope');
     // A discovery continuation in flight finishes its request. Unless that request completes the epoch, the next request
     // continues the epoch under the new roots.
@@ -6068,13 +6053,8 @@ export class PanelProvider implements vscode.Disposable {
     this.selectionWorks?.clear();
     this.selectionWork?.controller.abort();
     this.selectionWork = null;
-    this.scopeSessionDirectories ??= new Map();
-    for (const source of this.authoritativeCatalog ?? []) {
-      if (source.cwd) this.scopeSessionDirectories.set(source.sessionId, source.cwd);
-    }
     this.authoritativeCatalog = null;
     this.sessionPageIndex = undefined;
-    this.sessionScopeMembers = undefined;
     this.authoritativeCatalogScope = undefined;
     this.completeCatalogScope = undefined;
     this.sessionReadDiscoveryRevision = undefined;
@@ -7337,6 +7317,7 @@ export class PanelProvider implements vscode.Disposable {
     for (const [twin, entry] of this.compressedFacts) {
       const plain = twin.replace(/\.zst$/, '');
       if (!walked.has(plain) && complete && !listed.has(twin)) {
+        this.keepOutsideFolder(twin, entry.opening?.cwd);
         this.compressedFacts.delete(twin);
         this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
         this.compressedFactsChanged();
@@ -7344,6 +7325,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       const opening = entry.opening;
       if (opening?.cwd && !inFolders(opening.cwd)) {
+        this.keepOutsideFolder(twin, opening.cwd);
         this.compressedFacts.delete(twin);
         this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
         this.compressedFactsChanged();
@@ -7484,8 +7466,11 @@ export class PanelProvider implements vscode.Disposable {
       now < held.pricingUntil
     )
       return held.picked;
+    // A session of another repository can have a compressed entry until the next walk drops it.
+    const outside = (entry: CompressedFactDisplay) =>
+      this.outsideSpend?.has(entry.pairKey) || this.inOtherRepository(entry.opening?.cwd);
     const candidates = [...this.compressedFacts.values()].flatMap((entry) =>
-      entry.spend
+      entry.spend && !outside(entry)
         ? [
             {
               pairKey: entry.pairKey,
@@ -7687,7 +7672,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // A repository scope change keeps the accepted catalog under the previous roots until a walk under the new roots is
   // accepted, and a busy host can take tens of seconds to finish that walk. A prompt box send still reaches a session that
-  // the previous catalog admitted, when its recorded working directory is inside the current roots.
+  // the previous catalog admitted, when its recorded working directory belongs to the current repository scope.
   private admittedAcrossScopeMove(sessionId: string): boolean {
     const accepted = this.authoritativeCatalogScope;
     if (
@@ -7698,7 +7683,8 @@ export class PanelProvider implements vscode.Disposable {
       return false;
     const catalog = this.authoritativeCatalog ?? [];
     const matches = catalog.filter((source) => source.sessionId === sessionId);
-    if (matches.length !== 1 || !matches[0].cwd || !isInside(matches[0].cwd, this.repositoryScopeRoots)) return false;
+    if (matches.length !== 1 || !matches[0].cwd || !this.sessionScope(this.repositoryScopeRoots)(matches[0].cwd))
+      return false;
     // Delivery reads its working directory from the latest walk, so a walk under the current roots must hold the same
     // source. Before that walk, a same-ID source under an added root is still unread.
     const walk = this.walkedCatalog;
@@ -7756,6 +7742,54 @@ export class PanelProvider implements vscode.Disposable {
         },
       ])[0] ?? null
     );
+  }
+
+  // True when a walk read the transcript of a session that this panel started, and the recorded folder belongs to another
+  // repository inside the window's folders. The session then lists in a window on that repository, and not in this one.
+  private recordedInOtherRepository(pending: AwaitingSessionRecord): boolean {
+    let cwd: string | null | undefined;
+    if (pending.agent === 'claude') {
+      const name = `${path.sep}${pending.sessionId}.jsonl`;
+      for (const [file, opening] of this.cwds ?? []) {
+        if (!file.endsWith(name)) continue;
+        cwd = opening.cwd;
+        break;
+      }
+    } else {
+      const file = this.sourceEnumerations?.codex.files.find((one) => one.includes(pending.sessionId));
+      if (file) cwd = this.codexMetas.savedOpening(file)?.cwd;
+    }
+    return this.inOtherRepository(cwd);
+  }
+
+  // True when a recorded folder lies inside the window's folders and belongs to another repository.
+  private inOtherRepository(cwd: string | null | undefined): boolean {
+    return !!cwd && isInside(cwd, this.repositoryScopeRoots) && !this.sessionScope(this.repositoryScopeRoots)(cwd);
+  }
+
+  // Drops the record of each started session that needs none any more, and its pending row goes with it. A listed session has a
+  // row of its own. A session of another repository never gets one here, but only this window can stop its turn, answer its
+  // request or send its queued prompt, so its record stays while any of those waits. No listing moves when that record goes, so the
+  // result asks the refresh to draw. A selection posts only the rows that it switches, so it leaves the record for a catalog refresh.
+  private settleStartedSessions(selectedOnly = false): boolean {
+    let unlistedDropped = false;
+    const settledScope = this.authoritativeCatalogScope === JSON.stringify(this.repositoryScopeRoots);
+    for (const [session, pending] of Object.entries(this.awaitingSessionRecords)) {
+      const listed =
+        settledScope &&
+        this.membershipOf(session, pending.agent) === 'present' &&
+        pendingResponseSessionAdmitted(pending, this.authoritativeCatalog ?? []);
+      const unlisted =
+        !listed &&
+        !selectedOnly &&
+        this.recordedInOtherRepository(pending) &&
+        !this.running.has(runningKey(pending.agent, session)) &&
+        !this.asks.some((entry) => entry.session === session) &&
+        this.readerWork(session) !== 'pending';
+      if (listed || unlisted) delete this.awaitingSessionRecords[session];
+      unlistedDropped ||= unlisted;
+    }
+    return unlistedDropped;
   }
 
   private panelSession(session: string, host?: PanelHost): string {
@@ -8956,8 +8990,9 @@ export class PanelProvider implements vscode.Disposable {
   private admittedRunSource(key: string): SessionRunWitness['source'] {
     const scope = this.repositoryScope.snapshot(this.folders());
     const catalog = this.currentAuthoritativeCatalog(scope);
+    const inScope = this.sessionScope(scope.roots);
     const matches = (catalog ?? []).filter(
-      (row) => runningKey(row.agent, row.sessionId) === key && (!row.cwd || isInside(row.cwd, scope.roots)),
+      (row) => runningKey(row.agent, row.sessionId) === key && (!row.cwd || inScope(row.cwd)),
     );
     if (matches.length !== 1) return undefined;
     const row = matches[0];
@@ -14322,7 +14357,6 @@ export class PanelProvider implements vscode.Disposable {
           this.installCachedLinks(cachedFirst.catalog, catalogScope);
         const listedRows = new Set(all.map((session) => session.file));
         all = this.acceptSessionCoverage(all, catalogScope);
-        this.scopeSessionDirectories?.clear();
         // A reply over the saved openings cannot complete the list. It waits for the refresh that lists the walk of the pass.
         const reply = this.discoveryComplete;
         const answered = !this.codexListingSeeded && reply?.scope === catalogScope ? reply.files : undefined;
@@ -14369,15 +14403,7 @@ export class PanelProvider implements vscode.Disposable {
         if (!this.codexListingSeeded) this.discoveryComplete = undefined;
         this.publishSessionQueryContext();
       }
-      for (const session of Object.keys(this.awaitingSessionRecords)) {
-        if (
-          this.authoritativeCatalogScope === JSON.stringify(this.repositoryScopeRoots) &&
-          this.membershipOf(session, this.awaitingSessionRecords[session].agent) === 'present' &&
-          pendingResponseSessionAdmitted(this.awaitingSessionRecords[session], this.authoritativeCatalog ?? [])
-        ) {
-          delete this.awaitingSessionRecords[session];
-        }
-      }
+      const startedRowDropped = this.settleStartedSessions(selectedOnly);
       const scopedDrafts = Object.values(this.newDrafts).filter((draft) =>
         isInside(draft.cwd, this.repositoryScopeRoots),
       );
@@ -14584,6 +14610,7 @@ export class PanelProvider implements vscode.Disposable {
         !refreshWanted({
           force:
             force ||
+            startedRowDropped ||
             (checkCommits && this.commitChecksSkipped) ||
             (this.metadataRevision ?? 0) !== (this.drawnMetadataRevision ?? 0) ||
             (this.stopsRevision ?? 0) !== (this.drawnStopsRevision ?? 0) ||
@@ -17276,6 +17303,7 @@ export class PanelProvider implements vscode.Disposable {
     this.projectSpendIndexing = false;
     this.projectSpendFiles = [];
     this.projectSpendVisibleFiles = [];
+    this.outsideSpend?.restore(new Map());
     this.invalidateProjectSpendSnapshot();
     if (this.projectSpendHydrated) {
       this.scheduleProjectSpendMidnight();
@@ -17354,12 +17382,17 @@ export class PanelProvider implements vscode.Disposable {
         this.scheduleProjectSpendHydration(this.refreshGeneration);
         return;
       }
-      const resumable = pruneSpendFilesWithResult(ledger.files);
-      const visible = pruneSpendFilesWithResult(ledger.completeFiles);
+      // The prune tests the saved folders, so they are restored first.
+      if (ledger.outsideFolders?.size) (this.outsideSpend ??= new OutsideSpend()).restore(ledger.outsideFolders);
+      const excluded = (file: string) => this.outsideSpend?.has(file) ?? false;
+      const resumable = pruneSpendFilesWithResult(ledger.files, Date.now(), excluded);
+      const visible = pruneSpendFilesWithResult(ledger.completeFiles, Date.now(), excluded);
       this.projectSpendFiles = resumable.files;
       this.projectSpendVisibleFiles = visible.files;
       this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
       this.projectSpendHydrated = true;
+      // The catalog refresh before this load had no records to test.
+      this.noteOutsideSpend();
       this.resumeCompressedAdoptions();
       if (this.watching) this.spendIntegrity?.start();
       this.projectSpendRevision++;
@@ -17499,8 +17532,10 @@ export class PanelProvider implements vscode.Disposable {
       tomorrow.setDate(tomorrow.getDate() + 1);
       // Complete display arrays remain stable while resumable indexing replaces its records.
       const files = this.projectSpendVisibleFiles;
+      // The filter runs before the figures are prepared, so a linked print result counts when its direct record is out.
+      const counted = this.outsideSpend?.select(files, revision) ?? files;
       // A thread with a compressed entry shows its largest complete total. The pick never enters the ledger.
-      const build = prepareProjectSpendViewSteps(this.compressedSpendPick(files, now), price, {
+      const build = prepareProjectSpendViewSteps(this.compressedSpendPick(counted, now), price, {
         now,
         quotedAt: now,
         historyCutoff: projectSpendHistoryCutoff(historyDays, now),
@@ -17539,13 +17574,13 @@ export class PanelProvider implements vscode.Disposable {
               current = result.value;
               const checks = this.spendChecks;
               projection = (function* () {
-                const next = yield* prepareProjectSpendViewSteps(files, price, {
+                const next = yield* prepareProjectSpendViewSteps(counted, price, {
                   now: tomorrow.getTime(),
                   quotedAt: now,
                   calendarOnly: true,
                   historyCutoff: projectSpendHistoryCutoff(historyDays, tomorrow.getTime()),
                 });
-                if (checks) yield* checks.prepare(files);
+                if (checks) yield* checks.prepare(counted);
                 return next;
               })();
             } else {
@@ -17680,7 +17715,13 @@ export class PanelProvider implements vscode.Disposable {
         snapshot ??
         meteredSlice(
           meter,
-          () => snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles, true),
+          () =>
+            snapshotSpendLedger(
+              this.projectSpendFiles,
+              this.projectSpendVisibleFiles,
+              true,
+              this.outsideSpend?.folders,
+            ),
           (run) => timedHostStep(this.performanceCounters, 'spendLedgerSaveSlice', run),
         ),
       epoch: this.projectSpendEpoch,
@@ -17773,7 +17814,14 @@ export class PanelProvider implements vscode.Disposable {
         let saved = false;
         try {
           timedHostStep(this.performanceCounters, 'spendLedgerSave', () =>
-            saveSpendLedger(entry.directory, entry.workspace, entry.snapshot.present, entry.snapshot.shown, meter),
+            saveSpendLedger(
+              entry.directory,
+              entry.workspace,
+              entry.snapshot.present,
+              entry.snapshot.shown,
+              meter,
+              entry.snapshot.outside,
+            ),
           );
           saved = true;
         } finally {
@@ -17830,7 +17878,12 @@ export class PanelProvider implements vscode.Disposable {
             reason,
             directory,
             workspace,
-            snapshotSpendLedger(this.projectSpendFiles, this.projectSpendVisibleFiles),
+            snapshotSpendLedger(
+              this.projectSpendFiles,
+              this.projectSpendVisibleFiles,
+              false,
+              this.outsideSpend?.folders,
+            ),
           ),
         );
       } else if (reason !== 'flush' && this.spendLedgerSaves?.holdsEpoch(this.projectSpendEpoch)) {
@@ -17914,14 +17967,45 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
+  // Keeps the recorded folder of an opening that this host is about to drop, when it belongs to another repository. Its spend
+  // record outlives the opening.
+  private keepOutsideFolder(file: string, cwd: string | null | undefined): void {
+    if (cwd && this.inOtherRepository(cwd)) (this.outsideSpend ??= new OutsideSpend()).keep(file, cwd);
+  }
+
+  // Finds the sessions with a spend record that belong to another repository, from the recorded folders that this host
+  // holds. The previous answer stands while the scope roots load. The index and the integrity check offer none of these
+  // sessions, so a session that joins them leaves the queue.
+  private noteOutsideSpend(): void {
+    if (!this.projectSpendHydrated || !this.repositoryScopeRoots?.length) return;
+    const { cwds, codexMetas, compressedFacts } = this;
+    const outside = (this.outsideSpend ??= new OutsideSpend());
+    const moved = outside.update(
+      this.projectSpendFiles,
+      (function* (): Generator<SpendOpening> {
+        for (const [twin, entry] of compressedFacts ?? []) yield [twin, entry.opening?.cwd];
+        for (const file of codexMetas?.keys() ?? []) yield [file, codexMetas.savedOpening(file)?.cwd];
+        for (const [file, opening] of cwds ?? []) yield [file, opening.cwd];
+      })(),
+      (cwd) => this.inOtherRepository(cwd),
+    );
+    if (moved.folders) this.scheduleProjectSpendSave();
+    if (!moved.sessions) return;
+    this.projectSpendQueue = this.projectSpendQueue.filter(({ file }) => !outside.has(normalizeSpendFile(file)));
+    this.projectSpendQueued = new Set([...this.projectSpendQueued].filter((file) => !outside.has(file)));
+    this.projectSpendRevision++;
+    this.invalidateProjectSpendSnapshot();
+  }
+
   // Cache catalog work outside selection. Archive membership does not change integrity priority.
   private updateProjectSpendIntegrity(sessions: readonly SessionFile[]): void {
     if (!this.projectSpendStorageDir) return;
     const sources = this.projectSpendSources();
+    this.noteOutsideSpend();
     this.spendSourcesByFile = new Map(sources.map((source) => [normalizeFsPath(source.file), source]));
     for (const record of this.projectSpendFiles) {
       const key = normalizeFsPath(record.file);
-      if (!this.spendSourcesByFile.has(key))
+      if (!this.spendSourcesByFile.has(key) && !this.outsideSpend?.has(record.file))
         this.spendSourcesByFile.set(key, { file: record.file, agent: spendRecordAgent(record) });
     }
     this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
@@ -18167,7 +18251,7 @@ export class PanelProvider implements vscode.Disposable {
     const cutoff = this.projectSpendHistoryCutoff(now);
     const offer = (file: string, agent: AgentKind, primary?: boolean): void => {
       const key = normalizeSpendFile(file);
-      if (this.projectSpendQueued.has(key)) {
+      if (this.projectSpendQueued.has(key) || this.outsideSpend?.has(key)) {
         return;
       }
       found.add(key);
@@ -18371,7 +18455,11 @@ export class PanelProvider implements vscode.Disposable {
 
   private finishProjectSpendIndex(): void {
     this.claudeCostStateQueue?.reset();
-    const pruned = pruneSpendFilesWithResult(this.projectSpendFiles);
+    const pruned = pruneSpendFilesWithResult(
+      this.projectSpendFiles,
+      Date.now(),
+      (file) => this.outsideSpend?.has(file) ?? false,
+    );
     this.projectSpendFiles = pruned.files;
     this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
     this.spendChecks?.publish();
@@ -18563,12 +18651,14 @@ export class PanelProvider implements vscode.Disposable {
     time: ListingTimer,
   ): WalkSteps<ClaudeWalk> {
     const openings: ClaudeOpenings = { observations: [], unavailable: new Set() };
+    const inScope = this.sessionScope(roots);
     const listing = yield* enumerateSessionFilesForSteps(
       projectsRoot(),
       roots,
-      this.claudeOpeningReader(folderMatcher(roots), openings, time),
+      this.claudeOpeningReader(inScope, openings, time),
       workspaceFolders,
       time,
+      inScope,
     );
     const census = yield* enumerateClaudeChildSourceSteps(
       [...listing.sessions, ...this.claudeChildren],
@@ -18914,7 +19004,7 @@ export class PanelProvider implements vscode.Disposable {
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
     const build: CatalogEnumerationParts['build'] = parts?.build ?? ((_part, run) => run());
     const codexRevision = this.codexMetas.revision;
-    const inRoots = folderMatcher(roots);
+    const inRoots = this.sessionScope(roots);
     const collides = this.collidingSources();
     const countCollisionRead = () => this.performanceCounters?.recordWork('openingsRead:collisions');
     const claudeWalk = slicedClaude?.folderPrint === folderPrint ? slicedClaude : undefined;
@@ -18941,6 +19031,7 @@ export class PanelProvider implements vscode.Disposable {
           this.claudeOpeningReader(inRoots, openings, time),
           workspaceFolders,
           time,
+          inRoots,
         ),
       );
     const sourceObservations: SessionCollisionObservation[] = openings.observations.map((observation) => ({
@@ -18996,6 +19087,7 @@ export class PanelProvider implements vscode.Disposable {
         undefined,
         codexEnumeration,
         (file) => this.codexMetas.openingGap(file),
+        inRoots,
       ),
     );
     const childSources = build('sources', () => {
@@ -19058,6 +19150,7 @@ export class PanelProvider implements vscode.Disposable {
       // Trim opening metadata against every walked rollout, including files excluded from the session list.
       for (const file of staleMetas(this.codexMetas.keys(), listing.walked, listing.enumeration, absent)) {
         if (this.adoptionsUnsettled.has(file)) continue;
+        this.keepOutsideFolder(file, this.codexMetas.savedOpening(file)?.cwd);
         this.codexMetas.delete(file);
       }
       // Opening reads can finish before an incomplete walk visits their paths.
@@ -19867,6 +19960,7 @@ export class PanelProvider implements vscode.Disposable {
     const childSources = new Map(this.walkedChildSources.map((source) => [normalizeFsPath(source.file), source]));
     const sessionIds = new Set([...parents.values(), ...childSources.values()].map((source) => source.sessionId));
     const children: ClaudeChildSessionFile[] = [];
+    const inScope = this.sessionScope(this.repositoryScopeRoots);
     for (const child of saved.children) {
       const source = childSources.get(normalizeFsPath(child.file));
       if (
@@ -19876,7 +19970,7 @@ export class PanelProvider implements vscode.Disposable {
         String(source.ino) !== String(child.ino) ||
         source.size < child.size ||
         source.cwd !== child.cwd ||
-        !isInside(source.cwd, this.repositoryScopeRoots)
+        !inScope(source.cwd)
       )
         return refuse('child');
       if (!sessionIds.has(child.parentSessionId)) return refuse('parent');
@@ -20008,13 +20102,14 @@ export class PanelProvider implements vscode.Disposable {
   // reply either lists such a source among its roots or asks for another pass.
   private startedSources(walked: readonly SessionFile[], accepted: readonly SessionFile[]): SessionFile[] {
     const started: SessionFile[] = [];
+    const inScope = this.sessionScope(this.repositoryScopeRoots);
     for (const pending of Object.values(this.awaitingSessionRecords)) {
       const source = walked.find((one) => one.sessionId === pending.sessionId);
       if (
         source &&
         source.childTranscript !== true &&
         supportedFileIdentity(source) &&
-        (!source.cwd || isInside(source.cwd, this.repositoryScopeRoots)) &&
+        (!source.cwd || inScope(source.cwd)) &&
         !this.enumeratedAmbiguousIds?.has(source.sessionId) &&
         this.enumeratedMembers?.has(sessionCoverageMember(source)) &&
         pendingResponseSessionAdmitted(pending, walked) &&
@@ -20139,12 +20234,14 @@ export class PanelProvider implements vscode.Disposable {
         : undefined;
     if (this.cachedLinks?.settled) this.cachedLinks = undefined;
     if (complete || this.authoritativeCatalogScope !== scope) return current;
+    const inScope = this.sessionScope(this.repositoryScopeRoots);
     return [
       ...current,
       ...(this.authoritativeCatalog ?? []).filter(
         (source) =>
           !currentMembers.has(memberOf(source)) &&
           !unverified?.has(normalizeFsPath(source.file)) &&
+          (!source.cwd || inScope(source.cwd)) &&
           this.physicalMembershipOf(source.file, physical) !== 'absent',
       ),
     ];
@@ -20175,7 +20272,8 @@ export class PanelProvider implements vscode.Disposable {
       (source) =>
         source.sessionId === sessionId && (!agent || source.agent === agent) && (!file || source.file === file),
     );
-    if (matches.length === 1 && matches[0].cwd && !isInside(matches[0].cwd, this.repositoryScopeRoots)) return 'absent';
+    if (matches.length === 1 && matches[0].cwd && !this.sessionScope(this.repositoryScopeRoots)(matches[0].cwd))
+      return 'absent';
     if (this.authoritativeCatalogScope !== scope) return 'unknown';
     return sessionPresence(
       this.membershipCoverage,
@@ -21298,7 +21396,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!this.repositoryScopeReady || scope === undefined) return;
     const previous = this.panelAgentRunCatalog?.scope === scope ? this.panelAgentRunCatalog.files : undefined;
     const files = new Map<string, PanelAgentRunEvidence>();
-    const inScope = folderMatcher(this.repositoryScopeRoots);
+    const inScope = this.sessionScope(this.repositoryScopeRoots);
     const independent = new Map(this.claudeParents.map((source) => [source.file, source]));
     for (const source of this.currentWalkedCatalog()?.sessions ?? [])
       if (isCompressedRollout(source.file)) independent.set(source.file, source);
@@ -22827,6 +22925,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       for (const file of [...this.cwds.keys()]) {
         if (!present.has(file) && this.physicalMembershipOf(file, physical) === 'absent') {
+          this.keepOutsideFolder(file, this.cwds.get(file)?.cwd);
           this.cwds.delete(file);
         }
       }
@@ -24284,6 +24383,7 @@ export class PanelProvider implements vscode.Disposable {
               msg.session,
               catalog,
               scope.ready ? Object.values(this.awaitingSessionRecords) : [],
+              this.sessionScope(scope.roots),
               (cwd) => isInside(cwd, scope.roots),
             );
             if (target.kind !== 'resolved') {

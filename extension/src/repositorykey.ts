@@ -88,35 +88,53 @@ function canonicalOf(folder: string, platform: NodeJS.Platform, files: Repositor
   }
   return null;
 }
+// What the `.git` entry of a folder names. `none` means that the folder holds no `.git` entry. `malformed` is an entry that is
+// neither a directory nor a readable file with a `gitdir` line. `missing` names a path that is not a directory, and `gitdir`
+// is that path. `linked` names a Git directory by its real path, and `common` is the path that its `commondir` file names, or
+// null when that file is missing, empty or unreadable.
+export type GitMarker =
+  | { kind: 'none' | 'directory' | 'malformed' }
+  | { kind: 'missing'; gitdir: string }
+  | { kind: 'linked'; gitdir: string; common: string | null };
+export function readGitMarker(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): GitMarker {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const marker = paths.join(folder, '.git');
+  const kind = files.kind(marker);
+  if (kind === null) return { kind: 'none' };
+  if (kind === 'directory') return { kind: 'directory' };
+  const text = kind === 'file' ? files.read(marker) : null;
+  const named = /^gitdir:[ \t]*(\S(?:.*\S)?)[ \t]*$/m.exec(text ?? '')?.[1];
+  if (!named) return { kind: 'malformed' };
+  const gitdir = paths.resolve(folder, named);
+  // The relative `commondir` text applies to the real Git directory, not to a link that names it.
+  const real = files.realpath(gitdir);
+  if (real === null || files.kind(real) !== 'directory') return { kind: 'missing', gitdir };
+  const commondir = paths.join(real, 'commondir');
+  const common = files.kind(commondir) === 'file' ? files.read(commondir)?.trim() : undefined;
+  return { kind: 'linked', gitdir: real, common: common ? paths.resolve(real, common) : null };
+}
+// True when a folder holds the entries of a Git directory with its own objects, as a bare repository does.
+export function holdsBareRepository(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): boolean {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return (
+    files.kind(paths.join(folder, 'HEAD')) === 'file' &&
+    files.kind(paths.join(folder, 'objects')) === 'directory' &&
+    files.kind(paths.join(folder, 'refs')) === 'directory'
+  );
+}
 // The repository of a canonical folder, in key form. See `repositoryKeyRoot`.
 function repositoryOf(canonical: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const key = (file: string) => comparableKeyPath(file, platform);
   for (let current = canonical; ; current = paths.dirname(current)) {
-    const marker = paths.join(current, '.git');
-    const kind = files.kind(marker);
-    if (kind === 'directory') return key(current);
-    if (kind === 'file' || kind === 'other') {
-      // A `.git` entry that is not a regular file, or that names no Git directory, is malformed.
-      const text = kind === 'file' ? files.read(marker) : null;
-      const gitdir = /^gitdir:[ \t]*(\S(?:.*\S)?)[ \t]*$/m.exec(text ?? '')?.[1];
-      if (!gitdir) return key(current);
-      // The relative `commondir` text applies to the real Git directory, not to a link that names it.
-      const linked = files.realpath(paths.resolve(current, gitdir));
-      if (linked === null || files.kind(linked) !== 'directory') return key(canonical);
-      const commondir = paths.join(linked, 'commondir');
-      const common = files.kind(commondir) === 'file' ? files.read(commondir)?.trim() : undefined;
-      if (!common) return key(current);
-      const resolved = paths.resolve(linked, common);
-      const root = files.realpath(paths.basename(resolved) === '.git' ? paths.dirname(resolved) : resolved);
+    const marker = readGitMarker(current, platform, files);
+    if (marker.kind === 'missing') return key(canonical);
+    if (marker.kind === 'linked' && marker.common !== null) {
+      const common = marker.common;
+      const root = files.realpath(paths.basename(common) === '.git' ? paths.dirname(common) : common);
       return key(root ?? canonical);
     }
-    if (
-      files.kind(paths.join(current, 'HEAD')) === 'file' &&
-      files.kind(paths.join(current, 'objects')) === 'directory' &&
-      files.kind(paths.join(current, 'refs')) === 'directory'
-    )
-      return key(current);
+    if (marker.kind !== 'none' || holdsBareRepository(current, platform, files)) return key(current);
     if (paths.dirname(current) === current) return key(canonical);
   }
 }

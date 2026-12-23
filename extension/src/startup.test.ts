@@ -5900,8 +5900,12 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
       arcTabs() { return []; }
+      sessionScope(roots) { return (cwd) => isInside(cwd, roots); }
       publishCachedLinks() { return null; }
       updateProjectSpendIntegrity() {}
+      noteOutsideSpend() {}
+      keepOutsideFolder() {}
+      inOtherRepository() { return false; }
       publishProjectSpendCoverage() {}
       defaultContext() { return undefined; }
       acceptExplicitMetadataRead() {}
@@ -6033,6 +6037,9 @@ function withCompanionMethods(names: Iterable<string>): string[] {
       'settlePanelAgentRuns',
       'panelAgentRunAnswersMoved',
       'currentWalkedCatalog',
+      'settleStartedSessions',
+      'recordedInOtherRepository',
+      'inOtherRepository',
     );
   if (
     ['refresh', 'workspaceFoldersChanged', 'repositoryScopeChanged', 'mergeCompressedRows'].some((name) =>
@@ -6141,7 +6148,6 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     `
     const serializedMessageBytes = () => 0;
     const isInside = () => true;
-    const folderMatcher = () => () => true;
     const revalidatedCatalog = (sessions) => sessions;
     const replacedCatalogFiles = async () => [];
     const normalizeFsPath = ${normalizeFsPath.toString()};
@@ -6562,7 +6568,6 @@ function completeDiscoveryHarness(
   const compiled = transformSync(
     `
     const isInside = ${scope.scopeInside ? 'scopeInside' : '() => true'};
-    const folderMatcher = (folders) => (target) => isInside(target, folders);
     const pickShowing = (sessions, wanted) => wanted && sessions.includes(wanted) ? wanted : sessions[0] ?? null;
     const sessionLauncherView = (_state, recent) => ({ recent, primary: recent?.[0] ? { key: 'recent:0', profile: recent[0] } : null });
     const launcherProfile = (view, request) => (request.kind === 'row' && view.primary?.key === request.key ? { ...view.primary.profile } : null);
@@ -14841,6 +14846,7 @@ function slicedWalkHarness(scope: Record<string, unknown> = {}, extraMethods: st
   const held = heldWalkHarness(
     {
       projectsRoot: () => projects,
+      scopeInside: isInside,
       enumerateSessionFilesForSteps,
       enumerateClaudeChildSourceSteps,
       claudeSessionSpendSourceSteps,
@@ -27355,35 +27361,6 @@ test('a workspace folder change abandons the catalog refresh in flight', async (
   assert.equal(provider.messages.length, before, 'a refresh started under the previous folders rendered its catalog');
 });
 
-test('a workspace folder change makes the next session page index test each working directory again', () => {
-  let tests = 0;
-  const provider = completeDiscoveryHarness(undefined, false, ['workspaceFoldersChanged', 'sessionPageIndexFor'], {
-    scopeInside: () => {
-      tests++;
-      return true;
-    },
-  });
-  provider.repositoryScope = { snapshot() {} };
-  provider.allowThemeFiles = () => {};
-  const catalog = () => [
-    {
-      agent: 'claude',
-      sessionId: 'one',
-      file: '/sessions/one.jsonl',
-      cwd: '/work/repo',
-    },
-  ];
-  const roots = ['/work/repo'];
-  const index = () => provider.sessionPageIndexFor(catalog(), JSON.stringify(roots), roots);
-  index();
-  assert.equal(tests, 1);
-  index();
-  assert.equal(tests, 1, 'a new catalog tested a working directory whose membership was known');
-  provider.workspaceFoldersChanged();
-  assert.equal(index().scoped.length, 1);
-  assert.equal(tests, 2, 'scope membership from the previous folders outlived the folder change');
-});
-
 function sessionPageIndexHarness() {
   const counts = { digests: 0, sorts: 0 };
   const provider = completeDiscoveryHarness(undefined, false, ['sessionPageIndexFor', 'dispatchSource'], {
@@ -31804,7 +31781,7 @@ test('a repository scope change leaves a discovery continuation running and send
   await continuation;
 });
 
-test('hidden workspace-folder changes retain known directories until the replacement scope removes them', async () => {
+test('hidden workspace-folder changes drop the old catalog and rebuild none', async () => {
   const provider = paintHarness(['workspaceFoldersChanged', 'repositoryScopeChanged'], { scopeInside: isInside });
   provider.anyVisible = () => false;
   provider.selectionWorks = new Map();
@@ -31812,15 +31789,10 @@ test('hidden workspace-folder changes retain known directories until the replace
   provider.cancelProjectSpendHydration = () => {};
   provider.allowThemeFiles = () => {};
   let ready = false;
-  let roots = ['C:/kept'];
   provider.repositoryScope = {
-    snapshot: () => ({ ready, roots: ready ? roots : [] }),
+    snapshot: () => ({ ready, roots: ready ? ['C:/kept'] : [] }),
   };
-  provider.authoritativeCatalog = [
-    { sessionId: 'kept', cwd: 'C:/kept/project' },
-    { sessionId: 'removed', cwd: 'C:/removed/project' },
-    { sessionId: 'unknown', cwd: null },
-  ];
+  provider.authoritativeCatalog = [{ sessionId: 'kept', cwd: 'C:/kept/project' }];
   provider.newDrafts = {};
   provider.awaitingSessionRecords = {};
   provider.workspaceFoldersChanged();
@@ -31829,28 +31801,10 @@ test('hidden workspace-folder changes retain known directories until the replace
   ready = true;
   provider.repositoryScopeChanged();
   await provider.refresh(true);
-  assert.deepEqual(
-    [...provider.scopeSessionDirectories],
-    [['kept', 'C:/kept/project']],
-    'a surviving session must keep its directory until catalog replacement',
-  );
   assert.equal(provider.authoritativeCatalog, null, 'hidden cancellation must not require a rebuilt catalog');
-  ready = false;
-  provider.workspaceFoldersChanged();
-  await provider.refresh(true);
-  roots = ['C:/different'];
-  ready = true;
-  provider.repositoryScopeChanged();
-  await provider.refresh(true);
-  assert.equal(
-    provider.scopeSessionDirectories.size,
-    0,
-    'confirmed departures must release their retained directories',
-  );
-  assert.equal(provider.authoritativeCatalog, null);
 });
 
-test('a full deferred-metadata refresh retains hosted starts until matching authoritative publication', async () => {
+test('a full refresh retains hosted starts until matching authoritative publication or the end of their work in another repository', async () => {
   const provider = paintHarness(['railRows', 'rowForSession'], {
     stableRailOrder,
   });
@@ -31880,6 +31834,7 @@ test('a full deferred-metadata refresh retains hosted starts until matching auth
       pending.sessionId,
       provider.authoritativeCatalog,
       Object.values(provider.awaitingSessionRecords),
+      () => true,
       () => true,
     ).kind,
     'resolved',
@@ -31911,12 +31866,44 @@ test('a full deferred-metadata refresh retains hosted starts until matching auth
       provider.authoritativeCatalog,
       Object.values(provider.awaitingSessionRecords),
       () => true,
+      () => true,
     ).kind,
     'ambiguous',
   );
   provider.partial = [source];
   await provider.refresh(true, true, false);
   assert.deepEqual(provider.awaitingSessionRecords, {});
+
+  // A session of another repository gets no row from the listing, so closing its last request moves no listed fact.
+  provider.useRefreshGate(refreshWanted);
+  provider.useListingSignature(listingSignature);
+  const other = { sessionId: 'other-start', createdAt: 2, agent: 'claude', cwd: 'project/other' };
+  provider.sessionScope = () => (cwd: string) => cwd !== other.cwd;
+  provider.cwds = new Map([[`claude${path.sep}${other.sessionId}.jsonl`, { cwd: other.cwd }]]);
+  provider.awaitingSessionRecords = { [other.sessionId]: other };
+  provider.running = new Set();
+  provider.readerWork = () => 'none';
+  provider.asks = [{ session: other.sessionId, ask: { id: 'request', kind: 'permission' } }];
+  provider.showing = pending.sessionId;
+  const published = () => {
+    const full = provider.messages.filter((message: { type: string }) => message.type === 'render');
+    return { renders: full.length, rows: full.at(-1).sessions.map((row: { id: string }) => row.id) };
+  };
+  await provider.refresh(true, true);
+  const waiting = published();
+  assert.deepEqual(waiting.rows, [other.sessionId, pending.sessionId]);
+  provider.asks = [];
+  // A selection posts only the rows it switches, so the row still needs a full render after it.
+  await provider.refresh(false, true, false, true);
+  await provider.refresh(false, true);
+  assert.equal(provider.showing, pending.sessionId);
+  assert.deepEqual(
+    published(),
+    { renders: waiting.renders + 1, rows: [pending.sessionId] },
+    'the closed request left the row of its session in the published list',
+  );
+  await provider.refresh(false, true);
+  assert.equal(published().renders, waiting.renders + 1, 'a refresh drew again after the row left');
 });
 
 test('an oversized full refresh records the largest ready-host message after each post', async () => {

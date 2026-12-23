@@ -151,6 +151,8 @@ import {
   type ClaudeUsageReducerState,
   type Compaction,
   type SessionRead,
+  projectSlug,
+  sessionFilesFor,
 } from './transcript.ts';
 import { addUsageTools, emptyUsage } from './agentspend.ts';
 import { CODEX_USAGE_ASSOCIATION_LIMIT, createCodexUsageLineReducer, emptyCodexUsageReducerState } from './codex.ts';
@@ -4261,6 +4263,20 @@ test('a ledger load whose size callback throws still loads the whole ledger', ()
   assert.deepEqual(loaded, loadSpendLedger(folder, 'one'), 'a callback that throws changed the loaded ledger');
 });
 
+test('a ledger keeps its records when its list of outside folders is malformed', () => {
+  const folder = dir();
+  const folders = new Map([['c:/projects/other/far.jsonl', 'C:\\ws\\other']]);
+  saveSpendLedger(folder, 'one', [spendRecord('a.jsonl')], undefined, undefined, folders);
+  const file = path.join(folder, ledgerName(folder));
+  assert.deepEqual(loadSpendLedger(folder, 'one').outsideFolders, folders);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const outsideFolders of [{}, [['c:/projects/other/far.jsonl']], [['c:/projects/other/far.jsonl', 5]], [null]]) {
+    fs.writeFileSync(file, JSON.stringify({ ...saved, outsideFolders }));
+    const loaded = loadSpendLedger(folder, 'one');
+    assert.deepEqual([loaded.files.length, loaded.outsideFolders.size], [1, 0]);
+  }
+});
+
 test('a ledger written before the display ledger was shared still loads whole', () => {
   const folder = dir();
   const whole = spendRecord('rescanned.jsonl', { size: 40, offset: 40 });
@@ -4952,6 +4968,52 @@ describe('a dispatched session in lifetime cost', () => {
   const chainRecords = ['parent', 'helper', 'child', 'other', 'grandchild'].map((id, at) =>
     record(`${id}.jsonl`, 100_000 * (at + 1)),
   );
+
+  test('a session dispatched into another repository counts in no lifetime cost of the window, and a native subagent keeps its parent', () => {
+    const projects = tempDir('spend-scope-projects-');
+    const home = tempDir('spend-scope-home-');
+    const other = path.join(home, 'other');
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const transcript = (id: string, cwd: string, folder = projectSlug(cwd)) => {
+      const file = path.join(projects, folder, `${id}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd }) + '\n');
+      return file;
+    };
+    const parent = transcript('parent', home);
+    const near = transcript('near', home);
+    const far = transcript('far', other);
+    // The native subagent works in the other repository, and its transcript lies in the folder of its parent.
+    const native = transcript('agent-native', other, path.join(projectSlug(home), 'parent', 'subagents'));
+    // The saved ledger counted every file before the window left the other repository out.
+    const ledger = [record(parent, 100_000), record(near, 150_000), record(far, 50_000), record(native, 25_000)];
+    const listed = sessionFilesFor(projects, [home]);
+    const sources = new SessionSpendSourceIndex().update(
+      discoverClaudeSessionSpendSources(listed),
+      [],
+      [],
+      [],
+      undefined,
+      dispatchedParents(
+        sessionParentIndex(
+          ['near', 'far'].map((sessionId) => ({
+            kind: 'dispatch' as const,
+            parentSessionId: 'parent',
+            sessionId,
+            file: sessionId === 'far' ? far : near,
+            toolUseIds: [sessionId],
+          })),
+        ),
+      ),
+    );
+    const own = ledger.filter((held) => held.file !== far);
+    assert.deepEqual(Object.keys(costs(sources, ledger)).sort(), ['near', 'parent']);
+    assert.deepEqual(costs(sources, ledger), costs(sources, own));
+    // The parent, the session that it dispatched into its own folder and its native subagent hold 275,000 input tokens at
+    // $5 for each million. The other figures of the three records add less than a hundredth of a cent.
+    assert.equal(costs(sources, ledger).parent.total.dollars!.toFixed(4), '1.3751');
+  });
 
   test('a dispatched contribution waits per group by the session total rule and its history limit', () => {
     const sources = chain([['child', 'parent']]);

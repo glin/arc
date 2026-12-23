@@ -12,7 +12,6 @@ import {
   readSession,
   readQualifiedOpening,
   normalizeFsPath,
-  isInside,
   sameSessionRevision,
   revisionOf,
   supportedFileIdentity,
@@ -1002,22 +1001,21 @@ export function claudeSessionReadOpening(line: string, source: Pick<SessionFile,
 export function sessionReadOpeningError(
   source: Pick<SessionFile, 'sessionId' | 'cwd'>,
   opening: { sessionId?: unknown; cwd?: string | null },
-  roots: readonly string[],
+  inScope: (cwd: string) => boolean,
 ): string | null {
   if (typeof opening.sessionId !== 'string' || !opening.sessionId)
     return 'The session opening identity is unavailable. Retry the command.';
   if (opening.sessionId !== source.sessionId)
     return 'The session opening identifies a different session. Retry after session discovery.';
   if (!opening.cwd) return 'The session working directory is unavailable. Retry the command.';
-  if (!isInside(opening.cwd, [...roots]))
-    return 'The session source no longer matches this repository scope. Retry the command.';
+  if (!inScope(opening.cwd)) return 'The session source no longer matches this repository scope. Retry the command.';
   if (source.cwd && normalizeFsPath(source.cwd) !== normalizeFsPath(opening.cwd))
     return 'The session working directory changed. Retry after session discovery.';
   return null;
 }
 
 // Qualify one accepted candidate without changing catalog membership or its retained revision.
-function qualifySessionReadSource(source: SessionFile, roots: readonly string[]): SessionFile | string {
+function qualifySessionReadSource(source: SessionFile, inScope: (cwd: string) => boolean): SessionFile | string {
   const deadline = performance.now() + SESSION_READ_LIMITS.qualificationMs;
   const opening =
     source.agent === 'codex'
@@ -1043,7 +1041,7 @@ function qualifySessionReadSource(source: SessionFile, roots: readonly string[])
   if (opening.value === OPENING_PAST_BOUND)
     return `The session opening exceeds the ${CODEX_OPENING_BYTES / 1024} KiB read limit. This command cannot read this session.`;
   return (
-    sessionReadOpeningError(source, opening.value, roots) ?? {
+    sessionReadOpeningError(source, opening.value, inScope) ?? {
       ...source,
       ...opening.revision,
       cwd: opening.value.cwd!,
@@ -1066,7 +1064,7 @@ export class AgentReadSources {
   resolve(
     source: SessionFile,
     scope: () => string | null,
-    roots: readonly string[],
+    inScope: (cwd: string) => boolean,
     expectedRevision?: string,
   ): AgentReadSource | null {
     const beforeScope = scope();
@@ -1078,7 +1076,7 @@ export class AgentReadSources {
     if (cached && (cached.sourceRevision !== before || cached.source !== identity || cached.scope !== beforeScope))
       this.held.delete(key);
     if (expectedRevision !== undefined && expectedRevision !== before) return null;
-    const qualified = qualifySessionReadSource(source, roots);
+    const qualified = qualifySessionReadSource(source, inScope);
     if (typeof qualified === 'string' || guardedSourceRevision(source.file) !== before) return null;
     source = qualified;
     const size = source.size;
@@ -1178,7 +1176,7 @@ export function boundedSessionRead(
   turns: number,
   scope: () => string | null,
   requester: string | null,
-  roots: readonly string[],
+  inScope: (cwd: string) => boolean,
   observe?: (facts: { scope: string; sourceRevision: string; latestTurn: string | null }) => string | null,
   observeRead?: (facts: ReadObservationFacts) => string | null,
 ) {
@@ -1203,7 +1201,7 @@ export function boundedSessionRead(
     result.notes.push('The session source or repository scope is unavailable.');
     return result;
   }
-  const qualified = qualifySessionReadSource(source, roots);
+  const qualified = qualifySessionReadSource(source, inScope);
   if (typeof qualified === 'string') {
     result.state = 'stale';
     result.notes.push(qualified);

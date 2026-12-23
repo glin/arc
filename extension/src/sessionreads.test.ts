@@ -1,4 +1,4 @@
-import { revisionOf, supportedFileIdentity, type SessionFile } from './transcript';
+import { folderMatcher, revisionOf, supportedFileIdentity, type SessionFile } from './transcript';
 import {
   guardedSourceRevision,
   guardedSourceIdentity,
@@ -402,7 +402,7 @@ test('read receipts contain only completed turns retained after the bounded resp
       3,
       () => 'scope',
       'reader',
-      [directory],
+      folderMatcher([directory]),
       undefined,
       (facts) => {
         delivered = facts.records;
@@ -425,7 +425,7 @@ test('read receipts contain only completed turns retained after the bounded resp
     3,
     () => 'scope',
     'reader',
-    [directory],
+    folderMatcher([directory]),
     undefined,
     () => 'x'.repeat(13000),
   );
@@ -493,7 +493,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     const stat = revisionOf(fs.statSync(file, { bigint: true }));
     const source = { agent, file, sessionId: 'known', cwd: directory, ...stat };
     const window = openReadWindow();
-    const result = boundedSessionRead(source, 2, () => 'scope', 'local-agent', [directory]);
+    const result = boundedSessionRead(source, 2, () => 'scope', 'local-agent', folderMatcher([directory]));
     const tally = closeReadWindow(window);
     assert.ok(tally.bytes <= 512 * 1024, `${agent} read ${tally.bytes} bytes`);
     assert.equal(result.state, 'current');
@@ -503,7 +503,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     assert.equal(result.turns[0].summary, 'answer 3');
     assert.equal(result.requester, 'local-agent');
     assert.equal('observation' in result, false);
-    const sourceFacts = new AgentReadSources().resolve(source, () => 'scope', [directory])!;
+    const sourceFacts = new AgentReadSources().resolve(source, () => 'scope', folderMatcher([directory]))!;
     assert.equal(sourceFacts.identitiesComplete, true);
     let completed = 0;
     const partial = boundedSessionRead(
@@ -511,7 +511,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
       2,
       () => 'scope',
       'local-agent',
-      [directory],
+      folderMatcher([directory]),
       undefined,
       (facts) => {
         completed = facts.records.length;
@@ -527,7 +527,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
       2,
       () => 'scope',
       'local-agent',
-      [directory],
+      folderMatcher([directory]),
       (facts) => JSON.stringify(facts),
     ) as { observation?: string; turns: { promptId: string }[] };
     assert.deepEqual(JSON.parse(observed.observation!), {
@@ -542,16 +542,25 @@ test('bounded session reads preserve native provider turns and reject stale scop
           2,
           () => 'scope',
           null,
-          [directory],
+          folderMatcher([directory]),
           () => null,
         ),
       false,
     );
     assert.equal(
-      boundedSessionRead({ ...source, dev: '999999999999999999999' }, 2, () => 'scope', null, [directory]).state,
+      boundedSessionRead(
+        { ...source, dev: '999999999999999999999' },
+        2,
+        () => 'scope',
+        null,
+        folderMatcher([directory]),
+      ).state,
       'stale',
     );
-    assert.equal(boundedSessionRead(source, 2, () => 'scope', null, [path.join(directory, 'other')]).state, 'stale');
+    assert.equal(
+      boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([path.join(directory, 'other')])).state,
+      'stale',
+    );
     // Current opening checks must distinguish identity and directory changes from an append.
     const original = fs.readFileSync(file);
     for (const change of ['identity', 'missing identity', 'directory', 'outside'] as const) {
@@ -567,7 +576,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
           .map((record) => JSON.stringify(record))
           .join('\n') + '\n',
       );
-      const refused = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
+      const refused = boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory]));
       assert.equal(refused.state, 'stale');
       assert.deepEqual(refused.turns, []);
       assert.match(
@@ -584,7 +593,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     }
     fs.renameSync(file, `${file}.retained`);
     fs.writeFileSync(file, original);
-    const replaced = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
+    const replaced = boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory]));
     assert.equal(replaced.state, 'stale');
     assert.match(replaced.notes.join(' '), /replaced/);
     fs.unlinkSync(file);
@@ -596,7 +605,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     });
     syncBuiltinESMExports();
     try {
-      const refused = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
+      const refused = boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory]));
       assert.equal(refused.state, 'stale');
       assert.match(refused.notes.join(' '), /opening is unavailable/);
     } finally {
@@ -608,7 +617,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
       .mockReturnValueOnce(0)
       .mockReturnValueOnce(SESSION_READ_LIMITS.qualificationMs + 1);
     try {
-      const refused = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
+      const refused = boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory]));
       assert.equal(refused.state, 'stale');
       assert.match(refused.notes.join(' '), /time limit/);
     } finally {
@@ -626,7 +635,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     });
     syncBuiltinESMExports();
     try {
-      const refused = boundedSessionRead(source, 2, () => 'scope', null, [directory]);
+      const refused = boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory]));
       assert.equal(refused.state, 'stale');
       assert.deepEqual(refused.turns, []);
       assert.match(refused.notes.join(' '), /changed while Arc checked it/);
@@ -636,7 +645,13 @@ test('bounded session reads preserve native provider turns and reject stale scop
       fs.writeFileSync(file, original);
     }
     let calls = 0;
-    const stale = boundedSessionRead(source, 2, () => (++calls === 1 ? 'before' : 'after'), null, [directory]);
+    const stale = boundedSessionRead(
+      source,
+      2,
+      () => (++calls === 1 ? 'before' : 'after'),
+      null,
+      folderMatcher([directory]),
+    );
     assert.equal(stale.state, 'stale');
     assert.deepEqual(stale.turns, []);
     calls = 0;
@@ -648,7 +663,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
         return 'scope';
       },
       null,
-      [directory],
+      folderMatcher([directory]),
     );
     assert.equal(changed.state, 'stale');
     assert.deepEqual(changed.turns, []);
@@ -695,7 +710,7 @@ test('bounded session reads preserve native provider turns and reject stale scop
     2,
     () => 'scope',
     'local-agent',
-    [directory],
+    folderMatcher([directory]),
     () => 'signed',
   );
   assert.equal(oversized.state, 'current');
@@ -746,7 +761,13 @@ test('a session read refuses a Codex opening record past 128 KiB without retry a
   const file = path.join(directory, 'codex.jsonl');
   fs.writeFileSync(file, Buffer.concat([codexOpeningLine(directory, CODEX_OPENING_BYTES + 1), codexTurn]));
   const window = openReadWindow();
-  const refused = boundedSessionRead(sessionSource('codex', file, directory), 2, () => 'scope', null, [directory]);
+  const refused = boundedSessionRead(
+    sessionSource('codex', file, directory),
+    2,
+    () => 'scope',
+    null,
+    folderMatcher([directory]),
+  );
   const tally = closeReadWindow(window);
   assert.equal(refused.state, 'stale');
   assert.deepEqual(refused.turns, []);
@@ -761,7 +782,7 @@ test('a session read keeps the retry refusals for an opening that a retry can re
   const directory = tempDir('session-read-');
   const file = path.join(directory, 'codex.jsonl');
   const read = (agent: SessionFile['agent'] = 'codex') =>
-    boundedSessionRead(sessionSource(agent, file, directory), 2, () => 'scope', null, [directory]);
+    boundedSessionRead(sessionSource(agent, file, directory), 2, () => 'scope', null, folderMatcher([directory]));
   // An opening record that ends at the last byte of the limit reads.
   fs.writeFileSync(file, Buffer.concat([codexOpeningLine(directory, CODEX_OPENING_BYTES), codexTurn]));
   const fits = read();
@@ -787,7 +808,9 @@ test('a session read keeps the retry refusals for an opening that a retry can re
   });
   syncBuiltinESMExports();
   try {
-    assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, [directory]).notes, [OPENING_UNAVAILABLE]);
+    assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory])).notes, [
+      OPENING_UNAVAILABLE,
+    ]);
   } finally {
     unreadable.mockRestore();
     syncBuiltinESMExports();
@@ -804,14 +827,16 @@ test('a session read keeps the retry refusals for an opening that a retry can re
   });
   syncBuiltinESMExports();
   try {
-    assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, [directory]).notes, [OPENING_UNAVAILABLE]);
+    assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory])).notes, [
+      OPENING_UNAVAILABLE,
+    ]);
   } finally {
     writing.mockRestore();
     syncBuiltinESMExports();
   }
   fs.renameSync(file, `${file}.retained`);
   fs.writeFileSync(file, oversized);
-  assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, [directory]).notes, [
+  assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory])).notes, [
     'The session source was replaced. Retry after session discovery.',
   ]);
   // A Claude transcript whose first record is past the limit keeps its refusal.
@@ -1153,7 +1178,7 @@ test('cold source facts validate restored completed identities and invalidate ex
     ...revisionOf(fs.statSync(file, { bigint: true })),
   });
   const cache = new AgentReadSources();
-  const facts = cache.resolve(source(), () => 'scope', [directory])!;
+  const facts = cache.resolve(source(), () => 'scope', folderMatcher([directory]))!;
   assert.equal(facts.identitiesComplete, true);
   assert.equal(facts.historyComplete, true);
   assert.equal(facts.source, guardedSourceIdentity(source()));
@@ -1169,12 +1194,12 @@ test('cold source facts validate restored completed identities and invalidate ex
   const restored = JSON.parse(JSON.stringify([record])) as AgentReadRecord[];
   assert.equal(
     projectAgentRead(restored, (one) =>
-      new AgentReadSources().resolve(source(), () => 'scope', [directory], one.sourceRevision),
+      new AgentReadSources().resolve(source(), () => 'scope', folderMatcher([directory]), one.sourceRevision),
     ).size,
     1,
   );
   assert.equal(
-    cache.resolve(source(), () => 'scope', [directory]),
+    cache.resolve(source(), () => 'scope', folderMatcher([directory])),
     facts,
   );
   const snapshot = fs.statSync(file, { bigint: true });
@@ -1182,7 +1207,7 @@ test('cold source facts validate restored completed identities and invalidate ex
   syncBuiltinESMExports();
   try {
     assert.equal(
-      cache.resolve(source(), () => 'scope', [directory], record.sourceRevision),
+      cache.resolve(source(), () => 'scope', folderMatcher([directory]), record.sourceRevision),
       null,
     );
     assert.notEqual(guardedSourceRevision(file), record.sourceRevision);
@@ -1192,35 +1217,45 @@ test('cold source facts validate restored completed identities and invalidate ex
   }
   fs.appendFileSync(file, '\n');
   assert.equal(
-    projectAgentRead(restored, (one) => cache.resolve(source(), () => 'scope', [directory], one.sourceRevision)).size,
+    projectAgentRead(restored, (one) =>
+      cache.resolve(source(), () => 'scope', folderMatcher([directory]), one.sourceRevision),
+    ).size,
     0,
   );
-  const appended = cache.resolve(source(), () => 'scope', [directory])!;
+  const appended = cache.resolve(source(), () => 'scope', folderMatcher([directory]))!;
   assert.notEqual(appended.sourceRevision, record.sourceRevision);
-  assert.equal(cache.resolve(source(), () => 'other', [directory])!.scope, 'other');
+  assert.equal(cache.resolve(source(), () => 'other', folderMatcher([directory]))!.scope, 'other');
   fs.writeFileSync(file, '{}\n');
   assert.equal(
-    projectAgentRead(restored, (one) => cache.resolve(source(), () => 'scope', [directory], one.sourceRevision)).size,
+    projectAgentRead(restored, (one) =>
+      cache.resolve(source(), () => 'scope', folderMatcher([directory]), one.sourceRevision),
+    ).size,
     0,
   );
   fs.renameSync(file, `${file}.old`);
   fs.writeFileSync(file, records.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
   assert.notEqual(guardedSourceIdentity(source()), record.source);
   assert.equal(
-    projectAgentRead(restored, (one) => cache.resolve(source(), () => 'scope', [directory], one.sourceRevision)).size,
+    projectAgentRead(restored, (one) =>
+      cache.resolve(source(), () => 'scope', folderMatcher([directory]), one.sourceRevision),
+    ).size,
     0,
   );
   assert.equal(
-    cache.resolve(source(), () => null, [directory]),
+    cache.resolve(source(), () => null, folderMatcher([directory])),
     null,
   );
   assert.equal(
-    cache.resolve(source(), () => 'scope', [path.join(directory, 'elsewhere')]),
+    cache.resolve(source(), () => 'scope', folderMatcher([path.join(directory, 'elsewhere')])),
     null,
   );
   fs.rmSync(file);
   assert.equal(
-    cache.resolve({ agent: 'claude', file, sessionId: 'known', size: 0, mtimeMs: 0 }, () => 'scope', [directory]),
+    cache.resolve(
+      { agent: 'claude', file, sessionId: 'known', size: 0, mtimeMs: 0 },
+      () => 'scope',
+      folderMatcher([directory]),
+    ),
     null,
   );
 });
@@ -1256,7 +1291,7 @@ test('source facts bound bytes and identity coverage without certifying omitted 
   ]).flat();
   fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
   const cache = new AgentReadSources();
-  const facts = cache.resolve(source(), () => 'scope', [directory])!;
+  const facts = cache.resolve(source(), () => 'scope', folderMatcher([directory]))!;
   assert.equal(facts.identitiesComplete, false);
   assert.equal(facts.historyComplete, false);
   assert.equal(facts.turns.length, AGENT_SOURCE_LIMITS.identities);
@@ -1268,14 +1303,14 @@ test('source facts bound bytes and identity coverage without certifying omitted 
   cache.resolve(
     { agent: 'claude', file: other, sessionId: 'known', ...revisionOf(fs.statSync(other, { bigint: true })) },
     () => 'scope',
-    [directory],
+    folderMatcher([directory]),
   );
   const evictedWindow = openReadWindow();
-  cache.resolve(source(), () => 'scope', [directory]);
+  cache.resolve(source(), () => 'scope', folderMatcher([directory]));
   assert.ok(closeReadWindow(evictedWindow).bytes > firstBytes);
   fs.writeFileSync(file, JSON.stringify(records[0]) + '\n' + ' '.repeat(AGENT_SOURCE_LIMITS.bytes));
   const window = openReadWindow();
-  const large = cache.resolve(source(), () => 'scope', [directory])!;
+  const large = cache.resolve(source(), () => 'scope', folderMatcher([directory]))!;
   const tally = closeReadWindow(window);
   assert.ok(tally.bytes <= AGENT_SOURCE_LIMITS.bytes);
   assert.equal(large.identitiesComplete, false);
@@ -1287,7 +1322,7 @@ test('source facts bound bytes and identity coverage without certifying omitted 
     cache.resolve(
       { agent: 'claude', file: next, sessionId: 'known', ...revisionOf(fs.statSync(next, { bigint: true })) },
       () => 'scope',
-      [directory],
+      folderMatcher([directory]),
     );
   }
   const oldest = path.join(directory, 'source-0.jsonl');
@@ -1295,7 +1330,7 @@ test('source facts bound bytes and identity coverage without certifying omitted 
   cache.resolve(
     { agent: 'claude', file: oldest, sessionId: 'known', ...revisionOf(fs.statSync(oldest, { bigint: true })) },
     () => 'scope',
-    [directory],
+    folderMatcher([directory]),
   );
   assert.equal(closeReadWindow(evictedSources).bytes, 2 * fs.statSync(oldest).size);
 });
@@ -1385,7 +1420,7 @@ test('the session read reports the subagent text in the current context', () => 
     fs.writeFileSync(file, stamped.map((record) => JSON.stringify(record)).join('\n') + '\n');
     const stat = revisionOf(fs.statSync(file, { bigint: true }));
     const source = { agent: 'claude' as const, file, sessionId: name, cwd: directory, ...stat };
-    return boundedSessionRead(source, 2, () => scope, 'local-agent', [directory]);
+    return boundedSessionRead(source, 2, () => scope, 'local-agent', folderMatcher([directory]));
   };
   const tokens = Math.ceil(Buffer.byteLength(report) / 2.79);
   const figure = read(records(true), 'figure');
@@ -1434,7 +1469,7 @@ test('the session read marks the subagent text partial when the only result lost
   fs.writeFileSync(file, lines.map((record) => JSON.stringify(record)).join('\n') + '\n');
   const stat = revisionOf(fs.statSync(file, { bigint: true }));
   const source = { agent: 'claude' as const, file, sessionId: 'dropped', cwd: directory, ...stat };
-  const read = boundedSessionRead(source, 2, () => 'scope', 'local-agent', [directory]);
+  const read = boundedSessionRead(source, 2, () => 'scope', 'local-agent', folderMatcher([directory]));
   assert.deepEqual(read.subagentContext, { tokens: 0, share: 0, partial: true });
 });
 
@@ -1507,7 +1542,7 @@ test('the session read keeps the subagent text a Codex compaction retained', () 
     fs.writeFileSync(file, lines.map((record) => JSON.stringify(record)).join('\n') + '\n');
     const stat = revisionOf(fs.statSync(file, { bigint: true }));
     const source = { agent: 'codex' as const, file, sessionId, cwd: directory, ...stat };
-    return boundedSessionRead(source, 2, () => 'scope', 'local-agent', [directory]);
+    return boundedSessionRead(source, 2, () => 'scope', 'local-agent', folderMatcher([directory]));
   };
   const tokens = Math.ceil(Buffer.byteLength(notification.content[0].text) / 4);
   const kept = read(records([notification]), 'kept').subagentContext;
@@ -1581,7 +1616,7 @@ test('the session read keeps the subagent text a delayed Codex turn context repo
   const stat = revisionOf(fs.statSync(file, { bigint: true }));
   const source = { agent: 'codex' as const, file, sessionId, cwd: directory, ...stat };
   const tokens = Math.ceil(Buffer.byteLength(text) / 4);
-  const read = boundedSessionRead(source, 2, () => 'scope', 'local-agent', [directory]);
+  const read = boundedSessionRead(source, 2, () => 'scope', 'local-agent', folderMatcher([directory]));
   assert.deepEqual(read.subagentContext, { tokens, share: tokens / 1000, partial: false });
 });
 

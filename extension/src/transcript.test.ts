@@ -1,6 +1,6 @@
 import { webLinkUrl, linkBrowserKind, parseLinkDestination } from './domain/link-path';
 import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfixtures.ts';
-import { test, vi } from 'vitest';
+import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
 import {
   readClaudeSubagentMetas,
@@ -13268,6 +13268,92 @@ test('filesystem roots admit Claude directories for their descendants', () => {
     sessionFilesFor(root, ['c:\\']).map((session) => session.sessionId),
     ['drive-root-child'],
   );
+});
+
+// A home folder holds many repositories. Opening it lists the sessions of the home folder and its plain subfolders,
+// and leaves out each repository below it, while an open repository keeps its own worktrees.
+describe('sessions of repositories below an open folder', () => {
+  const home = tempDir('home-');
+  const write = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const repository = (dir: string) => write(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  // The files that `git worktree add` writes for a linked worktree.
+  const linkedWorktree = (main: string, name: string, dir: string) => {
+    const gitdir = path.join(main, '.git', 'worktrees', name);
+    write(path.join(gitdir, 'commondir'), '../..\n');
+    write(path.join(dir, '.git'), `gitdir: ${gitdir}\n`);
+  };
+  const project = path.join(home, 'project');
+  const places = {
+    home,
+    notes: path.join(home, 'notes'),
+    other: path.join(home, 'other'),
+    otherUi: path.join(home, 'other', 'ui'),
+    project,
+    projectSub: path.join(project, 'sub'),
+    nested: path.join(project, 'vendored'),
+    insideWorktree: path.join(project, '.claude', 'worktrees', 'topic'),
+    besideWorktree: path.join(home, 'project-topic'),
+  };
+  const root = tempDir('proj-');
+  beforeAll(() => {
+    fs.mkdirSync(places.notes);
+    fs.mkdirSync(places.otherUi, { recursive: true });
+    repository(places.other);
+    repository(project);
+    fs.mkdirSync(places.projectSub);
+    repository(places.nested);
+    linkedWorktree(project, 'inside', places.insideWorktree);
+    linkedWorktree(project, 'beside', places.besideWorktree);
+    for (const [name, cwd] of Object.entries(places)) {
+      const dir = path.join(root, projectSlug(cwd));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${name}.jsonl`),
+        JSON.stringify({ type: 'user', cwd, message: { role: 'user', content: 'hi' } }) + '\n',
+      );
+    }
+  });
+  const listed = (folders: string[]) =>
+    sessionFilesFor(root, folders, readSessionCwd, folders.slice(0, 1))
+      .map((session) => session.sessionId)
+      .sort();
+
+  test('an open folder outside any repository lists its plain subfolders and no repository below it', () => {
+    assert.deepEqual(listed([home]), ['home', 'notes']);
+  });
+
+  test('an open repository lists its subfolders and its worktrees and no repository inside it', () => {
+    // Repository scope publishes the open folder and each registered worktree outside it.
+    assert.deepEqual(listed([project, places.besideWorktree]), [
+      'besideWorktree',
+      'insideWorktree',
+      'project',
+      'projectSub',
+    ]);
+  });
+
+  test('a Claude child that works in a repository below the open folder joins no list', () => {
+    const child = (name: 'notes' | 'other') =>
+      new ClaudeChildSessionCache().read(
+        {
+          agent: 'claude',
+          sessionId: name,
+          parentSessionId: 'home',
+          file: path.join(root, projectSlug(places[name]), `${name}.jsonl`),
+          toolUseIds: ['launch'],
+        } as never,
+        [home],
+      );
+    assert.equal(child('notes')?.cwd, places.notes);
+    assert.equal(child('other'), null);
+  });
+
+  test('a repository opened directly lists its own subfolders', () => {
+    assert.deepEqual(listed([places.other]), ['other', 'otherUi']);
+  });
 });
 
 // Closing action and question rows retain their own text across supported Markdown forms.

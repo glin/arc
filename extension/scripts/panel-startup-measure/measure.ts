@@ -36,10 +36,10 @@ import {
 import { DIAGNOSTICS_LOG_DIRECTORY } from '../../src/diagnosticslog.ts';
 import type { StartupMilestone } from '../../src/performancediagnostics.ts';
 import { parseWorktreeRoots } from '../../src/repositoryscope.ts';
+import { sessionScopeMatcher } from '../../src/sessionscope.ts';
 import { arcHome } from '../../src/store.ts';
 import {
   discoverClaudeChildSessionFiles,
-  folderMatcher,
   normalizeFsPath,
   projectsRoot,
   scanForHumanPrompt,
@@ -1727,7 +1727,7 @@ export async function admittedCompressed(input: {
   codex: string;
   rollouts: ReadonlyArray<{ file: string }>;
 }): Promise<{ files: Set<string>; keys: Set<string> }> {
-  const inFolders = folderMatcher(repositoryRoots(input.workspace));
+  const inScope = sessionScopeMatcher(repositoryRoots(input.workspace));
   const keys = new Set<string>();
   const files = new Set<string>();
   for (const entry of input.rollouts) {
@@ -1736,7 +1736,7 @@ export async function admittedCompressed(input: {
     if (!isCompressedRollout(file) || fs.existsSync(plain)) continue;
     // The backfill reads an opening under the same limit, so the count and the backfill name the same files.
     const meta = openingRecordOf(await readCompressedFirstRecord(file, COMPRESSED_ENTRY_TITLE_BYTES));
-    if (!meta || !codexRowAdmitted(meta, readRolloutStat(file), inFolders)) continue;
+    if (!meta || !codexRowAdmitted(meta, readRolloutStat(file), inScope)) continue;
     const named = ROLLOUT_NAME.exec(path.basename(plain));
     files.add(file);
     keys.add(meta.sessionId || (named ? named[1] : path.basename(plain, '.jsonl')));

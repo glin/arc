@@ -71,12 +71,12 @@ import {
   claudeSubagentMetaReader,
   discoverClaudeChildSessions,
   discoverClaudeNewestTurn,
-  isInside,
   normalizeFsPath,
   type SessionFile,
   commitSourceStamp,
   bindCommitSources,
   readClaudeAgentSpend,
+  readSessionCwd,
   resolveClaudeDispatchReferences,
   scanClaudeRelationshipQuantum,
   readSessionMeta,
@@ -162,7 +162,7 @@ import {
   recordCompressedNames,
 } from './compressedstore';
 import { CompressedBackfill, DiscoveryQueue } from './compressedbackfill';
-import { folderMatcher } from './transcript';
+import { heldSessionScope } from './sessionscope';
 import { folderKeys, relatesToScope, repositoryScopeKeys } from './repositorykey';
 import {
   announceCompressedDecodes,
@@ -179,7 +179,9 @@ import {
 const agentSpends = new AgentSpendCache();
 // The copy of each window writer's Codex opening rows and walk that saves of the shared file apply their changes to.
 const codexOpeningsMirrors = new CodexOpeningsMirrors();
-const claudeChildSessions = new ClaudeChildSessionCache();
+// The scope matcher that discovery and the compressed backfill share.
+const sessionScope = heldSessionScope();
+const claudeChildSessions = new ClaudeChildSessionCache(readSessionCwd, sessionScope);
 const claudeChildReferences = new Map<string, ClaudeChildReferenceCacheEntry>();
 // The highest source generation of each reference row that this worker thread received or wrote, by row key. The host
 // refuses a row older than the one it holds. So a row that the worker builds for a source without a held row starts above it.
@@ -1318,7 +1320,7 @@ function startCompressedBackfill(
     busy: backfillBusy,
     reading: readerWaits,
     known: () => follower.known(),
-    inFolders: (roots) => folderMatcher([...roots]),
+    inFolders: sessionScope,
     post: (posted: import('./progressiveworker').CompressedFactsBatch) => {
       postToHost({ compressedFacts: posted });
       const bytes = takeCompressedWriteBytes();
@@ -1492,6 +1494,9 @@ async function execute(
       };
     }
     if (request.compressed) compressedRequesters = compressedRequestersOf(request.compressed);
+    // The host lists these sessions, so their folders keep its answer when a repository appeared in one after its read.
+    const scoped = sessionScope(request.repositoryRoots);
+    for (const { cwd } of [...request.parents, ...(request.catalog ?? [])]) if (cwd) scoped.accept(cwd);
     for (const [file, entry] of request.referenceEntries ?? []) {
       const key = normalizeFsPath(file);
       noteSourceGeneration(key, entry);
@@ -1539,7 +1544,7 @@ async function execute(
         if (parent ? kept.has(discoverySourceKey(parent)) : claudeChildReferences.has(key)) completedFiles.add(key);
         else released.push(key);
       }
-      const inRoots = (cwd: string | null | undefined) => !!cwd && isInside(cwd, [...request.repositoryRoots]);
+      const inRoots = (cwd: string | null | undefined) => !!cwd && scoped(cwd);
       const protectedFile =
         held.protectedFile &&
         (parentFiles.has(held.protectedFile) || inRoots(claudeChildSessions.heads().get(held.protectedFile)?.cwd))

@@ -239,7 +239,7 @@ export interface DiscoveryCheckpoint {
 
 const DISCOVERY_ENVELOPE_VERSION = 1;
 // Bump when persisted membership or spend-source admission changes.
-const DISCOVERY_ADMISSION_VERSION = 2;
+const DISCOVERY_ADMISSION_VERSION = 3;
 
 export function discoveryCompatibility(relationshipVersion: number): string {
   return JSON.stringify([

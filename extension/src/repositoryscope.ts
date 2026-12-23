@@ -95,9 +95,9 @@ function rootKey(root: string): string {
   return normalized.length > 1 ? normalized.replace(/\/$/, '') : normalized;
 }
 
-// Drops each registered root that lies strictly inside another root of the list. Membership already admits a session under an
-// enclosing root, so a nested worktree adds no session and must not move the scope. Open folders always stay. Containment runs only
-// from a root toward its ancestors, so an open subfolder keeps its enclosing repository root.
+// Drops each registered root that lies strictly inside another root of the list. The session scope admits a nested worktree of a
+// root's repository without a root of its own, so such a worktree adds no session and must not move the scope. Open folders always
+// stay. Containment runs only from a root toward its ancestors, so an open subfolder keeps its enclosing repository root.
 function withoutNestedRoots(roots: string[], folders: string[]): string[] {
   const open = new Set(folders.map(rootKey));
   return roots.filter(

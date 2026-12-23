@@ -11,69 +11,16 @@ import {
   repositoryKeyRoot,
   repositoryScopeKeys,
   validKeyPath,
-  type RepositoryKeyFs,
 } from './repositorykey';
+import { assertOwnedReads, simulatedRepositoryFs } from './turnfixtures';
 
 type Platform = 'win32' | 'darwin' | 'linux';
-// A filesystem of one platform in memory. A string is a file and null is a folder. Each ancestor of an entry is a folder.
-// Each path of `others` is an entry that is neither, such as a FIFO. A link maps a path and everything under it to its
-// target. Windows lookups ignore letter case and answer with the stored case. Other platforms match case exactly. Every path
-// that a read reaches is recorded, and so is each path that a real path or a text read takes.
-function simulated(
-  platform: Platform,
-  entries: Record<string, string | null>,
-  links: Record<string, string> = {},
-  others: string[] = [],
-): RepositoryKeyFs & { reached: string[]; realpaths: string[]; texts: string[] } {
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const fold = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
-  const nodes = new Map<string, { stored: string; text: string | null }>();
-  for (const [file, text] of Object.entries(entries)) {
-    nodes.set(fold(file), { stored: file, text });
-    for (let parent = paths.dirname(file); !nodes.has(fold(parent)); parent = paths.dirname(parent)) {
-      nodes.set(fold(parent), { stored: parent, text: null });
-      if (paths.dirname(parent) === parent) break;
-    }
-  }
-  for (const file of others) nodes.set(fold(file), { stored: file, text: '' });
-  const other = new Set(others.map(fold));
-  const reached: string[] = [];
-  const realpaths: string[] = [];
-  const texts: string[] = [];
-  const resolve = (file: string) => {
-    reached.push(file);
-    let current = paths.resolve(file);
-    for (const [from, to] of Object.entries(links)) {
-      const prefix = fold(from);
-      const folded = fold(current);
-      if (folded === prefix || folded.startsWith(prefix + paths.sep)) current = to + current.slice(from.length);
-    }
-    return nodes.get(fold(current));
-  };
-  return {
-    reached,
-    realpaths,
-    texts,
-    realpath: (file) => {
-      realpaths.push(file);
-      return resolve(file)?.stored ?? null;
-    },
-    kind: (file) => {
-      const node = resolve(file);
-      return !node ? null : other.has(fold(node.stored)) ? 'other' : node.text === null ? 'directory' : 'file';
-    },
-    read: (file) => {
-      texts.push(file);
-      return resolve(file)?.text ?? null;
-    },
-  };
-}
 
 function layout(platform: Platform) {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const root = platform === 'win32' ? 'C:\\Work' : '/Work';
   const at = (...parts: string[]) => paths.join(root, ...parts);
-  const files = simulated(
+  const files = simulatedRepositoryFs(
     platform,
     {
       [at('Main', '.git', 'HEAD')]: 'ref: refs/heads/main\n',
@@ -158,26 +105,6 @@ test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow t
   assertOwnedReads(platform, files, [root]);
 });
 
-// Each path that a key resolution reached lies in a fixture under one of `roots`, or is an entry of a folder above one that
-// the walk checks while it looks for a repository.
-function assertOwnedReads(platform: Platform, files: { reached: string[] }, roots: string[]) {
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const folded = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
-  for (const file of files.reached) {
-    const reached = folded(paths.resolve(file));
-    const owned = roots.some((root) => {
-      const base = folded(root);
-      const folder = paths.dirname(reached);
-      return (
-        reached === base ||
-        reached.startsWith(base + paths.sep) ||
-        base.startsWith(folder.endsWith(paths.sep) ? folder : folder + paths.sep)
-      );
-    });
-    assert.ok(owned, `the key read ${file}, outside the fixture`);
-  }
-}
-
 test.each(['win32', 'darwin', 'linux'] as const)(
   'a removed working folder on %s resolves through the nearest folder that exists, and an offline volume resolves to nothing',
   (platform) => {
@@ -190,7 +117,7 @@ test.each(['win32', 'darwin', 'linux'] as const)(
           : ['/Tmp', '/Real/Tmp', '/Offline/Job'];
     const paths = platform === 'win32' ? path.win32 : path.posix;
     const fileLink = paths.join(real, 'NotesLink');
-    const files = simulated(
+    const files = simulatedRepositoryFs(
       platform,
       {
         [paths.join(real, 'Project', '.git', 'HEAD')]: 'ref: refs/heads/main\n',
@@ -283,7 +210,7 @@ test.each(['win32', 'darwin', 'linux'] as const)(
 );
 
 test('a Windows share keeps its server and share as one component', () => {
-  const files = simulated('win32', {
+  const files = simulatedRepositoryFs('win32', {
     '\\\\Server\\Share\\Repo\\.git\\HEAD': 'ref: refs/heads/main\n',
     '\\\\Server\\Share\\Repo\\Src': null,
     '\\\\Server\\Share\\Loose': null,

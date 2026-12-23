@@ -19736,6 +19736,71 @@ test.skipIf(!zstdCompress)(
   },
 );
 
+test.skipIf(!zstdCompress)(
+  'the compressed backfill skips a repository inside the open folder and keeps a folder that the host lists',
+  async () => {
+    const root = tempDir('worker-scope-');
+    const home = path.join(root, 'home');
+    // A session that the host lists created a repository in its own folder after the host read that folder.
+    const listed = path.join(home, 'listed');
+    const other = path.join(home, 'other');
+    const rollout = (id: string, cwd: string, at: number) => {
+      fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      const file = path.join(root, `rollout-2026-08-25T12-00-00-${id}.jsonl.zst`);
+      const record = { type: 'session_meta', timestamp: '2026-08-25T12:00:00Z', payload: { id, cwd } };
+      fs.writeFileSync(file, zstdCompress!(Buffer.from(`${JSON.stringify(record)}\n`)));
+      fs.utimesSync(file, new Date(at), new Date(at));
+      return file;
+    };
+    // The backfill reads the newest rollout first.
+    const kept = rollout('01a032c9-1a92-7931-845c-723117d24dbe', listed, 1_700_000_000_000);
+    const skipped = rollout('01a032c9-2b93-7931-845c-723117d24dbe', other, 1_700_000_100_000);
+    const parent = path.join(root, 'parent.jsonl');
+    fs.writeFileSync(parent, `${JSON.stringify({ type: 'user', cwd: listed, sessionId: 'parent' })}\n`);
+    const stores = { facts: path.join(root, 'facts'), openings: path.join(root, 'openings') };
+    const worker = new ProgressiveWorker(`process.env.ARC_HOME=${JSON.stringify(root)};` + source);
+    const signal = new AbortController().signal;
+    try {
+      await worker.run(
+        {
+          kind: 'claude-children',
+          parents: [
+            {
+              agent: 'claude',
+              file: parent,
+              sessionId: 'parent',
+              cwd: listed,
+              ...revisionOf(fs.statSync(parent, { bigint: true })),
+            },
+          ],
+          repositoryRoots: [home],
+          compressed: [kept, skipped],
+          compressedStores: stores,
+        } as never,
+        1,
+        signal,
+      );
+      await worker.run(
+        { kind: 'compressed-load', stores, backfill: { workspace: home, roots: [home], launch: 'one' } },
+        2,
+        signal,
+      );
+      await vi.waitFor(
+        () => {
+          const facts = readCompressedStore(stores.facts).entries;
+          assert.ok(readCompressedStore(stores.openings).entries.get(skipped)?.opening, 'the backfill read no opening');
+          assert.notEqual(facts.get(kept)?.decodedLength, undefined, 'the rollout of a listed folder never decoded');
+          assert.equal(facts.get(skipped)?.decodedLength, undefined, 'the rollout of another repository decoded');
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      worker.stop();
+    }
+  },
+);
+
 const instantYield = () => Promise.resolve();
 
 const compressedOpening = {

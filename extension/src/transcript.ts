@@ -97,6 +97,7 @@ import {
 import { activityDetail, ActivityDetailFormat, ActivityDetailPolicy, describeToolInput } from './activitydetail';
 import { shortenTo } from './domain/text.ts';
 import { ARC_IDENTITY } from './identity';
+import { heldSessionScope, sessionScopeMatcher } from './sessionscope';
 import { arcHome } from './store';
 import { claudeConfigHome, codexHome } from './agentpaths';
 import { RESPONSE_RATE_LIMIT, summedTurnRate, validRate, type OutputRate, type OutputRateBasis } from './outputrate';
@@ -3904,8 +3905,8 @@ export function folderMatcher(folders: string[]): (target: string) => boolean {
 }
 
 // True when `target` is, or sits inside, one of `folders`. A single test stops at the first
-// matching folder and normalizes no later one. The Codex reader tests many targets against one
-// folder list, so it uses `folderMatcher`, which applies the same rule.
+// matching folder and normalizes no later one. `sessionScopeMatcher` in `sessionscope.ts` decides which
+// sessions belong to a window.
 export function isInside(target: string, folders: string[]): boolean {
   const t = normalizeFsPath(target);
   return folders.some((f) => {
@@ -4242,8 +4243,9 @@ export function enumerateSessionFilesFor(
   cwdOf: (file: string, session: SessionFile) => string | null = (file) => readSessionCwd(file),
   missingCwdFolders: string[] = folders,
   time: ListingTimer = untimed,
+  inScope: (cwd: string) => boolean = sessionScopeMatcher(folders),
 ): SourceEnumeration & { sessions: SessionFile[] } {
-  return finishWalk(enumerateSessionFilesForSteps(root, folders, cwdOf, missingCwdFolders, time));
+  return finishWalk(enumerateSessionFilesForSteps(root, folders, cwdOf, missingCwdFolders, time, inScope));
 }
 
 export function* enumerateSessionFilesForSteps(
@@ -4252,6 +4254,7 @@ export function* enumerateSessionFilesForSteps(
   cwdOf: (file: string, session: SessionFile) => string | null = (file) => readSessionCwd(file),
   missingCwdFolders: string[] = folders,
   time: ListingTimer = untimed,
+  inScope: (cwd: string) => boolean = sessionScopeMatcher(folders),
 ): WalkSteps<SourceEnumeration & { sessions: SessionFile[] }> {
   const evidence: SourceEnumeration & { sessions: SessionFile[] } = {
     status: 'complete',
@@ -4272,7 +4275,6 @@ export function* enumerateSessionFilesForSteps(
   const slugs = folders.map((f) => projectSlug(f).toLowerCase());
   const missingCwdSlugs = missingCwdFolders.map((f) => projectSlug(f).toLowerCase());
   const out: SessionFile[] = [];
-  const inFolders = folderMatcher(folders);
   for (const d of dirs) {
     const name = d.toLowerCase();
     if (!slugs.some((slug) => projectDirectoryMatches(name, slug))) {
@@ -4288,7 +4290,7 @@ export function* enumerateSessionFilesForSteps(
       yield;
       const cwd = cwdOf(f.file, f);
       // Recorded cwd decides membership. Without it, require an exact allowed fallback slug.
-      if (cwd ? inFolders(cwd) : missingCwdSlugs.includes(name)) {
+      if (cwd ? inScope(cwd) : missingCwdSlugs.includes(name)) {
         out.push(cwd ? { ...f, cwd } : f);
       }
     }
@@ -5846,7 +5848,10 @@ export interface ClaudeChildHead {
 export class ClaudeChildSessionCache implements ClaudeChildSessionResolver {
   private entries = new Map<string, ClaudeChildHead>();
 
-  constructor(private readonly cwdOf: (file: string) => string | null = readSessionCwd) {}
+  constructor(
+    private readonly cwdOf: (file: string) => string | null = readSessionCwd,
+    private readonly scopeOf: (roots: readonly string[]) => (cwd: string) => boolean = heldSessionScope(),
+  ) {}
 
   // Keys are `normalizeFsPath` results. A seeded head answers only while the file keeps its revision.
   heads(): ReadonlyMap<string, ClaudeChildHead> {
@@ -5889,7 +5894,7 @@ export class ClaudeChildSessionCache implements ClaudeChildSessionResolver {
         : this.cwdOf(reference.file);
     if (unreadable) throw new Error(`Cannot read session: ${reference.file}`);
     if (!current) this.entries.set(key, { revision, cwd });
-    if (!cwd || !isInside(cwd, [...repositoryRoots])) {
+    if (!cwd || !this.scopeOf(repositoryRoots)(cwd)) {
       return null;
     }
     return {
