@@ -93,20 +93,21 @@ export function sessionScopeMatcher(
     for (const key of visited) answers.set(key, answer);
     return answer;
   };
-  return Object.assign(
-    (cwd: string) => {
-      const { folder, key } = formsOf(cwd);
-      let answer = answers.get(key);
-      if (answer === undefined) answers.set(key, (answer = contained(key) && walk(folder)));
-      return answer;
+  // The texts that got a yes. A yes holds while the matcher lives. A no can turn into a yes through `accept`, so none is here.
+  const belongs = new Set<string>();
+  const decide = (cwd: string) => {
+    const { folder, key } = formsOf(cwd);
+    let answer = answers.get(key);
+    if (answer === undefined) answers.set(key, (answer = contained(key) && walk(folder)));
+    if (answer) belongs.add(cwd);
+    return answer;
+  };
+  return Object.assign((cwd: string) => belongs.has(cwd) || decide(cwd), {
+    accept(cwd: string) {
+      const { key } = formsOf(cwd);
+      if (answers.get(key) !== true && contained(key)) answers.set(key, true);
     },
-    {
-      accept(cwd: string) {
-        const { key } = formsOf(cwd);
-        if (answers.get(key) !== true && contained(key)) answers.set(key, true);
-      },
-    },
-  );
+  });
 }
 
 // Holds the matcher of one root list. Only a changed list replaces it, so each folder keeps one answer while the roots stand.
