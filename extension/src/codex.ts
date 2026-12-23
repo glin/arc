@@ -6397,6 +6397,8 @@ export interface CodexReadOptions extends ReadOptions {
   structuralChildren?: readonly CodexSubagentFile[];
   // Explicit capture reuses child lifecycle readings within its frozen graph.
   structuralStatusOf?: typeof structuralAgentStatus;
+  // The service tier that the records before the first given line leave in force. A restored state keeps its own tier.
+  priorServiceTier?: string | null;
 }
 
 export type CodexSessionRead = SessionRead;
@@ -6520,8 +6522,9 @@ export interface CodexSessionReducer {
   retainedPayloadScan(): Generator<void, number>;
   pushLine(line: string | ParserLine): void;
   trimBefore(offset: number): boolean;
-  // Invalidate state affected by bytes omitted before the resumed read.
-  skipped(): void;
+  // Invalidate state affected by bytes omitted before the resumed read, and take the last service tier recorded
+  // before that read when one is given.
+  skipped(serviceTier?: string | null): void;
   snapshot(): CodexSessionParserState;
   read(readBytes?: number): CodexSessionRead;
   // Finalizes and returns the reducer's owned state without cloning.
@@ -8372,6 +8375,7 @@ export function createCodexSessionReducer(
   restored?: CodexSessionParserState,
 ): CodexSessionReducer {
   const state = restored ? cloneParserState(restored) : emptyCodexSessionParserState(meta);
+  if (!restored) state.usageState.serviceTier = opts.priorServiceTier || null;
   if (state.version !== 30) {
     throw new Error('Incompatible Codex parser state');
   }
@@ -8411,7 +8415,12 @@ export function createCodexSessionReducer(
     retainedBytes: () => retainedParserPayload(state),
     retainedPayloadScan: () => retainedParserPayloadScan(state),
     trimBefore: (offset) => trimCodexBefore(state, offset, opts.maxTurns ?? 40),
-    skipped: () => skipSubagentContext(state.subagents),
+    skipped: (serviceTier) => {
+      skipSubagentContext(state.subagents);
+      if (serviceTier) state.usageState.serviceTier = serviceTier;
+      // The record of the tier is before the resumed read. A held range there would clear the tier of a compaction.
+      state.lastServiceTierSource = null;
+    },
     snapshot: () => codexSnapshot(state),
     read: (readBytes = 0) => materializeCodexSession(state, opts, readBytes),
     finish: (readBytes = 0) => finishCodexSession(state, opts, readBytes),

@@ -44,6 +44,12 @@ import {
   readForwardSession,
   readForwardSessionAsync,
   ForwardReadOptions,
+  CONTENT_ANCHOR_BYTES,
+  EVIDENCE_RECORD_BYTES,
+  growingRangeReader,
+  revisionFor,
+  sameIdentity,
+  sameRevision,
   readSemanticHistoryPage,
   readSemanticHistoryPageAsync,
 } from './history';
@@ -56,6 +62,9 @@ interface CodexBackwardState {
   resolvedLegacyRanges: string[];
   evidenceTurnOffsets: Record<string, number>;
   evidenceReachedBeginning: boolean;
+  // The answer of the last search for an earlier service tier, and the offset of the record that gave it.
+  // A null value at offset zero means that no earlier record names a tier.
+  priorTier: { value: string | null; start: number } | null;
 }
 
 export type CodexForwardCheckpoint = ForwardParserCheckpoint<CodexSessionParserState> & {
@@ -75,6 +84,10 @@ export type CodexHistoryPageResult = SemanticHistoryResult<CodexBackwardState>;
 
 const DEFAULT_TAIL_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_TURN_LIMIT = 64;
+const TIER_CLAIM = 'service-tier';
+const TIER_SLICE_BYTES = 256 * 1024;
+const TIER_SEARCH_BYTES = 256 * 1024 * 1024;
+const KEPT_TIER_SEARCHES = 16;
 
 export const COMMIT_REPOSITORY_PARSER_VERSION = CODEX_COMMIT_REPOSITORY_PARSER_VERSION;
 export const COMMIT_REPOSITORY_REQUEST_BYTES = 1024 * 1024;
@@ -518,6 +531,137 @@ function codexParserKey(opts: CodexReadOptions): string {
   });
 }
 
+// The record type that the opening text of a cut record names.
+function openingKind(text: string): string | undefined {
+  const outerKind =
+    /^\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? /"type"\s*:\s*"([^"]+)"\s*,\s*"payload"\s*:/.exec(text)?.[1];
+  return outerKind === 'event_msg' ? /"payload"\s*:\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(text)?.[1] : outerKind;
+}
+
+// The service tier that one record names. Null comes from a settings record that was cut, whose tier is unknown.
+// Undefined comes from every other record without a tier, and a backward search goes on past it.
+function recordedServiceTier(text: string, cut = false): string | null | undefined {
+  if (!text.includes('thread_settings_applied')) return undefined;
+  if (cut) return openingKind(text) === 'thread_settings_applied' ? null : undefined;
+  const record = parseRecord(text);
+  if (record?.kind !== 'thread_settings_applied') return undefined;
+  const tier = (record.payload.thread_settings as { service_tier?: unknown } | null | undefined)?.service_tier;
+  return typeof tier === 'string' && tier ? tier : undefined;
+}
+
+// A finished search for the service tier before a window. It read every record that starts after `cursor.end` and at or
+// before `start`, up to the one in `found`.
+interface TierSearch {
+  revision: FileRevision;
+  start: number;
+  // The bytes at `start`, which tell a file that grew from one that was rewritten.
+  bytes: Buffer;
+  cursor: BackwardLineCursor;
+  // The record that ended the search. A null tier comes from a settings record that was cut.
+  found: { start: number; tier: string | null } | null;
+}
+
+// The last search of each plain file that this process read, the oldest first.
+const tierSearches = new Map<string, TierSearch>();
+
+function keptTierSearch(file: string, revision: FileRevision, readRange: BackwardRangeReader): TierSearch | undefined {
+  const kept = tierSearches.get(file);
+  if (!kept) return undefined;
+  const grew = sameIdentity(kept.revision, revision) && revision.size > kept.revision.size;
+  if (
+    (grew || sameRevision(kept.revision, revision)) &&
+    readRange(file, kept.start, kept.bytes.length, revision)?.equals(kept.bytes)
+  )
+    return kept;
+  tierSearches.delete(file);
+  return undefined;
+}
+
+// Finds the last service tier recorded before a window that starts at `start`. The window drops the record that
+// contains its start, so the search reads that record too. It goes back at most 256 MiB, and not past the record at
+// `appliedThrough`. The search of a plain file reads on while the file grows, and a later search takes over its result.
+function searchServiceTier(
+  plain: boolean,
+  charge: (bytes: number) => void,
+): NonNullable<ForwardReadOptions['beforeStart']> {
+  return function* (file, start, revision, readRange, signal, appliedThrough = 0) {
+    if (signal?.aborted) return { kind: 'cancelled' };
+    const growing = plain ? growingRangeReader(file, revision, { start, bytes: Buffer.alloc(0) }, revisionFor) : null;
+    const read: BackwardRangeReader = (...args) => {
+      const bytes = (growing?.read ?? readRange)(...args);
+      charge(bytes?.length ?? 0);
+      return bytes;
+    };
+    const kept = growing ? keptTierSearch(file, revision, read) : undefined;
+    // A record found after this start says nothing about the records before it.
+    let earlier = kept && (kept.found ? kept.found.start <= start : kept.cursor.end < start) ? kept : undefined;
+    let search: TierSearch;
+    let settled = true;
+    if (earlier && start <= earlier.start) {
+      search = { ...earlier };
+      earlier = undefined;
+    } else {
+      const length = Math.min(EVIDENCE_RECORD_BYTES, revision.size - start);
+      const opening = read(file, start, length, revision);
+      if (!opening || opening.length !== length) return { kind: 'stale' };
+      let newline = opening.indexOf(0x0a);
+      // The newline of a record of exactly the record limit is the next byte. A record without one there is cut.
+      const continues = newline < 0 && start + length < revision.size;
+      if (continues) {
+        const next = read(file, start + length, 1, revision);
+        if (!next) return { kind: 'stale' };
+        if (next[0] === 0x0a) newline = length;
+      }
+      // An append can still complete a record that reaches the end of the file.
+      settled = newline >= 0 || continues;
+      search = {
+        revision,
+        start,
+        bytes: Buffer.from(opening.subarray(0, CONTENT_ANCHOR_BYTES)),
+        cursor: {
+          revision,
+          end: start,
+          fragment: newline < 0 ? opening : opening.subarray(0, newline),
+          discardedFragment: newline < 0 && continues,
+        },
+        found: null,
+      };
+    }
+    // A line is returned with the newline before it, so the record at `appliedThrough` needs one byte more.
+    const floor = Math.max(0, start - TIER_SEARCH_BYTES, appliedThrough - 1);
+    while (!search.found && search.cursor.end > floor) {
+      if (signal?.aborted) return { kind: 'cancelled' };
+      const batch = readPreviousLines(
+        file,
+        search.cursor,
+        Math.min(TIER_SLICE_BYTES, search.cursor.end - Math.max(floor, earlier?.start ?? 0)),
+        read,
+        EVIDENCE_RECORD_BYTES,
+      );
+      if (!batch) return { kind: 'stale' };
+      search.cursor = batch.cursor;
+      for (const line of batch.lines) {
+        const tier = recordedServiceTier(line.text, line.oversized);
+        if (tier === undefined) continue;
+        search.found = { start: line.offset, tier };
+        break;
+      }
+      if (!search.found && search.cursor.end === earlier?.start) {
+        search.cursor = earlier.cursor;
+        search.found = earlier.found;
+        earlier = undefined;
+      }
+      yield;
+    }
+    if (growing && settled) {
+      tierSearches.delete(file);
+      tierSearches.set(file, { ...search, revision: growing.held() });
+      if (tierSearches.size > KEPT_TIER_SEARCHES) tierSearches.delete(tierSearches.keys().next().value!);
+    }
+    return { kind: 'searched', serviceTier: search.found?.tier ?? null };
+  };
+}
+
 export function readCodexSessionIncremental(
   file: string,
   sessionId: string,
@@ -529,16 +673,22 @@ export function readCodexSessionIncremental(
     file,
     'codex',
     sessionId,
-    (restored) => {
+    (restored, priorServiceTier) => {
       if (!restored && meta === undefined) {
         meta = readCodexSessionMeta(file);
       }
-      return createCodexSessionReducer(sessionId, opts, restored ? null : (meta ?? null), restored);
+      return createCodexSessionReducer(
+        sessionId,
+        { ...opts, priorServiceTier },
+        restored ? null : (meta ?? null),
+        restored,
+      );
     },
     checkpoint,
     undefined,
     codexParserKey(opts),
     opts.tailBytes ?? DEFAULT_TAIL_BYTES,
+    { beforeStart: searchServiceTier(true, () => {}) },
   );
   return result;
 }
@@ -554,24 +704,43 @@ export async function readCodexSessionIncrementalAsync(
     readRange?: BackwardRangeReader;
     opening?: () => CodexSessionMeta | null;
   } = {},
-): Promise<IncrementalSessionResult<CodexSessionParserState> & { recoveryBytes?: number; recoveryPending?: boolean }> {
+): Promise<
+  IncrementalSessionResult<CodexSessionParserState> & {
+    recoveryBytes?: number;
+    recoveryPending?: boolean;
+    // The bytes that the search for an earlier service tier read. They are not in `recoveryBytes`.
+    tierSearchBytes?: number;
+  }
+> {
   let meta: CodexSessionMeta | null | undefined;
-  const result = await readForwardSessionAsync(
+  let tierSearchBytes = 0;
+  const forward = await readForwardSessionAsync(
     file,
     'codex',
     sessionId,
-    (restored) => {
+    (restored, priorServiceTier) => {
       if (!restored && meta === undefined) {
         meta = work.opening ? work.opening() : readCodexSessionMeta(file);
       }
-      return createCodexSessionReducer(sessionId, opts, restored ? null : (meta ?? null), restored);
+      return createCodexSessionReducer(
+        sessionId,
+        { ...opts, priorServiceTier },
+        restored ? null : (meta ?? null),
+        restored,
+      );
     },
     checkpoint,
     work.readRange,
     codexParserKey(opts),
     opts.tailBytes ?? DEFAULT_TAIL_BYTES,
-    work,
+    {
+      ...work,
+      beforeStart: searchServiceTier(!work.readRange && !work.revision, (bytes) => {
+        tierSearchBytes += bytes;
+      }),
+    },
   );
+  const result = { ...forward, tierSearchBytes };
   if (!result.read) return result;
   const next = result.checkpoint as CodexForwardCheckpoint;
   const newest = result.read.turns.at(-1);
@@ -615,9 +784,9 @@ export async function readCodexSessionIncrementalAsync(
   const deadline = clock() + (work.modelBudget?.maxMilliseconds ?? BACKGROUND_SCAN_MILLISECONDS);
   const maxBytes = Math.max(1, work.modelBudget?.maxBytes ?? BACKGROUND_SCAN_BYTES);
   let recoveryBytes = 0;
+  const unread = { read: null, checkpoint: null, readBytes: result.readBytes, tierSearchBytes };
   while (recovery.status === 'pending' && recovery.cursor.end > 0 && recoveryBytes < maxBytes && clock() < deadline) {
-    if (work.signal?.aborted)
-      return { kind: 'cancelled', read: null, checkpoint: null, readBytes: result.readBytes, recoveryBytes };
+    if (work.signal?.aborted) return { ...unread, kind: 'cancelled', recoveryBytes };
     const before = recovery.cursor.end;
     const batch = readPreviousLines(
       file,
@@ -626,16 +795,12 @@ export async function readCodexSessionIncrementalAsync(
       work.readRange,
       256 * 1024,
     );
-    if (!batch) return { kind: 'stale', read: null, checkpoint: null, readBytes: result.readBytes, recoveryBytes };
+    if (!batch) return { ...unread, kind: 'stale', recoveryBytes };
     recoveryBytes += before - batch.cursor.end;
     recovery.cursor = batch.cursor;
     for (const line of batch.lines) {
       if (line.oversized) {
-        const outerKind =
-          /^\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(line.text)?.[1] ??
-          /"type"\s*:\s*"([^"]+)"\s*,\s*"payload"\s*:/.exec(line.text)?.[1];
-        const kind =
-          outerKind === 'event_msg' ? /"payload"\s*:\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(line.text)?.[1] : outerKind;
+        const kind = openingKind(line.text);
         if (
           !kind ||
           (!recovery.admittedModel && (kind === 'turn_context' || kind === 'thread_settings_applied')) ||
@@ -721,8 +886,7 @@ export async function readCodexSessionIncrementalAsync(
       }
     }
   }
-  if (work.signal?.aborted)
-    return { kind: 'cancelled', read: null, checkpoint: null, readBytes: result.readBytes, recoveryBytes };
+  if (work.signal?.aborted) return { ...unread, kind: 'cancelled', recoveryBytes };
   if (recovery.cursor.end === 0 && recovery.status === 'pending') {
     if (recovery.admittedModel) recovery.model = recovery.admittedModel;
     recovery.status = 'complete';
@@ -757,12 +921,20 @@ function codexAdapter(
       resolvedLegacyRanges: [],
       evidenceTurnOffsets: {},
       evidenceReachedBeginning: false,
+      priorTier: null,
     }),
     accepts: (record) => codexSessionLineMayAffectRead(record.text),
+    acceptsEvidence: (record) =>
+      record.text.includes('task_started') || record.text.includes('thread_settings_applied'),
     parse: (records, backward) => {
+      const firstStart = records[0]?.start ?? 0;
+      const prior =
+        backward.priorTier && (backward.priorTier.start === 0 || backward.priorTier.start < firstStart)
+          ? backward.priorTier
+          : null;
       const reducer = createCodexSessionReducer(
         sessionId,
-        { ...opts, maxTurns: Number.MAX_SAFE_INTEGER },
+        { ...opts, maxTurns: Number.MAX_SAFE_INTEGER, priorServiceTier: prior?.value },
         backward.meta,
       );
       const classifier = createCodexUsageLineReducer(
@@ -844,9 +1016,20 @@ function codexAdapter(
       const openRange = reducer.openRange();
       const candidate = opts.captureSessionText && openRange ? (reducer.read().turns.at(-1) ?? null) : null;
       const unfinished = candidate?.promptId === snapshot.open?.promptId ? candidate : null;
+      const compactions = reducer.completedCompactions();
+      // Records that begin at byte zero have no earlier tier.
+      const tierUnknown =
+        firstStart > 0 &&
+        !prior &&
+        visibleTurns.length >= targetTurns + 1 &&
+        (compactions.some(({ compaction }) => compaction.usage && !compaction.serviceTier) ||
+          [...visibleTurns.map(({ turn }) => turn), ...(unfinished ? [unfinished] : [])].some((turn) =>
+            // Usage of a linked Claude run never has a tier.
+            turn.usageParts?.some((part) => !part.serviceTier && !part.linkedInvocationId),
+          ));
       return {
         turns: visibleTurns,
-        compactions: reducer.completedCompactions(),
+        compactions,
         openRange,
         ...(opts.captureSessionText
           ? { unfinished: unfinished && openRange ? { turn: unfinished, ...openRange } : null }
@@ -858,13 +1041,28 @@ function codexAdapter(
           resolvedLegacyRanges: backward.resolvedLegacyRanges,
           evidenceTurnOffsets: backward.evidenceTurnOffsets ?? {},
           evidenceReachedBeginning: backward.evidenceReachedBeginning ?? false,
+          priorTier: backward.priorTier,
         },
-        olderEvidence,
+        olderEvidence: tierUnknown ? [...olderEvidence, { key: TIER_CLAIM, value: '', rescans: true }] : olderEvidence,
         deferOlderEvidence:
           olderEvidence.length > 0 && oldestPendingIndex === 0 && olderEvidence.length < EVIDENCE_TURN_LIMIT,
       };
     },
-    scanOlderEvidence: (records, claims, backward, atBeginning) => {
+    scanOlderEvidence: (records, allClaims, backward, atBeginning) => {
+      const claims = allClaims.filter((claim) => claim.key !== TIER_CLAIM);
+      const tierClaim = allClaims.find((claim) => claim.key === TIER_CLAIM);
+      let priorTier = backward.priorTier;
+      let tierOpen = tierClaim !== undefined;
+      for (let index = records.length - 1; index >= 0 && tierOpen; index--) {
+        const value = recordedServiceTier(records[index].text, records[index].reduced);
+        if (value === undefined) continue;
+        priorTier = { value, start: records[index].start };
+        tierOpen = false;
+      }
+      if (tierOpen && atBeginning) {
+        priorTier = { value: null, start: 0 };
+        tierOpen = false;
+      }
       const found = new Set<string>();
       const evidenceTurnOffsets = { ...(backward.evidenceTurnOffsets ?? {}) };
       let trackedTurns = Object.keys(evidenceTurnOffsets).length;
@@ -903,7 +1101,7 @@ function codexAdapter(
       const copiedTurnIds = [...backward.copiedTurnIds];
       const copiedTurnRanges = [...backward.copiedTurnRanges];
       const resolvedLegacyRanges = [...backward.resolvedLegacyRanges];
-      const remaining: SemanticEvidenceClaim[] = [];
+      const remaining: SemanticEvidenceClaim[] = tierClaim && tierOpen ? [tierClaim] : [];
       for (const claim of claims) {
         const separator = claim.key.indexOf(':');
         const start = Number(claim.key.slice(0, separator));
@@ -932,6 +1130,7 @@ function codexAdapter(
           resolvedLegacyRanges,
           evidenceTurnOffsets,
           evidenceReachedBeginning: backward.evidenceReachedBeginning || atBeginning,
+          priorTier,
         },
         remaining,
       };
@@ -961,6 +1160,7 @@ function codexAdapter(
         resolvedLegacyRanges,
         evidenceTurnOffsets,
         evidenceReachedBeginning: parsed.adapterState.evidenceReachedBeginning ?? false,
+        priorTier: parsed.adapterState.priorTier,
       };
     },
   };

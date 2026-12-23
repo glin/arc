@@ -51,8 +51,9 @@ export interface ForwardSessionReducer<State> {
   retainedPayloadScan?(): Generator<void, number>;
   pushLine(line: string | ParserLine): void;
   trimBefore?(offset: number): boolean | void;
-  // Invalidate state affected by bytes omitted before the resumed read.
-  skipped?(): void;
+  // Invalidate state affected by bytes omitted before the resumed read. The argument is the service tier that
+  // `beforeStart` found.
+  skipped?(serviceTier?: string | null): void;
   snapshot(): State;
   read(readBytes?: number): SessionRead;
   finish(readBytes?: number): SessionRead;
@@ -68,8 +69,24 @@ export type IncrementalSessionResult<State> =
     }
   | { kind: 'missing' | 'stale' | 'cancelled'; read: null; checkpoint: null; readBytes: number };
 
+export type PriorServiceTier =
+  | { kind: 'searched'; serviceTier: string | null }
+  | { kind: 'stale' }
+  | { kind: 'cancelled' };
+
 export interface ForwardReadOptions {
   chunkBytes?: number;
+  // Finds the last service tier recorded before a read that starts at `start`, past byte zero. It runs when no
+  // checkpoint serves the read, and when an append jumps over bytes. Then the checkpoint knows every record that starts
+  // before `appliedThrough`, and the search needs no earlier one.
+  beforeStart?: (
+    file: string,
+    start: number,
+    revision: FileRevision,
+    readRange: BackwardRangeReader,
+    signal?: AbortSignal,
+    appliedThrough?: number,
+  ) => Generator<void, PriorServiceTier>;
   // The revision of the source for each revision read. Absent reads `fstat` of the file.
   revision?: (file: string) => FileRevision | null;
   signal?: AbortSignal;
@@ -234,6 +251,8 @@ export interface SemanticParse<State> {
 export interface SemanticEvidenceClaim {
   key: string;
   value: string;
+  // The claim is searched again after an earlier search of the page reached byte zero.
+  rescans?: true;
 }
 
 export interface SemanticEvidenceScan<State> {
@@ -245,6 +264,9 @@ export interface SemanticSourceAdapter<State> {
   source: AgentKind;
   initialState(file: string, revision: FileRevision): State;
   accepts(record: BufferedHistoryRecord): boolean;
+  // The records that `scanOlderEvidence` receives. Absent uses `accepts`. When it is set, a read without export limits
+  // cuts a record above 256 KiB and marks it reduced.
+  acceptsEvidence?(record: BufferedHistoryRecord): boolean;
   // The text a filtered page holds for an accepted record, at the record's own offsets. Absent holds the whole record.
   retain?(text: string): string;
   // How far before its first turn a page starts to read, in file bytes. The read can stop before that start, once it
@@ -275,18 +297,19 @@ export interface SemanticHistoryOptions {
   heldRevision?: (revision: FileRevision) => void;
 }
 
-const CONTENT_ANCHOR_BYTES = 4096;
+export const CONTENT_ANCHOR_BYTES = 4096;
 const DEFAULT_FORWARD_BYTES = 4 * 1024 * 1024;
+export const EVIDENCE_RECORD_BYTES = 256 * 1024;
 
-function sameRevision(a: FileRevision, b: FileRevision): boolean {
+export function sameRevision(a: FileRevision, b: FileRevision): boolean {
   return a.size === b.size && a.mtimeMs === b.mtimeMs && a.dev === b.dev && a.ino === b.ino;
 }
 
-function sameIdentity(identity: FileIdentity, revision: FileRevision): boolean {
+export function sameIdentity(identity: FileIdentity, revision: FileRevision): boolean {
   return identity.dev === revision.dev && identity.ino === revision.ino;
 }
 
-function revisionFor(file: string): FileRevision | null {
+export function revisionFor(file: string): FileRevision | null {
   let fd = -1;
   try {
     fd = fs.openSync(file, 'r');
@@ -339,12 +362,12 @@ export function readStableRange(file: string, start: number, length: number, rev
 
 const GROWING_READ_ATTEMPTS = 4;
 
-// A backward page read of a file that grows while it reads. The reader holds one revision and the bytes it read
+// A backward read of a file that grows while it reads. The reader holds one revision and the bytes it read
 // next to the read position. `grown` moves the held revision to `current` when the file keeps its device and inode,
 // grows, and those bytes read the same at `current`. It compares no other byte of the file.
 // A null anchor holds no bytes, so the file must keep the held revision. An empty anchor belongs to a read that
 // has read no bytes yet, so growth needs no compare. `held` gives the last revision that the reader moved to.
-function growingRangeReader(
+export function growingRangeReader(
   file: string,
   revision: FileRevision,
   anchor: ContentAnchor | null,
@@ -456,7 +479,7 @@ function* scanForwardSession<State>(
   file: string,
   source: AgentKind,
   sessionId: string,
-  factory: (restored?: State) => ForwardSessionReducer<State>,
+  factory: (restored?: State, serviceTier?: string | null) => ForwardSessionReducer<State>,
   checkpoint?: ForwardParserCheckpoint<State>,
   readRange: BackwardRangeReader = readStableRange,
   parserKey = '',
@@ -535,10 +558,10 @@ function* scanForwardSession<State>(
   let start = Math.max(0, revision.size - Math.max(0, Math.floor(maxReadBytes)));
   let coveredFrom = start;
   let discardUntilNewline = start > 0;
-  let reducer: ForwardSessionReducer<State>;
+  let resumed: ForwardSessionReducer<State> | null = null;
   if (compatible && checkpoint && revision.size > checkpoint.revision.size && anchorMatches) {
     try {
-      reducer = factory(checkpoint.parserState);
+      resumed = factory(checkpoint.parserState);
       kind = 'appended';
       start = checkpoint.appliedThrough;
       coveredFrom = checkpoint.coveredFrom;
@@ -547,14 +570,23 @@ function* scanForwardSession<State>(
         start = Math.max(checkpoint.appliedThrough, revision.size - maxReadBytes);
         coveredFrom = start;
         discardUntilNewline = start > 0;
-        reducer.skipped?.();
       }
     } catch {
-      reducer = factory();
+      // A checkpoint that the reducer refuses leaves the read at the start of its tail.
     }
-  } else {
-    reducer = factory();
   }
+  let serviceTier: string | null = null;
+  if (work.beforeStart && start > 0 && (!resumed || dormantAppend)) {
+    // A checkpoint that still waits for a newline dropped the record there, so it does not bound the search.
+    const appliedThrough = resumed && !checkpoint?.discardUntilNewline ? checkpoint?.appliedThrough : undefined;
+    const prior = yield* work.beforeStart(file, start, revision, readRange, work.signal, appliedThrough);
+    if (prior.kind !== 'searched') {
+      return { kind: prior.kind, read: null, checkpoint: null, readBytes: 0 };
+    }
+    serviceTier = prior.serviceTier;
+  }
+  if (resumed && dormantAppend) resumed.skipped?.(serviceTier);
+  const reducer = resumed ?? factory(undefined, serviceTier);
 
   if (kind === 'appended' && checkpoint && start === checkpoint.appliedThrough && checkpoint.lineFragment.length) {
     const held = readRange(file, start, checkpoint.lineFragment.length, revision);
@@ -702,13 +734,24 @@ export function readForwardSession<State>(
   file: string,
   source: AgentKind,
   sessionId: string,
-  factory: (restored?: State) => ForwardSessionReducer<State>,
+  factory: (restored?: State, serviceTier?: string | null) => ForwardSessionReducer<State>,
   checkpoint?: ForwardParserCheckpoint<State>,
   readRange?: BackwardRangeReader,
   parserKey = '',
   maxReadBytes = DEFAULT_FORWARD_BYTES,
+  work: ForwardReadOptions = {},
 ): IncrementalSessionResult<State> {
-  const scan = scanForwardSession(file, source, sessionId, factory, checkpoint, readRange, parserKey, maxReadBytes);
+  const scan = scanForwardSession(
+    file,
+    source,
+    sessionId,
+    factory,
+    checkpoint,
+    readRange,
+    parserKey,
+    maxReadBytes,
+    work,
+  );
   let next = scan.next();
   while (!next.done) {
     next = scan.next();
@@ -730,7 +773,7 @@ export async function readForwardSessionAsync<State>(
   file: string,
   source: AgentKind,
   sessionId: string,
-  factory: (restored?: State) => ForwardSessionReducer<State>,
+  factory: (restored?: State, serviceTier?: string | null) => ForwardSessionReducer<State>,
   checkpoint?: ForwardParserCheckpoint<State>,
   readRange?: BackwardRangeReader,
   parserKey = '',
@@ -862,6 +905,8 @@ function* scanSemanticHistoryPage<State>(
   };
   let parsed: SemanticParse<State> | null = null;
   let olderEvidenceExhausted = false;
+  const openEvidence = (parse: SemanticParse<State>) =>
+    (parse.olderEvidence ?? []).filter((claim) => !olderEvidenceExhausted || claim.rescans);
   let leadStart = -1;
   let leadStopped = false;
   const completeTurns = (parse: SemanticParse<State>) => {
@@ -993,25 +1038,26 @@ function* scanSemanticHistoryPage<State>(
       leadStart = lead.start;
       if (byteCursor.end > leadStart && !lead.holdsCompactedTurn && !leadStopped) continue;
     }
-    if (!olderEvidenceExhausted && parsed.olderEvidence?.length && adapter.scanOlderEvidence) {
+    let remaining = openEvidence(parsed);
+    if (remaining.length && adapter.scanOlderEvidence) {
       let evidenceCursor: BackwardLineCursor = {
         revision: byteCursor.revision,
         end: byteCursor.end,
         fragment: Buffer.from(byteCursor.fragment),
       };
       let evidenceState = parsed.adapterState;
-      let remaining = parsed.olderEvidence;
       let evidenceSliceBytes = 0;
       let evidenceDeadline = performance.now() + BACKGROUND_SCAN_MILLISECONDS;
       while (remaining.length) {
         if (options.signal?.aborted) {
           return { kind: 'cancelled', page: null, openRange: null };
         }
+        const exhaustible = remaining.some((claim) => !claim.rescans);
         if (evidenceCursor.end === 0) {
           const scanned = adapter.scanOlderEvidence([], remaining, evidenceState, true);
           evidenceState = scanned.adapterState;
           remaining = scanned.remaining;
-          olderEvidenceExhausted = true;
+          olderEvidenceExhausted ||= exhaustible;
           break;
         }
         const batch = readPreviousLines(
@@ -1019,7 +1065,7 @@ function* scanSemanticHistoryPage<State>(
           evidenceCursor,
           Math.min(chunkBytes, BACKGROUND_SCAN_BYTES - evidenceSliceBytes),
           options.evidenceReadRange ?? (limits ? readRange : growth?.read),
-          limits?.recordBytes,
+          limits?.recordBytes ?? (adapter.acceptsEvidence ? EVIDENCE_RECORD_BYTES : undefined),
         );
         if (!batch) {
           return { kind: 'stale', page: null, openRange: null };
@@ -1036,15 +1082,16 @@ function* scanSemanticHistoryPage<State>(
             text: line.text,
             start: line.offset,
             end: line.offset + Buffer.byteLength(line.text),
+            ...(line.oversized ? { reduced: true } : {}),
           }))
-          .filter((record) => adapter.accepts(record))
+          .filter((record) => (adapter.acceptsEvidence ?? adapter.accepts)(record))
           .map((record) => (adapter.retain ? { ...record, text: adapter.retain(record.text) } : record));
         evidenceCursor = batch.cursor;
         const scanned = adapter.scanOlderEvidence(records, remaining, evidenceState, evidenceCursor.end === 0);
         evidenceState = scanned.adapterState;
         remaining = scanned.remaining;
         if (evidenceCursor.end === 0) {
-          olderEvidenceExhausted = true;
+          olderEvidenceExhausted ||= exhaustible;
         }
         if (
           remaining.length === 0 ||
@@ -1059,7 +1106,7 @@ function* scanSemanticHistoryPage<State>(
       parseState = evidenceState;
       parsed = adapter.parse(held, parseState);
       parsedBytes = heldBytes;
-      if (!olderEvidenceExhausted && parsed.olderEvidence?.length) {
+      if (openEvidence(parsed).length) {
         continue;
       }
     }

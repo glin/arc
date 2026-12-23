@@ -6265,17 +6265,20 @@ export function readPreviousLines(
     const lines: BackwardLine[] = [];
     let fragment = cursor.fragment.subarray(0, cap);
     let discarded = cursor.discardedFragment === true || cursor.fragment.length > cap;
+    // A forward search finds line breaks several times faster than `lastIndexOf`.
+    const newlines: number[] = [];
+    for (let at = chunk.indexOf(0x0a); at >= 0; at = chunk.indexOf(0x0a, at + 1)) newlines.push(at);
     let end = chunk.length;
     while (end > 0) {
-      const newline = chunk.lastIndexOf(0x0a, end - 1);
+      const newline = newlines.pop() ?? -1;
       const piece = chunk.subarray(newline + 1, end);
       const oversized = discarded || piece.length + fragment.length > cap;
       const prefix =
-        piece.length >= cap
-          ? Buffer.from(piece.subarray(0, cap))
+        piece.length >= cap || !fragment.length
+          ? piece.subarray(0, cap)
           : Buffer.concat([piece, fragment.subarray(0, cap - piece.length)]);
       if (newline < 0 && start > 0) {
-        fragment = prefix;
+        fragment = Buffer.from(prefix);
         discarded = oversized;
         break;
       }

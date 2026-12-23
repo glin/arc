@@ -20742,6 +20742,540 @@ test('GPT-6.2 and GPT-6.3 readers retain both request bands and cache categories
   }
 });
 
+const tierSettings = (second: number, tier: string | null, over: Record<string, unknown> = {}) =>
+  event('thread_settings_applied', second, {
+    thread_settings: {
+      model: 'gpt-5.6-sol',
+      model_provider_id: 'openai',
+      ...(tier ? { service_tier: tier } : {}),
+      ...over,
+    },
+  });
+
+// One billed turn. The settings record that follows its compaction names no tier.
+function tierTurn(
+  index: number,
+  options: { tier?: string; compacts?: boolean; open?: boolean; padding?: number } = {},
+): object[] {
+  const second = 10 + index * 10;
+  const id = `tier-turn-${index}`;
+  const counts = usage({ input_tokens: 1000 + index, output_tokens: 100, total_tokens: 1100 + index });
+  const compactUsage = {
+    thread_id: 'sess',
+    turn_id: id,
+    response_id: `compact-${id}`,
+    usage: usage({ input_tokens: 5000 + index, output_tokens: 50, total_tokens: 5050 + index }),
+  };
+  return [
+    event('task_started', second, { turn_id: id }),
+    turnContext(second + 1, id, 'gpt-5.6-sol', 'high'),
+    ...(options.tier ? [tierSettings(second + 1, options.tier)] : []),
+    event('user_message', second + 2, { message: `prompt ${index} ${'x'.repeat(options.padding ?? 0)}` }),
+    ...(options.compacts
+      ? [
+          { timestamp: at(second + 3), type: 'token_usage_record', payload: compactUsage },
+          {
+            timestamp: at(second + 3),
+            type: 'compacted',
+            payload: {
+              compaction_response_id: compactUsage.response_id,
+              latest_token_usage_record: compactUsage,
+              replacement_history: [],
+            },
+          },
+          tierSettings(second + 4, null),
+        ]
+      : []),
+    {
+      timestamp: at(second + 5),
+      type: 'token_usage_record',
+      payload: { thread_id: 'sess', turn_id: id, response_id: `response-${id}`, usage: counts },
+    },
+    event('token_count', second + 5, {
+      info: { last_token_usage: counts, total_token_usage: counts, model_context_window: 258400 },
+    }),
+    ...(options.open
+      ? []
+      : [event('task_complete', second + 6, { turn_id: id, last_agent_message: `answer ${index}` })]),
+  ];
+}
+const tierMeta = () => meta({ id: 'sess', session_id: 'sess', model_provider: 'openai' });
+const jsonLines = (records: object[]) => records.map((record) => JSON.stringify(record) + '\n').join('');
+const wholeCodexRead = (file: string) =>
+  readCodexSession(file, 'sess', { tailBytes: Number.MAX_SAFE_INTEGER, maxTurns: 1000 });
+const tiersOf = (turn: { usageParts?: Array<{ serviceTier: string | null }> } | undefined) =>
+  turn?.usageParts?.map((part) => part.serviceTier);
+
+function allCodexPages(file: string, options: Parameters<typeof readCodexHistoryPage>[3]) {
+  const read: Pick<ReturnType<typeof readCodexSession>, 'turns' | 'compactions'> = { turns: [], compactions: [] };
+  let cursor: Parameters<typeof readCodexHistoryPage>[2] = null;
+  do {
+    const result = readCodexHistoryPage(file, 'sess', cursor, options);
+    assert.equal(result.kind, 'page');
+    if (result.kind !== 'page') break;
+    read.turns.unshift(...result.page.turns);
+    read.compactions.unshift(...result.page.compactions);
+    cursor = result.page.nextOlderCursor;
+  } while (cursor);
+  return read;
+}
+
+// The turns and compactions of a window equal the same ones of a whole read.
+function assertWindowOfWholeRead(file: string, read: ReturnType<typeof readCodexSession> | null, turns: number): void {
+  assert.ok(read);
+  const whole = wholeCodexRead(file);
+  assert.equal(read.turns.length, turns);
+  assert.deepEqual(read.turns, whole.turns.slice(-turns));
+  assert.deepEqual(read.compactions, read.compactions.length ? whole.compactions.slice(-read.compactions.length) : []);
+}
+
+test.each([
+  ['one earlier service tier', { 0: 'priority' }],
+  ['three service tiers', { 0: 'default', 9: 'priority', 17: 'default' }],
+] as Array<[string, Record<number, string>]>)('Codex pages after %s equal the whole read', (_name, tiers) => {
+  const file = writeRollout([
+    tierMeta(),
+    ...Array.from({ length: 26 }, (_value, index) =>
+      tierTurn(index, { tier: tiers[index], compacts: index % 6 === 4 }),
+    ).flat(),
+  ]);
+  const whole = wholeCodexRead(file);
+  assert.ok(whole.turns.every((turn) => tiersOf(turn)?.every((tier) => tier !== null)));
+  assert.equal(whole.compactions.length, 4);
+  for (const targetTurns of [1, 5, 20]) {
+    const paged = allCodexPages(file, { targetTurns, chunkBytes: 700 });
+    assert.deepEqual(paged.turns, whole.turns, `pages of ${targetTurns}`);
+    assert.deepEqual(paged.compactions, whole.compactions, `pages of ${targetTurns}`);
+  }
+});
+
+test('Codex pages of a file without a service tier search it once', () => {
+  const file = writeRollout([
+    tierMeta(),
+    ...Array.from({ length: 26 }, (_value, index) => tierTurn(index, { compacts: index % 6 === 4 })).flat(),
+  ]);
+  const whole = wholeCodexRead(file);
+  for (const targetTurns of [1, 5, 20]) {
+    const reads: Array<[number, number]> = [];
+    const paged = allCodexPages(file, {
+      targetTurns,
+      chunkBytes: 700,
+      readRange: recordingCodexRangeReader(reads),
+      evidenceReadRange: recordingCodexRangeReader(reads),
+    });
+    assert.deepEqual(paged.turns, whole.turns);
+    assert.deepEqual(paged.compactions, whole.compactions);
+    const readBytes = reads.reduce((sum, [start, end]) => sum + end - start, 0);
+    assert.ok(readBytes < fs.statSync(file).size * 3, `pages of ${targetTurns} read ${readBytes} bytes`);
+  }
+});
+
+test('a Codex export page finds the service tier of its completed and unfinished turns', async () => {
+  const file = writeRollout([
+    tierMeta(),
+    ...tierTurn(0, { tier: 'priority' }),
+    ...Array.from({ length: 8 }, (_value, index) => tierTurn(index + 1)).flat(),
+    ...tierTurn(9, { open: true }),
+  ]);
+  const result = await readCodexHistoryPageAsync(file, 'sess', null, { exportLimits: EXPORT_LIMITS, chunkBytes: 700 });
+  assert.equal(result.kind, 'page');
+  assert.deepEqual(result.page?.turns.map(tiersOf), [['priority']]);
+  assert.deepEqual(tiersOf(result.page?.unfinished?.turn), ['priority']);
+});
+
+test('a Codex page searches again for a tier after a repeated turn search reached byte zero', () => {
+  const repeated = (second: number, id: string) => [
+    event('task_started', second, { turn_id: id }),
+    event('user_message', second + 1, { message: `${id} prompt` }),
+    event('task_complete', second + 2, { turn_id: id, last_agent_message: `${id} answer` }),
+  ];
+  const file = writeRollout([
+    tierMeta(),
+    ...repeated(1, 'copy-a'),
+    ...repeated(5, 'copy-b'),
+    ...tierTurn(0, { tier: 'default' }),
+    ...Array.from({ length: 6 }, (_value, index) => tierTurn(index + 1)).flat(),
+    tierSettings(79, 'priority'),
+    ...tierTurn(7, { padding: 1500 }),
+    ...repeated(90, 'copy-a'),
+    ...repeated(95, 'copy-b'),
+  ]);
+  const whole = wholeCodexRead(file);
+  assert.deepEqual(whole.turns.slice(-2).map(tiersOf), [['default'], ['priority']]);
+  // The first page parses its newest three turns, drops both copies, and grows past the settings record.
+  for (let chunkBytes = 300; chunkBytes < 5000; chunkBytes += 100) {
+    assert.deepEqual(allCodexPages(file, { targetTurns: 2, chunkBytes }).turns, whole.turns, `chunks of ${chunkBytes}`);
+  }
+});
+
+test('a Codex window after its only service tier record prices like the whole read through appends', async () => {
+  const file = writeRollout([
+    tierMeta(),
+    ...tierTurn(0, { tier: 'priority' }),
+    ...Array.from({ length: 12 }, (_value, index) => tierTurn(index + 1, { compacts: index === 10 })).flat(),
+  ]);
+  const tailBytes =
+    Buffer.byteLength(jsonLines([...tierTurn(10), ...tierTurn(11, { compacts: true }), ...tierTurn(12)])) + 5;
+  assertWindowOfWholeRead(file, readCodexSessionIncremental(file, 'sess', undefined, { tailBytes }).read, 3);
+  const reads: Array<[number, number]> = [];
+  const first = await readCodexSessionIncrementalAsync(
+    file,
+    'sess',
+    undefined,
+    { tailBytes },
+    {
+      readRange: recordingCodexRangeReader(reads),
+    },
+  );
+  assertWindowOfWholeRead(file, first.read, 3);
+  assert.deepEqual(tiersOf(first.read?.turns.at(-1)), ['priority']);
+  const start = fs.statSync(file).size - tailBytes;
+  assert.ok(
+    reads.some(([from]) => from < start),
+    'the supplied reader never read before the window',
+  );
+  assert.ok((first.tierSearchBytes ?? 0) >= start);
+  const facts = composerRuntimeBySession(first.read!.turns, new Map()).get('sess');
+  assert.equal(facts?.confirmedServiceTier, 'priority');
+  assert.equal(facts?.nextTurn?.serviceTier, 'priority');
+
+  fs.appendFileSync(file, jsonLines(tierTurn(13)));
+  const second = await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!, { tailBytes });
+  assert.equal(second.kind, 'appended');
+  assert.equal(second.tierSearchBytes, 0);
+  assertWindowOfWholeRead(file, second.read, second.read!.turns.length);
+  assert.deepEqual(tiersOf(second.read?.turns.at(-1)), ['priority']);
+  fs.appendFileSync(file, jsonLines(tierTurn(14, { tier: 'default' })));
+  const third = await readCodexSessionIncrementalAsync(file, 'sess', second.checkpoint!, { tailBytes });
+  assertWindowOfWholeRead(file, third.read, third.read!.turns.length);
+  assert.deepEqual(tiersOf(third.read?.turns.at(-1)), ['default']);
+});
+
+test('a Codex window reads the service tier record at its start offset', async () => {
+  const before = jsonLines([tierMeta(), ...tierTurn(0, { tier: 'default' })]);
+  const settings = jsonLines([tierSettings(19, 'priority')]);
+  const file = writeRollout([]);
+  fs.writeFileSync(
+    file,
+    before + settings + ignoredCodexLineOfBytes(200) + jsonLines([...tierTurn(1), ...tierTurn(2)]),
+  );
+  const size = fs.statSync(file).size;
+  const at = Buffer.byteLength(before);
+  const next = at + Buffer.byteLength(settings);
+  for (const [name, start] of Object.entries({
+    'begins at the start': at,
+    'crosses the start': at + 40,
+    'ends at the start': next - 1,
+    'ends before the start': next,
+  })) {
+    const result = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes: size - start });
+    assertWindowOfWholeRead(file, result.read, 2);
+    assert.deepEqual(result.read?.turns.map(tiersOf), [['priority'], ['priority']], name);
+  }
+});
+
+test('a Codex tier search passes a long record that only mentions settings and ends at long settings', async () => {
+  const filler = 'x'.repeat(300 * 1024);
+  const mention = jsonLines([toolOutput(19, 'call', `thread_settings_applied ${filler}`)]);
+  const settings = jsonLines([tierSettings(19, 'default', { notes: filler })]);
+  const after = jsonLines([...tierTurn(1), ...tierTurn(2)]);
+  for (const [long, expected] of [
+    [mention, 'priority'],
+    [settings, null],
+  ] as const) {
+    const file = writeRollout([]);
+    fs.writeFileSync(file, jsonLines([tierMeta(), ...tierTurn(0, { tier: 'priority' })]) + long + after);
+    // The window starts inside the long record, first more and then less than 256 KiB before its end.
+    for (const lead of [290 * 1024, 1000, 1]) {
+      const tailBytes = Buffer.byteLength(after) + lead;
+      const window = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes });
+      assert.deepEqual(window.read?.turns.map(tiersOf), [[expected], [expected]], `window ${lead}`);
+    }
+    const page = readCodexHistoryPage(file, 'sess', null, {
+      targetTurns: 1,
+      chunkBytes: Buffer.byteLength(after) + 10,
+    });
+    assert.deepEqual(page.page?.turns.map(tiersOf), [[expected]]);
+  }
+});
+
+test.each([
+  ['a changed service tier', 'priority'],
+  ['no service tier', undefined],
+])('a Codex append that jumps over %s prices like the whole read', async (_name, changed) => {
+  const file = writeRollout([tierMeta(), ...tierTurn(0, { tier: 'default' })]);
+  const tailBytes = Buffer.byteLength(jsonLines([...tierTurn(10), ...tierTurn(11)])) * 2;
+  const first = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes });
+  const compacting = tierTurn(10, { compacts: true });
+  const billed = compacting.findIndex((record) => (record as { type: string }).type === 'compacted') + 1;
+  fs.appendFileSync(
+    file,
+    jsonLines([
+      ...tierTurn(1, { tier: changed }),
+      ...Array.from({ length: 8 }, (_value, index) => tierTurn(index + 2)).flat(),
+      ...compacting.slice(0, billed),
+    ]),
+  );
+  const start = fs.statSync(file).size - tailBytes;
+  assert.ok(start > first.checkpoint!.appliedThrough, 'the append did not jump');
+  const jumped = await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!, { tailBytes });
+  assert.equal(jumped.kind, 'appended');
+  assert.equal(jumped.checkpoint?.reducedFrom, start);
+  // The settings record that follows the compaction names no tier and arrives with the next append.
+  fs.appendFileSync(file, jsonLines([...compacting.slice(billed), ...tierTurn(11)]));
+  const next = await readCodexSessionIncrementalAsync(file, 'sess', jumped.checkpoint!, { tailBytes });
+  assert.equal(next.kind, 'appended');
+  const whole = wholeCodexRead(file);
+  const tier = changed ?? 'default';
+  assert.deepEqual(
+    whole.turns.slice(-2).map((turn) => turn.contextRequest?.serviceTier),
+    [tier, tier],
+  );
+  assert.deepEqual(next.read?.turns.slice(-2).map(tiersOf), whole.turns.slice(-2).map(tiersOf));
+  assert.equal(next.read?.turns.at(-1)?.contextRequest?.serviceTier, tier);
+  assert.deepEqual(
+    next.read?.compactions.map((compaction) => compaction.serviceTier),
+    [tier],
+  );
+  assert.equal(whole.compactions[0].serviceTier, tier);
+});
+
+test('a Codex append that starts its window over finds the service tier again', async () => {
+  const repeated = (second: number, padding = '') => [
+    event('task_started', second, { turn_id: 'repeated' }),
+    event('user_message', second + 1, { message: `repeated prompt ${padding}` }),
+    event('task_complete', second + 2, { turn_id: 'repeated', last_agent_message: 'repeated answer' }),
+  ];
+  const held = [...repeated(40), ...tierTurn(4), ...repeated(60)];
+  const file = writeRollout([tierMeta(), ...tierTurn(0, { tier: 'priority' }), ...tierTurn(1), ...held]);
+  const tailBytes = Buffer.byteLength(jsonLines(held)) + 20;
+  const first = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes });
+  fs.appendFileSync(file, jsonLines(tierTurn(7)));
+  const second = await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!, { tailBytes });
+  assert.ok(second.read);
+  assert.equal(second.kind, 'reset');
+  assert.deepEqual(second.appendFrom, first.checkpoint!.revision);
+  assert.deepEqual(tiersOf(second.read.turns.at(-1)), ['priority']);
+});
+
+test.each(['cancelled', 'stale'] as const)('a Codex tier search that ends %s gives no window', async (outcome) => {
+  const file = writeRollout([]);
+  const after = jsonLines([...tierTurn(1), ...tierTurn(2)]);
+  fs.writeFileSync(
+    file,
+    jsonLines([tierMeta(), ...tierTurn(0, { tier: 'priority' })]) + ignoredCodexLineOfBytes(1024).repeat(4096) + after,
+  );
+  const start = fs.statSync(file).size - Buffer.byteLength(after);
+  const controller = new AbortController();
+  const ranges: Array<[number, number]> = [];
+  const readRange = recordingCodexRangeReader(ranges);
+  const result = await readCodexSessionIncrementalAsync(
+    file,
+    'sess',
+    undefined,
+    { tailBytes: fs.statSync(file).size - start },
+    {
+      signal: controller.signal,
+      readRange: (...args) => {
+        const bytes = readRange(...args);
+        if (args[1] >= start || ranges.length < 3) return bytes;
+        if (outcome === 'stale') return null;
+        controller.abort();
+        return bytes;
+      },
+    },
+  );
+  assert.equal(result.kind, outcome);
+  assert.equal(result.read, null);
+  assert.equal(result.checkpoint, null);
+  assert.ok((result.tierSearchBytes ?? 0) > 0);
+  assert.ok(ranges.at(-1)![0] > 1024 * 1024, 'the search read on to the start of the file');
+});
+
+// Reads a window with the default reader and counts every byte that the read takes from the disk.
+async function meteredCodexWindow(
+  file: string,
+  tailBytes: number,
+  work: Parameters<typeof readCodexSessionIncrementalAsync>[4] = {},
+  checkpoint?: CodexForwardCheckpoint,
+) {
+  const window = openReadWindow();
+  try {
+    const result = await readCodexSessionIncrementalAsync(file, 'sess', checkpoint, { tailBytes }, work);
+    return { result, bytes: window.bytes };
+  } finally {
+    closeReadWindow(window);
+  }
+}
+
+test('a Codex append that jumps searches back to the end of its checkpoint and reads the record there', async () => {
+  const file = writeRollout([]);
+  const held = [tierMeta(), ...tierTurn(0, { tier: 'default' })];
+  const later = Array.from({ length: 10 }, (_value, index) => tierTurn(index + 2)).flat();
+  const tailBytes = Buffer.byteLength(jsonLines([...tierTurn(10), ...tierTurn(11)])) + 5;
+  for (const [settings, tier] of [
+    [[tierSettings(29, 'priority')], 'priority'],
+    [[], 'default'],
+  ] as const) {
+    fs.writeFileSync(
+      file,
+      jsonLines([held[0]]) + ignoredCodexLineOfBytes(1024).repeat(1024) + jsonLines(held.slice(1)),
+    );
+    const first = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes });
+    const from = first.checkpoint!.appliedThrough;
+    assert.equal(from, fs.statSync(file).size);
+    fs.appendFileSync(file, jsonLines([...settings, ...later]));
+    const reads: Array<[number, number]> = [];
+    const work = { readRange: recordingCodexRangeReader(reads) };
+    const jumped = await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!, { tailBytes }, work);
+    assert.equal(jumped.kind, 'appended');
+    assert.equal(jumped.checkpoint?.reducedFrom, fs.statSync(file).size - tailBytes);
+    assert.deepEqual(jumped.read?.turns.slice(-2).map(tiersOf), [[tier], [tier]]);
+    // The checkpoint compares up to 4 KiB before its end.
+    assert.ok(Math.min(...reads.map(([start]) => start)) >= from - 4096, 'the search read bytes before the checkpoint');
+  }
+});
+
+test.each([
+  ['a service tier', 'priority'],
+  ['no service tier', undefined],
+])('a Codex window of a growing file with %s searches its older bytes once', async (_name, tier) => {
+  const file = writeRollout([]);
+  const window = [...tierTurn(1), ...tierTurn(2)];
+  const older = ignoredCodexLineOfBytes(1024).repeat(3 * 1024);
+  fs.writeFileSync(file, jsonLines([tierMeta(), ...tierTurn(0, { tier })]) + older + jsonLines(window));
+  const tailBytes = Buffer.byteLength(jsonLines(window)) + 5;
+  let next = 3;
+  const grown = await meteredCodexWindow(file, tailBytes, {
+    pause: async () => {
+      if (next < 8) fs.appendFileSync(file, jsonLines(tierTurn(next++)));
+    },
+  });
+  assert.equal(grown.result.kind, 'stale');
+  assert.ok((grown.result.tierSearchBytes ?? older.length) >= older.length);
+
+  const retried = await meteredCodexWindow(file, tailBytes);
+  assertWindowOfWholeRead(file, retried.result.read, 2);
+  assert.deepEqual(retried.result.read?.turns.map(tiersOf), [[tier ?? null], [tier ?? null]]);
+  assert.ok(retried.bytes < 64 * 1024, `the retry read ${retried.bytes} bytes`);
+  assert.equal(next, 8, 'the file did not grow between the slices of the search');
+
+  // A record that arrives after the kept search is found before that search is used.
+  fs.appendFileSync(file, jsonLines([...tierTurn(20, { tier: 'default' }), ...tierTurn(21), ...tierTurn(22)]));
+  const changed = await meteredCodexWindow(file, tailBytes);
+  assert.deepEqual(tiersOf(changed.result.read?.turns.at(-1)), ['default']);
+  assert.ok(changed.bytes < 64 * 1024, `the changed file read ${changed.bytes} bytes`);
+});
+
+test('a Codex window does not use the kept tier of a file that was rewritten, cut or replaced', async () => {
+  const file = writeRollout([]);
+  const window = jsonLines([...tierTurn(1), ...tierTurn(2)]);
+  const body = (tier: string, padding: number) =>
+    jsonLines([tierMeta(), ...tierTurn(0, { tier })]) + ignoredCodexLineOfBytes(padding) + window;
+  const tiers = async () => {
+    const read = await readCodexSessionIncrementalAsync(file, 'sess', undefined, { tailBytes: window.length + 5 });
+    return read.read?.turns.map(tiersOf);
+  };
+  fs.writeFileSync(file, body('priority', 5000));
+  assert.deepEqual(await tiers(), [['priority'], ['priority']]);
+  fs.writeFileSync(file, body('default', 9000));
+  assert.deepEqual(await tiers(), [['default'], ['default']], 'rewritten');
+  fs.writeFileSync(file, body('priority', 3000));
+  assert.deepEqual(await tiers(), [['priority'], ['priority']], 'cut');
+  // The new file holds the same bytes from the kept offset on.
+  const { ino } = fs.statSync(file);
+  fs.writeFileSync(`${file}.new`, body('default', 3001) + jsonLines(tierTurn(3)));
+  fs.renameSync(`${file}.new`, file);
+  assert.notEqual(fs.statSync(file).ino, ino);
+  assert.deepEqual(await tiers(), [['default'], ['default']], 'replaced');
+});
+
+test('a Codex window that starts earlier uses a kept tier only when its record is before the new start', async () => {
+  const file = writeRollout([]);
+  const older = ignoredCodexLineOfBytes(1024).repeat(1024);
+  const newest = jsonLines([...tierTurn(4), ...tierTurn(5)]);
+  const middle = jsonLines(tierTurn(3));
+  const settings = jsonLines([tierSettings(39, 'default')]);
+  const opening = jsonLines([tierMeta(), ...tierTurn(0, { tier: 'priority' })]);
+  for (const [name, text, again] of [
+    ['before', opening + older + middle, false],
+    ['none', jsonLines([tierMeta(), ...tierTurn(0)]) + older + middle, false],
+    ['after', opening + older + middle + settings, true],
+  ] as const) {
+    fs.writeFileSync(file, text + newest);
+    await meteredCodexWindow(file, newest.length + 5);
+    const size = fs.statSync(file).size;
+    const longer = await meteredCodexWindow(file, size - text.lastIndexOf(middle) + 5);
+    assertWindowOfWholeRead(file, longer.result.read, 3);
+    assert.equal(longer.bytes > older.length, again, `${name} read ${longer.bytes} bytes`);
+  }
+});
+
+test('a Codex window reads a settings record of exactly 256 KiB at its start offset', async () => {
+  const file = writeRollout([]);
+  const before = jsonLines([tierMeta(), ...tierTurn(0, { tier: 'default' })]);
+  const after = ignoredCodexLineOfBytes(200) + jsonLines([...tierTurn(1), ...tierTurn(2)]);
+  const bare = JSON.stringify(tierSettings(19, 'priority', { notes: '' })).length;
+  for (const [bytes, tier] of [
+    [256 * 1024, 'priority'],
+    [256 * 1024 + 1, null],
+  ] as const) {
+    const settings = jsonLines([tierSettings(19, 'priority', { notes: 'x'.repeat(bytes - bare) })]);
+    assert.equal(settings.length, bytes + 1);
+    fs.writeFileSync(file, before + settings + after);
+    const tailBytes = settings.length + after.length;
+    const { result } = await meteredCodexWindow(file, tailBytes);
+    assert.deepEqual(result.read?.turns.map(tiersOf), [[tier], [tier]], `${bytes} bytes`);
+  }
+});
+
+test('a Codex page does not search for a tier for a linked Claude run', () => {
+  // The first turn of a native subagent waits for its ownership, so the oldest of its many held requests, a Claude
+  // run, is released into the turn.
+  const own = 'native-turn';
+  const records = lateOpeningRollout(
+    'sess',
+    {
+      parent_thread_id: 'parent',
+      thread_source: 'subagent',
+      source: { subagent: { thread_spawn: { parent_thread_id: 'parent' } } },
+    },
+    [{ turnId: own, second: 4, input: 1000, endSecond: 90 }],
+  );
+  const page = jsonLines([
+    ...records.slice(-5, -2),
+    tierSettings(5, 'priority'),
+    claudeCommandCompleted(6),
+    ...Array.from({ length: 70 }, (_value, index) => tokens(7 + index, { input_tokens: 2000 + index })),
+    records.at(-2)!,
+    {
+      type: 'token_usage_record',
+      timestamp: at(90),
+      payload: {
+        thread_id: 'sess',
+        turn_id: own,
+        response_id: 'own-response',
+        usage: usage({ input_tokens: 1000, output_tokens: 1 }),
+      },
+    },
+    records.at(-1)!,
+    ...tierTurn(9, { tier: 'priority' }),
+  ]);
+  const file = writeRollout([]);
+  fs.writeFileSync(file, jsonLines(records.slice(0, -5)) + ignoredCodexLineOfBytes(8192) + page);
+  const searched: Array<[number, number]> = [];
+  const result = readCodexHistoryPage(file, 'sess', null, {
+    targetTurns: 1,
+    chunkBytes: page.length + 10,
+    evidenceReadRange: recordingCodexRangeReader(searched),
+  });
+  assert.equal(result.page?.turns.length, 1);
+  const parts = wholeCodexRead(file).turns[0].usageParts ?? [];
+  assert.ok(parts.some((part) => part.linkedInvocationId && !part.serviceTier));
+  assert.ok(parts.every((part) => part.linkedInvocationId || part.serviceTier === 'priority'));
+  assert.deepEqual(searched, []);
+});
+
 // Disposes `counters` when the case ends, so their garbage collection observer stops with the case.
 function caseCounters(counters: PanelPerformanceCounters): PanelPerformanceCounters {
   onTestFinished(() => counters.dispose());

@@ -1945,6 +1945,62 @@ test.skipIf(!zstdCompress)(
   120_000,
 );
 
+test.skipIf(!zstdCompress)('a compressed rollout finds a service tier before its window and its page', async () => {
+  const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const record = (second: number, type: string, payload: object) =>
+    JSON.stringify({ timestamp: at(second), type, payload }) + '\n';
+  const turn = (index: number) => {
+    const turnId = `turn-${index}`;
+    const usage = { input_tokens: 1000 + index, output_tokens: 100, total_tokens: 1100 + index };
+    return (
+      record(index * 10, 'event_msg', { type: 'task_started', turn_id: turnId }) +
+      record(index * 10 + 1, 'turn_context', { turn_id: turnId, model: 'gpt-5.6-sol' }) +
+      record(index * 10 + 2, 'event_msg', { type: 'user_message', message: `request ${index}` }) +
+      record(index * 10 + 3, 'event_msg', {
+        type: 'token_count',
+        info: { last_token_usage: usage, total_token_usage: usage, model_context_window: 258400 },
+      }) +
+      record(index * 10 + 4, 'event_msg', { type: 'task_complete', turn_id: turnId })
+    );
+  };
+  const body = Buffer.from(
+    record(0, 'session_meta', { id: 'tier', cwd: 'c:\\tier', model_provider: 'openai' }) +
+      record(1, 'event_msg', {
+        type: 'thread_settings_applied',
+        thread_settings: { model: 'gpt-5.6-sol', model_provider_id: 'openai', service_tier: 'priority' },
+      }) +
+      Array.from({ length: 12 }, (_value, index) => turn(index + 1)).join(''),
+  );
+  const file = path.join(transcriptDir(), 'rollout-tier.jsonl.zst');
+  fs.writeFileSync(file, zstdCompress!(body));
+  const decoded = await decodeCompressedRollout(file);
+  assert.equal(decoded.kind, 'body');
+  if (decoded.kind !== 'body') return;
+  const source = compressedByteSource(decoded.body);
+  const work = {
+    revision: source.revision,
+    readRange: source.readRange,
+    opening: () => openingRecordOf(source.opening()),
+  };
+  const tailBytes = Buffer.byteLength(turn(11) + turn(12)) + 5;
+  const window = await readCodexSessionIncrementalAsync(file, 'tier', undefined, { tailBytes }, work);
+  const page = await readCodexHistoryPageAsync(file, 'tier', null, {
+    ...work,
+    evidenceReadRange: source.readRange,
+    targetTurns: 2,
+    chunkBytes: 700,
+  });
+  for (const read of [window.read, page.page]) {
+    assert.deepEqual(
+      read?.turns.map((entry) => [entry.promptId, entry.usageParts?.map((part) => part.serviceTier)]),
+      [
+        ['turn-11', ['priority']],
+        ['turn-12', ['priority']],
+      ],
+    );
+  }
+});
+
 test('a history record that startSessionHistory creates is dropped by a window for another path', () => {
   const held = startSessionHistory({ sessionId: 'sess', size: 10, mtimeMs: 1, file: 'rollout-a.jsonl.zst' }, 1);
   assert.equal(historyOfOtherPath(held, 'rollout-a.jsonl'), true, 'a window for another path kept the pages');
