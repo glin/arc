@@ -422,6 +422,26 @@ export function delayFor(attempt: number): number {
 }
 \`\`\`
 
+\`\`\`md
+## Retry policy
+
+1. Read the [guide](docs/retry.md) first.
+2. Set \`MODE\` before the tests.
+\`\`\`
+
+\`\`\`yaml
+retry:
+  attempts: 3 # for each request
+  backoff: "exponential"
+\`\`\`
+
+\`\`\`css
+.retry:hover > [data-state='failed'] {
+  color: var(--del);
+  margin: 0 4px;
+}
+\`\`\`
+
 ## Constraints that still apply
 
 - Keep the card collapsed until the reader opens it.

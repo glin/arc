@@ -58,10 +58,20 @@ Pass Markdown to the renderer without pre-escaping it. Preserve recorded line br
 
 The extension host colors fenced code in turn responses, Activity messages, and compaction summaries. Agent questions and saved session pages stay plain.
 
-- These fence names get color, without regard to case: `diff`, `patch`, `bash`, `sh`, `zsh`, `shell`, `powershell`, `ps1`, `pwsh`, `ts`, `typescript`, `tsx`, `js`, `javascript`, `jsx`, `json`, `jsonc`, `python`, and `py`. A fence with another name or no name stays plain.
+- These fence names get color, without regard to case. A fence with another name or no name stays plain.
+  - Diffs: `diff` and `patch`.
+  - Shells: `bash`, `sh`, `zsh`, `shell`, `powershell`, `ps1`, `pwsh`, `bat`, `batch`, and `cmd`.
+  - Scripts: `ts`, `typescript`, `tsx`, `mts`, `cts`, `js`, `javascript`, `mjs`, `cjs`, `jsx`, `python`, `py`, `ruby`, `rb`, `php`, `lua`, and `r`.
+  - Data: `json`, `jsonc`, `jsonl`, `yaml`, `yml`, `toml`, `ini`, and `properties`.
+  - Markup and styles: `markdown`, `md`, `html`, `htm`, `xml`, `svg`, `css`, `scss`, and `less`.
+  - Queries: `sql`, `graphql`, and `gql`.
+  - Compiled languages: `go`, `golang`, `rust`, `rs`, `java`, `kotlin`, `kt`, `kts`, `swift`, `dart`, `c`, `h`, `cpp`, `c++`, `cc`, `cxx`, `hpp`, `hh`, `hxx`, `csharp`, `cs`, `c#`, and `hlsl`.
+  - Builds: `docker`, `dockerfile`, `containerfile`, `make`, `makefile`, and `mk`.
+- Keys, selectors, and attributes get the name color in the data, HTML, XML, and style fences. The other fences leave them in the text color. An HTML fence also gives that color to the properties of an embedded script.
+- A Markdown fence colors `#` headings, list markers, inline links, `<url>` links, and inline code. Underlined headings, bare URLs, and reference links stay plain. A nested fence takes its language from the tokenizer's own names, not from the list above, so a nested `console` fence gets color. A nested fence in one of those languages gets the colors of that grammar, but its keys, selectors, and attributes stay in the text color. A nested `diff` fence, or a nested fence in a language that the tokenizer lacks, gets the inline code color.
 - A diff gets one color for each added, removed, or header line. The code inside a line gets no color of its own.
-- A fence stays plain when it has more than 8,192 UTF-16 code units or needs more than 768 colored spans.
-- One message colors at most 16,384 code units and 1,536 spans, counted in document order. A fence that passes either count stays plain, and a later smaller fence can still get color.
+- A fence stays plain when it has more than 32,768 UTF-16 code units or needs more than 2,048 colored spans. A Markdown fence stays plain above 8,192 code units, because the time of its grammar can grow much faster than its source.
+- One message colors at most 65,536 code units and 4,096 spans, counted in document order. A fence that passes either count stays plain, and a later smaller fence can still get color.
 - A fence that fails to tokenize stays plain, and the rest of its message keeps its formatting. When tokenizer setup fails, every fence stays plain.
 - Highlighting adds only `<span class="tok-...">` elements. The text of the block does not change, and its final newline stays outside every span.
 - Highlighting is an argument of `renderRichMarkdown`. `richtext.ts` holds the registered highlighter and never imports `codehighlight.ts`, because the worker and CLI bundles include `richtext.ts`.

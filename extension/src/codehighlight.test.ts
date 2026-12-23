@@ -36,22 +36,58 @@ const letters: CodeTokenizer = (source) => [
   })),
 ];
 
+// One sample for each grammar, under every fence name that selects it.
+const SAMPLES: Record<string, string> = {
+  'diff patch': '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n',
+  'bash sh zsh shell': 'for f in *.ts; do\n  echo "$f" # name\ndone\n',
+  'powershell ps1 pwsh': 'if ($true) { Get-Item "a" 12 } # note\n',
+  'bat batch cmd': '@echo off\nREM note\nset A=1\nif "%A%"=="1" goto end\n:end\n',
+  'ts typescript mts cts': 'const a: Foo<string> = go(`b ${c.d}`, 1); // note\n',
+  tsx: 'const a: Foo = <Bar b="c">{d}</Bar>;\n',
+  'js javascript mjs cjs': 'export const a = go(/b/, 1); // note\n',
+  jsx: 'const a = <Bar b="c">{d}</Bar>;\n',
+  'json jsonc jsonl': '{\n  "a": [1, true, "b"]\n}\n',
+  'yaml yml': '# note\non:\n  push: true\n  name: "x"\n  text: |\n    a: b\n  list: [1, two]\n',
+  toml: '[a.b]\nname = "c" # note\nsize = 1\n',
+  'ini properties': '; note\n[section]\nkey = value\nsize = 1\n',
+  'markdown md': '# Title\n\nSome **bold** `code` and a [link](http://x.y).\n\n- item\n1. one\n\n> quote\n',
+  'html htm':
+    '<!DOCTYPE html>\n<div class="a" hidden>b &amp; c</div><!-- note -->\n<style>.a { color: red }</style>\n<script>const a = 1;</script>\n',
+  'xml svg': '<?xml version="1.0"?>\n<svg:g id="a"><![CDATA[b]]><path d="M0 0"/></svg:g>\n',
+  css: '@media (min-width: 40em) {\n  .a > #b:hover, p[data-x="y"] { color: var(--x, #fff); margin: 0 4px !important } /* note */\n}\n',
+  scss: '$a: 4px; // note\n@mixin m($x) { &:hover { width: $x; } }\n.b { @include m($a); }\n',
+  less: '@a: 4px; // note\n.m(@x) { width: @x; }\n.b { .m(@a); color: darken(red, 10%); }\n',
+  'python py': 'def go(a):\n  return f"{a}", 1, None # note\n',
+  sql: "SELECT a, count(*) FROM t WHERE x = 'y' LIMIT 1; -- note\n",
+  'graphql gql': 'query Q($a: ID!) { user(id: $a) { name @include(if: true) } } # note\n',
+  'go golang': 'package main\n\nfunc main() {\n\tx := "a" // note\n\tfmt.Println(x, 1)\n}\n',
+  'rust rs': '#[derive(Debug)]\nstruct A<\'a> { b: &\'a str }\nfn main() { println!("{}", 1); } // note\n',
+  java: '@Override\npublic int size(String a) { return this.b + 1; } // note\n',
+  'kotlin kt kts': 'fun size(a: String): Int { val b = "a $a"; return 1 } // note\n',
+  swift: 'func size(a: String) -> Int { let b = "a \\(a)"; return 1 } // note\n',
+  dart: "class A { final int b = 1; void f() { print('a $b'); } } // note\n",
+  'c h': '#include <stdio.h>\nint main(void) { printf("a\\n"); return 0; } // note\n',
+  'cpp c++ cc cxx hpp hh hxx': 'std::vector<int> v{1};\nclass A : public B {}; // note\nauto s = "a";\n',
+  'csharp cs c#': 'using System;\npublic class A { string B => $"a {C}"; } // note\n',
+  hlsl: 'float4 main(float2 uv : TEXCOORD0) : SV_Target { return tex.Sample(s, uv) * 1.0; } // note\n',
+  'ruby rb': 'class A < B\n  def go(x)\n    puts "a #{x}", :b, 1 # note\n  end\nend\n',
+  php: '<?php\nfunction go(int $a) { echo "b $a"; return $this->c; } // note\n',
+  lua: 'local function go(a) return "x" .. a.b, 1, nil end -- note\n',
+  r: 'go <- function(a) { print("b", 1, TRUE) } # note\n',
+  'docker dockerfile containerfile': 'FROM node:22 AS build\n# note\nRUN npm ci && echo "a"\nCMD ["node", "x"]\n',
+  'make makefile mk': '# note\nCC := gcc\nall: a.o $(CC)\n\t@echo "x" $@\nifeq ($(A),1)\nendif\n',
+};
+const GRAMMARS = Object.keys(SAMPLES).map((names) => names.split(' ')[0]);
+const sourceLimit = (name: string) => (name === 'markdown' ? CODE_LIMITS.markdownSource : CODE_LIMITS.fenceSource);
+
 test('each supported fence name is highlighted without case, and every other name is plain', () => {
-  const samples: Record<string, string> = {
-    'diff patch': '+a',
-    'bash sh zsh shell': 'echo "a"',
-    'powershell ps1 pwsh': 'Get-Item "a"',
-    'ts typescript tsx js javascript jsx': 'const a = 1;',
-    'json jsonc': '[1]',
-    'python py': 'def f(): pass',
-  };
-  for (const [names, source] of Object.entries(samples)) {
+  for (const [names, source] of Object.entries(SAMPLES)) {
     for (const name of names.split(' ')) {
       assert.ok(draw(source, name), name);
       assert.equal(draw(source, name.toUpperCase()), draw(source, name));
     }
   }
-  for (const name of ['', 'cmd', 'console', 'bat', 'text', 'mjs', 'constructor', '__proto__'])
+  for (const name of ['', 'console', 'text', 'mermaid', 'vue', 'constructor', '__proto__'])
     assert.equal(draw('const a = 1; # "b"', name), undefined, name);
 });
 
@@ -63,7 +99,23 @@ test('each grammar gives its main roles their class', () => {
       'if ($true) { Get-Item "a" 12 } # note',
       ['keyword:if', 'name:Get-Item', 'string:"a"', 'number:12', 'comment:# note'],
     ],
-    ['json', '{"a": [1, true, "b"]}', ['number:1', 'keyword:true', 'string:"b"']],
+    ['json', '{"a": [1, true, "b"]}', ['name:"a"', 'number:1', 'keyword:true', 'string:"b"']],
+    ['yaml', SAMPLES['yaml yml'], ['comment:# note', 'name:on', 'keyword:true', 'string:"x"', 'number:1']],
+    ['toml', SAMPLES.toml, ['name:name', 'string:"c"', 'comment:# note', 'number:1']],
+    ['ini', SAMPLES['ini properties'], ['comment:; note', 'name:section', 'name:key', 'number:1']],
+    ['css', SAMPLES.css, ['keyword:@media', 'name:.a', 'name:#b:hover', 'name:data-x', 'name:color', 'number:0 4px']],
+    ['scss', SAMPLES.scss, ['name:.b', 'name:width', 'keyword:@include']],
+    ['less', SAMPLES.less, ['name:.b', 'name:width', 'number:10%']],
+    ['html', SAMPLES['html htm'], ['name:div class', 'string:"a"', 'name:hidden', 'comment:<!-- note -->']],
+    ['xml', SAMPLES['xml svg'], ['name:svg:g id', 'string:"a"']],
+    [
+      'markdown',
+      SAMPLES['markdown md'],
+      ['keyword:# Title', 'string:`code`', 'name:link', 'string:http://x.y', 'keyword:-', 'keyword:1.'],
+    ],
+    ['sql', SAMPLES.sql, ['keyword:SELECT', 'name:count', "string:'y'", 'number:1', 'comment:-- note']],
+    ['go', SAMPLES['go golang'], ['keyword:package', 'name:main', 'string:"a"', 'comment:// note']],
+    ['rust', SAMPLES['rust rs'], ['keyword:fn', 'name:main', 'number:1', 'comment:// note']],
     [
       'python',
       'def go():\n  return "a", 1, None # note',
@@ -80,7 +132,17 @@ test('each grammar gives its main roles their class', () => {
     const drawn = runs(source, name);
     for (const role of wanted) assert.ok(drawn.includes(role), `${name} has no ${role} in ${drawn.join(' | ')}`);
   }
-  assert.doesNotMatch(draw('const total = other;', 'ts')!, /<span[^>]*>(?:total|other)/);
+  assert.doesNotMatch(draw('const total = other.size;', 'ts')!, /<span[^>]*>(?:total|other|size)/);
+  assert.doesNotMatch(draw(SAMPLES['markdown md'], 'md')!, /<span[^>]*>(?:\*\*|&gt;|quote)/);
+});
+
+test('a fence inside a Markdown fence keeps its text and takes the colors of its own grammar', () => {
+  const nested =
+    '# Title\n\n```ts\nconst a = b.c; // <note>\n```\n\n~~~\nplain <b>\n~~~\n\n```yaml\non: "x"\n```\n\n```diff\n-old\n+new\n```\n';
+  const drawn = runs(nested, 'md');
+  for (const role of ['keyword:# Title', 'keyword:const', 'comment:// <note>', 'string:"x"', 'string:-old\n+new'])
+    assert.ok(drawn.includes(role), `no ${role} in ${drawn.join(' | ')}`);
+  assert.doesNotMatch(draw(nested, 'md')!, /<span[^>]*>on\b/, 'a key of a nested fence has color');
 });
 
 test('a diff is colored by line, and only a real file header is a header', () => {
@@ -103,12 +165,13 @@ test('text survives markup, Unicode, line endings and hostile input, and the fin
     'a\0 "b" # c',
     '\n\n  "a"  \n\n',
     '# comment\n',
-    ...['<T,', '`${', '<<A\n', 'a<', '\n', '(>', '"""', '"$('].map((part) =>
-      part.repeat(CODE_LIMITS.fenceSource).slice(0, CODE_LIMITS.fenceSource),
-    ),
   ];
-  for (const name of ['diff', 'bash', 'powershell', 'ts', 'tsx', 'js', 'jsx', 'json', 'python'])
-    for (const source of sources) {
+  const repeated = ['<T,', '`${', '<<A\n', 'a<', '\n', '(>', '"""', '"$(', '`$(_A<<A '];
+  for (const name of GRAMMARS)
+    for (const source of [
+      ...sources,
+      ...repeated.map((part) => part.repeat(sourceLimit(name)).slice(0, sourceLimit(name))),
+    ]) {
       const html = draw(source, name);
       if (html && source.endsWith('\n')) assert.ok(html.endsWith('\n'), `${name} ends inside a span`);
     }
@@ -122,6 +185,10 @@ test('a fence at each limit is highlighted, and one past it is plain', () => {
   assert.equal(fresh()('k'.padEnd(fenceSource + 1, 'x'), 'ts'), undefined);
   assert.ok(fresh()('kx'.repeat(fenceSpans), 'ts'));
   assert.equal(fresh()('kx'.repeat(fenceSpans + 1), 'ts'), undefined);
+  for (const name of ['markdown', 'yaml']) {
+    assert.ok(fresh()('k'.padEnd(sourceLimit(name), 'x'), name), name);
+    assert.equal(fresh()('k'.padEnd(sourceLimit(name) + 1, 'x'), name), undefined, name);
+  }
 
   const bySource = fresh();
   assert.ok(bySource('k'.padEnd(fenceSource, 'x'), 'ts'));
