@@ -244,13 +244,13 @@ export function remoteControlRequest(agent: string, text: string): 'toggle' | 'a
   return matched[0].length === trimmed.length ? 'toggle' : 'arguments';
 }
 
-// Codex `/fast` turns Fast on or off for the session's next turns. `toggle` is the bare command, ignoring case and
+// `/fast` turns Fast on or off for the session's next turns. `toggle` is the bare command, ignoring case and
 // surrounding whitespace. `arguments` is any other text after the name, including a line break, and the host refuses it.
-// Paths such as `/fast/file` and longer names such as `/faster` stay prompt text. Claude answers null. The native `$fast`
+// Paths such as `/fast/file` and longer names such as `/faster` stay prompt text. Codex's native `$fast`
 // skill form never matches.
 export function fastRequest(agent: string, text: string): 'toggle' | 'arguments' | null {
   const trimmed = text.trim();
-  if (agent !== 'codex') return null;
+  if (agent !== 'codex' && agent !== 'claude') return null;
   const matched = /^\/fast(?=\s|$)/i.exec(trimmed);
   if (!matched) return null;
   return matched[0].length === trimmed.length ? 'toggle' : 'arguments';

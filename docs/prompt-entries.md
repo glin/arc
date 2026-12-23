@@ -14,6 +14,8 @@ Claude commands lack ownership metadata. Classify them with the working director
 
 [`composerview.ts`](../extension/src/composerview.ts)'s `sessionCommands` adds a local `/fast` row to one Codex session when the next turn's model offers Fast, when the session's accepted selection is Fast, or when no selection exists and a qualified Codex reading reports Fast. A model without a reported speed list otherwise gets no row, and a speed that an earlier turn returned does not count. A native skill named `fast` keeps its `$fast` form, and the bare `/fast` spelling is the [local control](prompt-delivery.md#local-controls).
 
+In a Claude session, `sessionCommands` puts Arc's `/fast` row in place of the row that Claude publishes. The row appears when the next turn's model offers fast mode or when Fast is selected. Without a published row, Arc adds none.
+
 [`commandcatalog.ts`](../extension/src/commandcatalog.ts) scopes ordinary catalogs, revisions, active discovery, and retry budgets to the agent, resolved executable configuration, and working directory. The prompt box uses the working directory held by the host. Each optional entry belongs to one child generation and immutable release. The prompt box does not use optional entries from another session's idle or sibling children. A provisional draft uses the child it retains.
 
 Codex built-in commands remain available before discovery answers or after it fails. Successful ordinary catalogs survive failed refreshes. Local and built-in slash commands take precedence over matching skill names. Those skills retain dollar-prefixed completion.

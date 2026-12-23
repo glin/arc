@@ -67,6 +67,7 @@ import {
   type ReaderCompaction,
 } from './agentwire';
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
+import { fastRequest } from './domain/composer-editing';
 import { ClaudeResponseClock } from './outputrate';
 import { claudeTaskNotification, isSlashPrompt, replayedPromptMatches } from './transcript';
 
@@ -135,6 +136,9 @@ export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'bypassPermiss
 import { claudeReadOnlyArgs, claudeReadOnlyMcp, type LaunchPolicy, type RequestedCacheLifetime } from './launchpolicy';
 
 export interface SpawnOptions {
+  // The speed set after the process opens. It is no launch argument, because a launch with it can change the model.
+  // Absent sends no speed.
+  fastMode?: boolean;
   policy?: LaunchPolicy;
   agentRun?: boolean;
   cacheLifetime?: RequestedCacheLifetime;
@@ -504,13 +508,20 @@ export type RemoteControlResult =
 // Turn events have no control-request deadline.
 export const CONTROL_DEADLINE_MS = 60_000;
 
+// The CLI reports `on` until its own account check answers, so one early `on` proves nothing.
+const FAST_POLL_MS = 100;
+const FAST_SETTLE_MS = 1_000;
+
+export const FAST_NOT_A_PROMPT =
+  'Arc does not send /fast to Claude. Send /fast by itself in the prompt box to turn Fast on or off.';
+
 // A bridge event and a connection name the same bridge when either one names no epoch.
 function sameBridgeEpoch(event: number | null, connection: number | null): boolean {
   return event === null || connection === null || event === connection;
 }
 
-// The child answered a control request with an error response.
-class ControlRefused extends Error {}
+// The CLI answered a control request with an error. Every other failure leaves the request's effect unknown.
+export class ControlRefused extends Error {}
 
 class ControlDeadline extends Error {
   constructor() {
@@ -698,9 +709,13 @@ export class ClaudeWire {
 
   // Initializes the control channel before the first prompt and reads the command list.
   // Empty `supportedDialogKinds` leaves unsupported dialogs to the CLI.
+  private acceptedFast: boolean | undefined;
+  private openingFastState: string | null = null;
+
   async initialize(): Promise<PromptEntry[]> {
     const response = await this.request({ subtype: 'initialize', supportedDialogKinds: [] });
     // The reply also carries auto-enable fields. Arc reads only availability and never connects on its own.
+    this.openingFastState = str(response.fast_mode_state);
     const available = response.remote_control_available;
     this.remoteAvailable = typeof available === 'boolean' ? available : null;
     const commands = readCommands(response.commands);
@@ -815,6 +830,8 @@ export class ClaudeWire {
       throw new Error('the agent is no longer running');
     }
     const prompt = normalizeAgentPrompt(input);
+    // The CLI's own `/fast` can change the session's model. Queued, recovered and agent-sent text all pass here.
+    if (fastRequest('claude', prompt.text) !== null) throw new Error(FAST_NOT_A_PROMPT);
     const generation = this.promptGeneration;
     if (guard)
       return this.skillFrame(
@@ -1198,6 +1215,48 @@ export class ClaudeWire {
 
   async setModel(model: string): Promise<void> {
     await this.request({ subtype: 'set_model', model });
+  }
+
+  // Sets fast mode for this process from its next turn. The CLI writes no settings file.
+  async setFastMode(on: boolean): Promise<void> {
+    const before = this.acceptedFast;
+    // Fast without an answer can be in force, so Standard is no longer known. Without an accepted Off, Fast remains.
+    if (on && !before) this.acceptedFast = undefined;
+    try {
+      await this.request({ subtype: 'apply_flag_settings', settings: { fastMode: on } });
+    } catch (error) {
+      if (on && error instanceof ControlRefused) this.acceptedFast = before;
+      throw error;
+    }
+    this.acceptedFast = on;
+  }
+
+  // The speed this process last accepted. Undefined before the first request and after a Fast request without an answer.
+  fastMode(): boolean | undefined {
+    return this.acceptedFast;
+  }
+
+  // Whether this process opened with fast mode off. The reader's launch settings or wrapper can turn it on.
+  openedStandard(): boolean {
+    return this.openingFastState === 'off';
+  }
+
+  // Turns fast mode on, then reads the account's answer. Null means that no refusal arrived within the settle time.
+  // `initialize` goes out as a raw request here, because the method of that name announces a ready session.
+  async fastAvailability(): Promise<string | null> {
+    await this.setFastMode(true);
+    const until = Date.now() + FAST_SETTLE_MS;
+    for (;;) {
+      const response = await this.request({ subtype: 'initialize', supportedDialogKinds: [] });
+      const reason = str(response.fast_mode_disabled_reason);
+      const settled = Date.now() >= until;
+      if (reason && (reason !== 'pending' || settled)) return reason;
+      if (settled) {
+        if (response.fast_mode_state === 'on') return null;
+        throw new Error('the agent did not report fast mode');
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, FAST_POLL_MS));
+    }
   }
 
   remoteControlState(): RemoteControlState {

@@ -52,6 +52,14 @@ A control timeout retains the request ID and becomes uncertain. A late reply set
 
 `bridge_state` failures `failed` and `policy_disabled` disconnect unless both epochs exist and differ. Retain failures received during pending or uncertain toggles. Apply that epoch check against a later successful enable reply. Ignore other bridge states. Close sets off and ignores late replies. Remote prompts and permission answers use ordinary stream events.
 
+## Claude fast mode
+
+`apply_flag_settings` with `fastMode` sets the speed of the process from its next turn. Arc sends it after `initialize` and never as a launch setting, because a launch with `fastMode` and no `--model` can start on another model. A session without a saved speed sends nothing. A rejected Fast fails the opening. A rejected Standard fails it too, unless the process reported `fast_mode_state: "off"` when it initialized. A new process receives Fast only when Arc knows its launch model and that model is the one Fast was chosen on. That launch passes the saved model as `--model`, with the window of the model it would otherwise start on. Otherwise the process receives Standard.
+
+The CLI reports `fast_mode_state: "on"` until its background account check answers. Arc's check applies the setting on an idle process, then repeats `initialize` for one second. A `fast_mode_disabled_reason` other than `pending` refuses at once. After that second, the last answer decides: `on` without a reason accepts, and `pending` refuses. A slow account check can therefore accept wrongly. Only a turn's recorded speed shows that it ran fast.
+
+A toggle writes the session settings store first, then sets the running process. A failed write sends nothing. A process that does not accept the saved speed is retired, and the next prompt starts from the store.
+
 ## Codex app-server
 
 [`codexwire.ts`](../extension/src/codexwire.ts) translates JSON-RPC over stdio. Server requests contain a method and `id`. ID `0` is valid. Notifications have no request ID.

@@ -91,7 +91,7 @@ import {
   formatWhen,
   modelSpeed,
   recordedModelSpeed,
-  recordedModelTier,
+  modelRequests,
   modelTierKey,
   modelWithSpeed,
   speedName,
@@ -3234,6 +3234,14 @@ function ownTurnModelTiers(turn: Turn): ModelTierIdentity[] {
       : [];
 }
 
+// Whether a Claude turn's own model never ran fast. A request that did not run fast can record its API service tier
+// instead of a speed, so several tiers can mean Standard. A request without a model or a tier leaves the answer unknown.
+function ranStandard(turn: Turn): boolean {
+  if (turn.agent !== 'claude') return false;
+  const own = modelRequests(turn.model, ownTurnModelTiers(turn));
+  return own.length > 0 && own.every((part) => part.serviceTier && part.serviceTier !== 'fast');
+}
+
 function missingModelTier(model: string | null, parts: readonly ModelTierIdentity[] | undefined): boolean {
   if (parts?.some((part) => !normalizeModelIdentity(part.model))) return true;
   const own = parts?.filter((part) => normalizeModelIdentity(part.model) === normalizeModelIdentity(model)) ?? [];
@@ -5898,8 +5906,8 @@ export interface ComposerRuntimeFacts {
   confirmedServiceTier?: string | null;
   confirmedProvider?: string | null;
   confirmedSpeed?: string | null;
-  // The one tier that all of the turn's requests on `confirmedModel` recorded, or null.
-  confirmedTier?: string | null;
+  // When the newest finished Claude turn began, if every request on its model recorded a tier and none ran fast.
+  standardTurnStartedAt?: number | null;
   confirmedEffort: string | null;
   context: CurrentContextSelection | null;
   nextTurn: NextTurnBasis | null;
@@ -5939,6 +5947,7 @@ export function composerRuntimeBySession(
           ),
       ) ?? null;
     const answered = ordered.find((turn) => turn.model && turn.contextRequest);
+    const finished = ordered.find((turn) => turn.finished && turn.model && turn.contextRequest);
     result.set(sessionId, {
       lastReply: answered
         ? {
@@ -5959,7 +5968,7 @@ export function composerRuntimeBySession(
       confirmedServiceTier: newest?.model ? (newest.contextRequest?.serviceTier ?? null) : null,
       confirmedProvider: newest?.model ? (newest.provider ?? null) : null,
       confirmedSpeed: newest?.model ? recordedModelSpeed(newest.model, ownTurnModelTiers(newest)) : null,
-      confirmedTier: newest?.model ? recordedModelTier(newest.model, ownTurnModelTiers(newest)) : null,
+      standardTurnStartedAt: finished && ranStandard(finished) ? finished.startedAt : null,
       confirmedEffort: newest?.effort ?? null,
       context: currentContextOf(newest, compaction),
       nextTurn: nextTurnBasisOf(newest, compaction),

@@ -16,7 +16,6 @@ import {
   compactModel,
   modelSpeed,
   recordedModelSpeed,
-  recordedModelTier,
   modelTierKey,
   modelWithSpeed,
   speedName,
@@ -369,14 +368,6 @@ test('recorded speed remains separate from model names and unknown evidence', ()
   assert.equal(modelSpeed(model, undefined), null);
   assert.equal(recordedModelSpeed(model, [identity('default')]), 'Standard');
   assert.equal(recordedModelSpeed(model, undefined), null);
-  const claudeTier = (...tiers: Array<string | null>) =>
-    recordedModelTier(
-      model,
-      tiers.map((tier) => identity(tier, null)),
-    );
-  assert.equal(claudeTier('priority', 'priority'), 'priority');
-  for (const tiers of [['fast', 'priority'], ['priority', null], [null], []])
-    assert.equal(claudeTier(...tiers), null, `${tiers} read as one tier`);
   assert.equal(
     modelSpeed(model, [identity('default'), { model: 'gpt-6-astra', provider: 'openai', serviceTier: 'priority' }]),
     null,

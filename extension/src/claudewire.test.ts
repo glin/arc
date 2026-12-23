@@ -3745,3 +3745,79 @@ test('a failed bridge ends only the connection of its epoch', async () => {
   bridge('policy_disabled');
   assert.equal(h.wire.remoteControlState(), 'off', 'a failure without an epoch must end the connection');
 });
+
+// Answers each `initialize` of an account check with the next reply, then repeats the last one.
+function fastWire(replies: Array<Record<string, unknown>>) {
+  const requests: string[] = [];
+  const events: string[] = [];
+  const wire = new ClaudeWire({
+    emit: (event) => events.push(event.kind),
+    send: (line) => {
+      const { request_id, request } = JSON.parse(line);
+      requests.push(request.subtype);
+      const response = request.subtype === 'initialize' ? (replies.length > 1 ? replies.shift() : replies[0]) : {};
+      queueMicrotask(() =>
+        wire.receive(
+          JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response } }),
+        ),
+      );
+    },
+  });
+  return { wire, requests, events };
+}
+
+test.each([
+  ['a steady on', [{ fast_mode_state: 'on' }], null],
+  ['a reason', [{ fast_mode_disabled_reason: 'free' }], 'free'],
+  [
+    'on, then a reason',
+    [{ fast_mode_state: 'on' }, { fast_mode_disabled_reason: 'extra_usage_disabled' }],
+    'extra_usage_disabled',
+  ],
+  ['pending, then on', [{ fast_mode_disabled_reason: 'pending' }, { fast_mode_state: 'on' }], null],
+  ['pending for the whole second', [{ fast_mode_disabled_reason: 'pending' }], 'pending'],
+])('the Claude account check reads %s without announcing a ready session', async (_name, replies, expected) => {
+  vi.useFakeTimers();
+  try {
+    const { wire, requests, events } = fastWire([...replies]);
+    const answer = wire.fastAvailability();
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(await answer, expected);
+    assert.equal(requests[0], 'apply_flag_settings');
+    assert.deepEqual(events, []);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ['a refused Off keeps Fast', [[true], [false, 'refused']], true],
+  ['an unanswered Off keeps Fast', [[true], [false, 'lost']], true],
+  ['a refused Fast keeps Standard', [[false], [true, 'refused']], false],
+  ['an unanswered Fast leaves the speed unknown', [[false], [true, 'lost']], undefined],
+] as const)('a Claude process reports the speed it last accepted: %s', async (_name, steps, expected) => {
+  const sent: string[] = [];
+  const wire = new ClaudeWire({ emit: () => {}, send: (line) => sent.push(JSON.parse(line).request_id) });
+  for (const [on, failure] of steps) {
+    const setting = wire.setFastMode(on);
+    const request_id = sent.at(-1);
+    const response = failure
+      ? { subtype: 'error', request_id, error: 'no' }
+      : { subtype: 'success', request_id, response: {} };
+    if (failure === 'lost') wire.close('exited');
+    else wire.receive(JSON.stringify({ type: 'control_response', response }));
+    if (failure) await assert.rejects(setting);
+    else await setting;
+  }
+  assert.equal(wire.fastMode(), expected);
+});
+
+test("the CLI's own /fast never reaches a Claude process", async () => {
+  const sent: string[] = [];
+  const wire = new ClaudeWire({ emit: () => {}, send: (line) => sent.push(line) });
+  for (const text of ['/fast', '/FAST', ' /fast on', '/fast\noff'])
+    await assert.rejects(async () => await wire.prompt(text), /Arc does not send \/fast/, text);
+  assert.deepEqual(sent, []);
+  for (const text of ['/faster', '/fast/file']) await wire.prompt(text);
+  assert.equal(sent.length, 2);
+});

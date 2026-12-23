@@ -50,6 +50,8 @@ import {
   McpPendingRefreshes,
   ModelBook,
   sessionFastToggle,
+  changeModelLeavingFast,
+  claudeFastAvailability,
   sessionLaunchModel,
   settingTurns,
   SavedDefaults,
@@ -113,6 +115,9 @@ import {
   acceptedPermissionMode,
   SessionSettingBook,
   sessionSettings,
+  launchSpeed,
+  pickLeavesFast,
+  FAST_UNCHECKED,
   sessionSettingsForProfile,
   withSessionSettings,
   NewSessionDraft,
@@ -1318,10 +1323,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
+  // The speed facts come from the saved settings, because the panel's copy can lag behind them.
+  const claudeSpeedState = (session: string, cwd: string | null) =>
+    panel.claudeSpeedState(session, sessionSettings(settingBook(), session), cwd);
+
   const setModelFor = async (agent: AgentName, session: string, model: string): Promise<void> => {
     panel.invalidateContext(session);
     const value = pickedModel(model, models.get(agent));
     const live = host.find(agent, session);
+    // Fast belongs to the model it was chosen on.
+    const speed = agent === 'claude' ? claudeSpeedState(session, null) : null;
+    const leavingFast = speed !== null && pickLeavesFast(speed, value);
     // Read the current effort choice after the model request settles, so a choice made during that request remains current.
     // Persist the model only after live controls accept it. A refusal retains the last confirmed settings.
     let change: ModelChange | null = null;
@@ -1329,16 +1341,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       settingBook,
       persistSettingBook,
       session,
-      () => change!.settings,
+      () => ({ ...change!.settings, ...(leavingFast ? { fastMode: false, fastPickedAt: Date.now() } : {}) }),
       async () => {
-        if (live) {
-          await host.withActivity(live.key, (child) => child.setModel(value));
-        }
-        const held = sessionSettings(settingBook(), session).selectedEffort;
-        const decided = modelChange(agent, value, held, models.get(agent), Boolean(live));
-        change = decided;
-        if (live && decided.tellChild) {
-          await host.withActivity(live.key, (child) => child.setEffort(decided.effort));
+        const setModel = async () => {
+          if (live) await host.withActivity(live.key, (child) => child.setModel(value));
+        };
+        const setEffort = async () => {
+          const held = sessionSettings(settingBook(), session).selectedEffort;
+          const decided = modelChange(agent, value, held, models.get(agent), Boolean(live));
+          change = decided;
+          if (live && decided.tellChild) {
+            await host.withActivity(live.key, (child) => child.setEffort(decided.effort));
+          }
+        };
+        if (live && leavingFast) {
+          const fast = speed.settings.fastMode === true && live.state().fastMode === true;
+          await changeModelLeavingFast(host, live.key, fast, setModel, setEffort);
+        } else {
+          await setModel();
+          await setEffort();
         }
       },
     );
@@ -2604,8 +2625,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const inSettingTurn = settingTurns();
 
+  const checkClaudeFast = async (cwd: string | null, model: string): Promise<string | null> => {
+    const launch = launchFor('claude');
+    if (!cwd || launch.problem) return FAST_UNCHECKED;
+    // The check needs no session plugins, and a refusal of them would end it.
+    return await claudeFastAvailability(claudeIdlePlan({ ...launch, sessionSkills: undefined }, cwd, model), spawner);
+  };
+
   panel.onReadFastEvidence = readIdleFastEvidence;
+  panel.onCheckClaudeFast = checkClaudeFast;
+  // Remote Control and the Servers control can start a draft's process before its first prompt.
+  const draftProcessKey = (draftId: string) => draftMcpKeys.get(draftId) ?? freshHostKey('claude', draftId);
+  panel.onReadChildFast = (session) => {
+    const state = (host.find('claude', session) ?? host.get(draftProcessKey(session)))?.state();
+    return state?.exited ? undefined : state?.fastMode;
+  };
+  panel.onDraftFastChanged = async (draft, fastMode) => {
+    const key = draftProcessKey(draft.draftId);
+    try {
+      await host.withActivity(key, (child) => child.setFastMode(fastMode));
+    } catch {
+      // Retirement waits for a running turn. The command does not.
+      void host.retireSession(key).catch(() => {});
+    }
+  };
   panel.onFastToggle = sessionFastToggle({
+    claude: { state: claudeSpeedState, commit: commitSessionSetting, check: checkClaudeFast },
     turns: inSettingTurn,
     models,
     read: settingBook,
@@ -2754,7 +2799,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             policy: policies.read(session),
             ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
             agentRun: panel.isAgentRunLaunch?.(session) ?? false,
-            model,
+            ...launchSpeed(claudeSpeedState(session, cwd), model),
             effort,
           })
         : codexPlan(launch, {
@@ -2806,7 +2851,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               policy: policies.read(session),
               ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
               agentRun: panel.isAgentRunLaunch?.(session) ?? false,
-              model,
+              ...launchSpeed(claudeSpeedState(session, cwd), model),
               effort,
             })
           : codexPlan(launch, {
@@ -2911,8 +2956,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             agentRun: draft.agentRun,
             cacheLifetime: draft.cacheLifetime,
             sessionId: sessionId!,
+            ...launchSpeed(panel.draftSpeedState(draft), draft.profile.model),
             ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
-            model: draft.profile.model,
             effort: draft.profile.effort,
             ...(replayUserMessages ? { replayUserMessages } : {}),
           })
@@ -2946,7 +2991,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
             agentRun: draft.agentRun ?? panel.isAgentRunLaunch?.(sessionId) ?? false,
             cacheLifetime: draft.cacheLifetime,
-            model: draft.profile.model,
+            ...launchSpeed(panel.draftSpeedState(draft, settingBook()[sessionId]), draft.profile.model),
             effort: draft.profile.effort,
           })
         : codexPlan(launch, {

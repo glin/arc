@@ -33,6 +33,7 @@ import { commandConfiguration, commandScope } from './commandcatalog';
 import { parseEnv } from 'node:util';
 import {
   ClaudeWire,
+  ControlRefused,
   PermissionMode,
   SpawnOptions,
   readUsageResult,
@@ -84,6 +85,12 @@ import {
   fastTierRefusal,
   sessionSettings,
   toggleFastSelection,
+  toggleClaudeFast,
+  claudeFastReasonRefusal,
+  FAST_UNCHECKED,
+  FAST_UNRESOLVED,
+  type SpeedSelection,
+  type SpeedState,
   type FastToggleResult,
   type SessionSettingBook,
 } from './composerview';
@@ -376,6 +383,8 @@ export interface SessionState {
   skills: string[];
   // Present while this process's last report says that an effort change rebuilds the prompt cache.
   effortCacheRebuild?: EffortCacheRebuild;
+  // The Claude speed that the process last accepted.
+  fastMode?: boolean;
   lastError: string | null;
   ready: boolean;
   exited: boolean;
@@ -481,6 +490,12 @@ export interface Driver {
   setAskMode?(mode: AskMode): Promise<void>;
   // Changes the session model. Claude applies a control request immediately. Codex sends the model on the next turn.
   setModel?(model: string): Promise<void>;
+  // Turns Claude fast mode on or off for the process's next turns.
+  setFastMode?(on: boolean): Promise<void>;
+  // The Claude speed that the process last accepted. Undefined when none is known.
+  fastMode?(): boolean | undefined;
+  // Turns fast mode on, then answers with Claude's reason against it, or null. Only a process without a session runs it.
+  fastAvailability?(): Promise<string | null>;
   // Claude Remote Control on this child. A child without these operations does not support it.
   toggleRemoteControl?(observer: (result: RemoteControlResult) => void): Promise<RemoteControlResult>;
   remoteControlState?(): RemoteControlState;
@@ -727,7 +742,28 @@ export function claudePlan(
         contextUsage: () => wire.contextUsage(),
         contextFrame: (text) => wire.contextFrame(text),
         contextOverflow: (id) => wire.contextOverflow(id),
-        open: () => wire.initialize(),
+        open: async () => {
+          const commands = await wire.initialize();
+          if (options.fastMode === undefined) return commands;
+          try {
+            await wire.setFastMode(options.fastMode);
+          } catch (error) {
+            if (options.fastMode)
+              throw new Error(`Claude did not turn Fast on: ${errorText(error)}. Send /fast to turn Fast off.`, {
+                cause: error,
+              });
+            // The reader's launch settings can start the process fast. Only its own report of `off` shows Standard.
+            if (!wire.openedStandard())
+              throw new Error(
+                `Claude did not turn Fast off: ${errorText(error)}. The process can still run fast, so Arc closed it.`,
+                { cause: error },
+              );
+          }
+          return commands;
+        },
+        setFastMode: (on) => wire.setFastMode(on),
+        fastMode: () => wire.fastMode(),
+        fastAvailability: () => wire.fastAvailability(),
         prompt: async (prompt, guard, received, modelAccepted, written) =>
           wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written),
         idleEvidence: () => wire.idleEvidence(),
@@ -1661,6 +1697,7 @@ export class AgentSession {
   }
 
   state(): SessionState {
+    const fastMode = this.driver.fastMode?.();
     return {
       key: this.key,
       usageSource: this.usageSource,
@@ -1674,6 +1711,7 @@ export class AgentSession {
       commandOutcome: this.commandOutcome,
       skills: this.skills,
       ...(this.effortCacheRebuild ? { effortCacheRebuild: this.effortCacheRebuild } : {}),
+      ...(fastMode === undefined ? {} : { fastMode }),
       lastError: this.lastError,
       ready: this.ready,
       exited: this.exited,
@@ -2301,6 +2339,16 @@ export class AgentSession {
   // Connecting, connected, disconnecting, and uncertain Remote Control hold the child against ordinary idle retirement.
   remoteControlHeld(): boolean {
     return (this.driver.remoteControlState?.() ?? 'off') !== 'off';
+  }
+
+  async setFastMode(on: boolean): Promise<void> {
+    if (!this.driver.setFastMode) throw new Error('This agent has no speed control.');
+    await this.driver.setFastMode(on);
+  }
+
+  async fastAvailability(): Promise<string | null> {
+    if (!this.driver.fastAvailability) throw new Error('This agent has no speed control.');
+    return await this.driver.fastAvailability();
   }
 
   // The model this session runs on, from now on.
@@ -4026,12 +4074,50 @@ export function settingTurns(): SettingTurns {
   };
 }
 
-// The model the next launch of a saved session requests. An empty answer omits the model from that launch.
+// The picked model that the next launch of a saved session requests. An empty answer picks none. `launchSpeed` can still
+// name a model for a launch that sends Fast.
 export function sessionLaunchModel(book: SessionSettingBook, session: string, list: ModelList | null): string {
   return pickedModel(sessionSettings(book, session).selectedModel, list);
 }
 
+// Changes the model of a Claude session with Fast on. The process leaves Fast first, so the new model never runs fast.
+// A refused model restores Fast when `fast` is true. After any other failure the process may already run the new model,
+// so it is retired and the next prompt starts from the saved settings.
+export async function changeModelLeavingFast(
+  host: Pick<AgentHost, 'withActivity' | 'retireSession'>,
+  key: string,
+  fast: boolean,
+  setModel: () => Promise<void>,
+  setEffort: () => Promise<void>,
+): Promise<void> {
+  const setFast = (on: boolean) => host.withActivity(key, (child) => child.setFastMode(on));
+  let kept = false;
+  try {
+    await setFast(false);
+    try {
+      await setModel();
+    } catch (error) {
+      if (error instanceof ControlRefused) {
+        if (fast) await setFast(true);
+        kept = true;
+      }
+      throw error;
+    }
+    await setEffort();
+  } catch (error) {
+    // Retirement waits for a running turn. The failure does not.
+    if (!kept) void host.retireSession(key).catch(() => {});
+    throw error;
+  }
+}
+
 export interface SessionFastToggleSteps {
+  // The Claude parts of a toggle. `check` answers with a refusal or null. Without them only Codex has a speed.
+  claude?: {
+    state: (session: string, cwd: string | null) => SpeedState;
+    commit: (session: string, fields: Partial<SessionSettingSelection>) => Promise<void>;
+    check: (cwd: string | null, model: string) => Promise<string | null>;
+  };
   turns: SettingTurns;
   models: Pick<ModelBook, 'get' | 'lists'>;
   read: () => SessionSettingBook;
@@ -4042,11 +4128,63 @@ export interface SessionFastToggleSteps {
   published: () => void;
 }
 
-// A typed /fast on a saved Codex session. `recordedModel` answers for a launch that omits its model. The model is
+// A typed /fast on a saved session. `recordedModel` answers for a launch that omits its model. The model is
 // resolved inside the settings turn, so a model pick queued ahead of the command decides which speeds apply.
 export function sessionFastToggle(steps: SessionFastToggleSteps) {
-  return (session: string, cwd: string | null, recordedModel: () => string): Promise<FastToggleResult> =>
+  const claude = async (session: string, cwd: string | null): Promise<FastToggleResult> => {
+    let saved: SpeedSelection = {};
+    const own = steps.claude;
+    if (!own) return { outcome: 'refused', notice: FAST_UNRESOLVED };
+    const child = () => steps.host.find('claude', session);
+    const started = child();
+    // The process found before the save, under whatever session ID it now has.
+    const holder = () => (started && !started.state().exited ? started : child());
+    const result = await toggleClaudeFast({
+      changed: FAST_UNRESOLVED,
+      // After `/clear` the process follows a new session ID, so this ID no longer names the reader's session.
+      state: () => {
+        const state = started?.state();
+        return state && !state.exited && state.sessionId !== session ? null : own.state(session, cwd);
+      },
+      check: (model) => own.check(cwd, model),
+      commit: async (speed) => {
+        await own.commit(session, speed);
+        saved = speed;
+      },
+      apply: async (on) => {
+        const live = holder();
+        if (!live) return;
+        try {
+          await steps.host.withActivity(live.key, (active) => active.setFastMode(on));
+        } finally {
+          // A `/clear` during a save or the request moves the process to another session. Its saved speed follows, with
+          // the other settings when that session has none yet. The process can move again during that save. A failed
+          // request saves the speed too, because the next process of that session reads it.
+          let stored = session;
+          for (let now = live.state().sessionId; now && now !== stored; now = live.state().sessionId) {
+            const book = steps.read();
+            await own.commit(now, { ...(book[now] ? {} : sessionSettings(book, session)), ...saved });
+            stored = now;
+          }
+        }
+      },
+      // Retirement waits for a running turn. The command does not. A later prompt waits for the replacement process.
+      retire: async () => {
+        const live = holder();
+        if (live) void steps.host.retireSession(live.key).catch(() => {});
+      },
+    });
+    if (result.outcome === 'changed') steps.published();
+    return result;
+  };
+  return (
+    session: string,
+    cwd: string | null,
+    recordedModel: () => string,
+    agent: AgentName = 'codex',
+  ): Promise<FastToggleResult> =>
     steps.turns(session, async () => {
+      if (agent === 'claude') return await claude(session, cwd);
       const model = sessionLaunchModel(steps.read(), session, steps.models.get('codex')) || recordedModel();
       const child = () => steps.host.find('codex', session);
       const result = await toggleFastSelection({
@@ -5422,6 +5560,41 @@ export function liveMcpTarget(
   const provisionalKeys = new Set(draftKeys.values());
   const state = states.find((candidate) => Boolean(candidate.sessionId) && !provisionalKeys.has(candidate.key));
   return state?.sessionId ? { state, owner: state.sessionId } : null;
+}
+
+// The longest account check, from the process start to its answer.
+export const FAST_CHECK_DEADLINE_MS = 20_000;
+
+// Asks a new idle Claude process whether the account can run its model fast. Answers with the refusal, or null.
+// The process saves no session and takes no prompt.
+export async function claudeFastAvailability(plan: AgentPlan, spawner: Spawner): Promise<string | null> {
+  let session: AgentSession | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const opened = (session = new AgentSession(
+      'fast-check',
+      prepareAgentPlan(plan),
+      spawner,
+      () => {},
+      () => {},
+    ));
+    const read = async () => {
+      await opened.start(false, false);
+      if (opened.state().lastError) throw new Error(opened.state().lastError!);
+      return await opened.fastAvailability();
+    };
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the agent did not answer')), FAST_CHECK_DEADLINE_MS);
+    });
+    const reason = await Promise.race([read(), deadline]);
+    return reason === null ? null : claudeFastReasonRefusal(reason);
+  } catch {
+    return FAST_UNCHECKED;
+  } finally {
+    clearTimeout(timer);
+    // The answer does not wait for the process to exit.
+    void session?.dispose().catch(() => {});
+  }
 }
 
 export async function askIdleDefaults(plan: AgentPlan, spawner: Spawner): Promise<AppliedDefaults> {

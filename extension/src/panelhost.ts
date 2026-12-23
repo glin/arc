@@ -444,6 +444,10 @@ import {
   fastTierRefusal,
   fastUnresolved,
   toggleFastSelection,
+  toggleClaudeFast,
+  draftSpeedAfter,
+  FAST_UNCHECKED,
+  type SpeedState,
   type FastToggleResult,
   renameRequest,
   REMOTE_CONTROL_ARGUMENTS,
@@ -988,12 +992,14 @@ function carrySpeed<T extends SpeedSelection>(value: T, current: SpeedSelection)
   const copy = { ...value };
   delete copy.serviceTier;
   delete copy.fastMode;
+  delete copy.fastModel;
   delete copy.fastPickedAt;
-  const { serviceTier, fastMode, fastPickedAt } = current;
+  const { serviceTier, fastMode, fastModel, fastPickedAt } = current;
   return {
     ...copy,
     ...(serviceTier === undefined ? {} : { serviceTier }),
     ...(fastMode === undefined ? {} : { fastMode }),
+    ...(fastModel === undefined ? {} : { fastModel }),
     ...(fastPickedAt === undefined ? {} : { fastPickedAt }),
   };
 }
@@ -2461,10 +2467,21 @@ export class PanelProvider implements vscode.Disposable {
     | ((owner: string, agent: string, control: string, draft: NewSessionDraft | null, cwd: string | null) => void)
     | null = null;
   public onDraftRemoved: ((draft: NewSessionDraft) => void) | null = null;
-  // Runs a typed Codex /fast for a session outside a draft. The extension owns the settings book and the running child.
+  // Runs a typed /fast for a session outside a draft. The extension owns the settings book and the running child.
   public onFastToggle:
-    | ((session: string, cwd: string | null, recordedModel: () => string) => Promise<FastToggleResult>)
+    | ((
+        session: string,
+        cwd: string | null,
+        recordedModel: () => string,
+        agent?: AgentKind,
+      ) => Promise<FastToggleResult>)
     | undefined;
+  // Asks Claude whether the account can run a model fast. Answers with the refusal, or null.
+  public onCheckClaudeFast: ((cwd: string | null, model: string) => Promise<string | null>) | undefined;
+  // The speed that the running Claude process of a session or draft last accepted.
+  public onReadChildFast: ((session: string) => boolean | undefined) | undefined;
+  // Sets a draft's accepted speed on the process that Remote Control or the Servers control started for it.
+  public onDraftFastChanged: ((draft: NewSessionDraft, fastMode: boolean) => Promise<void>) | undefined;
   // Reads a Codex speed setting without a session or turn.
   public onReadFastEvidence: ((cwd: string | null, model: string) => Promise<ServiceTierEvidence | null>) | undefined;
   // Starts or reuses the session's Claude process, then toggles Remote Control. `observer` receives later results.
@@ -7991,13 +8008,14 @@ export class PanelProvider implements vscode.Disposable {
         confirmedModel: runtime?.confirmedModel ?? null,
         confirmedModelAttachment: runtime?.confirmedModelAttachment ?? null,
         childModel: this.childModel?.(row.agentKey, row.id, runtime?.lastReply ?? null, pick.modelPickedAt) ?? null,
+        childFast: row.agentKey === 'claude' ? this.onReadChildFast?.(row.id) : undefined,
         effortCacheRebuild: this.effortCacheRebuild?.(row.agentKey, row.id) ?? null,
         answeredTurnStartedAt: runtime?.lastReply?.turnStartedAt,
         confirmedEffort: runtime?.confirmedEffort ?? null,
         confirmedServiceTier: runtime?.confirmedServiceTier ?? null,
         confirmedProvider: runtime?.confirmedProvider ?? null,
         confirmedSpeed: runtime?.confirmedSpeed ?? null,
-        confirmedTier: runtime?.confirmedTier ?? null,
+        standardTurnStartedAt: runtime?.standardTurnStartedAt ?? null,
       },
       askMode: permissionMode,
       effectiveMode: this.codexEffectiveModes?.[row.id] ?? null,
@@ -8016,6 +8034,31 @@ export class PanelProvider implements vscode.Disposable {
         : (this.automaticCompactions?.get(row.id) ?? null),
       asks: this.asks.filter((entry) => entry.session === row.id).map((entry) => entry.ask),
     };
+  }
+
+  // What decides a Claude session's speed. A session without a panel row has no recorded model here.
+  public claudeSpeedState(session: string, settings: SessionSettingSelection, cwd: string | null): SpeedState {
+    const held = this.stateFor(session, true);
+    return {
+      agent: 'claude',
+      models: this.models.claude ?? [],
+      settings: {
+        confirmedModel: null,
+        confirmedEffort: null,
+        ...(held && carrySpeed(held.settings, settings)),
+        ...settings,
+        childFast: this.onReadChildFast?.(session),
+      },
+      defaults: held?.defaults ?? this.defaultContext?.('claude', cwd ?? '', settings.selectedModel),
+    };
+  }
+
+  // A launch can wait for an earlier process to exit, so the speed comes from the draft as it is now, or from `adopted`,
+  // the settings of the session that the draft became. The model is the one that the launch passes.
+  public draftSpeedState(draft: NewSessionDraft, adopted?: SpeedSelection): SpeedState {
+    const speed = this.newDrafts[draft.draftId] ?? (adopted?.fastMode === undefined ? draft : adopted);
+    const settings = carrySpeed({ ...sessionSettings({}, ''), selectedModel: draft.profile.model }, speed);
+    return this.claudeSpeedState(draft.draftId, settings, draft.cwd);
   }
 
   // The model that the session's own Claude child recorded, when the reader picked none after it. Codex sends its
@@ -8970,8 +9013,7 @@ export class PanelProvider implements vscode.Disposable {
       profile.model !== next.model ||
       profile.effort !== next.effort ||
       profile.permissionMode !== next.permissionMode;
-    // `serviceTier` is Codex's speed. A draft that moves to Claude has none to carry.
-    const tier = next.agent === 'codex' && draft.serviceTier !== undefined ? { serviceTier: draft.serviceTier } : {};
+    const speed = draftSpeedAfter(draft, profile, next, this.models[next.agent] ?? []);
     if (changed)
       this.newDrafts[session] = {
         ...newSessionDraft(
@@ -8983,7 +9025,7 @@ export class PanelProvider implements vscode.Disposable {
           draft.origin,
           draft.handChanged || changed,
         ),
-        ...tier,
+        ...speed,
       };
     this.picks = withSessionSettings(this.picks, session, {
       ...sessionSettingsForProfile(
@@ -8991,7 +9033,7 @@ export class PanelProvider implements vscode.Disposable {
         this.models[next.agent],
         this.defaultContext?.(next.agent, draft.cwd, next.model),
       ),
-      ...tier,
+      ...speed,
     });
     if (changed) {
       if (this.remoteControl.has(session) || this.remoteControlDrafts.has(session)) this.noteRemoteControlOff(session);
@@ -11841,7 +11883,7 @@ export class PanelProvider implements vscode.Disposable {
       void this.remoteControlFromComposer(state.sessionId);
       return;
     }
-    // Run a Codex Fast toggle outside prompt delivery, before staging, comments, questions, and queueing.
+    // Run a Fast toggle outside prompt delivery, before staging, comments, questions, and queueing.
     const fast = fastRequest(state.agent, text);
     if (fast === 'arguments') {
       void this.post({ type: 'restoreDraft', session: browserSession, text, revision, notice: FAST_ARGUMENTS });
@@ -11854,7 +11896,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (this.fastToggles?.has(state.sessionId)) {
-      void this.post({ type: 'restoreDraft', session: browserSession, text, revision, notice: sendRefusal('sending') });
+      void this.post({ type: 'restoreDraft', session: browserSession, text, revision, notice: sendRefusal('speed') });
       return;
     }
     if (this.assetHandoffs.has(state.sessionId)) {
@@ -13302,10 +13344,15 @@ export class PanelProvider implements vscode.Disposable {
     if (!draft) {
       if (!this.onFastToggle) return { outcome: 'refused', notice: FAST_UNRESOLVED };
       // The callback reads this after earlier settings changes for the session finish.
-      return await this.onFastToggle(session, cwd, () => {
-        const now = this.composerStateFor(session) ?? state;
-        return now.settings.confirmedModel || now.defaults?.base?.model || '';
-      });
+      return await this.onFastToggle(
+        session,
+        cwd,
+        () => {
+          const now = this.composerStateFor(session) ?? state;
+          return now.settings.confirmedModel || now.defaults?.base?.model || '';
+        },
+        state.agent,
+      );
     }
     const model =
       state.settings.selectedModel ||
@@ -13315,16 +13362,28 @@ export class PanelProvider implements vscode.Disposable {
       '';
     // Two commands would read the same starting speed and both select Fast, so a draft runs one at a time.
     if ((this.fastToggles?.get(session) ?? 0) > 1) return { outcome: 'refused', notice: FAST_UNRESOLVED };
-    // A draft has no child and no durable session. Its speed reaches the launch through the draft itself.
+    const commit = (speed: SpeedSelection) => {
+      // An accepted speed is a setup change, so leaving the draft retains it.
+      this.newDrafts[session] = { ...draft, handChanged: true, ...speed };
+      this.picks = withSessionSettings(this.picks, session, { ...sessionSettings(this.picks, session), ...speed });
+      void this.post({ type: 'usage', usage: this.usagePayload() });
+    };
+    if (state.agent === 'claude')
+      return await toggleClaudeFast({
+        changed: FAST_DRAFT_CHANGED,
+        // Setup changes, removal and adoption replace the draft object while the account check runs.
+        state: () => (this.newDrafts[session] === draft ? this.draftSpeedState(draft) : null),
+        check: async (checked) =>
+          this.onCheckClaudeFast ? await this.onCheckClaudeFast(cwd, checked) : FAST_UNCHECKED,
+        commit: async (speed) => commit(speed),
+        apply: async (fastMode) => await this.onDraftFastChanged?.(draft, fastMode),
+        retire: async () => {},
+      });
+    // A draft has no Codex child and no durable session. Its speed reaches the launch through the draft itself.
     return await toggleFastSelection({
       session,
       read: () => this.picks,
-      commit: async (serviceTier) => {
-        // An accepted speed is a setup change, so leaving the draft retains it.
-        this.newDrafts[session] = { ...draft, handChanged: true, serviceTier };
-        this.picks = withSessionSettings(this.picks, session, { ...sessionSettings(this.picks, session), serviceTier });
-        void this.post({ type: 'usage', usage: this.usagePayload() });
-      },
+      commit: async (serviceTier) => commit({ serviceTier }),
       evidence: async () => (await this.onReadFastEvidence?.(cwd, model)) ?? null,
       stage: async (tier) => {
         // Setup changes and adoption replace the draft object while the speed reading runs. The commit follows this check without a reading between them.

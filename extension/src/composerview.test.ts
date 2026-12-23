@@ -105,6 +105,9 @@ import {
   remoteControlRequest,
   fastRequest,
   toggleFastSelection,
+  launchSpeed,
+  toggleClaudeFast,
+  claudeFastReasonRefusal,
   fastTierRefusal,
   sessionSettingStore,
   nextFastSelection,
@@ -9664,15 +9667,17 @@ function claudeSpeedState(
     models: CLAUDE_SPEED_MODELS,
     nextTurn: { ...FLOOR_BASIS, model: recordedModel, tokens: 100_000, serviceTier: recorded },
     live: [press({ agent: 'claude' })],
+    defaults: { base: { status: 'ready', model: recordedModel, effort: null, reason: '' } },
     ...rest,
   });
   state.settings = {
     ...state.settings,
+    fastModel: 'claude-opus-5',
     confirmedModel: recordedModel,
     confirmedProvider: null,
     confirmedServiceTier: recorded,
     confirmedSpeed: { fast: 'Fast', standard: 'Standard', priority: null }[recorded],
-    confirmedTier: recorded,
+    standardTurnStartedAt: recorded === 'fast' ? null : AT,
     answeredTurnStartedAt: AT,
     ...speed,
   };
@@ -9727,7 +9732,12 @@ test('a stored Claude speed names and prices the next turn, uncached while it di
   ];
   for (const [name, state, expected] of cases) assert.deepEqual(speedShown(state), expected, name);
   // An unread speed is no evidence of a fallback.
-  const unread = claudeSpeedState('standard', { fastMode: true, ...before, confirmedSpeed: null, confirmedTier: null });
+  const unread = claudeSpeedState('standard', {
+    fastMode: true,
+    ...before,
+    confirmedSpeed: null,
+    standardTurnStartedAt: null,
+  });
   assert.equal(speedShown(unread)[0], 'Fast selected for the next turn.');
 });
 
@@ -9739,8 +9749,11 @@ test('a Claude API service tier other than fast counts as the selected Standard'
     speedShown(claudeSpeedState('priority', { fastMode: true, fastPickedAt: AT - 1, ...over }))[0];
   assert.equal(shown(), 'Fast is selected. The last turn did not run fast.');
   // Its last request ran at priority, and an earlier one ran fast.
-  assert.equal(shown({ confirmedTier: null }), 'Fast selected for the next turn.');
-  assert.equal(shown({ confirmedTier: null, confirmedSpeed: 'Mixed speeds' }), 'Fast selected for the next turn.');
+  assert.equal(shown({ standardTurnStartedAt: null }), 'Fast selected for the next turn.');
+  assert.equal(
+    shown({ standardTurnStartedAt: null, confirmedSpeed: 'Mixed speeds' }),
+    'Fast selected for the next turn.',
+  );
 });
 
 test('a compaction leaves the selected Claude speed in the price and names no speed change', () => {
@@ -9752,29 +9765,55 @@ test('a compaction leaves the selected Claude speed in the price and names no sp
 
 test('the model of the next turn decides whether a stored Claude Fast applies', () => {
   const ready = (model: string) => ({ base: { status: 'ready' as const, model, effort: null, reason: '' } });
-  const tier = (settings: Partial<ComposerState['settings']>, over: ComposerStateInput = {}) => {
+  const facts = (settings: Partial<ComposerState['settings']>, over: ComposerStateInput = {}) => {
     const state = composerState({ model: '', models: CLAUDE_SPEED_MODELS, ...over });
-    return selectedTier({ ...state, settings: { ...state.settings, fastMode: true, ...settings } });
+    const chosen = { fastMode: true, fastModel: 'claude-opus-5', ...settings };
+    return { ...state, settings: { ...state.settings, ...chosen } };
   };
+  const tier = (...args: Parameters<typeof facts>) => selectedTier(facts(...args));
   const child = (model: string) => ({ model, attachment: null });
   assert.equal(tier({ selectedModel: 'claude-opus-5' }), 'fast');
-  assert.equal(tier({ selectedModel: 'opus' }), 'standard', 'Opus 5.6 reports no fast mode');
-  assert.equal(tier({ selectedModel: 'claude-opus-4-8' }), 'standard', 'the API rejects fast requests on Opus 4.8');
-  assert.equal(tier({ selectedModel: 'claude-unlisted' }), 'fast', 'a missing row reads as no support');
-  assert.equal(tier({ selectedModel: 'opus' }, { models: [] }), 'fast', 'an unread model list turned Fast off');
-  assert.equal(tier({ selectedModel: 'claude-opus-4-8' }, { models: [] }), 'standard', 'Opus 4.8 needed a row');
-  // A list saved without fast mode answers says nothing about support.
+  assert.equal(tier({ selectedModel: 'claude-opus-5' }, { models: [] }), 'fast', 'a full ID needed a row');
+  for (const [selectedModel, fastModel] of [
+    ['opus', 'claude-opus-5-6'],
+    ['claude-opus-4-8', 'claude-opus-4-8'],
+    ['claude-unlisted', 'claude-unlisted'],
+    ['claude-opus-5', 'claude-opus-4-8'],
+  ])
+    assert.equal(tier({ selectedModel, fastModel }), 'standard', selectedModel);
+  assert.equal(tier({ selectedModel: 'opus' }, { models: [] }), 'standard', 'an alias without a list kept Fast');
+  // A list saved without fast mode answers says nothing about support, and an alias can change its model.
   const saved = (resolvedModel: string) => ({
     models: [{ value: 'opus', resolvedModel, label: 'Opus', description: '', efforts: [] }],
   });
-  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-5')), 'fast', 'an unanswered row turned Fast off');
-  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-4-8')), 'standard');
-  assert.equal(tier({ childModel: child('claude-opus-5'), selectedModel: 'opus' }), 'fast', 'the child runs the turn');
-  assert.equal(tier({ childModel: child('claude-opus-5-6'), selectedModel: 'claude-opus-5' }), 'standard');
-  const base = ready('claude-opus-5-6');
-  assert.equal(tier({ confirmedModel: 'claude-opus-5' }, { defaults: base }), 'fast', 'the recorded model lost');
-  assert.equal(tier({}, { defaults: ready('claude-opus-5') }), 'fast', 'the applied default lost');
-  assert.equal(tier({}), 'standard', 'the default row did not answer');
+  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-5')), 'fast');
+  assert.equal(tier({ selectedModel: 'opus' }, saved('claude-opus-5-5')), 'standard', 'Fast followed the alias');
+  // A process keeps its own speed. The next launch judges its own model.
+  const moved = facts({ childFast: true, childModel: child('claude-other'), selectedModel: 'opus' });
+  assert.deepEqual([selectedTier(moved), launchSpeed(moved, 'opus')], ['fast', { model: 'opus', fastMode: false }]);
+  assert.equal(tier({ childFast: true, childModel: child('claude-opus-5-6') }), 'standard');
+  const slow = facts({ childFast: false, selectedModel: 'claude-opus-5' });
+  assert.deepEqual([selectedTier(slow), launchSpeed(slow, '').fastMode], ['standard', true]);
+  // Claude refused Off, or a cleared session stored no speed, while the process still runs fast.
+  for (const fastMode of [false, undefined]) {
+    const kept = facts({ childFast: true, childModel: child('claude-opus-5'), selectedModel: '', fastMode });
+    assert.deepEqual([selectedTier(kept), launchSpeed(kept, '')], ['fast', { model: '', fastMode }]);
+  }
+  // A launch at Fast names the saved model, in the window that the launch would have without the name.
+  const wide = [{ ...saved('claude-opus-5[1m]').models[0], fastMode: true }];
+  for (const [selectedModel, over, model] of [
+    ['opus', saved('claude-opus-5'), 'claude-opus-5'],
+    ['opus', { models: wide }, 'claude-opus-5[1m]'],
+    ['opus[1m]', saved('claude-opus-5'), 'claude-opus-5[1m]'],
+    ['', { defaults: ready('claude-opus-5') }, 'claude-opus-5'],
+    ['', { defaults: ready('claude-opus-5[1m]') }, 'claude-opus-5[1m]'],
+  ] as const)
+    assert.deepEqual(launchSpeed(facts({ selectedModel }, over), selectedModel), { model, fastMode: true });
+  const base = { defaults: ready('claude-opus-5') };
+  assert.equal(tier({}, base), 'fast');
+  assert.equal(tier({ confirmedModel: 'claude-opus-5' }, base), 'fast');
+  assert.equal(tier({ confirmedModel: 'claude-opus-5' }, { defaults: ready('claude-opus-5-6') }), 'standard');
+  assert.equal(tier({ confirmedModel: 'claude-opus-5' }), 'standard', 'an unread default counted as known');
   // The figure and the label follow the same answer.
   const unsupported = claudeSpeedState('standard', { fastMode: true }, { recordedModel: 'claude-opus-4-8' });
   assert.equal(speedShown(unsupported)[0], 'Recorded speed: Standard.');
@@ -9782,16 +9821,145 @@ test('the model of the next turn decides whether a stored Claude Fast applies', 
   const unlisted = claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] });
   assert.equal(composerView(unlisted)!.picks[0].detail, 'Fast selected for the next turn.');
   assert.equal(composerView(unlisted)!.nextTurn?.cold?.price, '$2.00');
-  // Without a list, no row ties the alias to the recorded model, so the detail names the selected speed.
+  // Without a list, the alias names no known model, so the next launch runs at Standard.
   const alias = claudeSpeedState('fast', { fastMode: true, selectedModel: 'opus' }, { models: [] });
-  assert.equal(composerView(alias)!.picks[0].detail, 'Fast selected for the next turn.');
+  assert.equal(composerView(alias)!.picks[0].detail, 'Standard selected for the next turn.');
+});
+
+test('only a finished Claude turn whose requests all ran at Standard shows a fallback', () => {
+  const turn = (startedAt: number, finished: boolean, tiers: Array<string | null>) =>
+    ({
+      agent: 'claude',
+      sessionId: 's',
+      startedAt,
+      finished,
+      model: 'claude-opus-5',
+      provider: null,
+      contextRequest: { at: startedAt, serviceTier: tiers.at(-1) },
+      usage: { requests: tiers.length },
+      usageParts: tiers.map((serviceTier) => ({ model: 'claude-opus-5', provider: null, serviceTier })),
+    }) as unknown as Parameters<typeof composerRuntimeBySession>[0][number];
+  const started = (...turns: ReturnType<typeof turn>[]) =>
+    composerRuntimeBySession(turns, new Map()).get('s')!.standardTurnStartedAt;
+  assert.equal(started(turn(1, true, ['standard', 'priority'])), 1, 'two API tiers hid the fallback');
+  assert.equal(started(turn(2, false, ['standard']), turn(1, true, ['fast'])), null, 'a running turn answered');
+  assert.equal(started(turn(1, true, ['standard', 'fast'])), null);
+  assert.equal(started(turn(1, true, ['standard', null])), null);
+  const unnamed = turn(1, true, ['standard', 'standard']);
+  Object.assign(unnamed.usageParts![0], { model: null });
+  assert.equal(started(unnamed), null, 'a request without a model counted as Standard');
+  const codex = Object.assign(turn(1, true, ['default']), { agent: 'codex' });
+  assert.equal(started(codex), null, 'a Codex turn showed a Claude fallback');
+});
+
+test('a selected Claude speed stays in the model control name while no model can be picked', () => {
+  const state = claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] });
+  assert.match(composerView(state)!.picks[0].name, /Fast selected for the next turn\./);
+});
+
+function claudeToggle(
+  speed: Partial<ComposerState['settings']>,
+  model = 'claude-opus-5',
+  over: ComposerStateInput = {},
+) {
+  const log: string[] = [];
+  const state = claudeSpeedState('standard', { selectedModel: model, ...speed }, over);
+  const steps: Parameters<typeof toggleClaudeFast>[0] = {
+    changed: 'changed',
+    state: () => state,
+    check: async (checked) => (log.push(`check ${checked}`), null),
+    commit: async ({ fastMode }) => void log.push(`commit ${fastMode}`),
+    apply: async (fastMode) => void log.push(`apply ${fastMode}`),
+    retire: async () => void log.push('retire'),
+  };
+  return { log, state, steps };
+}
+
+test("Arc's /fast row replaces the one Claude publishes, only where Fast can change", () => {
+  const rows = (speed: Partial<ComposerState['settings']>, published = true) => {
+    const state = claudeSpeedState('standard', speed, {
+      commands: published ? [{ kind: 'command', name: 'fast', description: 'CLI row', argumentHint: '' }] : [],
+    });
+    return composerView(state)!
+      .commands.filter((item) => item.command === 'fast')
+      .map((item) => item.description);
+  };
+  const own = ['Turn Fast on or off for the next turn'];
+  assert.deepEqual(rows({ selectedModel: 'claude-opus-5' }), own);
+  assert.deepEqual(rows({ selectedModel: 'claude-unlisted', childFast: true, fastMode: true }), own);
+  assert.deepEqual(rows({ selectedModel: 'opus' }), []);
+  assert.deepEqual(rows({ selectedModel: 'claude-opus-5' }, false), []);
+});
+
+test('a Claude /fast checks the account, saves, then applies, and Off needs no check', async () => {
+  for (const [speed, tier, expected] of [
+    [{}, 'fast', ['check claude-opus-5', 'commit true', 'apply true']],
+    [{ fastMode: false }, 'fast', ['check claude-opus-5', 'commit true', 'apply true']],
+    [{ fastMode: true }, 'standard', ['commit false', 'apply false']],
+    [{ fastMode: false, childFast: true }, 'standard', ['commit false', 'apply false']],
+    [
+      { fastMode: false, childFast: true, childModel: { model: 'claude-opus-5-6', attachment: null } },
+      'standard',
+      ['commit false', 'apply false'],
+    ],
+  ] as const) {
+    const { log, steps } = claudeToggle(speed);
+    assert.deepEqual(await toggleClaudeFast(steps), { outcome: 'changed', tier });
+    assert.deepEqual(log, expected);
+  }
+  // Fast that a process refused at opening turns off while the model list is unread.
+  const unread = claudeToggle({ fastMode: true }, 'opus', { models: [] });
+  assert.deepEqual(await toggleClaudeFast(unread.steps), { outcome: 'changed', tier: 'standard' });
+});
+
+test('a Claude /fast refuses each model that does not qualify, and saves nothing', async () => {
+  for (const [model, over, text] of [
+    ['opus', {}, /opus does not offer fast mode\. Models that offer it: claude-opus-5\.$/],
+    ['claude-opus-4-8', {}, /claude-opus-4-8 does not offer fast mode/],
+    ['claude-unlisted', {}, /does not know which model runs next/],
+    ['claude-opus-5', { models: [] }, /has not reported which models/],
+  ] as const) {
+    const { log, steps } = claudeToggle({}, model, over);
+    const result = await toggleClaudeFast(steps);
+    assert.ok(result.outcome === 'refused' && text.test(result.notice), `${model}: ${JSON.stringify(result)}`);
+    assert.deepEqual(log, [], model);
+  }
+});
+
+test('a Claude /fast never leaves the process on a speed that is not saved', async () => {
+  const run = async (over: Partial<Parameters<typeof toggleClaudeFast>[0]>) => {
+    const { log, steps } = claudeToggle({});
+    const result = await toggleClaudeFast({ ...steps, ...over });
+    return [result.outcome, ...log.filter((entry) => !entry.startsWith('check'))];
+  };
+  const fail = async () => {
+    throw new Error('failed');
+  };
+  assert.deepEqual(await run({ check: async () => 'no credits' }), ['refused']);
+  assert.deepEqual(await run({ commit: fail }), ['refused']);
+  assert.deepEqual(await run({ apply: fail }), ['changed', 'commit true', 'retire']);
+  // The session or draft changed while the account check ran.
+  const { state } = claudeToggle({});
+  const states = [state, null];
+  assert.deepEqual(await run({ state: () => states.shift() ?? null }), ['refused']);
+});
+
+test('each Claude fast mode refusal names its cause', () => {
+  for (const [reason, text] of [
+    ['extra_usage_disabled', 'Fast mode requires usage credits. Turn them on with /usage-credits in Claude Code.'],
+    ['model_not_allowed', 'Your organization does not allow this model in fast mode.'],
+    ['disabled_by_env', 'CLAUDE_CODE_DISABLE_FAST_MODE turns fast mode off.'],
+    ['not_first_party', 'This provider does not offer fast mode.'],
+    ['free', 'Claude reports that fast mode is unavailable: free.'],
+  ])
+    assert.equal(claudeFastReasonRefusal(reason), `Speed not changed. ${text}`);
 });
 
 test('a Claude draft names a stored speed and stays silent without one', () => {
   const profile = draftProfile({ agent: 'claude', model: 'claude-opus-5', effort: '', permissionMode: '' });
   const detail = (fastMode?: boolean) => {
     const state = composerState({ models: CLAUDE_SPEED_MODELS, model: 'claude-opus-5', effort: '', profile });
-    state.settings = { ...state.settings, fastMode };
+    state.settings = { ...state.settings, fastMode, fastModel: 'claude-opus-5' };
     return composerView(state)!.picks.find((pick) => pick.control === 'model')!.detail;
   };
   assert.doesNotMatch(detail(), /Fast|Standard|speed/);
@@ -9873,7 +10041,7 @@ test('only a bare Codex /fast is the control, and other forms stay prompt text',
     '```\n/fast\n```',
   ])
     assert.equal(fastRequest('codex', text), null, text);
-  assert.equal(fastRequest('claude', '/fast'), null);
+  assert.equal(fastRequest('claude', '/fast'), 'toggle');
 });
 
 test('/fast sends beside running work and open questions without answering them', () => {

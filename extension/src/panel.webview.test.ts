@@ -2821,6 +2821,9 @@ import {
   McpPendingRefreshes,
   liveMcpTarget,
   retireDraftProfile,
+  openDraftMcp,
+  changeModelLeavingFast,
+  pickedModel,
   freshHostKey,
   AgentSession,
   codexIdlePlan,
@@ -3858,6 +3861,11 @@ import {
   sessionSettingsForProfile,
   prospectiveNextTurn,
   draftProfileAfterPick,
+  draftSpeedAfter,
+  launchSpeed,
+  pickLeavesFast,
+  acceptedSessionSettings,
+  type SpeedState,
   draftStarted,
   newSessionDraft,
   abandonSessionDraft,
@@ -4005,7 +4013,7 @@ import { withRecoveredCommits } from './childartifacts.ts';
 import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
 import { busyInSession, handoffRefusalMessage, pressIsMidTurn, pressesAfter } from './composerview.ts';
 import { compaction, livePress, powershellDispatchExecution, subagentCommitTurn, turn } from './turnfixtures.ts';
-import { ClaudeWire } from './claudewire.ts';
+import { ClaudeWire, ControlRefused } from './claudewire.ts';
 import {
   CompactHost,
   CompactRequests,
@@ -21303,7 +21311,7 @@ test('saved read-only policy survives replacement, draft resume, fork and clear 
   const policyRoot = tempDir('arc-saved-policies-');
   const durable = new LaunchPolicyStore(path.join(policyRoot, 'launch-policies'));
   durable.write('original', policy);
-  const panel: any = { refreshFrom() {}, isAgentRunLaunch: () => true };
+  const panel: any = { draftSpeedState: () => ({}), refreshFrom() {}, isAgentRunLaunch: () => true };
   const make = () => {
     const scope = {
       LaunchPolicyStore,
@@ -21325,6 +21333,8 @@ test('saved read-only policy survives replacement, draft resume, fork and clear 
       },
       sessionSettingsForProfile,
       sessionSettings,
+      launchSpeed: (_state: unknown, model: string) => ({ model }),
+      claudeSpeedState: () => ({}),
       settingBook: () => ({}),
       persistSessionSettings: async () => {},
       publishPicks() {},
@@ -21480,7 +21490,9 @@ test.each(['saved', 'lost-child', 'retry'])('delayed Claude clear retains permis
     retired = caseName !== 'retry';
     const scope2 = {
       policies: new LaunchPolicyStore(root),
-      panel: { isAgentRunLaunch: () => true },
+      panel: { isAgentRunLaunch: () => true, draftSpeedState: () => ({}) },
+      launchSpeed: (_state: unknown, model: string) => ({ model }),
+      claudeSpeedState: () => ({}),
       launchFor: () => ({ command: 'native' }),
       askModeFor: () => undefined,
       askValueFor: () => undefined,
@@ -21634,7 +21646,8 @@ test('agent-default sessions leave permission overrides out of resume and fork p
   );
 
   const resumeModule = { exports: {} as { withExistingSessionActivity: (...args: any[]) => Promise<unknown> } };
-  const resumeCode = esbuild.transformSync(`export ${extensionSource.slice(openingAt, forkAt)}`, {
+  const speedStubs = 'const launchSpeed = (_state, model) => ({ model }); const claudeSpeedState = () => ({});';
+  const resumeCode = esbuild.transformSync(`${speedStubs} export ${extensionSource.slice(openingAt, forkAt)}`, {
     loader: 'ts',
     format: 'cjs',
     target: 'esnext',
@@ -21779,7 +21792,8 @@ test('default-selected Claude start, draft resume, and rename plans omit permiss
     'codexPlan',
     'CLIENT_INFO',
     'askModeFor',
-    'const policies = { read: () => undefined }; const panel = {}; const savePolicy = async () => {};' + factoryCode,
+    'const policies = { read: () => undefined }; const panel = { draftSpeedState: () => ({}) }; const launchSpeed = (_state, model) => ({ model }); const settingBook = () => ({}); const savePolicy = async () => {};' +
+      factoryCode,
   )(
     factories,
     factories.exports,
@@ -26030,6 +26044,7 @@ function draftPanel(
     'claudePdfOverBudget',
     'attachmentRefusal',
     'AGENT_NAMES',
+    'draftSpeedAfter',
     `return function (session, control, value) {\n${methodBody('private pickOnDraft(')}\n};`,
   )(
     draftStarted,
@@ -26041,6 +26056,7 @@ function draftPanel(
     claudePdfOverBudget,
     attachmentRefusal,
     AGENT_NAMES,
+    draftSpeedAfter,
   ) as (this: DraftPanel, session: string, control: string, value: string) => void;
   const panel: DraftPanel = {
     sessionRows: [{ id: 'd1', agentKey: profile.agent, agent: AGENT_NAMES[profile.agent] }],
@@ -31026,13 +31042,21 @@ test('keepalive refuses a Claude session whose selected speed is not the speed o
   const start = Date.UTC(2026, 9, 1, 10, 0, 0);
   const reducer = createClaudeSessionReducer('kept');
   const provider = keptSessionProvider();
-  // The default row reports no fast mode, so the recorded model has to answer for a session without a pick.
+  // The default row reports no fast mode, so the picked model has to answer.
   const row = { label: 'Opus', description: '', efforts: [] };
   provider.models.claude = [
     { ...row, value: 'default', resolvedModel: 'claude-opus-5-6', fastMode: false },
     { ...row, value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', fastMode: true },
   ];
-  provider.picks = { kept: { ...sessionSettings({}, 'kept'), fastMode: true, fastPickedAt: start - 1 } };
+  provider.picks = {
+    kept: {
+      ...sessionSettings({}, 'kept'),
+      selectedModel: 'claude-opus-5-5',
+      fastMode: true,
+      fastModel: 'claude-opus-5-5',
+      fastPickedAt: start - 1,
+    },
+  };
   const refusalAfter = (offset: number, speed: string) => {
     const id = `turn-${offset}`;
     const content = [{ type: 'text', text: id }];
@@ -55617,6 +55641,7 @@ test('a prompt sent during a /fast change stays out of delivery', async () => {
   await vi.waitFor(() => assert.equal(restored().length, 1));
   assert.deepEqual(sent, []);
   assert.equal(restored()[0].text, 'Ship it');
+  assert.equal(restored()[0].notice, 'Not sent. Arc is still changing the speed.');
   finish({ outcome: 'changed', tier: 'priority' });
   await vi.waitFor(() => assert.equal(provider.fastToggles.has(session), false));
 });
@@ -55880,6 +55905,286 @@ test('a draft needs a positive catalog report before Fast turns on, and always t
   await off.settled();
   assert.equal(off.provider.newDrafts[off.session].serviceTier, 'default', 'an unknown model blocked turning Fast off');
   assert.deepEqual(off.restored(), []);
+});
+
+// A Claude draft on a model that offers Fast. `press` sends /fast and answers with the draft's speed.
+function claudeDraftFastProvider() {
+  const typed = draftFastProvider();
+  const { provider, session, settled } = typed;
+  const row = (value: string, fastMode: boolean) => ({
+    value,
+    resolvedModel: value,
+    label: value,
+    description: '',
+    fastMode,
+    efforts: ['low', 'high'].map((level) => ({ value: level, label: level, description: '' })),
+  });
+  provider.models.claude = [row('claude-opus-5', true), row('claude-opus-5-6', false)];
+  provider.pickOnDraft(session, 'agent', 'claude');
+  provider.pickOnDraft(session, 'model', 'claude-opus-5');
+  const held = provider.stateFor(session);
+  provider.stateFor = () => ({
+    ...held,
+    agent: 'claude',
+    models: provider.models.claude,
+    settings: { ...held.settings, ...provider.picks[session] },
+  });
+  const press = async (): Promise<boolean | undefined> => {
+    provider.sendPrompt('/fast', session, 1);
+    await settled();
+    return provider.newDrafts[session].fastMode;
+  };
+  return { ...typed, press };
+}
+
+test('a Claude draft applies /fast, and keeps it until its model or agent changes', async () => {
+  const { provider, session, restored, press } = claudeDraftFastProvider();
+  const applied: boolean[] = [];
+  let refusal: string | null = 'Speed not changed. No credits.';
+  provider.onCheckClaudeFast = async () => refusal;
+  provider.onDraftFastChanged = async (_draft: unknown, fastMode: boolean) => void applied.push(fastMode);
+  assert.equal(await press(), undefined);
+  assert.equal(restored()[0].notice, refusal);
+  assert.deepEqual(applied, []);
+  refusal = null;
+  assert.equal(await press(), true);
+  assert.deepEqual(applied, [true]);
+  provider.pickOnDraft(session, 'effort', 'high');
+  assert.equal(provider.newDrafts[session].fastMode, true, 'an effort change dropped Fast');
+  assert.equal(provider.picks[session].fastMode, true);
+  provider.pickOnDraft(session, 'model', 'claude-opus-5-6');
+  assert.equal(provider.newDrafts[session].fastMode, false, 'Fast moved to another model');
+  assert.equal(provider.picks[session].fastMode, false);
+  provider.pickOnDraft(session, 'agent', 'codex');
+  assert.equal(provider.newDrafts[session].fastMode, undefined, 'a Codex draft carried a Claude speed');
+});
+
+// A Claude child that records each speed it receives. It exits only when the test calls `finish`.
+class SpeedChild extends StopChild {
+  speeds: boolean[] = [];
+  refuses = false;
+  ending = false;
+  constructor() {
+    super();
+    const { write } = this.stdin;
+    this.stdin.end = () => void (this.ending = true);
+    this.stdin.write = (chunk) => {
+      write(chunk);
+      const { request_id, request } = JSON.parse(chunk);
+      if (!request) return;
+      const speed = request.settings?.fastMode;
+      if (speed !== undefined) this.speeds.push(speed);
+      const response =
+        speed !== undefined && this.refuses
+          ? { subtype: 'error', request_id, error: 'no' }
+          : { subtype: 'success', request_id, response: { mcpServers: [{ name: 'notes', status: 'connected' }] } };
+      queueMicrotask(() => this.say({ type: 'control_response', response }));
+    };
+  }
+  kill(): void {
+    this.ending = true;
+  }
+  finish(): void {
+    super.kill();
+  }
+}
+
+// The extension's draft callbacks for Servers, setup changes and /fast, run against a real agent host.
+function claudeDraftProcess() {
+  const draft = claudeDraftFastProvider();
+  const { provider, session } = draft;
+  const children: SpeedChild[] = [];
+  const host = new AgentHost({
+    idleDurationMs: 60 * 60_000,
+    spawner: () => {
+      const child = new SpeedChild();
+      children.push(child);
+      return child;
+    },
+    onEvent() {},
+    onStateChange() {},
+  });
+  onTestFinished(() => {
+    const disposed = host.dispose();
+    for (const child of children) child.finish();
+    return disposed;
+  });
+  let opening = Promise.resolve();
+  const scope = {
+    panel: provider,
+    host,
+    freshHostKey,
+    openDraftMcp,
+    retireDraftProfile,
+    claudePlan,
+    launchSpeed,
+    launchFor: () => ({ command: 'claude', leadingArgs: [], env: {} }),
+    askMode: () => ({}),
+    claudeAskMode: () => 'default',
+    randomUUID: () => 'draft-session',
+    draftMcpKeys: new Map(),
+    acceptedDrafts: new Set(),
+    mcp: { change: () => 1, revision: () => 1, forget() {} },
+    mcpRefreshes: { follow() {}, cancel() {} },
+    mcpSurfaceGeneration: 1,
+    noteMcp: () => true,
+    publishMcp() {},
+    reportFailures: (work: () => Promise<void>) => void (opening = work()),
+  };
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const code = [
+    'const freshPlanForDraft =',
+    'const draftProcessKey =',
+    'panel.onReadChildFast =',
+    'panel.onDraftFastChanged =',
+    'panel.onDraftProfileChanged =',
+    'panel.onPanelCommand =',
+  ].map((needle) => statementFrom(source, source.indexOf(needle)));
+  new Function(...Object.keys(scope), esbuild.transformSync(code.join('\n'), { loader: 'ts' }).code)(
+    ...Object.values(scope),
+  );
+  provider.onCheckClaudeFast = async () => null;
+  const openServers = (): Promise<void> => {
+    provider.onPanelCommand(session, 'claude', 'mcp', provider.newDrafts[session], 'C:/ws');
+    return opening;
+  };
+  return { ...draft, children, openServers };
+}
+
+test("a draft's /fast reaches the process that Servers started, and a refusal retires that process", async () => {
+  const { children, openServers, press } = claudeDraftProcess();
+  assert.equal(await press(), true);
+  await openServers();
+  assert.equal(await press(), false);
+  assert.equal(await press(), true);
+  assert.deepEqual(children[0].speeds, [true, false, true]);
+  assert.equal(children[0].ending, false, 'an accepted speed retired the process');
+  children[0].refuses = true;
+  assert.equal(await press(), false);
+  await vi.waitFor(() => assert.equal(children[0].ending, true, 'the process kept a speed that the draft left'));
+});
+
+test('a Servers opening that waits for an earlier process starts at the speed the draft has then', async () => {
+  const { provider, session, children, openServers, press } = claudeDraftProcess();
+  assert.equal(await press(), true);
+  await openServers();
+  provider.pickOnDraft(session, 'effort', 'high');
+  await vi.waitFor(() => assert.equal(children[0].ending, true));
+  const opening = openServers();
+  const pressed = press();
+  await vi.waitFor(() => assert.equal(provider.newDrafts[session].fastMode, false));
+  assert.equal(children.length, 1, 'the next process started before the earlier one exited');
+  children[0].finish();
+  await Promise.all([opening, pressed]);
+  assert.equal(children.length, 2);
+  assert.deepEqual(children[1].speeds, [false]);
+});
+
+test.each([
+  {
+    name: 'the saved model while Fast is on another',
+    pick: 'claude-opus-5-6',
+    log: ['fast false', 'model claude-opus-5-6'],
+    fast: false,
+  },
+  { name: 'the running model', pick: 'claude-opus-5', log: ['model claude-opus-5'], fast: true },
+  {
+    name: 'a model that Claude refuses',
+    pick: 'claude-opus-5-6',
+    refused: true,
+    log: ['fast false', 'model claude-opus-5-6', 'fast true'],
+    fast: true,
+  },
+  { name: 'another model without a process', pick: 'claude-opus-5-6', idle: true, log: [], fast: false },
+  // Claude refused Off, so the process still runs fast.
+  {
+    name: 'another model while the saved speed is Standard',
+    pick: 'claude-opus-5-6',
+    stored: false,
+    log: ['fast false', 'model claude-opus-5-6'],
+    fast: false,
+  },
+  {
+    name: 'a refused model while the saved speed is Standard',
+    pick: 'claude-opus-5-6',
+    stored: false,
+    refused: true,
+    log: ['fast false', 'model claude-opus-5-6'],
+    fast: false,
+  },
+])('a Claude session that picks $name keeps Fast only on its model', async (entry) => {
+  const { pick, refused, idle, log, fast, stored = true } = entry;
+  const rows = ['claude-opus-5', 'claude-opus-5-6'].map((value) => ({
+    value,
+    resolvedModel: value,
+    label: value,
+    description: '',
+    efforts: [],
+    fastMode: true,
+  }));
+  // A /model typed in the session left the saved model behind the running one.
+  let book = withSessionSettings({}, 's', {
+    ...sessionSettings({}, 's'),
+    selectedModel: idle ? 'claude-opus-5' : 'claude-opus-5-6',
+    fastMode: stored,
+    fastModel: 'claude-opus-5',
+  });
+  const before = book;
+  const calls: string[] = [];
+  const child = {
+    key: 'k',
+    state: () => ({ fastMode: true }),
+    setFastMode: async (on: boolean) => void calls.push(`fast ${on}`),
+    setModel: async (model: string) => {
+      calls.push(`model ${model}`);
+      if (refused) throw new ControlRefused('no');
+    },
+    setEffort: async () => {},
+  };
+  const scope = {
+    panel: { invalidateContext() {} },
+    pickedModel,
+    models: new ModelBook({ claude: { models: rows, readAt: 0 } }),
+    host: {
+      find: () => (idle ? null : child),
+      withActivity: async (_key: string, work: (live: typeof child) => Promise<void>) => await work(child),
+      retireSession: async () => void calls.push('retire'),
+    },
+    sessionSettings,
+    settingBook: () => book,
+    persistSettingBook: async (next: SessionSettingBook) => void (book = next),
+    claudeSpeedState: (): SpeedState => ({
+      agent: 'claude',
+      models: rows,
+      settings: {
+        confirmedModel: null,
+        confirmedEffort: null,
+        ...sessionSettings(book, 's'),
+        ...(idle ? {} : { childFast: true, childModel: { model: 'claude-opus-5', attachment: null } }),
+      },
+    }),
+    pickLeavesFast,
+    acceptedSessionSettings,
+    modelChange,
+    changeModelLeavingFast,
+    publishPicks() {},
+  };
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const code = esbuild.transformSync(
+    `${statementFrom(source, source.indexOf('const setModelFor ='))} return setModelFor;`,
+    { loader: 'ts' },
+  ).code;
+  const setModelFor = new Function(...Object.keys(scope), code)(...Object.values(scope));
+  const changing = setModelFor('claude', 's', pick);
+  if (refused) {
+    await assert.rejects(changing, ControlRefused);
+    assert.equal(book, before, 'a refused pick changed the saved settings');
+  } else {
+    await changing;
+    assert.equal(sessionSettings(book, 's').selectedModel, pick);
+  }
+  assert.deepEqual(calls, log);
+  assert.equal(sessionSettings(book, 's').fastMode, fast);
 });
 
 test('a Fast Codex draft that moves to Claude carries no speed into the setup or the price', async () => {

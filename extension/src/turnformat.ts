@@ -61,21 +61,14 @@ export function speedName(provider: string | null | undefined, tier: string | nu
 }
 
 // The displayed model's own requests. A request without a model leaves them unknown, which gives none.
-function modelRequests(
+export function modelRequests(
   model: string | null,
   parts: readonly ModelTierIdentity[] | undefined,
 ): readonly ModelTierIdentity[] {
-  if (!model || !parts || parts.some((part) => !normalizeModelIdentity(part.model))) return [];
-  return parts.filter((part) => normalizeModelIdentity(part.model) === normalizeModelIdentity(model));
-}
-
-// The one price tier that all of the displayed model's own requests recorded. Null for several tiers or an unknown one.
-export function recordedModelTier(
-  model: string | null,
-  parts: readonly ModelTierIdentity[] | undefined,
-): string | null {
-  const tiers = new Set(modelRequests(model, parts).map((part) => canonicalPriceTier(part.provider, part.serviceTier)));
-  return tiers.size === 1 ? [...tiers][0] : null;
+  if (!model || !parts) return [];
+  const own = normalizeModelIdentity(model);
+  const identities = parts.map((part) => normalizeModelIdentity(part.model));
+  return identities.every(Boolean) ? parts.filter((_, index) => identities[index] === own) : [];
 }
 
 // Only the displayed model's own requests establish its recorded speed.

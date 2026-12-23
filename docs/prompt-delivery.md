@@ -67,7 +67,9 @@ Continuation handoffs move submissions to the new session. Queued handoff failur
 
 Remote Control refuses trailing text, including newlines. If Arc refuses a fresh command, it restores the line. If Arc refuses a queued command, it keeps that entry. Later entries wait until the reader chooses Edit or Drop. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
 
-A bare Codex `/fast`, ignoring case and surrounding whitespace, turns Fast on or off for the session's next turns. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares its recognition between browser and host. Text after the name refuses with usage. Embedded, quoted, escaped, fenced, and partial forms remain ordinary input. Claude sessions keep their own commands.
+A bare `/fast`, ignoring case and surrounding whitespace, turns Fast on or off for the session's next turns. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares its recognition between browser and host. Text after the name refuses with usage. Embedded, quoted, escaped, fenced, and partial forms remain ordinary input. `ClaudeWire.prompt` refuses a bare `/fast` and `/fast` with text after the name. Every prompt that an Arc window sends to Claude passes there, including queued, recovered, and agent-sent text. A standalone `arc run` sends its prompt without this check.
+
+Turning Claude Fast on requires a listed model that offers fast mode and an account check. The check starts an idle Claude process that saves no session, and it sends no prompt. A refusal names its reason and saves nothing. Turning Fast off skips both requirements.
 
 The `/fast` control bypasses running work, staging, open requests, comment claims, and the queue, and clears only its own text. A refusal restores the text and shows the reason in the prompt box notice. It refuses during a session transition, a queue handoff, or an unresolved delivery. A running turn keeps its captured settings, and a queued prompt takes the setting current at admission. While the change runs, Send returns to the prompt box and the queue waits.
 

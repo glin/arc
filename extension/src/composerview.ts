@@ -542,6 +542,8 @@ export interface SpeedSelection {
   serviceTier?: ServiceTier;
   // Claude's speed. True is Fast, and false is Standard.
   fastMode?: boolean;
+  // The resolved model that the reader chose Fast on. Fast never moves to another model by itself.
+  fastModel?: string;
   // When the reader's last Claude speed choice was accepted.
   fastPickedAt?: number;
 }
@@ -577,6 +579,9 @@ export interface AppliedSessionSettings extends SessionSettingSelection {
   // The model that the session's running Claude child recorded, when no model pick followed it. The child keeps this
   // model while it runs, whatever its launch alias names in the model list.
   childModel?: ChildModel | null;
+  // The speed that the running Claude process last accepted, which can differ from `fastMode`. Undefined without a process
+  // or a known speed.
+  childFast?: boolean;
   // The running Claude child's report that an effort change rebuilds the prompt cache.
   effortCacheRebuild?: EffortCacheRebuild | null;
   // When the session's newest answered turn began.
@@ -585,8 +590,8 @@ export interface AppliedSessionSettings extends SessionSettingSelection {
   confirmedServiceTier?: string | null;
   confirmedProvider?: string | null;
   confirmedSpeed?: string | null;
-  // The one tier that all of the last turn's requests on `confirmedModel` recorded, or null.
-  confirmedTier?: string | null;
+  // When the newest finished Claude turn began, if every request on its model recorded a tier and none ran fast.
+  standardTurnStartedAt?: number | null;
 }
 
 export type SessionSettingBook = Record<string, SessionSettingSelection>;
@@ -696,8 +701,9 @@ export function sessionSettingStore(
   };
 }
 
-// A typed Codex /fast. Refusals retain the typed text and show `notice` in the prompt box.
-export type FastToggleResult = { outcome: 'changed'; tier: ServiceTier } | { outcome: 'refused'; notice: string };
+// A typed /fast. Refusals retain the typed text and show `notice` in the prompt box.
+type FastRefusal = { outcome: 'refused'; notice: string };
+export type FastToggleResult = { outcome: 'changed'; tier: ServiceTier | 'fast' | 'standard' } | FastRefusal;
 
 export const FAST_ARGUMENTS = 'Speed not changed. Send /fast by itself, with nothing after it.';
 export const FAST_SAVE_FAILED = 'Speed not changed. Arc could not save the speed for this session.';
@@ -731,7 +737,7 @@ export interface FastToggleSteps {
 // Validate, save, then publish. A refused change or a failed save leaves the book and child as they were. After the
 // save, the book is authoritative, so a child that cannot adopt the speed is retired rather than the book rolled back.
 export async function toggleFastSelection(steps: FastToggleSteps): Promise<FastToggleResult> {
-  const refused = (notice: string): FastToggleResult => ({ outcome: 'refused', notice });
+  const refused = (notice: string): FastRefusal => ({ outcome: 'refused', notice });
   let current = sessionSettings(steps.read(), steps.session).serviceTier;
   if (current === undefined) {
     const evidence = await steps.evidence().catch(() => null);
@@ -747,13 +753,93 @@ export async function toggleFastSelection(steps: FastToggleSteps): Promise<FastT
   } catch (error) {
     return refused(`Speed not changed. ${error instanceof Error ? error.message : 'Codex refused the speed.'}`);
   }
+  return await saveThenApply(tier, { ...steps, apply: async () => !adopt || adopt() });
+}
+
+// The end of every toggle. A child that cannot adopt the saved speed is retired.
+async function saveThenApply<T extends ServiceTier | 'fast' | 'standard'>(
+  tier: T,
+  steps: { commit(tier: T): Promise<void>; apply(): Promise<boolean>; retire(): Promise<void> },
+): Promise<FastToggleResult> {
   try {
     await steps.commit(tier);
   } catch {
-    return refused(FAST_SAVE_FAILED);
+    return { outcome: 'refused', notice: FAST_SAVE_FAILED };
   }
-  if (adopt && !adopt()) await steps.retire().catch(() => {});
+  if (!(await steps.apply().catch(() => false))) await steps.retire().catch(() => {});
   return { outcome: 'changed', tier };
+}
+
+export type SpeedState = Pick<ComposerState, 'agent' | 'models' | 'settings' | 'defaults'>;
+
+export interface ClaudeFastToggleSteps {
+  // The session's or draft's current state. Null means that it changed and the command no longer has a target.
+  state(): SpeedState | null;
+  // Asks Claude whether the account can run this model fast. Null accepts, and text refuses.
+  check(model: string): Promise<string | null>;
+  commit(speed: SpeedSelection): Promise<void>;
+  // Sets the speed on the running process. A session without one has nothing to set.
+  apply(fastMode: boolean): Promise<void>;
+  retire(): Promise<void>;
+  // The notice when `state` answers null.
+  changed: string;
+}
+
+// Claude's `/fast`. Only Fast needs a model and an account that qualify. Off always works, because Fast can bill. A saved
+// Fast that the current model cannot run turns off.
+export async function toggleClaudeFast(steps: ClaudeFastToggleSteps): Promise<FastToggleResult> {
+  const refused = (notice: string): FastRefusal => ({ outcome: 'refused', notice });
+  const state = steps.state();
+  if (!state) return refused(steps.changed);
+  const fastModel = selectedTier(state) === 'fast' ? null : nextFastModel(state);
+  const fastMode = fastModel !== null;
+  if (fastModel !== null) {
+    const refusal = await steps.check(fastModel);
+    if (refusal) return refused(refusal);
+    // A command inside the session can change its model or session ID while the check runs.
+    const now = steps.state();
+    if (!now || nextFastModel(now) !== fastModel) return refused(steps.changed);
+  } else if (!state.settings.fastMode && !state.settings.childFast) return refused(claudeFastModelRefusal(state));
+  return await saveThenApply(fastMode ? 'fast' : 'standard', {
+    commit: () => steps.commit({ fastMode, ...(fastModel ? { fastModel } : {}), fastPickedAt: Date.now() }),
+    apply: async () => {
+      await steps.apply(fastMode);
+      return true;
+    },
+    retire: steps.retire,
+  });
+}
+
+export const FAST_UNCHECKED = 'Speed not changed. Arc could not check fast mode with Claude.';
+
+// The notice for the reason that Claude gives when fast mode is off.
+export function claudeFastReasonRefusal(reason: string): string {
+  const known: Record<string, string> = {
+    extra_usage_disabled: 'Fast mode requires usage credits. Turn them on with /usage-credits in Claude Code.',
+    model_not_allowed: 'Your organization does not allow this model in fast mode.',
+    disabled_by_env: 'CLAUDE_CODE_DISABLE_FAST_MODE turns fast mode off.',
+    not_first_party: 'This provider does not offer fast mode.',
+  };
+  const text = Object.hasOwn(known, reason)
+    ? known[reason]
+    : `Claude reports that fast mode is unavailable: ${reason}.`;
+  return `Speed not changed. ${text}`;
+}
+
+function claudeFastModelRefusal(state: SpeedState): string {
+  const { models } = state;
+  if (!models.length) return 'Speed not changed. Claude has not reported which models offer fast mode.';
+  const model = nextClaudeModel(state);
+  if (!model) return 'Speed not changed. Arc does not know which model runs next. Pick a model, then send /fast again.';
+  const name = claudeModelRow(models, model)?.label ?? model;
+  const offered = [
+    ...new Set(
+      models.filter((row) => row.value !== 'default' && claudeFastModel([row], row.value)).map((row) => row.label),
+    ),
+  ];
+  return `Speed not changed. ${name} does not offer fast mode. ${
+    offered.length ? `Models that offer it: ${offered.join(', ')}.` : 'No listed model offers it.'
+  }`;
 }
 
 // Whether the catalog row offers a speed. Null means that the agent did not say.
@@ -784,28 +870,109 @@ export function claudeFastModel(models: readonly ModelChoice[], model: string): 
   return row?.fastMode && !sameModelIdentity(row.resolvedModel ?? row.value, FAST_REJECTED_MODEL) ? row : null;
 }
 
-// The speed selected for the next turn, as a price tier. Undefined means that the reader chose none. A Claude model
-// that does not qualify runs at Standard. A model with unknown support, without a row or with a row that holds no
-// answer, keeps Fast, because Claude can still bill it.
-export function selectedTier(
-  state: Pick<ComposerState, 'agent' | 'models' | 'settings' | 'defaults'>,
-): ServiceTier | 'fast' | 'standard' | undefined {
+// The speed of the next turn, as a price tier. Undefined means that the reader chose none. A running Claude process keeps
+// the speed it last accepted, whatever is stored, also after a `/model` typed in the session. Without one, the next launch
+// decides.
+export function selectedTier(state: SpeedState): ServiceTier | 'fast' | 'standard' | undefined {
   const { settings, models } = state;
   if (state.agent !== 'claude') return settings.serviceTier;
-  if (settings.fastMode === undefined) return undefined;
-  if (!settings.fastMode) return 'standard';
-  const model =
-    settings.childModel?.attachment ||
-    settings.childModel?.model ||
-    settings.selectedModel ||
-    settings.confirmedModelAttachment ||
-    settings.confirmedModel ||
-    state.defaults?.base?.model ||
-    'default';
-  if (claudeFastModel(models, model)) return 'fast';
+  const fast = settings.childFast ?? launchFastMode(state);
+  if (!fast) return fast === undefined ? undefined : 'standard';
+  const model = settings.childFast ? runningClaudeModel(state) : '';
+  return model && !canRunFast(models, model) ? 'standard' : 'fast';
+}
+
+// Whether Claude can bill this model as fast. A model with unknown support can.
+function canRunFast(models: readonly ModelChoice[], model: string): boolean {
   const row = claudeModelRow(models, model);
-  const rejected = sameModelIdentity(row?.resolvedModel ?? row?.value ?? model, FAST_REJECTED_MODEL);
-  return row?.fastMode === undefined && !rejected ? 'fast' : 'standard';
+  return row?.fastMode !== false && !sameModelIdentity(row?.resolvedModel ?? row?.value ?? model, FAST_REJECTED_MODEL);
+}
+
+const runningClaudeModel = ({ settings }: SpeedState): string =>
+  settings.childModel?.attachment || settings.childModel?.model || '';
+
+// The resolved model that a picked menu value runs. Null when Arc does not know it, as for an alias without a resolved
+// model. Without a model list, only a full model ID names its own model.
+function pickedModelId(models: readonly ModelChoice[], picked: string): string | null {
+  const row = chosenModel(models, picked);
+  const id = row ? (row.resolvedModel ?? row.value) : models.length ? '' : picked;
+  return row?.resolvedModel || /claude-/i.test(id) ? id : null;
+}
+
+// The model that a new Claude process for this session runs, or null when Arc does not know. A launch without a picked
+// model can run the session's recorded model or the applied default, so it is known only when they agree.
+function launchClaudeModel({ settings, models, defaults }: SpeedState): string | null {
+  if (settings.selectedModel) return pickedModelId(models, settings.selectedModel);
+  const resolved = (model: string) => claudeModelRow(models, model)?.resolvedModel ?? model;
+  const applied = defaults?.base?.model;
+  if (!applied) return null;
+  const recorded = settings.confirmedModelAttachment || settings.confirmedModel;
+  return !recorded || sameModelIdentity(resolved(recorded), resolved(applied)) ? resolved(applied) : null;
+}
+
+// The model that the next Claude turn runs, as far as Arc knows. Empty when it does not.
+const nextClaudeModel = (state: SpeedState): string => runningClaudeModel(state) || launchClaudeModel(state) || '';
+
+// The resolved model that `/fast` can turn Fast on for, or null.
+function nextFastModel(state: SpeedState): string | null {
+  const row = claudeFastModel(state.models, nextClaudeModel(state));
+  return row && (row.resolvedModel ?? row.value);
+}
+
+// Whether picking a model turns Fast off. Fast stays on the running process's model, or on the model it was chosen on. A
+// process that runs fast against the stored speed always leaves Fast.
+export function pickLeavesFast(state: SpeedState, picked: string): boolean {
+  const { fastMode, childFast } = state.settings;
+  return (fastMode === true || childFast === true) && !pickKeepsFast(state, picked);
+}
+
+function pickKeepsFast(state: SpeedState, picked: string): boolean {
+  const { fastMode, fastModel, childFast } = state.settings;
+  if (!fastMode || childFast === false) return false;
+  const running = childFast ? runningClaudeModel(state) : '';
+  const on = running ? (claudeModelRow(state.models, running)?.resolvedModel ?? running) : fastModel;
+  return sameModelIdentity(pickedModelId(state.models, picked), on);
+}
+
+// The speed that a draft keeps through a setup change. Each agent has its own speed, so a changed agent keeps none.
+// A changed Claude model turns Fast off.
+export function draftSpeedAfter(
+  { serviceTier, fastMode, fastModel, fastPickedAt }: SpeedSelection,
+  previous: Pick<SessionProfile, 'agent' | 'model'>,
+  next: Pick<SessionProfile, 'agent' | 'model'>,
+  models: readonly ModelChoice[],
+): SpeedSelection {
+  if (next.agent !== previous.agent) return {};
+  if (fastMode && next.model !== previous.model && !sameModelIdentity(pickedModelId(models, next.model), fastModel))
+    return { fastMode: false, fastPickedAt: Date.now() };
+  return {
+    ...(serviceTier === undefined ? {} : { serviceTier }),
+    ...(fastMode === undefined ? {} : { fastMode }),
+    ...(fastModel === undefined ? {} : { fastModel }),
+    ...(fastPickedAt === undefined ? {} : { fastPickedAt }),
+  };
+}
+
+// The model and speed that a new Claude process receives. `model` is the picked model, or empty to omit one. A launch that
+// sends Fast names the model that the reader chose it on, because Claude's default or an alias can change after Arc last
+// read it. That name takes the window of the model it replaces.
+export function launchSpeed(state: SpeedState, model: string): { model: string; fastMode: boolean | undefined } {
+  const fastMode = launchFastMode(state);
+  const { selectedModel, fastModel } = state.settings;
+  if (!fastMode || !fastModel) return { model, fastMode };
+  const replaced = selectedModel || state.defaults?.base?.model || '';
+  const row = state.models.find((item) => item.value === replaced);
+  const window = modelWindowOf(replaced) || modelWindowOf(row?.resolvedModel);
+  return { model: `${fastModel.replace(WINDOW_SUFFIX, '')}${window}`, fastMode };
+}
+
+// Undefined sends no speed. It judges the model of the launch, not the model of a process that is ending, and allows Fast
+// only for the model that the reader chose it on.
+function launchFastMode(state: SpeedState): boolean | undefined {
+  const { fastMode, fastModel } = state.settings;
+  if (!fastMode) return fastMode;
+  const model = launchClaudeModel(state);
+  return model !== null && sameModelIdentity(model, fastModel) && canRunFast(state.models, model);
 }
 
 // A recorded tier in the terms of `selectedTier`. A Claude request that did not run fast can record its API service
@@ -2759,15 +2926,14 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
   const forNextTurn = tierPending || pending || unmatched;
   const speed =
     tier !== undefined && forNextTurn ? speedName(provider, tier) : read || confirmedSelection ? recordedSpeed : null;
-  // Claude can run a turn at Standard while Fast is selected. Only a turn that began after the pick shows that.
-  // Requests at several tiers, or at an unknown one, show nothing.
-  const { answeredTurnStartedAt, confirmedTier, fastPickedAt } = state.settings;
+  // Claude can run a turn at Standard while Fast is selected. Only a finished turn that began after the pick shows that.
+  const { standardTurnStartedAt, fastPickedAt } = state.settings;
   const fellBack =
     tier === 'fast' &&
-    confirmedTier != null &&
-    recordedTier(state.agent, confirmedTier) === 'standard' &&
+    tierPending &&
+    standardTurnStartedAt != null &&
     fastPickedAt !== undefined &&
-    turnConfirmsPick(answeredTurnStartedAt, fastPickedAt);
+    turnConfirmsPick(standardTurnStartedAt, fastPickedAt);
   const speedDetail = !speed
     ? ''
     : fellBack
@@ -2780,7 +2946,8 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
     control: 'model',
     label,
     name: waiting
-      ? `Model: ${label}. ${menu.empty}`
+      ? // A selected speed can bill, so it is named even when no model can be picked.
+        `Model: ${label}. ${tier !== undefined && speedDetail ? `${speedDetail} ` : ''}${menu.empty}`
       : `Model: ${label}${application}. ${speedDetail}${speedDetail ? ' ' : ''}` +
         'Press to run this session on another model.',
     detail:
@@ -3273,13 +3440,14 @@ function composerFiles(state: ComposerState): ComposerFile[] {
   );
 }
 
-export type SendRefusal = 'loading' | 'unavailable' | 'sending' | 'changed' | 'unsaved' | 'failed' | 'empty';
+export type SendRefusal = 'loading' | 'unavailable' | 'sending' | 'speed' | 'changed' | 'unsaved' | 'failed' | 'empty';
 
 // The prompt box words for a send that the host returned to the box without delivering it.
 const SEND_REFUSALS: Record<SendRefusal, string> = {
   loading: 'Not sent. Arc is still loading this session. Send again in a moment.',
   unavailable: 'Not sent. This session is not available in this window.',
   sending: 'Not sent. Arc is still sending your last prompt to this session.',
+  speed: 'Not sent. Arc is still changing the speed.',
   changed: 'Not sent. This session changed before Arc could send the prompt. Send again.',
   unsaved: 'Not sent. Arc could not save this prompt. Copy it before trying again.',
   failed: 'Not sent. Arc could not send this prompt. Send again.',
@@ -4367,7 +4535,7 @@ function sendOverAskLine(state: ComposerState): string {
 }
 
 // Build the prompt box's labels and Send or Stop control.
-function composerBox(state: ComposerState, name: string): ComposerBox {
+function composerBox(state: ComposerState, name: string, hasCommands: boolean): ComposerBox {
   const running = state.running;
   const { stopping, enabled, cancelCompactionAt } = sendState(state);
   // Include the request-answer explanation in the Send control's accessible name.
@@ -4377,7 +4545,7 @@ function composerBox(state: ComposerState, name: string): ComposerBox {
       state.agent,
       name,
       running,
-      sessionCommands(state).length > 0,
+      hasCommands,
       state.commands.some((entry) => entry.kind === 'skill'),
     ),
     dropPlaceholder: 'Drop to attach',
@@ -4512,6 +4680,7 @@ export function composerView(state: ComposerState | null, now: number = Date.now
   if (servers) {
     picks.push(servers);
   }
+  const commands = sessionCommands(state);
   return {
     agent: state.agent,
     sessionId: state.sessionId,
@@ -4539,10 +4708,10 @@ export function composerView(state: ComposerState | null, now: number = Date.now
     picks,
     // Drafts and agent runs never hold a connection, so the host map has no entry for them.
     remoteControl: remoteControlControl(state),
-    commands: promptEntries(state.agent, sessionCommands(state)),
+    commands: promptEntries(state.agent, commands),
     claudeSkills: state.claudeSkills,
     completionName: `Completions available for ${name}`,
-    box: composerBox(state, name),
+    box: composerBox(state, name, commands.length > 0),
     annotations: annotationChip(state),
     files: composerFiles(state),
     notice: state.notice ?? null,
@@ -5428,6 +5597,7 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
 // The local row offers `/fast` when the next turn's model offers Fast, or when the session's current speed is Fast.
 // A returned speed describes an earlier turn, so only the accepted selection or a qualified reading counts as current.
 function fastCommandOffered(state: ComposerState): boolean {
+  if (state.agent === 'claude') return selectedTier(state) === 'fast' || nextFastModel(state) !== null;
   if (state.agent !== 'codex') return false;
   const selected = state.settings.serviceTier;
   if (selected === 'priority') return true;
@@ -5444,16 +5614,17 @@ function fastCommandOffered(state: ComposerState): boolean {
 // One session's prompt entries. The local `/fast` row depends on that session's model and speed.
 function sessionCommands(state: ComposerState): ComposerPromptEntry[] {
   const commands = availableCommands(state.commands, state.agent);
-  if (
-    fastCommandOffered(state) &&
-    !commands.some((item) => item.kind !== 'skill' && item.name.toLowerCase() === 'fast')
-  )
-    commands.push({
-      kind: 'command',
-      name: 'fast',
-      description: 'Turn Fast on or off for the next turn',
-      argumentHint: '',
-    });
+  const row: ComposerPromptEntry = {
+    kind: 'command',
+    name: 'fast',
+    description: 'Turn Fast on or off for the next turn',
+    argumentHint: '',
+  };
+  const published = commands.findIndex((item) => item.kind !== 'skill' && item.name.toLowerCase() === 'fast');
+  // Claude publishes its own `/fast`, which Arc never sends. Arc's row takes its place, and appears only where it did.
+  if (state.agent === 'claude') {
+    if (published >= 0) commands.splice(published, 1, ...(fastCommandOffered(state) ? [row] : []));
+  } else if (published < 0 && fastCommandOffered(state)) commands.push(row);
   return commands;
 }
 

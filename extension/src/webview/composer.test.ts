@@ -46,10 +46,10 @@ test('the send press checks sendWaitsForStaging before it posts sendPrompt', () 
   );
 });
 
-test('a Codex /fast sends while a file stages', () => {
+test('a /fast sends while a file stages', () => {
   assert.equal(sendWaitsForStaging('codex', ' /FAST ', true), false);
   assert.equal(sendWaitsForStaging('codex', 'use /fast', true), true);
-  assert.equal(sendWaitsForStaging('claude', '/fast', true), true);
+  assert.equal(sendWaitsForStaging('claude', '/fast', true), false);
 });
 
 test('a Claude Remote Control toggle sends while a file stages', () => {
