@@ -9938,6 +9938,7 @@ test('a Claude /fast never leaves the process on a speed that is not saved', asy
   assert.deepEqual(await run({ check: async () => 'no credits' }), ['refused']);
   assert.deepEqual(await run({ commit: fail }), ['refused']);
   assert.deepEqual(await run({ apply: fail }), ['changed', 'commit true', 'retire']);
+  assert.deepEqual(await run({ apply: async () => 'refused by Claude' }), ['refused', 'commit true']);
   // The session or draft changed while the account check ran.
   const { state } = claudeToggle({});
   const states = [state, null];

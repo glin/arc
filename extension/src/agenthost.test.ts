@@ -18277,7 +18277,7 @@ test.each(
     { on, during: 'save' as const, known: false, last: 'three' },
   ]),
 )(
-  'a /clear during the $during of /fast stores $on for the session of the process, known $known, on $last',
+  'a /clear during the $during of /fast $on stores the speed of the process for its session, known $known, on $last',
   async (entry) => {
     const { on, during, known, last } = entry;
     let sessionId = 'one';
@@ -18304,12 +18304,19 @@ test.each(
       retireSession: async () => void retired++,
     };
     const { store, press } = claudeFastToggle(host, !on, (saving) => during === 'save' && move(saving));
-    assert.deepEqual(await press(), { outcome: 'changed', tier: on ? 'fast' : 'standard' });
+    const refusedOn = on && during === 'refusal';
+    assert.deepEqual(
+      await press(),
+      refusedOn
+        ? { outcome: 'refused', notice: 'Speed not changed. Claude refused to turn Fast on: no' }
+        : { outcome: 'changed', tier: on ? 'fast' : 'standard' },
+    );
     assert.equal(sessionId, last);
     const moved = sessionSettings(store.read(), last);
-    assert.equal(retired, during === 'refusal' ? 1 : 0, 'only a refused speed retires the process');
-    if (!retired) assert.equal(speed, on, 'the process kept its earlier speed');
-    assert.equal(moved.fastMode, on, 'the new session stored another speed than the reader chose');
+    assert.equal(retired, during === 'refusal' && !on ? 1 : 0, 'only a refused Off retires the process');
+    if (!retired) assert.equal(speed, on && !refusedOn, 'the process runs another speed');
+    assert.equal(moved.fastMode, on && !refusedOn, 'the new session stored another speed');
+    assert.equal(sessionSettings(store.read(), 'one').fastMode, on && !refusedOn);
     assert.equal(moved.selectedModel, known ? 'own-model' : 'claude-opus-5');
   },
 );
@@ -18335,6 +18342,47 @@ test('a /fast that a busy Claude process refuses returns at once, and a later pr
   await sending;
   const prompts = (child: FakeChild) => child.sent().filter((message) => message.type === 'user').length;
   assert.deepEqual(children.map(prompts), [1, 1], 'the prompt reached the process that refused the speed');
+});
+
+test('a busy Claude process that refuses Fast stays, and takes the next prompt at once', async () => {
+  const { host, children } = fakeHost();
+  const plan = () => claudePlan(CLAUDE, { cwd: WS, resume: 'one' });
+  const opening = host.session('live', plan);
+  children[0].answerHandshake();
+  const session = await opening;
+  await session.prompt('work');
+  const { store, press } = claudeFastToggle(host, false);
+  const before = sessionSettings(store.read(), 'one');
+  const pressed = press();
+  await vi.waitFor(() => children[0].rejectControl('apply_flag_settings', 'no'));
+  assert.equal((await pressed).outcome, 'refused');
+  assert.deepEqual(sessionSettings(store.read(), 'one'), { ...before, fastPickedAt: undefined });
+  assert.equal(session.state().busy, true);
+  await host.withSessionActivity('live', plan, (child) => child.prompt('next'));
+  assert.equal(children.length, 1);
+  assert.equal(children[0].ended, false);
+  assert.equal(children[0].sent().filter((message) => message.type === 'user').length, 2);
+});
+
+test('a refused Fast whose earlier speed cannot be saved again retires the process', async () => {
+  let saves = 0;
+  let retired = 0;
+  const child = {
+    key: 'k',
+    state: () => ({ sessionId: 'one', exited: false }),
+    setFastMode: async () => Promise.reject(new ControlRefused('no')),
+  } as unknown as AgentSession;
+  const host = {
+    find: () => child,
+    withActivity: async <T>(_key: string, work: (session: AgentSession) => Promise<T>) => await work(child),
+    retireSession: async () => void retired++,
+  };
+  const { store, press } = claudeFastToggle(host, false, () => {
+    if (++saves === 2) throw new Error('disk full');
+  });
+  assert.deepEqual(await press(), { outcome: 'changed', tier: 'fast' });
+  assert.equal(retired, 1);
+  assert.equal(sessionSettings(store.read(), 'one').fastMode, true);
 });
 
 test('the Claude account check starts without the session plugins', async () => {

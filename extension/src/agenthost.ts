@@ -4132,7 +4132,8 @@ export interface SessionFastToggleSteps {
 // resolved inside the settings turn, so a model pick queued ahead of the command decides which speeds apply.
 export function sessionFastToggle(steps: SessionFastToggleSteps) {
   const claude = async (session: string, cwd: string | null): Promise<FastToggleResult> => {
-    let saved: SpeedSelection = {};
+    let before: SpeedSelection = {};
+    let saved: SpeedSelection | null = null;
     const own = steps.claude;
     if (!own) return { outcome: 'refused', notice: FAST_UNRESOLVED };
     const child = () => steps.host.find('claude', session);
@@ -4148,14 +4149,24 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
       },
       check: (model) => own.check(cwd, model),
       commit: async (speed) => {
+        const { fastMode, fastModel, fastPickedAt } = sessionSettings(steps.read(), session);
+        before = { fastMode, fastModel, fastPickedAt };
         await own.commit(session, speed);
         saved = speed;
       },
       apply: async (on) => {
         const live = holder();
-        if (!live) return;
+        if (!live) return null;
+        let refusal: string | null = null;
         try {
           await steps.host.withActivity(live.key, (active) => active.setFastMode(on));
+        } catch (error) {
+          // A process that refuses Fast keeps its earlier speed, so the earlier selection returns and the process stays.
+          // A refused Off retires it, because Fast can bill.
+          if (!on || !(error instanceof ControlRefused)) throw error;
+          await own.commit(session, before);
+          saved = before;
+          refusal = `Speed not changed. Claude refused to turn Fast on: ${error.message}`;
         } finally {
           // A `/clear` during a save or the request moves the process to another session. Its saved speed follows, with
           // the other settings when that session has none yet. The process can move again during that save. A failed
@@ -4167,6 +4178,7 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
             stored = now;
           }
         }
+        return refusal;
       },
       // Retirement waits for a running turn. The command does not. A later prompt waits for the replacement process.
       retire: async () => {
@@ -4174,7 +4186,8 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
         if (live) void steps.host.retireSession(live.key).catch(() => {});
       },
     });
-    if (result.outcome === 'changed') steps.published();
+    // A refused Fast also publishes, because the panel can have read the speed while the request ran.
+    if (saved) steps.published();
     return result;
   };
   return (

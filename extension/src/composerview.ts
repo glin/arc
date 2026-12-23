@@ -778,8 +778,9 @@ export interface ClaudeFastToggleSteps {
   // Asks Claude whether the account can run this model fast. Null accepts, and text refuses.
   check(model: string): Promise<string | null>;
   commit(speed: SpeedSelection): Promise<void>;
-  // Sets the speed on the running process. A session without one has nothing to set.
-  apply(fastMode: boolean): Promise<void>;
+  // Sets the speed on the running process. A session without one has nothing to set. A notice means that the process
+  // refused Fast and the earlier speed is saved again.
+  apply(fastMode: boolean): Promise<string | null | void>;
   retire(): Promise<void>;
   // The notice when `state` answers null.
   changed: string;
@@ -800,14 +801,16 @@ export async function toggleClaudeFast(steps: ClaudeFastToggleSteps): Promise<Fa
     const now = steps.state();
     if (!now || nextFastModel(now) !== fastModel) return refused(steps.changed);
   } else if (!state.settings.fastMode && !state.settings.childFast) return refused(claudeFastModelRefusal(state));
-  return await saveThenApply(fastMode ? 'fast' : 'standard', {
+  let refusal: string | null = null;
+  const result = await saveThenApply(fastMode ? 'fast' : 'standard', {
     commit: () => steps.commit({ fastMode, ...(fastModel ? { fastModel } : {}), fastPickedAt: Date.now() }),
     apply: async () => {
-      await steps.apply(fastMode);
+      refusal = (await steps.apply(fastMode)) ?? null;
       return true;
     },
     retire: steps.retire,
   });
+  return refusal ? refused(refusal) : result;
 }
 
 export const FAST_UNCHECKED = 'Speed not changed. Arc could not check fast mode with Claude.';
