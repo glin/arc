@@ -2107,6 +2107,7 @@ export const HIGH_CONTRAST_DARK_THEME = `${DARK_MODERN_THEME}
 --vscode-list-inactiveSelectionBackground:#000;
 --vscode-button-background:#000;--vscode-button-foreground:#fff;--vscode-button-hoverBackground:#000;
 --vscode-button-secondaryBackground:transparent;--vscode-button-secondaryForeground:#fff;
+--vscode-button-secondaryHoverBackground:initial;--vscode-toolbar-hoverBackground:initial;
 --vscode-input-background:#000;--vscode-input-foreground:#fff;--vscode-input-border:#6fc3df;--vscode-input-placeholderForeground:#ffffffb3;
 --vscode-dropdown-background:#000;--vscode-dropdown-foreground:#fff;--vscode-dropdown-border:#6fc3df;
 --vscode-textCodeBlock-background:#000;--vscode-textBlockQuote-border:#fff;
@@ -2129,6 +2130,7 @@ export const HIGH_CONTRAST_LIGHT_THEME = `${LIGHT_MODERN_THEME}
 --vscode-list-inactiveSelectionBackground:#fff;
 --vscode-button-background:#0f4a85;--vscode-button-foreground:#fff;--vscode-button-hoverBackground:#0f4a85;
 --vscode-button-secondaryBackground:#fff;--vscode-button-secondaryForeground:#292929;
+--vscode-button-secondaryHoverBackground:initial;--vscode-toolbar-hoverBackground:initial;
 --vscode-input-background:#fff;--vscode-input-foreground:#292929;--vscode-input-border:#0f4a85;--vscode-input-placeholderForeground:#292929b3;
 --vscode-dropdown-background:#fff;--vscode-dropdown-foreground:#292929;--vscode-dropdown-border:#0f4a85;
 --vscode-textCodeBlock-background:#fff;--vscode-textBlockQuote-border:#292929;

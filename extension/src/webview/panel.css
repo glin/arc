@@ -383,9 +383,7 @@ button.railtermremove {
   font: inherit;
   line-height: 1;
   cursor: pointer;
-}
-button.railtermremove:hover {
-  color: var(--vscode-foreground);
+  border-radius: 3px;
 }
 button.railtermremove:focus-visible,
 button.railtermmore:focus-visible {
@@ -402,6 +400,7 @@ button.railtermmore {
 }
 button.railtermmore:hover {
   color: var(--vscode-foreground);
+  border-color: var(--vscode-focusBorder);
 }
 /* The rail head's region: the action row, any notes and the save-view offer under the box, then
    the filter buttons on their own row. */
@@ -1056,9 +1055,11 @@ button.railtermmore:hover {
   border-left: 1px solid var(--edge);
   font-size: var(--t-small);
 }
-.compactnew:hover,
-.compactnewmenu:hover,
-.first-project-new:hover {
+.compactnew:hover:not([disabled]),
+.compactnewmenu:hover:not([disabled]),
+.compactnewmenu[aria-expanded='true'],
+.first-project-new:hover,
+.first-project-new[aria-expanded='true'] {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
 }
 .compactnew:focus-visible,
@@ -2836,6 +2837,7 @@ button.sha:focus-visible {
 }
 .notesave:hover {
   background: var(--vscode-button-hoverBackground, #1177bb);
+  box-shadow: 0 0 0 1px var(--vscode-contrastActiveBorder, transparent);
 }
 /* The box a comment is written in. Kept as slim as it goes: the name is said and not drawn,
    the line being commented on is not printed back at the reader, and the way out is a cross
@@ -2860,26 +2862,32 @@ button.sha:focus-visible {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Over the text box's own corner, so it costs the box no height at all. The text box is
+/* Inside the text box's own corner and border, so it costs the box no height at all. The text box is
    padded to match, or a long first line runs under it. */
 .noteclose {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: 1px;
+  right: 1px;
   z-index: 1;
   appearance: none;
   border: 0;
   background: none;
   margin: 0;
-  padding: 0 4px;
+  padding: 0 3px;
   font: inherit;
   font-size: 1.05em;
+  height: calc(1.4em - 2px);
   line-height: 1.4;
   cursor: pointer;
   color: var(--idle);
+  border-radius: 3px;
 }
-.noteclose:hover {
+/* The icon kind. VS Code has no toolbar ground for high contrast, so the shadow draws the active border there. */
+.noteclose:hover,
+button.railtermremove:hover {
   color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder, transparent);
 }
 .notearea {
   width: 100%;
@@ -2915,9 +2923,6 @@ button.sha:focus-visible {
   cursor: pointer;
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
   background: var(--vscode-button-secondaryBackground, transparent);
-}
-.corigin:hover {
-  background: var(--vscode-list-hoverBackground);
 }
 .corigin:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
@@ -3143,9 +3148,6 @@ button.sha:focus-visible {
   color: var(--idle);
   font-size: var(--t-body);
 }
-.caskhead:hover .twist {
-  color: var(--vscode-foreground);
-}
 .casktitle {
   flex: 1 1 auto;
   min-width: 0;
@@ -3215,13 +3217,13 @@ button.sha:focus-visible {
   border-radius: 2px;
   cursor: pointer;
 }
-.caskaction:hover {
+.caskaction:hover:not([disabled]) {
   background: var(--vscode-button-hoverBackground);
 }
 .caskaction.deny,
 .caskaction.decline {
-  color: var(--vscode-foreground);
-  background: transparent;
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
   border-color: var(--edge);
 }
 .caskaction[disabled] {
@@ -3285,7 +3287,7 @@ button.sha:focus-visible {
   border: 1px solid transparent;
   border-radius: 10px;
 }
-.casktab:hover {
+.casktab:hover:not([disabled]) {
   color: var(--vscode-foreground);
   border-color: var(--edge);
 }
@@ -3399,7 +3401,10 @@ textarea.caskwritten {
   border-radius: 3px;
   cursor: pointer;
 }
-.caskchoice:hover {
+.caskchoice:has(input:disabled) {
+  cursor: default;
+}
+.caskchoice:hover:not(:has(input:disabled)) {
   border-color: var(--edge);
   background: var(--chipbg);
 }
@@ -3825,9 +3830,6 @@ details[open] > summary > .foldmark > .shut {
   cursor: pointer;
   text-decoration: underline;
 }
-.cfileremove:hover {
-  color: var(--vscode-foreground);
-}
 .cfilepending {
   border-style: dashed;
   color: var(--idle);
@@ -3977,9 +3979,6 @@ details[open] > summary > .foldmark > .shut {
 .cliverestore {
   color: var(--vscode-textLink-foreground);
 }
-.cliveact:hover {
-  color: var(--vscode-foreground);
-}
 .clivereason {
   margin: 4px 0 0 calc(1em + 6px);
   color: var(--idle);
@@ -4065,8 +4064,28 @@ details[open] > summary > .foldmark > .shut {
   background: none;
   text-decoration: underline;
 }
-.cqact:hover {
-  color: var(--vscode-foreground);
+/* The link kind. A heading names the parts that turn, so its counts and status words keep their colors. */
+.cqopen:hover,
+.cqact:hover,
+.cliveact:hover,
+.cfileremove:hover,
+.caskhead:hover,
+.caskhead:hover .twist,
+.railviewfold:hover :is(.twist, .railbucketname),
+details:not(.context-messages) > summary:hover,
+.context-messages summary:hover :is(.context-category-label, .foldmark) {
+  color: var(--vscode-textLink-foreground);
+}
+/* Restore rests underlined in the link color, so its underline thickens. */
+.cliverestore:hover {
+  text-decoration-thickness: max(2px, 0.15em);
+}
+.summary summary:hover strong {
+  color: inherit;
+}
+/* Inline code in a fold line keeps the color the editor gives code. */
+summary:hover code:not(a code) {
+  color: var(--vscode-textPreformat-foreground, var(--vscode-foreground));
 }
 
 /* Send, or Stop while a turn runs. The compact mark keeps an inset on the input surface. */
@@ -4114,22 +4133,18 @@ details[open] > summary > .foldmark > .shut {
   color: var(--idle);
   font-size: var(--t-small);
 }
-.csend:hover {
+.csend:hover:not([disabled]) {
   background: var(--vscode-button-hoverBackground, #1177bb);
 }
 .csend[disabled] {
   cursor: default;
   opacity: 0.5;
 }
-.csend[disabled]:hover {
-  background: var(--vscode-button-background, #0e639c);
-}
-.csend.stop,
-.csend.stop[disabled]:hover {
+.csend.stop {
   color: var(--vscode-foreground);
   background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
 }
-.csend.stop:hover {
+.csend.stop:hover:not([disabled]) {
   background: color-mix(in srgb, var(--vscode-foreground) 24%, transparent);
 }
 /* Said once, quietly, under the controls. A reader who already knows it stops reading it. */
@@ -4178,7 +4193,8 @@ details[open] > summary > .foldmark > .shut {
   text-align: left;
 }
 .sbrow:hover,
-.sbrow:focus-visible {
+.sbrow:focus-visible,
+.sbrow[aria-expanded='true'] {
   background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
 }
 .sbagent {
@@ -5100,7 +5116,7 @@ button.sbread:hover {
   text-align: left;
   cursor: pointer;
 }
-.launchrow:hover,
+.launchrow:hover:not([disabled]),
 .launchrow:focus-visible {
   background: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
 }
@@ -5430,6 +5446,7 @@ button.sbread:hover {
   border-radius: 3px;
   font: inherit;
   font-size: var(--t-body);
+  cursor: pointer;
 }
 .launchback {
   background: var(--vscode-button-secondaryBackground, transparent);
@@ -5439,6 +5456,32 @@ button.sbread:hover {
 #launcher .launchsave {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
+}
+.launchcreate:hover:not([disabled]),
+#launcher .launchsave:hover:not([disabled]) {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
+/* The secondary kind. */
+.launchback:hover:not([disabled]),
+.caskaction.deny:hover:not([disabled]),
+.caskaction.decline:hover:not([disabled]),
+.codeblock .copy:hover,
+.sessiondetailscopy:hover,
+.sessiondetailsclose:hover,
+.corigin:hover {
+  background: var(
+    --vscode-button-secondaryHoverBackground,
+    color-mix(in srgb, var(--vscode-foreground) 14%, var(--vscode-button-secondaryBackground, transparent))
+  );
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
+/* High contrast draws a filled button's hover ground like its rest ground, so the border carries the hover. */
+.csend:hover:not([disabled]),
+.caskaction:not(.deny, .decline):hover:not([disabled]),
+.quoteact:hover,
+.totop:hover {
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-contrastBorder, transparent));
 }
 #launcher .launchback[disabled],
 .launchsave[disabled],
@@ -5679,8 +5722,9 @@ body {
   padding: 1px;
   border-left: 1px solid var(--edge);
 }
-.railnew:hover,
-.railnewmenu:hover,
+.railnew:hover:not([disabled]),
+.railnewmenu:hover:not([disabled]),
+.railnewmenu[aria-expanded='true'],
 .railactivewindow:hover {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
 }
@@ -5741,7 +5785,8 @@ body {
   color: var(--vscode-foreground);
   background: transparent;
 }
-.projectspendbutton:hover {
+.projectspendbutton:hover,
+.projectspendbutton[aria-expanded='true'] {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
 }
 .projectspendbutton:focus-visible {
@@ -5837,6 +5882,10 @@ body {
   font: inherit;
   font-size: var(--t-small);
   cursor: pointer;
+}
+.projectspendperiod:hover {
+  color: var(--vscode-foreground);
+  border-color: var(--vscode-focusBorder);
 }
 .projectspendperiod[aria-pressed='true'] {
   color: var(--vscode-foreground);
@@ -6015,9 +6064,6 @@ body {
   text-align: left;
   text-transform: inherit;
   letter-spacing: inherit;
-}
-.railviewfold:hover {
-  color: var(--vscode-foreground);
 }
 .railviewfold:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
@@ -6616,8 +6662,8 @@ button.railfilterlabel:focus-visible {
   appearance: none;
   border: 1px solid var(--edge);
   border-radius: 3px;
-  background: none;
-  color: var(--vscode-textLink-foreground);
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
   font: inherit;
   font-size: var(--t-small);
   line-height: inherit;
@@ -6704,7 +6750,8 @@ button.railfilterlabel:focus-visible {
   white-space: nowrap;
   cursor: pointer;
 }
-.sessionlabelact:hover {
+.sessionlabelact:hover,
+.sessionlabelact[aria-expanded='true'] {
   border-color: var(--vscode-focusBorder);
 }
 .sessionlabelact:focus-visible {

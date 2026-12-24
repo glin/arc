@@ -819,7 +819,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.agentrow .namelink:focus-visible { color: var(--vscode-textLink-foreground) }',
   '.agentrow .namelink:hover { color: var(--vscode-textLink-foreground) }',
   '.casktab { color: var(--idle) }',
-  '.casktab:hover { color: var(--vscode-foreground) }',
+  '.casktab:hover:not([disabled]) { color: var(--vscode-foreground) }',
   ".casktab[aria-selected='true'] { color: var(--vscode-foreground) }",
   '.chippop .chippopitem.is-group .chippoplabel { color: var(--idle) }',
   '.chippop .costsection > .costempty { color: var(--idle) }',
@@ -849,6 +849,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.commitmakerword { color: var(--idle) }',
   '.commitrow .commitfacts { color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent) }',
   '.compaction .glyph { color: var(--idle) }',
+  '.context-messages summary:hover :is(.context-category-label, .foldmark) { color: var(--vscode-textLink-foreground) }',
   '.controls select { color: var(--vscode-dropdown-foreground, var(--vscode-foreground)) }',
   '.del { color: var(--del) }',
   '.dim { color: var(--idle) }',
@@ -886,6 +887,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.railstats .ctx-nearly-full { color: var(--full) }',
   '.railstats { color: var(--idle) }',
   '.railstatus.running { color: var(--busy) }',
+  '.railviewfold:hover :is(.twist, .railbucketname) { color: var(--vscode-textLink-foreground) }',
   '.row .ficon { color: var(--idle) }',
   '.running .glyph { color: var(--busy) }',
   '.session { color: var(--vscode-foreground) }',
@@ -905,6 +907,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.summary a { color: var(--vscode-textLink-foreground) }',
   '.summary blockquote { color: var(--idle) }',
   '.summary strong { color: var(--vscode-foreground) }',
+  '.summary summary:hover strong { color: inherit }',
   'body { color: var(--vscode-foreground) }',
   'button.commitmakerlink { color: var(--vscode-textLink-foreground) }',
   'button.head:hover .durationfact { color: var(--vscode-textLink-foreground) }',
@@ -912,6 +915,8 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   'button.sha { color: var(--vscode-textLink-foreground) }',
   'button.statchip { color: inherit }',
   'button:where(.session, .head, .row, .result, .railcard) { color: inherit }',
+  'details:not(.context-messages) > summary:hover { color: var(--vscode-textLink-foreground) }',
+  'summary:hover code:not(a code) { color: var(--vscode-textPreformat-foreground, var(--vscode-foreground)) }',
 ];
 
 test('each subagent row state draws its mark and its word in its own tone', () => {

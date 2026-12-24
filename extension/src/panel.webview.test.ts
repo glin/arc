@@ -27784,6 +27784,67 @@ test('the setup list pin draws its pressed state the way a pinned rail session d
   );
 });
 
+test('every control panel.css makes pressable changes under the pointer', () => {
+  // A text scan of the button kinds in docs/ui-design.md. It proves that a hover rule exists, not that the hover shows.
+  const rules = [...styleSource.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap((rule) =>
+    rule[1].split(/,(?![^()]*\))/).map((selector) => ({
+      selector: selector.replace(/\s+/g, ' ').replaceAll(':not([disabled])', '').trim(),
+      body: rule[2],
+    })),
+  );
+  const hoverOf = (selector: string, body = /./) =>
+    rules.some((rule) => rule.selector.includes(`${selector}:hover`) && body.test(rule.body));
+  const lastCompound = (selector: string) => selector.split(' ').at(-1) ?? '';
+  // A hover on the control's own compound counts, so `.a .name:hover` covers `.b > .name`.
+  const hovered = rules.flatMap((rule) =>
+    [...rule.selector.matchAll(/([^ >+~(]+):hover/g)].map((match) => ({
+      parts: match[1].split(/(?=\.)/),
+      body: rule.body,
+    })),
+  );
+  const hoversOf = (selector: string) => {
+    const own = lastCompound(selector).split(/(?=\.)/);
+    return hovered.filter(({ parts }) => parts.every((part) => own.includes(part)));
+  };
+  // Light Modern draws the description ink and the foreground ink alike.
+  const inkOnly = /^\s*color: *var\(--vscode-foreground\);\s*$/;
+  const pointers = rules.filter((rule) => /cursor: *pointer/.test(rule.body)).map((rule) => rule.selector);
+  const missing: string[] = [];
+
+  // A selector that rests on a button ground shows the pointer cursor and takes that button's hover ground.
+  for (const ground of ['button', 'button-secondary']) {
+    const token = ground === 'button' ? 'button-hoverBackground' : 'button-secondaryHoverBackground';
+    const rest = new RegExp(
+      `background: *var\\(\\s*--vscode-${ground === 'button' ? 'button-b' : 'button-secondaryB'}ackground`,
+    );
+    for (const { selector, body } of rules) {
+      if (!rest.test(body) || selector.includes(':hover')) continue;
+      const classes = lastCompound(selector).split(/(?=\.)/);
+      if (!pointers.some((other) => classes.includes(lastCompound(other)) || other === selector)) {
+        missing.push(`${selector}: no pointer cursor`);
+      }
+      if (!hoverOf(selector, new RegExp(token))) missing.push(`${selector}: no ${token}`);
+    }
+  }
+
+  const exempt: Record<string, string> = {
+    '.railcard': 'the row around it paints the hover',
+    '.railfiltertools > button': 'each button in the filter field takes a hover from its own class',
+    '.summary .image-link': 'it holds only an image',
+    '#prompt.is-over-skill': 'the text box takes the pointer cursor over a skill token',
+  };
+  // One rule gives every summary its hover, and one gives the context message rows theirs.
+  assert.ok(hoverOf('details:not(.context-messages) > summary'), 'no hover rule covers summary rows');
+  assert.ok(hoverOf('.context-messages summary'), 'no hover rule covers context message rows');
+  for (const selector of pointers) {
+    if (selector.includes(':hover') || lastCompound(selector) === 'summary' || selector in exempt) continue;
+    const hovers = hoversOf(selector);
+    if (!hovers.length) missing.push(`${selector}: pointer cursor with no hover`);
+    else if (hovers.every(({ body }) => inkOnly.test(body))) missing.push(`${selector}: only the ink changes`);
+  }
+  assert.deepEqual(missing, []);
+});
+
 test('every tone panel.css draws as text reads at 4.5 to 1, or is a named exception', () => {
   // Measure stylesheet text tones in the dark and light theme fixtures.
   // Named exceptions retain their measured ratios.
