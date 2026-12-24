@@ -11,6 +11,8 @@ import {
 import {
   readSession,
   readQualifiedOpening,
+  readFromCwdRecords,
+  CWD_FIRST_READ,
   normalizeFsPath,
   sameSessionRevision,
   revisionOf,
@@ -45,6 +47,8 @@ import { isCompressedRollout } from './compressedrollouts.ts';
 export const SESSION_READ_LIMITS = {
   turns: 20,
   bytes: 512 * 1024,
+  // The largest file that a read takes whole for an opening past the first 64 KiB.
+  wholeBytes: 8 * 1024 * 1024,
   outputBytes: 48 * 1024,
   qualificationMs: 1000,
 } as const;
@@ -1018,20 +1022,29 @@ export function sessionReadOpeningError(
 }
 
 // Qualify one accepted candidate without changing catalog membership or its retained revision.
-function qualifySessionReadSource(source: SessionFile, inScope: (cwd: string) => boolean): SessionFile | string {
+// `openingEnd` is the byte offset after a Claude record that names the directory, and 0 for Codex. A caller that reads
+// the whole source next passes `totalBytes`, and a Claude opening past the first read then gets what the source leaves.
+function qualifySessionReadSource(
+  source: SessionFile,
+  inScope: (cwd: string) => boolean,
+  totalBytes?: number,
+): (SessionFile & { openingEnd: number }) | string {
   const deadline = performance.now() + SESSION_READ_LIMITS.qualificationMs;
+  let openingEnd = 0;
   const opening =
     source.agent === 'codex'
       ? readSessionCodexOpening(source.file)
-      : readQualifiedOpening(source.file, (fd) => {
-          const buffer = Buffer.allocUnsafe(64 * 1024);
-          const bytes = meterRead(source.file, fs.readSync(fd, buffer, 0, buffer.length, 0));
-          for (const line of buffer.subarray(0, bytes).toString('utf8').split('\n')) {
-            const opening = claudeSessionReadOpening(line, source);
-            if (opening) return opening;
-          }
-          return null;
-        });
+      : readQualifiedOpening(source.file, (fd) =>
+          readFromCwdRecords(
+            source.file,
+            fd,
+            (line, end) => {
+              openingEnd = end;
+              return claudeSessionReadOpening(line, source);
+            },
+            totalBytes === undefined ? undefined : totalBytes - fs.fstatSync(fd).size,
+          ),
+        );
   if (!opening) return 'The session opening is unavailable or changed while Arc checked it. Retry the command.';
   if (performance.now() > deadline) return 'The session opening exceeded the read time limit. Retry the command.';
   if (
@@ -1048,6 +1061,7 @@ function qualifySessionReadSource(source: SessionFile, inScope: (cwd: string) =>
       ...source,
       ...opening.revision,
       cwd: opening.value.cwd!,
+      openingEnd,
     }
   );
 }
@@ -1079,7 +1093,7 @@ export class AgentReadSources {
     if (cached && (cached.sourceRevision !== before || cached.source !== identity || cached.scope !== beforeScope))
       this.held.delete(key);
     if (expectedRevision !== undefined && expectedRevision !== before) return null;
-    const qualified = qualifySessionReadSource(source, inScope);
+    const qualified = qualifySessionReadSource(source, inScope, AGENT_SOURCE_LIMITS.bytes);
     if (typeof qualified === 'string' || guardedSourceRevision(source.file) !== before) return null;
     source = qualified;
     const size = source.size;
@@ -1211,6 +1225,14 @@ export function boundedSessionRead(
     return result;
   }
   source = qualified;
+  const tailBytes = SESSION_READ_LIMITS.bytes - CWD_FIRST_READ;
+  // A first prompt with a screenshot can be larger than the tail. When the tail holds everything after that record, the
+  // read takes the whole file, so the turn keeps its prompt.
+  const wholeFile =
+    qualified.size <= tailBytes ||
+    (qualified.openingEnd > CWD_FIRST_READ &&
+      qualified.size - qualified.openingEnd <= tailBytes &&
+      qualified.size <= SESSION_READ_LIMITS.wholeBytes);
   if (beforeScope !== scope() || before !== revision(source.file)) {
     result.state = 'stale';
     result.notes.push('The session or repository scope changed while Arc checked it. Retry the command.');
@@ -1224,11 +1246,12 @@ export function boundedSessionRead(
           turnsOnly: true,
         })
       : readSession(source.file, source.sessionId, {
-          tailBytes: SESSION_READ_LIMITS.bytes - 64 * 1024,
+          tailBytes: wholeFile ? source.size : tailBytes,
           maxTurns: turns,
           childTranscript: source.childTranscript === true,
           turnsOnly: true,
           boundedRepeated: true,
+          wholeFile,
         });
   if (beforeScope !== scope() || before !== revision(source.file)) {
     result.state = 'stale';

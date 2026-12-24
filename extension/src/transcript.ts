@@ -1479,46 +1479,65 @@ export function scanSessionCwd(file: string, onUnreadable?: () => void, onRead?:
 }
 
 // Most transcripts name the working directory within the first read. An image in the first prompt can put it past that.
-const CWD_FIRST_READ = 64 * 1024;
+export const CWD_FIRST_READ = 64 * 1024;
 const CWD_NEXT_READ = 256 * 1024;
 const CWD_READ_LIMIT = 32 * 1024 * 1024;
 
 function cwdFromDescriptor(file: string, fd: number): string | null {
+  return readFromCwdRecords(file, fd, (line) => {
+    try {
+      const o = JSON.parse(line) as { cwd?: unknown };
+      return typeof o.cwd === 'string' && o.cwd ? o.cwd : null;
+    } catch {
+      /* a partial last line, or a line without one */
+      return null;
+    }
+  });
+}
+
+// The first answer that `of` gives for a line that holds a `"cwd"` key, in file order. `end` is the byte offset after
+// that line and its newline. The first read ignores `limit`, and no later read passes it.
+export function readFromCwdRecords<T>(
+  file: string,
+  fd: number,
+  of: (line: string, end: number) => T | null,
+  limit = CWD_READ_LIMIT,
+): T | null {
   const next = (at: number, length: number) => {
     const buf = Buffer.allocUnsafe(length);
     return buf.subarray(0, meterRead(file, fs.readSync(fd, buf, 0, length, at)));
   };
   const first = next(0, CWD_FIRST_READ);
-  const near = cwdInRecords(first);
-  if (near) return near;
+  const near = inCwdRecords(first, first.length, of);
+  if (near !== null) return near;
   // The pieces of the record that the last read left unfinished. They join once, when the record ends.
   let pieces = [first.subarray(first.lastIndexOf(10) + 1)];
-  for (let at = first.length; at < CWD_READ_LIMIT;) {
-    const read = next(at, Math.min(CWD_NEXT_READ, CWD_READ_LIMIT - at));
+  let at = first.length;
+  while (at < limit) {
+    const read = next(at, Math.min(CWD_NEXT_READ, limit - at));
     if (read.length === 0) break;
     at += read.length;
-    const end = read.lastIndexOf(10);
-    if (end < 0) {
+    const end = read.lastIndexOf(10) + 1;
+    if (end === 0) {
       pieces.push(read);
       continue;
     }
-    const cwd = cwdInRecords(Buffer.concat([...pieces, read.subarray(0, end)]));
-    if (cwd) return cwd;
-    pieces = [read.subarray(end + 1)];
+    const found = inCwdRecords(Buffer.concat([...pieces, read.subarray(0, end)]), at - read.length + end, of);
+    if (found !== null) return found;
+    pieces = [read.subarray(end)];
   }
-  return cwdInRecords(Buffer.concat(pieces));
+  return inCwdRecords(Buffer.concat(pieces), at, of);
 }
 
-function cwdInRecords(bytes: Buffer): string | null {
-  if (!bytes.includes('"cwd"')) return null;
-  for (const line of bytes.toString('utf8').split('\n')) {
-    if (line.indexOf('"cwd"') < 0) continue;
-    try {
-      const o = JSON.parse(line) as { cwd?: unknown };
-      if (typeof o.cwd === 'string' && o.cwd) return o.cwd;
-    } catch {
-      /* a partial last line, or a line without one */
-    }
+// `bytesEnd` is the file offset after `bytes`.
+function inCwdRecords<T>(bytes: Buffer, bytesEnd: number, of: (line: string, end: number) => T | null): T | null {
+  for (let key = bytes.indexOf('"cwd"'); key >= 0;) {
+    const newline = bytes.indexOf(10, key);
+    const end = newline < 0 ? bytes.length : newline + 1;
+    const line = bytes.toString('utf8', bytes.lastIndexOf(10, key) + 1, newline < 0 ? end : newline);
+    const found = of(line, bytesEnd - bytes.length + end);
+    if (found !== null) return found;
+    key = bytes.indexOf('"cwd"', end);
   }
   return null;
 }
@@ -8825,6 +8844,9 @@ export interface ReadOptions {
   // Set by a read with a byte limit. It extends the repeated-record map by at most its own window
   // and never waits for the rest of the file.
   boundedRepeated?: boolean;
+  // Set by a caller whose `tailBytes` hold the whole file. The session reducer then finds the repeated records among
+  // the lines it reads, without the repeated-record map and its limits.
+  wholeFile?: boolean;
 }
 
 export type ClaudeUsage = {
@@ -11054,7 +11076,10 @@ export function withClaudeFirstRequest(file: string, compactions: Compaction[], 
 // Turns and compactions in the tail of one session transcript, each oldest first.
 export function readSession(file: string, sessionId: string, opts: ReadOptions = {}): SessionRead {
   const tailBytes = opts.tailBytes ?? 4 * 1024 * 1024;
-  const tail = claudeTailOf(file, tailBytes, opts.prepareNewestTurnDiscovery === true, opts.boundedRepeated === true);
+  const keepCursor = opts.prepareNewestTurnDiscovery === true;
+  const tail = opts.wholeFile
+    ? tailOf(file, tailBytes, keepCursor)
+    : claudeTailOf(file, tailBytes, keepCursor, opts.boundedRepeated === true);
   const read = readSessionLines(tail.lines, sessionId, opts, tail.readBytes, tail.offset);
   if (!opts.turnsOnly) {
     withClaudeFirstRequest(file, read.compactions, opts.childTranscript === true);

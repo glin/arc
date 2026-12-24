@@ -432,6 +432,207 @@ test('read receipts contain only completed turns retained after the bounded resp
   assert.equal('readObservation' in overflow, false);
 });
 
+// Native Claude records for the turns of one session. The first prompt carries a screenshot of `imageBytes`, and the
+// record that names the directory ends after the first 64 KiB.
+function screenshotSession(directory: string, imageBytes: number, turns: number, opening: object = {}) {
+  const file = path.join(directory, 'screenshot.jsonl');
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(imageBytes) } };
+  const native = { sessionId: 'known', cwd: directory, isSidechain: false, userType: 'external', gitBranch: 'main' };
+  const at = (second: number) => new Date(Date.UTC(2026, 9, 8, 12, 0, second)).toISOString();
+  const records: object[] = [
+    { type: 'queue-operation', operation: 'enqueue', timestamp: at(0), sessionId: 'known', content: [image] },
+    { type: 'queue-operation', operation: 'dequeue', timestamp: at(0), sessionId: 'known' },
+  ];
+  for (let turn = 1; turn <= turns; turn++) {
+    const text = { type: 'text', text: `prompt ${turn}` };
+    records.push(
+      {
+        ...native,
+        type: 'user',
+        uuid: `user-${turn}`,
+        parentUuid: turn === 1 ? null : `assistant-${turn - 1}`,
+        promptId: `prompt-${turn}`,
+        timestamp: at(turn * 2),
+        message: { role: 'user', content: turn === 1 ? [image, text] : [text] },
+        ...(turn === 1 ? opening : {}),
+      },
+      {
+        ...native,
+        type: 'assistant',
+        uuid: `assistant-${turn}`,
+        parentUuid: `user-${turn}`,
+        requestId: `request-${turn}`,
+        timestamp: at(turn * 2 + 1),
+        message: {
+          id: `reply-${turn}`,
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-opus-5-5',
+          content: [{ type: 'text', text: `answer ${turn}` }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+    );
+  }
+  fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  return screenshotSource(file);
+}
+
+function screenshotSource(file: string): SessionFile {
+  return { agent: 'claude', file, sessionId: 'known', ...revisionOf(fs.statSync(file, { bigint: true })) };
+}
+
+test('a session read finds the opening of a Claude session past the first 64 KiB', () => {
+  const directory = tempDir('session-read-far-');
+  const inScope = folderMatcher([directory]);
+  const source = screenshotSession(directory, 100_000, 1);
+  const result = boundedSessionRead(source, 2, () => 'scope', null, inScope);
+  assert.deepEqual(result.notes, []);
+  assert.equal(result.state, 'current');
+  assert.equal(result.turns[0].summary, 'answer 1');
+  const facts = new AgentReadSources().resolve(source, () => 'scope', inScope);
+  assert.equal(facts?.turns[0].promptId, 'prompt-1');
+
+  for (const [opening, note] of [
+    [{ sessionId: 'other' }, /different session/],
+    [{ sessionId: undefined }, /identity is unavailable/],
+    [{ cwd: path.join(directory, '..', 'outside') }, /repository scope/],
+  ] as const) {
+    const altered = screenshotSession(directory, 100_000, 1, opening);
+    const refused = boundedSessionRead(altered, 2, () => 'scope', null, inScope);
+    assert.equal(refused.state, 'stale');
+    assert.deepEqual(refused.turns, []);
+    assert.match(refused.notes.join(' '), note);
+    assert.equal(
+      new AgentReadSources().resolve(altered, () => 'scope', inScope),
+      null,
+    );
+  }
+});
+
+test('the first read of a session with a 600 KiB first prompt returns its turns without the image', () => {
+  const directory = tempDir('session-read-image-');
+  for (const turns of [1, 2]) {
+    repeatedRecords.forgetClaudeRepeatedMaps();
+    const source = screenshotSession(directory, 600 * 1024, turns);
+    const window = openReadWindow();
+    const result = boundedSessionRead(source, 5, () => 'scope', null, folderMatcher([directory]));
+    const tally = closeReadWindow(window);
+    assert.equal(result.state, 'current');
+    assert.deepEqual(
+      result.turns.map((turn) => [turn.promptId, turn.summary]),
+      [
+        ['prompt-2', 'answer 2'],
+        ['prompt-1', 'answer 1'],
+      ].slice(2 - turns),
+    );
+    assert.match(result.turns.at(-1)!.prompt, /prompt 1/);
+    assert.equal(result.partial, false);
+    assert.deepEqual(result.notes, []);
+    assert.doesNotMatch(JSON.stringify(result), /AAAA/);
+    // The directory check and the turns each read the file at most once.
+    assert.ok(tally.bytes <= 2 * source.size, `read ${tally.bytes} of ${source.size} bytes`);
+  }
+});
+
+test('a session read that holds the whole file returns every turn when the repeated-record map runs out of time', () => {
+  const directory = tempDir('session-read-repeated-');
+  // The opening of the first file lies in the first 64 KiB, and the opening of the second lies past them.
+  for (const imageBytes of [0, 600 * 1024]) {
+    repeatedRecords.forgetClaudeRepeatedMaps();
+    const { file } = screenshotSession(directory, imageBytes, 3);
+    const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+    const progress = JSON.stringify({ type: 'progress', text: 'x'.repeat(300 * 1024) });
+    const later = records.splice(-2);
+    // The third turn follows a second copy of the second turn, as a resumed session records it.
+    fs.writeFileSync(file, [...records, progress, ...records.slice(4), ...later].join('\n') + '\n');
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 20));
+    const result = boundedSessionRead(screenshotSource(file), 5, () => 'scope', null, folderMatcher([directory]));
+    clock.mockRestore();
+    assert.deepEqual(
+      result.turns.map((turn) => [turn.promptId, turn.summary]),
+      [
+        ['prompt-3', 'answer 3'],
+        ['prompt-2', 'answer 2'],
+        ['prompt-1', 'answer 1'],
+      ],
+    );
+    assert.equal(result.partial, false);
+  }
+});
+
+test('a session read keeps its tail when more than the tail follows a far opening', () => {
+  const directory = tempDir('session-read-image-tail-');
+  const { file } = screenshotSession(directory, 600 * 1024, 2);
+  const [last, ...earlier] = fs.readFileSync(file, 'utf8').trimEnd().split('\n').reverse();
+  const progress = JSON.stringify({ type: 'progress', text: 'x'.repeat(SESSION_READ_LIMITS.bytes) });
+  const prompt = earlier.shift()!;
+  fs.writeFileSync(file, [...earlier.reverse(), progress, prompt, last].join('\n') + '\n');
+  repeatedRecords.claudeRepeatedMap(file, Number.MAX_SAFE_INTEGER);
+  const window = openReadWindow();
+  const result = boundedSessionRead(screenshotSource(file), 5, () => 'scope', null, folderMatcher([directory]));
+  const tally = closeReadWindow(window);
+  assert.deepEqual(
+    result.turns.map((turn) => turn.promptId),
+    ['prompt-2'],
+  );
+  assert.equal(result.partial, true);
+  assert.match(result.notes.join(' '), /does not establish complete session history/);
+  assert.ok(tally.bytes < fs.statSync(file).size + SESSION_READ_LIMITS.bytes);
+
+  // A file past the whole-file limit keeps the tail too, and the tail holds no prompt.
+  const large = screenshotSession(directory, SESSION_READ_LIMITS.wholeBytes / 2, 1);
+  const largeWindow = openReadWindow();
+  const unread = boundedSessionRead(large, 5, () => 'scope', null, folderMatcher([directory]));
+  assert.ok(closeReadWindow(largeWindow).bytes < large.size + SESSION_READ_LIMITS.bytes);
+  assert.equal(unread.state, 'unparsed');
+  assert.equal(unread.partial, true);
+});
+
+test('a session read takes the whole file up to exactly 448 KiB after a far opening', () => {
+  const directory = tempDir('session-read-image-edge-');
+  const tailBytes = SESSION_READ_LIMITS.bytes - 64 * 1024;
+  // The newline of the opening record is the last byte of one read, then the first byte of the next.
+  const readEnd = 64 * 1024 + 3 * 256 * 1024;
+  for (const openingEnd of [readEnd, readEnd + 1]) {
+    const session = (padding: string) => {
+      const { file } = screenshotSession(directory, 400_000, 1, { padding });
+      const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+      const answer = records.pop()!;
+      return { file, answer, head: records.join('\n') + '\n' };
+    };
+    const { file, answer, head } = session('x'.repeat(openingEnd - session('').head.length));
+    assert.equal(head.length, openingEnd);
+    for (const [after, turns] of [
+      [tailBytes, ['prompt-1']],
+      [tailBytes + 1, []],
+    ] as const) {
+      const progress = (text: string) => JSON.stringify({ type: 'progress', text }) + '\n';
+      const rest = after - answer.length - 1 - progress('').length;
+      fs.writeFileSync(file, head + answer + '\n' + progress('x'.repeat(rest)));
+      assert.equal(fs.statSync(file).size, openingEnd + after);
+      const result = boundedSessionRead(screenshotSource(file), 5, () => 'scope', null, folderMatcher([directory]));
+      assert.deepEqual(
+        result.turns.map((turn) => turn.promptId),
+        turns,
+      );
+      assert.equal(result.partial, turns.length === 0);
+    }
+  }
+});
+
+test('source resolution keeps its byte total when the opening is far into a large source', () => {
+  const directory = tempDir('session-read-image-total-');
+  // The file holds about 6 MiB and its opening ends near the end, so reading both would pass the total.
+  const source = screenshotSession(directory, 3 * 1024 * 1024, 1);
+  const window = openReadWindow();
+  const facts = new AgentReadSources().resolve(source, () => 'scope', folderMatcher([directory]));
+  assert.ok(closeReadWindow(window).bytes <= AGENT_SOURCE_LIMITS.bytes);
+  assert.equal(facts, null);
+});
+
 test('bounded session reads preserve native provider turns and reject stale scope and source revisions', () => {
   const directory = tempDir('session-read-');
   for (const agent of ['claude', 'codex'] as const) {
@@ -839,13 +1040,12 @@ test('a session read keeps the retry refusals for an opening that a retry can re
   assert.deepEqual(boundedSessionRead(source, 2, () => 'scope', null, folderMatcher([directory])).notes, [
     'The session source was replaced. Retry after session discovery.',
   ]);
-  // A Claude transcript whose first record is past the limit keeps its refusal.
+  // A Claude transcript that names no directory keeps its refusal, past the Codex limit too.
   fs.writeFileSync(
     file,
     JSON.stringify({
       type: 'user',
       sessionId: 'known',
-      cwd: directory,
       timestamp: '2026-10-08T12:00:00Z',
       message: { role: 'user', content: 'x'.repeat(CODEX_OPENING_BYTES) },
     }) + '\n',
