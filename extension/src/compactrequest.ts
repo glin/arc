@@ -10,8 +10,12 @@ export interface CompactPayload {
   continuation?: { text: string; sha256: string };
   // The secret Arc writes into the environment of each agent process it launches. It names that process.
   token?: string;
+  // The Codex thread that ran the command. Sessions that share one Codex process share its token.
+  threadId?: string;
 }
-export type CompactCommand = Omit<CompactPayload, 'continuation' | 'token'> & { continuation?: { sha256: string } };
+export type CompactCommand = Omit<CompactPayload, 'continuation' | 'token' | 'threadId'> & {
+  continuation?: { sha256: string };
+};
 export const CONTINUATION_LIMITS = { bytes: 8192 } as const;
 export interface ContinuationObservation {
   state: 'waiting' | 'preparing' | 'attempting' | 'accepted' | 'cancelled' | 'refused' | 'uncertain';
@@ -193,15 +197,20 @@ interface Call {
   toolId: string;
 }
 
+export function validRequesterThread(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256;
+}
+
 export function validCompactPayload(input: unknown): input is CompactPayload {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
   const value = input as Record<string, unknown>;
   return (
     Object.keys(value)
-      .filter((key) => key !== 'token' && key !== 'continuation')
+      .filter((key) => key !== 'token' && key !== 'continuation' && key !== 'threadId')
       .sort()
       .join(',') === 'afterTurn,requestId,self,window' &&
     (value.token === undefined || (typeof value.token === 'string' && /^[a-f0-9]{32}$/.test(value.token))) &&
+    (!('threadId' in value) || validRequesterThread(value.threadId)) &&
     (!('continuation' in value) || value.continuation !== undefined) &&
     (!('token' in value) || value.token !== undefined) &&
     (value.continuation === undefined ||
@@ -1146,6 +1155,8 @@ export interface CompactChild {
   // The live shared Claude owner of this submission, including a joined prompt awaiting preparation settlement.
   readerTurnOwner?(submittedTurnId: number): number | undefined;
   compact(beforeWrite: () => void): Promise<unknown>;
+  // Whether a request with this child's launch token comes from the child's own session.
+  admitsThread(threadId: string | undefined): boolean | Promise<boolean>;
   guardedIdle?(): string | null;
   guardedPrompt?(
     text: string,
@@ -1589,6 +1600,32 @@ export class CompactHost<C extends CompactChild> {
     try {
       if (request.method !== 'compact-request' || !validCompactPayload(params))
         throw new Error('This compaction request is unavailable in this Arc window.');
+      const { threadId, ...payload } = params;
+      const holder = payload.token === undefined ? null : currentTokenChild(this.port, payload.token);
+      const admission = holder ? holder.child.admitsThread(threadId) : true;
+      if (admission === true) return this.request(payload);
+      return Promise.resolve(admission)
+        .then((admitted) => {
+          if (!admitted)
+            throw new Error('Arc could not confirm that this session sent the request, so no compaction was queued.');
+          return this.request(payload);
+        })
+        .catch((error: unknown) => this.refusal(payload.requestId, error));
+    } catch (error) {
+      return this.refusal(params.requestId, error);
+    }
+  }
+
+  private refusal(requestId: unknown, error: unknown): object {
+    return {
+      requestId,
+      state: 'refused',
+      reason: error instanceof Error ? error.message : 'Compaction was refused.',
+    };
+  }
+
+  private request(params: CompactPayload): unknown {
+    try {
       const token = params.token === undefined ? undefined : this.tokenBinding(params.token);
       if (token === null) throw new Error('Arc holds no live session for this token. No compaction was queued.');
       const [bound, ended] = [token?.binding, token?.ended ?? false];
@@ -1596,18 +1633,10 @@ export class CompactHost<C extends CompactChild> {
         return this.requests
           .admitSaved(params, (binding) => this.eligible(binding, 'admit'), bound, ended)
           .then((observation) => this.admitted(observation))
-          .catch((error: unknown) => ({
-            requestId: params.requestId,
-            state: 'refused',
-            reason: error instanceof Error ? error.message : 'Compaction was refused.',
-          }));
+          .catch((error: unknown) => this.refusal(params.requestId, error));
       return this.admitted(this.requests.admit(params, (binding) => this.eligible(binding, 'admit'), bound, ended));
     } catch (error) {
-      return {
-        requestId: params.requestId,
-        state: 'refused',
-        reason: error instanceof Error ? error.message : 'Compaction was refused.',
-      };
+      return this.refusal(params.requestId, error);
     }
   }
 

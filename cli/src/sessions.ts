@@ -288,13 +288,15 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
     if (turnsSeen) throw new Error('Use --unread without --turns.');
     const token = process.env.ARC_SESSION_NONCE;
     const launchWindow = process.env.ARC_WINDOW;
+    // Codex sets the thread of the session that runs this command.
+    const threadId = process.env.CODEX_THREAD_ID;
     if (!token || !launchWindow) throw new Error(SESSION_UNREAD_REFUSAL);
     if (window !== undefined && window !== launchWindow)
       throw new Error('Unread responses are available only in the window that launched this session. Omit --window.');
     if (!/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
     const snapshot = (await requestWindow(
       'session-unread',
-      { sessionId, token },
+      { sessionId, token, ...(threadId ? { threadId } : {}) },
       launchWindow,
     )) as SessionUnreadSnapshot;
     const result = await readUnread(snapshot);

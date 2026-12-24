@@ -2358,6 +2358,7 @@ test('a Claude self-compaction request compacts once after its turn when the sel
   let writes = 0;
   const child: CompactChild = {
     key: 'child',
+    admitsThread: () => true,
     agent: 'claude',
     state: () => state,
     compactionUnresolved: () => false,
@@ -4920,7 +4921,8 @@ const unreadRequest: SessionRequest = {
   requester: null,
   params: { token: unreadToken },
 };
-const unreadCaller = (token: string) => (token === unreadToken ? { provider: 'codex', sessionId: 'worker' } : null);
+const unreadCaller = (token: string) =>
+  token === unreadToken ? { provider: 'codex', sessionId: 'worker', child: { admitsThread: () => true } } : null;
 
 test('unread window requests refuse invented, ended, and replaced launch tokens', () => {
   const { provider, source } = hostReadReceiptFixture();
@@ -4928,6 +4930,7 @@ test('unread window requests refuse invented, ended, and replaced launch tokens'
   let agent: 'codex' | 'claude' = 'codex';
   const child: CompactChild = {
     key: 'worker',
+    admitsThread: () => true,
     get agent() {
       return agent;
     },
@@ -4970,12 +4973,31 @@ test('unread window requests refuse invented, ended, and replaced launch tokens'
   assert.throws(() => read({ token: unreadToken }), /cannot find the agent session/);
 });
 
+test('an unread request from another thread of a shared child is refused', async () => {
+  const f = hostReadReceiptFixture('codex');
+  const admitsThread = (threadId: string | undefined) =>
+    threadId ? Promise.resolve(threadId === 'thread-own') : false;
+  const read = (threadId?: string) =>
+    f.provider.readSessionRequest(
+      { ...unreadRequest, params: { ...unreadRequest.params, ...(threadId ? { threadId } : {}) } },
+      () => ({ provider: 'codex', sessionId: 'worker', child: { admitsThread } }),
+    );
+  await assert.rejects(Promise.resolve(read('thread-other')), /cannot find the agent session/);
+  await assert.rejects(Promise.resolve(read()), /cannot find the agent session/);
+  assert.equal((await read('thread-own')).source.sessionId, 'worker');
+});
+
 test('unread window replies carry the watermark, applied stop, and admitted child source', async () => {
   const f = hostReadReceiptFixture('claude');
   const child = { childTranscript: true, parentSessionId: 'parent' };
   Object.assign(f.source, child);
   f.provider.appliedStops = new Map([[runningKey('claude', 'worker'), 30]]);
-  const read = () => f.provider.readSessionRequest(unreadRequest, () => ({ provider: 'claude', sessionId: 'worker' }));
+  const read = () =>
+    f.provider.readSessionRequest(unreadRequest, () => ({
+      provider: 'claude',
+      sessionId: 'worker',
+      child: { admitsThread: () => true },
+    }));
   const target = f.provider.cards[0];
   const readerMark = (sequence: number, change: object, card = target) =>
     f.provider.readerRead(
@@ -44981,6 +45003,35 @@ test.each(['opens', 'closes'] as const)(
   },
 );
 
+// Catches a prompt that refuses an approval of another session, which only the reader's own choice may answer.
+test.each(['carry on', '/clear'])(
+  'sending %s leaves a request open that can come from another session',
+  async (text) => {
+    const session = 's1';
+    const { provider } = queueRecoveryProvider();
+    const ask = { kind: 'permission', id: 'own', toolName: 'Bash', input: {} };
+    provider.asks = [
+      { session, ask: { ...ask, id: 'unconfirmed', unconfirmed: true } },
+      { session, ask },
+    ];
+    provider.stateFor = () => ({
+      ...COMPOSER_STATE,
+      agent: 'codex',
+      sessionId: session,
+      asks: provider.asks.map((entry: any) => entry.ask),
+    });
+    const answered: string[] = [];
+    provider.onAnswerAsk = (_session: string, id: string) => answered.push(id);
+    let sent = 0;
+    provider.send = provider.startClear = () => sent++;
+    const attempt = { id: 'unconfirmed', order: 1, source: session, revision: 1, text };
+    const host = { webview: {} };
+    provider.hosts = [host];
+    await provider.acceptSubmission(text, session, 1, session, host, attempt);
+    assert.deepEqual([sent, answered], [1, ['own']]);
+  },
+);
+
 function heldCompactionProvider(agent: 'claude' | 'codex' = 'codex') {
   const { provider } = queueRecoveryProvider();
   const host = { webview: {} };
@@ -44992,6 +45043,7 @@ function heldCompactionProvider(agent: 'claude' | 'codex' = 'codex') {
   let available = true;
   const child: CompactChild = {
     key: 'held-reader',
+    admitsThread: () => true,
     agent,
     readerTurnOwner: agent === 'claude' ? () => 7 : undefined,
     state: () => state,

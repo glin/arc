@@ -35,6 +35,7 @@ const encode: ((input: Buffer) => Buffer) | undefined = Reflect.get(zlib, 'zstdC
 
 beforeEach(() => {
   vi.stubEnv('ARC_SESSION_NONCE', token);
+  vi.stubEnv('CODEX_THREAD_ID', undefined);
   vi.stubEnv('ARC_WINDOW', windowId);
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(clock + 5 * 60_000);
@@ -177,6 +178,13 @@ test.each(['claude', 'codex'] as const)(
     ]);
   },
 );
+
+test('an unread request names the Codex thread that runs the command', async () => {
+  vi.stubEnv('CODEX_THREAD_ID', 'thread-1');
+  const request = vi.spyOn(requests, 'requestWindow').mockRejectedValue(new Error('stop here'));
+  await assert.rejects(runSessions('session', ['--unread']), /stop here/);
+  assert.deepEqual(request.mock.calls[0][1], { sessionId: undefined, token, threadId: 'thread-1' });
+});
 
 test('plain unread keeps the middle of an answer larger than 1 MiB', async () => {
   const middle = 'Middle of the recorded answer';

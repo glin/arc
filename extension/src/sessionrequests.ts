@@ -31,7 +31,7 @@ import {
 } from './sessionwrites.ts';
 import { RAIL_FILTER_QUERY_LIMIT } from './domain/rail-filters.ts';
 import { listingQueryError, sessionQueryError } from './domain/session-query.ts';
-import { validCompactCancel, validCompactPayload } from './compactrequest.ts';
+import { validCompactCancel, validCompactPayload, validRequesterThread } from './compactrequest.ts';
 import { DISPATCH_ID } from './dispatchreceipts';
 import {
   TERMINAL_OWNERSHIP_CAPABILITY,
@@ -83,6 +83,7 @@ export const SESSION_QUERY_SHORTHAND_CAPABILITY = 'sessionQueryShorthandV1';
 export { FILTER_LIMITS } from './sessionfilter.ts';
 
 export const REQUESTER_PROVIDER_CAPABILITY = 'requesterProvider';
+export const REQUESTER_THREAD_CAPABILITY = 'requesterThread';
 export const SESSION_READ_CAPABILITY = 'sessionRead';
 export const SESSION_RENAME_CAPABILITY = 'sessionRename';
 export const SESSION_UNREAD_CAPABILITY = 'sessionUnread';
@@ -165,6 +166,7 @@ export interface SessionRequest {
     afterTurn?: true;
     ancestry?: ProcessAncestry;
     token?: string;
+    threadId?: string;
   };
   // The channel sets the payload allowance for sessions requests. The wire parser refuses this key.
   replyBytes?: number;
@@ -355,9 +357,10 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
     )
       return null;
   } else if (value.method === 'session-unread') {
-    const { sessionId, token } = value.params;
+    const { sessionId, token, threadId } = value.params;
     if (
-      Object.keys(value.params).some((key) => key !== 'token' && key !== 'sessionId') ||
+      Object.keys(value.params).some((key) => key !== 'token' && key !== 'sessionId' && key !== 'threadId') ||
+      (threadId !== undefined && !validRequesterThread(threadId)) ||
       typeof token !== 'string' ||
       !/^[a-f0-9]{32}$/.test(token) ||
       (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 256))
@@ -652,6 +655,7 @@ export class WindowChannel {
       capabilities: [
         ...(this.ownership ? [TERMINAL_OWNERSHIP_CAPABILITY] : []),
         REQUESTER_PROVIDER_CAPABILITY,
+        REQUESTER_THREAD_CAPABILITY,
         SESSION_QUERY_CAPABILITY,
         SESSION_QUERY_SHORTHAND_CAPABILITY,
         'launchPolicy',
@@ -864,10 +868,14 @@ export class WindowChannel {
             if (request.method === 'performance-capture') return this.capturePerformance(request);
             if (request.method === 'session-unread') {
               if (!this.unreadHandler) throw new Error('Update and reload this Arc window to read unread responses.');
-              const result = { window: this.info(), data: this.unreadHandler(request) };
-              if (Buffer.byteLength(JSON.stringify({ id: request.id, result }) + '\n') > this.limits.lineBytes)
-                throw new Error('The unread response request exceeds the reply limit. Review unread responses in Arc.');
-              return result;
+              return Promise.resolve(this.unreadHandler(request)).then((data) => {
+                const result = { window: this.info(), data };
+                if (Buffer.byteLength(JSON.stringify({ id: request.id, result }) + '\n') > this.limits.lineBytes)
+                  throw new Error(
+                    'The unread response request exceeds the reply limit. Review unread responses in Arc.',
+                  );
+                return result;
+              });
             }
             if (request.method.startsWith('compact-')) {
               const data = this.compactHandler
@@ -1298,6 +1306,14 @@ function providerCapable(entry: WindowInfo): boolean {
   return entry.capabilities?.includes(REQUESTER_PROVIDER_CAPABILITY) ?? false;
 }
 
+// A window that does not list `requesterThread` refuses a token request that carries `threadId`.
+function threadParams<T extends object>(entry: WindowInfo, method: string, params: T): T {
+  if (method !== 'compact-request' && method !== 'session-unread') return params;
+  if (!('threadId' in params) || entry.capabilities?.includes(REQUESTER_THREAD_CAPABILITY)) return params;
+  const { threadId: _thread, ...rest } = params;
+  return rest as T;
+}
+
 export class WindowUnavailableError extends Error {}
 
 // Guarded starts carry requester identity. Dispatch fields require dispatchResults admission.
@@ -1475,7 +1491,7 @@ export async function requestWindow(
             : 5_000,
       file,
       method,
-      params,
+      threadParams(entry, method, params),
       id,
       attributed,
       () => {

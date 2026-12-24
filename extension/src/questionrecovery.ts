@@ -344,10 +344,12 @@ export class QuestionRecovery {
     return this.entries().find((entry) => entry.ask.id === id) ?? null;
   }
   settle(identity: string, disposition: QuestionDisposition, deliverySession?: string): void {
-    if (!this.data.questions.some((entry) => entry.identity === identity)) return;
-    const closed = outstanding({ disposition } as RecoveredQuestion)
-      ? this.data.closed
-      : [...new Set([...this.data.closed, identity])];
+    const saved = this.data.questions.find((entry) => entry.identity === identity);
+    if (!saved) return;
+    const uncertain = outstanding({ disposition } as RecoveredQuestion);
+    // A question that closed for good stays closed when a late report cannot tell how it ended.
+    if (uncertain && !outstanding(saved)) return;
+    const closed = uncertain ? this.data.closed : [...new Set([...this.data.closed, identity])];
     this.save({
       ...this.data,
       closed,

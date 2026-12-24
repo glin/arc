@@ -19,6 +19,7 @@ import { collectRow, collectPage, collectTurns, smokeEnv } from './smoke-fixture
 // An agent that Arc launched inherits its launch token. These cases choose the token themselves.
 beforeEach(() => {
   vi.stubEnv('ARC_SESSION_NONCE', undefined);
+  vi.stubEnv('CODEX_THREAD_ID', undefined);
 });
 
 afterEach(() => {
@@ -153,6 +154,9 @@ test('compact request with a launch token goes straight to admission and sends t
     request.mock.calls.map(([method, params]) => [method, params]),
     [['compact-request', { requestId: compactArgs[4], window: compactWindow, self: true, afterTurn: true, token }]],
   );
+  vi.stubEnv('CODEX_THREAD_ID', 'thread-1');
+  await runCompact(compactArgs);
+  assert.equal((request.mock.calls.at(-1)![1] as { threadId?: string }).threadId, 'thread-1');
   request.mockReset();
   request.mockResolvedValueOnce({ ready: true }).mockResolvedValueOnce({ state: 'queued' });
   vi.stubEnv('ARC_SESSION_NONCE', 'D'.repeat(32));
@@ -210,6 +214,7 @@ test('compact cancel crosses a real window channel and cancels the request in th
     const state = { sessionId: 'self', busy: true, asks: [], ready: true, exited: false };
     const child: CompactChild = {
       key: 'child',
+      admitsThread: () => true,
       agent: 'codex',
       state: () => state,
       compactionUnresolved: () => false,

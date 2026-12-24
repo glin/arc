@@ -329,6 +329,152 @@ test.each(['sync', 'async'])(
   },
 );
 
+// A Codex session that a second client shares, and a question of its turn `turn`.
+async function sharedCodexSession() {
+  const root = tempDir('question-recovery-shared-');
+  const store = recoveryAt(root, '1');
+  const before = fakeHost(undefined, undefined, { recovery: store });
+  const opening = before.host.session(
+    'codex',
+    codexPlan(CODEX, { cwd: WS, resume: 'session', clientInfo: CODEX_CLIENT }),
+  );
+  const child = before.children[0];
+  await answerCodexHandshake(child);
+  child.reply({ thread: { id: 'session' } });
+  await opening;
+  const notify = (method: string, params: object, id?: number) =>
+    child.say(JSON.stringify({ ...(id === undefined ? {} : { id }), method, params }) + '\n');
+  notify('remoteControl/status/changed', { status: 'connected' });
+  const ask = () => {
+    notify(
+      'item/tool/requestUserInput',
+      {
+        itemId: 'question',
+        threadId: 'session',
+        turnId: 'turn',
+        questions: [{ id: 'choice', question: 'Which option?', header: 'Choice', options: [{ label: 'One' }] }],
+      },
+      900,
+    );
+    assert.equal(before.host.waiting().length, 1);
+  };
+  return { root, store, before, child, notify, ask };
+}
+
+// Catches an answer from the phone that Arc asks again, and a question lost because its turn ended.
+test.each([
+  ['answered', 'item/started', 0],
+  ['ended with its turn', 'turn/completed', 1],
+] as const)('after a reload, a question that another client %s is shown as needed', async (_how, next, remaining) => {
+  const { root, before, notify, ask } = await sharedCodexSession();
+  ask();
+  notify('serverRequest/resolved', { threadId: 'session', requestId: 900 });
+  assert.equal(before.host.get('codex')?.state().asks.length, 0);
+  assert.equal(before.host.waiting().length, 0, 'no recovery card shows while the outcome is open');
+  notify(next, {
+    threadId: 'session',
+    turnId: 'turn',
+    turn: { id: 'turn', status: 'completed' },
+    item: { type: 'reasoning', id: 'r' },
+  });
+  assert.equal(before.host.waiting().length, remaining);
+  before.host.dispose();
+  const after = fakeHost(undefined, undefined, { recovery: recoveryAt(root, '2') });
+  assert.equal(after.host.waiting().length, remaining);
+  after.host.dispose();
+});
+
+const reloadedQuestions = (root: string) => recoveryAt(root, '2').entries().length;
+
+// Catches an older turn's late ending that closes the card of a newer question or brings its answer back as unknown.
+test('a late ending of an older turn leaves the question of a newer turn open until the phone answers it', async () => {
+  const { root, before, notify, ask } = await sharedCodexSession();
+  notify('turn/started', { threadId: 'session', turn: { id: 'older' } });
+  notify('turn/started', { threadId: 'session', turn: { id: 'turn' } });
+  ask();
+  notify('turn/completed', { threadId: 'session', turn: { id: 'older', status: 'completed' } });
+  assert.equal(before.host.get('codex')?.state().asks.length, 1);
+  notify('serverRequest/resolved', { threadId: 'session', requestId: 900 });
+  notify('item/started', { threadId: 'session', turnId: 'turn', item: { type: 'reasoning', id: 'r' } });
+  assert.equal(before.host.waiting().length, 0);
+  before.host.dispose();
+  assert.equal(reloadedQuestions(root), 0);
+});
+
+test('a question that /clear closed stays closed when its outcome never arrived', async () => {
+  const { root, store, before, child, notify, ask } = await sharedCodexSession();
+  ask();
+  notify('serverRequest/resolved', { threadId: 'session', requestId: 900 });
+  store.closeSession('session');
+  const clearing = before.host.get('codex')!.clear();
+  await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/start'));
+  child.reply({ thread: { id: 'new' } });
+  await clearing;
+  assert.equal(before.host.waiting().length, 0);
+  before.host.dispose();
+  assert.equal(reloadedQuestions(root), 0);
+});
+
+test('a question whose outcome is open shows again when its process exits', async () => {
+  const { root, before, child, notify, ask } = await sharedCodexSession();
+  ask();
+  notify('serverRequest/resolved', { threadId: 'session', requestId: 900 });
+  assert.equal(before.host.waiting().length, 0);
+  child.exit(0);
+  assert.equal(before.host.waiting().length, 1);
+  before.host.dispose();
+  assert.equal(reloadedQuestions(root), 1);
+});
+
+test('a session cleared on a shared Codex child shows no request of the old session', async () => {
+  const { host, children } = fakeHost();
+  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
+  const child = children[0];
+  await answerCodexHandshake(child);
+  child.reply({ thread: { id: 'old' } });
+  const session = await starting;
+  const notify = (message: object) => child.say(JSON.stringify(message) + '\n');
+  notify({ method: 'remoteControl/status/changed', params: { status: 'connected' } });
+  const clearing = session.clear();
+  await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'thread/start'));
+  notify({
+    id: 70,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'old', turnId: 'turn', itemId: 'command', command: 'ls' },
+  });
+  assert.equal(session.state().asks.length, 1);
+  child.reply({ thread: { id: 'new' } });
+  await clearing;
+  assert.deepEqual([session.state().sessionId, session.state().asks], ['new', []]);
+  assert.equal(
+    child.sent().some((message) => message.id === 70),
+    false,
+  );
+  host.dispose();
+});
+
+test('a turn from another client makes a Codex session busy until it ends, and Stop interrupts it', async () => {
+  const { host, children } = fakeHost();
+  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
+  const child = children[0];
+  await answerCodexHandshake(child);
+  child.reply({ thread: { id: 'thread-7' } });
+  const session = await starting;
+  const notify = (method: string, params: object) => child.say(JSON.stringify({ method, params }) + '\n');
+  notify('remoteControl/status/changed', { status: 'connected' });
+  notify('turn/started', { threadId: 'thread-7', turn: { id: 'phone-turn' } });
+  assert.equal(session.state().busy, true);
+  const stopping = session.interrupt();
+  await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/interrupt'));
+  assert.deepEqual(child.sent().at(-1)?.params, { threadId: 'thread-7', turnId: 'phone-turn' });
+  child.reply({});
+  await stopping;
+  assert.equal(session.state().busy, true);
+  notify('turn/completed', { threadId: 'thread-7', turn: { id: 'phone-turn', status: 'interrupted' } });
+  assert.equal(session.state().busy, false);
+  host.dispose();
+});
+
 // A fresh host must publish the question that was visible before the original host ended.
 // The fake child reaches the native request and the production card projection without launching a provider.
 test.each(['disposal', 'abrupt replacement'])(
@@ -1570,6 +1716,13 @@ class FakeAgentHostTimer implements AgentHostTimer {
       task.callback();
     }
   }
+}
+
+// Reads the message ID that Arc generated for one turn request.
+function sentMessageId(params: unknown): unknown {
+  const id = (params as { clientUserMessageId?: unknown } | undefined)?.clientUserMessageId;
+  assert.match(String(id), /^[0-9a-f-]{36}$/);
+  return id;
 }
 
 async function answerCodexHandshake(
@@ -5821,8 +5974,10 @@ test('a retired Codex session resumes with its accepted draft setup', async () =
     sandboxPolicy?: unknown;
     model?: string;
     effort?: string;
+    clientUserMessageId?: string;
   };
   assert.deepEqual(params, {
+    clientUserMessageId: params.clientUserMessageId,
     threadId: 'thread-7',
     input: [{ type: 'text', text: 'continue' }],
     approvalPolicy: 'on-request',
@@ -6101,6 +6256,7 @@ test('queued explicit skills use the cold or recreated destination child catalog
     const delivery = session.prompt({ text: queued.text, assets: [] });
     await vi.waitFor(() => assert.equal(child.sent().at(-1)?.method, 'turn/start'));
     assert.deepEqual(child.sent().at(-1)?.params, {
+      clientUserMessageId: sentMessageId(child.sent().at(-1)?.params),
       threadId: 'thread-7',
       input: [
         { type: 'text', text },
@@ -6643,6 +6799,7 @@ test('a Codex continuation keeps its accepted setup through retirement and reope
   assert.deepEqual(
     resumedTurn?.params,
     {
+      clientUserMessageId: sentMessageId(resumedTurn?.params),
       threadId: 'continued',
       input: [{ type: 'text', text: 'next turn' }],
       approvalPolicy: 'on-request',
@@ -6673,7 +6830,7 @@ test('a Codex approval reaches the panel as the same kind of ask a Claude one do
   );
   assert.equal(session.state().asks.length, 1);
   assert.equal(session.state().asks[0].kind, 'permission');
-  assert.equal(session.answer('exec-1', { decision: 'allow' }), true);
+  assert.equal(session.answer('exec-1#0', { decision: 'allow' }), true);
   const answered = child.sent().find((m) => m.id === 0 && m.result);
   assert.deepEqual(answered?.result, { decision: 'accept' });
   assert.equal(session.state().asks.length, 0);
@@ -7656,6 +7813,18 @@ test('child launches remove inherited requester identities without inventing a n
   }
 });
 
+const REMOTE_CONTROL_OFF = { CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' };
+
+test('every Codex app-server plan starts with Remote Control off', () => {
+  const options = { cwd: WS, clientInfo: CODEX_CLIENT };
+  for (const plan of [
+    codexPlan(CODEX, options),
+    codexIdlePlan(CODEX, options),
+    codexRenamePlan(CODEX, { ...options, threadId: 'thread-1', title: 'Named' }),
+  ])
+    assert.deepEqual(plan.env, REMOTE_CONTROL_OFF);
+});
+
 test('what a launch asks for in the environment reaches the child it starts', async () => {
   const { host, children, envs } = fakeHost();
   const managed = { command: 'node', leadingArgs: ['codex.js'], env: { CODEX_MANAGED_BY_NPM: '1' } };
@@ -7676,7 +7845,7 @@ test('what a launch asks for in the environment reaches the child it starts', as
   await answerCodexHandshake(children[1]);
   children[1].reply({ thread: { id: 'thread-env' } });
   await second;
-  assert.deepEqual(envs[1], {}, 'a launch that asks for nothing must not have a variable invented for it');
+  assert.deepEqual(envs[1], REMOTE_CONTROL_OFF, 'a Codex launch only gets the variable that turns Remote Control off');
 });
 
 test('without an opt-in no child of any plan carries an inherited entrypoint', () => {
@@ -8327,7 +8496,7 @@ test('billing defaults and recognized labels reach every Claude child and preser
           assert.ok(!/^CLAUDE_(AGENT_SDK|CODE_(REMOTE_SESSION_ID|CHILD_SESSION|CONTAINER_ID))/i.test(key));
         }
         if (plan.agent === 'codex') {
-          assert.deepEqual(finalEnv, childEnv(inherited, launch.env));
+          assert.deepEqual(finalEnv, { ...childEnv(inherited, launch.env), ...REMOTE_CONTROL_OFF });
           continue;
         }
         assert.equal(finalEnv.CLAUDE_CODE_ENTRYPOINT, label === 'claude-vscode' ? label : 'sdk-cli');
@@ -8740,6 +8909,7 @@ test('an effort pick reaches each agent by the only door that agent has', { time
   assert.deepEqual(
     opened?.params,
     {
+      clientUserMessageId: sentMessageId(opened?.params),
       threadId: 'thread-1',
       input: [{ type: 'text', text: 'opening' }],
       model: 'gpt-5',
@@ -13768,6 +13938,7 @@ test('closed sends resume with saved settings and keep first input distinct from
       await vi.waitFor(() => assert.ok(child.sent().some((message) => message.method === 'turn/start')));
       const turn = child.sent().find((message) => message.method === 'turn/start')?.params;
       assert.deepEqual(turn, {
+        clientUserMessageId: sentMessageId(turn),
         threadId: id,
         input: [{ type: 'text', text: 'One exact message.' }],
         approvalPolicy: 'never',
@@ -17042,12 +17213,16 @@ test.each(['success', 'refusal', 'timeout', 'cancel'] as const)(
     vi.useFakeTimers();
     const child = new FakeChild();
     const abort = new AbortController();
+    let environment: NodeJS.ProcessEnv | undefined;
     const pending = checkCodexServiceTier(
       CODEX,
       { cwd: WS, model: 'model-a', serviceTier: 'priority', clientInfo: CODEX_CLIENT },
       { CODEX_HOME: 'C:/codex' },
       {
-        spawner: () => child,
+        spawner: (_command, _args, _cwd, env) => {
+          environment = env;
+          return child;
+        },
         openingDeadlineMs: 100,
         exitGraceMs: 10,
         signal: abort.signal,
@@ -17067,6 +17242,7 @@ test.each(['success', 'refusal', 'timeout', 'cancel'] as const)(
     child.reply({ userAgent: 'codex' });
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(child.sent().at(-1)?.method, 'model/list');
+    assert.equal(environment?.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1');
     if (outcome === 'cancel') abort.abort();
     else if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(100);
     else {

@@ -1267,6 +1267,8 @@ test('Send says it will answer the requests waiting above the box, and its own n
   assert.ok(one?.box.actionName.endsWith(one.sendOverAsk), 'a reader who reaches Send hears what the press will do');
   const two = composerView(composerState({ draft: 'carry on', asks: [QUESTION, PERMISSION] }));
   assert.equal(two?.sendOverAsk, 'Send answers the 2 requests above with this prompt.');
+  const unconfirmed = { ...PERMISSION, unconfirmed: true };
+  assert.equal(composerView(composerState({ draft: 'carry on', asks: [unconfirmed] }))?.sendOverAsk, '');
 });
 
 test('the sentence beside Send says compaction where the box holds the compaction command', () => {

@@ -1299,7 +1299,8 @@ test('an approval is a server request, told apart by carrying both an id and a m
   if (event.ask.kind !== 'permission') return;
   assert.equal(event.ask.displayName, 'Shell');
   assert.match(String(event.ask.input.command), /echo hello > probe\.txt/);
-  assert.equal(event.ask.id, 'exec-dd508dd2-52c5-47eb-94da-41dd769fb04c');
+  assert.equal(event.ask.id, 'exec-dd508dd2-52c5-47eb-94da-41dd769fb04c#0');
+  assert.equal(event.ask.toolUseId, 'exec-dd508dd2-52c5-47eb-94da-41dd769fb04c');
 });
 
 test('an approval on request id zero is answered, not dropped as a missing id', () => {
@@ -3263,7 +3264,7 @@ test('a question that asks for a secret says so, so the card can keep the answer
 test('an answer the reader wrote themselves goes back in the same list as the labels', () => {
   const h = harness();
   h.wire.receive(USER_INPUT_REQUEST);
-  h.wire.answer('tool-9', {
+  h.wire.answer('tool-9#4', {
     decision: 'answer',
     answers: { q_colour: { labels: [], written: 'sea green' } },
   });
@@ -3274,7 +3275,7 @@ test('a user-input request is answered with a map of answers, not with a verdict
   const h = harness();
   h.wire.receive(USER_INPUT_REQUEST);
   assert.equal(
-    h.wire.answer('tool-9', {
+    h.wire.answer('tool-9#4', {
       decision: 'answer',
       answers: { q_colour: { labels: ['Red'], written: '' } },
     }),
@@ -4497,6 +4498,7 @@ test('an answer to a live async question goes into its running turn inside a rep
   const steers = h.parsed().filter((m) => m.method === 'turn/steer');
   assert.equal(steers.length, 1);
   assert.deepEqual(steers[0].params, {
+    clientUserMessageId: steers[0].params.clientUserMessageId,
     threadId: THREAD,
     input: [{ type: 'text', text: PICKED_ENVELOPE }],
     expectedTurnId: TURN,
@@ -5018,7 +5020,7 @@ test('a file approval joins to its file item whether detail arrives before or af
     assert.ok(ask && ask.kind === 'permission', order);
     if (!ask || ask.kind !== 'permission') continue;
     assert.deepEqual(ask.input, { paths: ['src/a.ts', 'src/b.ts'] }, order);
-    assert.equal(h.wire.answer(fileItem.id, { decision: 'allow' }), true, order);
+    assert.equal(h.wire.answer(`${fileItem.id}#41`, { decision: 'allow' }), true, order);
     assert.deepEqual(h.parsed().at(-1), { id: 41, result: { decision: 'accept' } }, order);
   }
 });
@@ -5965,5 +5967,457 @@ test('GPT-6.2 and GPT-6.3 catalogs preserve each live model effort list and spee
       );
     }
     h.wire.close('finished');
+  }
+});
+
+const PHONE = '01a04792-9999-7c01-9dd6-f3234c381e7e';
+const CHILD = '01a04792-8888-7c01-9dd6-f3234c381e7e';
+
+const say = (h: ReturnType<typeof harness>, method: string, params: object, id?: number) =>
+  h.wire.receive(JSON.stringify({ ...(id === undefined ? {} : { id }), method, params }));
+const commandRequest = (h: ReturnType<typeof harness>, threadId: string, id: number, itemId = 'command') =>
+  say(h, 'item/commandExecution/requestApproval', { threadId, turnId: TURN, itemId, command: 'ls' }, id);
+const turnEvent = (h: ReturnType<typeof harness>, method: string, threadId: string, id: string) =>
+  say(h, method, { threadId, turn: { id, status: 'completed' } });
+const connect = (h: ReturnType<typeof harness>) => say(h, 'remoteControl/status/changed', { status: 'connected' });
+const reads = (h: ReturnType<typeof harness>) => h.parsed().filter((message) => message.method === 'thread/read');
+const answerRead = (h: ReturnType<typeof harness>, threadId: string, parentThreadId: string | null) =>
+  h.wire.receive(
+    JSON.stringify({
+      id: reads(h).find((message) => message.params.threadId === threadId).id,
+      result: { thread: { id: threadId, parentThreadId } },
+    }),
+  );
+const kinds = (h: ReturnType<typeof harness>, ...wanted: string[]) =>
+  h.events.filter((event) => wanted.includes(event.kind));
+// Lets the queued continuations of settled requests run.
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+async function threadHarness(shared: boolean, deadlineMs?: number) {
+  const h = harness(deadlineMs);
+  const starting = h.wire.startThread({ cwd: 'C:/ws' });
+  reply(h, { thread: { id: THREAD } });
+  await starting;
+  if (shared) connect(h);
+  h.events.length = 0;
+  h.sent.length = 0;
+  return h;
+}
+
+// Catches a session that the phone runs on this child leaking into the session Arc shows, or getting Arc's answer.
+test('a shared child ignores every message of another session and answers none of its requests', async () => {
+  const h = await threadHarness(true);
+  commandRequest(h, THREAD, 1, 'own');
+  h.events.length = 0;
+  const foreign = (threadId: string) => {
+    turnEvent(h, 'turn/started', threadId, 'foreign-turn');
+    say(h, 'item/started', { threadId, turnId: 'foreign-turn', item: { type: 'reasoning', id: 'r' } });
+    say(h, 'item/agentMessage/delta', { threadId, turnId: 'foreign-turn', itemId: 'm', delta: 'leak' });
+    commandRequest(h, threadId, 20);
+    say(h, 'item/permissions/requestApproval', { threadId }, 21);
+    turnEvent(h, 'turn/completed', threadId, 'foreign-turn');
+    say(h, 'mcpServer/startupStatus/updated', { threadId, name: 'docs', status: 'failed', error: 'theirs' });
+  };
+  say(h, 'mcpServer/startupStatus/updated', { threadId: THREAD, name: 'docs', status: 'ready', error: null });
+  foreign(PHONE);
+  assert.deepEqual(
+    reads(h).map((message) => message.params),
+    [{ threadId: PHONE, includeTurns: false }],
+  );
+  answerRead(h, PHONE, null);
+  await settled();
+  foreign(PHONE);
+  assert.deepEqual(h.events, []);
+  assert.equal(h.wire.hasOpenTurns(), false);
+  assert.equal(h.parsed().length, 1, 'the only message sent is one thread/read');
+  const servers = h.wire.mcpStatus();
+  reply(h, { data: [{ name: 'docs' }] });
+  assert.equal((await servers)[0].status, 'ready');
+  h.wire.receive(USER_INPUT_REQUEST);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 4 });
+  h.events.length = 0;
+
+  // A cleared session makes the old thread another session's and the new one its own.
+  const clearing = h.wire.startThread({ cwd: 'C:/ws' });
+  reply(h, { thread: { id: 'cleared' } });
+  await clearing;
+  // The old session's request closes unanswered, and its closed question settles, before the session changes.
+  assert.deepEqual(
+    h.events.slice(0, 3).map((event) => (event.kind === 'askResolved' ? event : event.kind)),
+    [
+      { kind: 'askResolved', id: 'own#1', outcome: 'cancelled' },
+      { kind: 'askResolved', id: 'tool-9#4', outcome: 'unknown' },
+      'session',
+    ],
+  );
+  const sent = h.sent.length;
+  assert.equal(h.wire.answer('own#1', { decision: 'allow' }), false);
+  assert.equal(h.sent.length, sent);
+  h.events.length = 0;
+  foreign(PHONE);
+  commandRequest(h, THREAD, 30);
+  await settled();
+  assert.deepEqual(h.events, []);
+  commandRequest(h, 'cleared', 31);
+  assert.equal(kinds(h, 'ask').length, 1);
+});
+
+const failRead = (h: ReturnType<typeof harness>, threadId: string) => {
+  const read = reads(h)
+    .filter((message) => message.params.threadId === threadId)
+    .at(-1);
+  if (read) h.wire.receive(JSON.stringify({ id: read.id, error: { code: 1, message: 'no' } }));
+};
+
+// Catches a late approval of the session before /clear that the reader could answer from the new session.
+test('after /clear, late requests of the old session and its subagents never show when a read fails', async () => {
+  const h = await threadHarness(true);
+  commandRequest(h, CHILD, 1);
+  answerRead(h, CHILD, THREAD);
+  commandRequest(h, 'unread', 2);
+  failRead(h, 'unread');
+  await settled();
+  commandRequest(h, 'crossing', 3);
+  const clearing = h.wire.startThread({ cwd: 'C:/ws' });
+  reply(h, { thread: { id: 'cleared' } });
+  await clearing;
+  h.events.length = 0;
+  failRead(h, 'crossing');
+  const old = [THREAD, CHILD, 'unread', 'crossing'];
+  for (const [index, threadId] of old.entries()) commandRequest(h, threadId, 10 + index);
+  await settled();
+  for (const threadId of old) failRead(h, threadId);
+  await settled();
+  assert.deepEqual(h.events, []);
+  commandRequest(h, 'new-child', 20);
+  answerRead(h, 'new-child', 'cleared');
+  await settled();
+  assert.equal(kinds(h, 'ask').length, 1, 'a subagent of the new session still asks');
+});
+
+test('a subagent item on a shared child supplies no reply or activity, and its file approval names the file', async () => {
+  const h = await threadHarness(true);
+  const ids = { threadId: CHILD, turnId: 'child-turn' };
+  const item = { type: 'fileChange', id: 'edit', changes: [{ path: 'src/a.ts', kind: 'update', diff: '@@' }] };
+  say(h, 'item/started', { ...ids, item });
+  answerRead(h, CHILD, THREAD);
+  await settled();
+  say(h, 'item/agentMessage/delta', { ...ids, itemId: 'said', delta: 'Do' });
+  say(h, 'item/completed', { ...ids, item: { type: 'agentMessage', id: 'said', text: 'Done', phase: 'final_answer' } });
+  say(h, 'item/completed', { ...ids, item: { type: 'userMessage', id: 'u', content: [] } });
+  assert.deepEqual(kinds(h, 'activity', 'text', 'delta', 'foreignPrompt'), []);
+  say(h, 'item/fileChange/requestApproval', { ...ids, itemId: 'edit' }, 41);
+  const ask = kinds(h, 'ask').at(-1);
+  assert.ok(ask?.kind === 'ask' && ask.ask.kind === 'permission');
+  assert.deepEqual(ask.ask.input, { paths: ['src/a.ts'] });
+});
+
+test('a shared child shows the approvals of its subagents after their parents are read', async () => {
+  const h = await threadHarness(true);
+  commandRequest(h, 'nested', 5);
+  say(h, 'serverRequest/resolved', { threadId: 'nested', requestId: 5 });
+  commandRequest(h, 'nested', 6);
+  assert.deepEqual(h.events, []);
+  answerRead(h, 'nested', CHILD);
+  await settled();
+  answerRead(h, CHILD, THREAD);
+  await settled();
+  assert.deepEqual(
+    h.events.flatMap((event) =>
+      event.kind === 'ask' ? [['ask', event.ask.id]] : event.kind === 'askResolved' ? [['askResolved', event.id]] : [],
+    ),
+    [
+      ['ask', 'command#5'],
+      ['askResolved', 'command#5'],
+      ['ask', 'command#6'],
+    ],
+  );
+  commandRequest(h, CHILD, 7);
+  assert.equal(reads(h).length, 2);
+  assert.equal(h.wire.answer('command#6', { decision: 'allow' }), true);
+  assert.deepEqual(h.parsed().at(-1), { id: 6, result: { decision: 'accept' } });
+  turnEvent(h, 'turn/completed', CHILD, 'child-turn');
+  assert.deepEqual(kinds(h, 'turnEnd'), [], 'a subagent ending does not end this session');
+});
+
+test.each(['refused', 'unreadable', 'unanswered'])(
+  'a shared child shows only the approval of a thread whose read is %s',
+  async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const h = await threadHarness(true);
+      say(h, 'item/agentMessage/delta', { threadId: CHILD, itemId: 'm', delta: 'leak' });
+      commandRequest(h, CHILD, 8);
+      say(h, 'item/permissions/requestApproval', { threadId: CHILD }, 9);
+      const { id } = reads(h)[0];
+      if (failure === 'refused') h.wire.receive(JSON.stringify({ id, error: { code: 1, message: 'no' } }));
+      else if (failure === 'unreadable') h.wire.receive(JSON.stringify({ id, result: {} }));
+      else {
+        await vi.advanceTimersByTimeAsync(9_999);
+        assert.deepEqual(h.events, []);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      assert.deepEqual(
+        h.events.map((event) => event.kind),
+        ['ask'],
+      );
+      assert.equal(h.sent.length, 1);
+      say(h, 'serverRequest/resolved', { threadId: CHILD, requestId: 8 });
+      assert.equal(h.events.at(-1)?.kind, 'askResolved');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+// Catches one failed read that leaves another session's approvals open to an answer from Arc.
+test.each([
+  [null, 'another session'],
+  [THREAD, 'a subagent'],
+])('a request after a failed read reads the parent again and finds %s, %s', async (parent, _whose) => {
+  const h = await threadHarness(true);
+  commandRequest(h, CHILD, 8);
+  h.wire.receive(JSON.stringify({ id: reads(h)[0].id, error: { code: 1, message: 'no' } }));
+  await settled();
+  const marks = () =>
+    kinds(h, 'ask').map((event) => (event.kind === 'ask' ? [event.ask.id, event.ask.unconfirmed ?? false] : []));
+  assert.deepEqual(marks(), [['command#8', true]]);
+  commandRequest(h, CHILD, 9);
+  assert.equal(reads(h).length, 2);
+  h.wire.receive(JSON.stringify({ id: reads(h)[1].id, result: { thread: { id: CHILD, parentThreadId: parent } } }));
+  await settled();
+  assert.deepEqual(
+    marks().slice(1),
+    parent
+      ? [
+          ['command#8', false],
+          ['command#9', false],
+        ]
+      : [],
+  );
+  assert.deepEqual(
+    kinds(h, 'askResolved'),
+    parent ? [] : [{ kind: 'askResolved', id: 'command#8', outcome: 'cancelled' }],
+  );
+  assert.equal(h.wire.answer('command#8', { decision: 'allow' }), parent !== null);
+  assert.equal(h.sent.length, parent ? 3 : 2);
+});
+
+test('a child that Remote Control never connected sends no read and shows a subagent approval at once', async () => {
+  const h = await threadHarness(false);
+  for (const status of ['connecting', 'errored', 'disabled']) say(h, 'remoteControl/status/changed', { status });
+  commandRequest(h, CHILD, 5);
+  assert.equal(kinds(h, 'ask').length, 1);
+  turnEvent(h, 'turn/started', THREAD, 'goal');
+  say(h, 'item/completed', { threadId: THREAD, turnId: 'goal', item: { type: 'userMessage', id: 'u', content: [] } });
+  assert.deepEqual(kinds(h, 'foreignTurn', 'foreignPrompt'), []);
+  assert.equal(h.wire.hasOpenTurns(), false);
+  await h.wire.interrupt();
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.wire.admitsThread(undefined), true);
+});
+
+test('a request that another client answered closes, and a late answer never reaches a second request', async () => {
+  const h = await threadHarness(true);
+  commandRequest(h, THREAD, 1);
+  commandRequest(h, THREAD, 2);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 99 });
+  assert.deepEqual(kinds(h, 'askResolved'), []);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 1 });
+  assert.deepEqual(kinds(h, 'askResolved'), [{ kind: 'askResolved', id: 'command#1', outcome: 'unknown' }]);
+  assert.equal(h.wire.answer('command#1', { decision: 'allow' }), false);
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.wire.answer('command#2', { decision: 'deny', reason: '' }), true);
+  assert.deepEqual(h.parsed(), [{ id: 2, result: { decision: 'decline' } }]);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 2 });
+  assert.equal(kinds(h, 'askResolved').length, 2, 'its own answer resolves the ask once');
+});
+
+test('file changes update the open approval of an item and never bring back a closed one', async () => {
+  const h = await threadHarness(true);
+  const fileRequest = (id: number) =>
+    say(h, 'item/fileChange/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'edit' }, id);
+  const patch = (file: string) =>
+    say(h, 'item/fileChange/patchUpdated', {
+      threadId: THREAD,
+      turnId: TURN,
+      itemId: 'edit',
+      changes: [{ path: file, kind: 'update', diff: '@@' }],
+    });
+  fileRequest(1);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 1 });
+  h.events.length = 0;
+  patch('a.ts');
+  say(h, 'item/started', { threadId: THREAD, turnId: TURN, item: { type: 'fileChange', id: 'edit', changes: [] } });
+  assert.deepEqual(kinds(h, 'ask'), []);
+  fileRequest(2);
+  patch('b.ts');
+  const ask = kinds(h, 'ask').at(-1);
+  assert.ok(ask?.kind === 'ask' && ask.ask.kind === 'permission');
+  assert.deepEqual([ask.ask.id, ask.ask.toolUseId, ask.ask.input], ['edit#2', 'edit', { paths: ['b.ts'] }]);
+});
+
+test('a closed question leaves at once and takes its outcome from a new item or a turn change', async () => {
+  const h = await threadHarness(true);
+  for (const [method, outcome] of [
+    ['item/started', 'answered'],
+    ['turn/completed', 'unknown'],
+    ['turn/failed', 'unknown'],
+    ['turn/started', 'unknown'],
+  ]) {
+    h.events.length = 0;
+    h.wire.receive(USER_INPUT_REQUEST);
+    say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 4 });
+    assert.deepEqual(h.events.at(-1), { kind: 'askResolved', id: 'tool-9#4', settling: true });
+    // Codex reports the thread's idle status between the closed request and the turn's ending.
+    say(h, 'thread/status/changed', { threadId: THREAD, status: { type: 'idle' } });
+    say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 50 });
+    // These messages can also follow a question that the turn's ending withdrew.
+    for (const undecided of ['turn/plan/updated', 'turn/diff/updated', 'item/completed'])
+      say(h, undecided, { threadId: THREAD, turnId: TURN, item: { type: 'reasoning', id: 'before' } });
+    say(h, 'item/started', { threadId: THREAD, turnId: 'other-turn', item: { type: 'reasoning', id: 'other' } });
+    assert.equal(kinds(h, 'askResolved').length, 1);
+    say(h, method, { threadId: THREAD, turnId: TURN, turn: { id: TURN }, item: { type: 'reasoning', id: 'r' } });
+    assert.deepEqual(kinds(h, 'askResolved').at(-1), { kind: 'askResolved', id: 'tool-9#4', outcome }, method);
+  }
+  h.events.length = 0;
+  h.wire.receive(USER_INPUT_REQUEST);
+  turnEvent(h, 'turn/completed', THREAD, TURN);
+  say(h, 'serverRequest/resolved', { threadId: THREAD, requestId: 4 });
+  assert.deepEqual(kinds(h, 'askResolved').at(-1), { kind: 'askResolved', id: 'tool-9#4', outcome: 'unknown' });
+});
+
+test('a turn from another client keeps the session busy, refuses compaction and is the turn that Stop ends', async () => {
+  const h = await threadHarness(true);
+  turnEvent(h, 'turn/started', THREAD, 'phone-turn');
+  assert.deepEqual(kinds(h, 'foreignTurn'), [{ kind: 'foreignTurn', turnId: 'phone-turn' }]);
+  assert.equal(h.wire.hasOpenTurns(), true);
+  await assert.rejects(h.wire.compact(), /already has a turn running/);
+  const stopping = h.wire.interrupt();
+  assert.deepEqual(h.parsed().at(-1).params, { threadId: THREAD, turnId: 'phone-turn' });
+  reply(h, {});
+  await stopping;
+  turnEvent(h, 'turn/completed', THREAD, 'phone-turn');
+  assert.equal(h.wire.hasOpenTurns(), false);
+  assert.equal(kinds(h, 'turnEnd').length, 1);
+});
+
+test.each(['reply first', 'notification first'])('a turn of this client is not foreign with the %s', async (order) => {
+  const h = await threadHarness(true);
+  const prompting = h.wire.prompt('go');
+  await settled();
+  if (order === 'reply first') {
+    reply(h, { turn: { id: TURN } });
+    await prompting;
+  }
+  turnEvent(h, 'turn/started', THREAD, TURN);
+  if (order === 'notification first') reply(h, { turn: { id: TURN } });
+  await prompting;
+  const { clientUserMessageId } = h.parsed()[0].params;
+  const message = (clientId?: string) =>
+    say(h, 'item/completed', {
+      threadId: THREAD,
+      turnId: TURN,
+      item: { type: 'userMessage', id: 'u', clientId, content: [] },
+    });
+  message(clientUserMessageId);
+  const steering = h.wire.steer('more', new GuardedAttempt('uuid-steer'));
+  await settled();
+  const steer = h.parsed().at(-1);
+  assert.equal(steer.method, 'turn/steer');
+  assert.notEqual(steer.params.clientUserMessageId, clientUserMessageId);
+  reply(h, { turnId: TURN });
+  await steering;
+  message(steer.params.clientUserMessageId);
+  assert.deepEqual(kinds(h, 'foreignTurn', 'foreignPrompt'), []);
+  message('from-the-phone');
+  message();
+  assert.deepEqual(kinds(h, 'foreignTurn', 'foreignPrompt'), [
+    { kind: 'foreignPrompt', turnId: TURN },
+    { kind: 'foreignPrompt', turnId: TURN },
+  ]);
+});
+
+const compactionItem = (h: ReturnType<typeof harness>) =>
+  say(h, 'item/started', { threadId: THREAD, turnId: 'compact-turn', item: { type: 'contextCompaction', id: 'c' } });
+
+test.each(['reply first', 'notification first'])('a compaction of this client is not foreign, %s', async (order) => {
+  const h = await threadHarness(true);
+  const compacting = h.wire.compact();
+  if (order === 'reply first') {
+    reply(h, {});
+    await settled();
+  }
+  turnEvent(h, 'turn/started', THREAD, 'compact-turn');
+  compactionItem(h);
+  if (order === 'notification first') reply(h, {});
+  turnEvent(h, 'turn/completed', THREAD, 'compact-turn');
+  await compacting;
+  assert.deepEqual(kinds(h, 'foreignTurn'), []);
+});
+
+test('a phone turn during a compaction request is foreign and does not finish the compaction', async () => {
+  const h = await threadHarness(true);
+  let finished = false;
+  const compacting = h.wire.compact().then(() => (finished = true));
+  turnEvent(h, 'turn/started', THREAD, 'phone-turn');
+  say(h, 'item/completed', { threadId: THREAD, turnId: 'phone-turn', item: { type: 'userMessage', id: 'u' } });
+  assert.deepEqual(kinds(h, 'foreignTurn'), [{ kind: 'foreignTurn', turnId: 'phone-turn' }]);
+  const stopping = h.wire.interrupt();
+  assert.deepEqual(h.parsed().at(-1).params, { threadId: THREAD, turnId: 'phone-turn' });
+  reply(h, {});
+  await stopping;
+  h.wire.receive(JSON.stringify({ id: h.parsed()[0].id, result: {} }));
+  turnEvent(h, 'turn/completed', THREAD, 'phone-turn');
+  await settled();
+  assert.equal(finished, false);
+  turnEvent(h, 'turn/started', THREAD, 'compact-turn');
+  compactionItem(h);
+  turnEvent(h, 'turn/completed', THREAD, 'compact-turn');
+  await compacting;
+  assert.equal(kinds(h, 'foreignTurn').length, 1);
+});
+
+test.each(['accepted', 'refused'])('a turn from another client shows once a waiting prompt is %s', async (answer) => {
+  const h = await threadHarness(true);
+  const prompting = h.wire.prompt('go').catch(() => undefined);
+  await settled();
+  turnEvent(h, 'turn/started', THREAD, 'phone-turn');
+  await settled();
+  assert.deepEqual(kinds(h, 'foreignTurn'), []);
+  if (answer === 'accepted') reply(h, { turn: { id: TURN } });
+  else h.wire.receive(JSON.stringify({ id: h.parsed().at(-1).id, error: { code: 1, message: 'no' } }));
+  await prompting;
+  assert.deepEqual(kinds(h, 'foreignTurn'), [{ kind: 'foreignTurn', turnId: 'phone-turn' }]);
+});
+
+test('a shared child admits a token request from its session and its subagents only', async () => {
+  const h = await threadHarness(true);
+  assert.equal(h.wire.admitsThread(undefined), false);
+  assert.equal(await h.wire.admitsThread(THREAD), true);
+  const subagent = h.wire.admitsThread(CHILD);
+  answerRead(h, CHILD, THREAD);
+  assert.equal(await subagent, true);
+  const other = h.wire.admitsThread(PHONE);
+  answerRead(h, PHONE, null);
+  assert.equal(await other, false);
+});
+
+test('a token check refuses at one deadline, however many parents are left to read', async () => {
+  vi.useFakeTimers();
+  try {
+    const h = await threadHarness(true);
+    let admitted: boolean | null = null;
+    void Promise.resolve(h.wire.admitsThread('nested')).then((value) => (admitted = value));
+    await vi.advanceTimersByTimeAsync(3_000);
+    answerRead(h, 'nested', CHILD);
+    await vi.advanceTimersByTimeAsync(999);
+    assert.equal(admitted, null);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(admitted, false);
+    answerRead(h, CHILD, THREAD);
+    assert.equal(await h.wire.admitsThread('nested'), true);
+  } finally {
+    vi.useRealTimers();
   }
 });
