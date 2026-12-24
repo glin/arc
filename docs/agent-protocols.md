@@ -70,11 +70,21 @@ Start or resume establishes the thread. `turn/start` acceptance establishes prom
 
 Clear and `/new` start a thread with current settings. `/new` passes its optional same-line name to `thread/name/set`. The session event carries the predecessor ID for reset ownership. Another client's exclusive rollout writer requires continuation through a fork. Send subsequent input to the returned thread.
 
-File approvals name an item ID, without paths. Join the active `fileChange` item and republish an ask when details arrive later. Answer with the original server request ID. Live changes are arrays, while saved rollout changes are object maps.
+File approvals name an item ID, without paths. Join the active `fileChange` item and republish an ask when details arrive later. Two requests can name one item, so each ask ID contains the item ID and the server request ID. `toolUseId` holds the item ID alone. Answer with the original server request ID. Live changes are arrays, while saved rollout changes are object maps.
 
 [`codexwire.ts`](../extension/src/codexwire.ts) owns text, Activity, and reasoning-summary projection. [Asynchronous messages](question-recovery.md#codex-asynchronous-questions) follow separate answer rules.
 
 Images use `localImage`. Other files use `mention` with display name and staged path. Requests contain paths and metadata, never file bytes. Check the saved SHA-256 digest before delivery. Retain staged files until the turn ends.
+
+### A second client on a Codex child
+
+Every Codex app-server starts with `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1`, which keeps Codex Remote Control off whatever preference Codex saved. A child counts as shared from the first `remoteControl/status/changed` notification that reports `connected` until it closes. Arc sends a `clientUserMessageId` with every `turn/start` and `turn/steer` on every child. The other rules in this section apply only to a shared child.
+
+- `CodexWire` reads the parent of each other thread through `thread/read` without turns. A chain of parents that reaches the session's thread belongs to a subagent. Messages of an unread thread wait in order for the answer.
+- Every item, turn, and server request of another session's thread is ignored, and Arc answers none of its requests. After a failed read or 10 seconds without an answer, the thread's approvals and questions show and everything else from it is ignored. The thread's next server request reads the parent again. A shown request closes without an answer when that read finds another session. Until a read finds the session's own subagent, the ask is marked `unconfirmed`, and only the reader's choice on its card answers it. Sending a prompt or `/clear` sends it no answer. `mcpServer/startupStatus/updated` applies only without a thread ID, for the session's thread, or for a known subagent.
+- `serverRequest/resolved` closes the ask with that request ID. An approval closes with the outcome `unknown`. A question leaves the panel at once and shows no recovery card until its outcome is known or its process exits. A new item in the question's turn gives `answered`. A turn start in its thread or the ending of its own turn, before or after the closure, gives `unknown`, so [question recovery](question-recovery.md) can offer it again. Other messages decide nothing. `/clear` closes the old thread's requests without an answer. The old thread, and each subagent that Arc has already tried to identify, then belong to another session, even when a read fails.
+- A running turn that no prompt or compaction of Arc owns emits `foreignTurn` and keeps the session busy. The decision waits while an Arc prompt or compaction has no turn ID, unless a user message from another client shows whose turn it is during a compaction. A compaction without a trace ID takes a turn only when the turn shows a `contextCompaction` item. Stop interrupts that turn after Arc's own turns and compactions.
+- A user message of the session's thread without a `clientUserMessageId` that Arc sent emits `foreignPrompt`.
 
 ### Explicit Codex service tiers
 

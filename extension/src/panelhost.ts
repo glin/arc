@@ -4224,11 +4224,23 @@ export class PanelProvider implements vscode.Disposable {
 
   public readSessionRequest(
     request: import('./sessionrequests').SessionRequest,
-    sessionForToken?: (token: string) => { provider: SessionFile['agent']; sessionId: string } | null,
+    sessionForToken?: (token: string) => {
+      provider: SessionFile['agent'];
+      sessionId: string;
+      child: { admitsThread(threadId: string | undefined): boolean | Promise<boolean> };
+    } | null,
+    admitted = false,
   ): unknown {
     const caller =
       request.method === 'session-unread' && request.params.token && sessionForToken?.(request.params.token);
     if (request.method === 'session-unread' && !caller) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
+    // Sessions that share one Codex process share its launch token, so the requesting thread must be this session's.
+    const admission = caller && !admitted ? caller.child.admitsThread(request.params.threadId) : true;
+    if (admission !== true)
+      return Promise.resolve(admission).then((own) => {
+        if (!own) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
+        return this.readSessionRequest(request, sessionForToken, true);
+      });
     const scopeKey = (): string | null => this.readScopeKey();
     const before = scopeKey();
     if (before === null) throw new Error('The repository scope is still loading. Retry the command.');
@@ -12171,9 +12183,11 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Answer this session's blocking requests when `asksAnsweredBySend` permits it. The prompt that follows carries the reader's answer.
+  // A request that can come from another session waits for its card.
   private answerOpenAsks(session: string, meant: PressMeaning): void {
     const waiting = this.asks.filter(
-      (entry) => entry.session === session && !(entry.ask.kind === 'question' && entry.ask.recovery),
+      (entry) =>
+        entry.session === session && !entry.ask.unconfirmed && !(entry.ask.kind === 'question' && entry.ask.recovery),
     );
     for (const open of asksAnsweredBySend(meant, waiting)) {
       void this.onAnswerAsk?.(session, open.ask.id, ANSWERED_IN_PROMPT);

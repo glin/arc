@@ -12,7 +12,7 @@ Preserve source identity and original question indexes separately from transport
 
 A reader answer explicitly resumes a stopped session. Recovered Codex async answers use their original envelope in a new prompt. Other nonsecret questions use identified contextual answers without a fresh native request. Secret answers require fresh native requests and never enter saved answers or recovery prompts.
 
-Persist recovered attempts before provider input. Confirmed acceptance settles delivery. Unknown delivery blocks another submission. Completed live answers stay hidden in their capturing activation. Replacement exposes remaining unknown delivery. Exact source evidence reconciles captured identities, including another client's Codex answers. Claude shutdown interruptions leave captured questions unresolved. Clear and Codex `/new` durably close predecessor questions before resetting.
+Persist recovered attempts before provider input. Confirmed acceptance settles delivery. Unknown delivery blocks another submission. Completed live answers stay hidden in their capturing activation. Replacement exposes remaining unknown delivery. Exact source evidence reconciles captured identities, including another client's Codex answers. Claude shutdown interruptions leave captured questions unresolved. Clear and Codex `/new` durably close predecessor questions before resetting. A closed question stays closed when a later outcome is uncertain.
 
 ## Codex asynchronous questions
 

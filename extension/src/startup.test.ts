@@ -47585,6 +47585,7 @@ function selfCompaction(f: ReturnType<typeof agentMessageHost>) {
     native({ kind: 'submission', text: '/compact' });
   });
   const child: CompactChild = {
+    admitsThread: () => true,
     ...f.child,
     state: () => ({ ...f.child.state(), asks: [] }),
     compactionUnresolved: () => false,

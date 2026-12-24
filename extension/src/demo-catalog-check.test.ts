@@ -19,6 +19,7 @@ test('catalog check launches Codex in its own home, not the user Codex home', ()
     { PATH: '/bin', CODEX_HOME: '/personal', codex_home: '/personal-2' },
     { CODEX_HOME: '/launch' },
   );
+  assert.equal(env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1');
   assert.deepEqual(
     Object.keys(env).filter((key) => key.toUpperCase() === 'CODEX_HOME'),
     ['CODEX_HOME'],

@@ -1453,6 +1453,7 @@ test(
       const listed = JSON.parse(fs.readFileSync(registration, 'utf8'));
       assert.deepEqual(listed.capabilities, [
         'requesterProvider',
+        'requesterThread',
         'sessionQuery',
         'sessionQueryShorthandV1',
         'launchPolicy',

@@ -4530,7 +4530,7 @@ function sendState(state: ComposerState): { stopping: boolean; enabled: boolean;
 
 // Explain how Send answers pending requests. Stop and disabled Send provide no request-answer explanation.
 function sendOverAskLine(state: ComposerState): string {
-  const waiting = (state.asks ?? []).length;
+  const waiting = (state.asks ?? []).filter((ask) => !ask.unconfirmed).length;
   if (!waiting) {
     return '';
   }

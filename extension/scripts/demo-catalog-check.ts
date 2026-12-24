@@ -8,7 +8,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { claudeLaunch, codexLaunch, type Machine } from '../src/composerview.ts';
 import { ClaudeWire, spawnArgs, readModels as claudeModels } from '../src/claudewire.ts';
 import { childEnv } from '../src/agenthost.ts';
-import { CodexWire, appServerArgs, readModels as codexModels, type CodexDefaultsSnapshot } from '../src/codexwire.ts';
+import {
+  CODEX_REMOTE_CONTROL_OFF,
+  CodexWire,
+  appServerArgs,
+  readModels as codexModels,
+  type CodexDefaultsSnapshot,
+} from '../src/codexwire.ts';
 import type { DefaultContext } from '../src/view/model-picks.ts';
 import { DEMO_DEFAULTS, DEMO_MODELS, codexDefaultContext } from './demo-catalog.ts';
 import { DEMO_PINNED_SETUPS, DEMO_TURNS, NEXT_TURN_MODEL } from './readme-fixture.ts';
@@ -73,6 +79,7 @@ export function codexCheckLaunch(
   const env: Record<string, string | undefined> = {
     ...inherited,
     ...launchEnv,
+    ...CODEX_REMOTE_CONTROL_OFF,
   };
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'CODEX_HOME') delete env[key];
   env.CODEX_HOME = home;

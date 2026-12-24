@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readTailLines } from './apierrorresume';
 import { canonicalServiceTier, isServiceTier, type RequestedServiceTier, type ServiceTier } from './launchpolicy';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
@@ -99,6 +99,9 @@ export interface CodexSpawnOptions {
   approvalsReviewer?: ApprovalsReviewer;
   sandbox?: SandboxMode;
 }
+
+// Every Codex app-server starts with Remote Control off, whatever preference Codex saved. A later request can turn it on.
+export const CODEX_REMOTE_CONTROL_OFF = { CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' };
 
 // Arguments for the app-server subcommand.
 export function appServerArgs(): string[] {
@@ -232,6 +235,35 @@ const COMMAND_APPROVAL = 'item/commandExecution/requestApproval';
 const FILE_APPROVAL = 'item/fileChange/requestApproval';
 const USER_INPUT = 'item/tool/requestUserInput';
 const ANSWERABLE = new Set([COMMAND_APPROVAL, FILE_APPROVAL, USER_INPUT]);
+
+// Bounds the read of another thread's parent, because that thread's approval requests wait for it.
+const THREAD_READ_DEADLINE_MS = 10_000;
+
+// Bounds the whole thread check of one launch token request. The CLI waits five seconds for an unread reply.
+const THREAD_ADMISSION_DEADLINE_MS = 4_000;
+
+// One server request that waits for the reader. Two requests can name the same item, so the request id is its identity.
+interface OpenRequest {
+  requestId: number;
+  method: string;
+  params: Json;
+  itemId: string;
+  ask: Ask;
+  // Codex did not say whether the request's thread belongs to this session.
+  unconfirmed: boolean;
+  // The turn that made the request has ended.
+  turnEnded?: boolean;
+}
+
+// A server message that can belong to a thread other than this session's.
+interface ThreadMessage {
+  requestId: number | null;
+  method: string;
+  params: Json;
+}
+
+// How a thread relates to this session. `unreadable` covers a failed or unanswered read of one of its parents.
+type ThreadStanding = 'own' | 'subagent' | 'other' | 'unreadable' | { unread: string };
 
 function itemText(item: Json): string {
   const direct = str(item.text);
@@ -384,7 +416,24 @@ export class CodexWire {
   private readonly waiting = new Map<number, Waiting>();
   // Which server request each pending ask came in on. The answer goes back on that id, in
   // the server's own id space, which is separate from the ids this client hands out.
-  private readonly askIds = new Map<string, { requestId: number; method: string; ask: Ask }>();
+  private readonly askIds = new Map<string, OpenRequest>();
+  // True once Remote Control has connected this child. A second client can then drive its threads. It stays true until
+  // the child closes.
+  private shared = false;
+  // The parent each other thread named. Null means no parent, and false means the read failed. The thread's next
+  // server request reads a failed one again.
+  private readonly threadParents = new Map<string, string | null | false>();
+  private readonly parentReads = new Map<string, Promise<void>>();
+  // Messages of a thread whose standing is still being read, in arrival order.
+  private readonly heldMessages = new Map<string, ThreadMessage[]>();
+  // Questions the server closed. Their outcome waits for a new item of their turn, or for a turn change in their thread.
+  private closedQuestions: { id: string; threadId: string | null; turnId: string | null }[] = [];
+  // Ids of the user messages this client sent.
+  private readonly sentMessages = new Set<string>();
+  // Turns that a prompt or a compaction of this client owned.
+  private readonly ownTurns = new Set<string>();
+  // Running turns whose owner is not decided yet.
+  private readonly undecidedTurns = new Set<string>();
   // An async question ask is built from a notification, not a server request, so it never
   // gets an `askIds` entry. No request waits for its answer, so the answer goes into the
   // thread as new input.
@@ -393,7 +442,6 @@ export class CodexWire {
     string,
     { type: string; phase: string; delivery: string; questions: Json[] | null; item: Json }
   >();
-  private readonly approvalRequests = new Map<string, { method: string; params: Json }>();
   private readonly activityText = new Map<string, string>();
   private nextId = 0;
   private closed = false;
@@ -502,7 +550,8 @@ export class CodexWire {
       this.pendingPrompts.size > 0 ||
       this.turns.length > 0 ||
       this.compaction !== null ||
-      this.runningCompactionTurns.size > 0
+      this.runningCompactionTurns.size > 0 ||
+      (this.shared && this.runningRootTurns.size > 0)
     );
   }
 
@@ -538,7 +587,8 @@ export class CodexWire {
     if (!this.seenTurns.has(turnId)) this.seenTurns.set(turnId, this.seenTurns.size + 1);
   }
 
-  // An item of another thread, such as a subagent's, supplies no reply or activity of this thread.
+  // An item of another thread supplies no reply or activity of this thread. On a shared child, `admit` has already
+  // dropped the messages of other sessions, so the other thread is a subagent's.
   private otherThread(params: Json): boolean {
     const threadId = str(params.threadId);
     return Boolean(this.thread && threadId && threadId !== this.thread);
@@ -1315,6 +1365,7 @@ export class CodexWire {
       'turn/start',
       {
         threadId,
+        clientUserMessageId: this.newMessageId(),
         input: content,
         ...(this.approval
           ? {
@@ -1361,6 +1412,8 @@ export class CodexWire {
         this.effectiveModelRequestId = requestId;
       }
       active.id = turnId;
+      this.ownTurns.add(turnId);
+      this.decideTurns();
       const ending = active.endingsBeforeStart.get(turnId);
       active.endingsBeforeStart.clear();
       if (ending) {
@@ -1384,6 +1437,7 @@ export class CodexWire {
       return await start;
     } catch (error) {
       this.forgetTurn(active);
+      this.decideTurns();
       // The guarded rejection allowlist is empty. No error response proves this input had no effect.
       guard?.settle({ outcome: 'unknown', nativeTurnId: null, reason: (error as Error).message });
       throw error;
@@ -1416,6 +1470,7 @@ export class CodexWire {
         {
           threadId: this.thread,
           expectedTurnId: turnId,
+          clientUserMessageId: this.newMessageId(),
           input: [{ type: 'text', text }],
         },
         () => {
@@ -1472,19 +1527,21 @@ export class CodexWire {
       return;
     }
     const pending = this.compaction;
-    if (!pending) {
-      return;
+    // A compaction without a turn waits behind a turn that another client started, so Stop ends that turn first.
+    const blocked =
+      pending?.turnId === null &&
+      [...this.runningRootTurns].some((turnId) => !this.ownTurns.has(turnId) && !this.undecidedTurns.has(turnId));
+    if (pending && !(this.shared && blocked)) {
+      const turnId = pending.turnId ?? (await pending.started.catch(() => null));
+      if (turnId !== null) {
+        if (this.compaction !== pending || pending.turnId !== turnId) return;
+        await this.request('turn/interrupt', { threadId: pending.threadId, turnId });
+        return;
+      }
     }
-    let turnId: string;
-    try {
-      turnId = pending.turnId ?? (await pending.started);
-    } catch {
-      return;
-    }
-    if (this.compaction !== pending || pending.turnId !== turnId) {
-      return;
-    }
-    await this.request('turn/interrupt', { threadId: pending.threadId, turnId });
+    // A turn that another client started has no entry among this client's own turns.
+    const running = this.shared ? this.runningRootTurns.values().next().value : undefined;
+    if (running) await this.request('turn/interrupt', { threadId: this.thread, turnId: running });
   }
 
   cancelCompaction(reader: ReaderCompaction): void {
@@ -1684,7 +1741,6 @@ export class CodexWire {
       return false;
     }
     this.askIds.delete(id);
-    this.approvalRequests.delete(id);
     try {
       if (pending.method === USER_INPUT) {
         // User-input requests take an answer map. Denial returns an empty map.
@@ -1736,7 +1792,7 @@ export class CodexWire {
 
     // Both an id and a method: a request the server is waiting on us to answer.
     if (id !== null && method) {
-      this.serverRequest(id, method, obj(message.params) ?? {});
+      this.admit({ requestId: id, method, params: obj(message.params) ?? {} });
       return;
     }
     if (id !== null) {
@@ -1744,7 +1800,249 @@ export class CodexWire {
       return;
     }
     if (method) {
-      this.notification(method, obj(message.params) ?? {});
+      this.admit({ requestId: null, method, params: obj(message.params) ?? {} });
+    }
+  }
+
+  // Keeps messages of other sessions' threads out of this session on a shared child. No other child can hold such a
+  // thread, so it sends no read and handles each message at once.
+  private admit(message: ThreadMessage): void {
+    const threadId = str(message.params.threadId);
+    if (this.shared && threadId && message.method === 'mcpServer/startupStatus/updated') {
+      // The status names a server only, so another session's server of the same name would replace this session's.
+      const standing = this.standing(threadId);
+      if (standing === 'own' || standing === 'subagent') this.deliver(message);
+      return;
+    }
+    if (
+      !this.shared ||
+      !threadId ||
+      (message.requestId === null && !/^(item|turn|serverRequest)\//.test(message.method))
+    ) {
+      this.deliver(message);
+      return;
+    }
+    const held = this.heldMessages.get(threadId);
+    if (held) {
+      held.push(message);
+      return;
+    }
+    if (message.requestId !== null) this.forgetFailedRead(threadId);
+    const standing = this.standing(threadId);
+    if (typeof standing === 'string') {
+      this.deliverFrom(message, standing);
+      return;
+    }
+    this.heldMessages.set(threadId, [message]);
+    void this.releaseHeld(threadId);
+  }
+
+  private async releaseHeld(threadId: string): Promise<void> {
+    const standing = await this.settledStanding(threadId);
+    const held = this.heldMessages.get(threadId) ?? [];
+    this.heldMessages.delete(threadId);
+    if (this.closed) return;
+    for (const message of held) this.deliverFrom(message, standing);
+  }
+
+  private deliverFrom(message: ThreadMessage, standing: Exclude<ThreadStanding, object>): void {
+    if (standing === 'other') return;
+    if (standing === 'unreadable') {
+      // The thread can be a subagent's, so its approval requests and questions still show and close.
+      if (message.requestId === null) this.settleClosedQuestions(message);
+      if (message.requestId === null ? message.method !== 'serverRequest/resolved' : !ANSWERABLE.has(message.method))
+        return;
+    }
+    this.deliver(message, standing === 'unreadable');
+  }
+
+  private deliver({ requestId, method, params }: ThreadMessage, unconfirmed = false): void {
+    if (requestId !== null) {
+      this.serverRequest(requestId, method, params, unconfirmed);
+      return;
+    }
+    this.settleClosedQuestions({ requestId, method, params });
+    this.notification(method, params);
+  }
+
+  // Follows known parents from a thread. A chain that reaches this session's thread belongs to a subagent. The result
+  // is never saved, because a cleared session changes this thread.
+  private standing(threadId: string): ThreadStanding {
+    if (threadId === this.thread) return 'own';
+    const seen = new Set<string>();
+    for (let at = threadId; !seen.has(at);) {
+      seen.add(at);
+      const parent = this.threadParents.get(at);
+      if (parent === undefined) return { unread: at };
+      if (parent === false) return 'unreadable';
+      if (parent === null) return 'other';
+      if (parent === this.thread) return 'subagent';
+      at = parent;
+    }
+    return 'other';
+  }
+
+  // Lets the next check of a thread read a parent again whose read failed.
+  private forgetFailedRead(threadId: string): void {
+    const seen = new Set<string>();
+    for (let at: string | null | undefined | false = threadId; at && !seen.has(at);) {
+      seen.add(at);
+      const parent = this.threadParents.get(at);
+      if (parent === false) this.threadParents.delete(at);
+      at = parent;
+    }
+  }
+
+  private async settledStanding(threadId: string): Promise<Exclude<ThreadStanding, object>> {
+    for (;;) {
+      const standing = this.standing(threadId);
+      if (typeof standing === 'string') return standing;
+      await this.readParent(standing.unread);
+    }
+  }
+
+  private readParent(threadId: string): Promise<void> {
+    const reading = this.parentReads.get(threadId);
+    if (reading) return reading;
+    const read = this.request(
+      'thread/read',
+      { threadId, includeTurns: false },
+      undefined,
+      undefined,
+      THREAD_READ_DEADLINE_MS,
+    )
+      .then(
+        (result) => {
+          const thread = obj(result.thread);
+          this.learnParent(threadId, thread ? str(thread.parentThreadId) : false);
+          // A request shown after a failed read leaves without an answer once its thread is another session's.
+          this.closeRequests((thread) => this.standing(thread) === 'other', 'cancelled');
+          this.confirmRequests();
+        },
+        () => this.learnParent(threadId, false),
+      )
+      .finally(() => this.parentReads.delete(threadId));
+    this.parentReads.set(threadId, read);
+    return read;
+  }
+
+  // A thread change can classify a thread while its read is open. That classification stays.
+  private learnParent(threadId: string, parent: string | null | false): void {
+    if (!this.threadParents.has(threadId)) this.threadParents.set(threadId, parent);
+  }
+
+  // Makes the old thread, and each thread whose parent read is open or failed, another session's. The new thread has no
+  // subagent yet, so none of them can be its own. Subagents with a known parent follow the old thread.
+  private leaveThread(previous: string): void {
+    for (const [threadId, parent] of this.threadParents) if (parent === false) this.threadParents.set(threadId, null);
+    for (const threadId of this.parentReads.keys()) this.threadParents.set(threadId, null);
+    this.threadParents.set(previous, null);
+  }
+
+  // Republishes each request shown after a failed read once its thread is known to be a subagent's.
+  private confirmRequests(): void {
+    for (const [id, open] of this.askIds) {
+      const threadId = str(open.params.threadId);
+      if (!open.unconfirmed || !threadId || this.standing(threadId) !== 'subagent') continue;
+      open.unconfirmed = false;
+      open.ask = this.requestAsk(id, open);
+      this.emit({ kind: 'ask', ask: open.ask });
+    }
+  }
+
+  // Whether a request that carries this child's launch token comes from this session. Codex passes the token to every
+  // session on the child, so a shared child needs the requesting thread.
+  admitsThread(threadId: string | undefined): boolean | Promise<boolean> {
+    if (!this.shared) return true;
+    if (!threadId) return false;
+    this.forgetFailedRead(threadId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), THREAD_ADMISSION_DEADLINE_MS);
+      timer.unref?.();
+    });
+    const admitted = this.settledStanding(threadId).then((standing) => standing === 'own' || standing === 'subagent');
+    return Promise.race([admitted, late]).finally(() => clearTimeout(timer));
+  }
+
+  // Closes the open requests and closed questions of the threads that match, and sends no answer.
+  private closeRequests(matches: (threadId: string) => boolean, closedOutcome: 'cancelled' | 'unknown'): void {
+    for (const [id, open] of [...this.askIds]) {
+      const threadId = str(open.params.threadId);
+      if (!threadId || !matches(threadId)) continue;
+      this.askIds.delete(id);
+      this.emit({ kind: 'askResolved', id, outcome: 'cancelled' });
+    }
+    const settled = this.closedQuestions.filter(({ threadId }) => threadId !== null && matches(threadId));
+    this.closedQuestions = this.closedQuestions.filter((question) => !settled.includes(question));
+    for (const { id } of settled) this.emit({ kind: 'askResolved', id, outcome: closedOutcome });
+  }
+
+  private share(): void {
+    if (this.shared) return;
+    this.shared = true;
+    for (const turnId of this.runningRootTurns) this.undecidedTurns.add(turnId);
+    this.decideTurns();
+  }
+
+  // Reports each running turn that no prompt or compaction of this client owns. The decision waits while one of them
+  // has no turn id yet.
+  private decideTurns(): void {
+    if (
+      this.turns.some((turn) => turn.id === null) ||
+      this.compaction?.turnId === null ||
+      this.unanswered.some((receipt) => receipt.turnId === null)
+    )
+      return;
+    for (const turnId of [...this.undecidedTurns]) {
+      this.undecidedTurns.delete(turnId);
+      if (!this.ownTurns.has(turnId)) this.emit({ kind: 'foreignTurn', turnId });
+    }
+  }
+
+  private newMessageId(): string {
+    const id = randomUUID();
+    this.sentMessages.add(id);
+    return id;
+  }
+
+  // The server closes a request for an answer and also when its turn ends or withdraws it. The closure can arrive before
+  // or after the turn's ending. Only a new item in the question's turn shows that the turn went on with an answer.
+  // An ending can arrive after a newer turn started, so it counts only for requests of its own turn.
+  private settleClosedQuestions({ method, params }: ThreadMessage): void {
+    const started = method === 'turn/started';
+    const turnChanged = started || method === 'turn/completed' || method === 'turn/failed';
+    if (!turnChanged && method !== 'item/started') return;
+    const threadId = str(params.threadId);
+    const turnId = str(obj(params.turn)?.id) ?? str(params.turnId);
+    const concerns = (thread: string | null, turn: string | null): boolean =>
+      thread === threadId && (started || (turnId !== null && turn === turnId));
+    if (turnChanged)
+      for (const open of this.askIds.values())
+        if (concerns(str(open.params.threadId), str(open.params.turnId))) open.turnEnded = true;
+    const settled = this.closedQuestions.filter((question) => concerns(question.threadId, question.turnId));
+    if (!settled.length) return;
+    this.closedQuestions = this.closedQuestions.filter((question) => !settled.includes(question));
+    for (const { id } of settled) this.emit({ kind: 'askResolved', id, outcome: turnChanged ? 'unknown' : 'answered' });
+  }
+
+  // An answer sent from here already removed its entry, so its own notice finds none.
+  private requestResolved(params: Json): void {
+    const requestId = num(params.requestId);
+    for (const [id, open] of this.askIds) {
+      if (open.requestId !== requestId) continue;
+      this.askIds.delete(id);
+      if (open.ask.kind === 'question') {
+        this.emit({ kind: 'askResolved', id, settling: true });
+        if (open.turnEnded) this.emit({ kind: 'askResolved', id, outcome: 'unknown' });
+        else
+          this.closedQuestions.push({
+            id,
+            threadId: str(open.params.threadId),
+            turnId: str(open.params.turnId),
+          });
+      } else this.emit({ kind: 'askResolved', id, outcome: 'unknown' });
+      return;
     }
   }
 
@@ -1772,7 +2070,9 @@ export class CodexWire {
     this.waiting.clear();
     this.askIds.clear();
     this.asyncAsks.clear();
-    this.approvalRequests.clear();
+    this.heldMessages.clear();
+    this.closedQuestions = [];
+    this.undecidedTurns.clear();
   }
 
   private adoptThread(result: Json): string {
@@ -1790,6 +2090,9 @@ export class CodexWire {
         ? { approvalPolicy, approvalsReviewer, sandbox: sandboxType }
         : null;
     const previous = this.thread;
+    // The old thread is another session's from here. Its requests close under the old session, before the thread changes.
+    if (this.shared && previous !== id) this.closeRequests((threadId) => threadId !== id, 'unknown');
+    if (previous && previous !== id) this.leaveThread(previous);
     this.thread = id;
     this.rolloutPath = str(thread?.path) ?? (previous === id ? this.rolloutPath : null);
     // The wire ignores another thread's turns, so that thread's receipts can never end.
@@ -1798,6 +2101,7 @@ export class CodexWire {
       this.lostCompactionIdentity = false;
       this.ambiguousCompaction = false;
       this.runningRootTurns.clear();
+      this.undecidedTurns.clear();
       this.runningCompactionTurns.clear();
       this.activeCompactionItems.clear();
     }
@@ -1818,22 +2122,37 @@ export class CodexWire {
     return id;
   }
 
-  private serverRequest(requestId: number, method: string, params: Json): void {
+  private serverRequest(requestId: number, method: string, params: Json, unconfirmed: boolean): void {
     if (!ANSWERABLE.has(method)) {
       // Refuse unsupported requests so they cannot stall the turn or receive an invalid answer.
       this.write({ id: requestId, error: { code: -32601, message: `the panel cannot answer ${method}` } });
       return;
     }
     const itemId = str(params.itemId) ?? `codex-${requestId}`;
-    const ask = method === USER_INPUT ? this.userInputAsk(itemId, params) : this.approvalAsk(itemId, method, params);
-    this.askIds.set(itemId, { requestId, method, ask });
-    if (method === FILE_APPROVAL) {
-      this.approvalRequests.set(itemId, { method, params });
-    }
+    const id = `${itemId}#${requestId}`;
+    const ask = this.requestAsk(id, { method, params, itemId, unconfirmed });
+    this.askIds.set(id, { requestId, method, params, itemId, ask, unconfirmed });
     this.emit({ kind: 'ask', ask });
   }
 
-  private approvalAsk(itemId: string, method: string, params: Json): Ask {
+  private requestAsk(
+    id: string,
+    { method, params, itemId, unconfirmed }: Pick<OpenRequest, 'method' | 'params' | 'itemId' | 'unconfirmed'>,
+  ): Ask {
+    const ask = method === USER_INPUT ? this.userInputAsk(id, params) : this.approvalAsk(id, itemId, method, params);
+    return unconfirmed ? { ...ask, unconfirmed } : ask;
+  }
+
+  // Rebuilds each open file approval of an item whose changes arrived after its request.
+  private refreshFileApprovals(itemId: string): void {
+    for (const [id, open] of this.askIds) {
+      if (open.itemId !== itemId || open.method !== FILE_APPROVAL) continue;
+      open.ask = this.requestAsk(id, open);
+      this.emit({ kind: 'ask', ask: open.ask });
+    }
+  }
+
+  private approvalAsk(id: string, itemId: string, method: string, params: Json): Ask {
     const command = str(params.command);
     const isFile = method === FILE_APPROVAL;
     const active = this.activeItems.get(itemId)?.item ?? null;
@@ -1842,7 +2161,7 @@ export class CodexWire {
     const grantRoot = str(params.grantRoot) ?? str(params.grant_root);
     return {
       kind: 'permission',
-      id: itemId,
+      id,
       toolName: isFile ? 'Edit' : 'Bash',
       displayName: isFile ? 'File change' : 'Shell',
       description: str(params.reason) ?? '',
@@ -1861,7 +2180,7 @@ export class CodexWire {
 
   // Converts synchronous questions to the shared question ask with answers keyed by question id.
   // The card always offers written input, so isOther does not change its choices.
-  private userInputAsk(itemId: string, params: Json): Ask {
+  private userInputAsk(askId: string, params: Json): Ask {
     const questions: Question[] = [];
     for (const entry of arr(params.questions)) {
       const q = obj(entry);
@@ -1890,7 +2209,7 @@ export class CodexWire {
         secret: q?.isSecret === true,
       });
     }
-    return { kind: 'question', id: itemId, questions, input: params, toolUseId: str(params.itemId) ?? '' };
+    return { kind: 'question', id: askId, questions, input: params, toolUseId: str(params.itemId) ?? '' };
   }
 
   // Async questions have titles and plain option labels, without individual ids or descriptions.
@@ -1925,6 +2244,12 @@ export class CodexWire {
     return this.asyncAsks.has(id);
   }
 
+  // Whether the turn that made a request still runs. On a shared child, an older turn can end after a newer one started.
+  requestTurnRuns(id: string): boolean {
+    const turnId = str(this.askIds.get(id)?.params.turnId);
+    return this.shared && turnId !== null && this.runningRootTurns.has(turnId);
+  }
+
   // Steers an answer into its running turn.
   // After the turn ends or the server refuses steering, send the same text as a prompt to the originating thread.
   // An unanswered request is never retried because its answer can already have arrived.
@@ -1957,6 +2282,7 @@ export class CodexWire {
               threadId: asked.threadId,
               input: [{ type: 'text', text }],
               expectedTurnId: asked.turnId,
+              clientUserMessageId: this.newMessageId(),
             },
             beforeWrite,
             writeAttempted,
@@ -2071,10 +2397,12 @@ export class CodexWire {
         if (turnId) {
           this.seeTurn(turnId);
           this.runningRootTurns.add(turnId);
+          if (this.shared) this.undecidedTurns.add(turnId);
         }
         this.bindReaderCompaction();
         this.retryReaderCompactionTrace();
         this.startCompactionTurn(params);
+        this.decideTurns();
         return;
       }
       case 'item/started':
@@ -2083,7 +2411,15 @@ export class CodexWire {
         return;
       case 'item/completed':
         this.nativeItem(params, true);
+        this.noteForeignPrompt(params);
         this.itemCompleted(obj(params.item), params);
+        return;
+      case 'serverRequest/resolved':
+        // An unshared child has no second client to answer a request, and its open requests keep their handling.
+        if (this.shared) this.requestResolved(params);
+        return;
+      case 'remoteControl/status/changed':
+        if (str(params.status) === 'connected') this.share();
         return;
       case 'item/fileChange/patchUpdated': {
         const id = str(params.itemId);
@@ -2109,10 +2445,7 @@ export class CodexWire {
         if (activity) {
           this.emit({ kind: 'activity', activity });
         }
-        const approval = this.approvalRequests.get(id);
-        if (approval) {
-          this.emit({ kind: 'ask', ask: this.approvalAsk(id, approval.method, approval.params) });
-        }
+        this.refreshFileApprovals(id);
         return;
       }
       // Streams agent-message text from delta. item/completed supplies the complete message.
@@ -2222,6 +2555,18 @@ export class CodexWire {
     }
   }
 
+  private noteForeignPrompt(params: Json): void {
+    const item = obj(params.item);
+    if (!this.shared || this.otherThread(params) || item?.type !== 'userMessage') return;
+    const clientId = str(item.clientId);
+    if (clientId && this.sentMessages.has(clientId)) return;
+    const turnId = str(params.turnId);
+    // A compaction turn holds no user message, so this turn is not the one that a waiting compaction expects.
+    if (turnId && this.turns.every((turn) => turn.id !== null) && this.undecidedTurns.delete(turnId))
+      this.emit({ kind: 'foreignTurn', turnId });
+    this.emit({ kind: 'foreignPrompt', turnId });
+  }
+
   private pendingCompaction(threadId: string): PendingCompaction {
     let resolveStarted!: (turnId: string) => void;
     let rejectStarted!: (error: Error) => void;
@@ -2291,6 +2636,10 @@ export class CodexWire {
         else this.activeCompactionItems.delete(turnId);
       }
       this.bindReaderCompaction(completed ? turnId : null);
+      if (this.shared && this.undecidedTurns.has(turnId)) {
+        this.startCompactionTurn(params, true);
+        this.decideTurns();
+      }
       if (completed && this.compaction?.turnId === turnId && this.compaction.threadId === sessionId) {
         this.compaction.replacementInstalled = true;
         this.compaction.reader?.ending();
@@ -2330,6 +2679,7 @@ export class CodexWire {
     if (!turnId) return;
     this.seeTurn(turnId);
     this.runningRootTurns.delete(turnId);
+    this.undecidedTurns.delete(turnId);
     this.runningCompactionTurns.delete(turnId);
     this.activeCompactionItems.delete(turnId);
 
@@ -2337,19 +2687,23 @@ export class CodexWire {
     if (!this.compaction && !this.unanswered.length && !this.runningRootTurns.size) this.ambiguousCompaction = false;
   }
 
-  private startCompactionTurn(params: Json): void {
+  // On a shared child, another client can start a turn while a compaction waits for its own. The compaction then takes
+  // a turn only once the turn shows a `contextCompaction` item.
+  private startCompactionTurn(params: Json, compacting = !this.shared): void {
     const pending = this.compaction;
     const turnId = str(obj(params.turn)?.id) ?? str(params.turnId);
     if (!turnId || str(params.threadId) !== this.thread || this.compactionTurn(turnId) !== null) return;
     const unbound = this.unanswered.filter((receipt) => receipt.turnId === null);
     const candidates = unbound.length + (pending && pending.turnId === null ? 1 : 0);
-    if (candidates > 1 || (candidates > 0 && this.runningRootTurns.size > 1)) this.ambiguousCompaction = true;
-    if (this.lostCompactionIdentity || this.ambiguousCompaction || this.turns.length > 0) return;
+    if (candidates > 1 || (candidates > 0 && !this.shared && this.runningRootTurns.size > 1))
+      this.ambiguousCompaction = true;
+    if (this.lostCompactionIdentity || this.ambiguousCompaction || this.turns.length > 0 || !compacting) return;
     const late = unbound[0];
     if (late && !late.traceId && candidates === 1) {
       const turnId = str(obj(params.turn)?.id) ?? str(params.turnId);
       if (str(params.threadId) !== late.threadId || !turnId) return;
       late.turnId = turnId;
+      this.ownTurns.add(turnId);
       this.runningCompactionTurns.add(turnId);
       this.emit({
         kind: 'native',
@@ -2373,6 +2727,7 @@ export class CodexWire {
       return;
     }
     pending.turnId = turnId;
+    this.ownTurns.add(turnId);
     this.runningCompactionTurns.add(turnId);
     if (threadId === pending.threadId)
       this.emit({
@@ -2419,6 +2774,7 @@ export class CodexWire {
       const owner = trace === active ? pending : late.find((receipt) => receipt.traceId === trace);
       if (!owner || owner.threadId !== this.thread || owner.turnId !== null) continue;
       owner.turnId = turnId;
+      this.ownTurns.add(turnId);
       if (pending && owner === pending) {
         clearTimeout(pending.traceRetry);
         pending.replacementInstalled =
@@ -2442,6 +2798,7 @@ export class CodexWire {
       if (pending && owner === pending && turnId !== ending && pending.reader?.signal.aborted)
         this.interruptCompaction(pending);
     }
+    this.decideTurns();
   }
 
   private retryReaderCompactionTrace(): void {
@@ -2517,6 +2874,7 @@ export class CodexWire {
     if (!this.unanswered.length && !this.compaction && !this.runningRootTurns.size) this.ambiguousCompaction = false;
     pending.rejectStarted(error);
     pending.rejectFinished(error);
+    this.decideTurns();
   }
 
   private finishTurn(params: Json, outcome: TurnOutcome): boolean {
@@ -2540,7 +2898,8 @@ export class CodexWire {
       const recorded = active.endingsBeforeStart.get(turnId);
       active.endingsBeforeStart.set(turnId, { outcome, emitted: recorded?.emitted ?? false });
     }
-    return this.turns.length === 0;
+    // On a shared child, a subagent's ending leaves this session's turn and its open asks alone.
+    return this.turns.length === 0 && (!this.shared || !this.otherThread(params));
   }
 
   private markEndingEmitted(threadId: string, turnId: string): void {
@@ -2582,10 +2941,7 @@ export class CodexWire {
       questions: Array.isArray(item.questions) ? (item.questions as Json[]) : null,
       item,
     });
-    const approval = this.approvalRequests.get(id);
-    if (approval) {
-      this.emit({ kind: 'ask', ask: this.approvalAsk(id, approval.method, approval.params) });
-    }
+    this.refreshFileApprovals(id);
     if (this.otherThread(params)) return;
     if (type === 'reasoning') {
       this.emit({
@@ -2757,6 +3113,7 @@ export class CodexWire {
       if (receipt && failure) {
         // A refusal cannot remove a turn the server already reported as running.
         if (receipt.turnId === null) this.unanswered = this.unanswered.filter((entry) => entry !== receipt);
+        this.decideTurns();
         if (!this.unanswered.length && !this.compaction && !this.runningRootTurns.size)
           this.ambiguousCompaction = false;
         this.emit({

@@ -48,6 +48,7 @@ import {
   ApprovalsReviewer,
   ClientInfo,
   SandboxMode,
+  CODEX_REMOTE_CONTROL_OFF,
   appServerArgs,
   readRateLimits,
   readModels as readCodexModels,
@@ -468,6 +469,10 @@ export interface Driver {
   // waiting on when the turn ends. A Codex async question holds none, and the reader can
   // answer it later.
   outlivesTurn?(id: string): boolean;
+  // Whether the turn that made a request still runs after another turn of the session ended.
+  requestTurnRuns?(id: string): boolean;
+  // Whether a request with this child's launch token comes from the child's own session. An absent method admits it.
+  admitsThread?(threadId: string | undefined): boolean | Promise<boolean>;
   // Requested spend and context reads. Claude exposes these controls. Codex reports these figures through notifications.
   usage?(): Promise<{ usage: unknown; context: unknown }>;
   // Normalized account usage. Both providers answer without a session or model request.
@@ -868,6 +873,10 @@ function codexSessionRelease(launch: Launch, cwd: string): SessionSkillRelease |
   return release;
 }
 
+function codexEnvironment(launch: Launch): Launch['env'] {
+  return { ...launch.env, ...CODEX_REMOTE_CONTROL_OFF };
+}
+
 // Starts one Codex app-server child per session through the resolved launch executable and arguments.
 // Per-session children keep thread ownership in the host's session map.
 export function codexPlan(
@@ -899,7 +908,7 @@ export function codexPlan(
     ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
-    env: launch.env,
+    env: codexEnvironment(launch),
     driver(send, emit) {
       const usage = codexUsage({
         send,
@@ -957,6 +966,8 @@ export function codexPlan(
         hasOpenTurns: () => wire.hasOpenTurns(),
         compactionUnresolved: () => wire.compactionUnresolved(),
         outlivesTurn: (id) => wire.outlivesTurn(id),
+        requestTurnRuns: (id) => wire.requestTurnRuns(id),
+        admitsThread: (threadId) => wire.admitsThread(threadId),
         usageSupported: usage.usageSupported,
         openingUsageKey: usage.openingUsageKey,
         discoveredUsageKey: usage.discoveredUsageKey,
@@ -1015,7 +1026,7 @@ export async function checkCodexServiceTier(
     ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
-    env: launch.env,
+    env: codexEnvironment(launch),
     inheritedEnvironment: environment,
     driver(send, emit) {
       const wire = new CodexWire({ send, emit, cwd: options.cwd, clientInfo: options.clientInfo });
@@ -1074,7 +1085,7 @@ export function codexIdlePlan(
     ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
-    env: launch.env,
+    env: codexEnvironment(launch),
     driver(send, emit) {
       const usage = codexUsage({
         send,
@@ -1140,7 +1151,7 @@ export function codexRenamePlan(
     ...(launch.cliFile ? { cliFile: launch.cliFile } : {}),
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
-    env: launch.env,
+    env: codexEnvironment(launch),
     driver(send, emit) {
       const wire = new CodexWire({ send, emit, clientInfo: options.clientInfo, cwd: options.cwd });
       return {
@@ -2176,6 +2187,10 @@ export class AgentSession {
     }
   }
 
+  admitsThread(threadId: string | undefined): boolean | Promise<boolean> {
+    return this.driver.admitsThread?.(threadId) ?? true;
+  }
+
   answer(id: string, answer: AskAnswer): boolean {
     if (this.policy && this.asks.get(id)?.kind === 'permission' && answer.decision === 'allow') return false;
     // Before the ask leaves, so the session never reads idle while the answer is sent.
@@ -2879,6 +2894,9 @@ export class AgentSession {
     if (event.kind === 'askResolved') {
       this.asks.delete(event.id);
     }
+    if (event.kind === 'foreignTurn' && this.driver.hasOpenTurns) {
+      this.busy = this.driver.hasOpenTurns();
+    }
     // A late answer settles through `askResolved` after sending, or through a repeated ask after failure.
     // The wire starts its new prompt and supplies the open-turn state.
     if (
@@ -2953,7 +2971,12 @@ export class AgentSession {
       // Remove asks whose driver no longer waits for an answer after the turn ends.
       // Keep asks that the driver identifies as outliving their turn.
       for (const id of [...this.asks.keys()]) {
-        if (!event.localCommand && !inputOnly && !this.driver.outlivesTurn?.(id)) {
+        if (
+          !event.localCommand &&
+          !inputOnly &&
+          !this.driver.outlivesTurn?.(id) &&
+          !this.driver.requestTurnRuns?.(id)
+        ) {
           this.asks.delete(id);
         }
       }
@@ -4238,12 +4261,21 @@ export class AgentHost {
   private recovery?: QuestionRecovery;
   private readonly recoveryAsks = new Map<string, Ask>();
   private readonly completedLiveQuestions = new Set<string>();
+  // Saved questions that the agent closed and whose outcome is not known yet, by ask key.
+  private readonly settlingQuestions = new Map<string, { identity: string; session: AgentSession }>();
 
   setRecovery(recovery: QuestionRecovery): void {
     this.recovery?.release();
     this.completedLiveQuestions.clear();
+    this.settlingQuestions.clear();
     this.recovery = recovery;
   }
+  // A process that ended can no longer report an outcome, so its saved question shows again.
+  private forgetSettling(session: AgentSession): void {
+    for (const [askKey, entry] of this.settlingQuestions)
+      if (entry.session === session) this.settlingQuestions.delete(askKey);
+  }
+
   private readonly sessions = new Map<string, AgentSession>();
   // Children closed after refusing their session plugins at opening. Their events and state no longer reach the reader.
   private readonly replacedOpenings = new WeakSet<AgentSession>();
@@ -4431,10 +4463,19 @@ export class AgentHost {
               )
                 this.options.onRecoveryFailure?.();
             }
-            if (event.kind === 'askResolved') {
+            if (event.kind === 'askResolved' && event.settling) {
               const ask = this.recoveryAsks.get(askKey);
+              if (ask?.kind === 'question')
+                this.settlingQuestions.set(askKey, {
+                  identity: questionIdentity(state.agent, state.sessionId, state.cwd, ask),
+                  session,
+                });
+            } else if (event.kind === 'askResolved') {
+              const ask = this.recoveryAsks.get(askKey);
+              const settled = this.settlingQuestions.delete(askKey);
               if (ask?.kind === 'question') {
-                if (event.outcome && event.outcome !== 'failed')
+                // A question that closed without a known answer comes back as a recovery card.
+                if (event.outcome && event.outcome !== 'failed' && !(settled && event.outcome === 'unknown'))
                   this.completedLiveQuestions.add(questionIdentity(state.agent, state.sessionId, state.cwd, ask));
                 try {
                   this.recovery.resolved(state.agent, state.sessionId, state.cwd, ask, event);
@@ -4454,6 +4495,7 @@ export class AgentHost {
           });
         },
         (backgroundReleased) => {
+          if (this.settlingQuestions.size && session.state().exited) this.forgetSettling(session);
           if (this.replacedOpenings.has(session)) return;
           if (backgroundReleased) this.applyRetirementEligibility(key, session);
           else this.applyTargetedRetirementEligibility(key, session);
@@ -5074,8 +5116,9 @@ export class AgentHost {
         out.push({ key: session.key, session: state.sessionId, ask: published });
       }
     }
+    const settling = new Set([...this.settlingQuestions.values()].map((entry) => entry.identity));
     for (const entry of entries) {
-      if (live.has(entry.identity)) continue;
+      if (live.has(entry.identity) || settling.has(entry.identity)) continue;
       if (entry.activation === this.recovery?.options.activation && this.completedLiveQuestions.has(entry.identity))
         continue;
       const waiting = out.some((open) => !open.recovered && open.session === entry.session);
@@ -5210,6 +5253,7 @@ export class AgentHost {
     }
     this.disposed = true;
     this.recovery?.release();
+    this.settlingQuestions.clear();
     for (const key of [...this.retirementTimers.keys()]) this.cancelRetirement(key);
     for (const session of this.sessions.values()) void this.close(session);
     for (const child of this.renameChildren) void child.dispose();

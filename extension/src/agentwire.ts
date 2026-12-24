@@ -44,6 +44,8 @@ export interface PromptEntry {
 export interface PermissionAsk {
   kind: 'permission';
   id: string;
+  // The request can come from another session. Only the reader's choice on its card answers it.
+  unconfirmed?: boolean;
   toolName: string;
   displayName: string;
   description: string;
@@ -72,6 +74,8 @@ export interface Question {
 export interface QuestionAsk {
   kind: 'question';
   id: string;
+  // As in `PermissionAsk`.
+  unconfirmed?: boolean;
   questions: Question[];
   input: Record<string, unknown>;
   toolUseId: string;
@@ -281,7 +285,16 @@ export type WireEvent =
   | { kind: 'tool'; name: string; input: Record<string, unknown> }
   | { kind: 'activity'; activity: WireActivity }
   | { kind: 'ask'; ask: Ask }
-  | { kind: 'askResolved'; id: string; outcome?: 'answered' | 'declined' | 'cancelled' | 'unknown' | 'failed' }
+  // `settling` closes the ask now and promises a second event with its outcome.
+  | {
+      kind: 'askResolved';
+      id: string;
+      outcome?: 'answered' | 'declined' | 'cancelled' | 'unknown' | 'failed';
+      settling?: true;
+    }
+  // Another client of the same Codex process started a turn in this session, or sent it a prompt.
+  | { kind: 'foreignTurn'; turnId: string }
+  | { kind: 'foreignPrompt'; turnId: string | null }
   | {
       kind: 'turnEnd';
       outcome: TurnOutcome;

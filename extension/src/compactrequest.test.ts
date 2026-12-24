@@ -117,6 +117,7 @@ function compactHostFixture(
   const makeChild = (key: string): CompactChild => {
     const child: CompactChild = {
       key,
+      admitsThread: () => true,
       agent,
       state: () => state,
       compactionUnresolved: () => fixture.unresolved,
@@ -2223,6 +2224,7 @@ test.each(['turn', 'refusal', 'bound refusal', 'early timeout', 'early refusal']
       });
       const child: CompactChild = {
         key: 'wire',
+        admitsThread: () => true,
         agent: 'codex',
         state: () => state,
         compactionUnresolved: () => wire.compactionUnresolved(),
@@ -2637,6 +2639,20 @@ test('active native turn bindings survive later requests in the same retained ch
 });
 
 const tokenPayload = { ...compactPayload, token: 'c'.repeat(32) };
+
+// Catches a session that shares this child's process and token compacting the session Arc shows.
+test('a token request from another thread of a shared child is refused before admission', async () => {
+  const { fixture } = compactHostFixture('codex');
+  fixture.child.admitsThread = (threadId) => (threadId ? Promise.resolve(threadId === 'thread-own') : false);
+  const send = async (params: object) =>
+    (await fixture.host.handle({ method: 'compact-request', params })) as { state: string; reason: string };
+  for (const params of [tokenPayload, { ...tokenPayload, threadId: 'thread-other' }]) {
+    const refused = await send(params);
+    assert.equal(refused.state, 'refused');
+    assert.match(refused.reason, /could not confirm that this session sent the request/);
+  }
+  assert.notEqual((await send({ ...tokenPayload, threadId: 'thread-own' })).state, 'refused');
+});
 const claudeRootEnd: NativeEvent = {
   provider: 'claude',
   sessionId: 'self',

@@ -176,7 +176,14 @@ test('request schema rejects unsupported versions, methods, identifiers, and par
   const unread = { ...valid, method: 'session-unread', params: { token: 'a'.repeat(32) } };
   assert.deepEqual(parseSessionRequest(unread), unread);
   assert.ok(parseSessionRequest({ ...unread, params: { ...unread.params, sessionId: 'known' } }));
-  for (const params of [{}, { token: 'invented' }, { ...unread.params, sessionId: '' }, { ...unread.params, turns: 1 }])
+  assert.ok(parseSessionRequest({ ...unread, params: { ...unread.params, threadId: 'thread-1' } }));
+  for (const params of [
+    {},
+    { token: 'invented' },
+    { ...unread.params, sessionId: '' },
+    { ...unread.params, threadId: '' },
+    { ...unread.params, turns: 1 },
+  ])
     assert.equal(parseSessionRequest({ ...unread, params }), null);
   assert.equal(parseSessionRequest({ ...unread, terminalOrigin: origin }), null);
   for (const invalid of [
@@ -1487,6 +1494,29 @@ test(
     finish();
   },
 );
+
+test('a token request names its thread only to a window that accepts one', { tags: ['subprocess'] }, async () => {
+  const home = tempDir('thread-negotiation-');
+  const channel = new WindowChannel(home);
+  const seen: (string | undefined)[] = [];
+  channel.setUnreadHandler((request) => {
+    seen.push(request.params.threadId);
+    return {};
+  });
+  await channel.update({ folders: [], scopeReady: true, panelReady: false, panelVisible: false });
+  const registration = path.join(home, 'hosts', `${channel.hostId}.json`);
+  const entry = JSON.parse(fs.readFileSync(registration, 'utf8'));
+  const ask = () => requestWindow('session-unread', { token: 'a'.repeat(32), threadId: 't' }, channel.hostId, home);
+  try {
+    await ask();
+    entry.capabilities = entry.capabilities.filter((name: string) => name !== 'requesterThread');
+    fs.writeFileSync(registration, JSON.stringify(entry));
+    await ask();
+    assert.deepEqual(seen, ['t', undefined]);
+  } finally {
+    await channel.dispose();
+  }
+});
 
 test(
   'older hosts refuse shorthand before either query route connects and retain exact requests',
