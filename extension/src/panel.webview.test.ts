@@ -27091,7 +27091,7 @@ test('a failed request keeps its measured context and suppresses the older Compo
   );
 });
 
-test('a model-only failure never combines the new model with older Composer facts', () => {
+test('a model-only failure keeps the earlier context and no older pricing basis', () => {
   const rows = [{ id: 'codex', label: 'Codex session', agentKey: 'codex' }];
   const recorded = turn({
     agent: 'codex',
@@ -27135,7 +27135,7 @@ test('a model-only failure never combines the new model with older Composer fact
       context: state.context,
       nextTurn: state.nextTurn,
     },
-    { model: 'gpt-6-astra', effort: null, context: null, nextTurn: null },
+    { model: 'gpt-6-astra', effort: null, context: { used: 100_000, max: 272_000 }, nextTurn: null },
   );
 });
 
@@ -36474,7 +36474,19 @@ test('the recorded turn replaces the live card while direct agent activity stays
     const fixture = liveProviderFixture(press, older);
     const provider = fixture.provider as unknown as Record<string, unknown>;
     provider.cards = [fixture.call.renderTurnCard(older, true, 'Session', 3_000)];
-    await fixture.publishUsage();
+    provider.models = {
+      claude: [{ value: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts: [] }],
+    };
+    provider.defaultContext = () => ({
+      base: { status: 'ready', model: 'claude-opus-5-5', effort: 'high', reason: '' },
+    });
+    type Named = { model: string | null; headingAgent?: string | null; label: string };
+    const named = (card: Named) => {
+      assert.equal(card.model, 'Opus 5.5');
+      assert.ok(!card.headingAgent);
+      assert.match(card.label, /Claude Opus 5\.5/);
+    };
+    named((fixture.usage(await fixture.publishUsage()) as Named[])[0]);
 
     fixture.provider.noteActivity('sess', {
       sourceId: 'direct-command',
@@ -36501,7 +36513,9 @@ test('the recorded turn replaces the live card while direct agent activity stays
       finished: false,
       interrupted: false,
       prompt: press.text,
-      summary: 'The recorded response is now visible.',
+      summary: '',
+      model: null,
+      openModelAttachment: 'claude-opus-5-5[1m]',
     });
     provider.newestBySession = new Map([['sess', accepted]]);
     fixture.call.dropSpentPresses();
@@ -36510,6 +36524,12 @@ test('the recorded turn replaces the live card while direct agent activity stays
     const render = fixture.posted.at(-1)!;
     assert.equal((render.cards as Array<{ prompt: string }>)[0].prompt, press.text);
     assert.equal(fixture.usage(render).length, 0, 'the recorded turn appeared without replacing its live card');
+    named((render.cards as Named[])[0]);
+    const replied = { ...accepted, model: 'claude-opus-5-5', summary: 'The recorded response is now visible.' };
+    provider.newestBySession = new Map([['sess', replied]]);
+    const repliedCard = fixture.call.renderTurnCard(replied, true, 'Session', 3_000);
+    await fixture.call.post({ type: 'render', cards: [repliedCard], usage: fixture.call.usagePayload() });
+    named((fixture.posted.at(-1)!.cards as Named[])[0]);
     let hasRecorded = false;
     let hasLive = false;
     for (const message of fixture.posted) {

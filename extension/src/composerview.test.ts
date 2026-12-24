@@ -4537,6 +4537,54 @@ function press(over: Partial<LivePress> = {}): LivePress {
   };
 }
 
+test('a prompt on the default model is named by the applied default', () => {
+  const ready = (model: string) => ({ base: { status: 'ready' as const, model, effort: 'high', reason: '' } });
+  const loading = { base: { status: 'loading' as const, model: null, effort: null, reason: '' } };
+  const failed = { base: { status: 'unavailable' as const, model: null, effort: null, reason: 'no read' } };
+  const card = (over: ComposerStateInput) => liveOf({ model: '', effort: '', live: [press()], ...over })!;
+  for (const [agent, model, name] of [
+    ['claude', 'claude-opus-5-5', 'Opus 5.5'],
+    ['codex', 'gpt-6.1-sol', 'GPT-6.1-Sol'],
+  ] as const) {
+    const models = [{ value: 'listed', resolvedModel: model, label: name, description: '', efforts: [] }];
+    const draft = { agent, models, profile: draftProfile({ agent, model: '' }) };
+    assert.equal(card({ ...draft, defaults: ready(model) }).model, name);
+    assert.equal(card({ agent, models, defaults: ready(model) }).model, name, 'a session with no reply');
+    for (const defaults of [loading, failed, undefined]) {
+      const bare = card({ ...draft, defaults });
+      assert.equal(bare.model, '');
+      assert.ok(bare.agent);
+    }
+  }
+  // The applied default reads as the recorded card reads the reply, whatever window the catalog lists it in.
+  const listed = (value: string, label: string) => ({
+    value,
+    resolvedModel: value,
+    label,
+    description: '',
+    efforts: [],
+  });
+  for (const models of [
+    [listed('claude-opus-5-6[1m]', 'Opus 5.6 (1M context)')],
+    [listed('claude-opus-5-6', 'Opus 5.6')],
+    [],
+  ]) {
+    assert.equal(card({ models, defaults: ready('claude-opus-5-6[1m]') }).model, 'Opus 5.6');
+  }
+  assert.equal(card({ agent: 'codex', models: [], defaults: ready('gpt-6.2-sol') }).model, 'GPT-6.2-Sol');
+  // A listed alias reads as its row's model, in the visible and the spoken name.
+  const aliased = [{ ...listed('opus', 'Opus'), resolvedModel: 'claude-opus-5-6[1m]' }];
+  const alias = card({ models: aliased, defaults: ready('opus') });
+  assert.equal(alias.model, 'Opus 5.6');
+  assert.match(alias.label, /Claude Opus 5\.6/);
+  assert.equal(card({ models: [], defaults: ready('opus') }).model, 'opus', 'an alias without a row');
+  const defaults = ready('claude-opus-5-5');
+  assert.equal(card({ model: 'opus-5', defaults }).model, 'Opus 5', 'a selected model wins');
+  for (const kind of ['compact', 'clear'] as const) {
+    assert.equal(card({ defaults, live: [press({ kind, text: '' })] }).model, '');
+  }
+});
+
 test('a pending prompt retains the same attachment chips without remove controls', () => {
   const asset = {
     id: 'asset-1',

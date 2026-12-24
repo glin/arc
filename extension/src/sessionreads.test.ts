@@ -1425,6 +1425,42 @@ test('the session read reports the subagent text in the current context', () => 
   const tokens = Math.ceil(Buffer.byteLength(report) / 2.79);
   const figure = read(records(true), 'figure');
   assert.deepEqual(figure.subagentContext, { tokens, share: tokens / 1000, partial: false }, JSON.stringify(figure));
+  // A prompt that waits for its first reply leaves the figure on the turn before it.
+  const waiting = [
+    ...records(true),
+    { type: 'user', timestamp: timestamp(4), cwd: directory, message: { role: 'user', content: 'Again' } },
+  ];
+  assert.deepEqual(read(waiting, 'waiting').subagentContext, figure.subagentContext);
+  // A compaction after the request replaces the results, also when the turn's end moves past it.
+  const boundary = (second: number, postTokens?: number) => ({
+    type: 'system',
+    subtype: 'compact_boundary',
+    timestamp: timestamp(second),
+    compactMetadata: { trigger: 'manual', preTokens: 1000, ...(postTokens ? { postTokens } : {}) },
+  });
+  const summary = (second: number) => ({
+    type: 'user',
+    timestamp: timestamp(second),
+    isCompactSummary: true,
+    message: { role: 'user', content: 'Summary' },
+  });
+  const interrupted = {
+    type: 'user',
+    timestamp: timestamp(5),
+    cwd: directory,
+    message: { role: 'user', content: '[Request interrupted by user]' },
+  };
+  for (const [name, after] of [
+    ['measured', 200],
+    ['unmeasured', undefined],
+  ] as const) {
+    const moved = read([...records(true), boundary(4, after), summary(4), interrupted], `moved-${name}`);
+    assert.equal(moved.subagentContext?.tokens, 0, name);
+    assert.equal(moved.subagentContext?.share, after ? 0 : null, name);
+    // With no recorded level in the read, the compaction still supplies one to a prompt that follows it.
+    const only = read([boundary(3, after), summary(3), waiting.at(-1)!], `only-${name}`);
+    assert.deepEqual(only.subagentContext, { tokens: 0, share: after ? 0 : null, partial: false }, name);
+  }
   assert.deepEqual(read(records(false), 'none').subagentContext, { tokens: 0, share: 0, partial: false });
   assert.equal(read(records(true), 'stale', null).subagentContext, null);
 });

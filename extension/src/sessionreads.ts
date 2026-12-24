@@ -22,7 +22,7 @@ import {
   type FileRevision,
   type SessionRead,
 } from './transcript.ts';
-import { currentContextOf, turnConfirmsPick, type LastReply } from './turncard.ts';
+import { compactionReplaces, contextTurnOf, currentContextOf, turnConfirmsPick, type LastReply } from './turncard.ts';
 import type { RailStatus, SessionParentEdge } from './turnrail.ts';
 import { liveBackgroundCommands, sessionStatusOf } from './turnrail.ts';
 import type { SessionStatus } from './domain/session-query.ts';
@@ -1298,18 +1298,18 @@ function sessionSubagentContext(
   read: Pick<SessionRead, 'turns' | 'compactions'>,
   tailRead: boolean,
 ): SessionSubagentContext | null {
-  const newest = read.turns.at(-1);
-  if (!newest) {
+  const measured = contextTurnOf(read.turns) ?? read.turns.at(-1);
+  if (!measured) {
     return null;
   }
   const compaction = read.compactions.reduce<SessionRead['compactions'][number] | null>(
     (latest, one) => (!latest || one.at > latest.at ? one : latest),
     null,
   );
-  const current = currentContextOf({ ...newest, error: newest.error !== null }, compaction);
+  const current = currentContextOf({ ...measured, error: measured.error !== null }, compaction);
   // After a compaction, the results in context are the ones the compaction kept.
-  const afterCompaction = compaction !== null && compaction.at > newest.endedAt;
-  const figure = afterCompaction ? compaction.subagentContext : newest.subagentContext;
+  const afterCompaction = compaction !== null && compactionReplaces(measured, compaction);
+  const figure = afterCompaction ? compaction.subagentContext : measured.subagentContext;
   const tokens = figure?.tokens ?? 0;
   return {
     tokens,

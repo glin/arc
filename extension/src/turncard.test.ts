@@ -253,6 +253,7 @@ import {
   averageContextPerRequest,
   canMarkRead,
   cardPrint,
+  composerRuntimeBySession,
   commitCard,
   costDetail,
   currentContextOf,
@@ -12587,6 +12588,89 @@ test('an unknown post-compaction level does not leave the earlier turn on screen
     chips.some((chip) => chip.label.includes('ctx')),
     false,
   );
+});
+
+test.each(['claude', 'codex'] as const)('a %s turn with no reply leaves the context on the turn before it', (agent) => {
+  const model = agent === 'claude' ? 'claude-opus-5' : 'gpt-6.1-sol';
+  const answered = turn({
+    agent,
+    model,
+    contextRequest: {
+      at: 1_500,
+      lifetime: null,
+      inferenceClass: null,
+      serviceTier: null,
+      readBack: false,
+      outputTokens: 0,
+    },
+    startedAt: 1_000,
+    endedAt: 2_000,
+    contextTokens: 100_000,
+    contextWindow: 200_000,
+    subagentContext: { tokens: 5_000, partial: false, removed: false, agents: [] },
+  });
+  const waiting = turn({ agent, startedAt: 3_000, endedAt: 4_000, model: null, finished: false });
+  const read = (turns: Turn[], compactions: Compaction[] = []) =>
+    composerRuntimeBySession(turns, new Map(compactions.map((one) => [one.sessionId, one]))).get('sess')!;
+  const figure = (turns: Turn[], compactions: Compaction[] = []) =>
+    sessionStats(turns, compactions).find((chip) => chip.metric === 'context');
+  const held = { tokens: 100_000, window: 200_000, afterCompaction: false };
+
+  assert.deepEqual(read([answered, waiting]).context, held);
+  assert.equal(read([answered]).nextTurn?.tokens, 100_000);
+  assert.equal(read([answered, waiting]).nextTurn, null);
+  assert.equal(read([answered, waiting]).confirmedModel, null);
+  assert.deepEqual(figure([answered, waiting]), figure([answered]), 'the session figure reads the same turn');
+  assert.deepEqual(read([answered, { ...waiting, finished: true, interrupted: true }]).context, held);
+  const reply = { ...waiting, model, contextTokens: 120_000, contextWindow: 1_000_000 };
+  assert.deepEqual(read([answered, reply]).context, { tokens: 120_000, window: 1_000_000, afterCompaction: false });
+  assert.equal(read([waiting]).context, null, 'a first turn');
+  assert.equal(figure([waiting]), undefined);
+  const measured = compaction({ at: 2_500, contextAfter: 14_000, model });
+  assert.deepEqual(read([answered, waiting], [measured]).context?.tokens, 14_000);
+  const unmeasured = compaction({ at: 2_500, contextAfter: 0 });
+  assert.equal(read([answered, waiting], [unmeasured]).context, null);
+  assert.equal(figure([answered, waiting], [unmeasured]), undefined);
+  // A tool result, an interruption or a synthetic reply moves a turn's end past a compaction that follows its request.
+  const moved = { ...answered, endedAt: 2_800 };
+  assert.equal(read([moved, waiting], [measured]).context?.tokens, 14_000);
+  assert.equal(figure([moved, waiting], [measured])?.label, figure([answered, waiting], [measured])?.label);
+  assert.equal(read([moved, waiting], [unmeasured]).context, null);
+  assert.equal(figure([moved, waiting], [unmeasured]), undefined);
+  // With no recorded level in the read, a compaction supplies one, also when the waiting prompt follows it.
+  for (const at of [2_500, 3_500]) {
+    const result = compaction({ at, contextAfter: 14_000, model });
+    assert.equal(read([waiting], [result]).context?.tokens, 14_000);
+    assert.match(figure([waiting], [result])!.label, /\(14k\)/);
+    assert.equal(read([waiting], [compaction({ at, contextAfter: 0 })]).context, null);
+    assert.equal(figure([waiting], [compaction({ at, contextAfter: 0 })]), undefined);
+  }
+  // A Codex retained reading clears the request and moves the turn's end to the reading, so its level stays.
+  const retained = { ...answered, contextRequest: undefined, contextTokens: 30_000, endedAt: 2_600 };
+  assert.equal(read([retained], [measured]).context?.tokens, 30_000);
+  const failure = { ...waiting, finished: true, error: 'failed' };
+  assert.equal(read([failure], [measured]).context?.tokens, 14_000);
+});
+
+test('a running turn with no reply takes its heading from the model attachment', () => {
+  const waiting = turn({
+    model: null,
+    finished: false,
+    startedAt: NOW - 2_000,
+    endedAt: NOW - 1_000,
+    openModelAttachment: 'claude-opus-5-5[1m]',
+  });
+  const card = toCard(waiting, true, NOW, [], null, true);
+  const replied = toCard({ ...waiting, model: 'claude-opus-5-5' }, true, NOW, [], null, true);
+  assert.equal(card.status, 'running');
+  assert.deepEqual([card.model, card.headingAgent, card.speed], [replied.model, null, null]);
+  assert.match(card.label, /Claude Opus 5\.5/);
+  const bare = toCard({ ...waiting, openModelAttachment: undefined }, true, NOW, [], null, true);
+  assert.deepEqual([bare.model, bare.headingAgent], [null, 'Claude']);
+  assert.notEqual(cardPrint(card), cardPrint(bare));
+  assert.deepEqual(card.chips, bare.chips);
+  const stopped = toCard({ ...waiting, finished: true, interrupted: true }, true, NOW);
+  assert.deepEqual([stopped.model, stopped.headingAgent], [null, 'Claude']);
 });
 
 test('current context selects the newest recorded boundary', () => {

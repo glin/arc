@@ -844,6 +844,9 @@ export interface Turn {
   // The newest `model` attachment before that reply, kept only when it names the same model.
   // It names the window, as in `claude-opus-5-5[1m]`, which `model` never does.
   modelAttachment?: string;
+  // The newest `model` attachment, set when a Claude turn is read out while it runs and has no reply.
+  // It only names the card. Cost and speed read `model`.
+  openModelAttachment?: string;
   provider?: string | null; // the provider that billed the turn, where the source records it
   effort: string | null; // reasoning effort, from the last reply that recorded one
   files: TurnFileChange[];
@@ -13663,6 +13666,18 @@ function settleClaudeProfile(state: ClaudeSessionParserState, profile?: () => st
 function finishClaudeSession(state: ClaudeSessionParserState, opts: ReadOptions, readBytes: number): SessionRead {
   settleClaudeProfile(state, opts.modelProfileBefore);
   const maxTurns = opts.maxTurns ?? 40;
+  const open = state.cur;
+  if (
+    open &&
+    !open.model &&
+    !open.finished &&
+    !open.interrupted &&
+    open.error === null &&
+    open.processEndedAt === undefined &&
+    state.modelAttachment
+  ) {
+    open.openModelAttachment = state.modelAttachment;
+  }
   closeClaudeTurn(state, maxTurns);
   if (state.pending.held) {
     emitClaudeTurn(state, state.pending.held, maxTurns);

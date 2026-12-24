@@ -495,7 +495,7 @@ export interface ComposerPick {
   // Identifies the control across renders.
   control: string;
   label: string;
-  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the hint, except while a draft starts.
+  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the usual hint.
   speed?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
@@ -4381,10 +4381,19 @@ function liveCard(
   const failed = press.failed;
   const tone = which === 'sent' ? 'running' : which;
   // Prefer the running child's model when the selected row names another one, then the selected model, then the
-  // confirmed model. Without any, leave the model label empty.
+  // confirmed model.
   // A picker alias names the current selection here, so the model list name applies to it.
   const identity = childModelBesideRow(state)?.model || state.settings.selectedModel || state.settings.confirmedModel;
-  const model = (identity && labels.get(normalizeModelIdentity(identity))) || (compactModel(identity, labels) ?? '');
+  // A prompt with no selected or confirmed model takes the applied default. It is named as the recorded card names a
+  // reply, which carries no window suffix. A listed alias names its row's model.
+  const applied = state.defaults?.base;
+  const fallback =
+    !identity && press.kind === 'prompt' && applied?.status === 'ready'
+      ? applied.model && (chosenModel(state.models, applied.model)?.resolvedModel ?? applied.model)
+      : undefined;
+  const model =
+    (identity && labels.get(normalizeModelIdentity(identity))) ||
+    (compactModel(identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
   const confirmed = Boolean(
     identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),
   );

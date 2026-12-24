@@ -1,5 +1,5 @@
 import { wholePercent } from './view/tokens.ts';
-import { normalizeModelIdentity } from './domain/model-identity';
+import { normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity';
 import { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
 import type { ChildExpiryAgent, ChildExpiryCost } from './childcacheexpiry';
 import { outputRateFigure, outputRateText, type OutputRate, type OutputRateBasis } from './outputrate';
@@ -5609,7 +5609,11 @@ export function toCard(
     status === 'running' ? now : status === 'stopped' ? (turn.processEndedAt ?? turn.endedAt) : turn.endedAt;
   const duration = formatDuration(durationEnd - turn.startedAt);
   const lastRelative = formatRelative(turn.endedAt, now);
-  const model = compactModel(turn.model, labels);
+  // A running turn with no reply reads its name from the attachment. A reply never names a window, so the suffix goes.
+  const model = compactModel(
+    turn.model ?? (status === 'running' ? turn.openModelAttachment?.replace(WINDOW_SUFFIX, '') : null),
+    labels,
+  );
   const speed = modelSpeed(turn.model, ownTurnModelTiers(turn));
   const readableSummary = readableRichText(turn.summary);
   const headlineSource = headlineSourceOf(readableSummary);
@@ -5818,6 +5822,16 @@ export interface CurrentContextSelection {
   afterCompaction: boolean;
 }
 
+// Whether a compaction replaced the context level of a turn. The request that measured the level dates it, because a
+// tool result, an interruption or a synthetic reply moves the turn's end later. A turn that recorded no level has none
+// to keep, so any compaction replaces it.
+export function compactionReplaces(
+  turn: Pick<SessionFigureTurn, 'contextTokens' | 'contextRequest' | 'endedAt'>,
+  compaction: Pick<SessionFigureCompaction, 'at'>,
+): boolean {
+  return !turn.contextTokens || compaction.at > (turn.contextRequest?.at ?? turn.endedAt);
+}
+
 // The current context comes from whichever boundary is newer. A compaction with no
 // recorded result invalidates the earlier turn's level until another request records one.
 export function currentContextOf(
@@ -5827,7 +5841,7 @@ export function currentContextOf(
   if (!newest) {
     return null;
   }
-  const afterCompaction = Boolean(newestCompaction && newestCompaction.at > newest.endedAt);
+  const afterCompaction = Boolean(newestCompaction && compactionReplaces(newest, newestCompaction));
   const retained = newestCompaction?.retainedContext;
   if (afterCompaction && !retained?.tokens && !newestCompaction?.contextAfter) {
     return null;
@@ -5845,6 +5859,17 @@ export function currentContextOf(
     return null;
   }
   return { tokens: context.contextTokens, window: windowFor(context), afterCompaction };
+}
+
+// The turn that the current context is read from: the newest one that recorded a context. A turn that waits for its
+// first reply records none. Null when no turn recorded one.
+export function contextTurnOf<T extends Pick<SessionFigureTurn, 'startedAt' | 'contextTokens'>>(
+  turns: readonly T[],
+): T | null {
+  return turns.reduce<T | null>(
+    (found, turn) => (turn.contextTokens && (!found || turn.startedAt > found.startedAt) ? turn : found),
+    null,
+  );
 }
 
 export interface NextTurnBasis {
@@ -6000,7 +6025,7 @@ export function composerRuntimeBySession(
       confirmedSpeed: newest?.model ? recordedModelSpeed(newest.model, ownTurnModelTiers(newest)) : null,
       standardTurnStartedAt: finished && ranStandard(finished) ? finished.startedAt : null,
       confirmedEffort: newest?.effort ?? null,
-      context: currentContextOf(newest, compaction),
+      context: currentContextOf(contextTurnOf(ordered) ?? newest ?? ordered[0], compaction),
       nextTurn: nextTurnBasisOf(newest, compaction),
     });
   }
@@ -7835,10 +7860,6 @@ function sessionFigureStats(
   }
   const chips: SessionStatChip[] = [];
   const read = `Over the ${turns.length} turn${turns.length === 1 ? '' : 's'} read, not the whole session.`;
-  // Keep compactions at or after the oldest loaded turn's start.
-  const oldest = turns.reduce((low, t) => Math.min(low, t.startedAt), Infinity);
-  const inside = compactions.filter((c) => c.at >= oldest);
-
   const cost = costStat(
     turns.map(costOf),
     read,
@@ -7850,22 +7871,26 @@ function sessionFigureStats(
   }
 
   const newest = turns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a));
-  const lastCompaction = inside.length ? inside.reduce((a, b) => (b.at > a.at ? b : a)) : null;
-  const current = currentContextOf(newest, lastCompaction);
-  const contextTurn = current ? { ...newest, contextTokens: current.tokens, contextWindow: current.window } : newest;
+  // The context reads every compaction. One older than the loaded turns counts when none of them recorded a context.
+  const lastCompaction = compactions.length ? compactions.reduce((a, b) => (b.at > a.at ? b : a)) : null;
+  const measured = contextTurnOf(turns) ?? newest;
+  const current = currentContextOf(measured, lastCompaction);
+  const contextTurn = current
+    ? { ...measured, contextTokens: current.tokens, contextWindow: current.window }
+    : measured;
   const contextLabel = current?.afterCompaction ? 'Context after the latest compaction' : 'Latest recorded context';
   // After a compaction, the results in context are the ones the compaction kept.
   const subagentFigure = current?.afterCompaction
     ? (lastCompaction?.subagentContext ??
-      (newest.subagentContext
+      (measured.subagentContext
         ? {
             tokens: 0,
             partial: false,
-            removed: newest.subagentContext.tokens > 0 || newest.subagentContext.removed,
+            removed: measured.subagentContext.tokens > 0 || measured.subagentContext.removed,
             agents: [],
           }
         : undefined))
-    : newest.subagentContext;
+    : measured.subagentContext;
   const ctx = current ? contextChip(contextTurn, contextLabel, subagentFigure) : null;
   if (ctx && current) {
     const share = contextShare(contextTurn);

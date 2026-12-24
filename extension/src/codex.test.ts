@@ -3834,7 +3834,8 @@ test('stopped Codex display promotes confirmed native context in source order ac
       new Map([[child, resumed.read!.lastReportedModel ?? null]]),
     ).get(child)!;
     assert.equal(runtime.confirmedModel, expected, timing);
-    assert.equal(runtime.context, null);
+    // The stopped turn recorded no context, so the figure stays on the turn before it.
+    assert.deepEqual(runtime.context, { tokens: 1000, window: 258400, afterCompaction: false });
     assert.equal(runtime.nextTurn, null);
     assert.equal(resumed.read!.turns.find((row) => row.promptId === own)?.model, 'gpt-6-astra');
     assert.equal(resumed.read!.turns.at(-1)?.model, null);
@@ -4998,6 +4999,9 @@ test('Codex history keeps an open turn in checkpoint-owned state', () => {
   );
   assert.ok(checkpoint.read);
   assert.ok(page.page);
+  // The turn_context names the model and the effort before any reply.
+  const open = checkpoint.read.turns.at(-1)!;
+  assert.deepEqual([open.finished, open.model, open.effort], [false, 'gpt-5.6-sol', 'high']);
   const revision = revisionOf(fs.statSync(file, { bigint: true }));
   const applied = afterHistoryPage(
     startSessionHistory({ sessionId: 'sess', size: revision.size, mtimeMs: revision.mtimeMs }, 1),

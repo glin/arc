@@ -18131,6 +18131,66 @@ test('a Claude turn keeps the model attachment that names its reply model', () =
   assert.deepEqual(resumed.read(), whole.read(), 'a restored checkpoint lost the attachment it had applied');
 });
 
+test('a running Claude turn with no reply carries the newest model attachment', () => {
+  const attach = (modelId: string) => ({
+    type: 'attachment',
+    timestamp: at(0),
+    attachment: { type: 'model', identity: { modelId } },
+  });
+  const reply = (model: string, second: number) => {
+    const record = assistantAnswer('done', second);
+    record.message.model = model;
+    return record;
+  };
+  const reducer = createClaudeSessionReducer('sess');
+  const push = (...records: object[]) => records.forEach((record) => reducer.pushLine(JSON.stringify(record)));
+  const read = () => reducer.read().turns.map((turn) => [turn.prompt, turn.model, turn.openModelAttachment ?? null]);
+  push(userPrompt('bare', 1));
+  assert.deepEqual(read(), [['bare', null, null]], 'a turn with no attachment');
+  push(attach('claude-opus-5-5[1m]'));
+  assert.deepEqual(read(), [['bare', null, 'claude-opus-5-5[1m]']], 'a first message');
+  push(reply('claude-opus-5-5', 2), userPrompt('later', 3));
+  assert.deepEqual(read(), [
+    ['bare', 'claude-opus-5-5', null],
+    ['later', null, 'claude-opus-5-5[1m]'],
+  ]);
+  push(attach('claude-sonnet-5-5'));
+  assert.deepEqual(read()[1], ['later', null, 'claude-sonnet-5-5'], 'a model change');
+  push(reply('claude-haiku-5-5', 4));
+  assert.deepEqual(read()[1], ['later', 'claude-haiku-5-5', null], 'a reply from another model');
+  push(userPrompt('replaced', 5));
+  assert.deepEqual(read()[2], ['replaced', null, null], 'another model has replaced the attachment');
+  push(attach('claude-opus-5-5'), userPrompt('[Request interrupted by user]', 6));
+  assert.deepEqual(read()[2], ['replaced', null, null], 'a turn that ended without a reply');
+  push(userPrompt('next', 7));
+  assert.deepEqual(
+    read().map((turn) => turn[2]),
+    [null, null, null, 'claude-opus-5-5'],
+    'an earlier turn keeps no attachment',
+  );
+});
+
+test('a window that starts after the model attachment names the open turn once recovery finds it', () => {
+  const identity = 'claude-opus-5-5[1m]';
+  const reducer = createClaudeSessionReducer('sess');
+  reducer.skipped();
+  reducer.pushLine(JSON.stringify(userPrompt('Go', 1)));
+  assert.equal(reducer.read().turns[0].openModelAttachment, undefined);
+  reducer.recoverAttachment(identity);
+  assert.equal(reducer.read().turns[0].openModelAttachment, identity);
+
+  // A reply of another model after the gap shows that the recovered attachment no longer holds.
+  const replaced = createClaudeSessionReducer('sess');
+  replaced.skipped();
+  replaced.pushLine(JSON.stringify(userPrompt('Go', 1)));
+  const reply = assistantAnswer('Done', 2);
+  reply.message.model = 'claude-sonnet-5-5';
+  replaced.pushLine(JSON.stringify(reply));
+  replaced.pushLine(JSON.stringify(userPrompt('Again', 3)));
+  replaced.recoverAttachment(identity);
+  assert.equal(replaced.read().turns[1].openModelAttachment, undefined);
+});
+
 test('a reply before the first retained prompt invalidates attachment evidence', () => {
   const reducer = createClaudeSessionReducer('sess');
   reducer.pushLine(
