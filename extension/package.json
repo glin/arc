@@ -863,7 +863,7 @@
     "tsrs": "7.1.0-beta.tsrs9",
     "tsx": "^4.0.0",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "4.1.12",
     "yauzl": "^3.4.0"
   },
@@ -873,6 +873,9 @@
     "preact": "^10.29.8"
   },
   "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.15"
+    },
     "@azure/identity": {
       "@azure/msal-node": "7.1.1"
     }

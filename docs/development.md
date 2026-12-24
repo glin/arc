@@ -119,7 +119,7 @@ Type checks use `tsrs`, a Rust port of the TypeScript 7.1 beta compiler. The che
 
 The extension host and CLI type checks pass ambient type packages through `--types`. Type-aware lint reads the shared TypeScript configurations and uses their default type discovery.
 
-Keep the extension's `@azure/msal-node` override directly under `@azure/identity`. npm 10.9.9 ignores it beneath an additional `@vscode/vsce` override.
+Keep the extension's `@azure/msal-node` override directly under `@azure/identity`. npm 10.9.9 ignores it beneath an additional `@vscode/vsce` override. The extension also overrides `minimatch` under `@vscode/vsce`, because the range that `@vscode/vsce` declares holds no patched version. Remove this override when `npm audit` passes without it.
 
 `esbuild` is native. Install dependencies on the operating system that runs the commands. A `node_modules` tree copied from another operating system will not run it.
 
