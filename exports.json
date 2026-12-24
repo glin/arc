@@ -1,12 +1,12 @@
 {
-  "arc-read-state": "export-arc-read-state.html",
+  "7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91": "export-7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91.html",
   "arc-codex-read-state": "export-arc-codex-read-state.html",
   "arc-cache-run": "export-arc-cache-run.html",
   "arc-luna-read-state-tests": "export-arc-luna-read-state-tests.html",
   "arc-sol-read-state": "export-arc-sol-read-state.html",
-  "delegated-cost": "export-delegated-cost.html",
+  "9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12": "export-9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12.html",
   "arc-demo-sketch": "export-arc-demo-sketch.html",
-  "arc-demo-dispatch": "export-arc-demo-dispatch.html",
+  "2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60": "export-2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60.html",
   "arc-demo-review": "export-arc-demo-review.html",
-  "arc-demo-continuation": "export-arc-demo-continuation.html"
+  "c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43": "export-c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43.html"
 }

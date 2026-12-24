@@ -45,7 +45,7 @@
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 2px;
 }
-.sessionpin {
+.sessionpin:not(.is-archived) {
   display: none !important;
 }
 @media (max-width: 700px) {
