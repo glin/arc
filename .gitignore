@@ -1,4 +1,5 @@
-node_modules/
+# No trailing slash, so a linked node_modules in a worktree is ignored too.
+node_modules
 *.vsix
 release/
 extension/dist/
