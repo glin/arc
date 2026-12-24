@@ -8689,7 +8689,7 @@ test.each(['source arrives', 'receipt removed'] as const)(
       const result = messages.find((message) => message.kind === 'settled');
       assert.equal(result.ready, mode === 'source arrives' ? true : null);
       assert.deepEqual(await closed, [0, null]);
-      const bytes = Buffer.alloc(Number(fs.fstatSync(observed).size));
+      const bytes = Buffer.alloc(fs.fstatSync(observed).size);
       fs.readSync(observed, bytes, 0, bytes.length, 0);
       assert.equal(bytes.toString(), 'pending diagnostic\ntail diagnostic\n');
       if (mode === 'receipt removed') assert.equal(fs.existsSync(directory), false);

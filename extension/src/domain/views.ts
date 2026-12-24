@@ -165,6 +165,7 @@ export function viewTypedNotes(views: readonly SavedView[], raw: string, exceptI
 }
 
 export function viewQueryNotes(query: string): ViewNote[] {
+  // oxlint-disable-next-line typescript/no-meaningless-void-operator -- The statement marks an unused parameter.
   void query;
   return [];
 }

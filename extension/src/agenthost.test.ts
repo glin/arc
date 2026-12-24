@@ -18960,7 +18960,9 @@ test.each(
     const host = {
       find: (_agent: string, session: string) => (session === sessionId ? child : null),
       withActivity: async <T>(_key: string, work: (session: AgentSession) => Promise<T>) => await work(child),
-      retireSession: async () => void retired++,
+      retireSession: async () => {
+        retired++;
+      },
     };
     const { store, press } = claudeFastToggle(host, !on, (saving) => during === 'save' && move(saving));
     const refusedOn = on && during === 'refusal';
@@ -19034,7 +19036,9 @@ test('a refused Fast whose earlier speed cannot be saved again retires the proce
   const host = {
     find: () => child,
     withActivity: async <T>(_key: string, work: (session: AgentSession) => Promise<T>) => await work(child),
-    retireSession: async () => void retired++,
+    retireSession: async () => {
+      retired++;
+    },
   };
   const { store, press } = claudeFastToggle(host, false, () => {
     if (++saves === 2) throw new Error('disk full');

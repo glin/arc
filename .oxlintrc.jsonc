@@ -21,7 +21,7 @@
     "typescript/restrict-template-expressions": "off",
     // Existing lexical sorts intentionally use JavaScript's string ordering.
     "typescript/require-array-sort-compare": "off",
-    // Oxlint resolves Buffer as an error type when it scans the repository's separate TypeScript projects together.
+    // A union such as `unknown | null` states which values to expect, although `unknown` absorbs the others.
     "typescript/no-redundant-type-constituents": "off",
     // Default values and code-point spreads are readable compatibility code in the current Node target.
     "typescript/no-useless-default-assignment": "warn",
@@ -45,10 +45,21 @@
     // Unicode and control ranges are intentional sanitizers, not user-authored matching expressions.
     "no-misleading-character-class": "off",
     "no-control-regex": "off",
+    // In TypeScript, the strict type check rejects a missing return where the declared type excludes undefined. In JavaScript, no tool checks it, and the rule reports only early exits whose value no caller reads.
+    "typescript/consistent-return": "off",
     "no-constant-binary-expression": "error",
     "no-unsafe-optional-chaining": "error",
   },
   "overrides": [
+    {
+      "files": ["**/*.test.{ts,js,mjs,cjs}", "**/test/**"],
+      "rules": {
+        // Most reports ask for generic type arguments in place of an assertion, which the fix option cannot write.
+        "typescript/no-unnecessary-type-assertion": "off",
+        // Test doubles stand in for class instances.
+        "typescript/no-unsafe-class-instance-assignment": "off",
+      },
+    },
     {
       "files": ["scripts/agent-review-evals.test.js"],
       "env": { "node": true },

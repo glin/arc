@@ -1286,7 +1286,6 @@ test('the sentinel token moves whenever another request could answer differently
 // Generate transcripts whose ordinary tail excludes older turns.
 // Loading their earlier history requires at least three page requests.
 // These fixtures serve the page-loading tests in this file.
-let generated = 0;
 
 function transcriptDir(): string {
   return tempDir('older-pages-');
@@ -1337,7 +1336,6 @@ function claudeTranscript(turns: number, bodyBytes: number): string {
     );
   }
   fs.writeFileSync(file, `${lines.join('\n')}\n`);
-  generated += 1;
   return file;
 }
 
@@ -1425,7 +1423,6 @@ function codexTranscript(turns: number, bodyBytes: number, dispatchFirst = false
     );
   }
   fs.writeFileSync(file, `${lines.join('\n')}\n`);
-  generated += 1;
   return file;
 }
 

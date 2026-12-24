@@ -18652,7 +18652,11 @@ async function codexOpeningRequests(plan: AgentPlan): Promise<string[]> {
 
 test('defaults reads skip session plugins and command discovery, and the discovery plan keeps both', async () => {
   let releaseReads = 0;
-  const sessionSkills = { current: () => void releaseReads++ };
+  const sessionSkills = {
+    current: () => {
+      releaseReads++;
+    },
+  };
   const launch = { command: 'fixture', leadingArgs: [], env: {}, sessionSkills };
   const plans: AgentPlan[] = [];
   const subscriptions: any[] = [];
@@ -42963,6 +42967,7 @@ function lostPageFixture(open = true) {
   });
   vi.spyOn(provider.progressiveWorker, 'stop').mockImplementation(() => background.push('worker'));
   owner.setWindowStateHandler((state) => states.push(state));
+  // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
   if (open) owner.openInEditor(3);
   const hostOf = (index: number) =>
     provider.hosts.find((host: { webview: unknown }) => host.webview === opened[index].panel.webview);
@@ -43395,6 +43400,7 @@ test.each(['tab event first', 'panel disposal first'])(
     const active = { input: new vscode.TabInputWebview('arc.panel'), isActive: true };
     f.old.isActive = false;
     f.group.tabs.push(active);
+    // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
     f.owner.openInEditor(3);
     f.owner.startOrphanTabRepair();
     const scan = vi.spyOn(f.provider, 'arcTabs');
@@ -43421,6 +43427,7 @@ test.each(['still capturing', 'attached after a capture failure'])(
   'a serializer tab blocks orphan repair while %s after the held panel closes',
   async (phase) => {
     const f = orphanTabFixture();
+    // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
     f.owner.openInEditor(3);
     let finishCapture!: () => void;
     f.provider.capturePanelRecovery = () =>
@@ -43450,6 +43457,7 @@ test.each(['still capturing', 'attached after a capture failure'])(
 
 test('closing the recipient of a stalled recovery post releases the restored tab and later writes', async () => {
   const f = orphanTabFixture();
+  // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
   f.owner.openInEditor(3);
   await f.ready(f.hostOf(0));
   const persist = vi.fn<() => Promise<void>>(async () => {});
@@ -43482,6 +43490,7 @@ test('closing the recipient of a stalled recovery post releases the restored tab
 
 test('a failed page write after prompt capture settles serializer health and releases orphan repair', async () => {
   const f = orphanTabFixture();
+  // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
   f.owner.openInEditor(3);
   let finishCapture!: () => void;
   f.provider.capturePanelRecovery = () => new Promise<void>((resolve) => (finishCapture = resolve));
@@ -43518,6 +43527,7 @@ test('a failed page write after prompt capture settles serializer health and rel
 
 test('a failed page write after a capture failure leaves orphan repair free when the working tab closes', async () => {
   const f = orphanTabFixture();
+  // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- The test passes an editor column as a number.
   f.owner.openInEditor(3);
   f.owner.startOrphanTabRepair();
   f.provider.capturePanelRecovery = async () => {

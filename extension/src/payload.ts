@@ -574,6 +574,7 @@ export function duplicateStrings(message: unknown, minimumLength = DUPLICATE_CEN
     if (value && typeof value === 'object') {
       for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
         // Count string values only. Field names define the schema and cannot be removed as duplicate values.
+        // oxlint-disable-next-line typescript/no-meaningless-void-operator -- The statement marks an unused binding.
         void key;
         walk(item);
       }

@@ -1,6 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+// An inherited `TSRS_*` value can change which diagnostics `tsrs` reports.
+export function clearTsrsEnvironment() {
+  for (const name of Object.keys(process.env)) {
+    if (/^TSRS_/i.test(name)) delete process.env[name];
+  }
+}
+
 export function typeCompiler(cwd) {
   const manifest = JSON.parse(readFileSync(resolve(cwd, 'node_modules/tsrs/package.json'), 'utf8'));
   const nativePackage = `@tsrs/${process.platform}-${process.arch}`;

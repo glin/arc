@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the format check and lint on the files this commit adds or changes.
+# Runs lint and the format check on the files this commit adds or changes.
 # A partly staged file is skipped with a warning, because its working copy holds edits outside the commit.
 
 set -u
@@ -24,6 +24,7 @@ tool() {
 
 files=()
 cssfiles=()
+unready=
 while IFS= read -r -d '' path; do
   if [ -L "$path" ]; then
     continue
@@ -35,6 +36,13 @@ while IFS= read -r -d '' path; do
         csspath=${path#extension/src/webview/}
         [[ "$csspath" != */* ]] && cssfiles+=("./$path")
         ;;
+      cli/*.[jt]s | cli/*.[cm][jt]s | cli/*.[jt]sx | extension/*.[jt]s | extension/*.[cm][jt]s | extension/*.[jt]sx)
+        package=${path%%/*}
+        # Without the package's own types, lint misses errors and reports false ones.
+        if [ ! -e "$package/node_modules/@types/node" ] || { [ "$package" = extension ] && [ ! -e extension/node_modules/@types/vscode ]; }; then
+          [[ "$unready" == *" $package "* ]] || unready+=" $package "
+        fi
+        ;;
     esac
   else
     printf 'pre-commit: %s is partly staged, so its format and lint are not checked.\n' "$path" >&2
@@ -43,14 +51,22 @@ done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
 
 [ ${#files[@]} -eq 0 ] && exit 0
 
-oxfmt=$(tool oxfmt) && oxlint=$(tool oxlint) || {
-  echo 'pre-commit: oxfmt or oxlint is not installed, so the commit stopped. Run npm install in the main checkout, then commit again.' >&2
+for package in $unready; do
+  printf 'pre-commit: %s/ is missing dependencies in this checkout, so its staged files cannot be checked and the commit stopped. Install or link them as "Worktree dependencies" in docs/development.md describes, then commit again.\n' "$package" >&2
+done
+[ -z "$unready" ] || exit 1
+
+oxlint=$(tool oxlint) || {
+  echo 'pre-commit: oxlint is not installed, so the commit stopped. Run npm install in the main checkout, then commit again.' >&2
   exit 1
 }
+modules=${oxlint%/.bin/oxlint}
 
 status=0
-"$oxfmt" --config "$root/.oxfmtrc.mjs" --disable-nested-config --check --no-error-on-unmatched-pattern "${files[@]}" || status=1
-"$oxlint" --disable-nested-config --deny-warnings --no-error-on-unmatched-pattern "${files[@]}" || status=1
+node "$root/scripts/oxlint.mjs" "--node-modules=$modules" --disable-nested-config --deny-warnings --no-error-on-unmatched-pattern "${files[@]}" || status=$?
+# The launcher exits with 78 when the tools in $modules differ from the versions that this checkout needs.
+[ $status -eq 78 ] && exit 1
+"$modules/.bin/oxfmt" --config "$root/.oxfmtrc.mjs" --disable-nested-config --check --no-error-on-unmatched-pattern "${files[@]}" || status=1
 if [ ${#cssfiles[@]} -ne 0 ]; then
   if stylelint=$(tool stylelint); then
     stylelint_base=${stylelint%/node_modules/.bin/stylelint}

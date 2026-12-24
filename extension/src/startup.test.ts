@@ -39086,10 +39086,9 @@ for (const {
       const counts: (number | undefined)[] = [];
       // The metadata figures of the grown session in each render.
       const contexts: string[] = [];
-      provider.useRailPayload((input: Parameters<typeof railPayload>[0], rows?: ReadonlySet<string | null>) => {
+      provider.useRailPayload((input: Parameters<typeof railPayload>[0]) => {
         counts.push(input.counts.get(row.sessionId)?.count);
         contexts.push(JSON.stringify(input.metadataStats[row.sessionId] ?? []));
-        void rows;
         return { rail: [], labels: [], views: [], railFilters: [], stats: {} };
       });
       const enrichmentPaths: (string[] | null)[] = [];

@@ -8,7 +8,7 @@
     "format": "oxfmt --config .oxfmtrc.mjs --disable-nested-config",
     "format:check": "npm run format -- --check",
     "lint": "node scripts/test-suite.mjs lint",
-    "lint:js": "oxlint --disable-nested-config --deny-warnings",
+    "lint:js": "node scripts/oxlint.mjs --disable-nested-config --deny-warnings",
     "lint:css": "stylelint --config .stylelintrc.cjs --max-warnings 0 \"extension/src/webview/*.css\"",
     "lint:fix": "npm run lint:js -- --fix",
     "release": "node scripts/release-version.js",
@@ -26,10 +26,10 @@
   },
   "devDependencies": {
     "oxfmt": "0.67.0",
-    "oxlint": "1.82.0",
-    "oxlint-tsgolint": "7.0.2001",
+    "oxlint": "1.99.0",
     "stylelint": "17.16.0",
     "stylelint-config-recommended": "18.0.0",
+    "tsrs": "7.1.0",
     "vitest": "4.1.12"
   }
 }

@@ -117,9 +117,9 @@ The panel shots and their test write WebP files with the ImageMagick 7 `magick` 
 
 `npm install` reuses existing dependencies and updates the lockfile when needed. Replacing an in-use package conflicts with running tests on Windows.
 
-Type checks use `tsrs`, a Rust port of the TypeScript 7.1 beta compiler. The checks disable fast mode and ignore `TSRS_*` environment overrides. npm installs the native executable as a platform-specific optional dependency. Operating systems and CPU architectures without a published executable use TypeScript 5.9. Source analysis tools use the TypeScript 5.9 JavaScript API.
+Type checks and type-aware lint use `tsrs`, a Rust port of the TypeScript 7.1 compiler. Both disable fast mode and ignore `TSRS_*` environment overrides. `scripts/check-types.mjs` starts a type check and `scripts/oxlint.mjs` starts Oxlint. The root, extension, and CLI packages pin the same `tsrs` version. npm installs the native executable as a platform-specific optional dependency. Type checks on operating systems and CPU architectures without a published executable use TypeScript 5.9. Type-aware lint has no such fallback. Source analysis tools use the TypeScript 5.9 JavaScript API.
 
-The extension host and CLI type checks pass ambient type packages through `--types`. Type-aware lint reads the shared TypeScript configurations and uses their default type discovery.
+The extension host and CLI `tsconfig.json` files name their ambient packages in `types`. For the files that each project includes, type checks and type-aware lint load Node types, and in the extension host also VS Code types. Type-aware lint has no Node types for the script files outside them, such as `cli/build.mjs` and `scripts/test-suite.mjs`.
 
 Keep the extension's `@azure/msal-node` override directly under `@azure/identity`. npm 10.9.9 ignores it beneath an additional `@vscode/vsce` override. The extension also overrides `minimatch` under `@vscode/vsce`, because the range that `@vscode/vsce` declares holds no patched version. Remove this override when `npm audit` passes without it.
 
@@ -162,7 +162,7 @@ Root checks need `node_modules`, `extension/node_modules`, and `cli/node_modules
 
 Link each dependency tree to its installed counterpart in the main worktree, or run [Dependencies](#dependencies) here.
 
-Installing through a dependency link changes the main worktree. A branch changing `extension/package.json` or its lockfile needs its own installation. Remove its links first.
+Installing through a dependency link changes the main worktree. A branch changing a `package.json` dependency or a lockfile needs its own installation. Remove its links first.
 
 Remove a link without following it. Use a command that deletes only the link. Never delete recursively through a link, because that empties the dependencies of the main worktree. Count the files under the link target before and after the removal, and confirm that the link is gone before removing the worktree.
 

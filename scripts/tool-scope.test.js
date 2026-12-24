@@ -23,6 +23,13 @@ function runTool(name, args, cwd) {
   return spawnSync(process.execPath, [toolBin(name), ...args], { cwd, encoding: 'utf8', env });
 }
 
+function runOxlint(args, cwd) {
+  return spawnSync(process.execPath, [path.join(repositoryRoot, 'scripts', 'oxlint.mjs'), ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
+
 function copyStylelintConfig(root) {
   fs.writeFileSync(
     path.join(root, '.stylelintrc.cjs'),
@@ -42,6 +49,7 @@ function copyCollector(root) {
     'scripts/test-subprocess.mjs',
     'scripts/test-lanes.mjs',
     'scripts/type-compiler.mjs',
+    'scripts/oxlint.mjs',
     'scripts/typecheck-parallel.js',
     'extension/test/browserlock.mjs',
     'extension/test/browserchannels.mjs',
@@ -52,16 +60,22 @@ function copyCollector(root) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(repositoryRoot, file), target);
   }
+  linkDependencies(root, '');
+}
+
+function linkDependencies(root, directory) {
   fs.symlinkSync(
-    path.join(repositoryRoot, 'node_modules'),
-    path.join(root, 'node_modules'),
+    path.join(repositoryRoot, directory, 'node_modules'),
+    path.join(root, directory, 'node_modules'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
 }
 
 function removeFixture(root) {
-  const dependencies = path.join(root, 'node_modules');
-  if (fs.existsSync(dependencies) && fs.lstatSync(dependencies).isSymbolicLink()) fs.unlinkSync(dependencies);
+  for (const directory of ['', 'cli']) {
+    const dependencies = path.join(root, directory, 'node_modules');
+    if (fs.existsSync(dependencies) && fs.lstatSync(dependencies).isSymbolicLink()) fs.unlinkSync(dependencies);
+  }
   fs.rmSync(root, { recursive: true, force: true });
 }
 
@@ -136,10 +150,24 @@ test.each([
   const { root, savedSources, brokenSource } = scopeFixture();
   try {
     fs.writeFileSync(path.join(root, 'vitest.config.mts'), brokenSource);
-    const result = runTool(name, args, root);
+    if (name === 'oxlint') {
+      fs.mkdirSync(path.join(root, 'cli', 'src'), { recursive: true });
+      fs.copyFileSync(path.join(repositoryRoot, 'cli', 'tsconfig.json'), path.join(root, 'cli', 'tsconfig.json'));
+      linkDependencies(root, 'cli');
+      fs.writeFileSync(
+        path.join(root, 'cli', 'src', 'dropped.ts'),
+        "import { rm } from 'node:fs/promises';\n\nexport function drop(): void {\n  rm('file');\n}\n",
+      );
+    }
+    const result = name === 'oxlint' ? runOxlint(args, root) : runTool(name, args, root);
     const output = result.stdout + result.stderr;
     assert.notEqual(result.status, 0, `${name} skipped maintained root source`);
     assert.match(output, /vitest\.config\.mts/);
+    // Oxlint reports the dropped promise only when the CLI project loads Node types.
+    if (name === 'oxlint') {
+      assert.match(output, /no-floating-promises/);
+      assert.match(output, /dropped\.ts/);
+    }
     for (const savedSource of savedSources) assert.ok(!output.includes(path.basename(savedSource)), output);
   } finally {
     removeFixture(root);
@@ -284,6 +312,23 @@ function git(root, ...args) {
   return result;
 }
 
+function copyLintLauncher(root) {
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  for (const file of ['oxlint.mjs', 'type-compiler.mjs']) {
+    fs.copyFileSync(path.join(repositoryRoot, 'scripts', file), path.join(root, 'scripts', file));
+  }
+}
+
+function writeToolVersions(root, version) {
+  const pins = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8')).devDependencies;
+  for (const name of ['oxfmt', 'oxlint', 'tsrs']) {
+    const manifest = path.join(root, 'node_modules', name, 'package.json');
+    fs.mkdirSync(path.dirname(manifest), { recursive: true });
+    fs.writeFileSync(manifest, JSON.stringify({ name, version: version ?? pins[name] }, null, 2));
+  }
+  return pins;
+}
+
 function hookFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-css-hook-'));
   git(root, 'init', '--quiet');
@@ -293,6 +338,12 @@ function hookFixture() {
   copyStylelintConfig(root);
   const bins = path.join(root, 'node_modules', '.bin');
   fs.mkdirSync(bins, { recursive: true });
+  copyLintLauncher(root);
+  fs.copyFileSync(path.join(repositoryRoot, 'package.json'), path.join(root, 'package.json'));
+  writeToolVersions(root);
+  const oxlint = path.join(root, 'node_modules', 'oxlint', 'bin', 'oxlint');
+  fs.mkdirSync(path.dirname(oxlint), { recursive: true });
+  fs.writeFileSync(oxlint, '');
   for (const name of ['oxfmt', 'oxlint', 'stylelint']) {
     const source =
       name === 'stylelint'
@@ -329,6 +380,67 @@ test(
       assert.notEqual(failed.status, 0, 'pre-commit skipped staged CSS');
       assert.match(failed.stdout + failed.stderr, /property-no-unknown/);
       assert.doesNotMatch(failed.stderr, /git rev-parse --git-common-dir/);
+    } finally {
+      removeFixture(root);
+    }
+  },
+  integrationTimeout,
+);
+
+test(
+  'pre-commit starts Oxlint with the type check environment',
+  () => {
+    const fixture = hookFixture();
+    const { root } = fixture;
+    try {
+      fixture.write(
+        'node_modules/oxlint/bin/oxlint',
+        'const { TSRS_FAST, TSRS_BINARY } = process.env; console.log(JSON.stringify({ TSRS_FAST, TSRS_BINARY })); process.exit(1);\n',
+      );
+      fixture.write('source.js', 'export {};\n');
+      git(root, 'add', '--', 'source.js');
+      vi.stubEnv('TSRS_FAST', '1');
+      vi.stubEnv('TSRS_BINARY', 'inherited');
+      const result = fixture.run();
+      assert.notEqual(result.status, 0, 'pre-commit accepted a lint failure');
+      const env = JSON.parse((result.stdout + result.stderr).split('\n').find((line) => line.startsWith('{')));
+      assert.equal(env.TSRS_FAST, '0');
+      assert.equal(env.TSRS_BINARY, undefined);
+    } finally {
+      vi.unstubAllEnvs();
+      removeFixture(root);
+    }
+  },
+  integrationTimeout,
+);
+
+test(
+  'pre-commit stops on package source without that package dependencies',
+  () => {
+    const fixture = hookFixture();
+    const { root } = fixture;
+    try {
+      fixture.write(
+        'node_modules/oxlint/bin/oxlint',
+        "for (const argument of process.argv) console.log('argument ' + argument);\n",
+      );
+      fixture.write('cli/src/new file.ts', 'export {};\n');
+      fixture.write('extension/scripts/new file.mjs', 'export {};\n');
+      git(root, 'add', '--', 'cli', 'extension');
+      const missing = fixture.run();
+      assert.notEqual(missing.status, 0, 'pre-commit accepted source that lint cannot check');
+      for (const name of ['cli', 'extension'])
+        assert.match(missing.stderr, new RegExp(`${name}/ is missing dependencies`));
+      assert.match(missing.stderr, /"Worktree dependencies" in docs\/development\.md/);
+      for (const name of ['cli', 'extension']) fixture.write(`${name}/node_modules/@types/node/index.d.ts`, '');
+      const partial = fixture.run();
+      assert.notEqual(partial.status, 0, 'pre-commit accepted an extension installation without VS Code types');
+      assert.match(partial.stderr, /extension\/ is missing dependencies/);
+      assert.doesNotMatch(partial.stderr, /cli\/ is missing dependencies/);
+      fixture.write('extension/node_modules/@types/vscode/index.d.ts', '');
+      const passed = fixture.run();
+      assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+      assert.match(passed.stdout + passed.stderr, /^argument \.\/cli\/src\/new file\.ts\r?$/m);
     } finally {
       removeFixture(root);
     }
@@ -451,6 +563,11 @@ describe('pre-commit resolves main-worktree tools', () => {
     git(root, 'config', 'core.worktree', checkout);
     fs.writeFileSync(path.join(checkout, '.git'), `gitdir: ${path.join(root, '.git').replaceAll('\\', '/')}\n`);
     fs.copyFileSync(path.join(repositoryRoot, '.stylelintrc.cjs'), path.join(checkout, '.stylelintrc.cjs'));
+    copyLintLauncher(checkout);
+    const manifest = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
+    // A script that shares a tool's name must not read as its version.
+    manifest.scripts = { oxlint: 'oxlint --deny-warnings', ...manifest.scripts };
+    fs.writeFileSync(path.join(checkout, 'package.json'), JSON.stringify(manifest, null, 2));
     fixture.write('.stylelintrc.cjs', "throw new Error('The checkout configuration must be used.');\n");
     assert.equal(fs.existsSync(path.join(checkout, 'node_modules')), false);
     css = path.join(checkout, 'extension', 'src', 'webview', 'panel.css');
@@ -473,6 +590,39 @@ describe('pre-commit resolves main-worktree tools', () => {
       } else {
         assert.notEqual(result.status, 0);
         assert.match(result.stdout + result.stderr, /property-no-unknown/);
+      }
+    },
+    integrationTimeout,
+  );
+
+  test.each(['borrowed', 'linked'])(
+    'names each %s tool that differs from the version in the checkout, and the folder that owns it',
+    (kind) => {
+      const link = path.join(checkout, 'node_modules');
+      fs.writeFileSync(css, 'a { color: red; }\n');
+      git(checkout, 'add', 'extension/src/webview/panel.css');
+      const pins = writeToolVersions(fixture.root, '0.0.1');
+      try {
+        if (kind === 'linked') {
+          const type = process.platform === 'win32' ? 'junction' : 'dir';
+          fs.symlinkSync(path.join(fixture.root, 'node_modules'), link, type);
+        }
+        const result = fixture.run(checkout);
+        assert.notEqual(result.status, 0, 'pre-commit used tools of another version');
+        const lines = result.stderr.split('\n');
+        for (const name of ['oxfmt', 'oxlint', 'tsrs']) {
+          const line = lines.find((text) => text.startsWith(`pre-commit: ${name} in `));
+          assert.ok(line, result.stderr);
+          for (const part of [path.basename(fixture.root), 'is 0.0.1,', `needs ${pins[name]}.`])
+            assert.ok(line.includes(part), line);
+        }
+        const steps = lines.find((text) => text.includes('Run npm install in '));
+        assert.ok(steps?.includes(path.basename(fixture.root)), result.stderr);
+        assert.ok(steps.includes('"Worktree dependencies" in docs/development.md'), steps);
+        assert.doesNotMatch(result.stderr, /fix the problems above/);
+      } finally {
+        if (kind === 'linked') fs.unlinkSync(link);
+        writeToolVersions(fixture.root);
       }
     },
     integrationTimeout,
@@ -503,7 +653,7 @@ test('the maintained hook filenames are discovered by Oxfmt and Oxlint', () => {
       assert.ok((format.stdout + format.stderr).includes(hook));
     }
 
-    const lint = runTool('oxlint', ['--deny-warnings', '.'], root);
+    const lint = runOxlint(['--deny-warnings', '.'], root);
     assert.notEqual(lint.status, 0, 'Oxlint skipped a maintained .cjs hook path');
     for (const hook of hooks) {
       assert.ok((lint.stdout + lint.stderr).includes(hook));

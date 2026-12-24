@@ -2390,3 +2390,12 @@ test('every Vitest configuration runs at most four workers', () => {
     assert.ok(workers && Number(workers[1]) <= 4, `${config} must set maxWorkers to at most 4.`);
   }
 });
+
+test('the packages pin one exact tsrs version', () => {
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  const versions = ['', 'extension', 'cli'].map(
+    (directory) => read(path.join(directory, 'package.json')).devDependencies.tsrs,
+  );
+  for (const version of versions) assert.match(version, /^\d+\.\d+\.\d+(-[\w.-]+)?$/);
+  assert.deepEqual(versions, Array(versions.length).fill(versions[0]));
+});

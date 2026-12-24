@@ -7,8 +7,8 @@ const root = path.join(__dirname, '..');
 const extensionDir = path.join(root, 'extension');
 const cliDir = path.join(root, 'cli');
 
-function tscArgs(tsconfig, types) {
-  return [path.join(__dirname, 'check-types.mjs'), '--noEmit', '-p', tsconfig, ...(types ? ['--types', types] : [])];
+function tscArgs(tsconfig) {
+  return [path.join(__dirname, 'check-types.mjs'), '--noEmit', '-p', tsconfig];
 }
 
 function compilerChecks() {
@@ -20,7 +20,7 @@ function compilerChecks() {
     },
     {
       label: 'extension tsc',
-      args: tscArgs('tsconfig.json', 'node,vscode'),
+      args: tscArgs('tsconfig.json'),
       cwd: extensionDir,
     },
     {
@@ -30,7 +30,7 @@ function compilerChecks() {
     },
     {
       label: 'cli tsc',
-      args: tscArgs('tsconfig.json', 'node'),
+      args: tscArgs('tsconfig.json'),
       cwd: cliDir,
     },
   ];

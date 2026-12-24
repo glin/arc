@@ -128,13 +128,8 @@ export function suiteLanes(cwd = root, mode = 'all') {
   const tool = (directory, name, entry) => join(cwd, directory, 'node_modules', name, entry);
   const vitest = (id, directory, args, extra) =>
     node(id, directory, [tool(directory, 'vitest', 'vitest.mjs'), 'run', ...args], { vitest: true, ...extra });
-  const compiler = (id, directory, config, types) =>
-    node(
-      id,
-      directory,
-      [join(cwd, 'scripts/check-types.mjs'), '--noEmit', '-p', config, ...(types ? ['--types', types] : [])],
-      { compiler: true },
-    );
+  const compiler = (id, directory, config) =>
+    node(id, directory, [join(cwd, 'scripts/check-types.mjs'), '--noEmit', '-p', config], { compiler: true });
   const statics = [
     node('format', '', [
       tool('', 'oxfmt', 'bin/oxfmt'),
@@ -143,7 +138,9 @@ export function suiteLanes(cwd = root, mode = 'all') {
       '--disable-nested-config',
       '--check',
     ]),
-    node('lint-js', '', [tool('', 'oxlint', 'bin/oxlint'), '--disable-nested-config', '--deny-warnings']),
+    node('lint-js', '', [join(cwd, 'scripts/oxlint.mjs'), '--disable-nested-config', '--deny-warnings'], {
+      executable: tool('', 'oxlint', 'bin/oxlint'),
+    }),
     node('lint-css', '', [
       tool('', 'stylelint', 'bin/stylelint.mjs'),
       '--config',
@@ -153,9 +150,9 @@ export function suiteLanes(cwd = root, mode = 'all') {
       'extension/src/webview/*.css',
     ]),
     node('webview-globals', 'extension', ['--import', 'tsx', 'scripts/check-webview-globals.ts']),
-    compiler('extension-tsc', 'extension', 'tsconfig.json', 'node,vscode'),
+    compiler('extension-tsc', 'extension', 'tsconfig.json'),
     compiler('webview-tsc', 'extension', 'src/webview/tsconfig.json'),
-    compiler('cli-tsc', 'cli', 'tsconfig.json', 'node'),
+    compiler('cli-tsc', 'cli', 'tsconfig.json'),
   ];
   const units = [
     vitest('root-units', '', ['--exclude', 'test/hooks-smoke.test.js', '--tags-filter=!subprocess']),
@@ -339,7 +336,7 @@ async function collectLanes({
       categories.push(category);
       writeFileSync(log, '');
       const setupFailed = process.env[`ARC_TEST_${lane.package.toUpperCase()}_SETUP_FAILED`] === '1';
-      const executable = lane.args[0];
+      const executable = lane.executable ?? lane.args[0];
       const missingTool =
         executable && !executable.startsWith('-') && !existsSync(executable)
           ? executable

@@ -2948,6 +2948,7 @@ export class PanelProvider implements vscode.Disposable {
   // collection, and for a session outside it, no turn takes such a session.
   private receiptSpansBySession?: Map<string, () => RequestSpan<Turn>[]>;
   // Session figures computed from parsed turns by `turnview.ts`.
+  // oxlint-disable-next-line eslint/no-unused-private-class-members -- Nothing reads this member. A source text test names it.
   private statsBySession: Record<string, SessionStatChip[]> = {};
   // Immutable figures from bounded metadata reads supply session-list rows without selected-window reads.
   private metadataStatsBySession: Readonly<Record<string, readonly Readonly<SessionStatChip>[]>> = {};
@@ -3040,7 +3041,7 @@ export class PanelProvider implements vscode.Disposable {
   private windows = new Map<string, TurnStarts>();
   // Search entries by session file revision. Entries contain prompts and summaries without tool-result bodies.
   private corpus = new Map<string, { mtimeMs: number; size: number; entries: SearchEntry[] }>();
-  private disposables: vscode.Disposable[] = [];
+  private disposables: { dispose(): unknown }[] = [];
   // Removes the step recorder of the leftover scans of atomic writes on the host thread.
   private untimeTemporaryLists?: () => void;
 
@@ -6338,6 +6339,7 @@ export class PanelProvider implements vscode.Disposable {
       pending.replacing = true;
       let panel: vscode.WebviewPanel;
       try {
+        // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- Editor columns travel as numbers outside the editor API.
         panel = createEditorPanel({ viewColumn: target.column, preserveFocus: true });
       } catch {
         return;
@@ -13973,6 +13975,7 @@ export class PanelProvider implements vscode.Disposable {
 
   // Choose the editor column through `editorColumn` using current editor and panel locations.
   private column(): vscode.ViewColumn {
+    // oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- Editor columns travel as numbers outside the editor API.
     return editorColumn({
       active: vscode.window.activeTextEditor?.viewColumn ?? null,
       visible: vscode.window.visibleTextEditors
@@ -16687,23 +16690,6 @@ export class PanelProvider implements vscode.Disposable {
     return runningSessionsSince(this.selectionStatusRows ?? this.sessionRows, this.runningSinceKeys);
   }
 
-  private activeSessionIds(
-    sessions: readonly SessionFile[],
-    outcomes = this.sessionOutcomes,
-    now = Date.now(),
-  ): Set<string> {
-    const running = [...this.running];
-    const child = new Set(
-      sessions
-        .filter((session) => sessionRunning(running, session.agent, session.sessionId))
-        .map((session) => session.sessionId),
-    );
-    const statuses = sessionStatusOf([], child, outcomes, now);
-    return new Set(
-      sessions.filter((session) => statuses.get(session.sessionId) === 'running').map((session) => session.sessionId),
-    );
-  }
-
   // Each session's rail status and live open child count, from one clock reading, so a card in
   // the `subagents` state always draws its count.
   private railStatuses(
@@ -16876,6 +16862,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Compare both explicit read markers and session watermarks.
+  // oxlint-disable-next-line eslint/no-unused-private-class-members -- Nothing reads this member. A source text test names it.
   private readPrint(): string {
     return JSON.stringify([this.saved.read, this.saved.readTo]);
   }
@@ -17750,6 +17737,7 @@ export class PanelProvider implements vscode.Disposable {
     });
   }
 
+  // oxlint-disable-next-line eslint/no-unused-private-class-members -- Tests read this member.
   private displayedProjectSpendFiles(): readonly SpendRecordView[] {
     return this.compressedSpendPick(
       projectSpendDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
@@ -25267,7 +25255,7 @@ export function registerPanel(
     activationHeapBytes,
   );
   provider.usageMetrics = usageMetrics;
-  const subscriptions: vscode.Disposable[] = [provider];
+  const subscriptions: { dispose(): unknown }[] = [provider];
   try {
     subscriptions.push(
       vscode.workspace.registerTextDocumentContentProvider(PATCH_SCHEME, {

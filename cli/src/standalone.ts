@@ -384,6 +384,7 @@ function leadingLog(receipts: DispatchReceipts, id: string, name: 'stdout.log' |
     for (let step = chunks.next(); ; step = chunks.next()) {
       if (step.done) {
         // Bytes appended during the read were not read, so the read is incomplete.
+        // oxlint-disable-next-line typescript/no-unnecessary-type-conversion -- The conversion holds if the stat call asks for bigint values.
         complete = step.value && Number(fs.lstatSync(file).size) === read;
         break;
       }
@@ -1159,7 +1160,7 @@ function claudeStartup(
       if (!qualified.value.identity || !qualified.value.bytes) return null;
       identity = qualified.value.identity;
       if (accepted) return options.sessionHint;
-      opening = Buffer.concat([opening, qualified.value.bytes!]);
+      opening = Buffer.concat([opening, qualified.value.bytes]);
       if (opening.length && retainCandidate) {
         retainCandidate({
           file,
@@ -1401,6 +1402,7 @@ export async function observeProcess(
       settled = true;
       reject(error);
     });
+    // oxlint-disable-next-line typescript/no-misused-promises -- The handler cannot reject: its reads sit in a try block and `finish` catches its own errors.
     child.once('close', async (exitCode, signal) => {
       if (identityTimer) clearInterval(identityTimer);
       if (settled) return;
@@ -1454,11 +1456,13 @@ async function registry(options: StandaloneOptions, remaining = 20_000): Promise
     ).stdout;
   } catch (error) {
     const failed = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
+    /* oxlint-disable typescript/no-unnecessary-type-conversion -- The conversion holds if the error code type widens. */
     const detail = failed.killed
       ? 'Claude session list timed out.'
       : typeof failed.code === 'number'
         ? `Claude session list exited with code ${failed.code}.`
         : `Claude session list could not start (${String(failed.code ?? 'unknown').slice(0, 64)}).`;
+    /* oxlint-enable typescript/no-unnecessary-type-conversion */
     const stderr = typeof failed.stderr === 'string' ? failed.stderr.slice(0, 320).replace(/\s+/g, ' ').trim() : '';
     return { error: detail + (stderr ? ` ${stderr}` : '') };
   }

@@ -4,7 +4,7 @@
 
 ### Checks and lanes
 
-Root installation registers `.githooks/pre-commit` only at the Git repository root. The hook skips partly staged files and symbolic links. Check those files separately. Required tools come from this checkout or the main worktree. Missing tools stop the commit.
+Root installation registers `.githooks/pre-commit` only at the Git repository root. The hook skips partly staged files and symbolic links. Check those files separately. Required tools come from this checkout or the main worktree. Missing tools stop the commit. So does an Oxfmt, Oxlint, or `tsrs` whose version differs from the root `package.json` of this checkout. A staged JavaScript or TypeScript file under `cli/` or `extension/` also needs the [dependencies of that package](development.md#worktree-dependencies) in this checkout.
 
 Run formatting and lint checks from the repository root:
 
@@ -21,7 +21,7 @@ npm run lint:fix
 
 Keep Stylelint property and value checks enabled. `.stylelintrc.cjs` owns selector, clipping, and build-placeholder exceptions. Host VS Code custom properties require no local definitions.
 
-Use `.oxfmtrc.mjs` and `.oxlintrc.jsonc` for scan scope. Both tools disable nested configurations. Type-aware lint covers every package project. Store run evidence under the owning plan's `runs/` directory, or `.claude/plans/runs/` without a plan.
+Use `.oxfmtrc.mjs` and `.oxlintrc.jsonc` for scan scope. Both tools disable nested configurations. Type-aware lint covers every package project. The lint lane, `npm run lint:js`, and the commit hook start Oxlint through `scripts/oxlint.mjs`. Store run evidence under the owning plan's `runs/` directory, or `.claude/plans/runs/` without a plan.
 
 Follow [Fast iteration](development.md#fast-iteration) to choose where to run checks. The following command runs the full suite locally.
 

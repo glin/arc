@@ -334,7 +334,6 @@ test.each([
   const send = worker.run.bind(worker);
   let requests = 0;
   let receiptBytes = 0;
-  let receiptSlices = 0;
   let transcriptSlices = 0;
   let publishedBeforeComplete = false;
   worker.run = async (request: any, ...rest: any[]) => {
@@ -348,7 +347,6 @@ test.each([
     );
     if (full) {
       receiptBytes += result?.value.charges?.receiptBytes ?? 0;
-      receiptSlices += result?.value.charges?.receiptPassEnds ?? 0;
       transcriptSlices += result?.value.charges?.transcriptPassEnds ?? 0;
     }
     return result;
@@ -360,12 +358,12 @@ test.each([
     assert.equal(provider.dispatchDiscoveryPending, false);
     assert.equal(publishedBeforeComplete, true, 'the first sessions wait for the full pass');
     if (listed === 2) assert.equal(transcriptSlices, 0, 'the cold-start fixture ends a request on transcripts');
-    requests = receiptBytes = receiptSlices = 0;
+    requests = receiptBytes = 0;
     provider.settledDiscovery = undefined;
     provider.refreshFrom('transcript', true, false, null);
     await active.settle();
     const unchanged = requests;
-    requests = receiptBytes = receiptSlices = 0;
+    requests = receiptBytes = 0;
     // The worker clock passes the full pass age bound, so the epoch of the native write reads the store from its first entry.
     fs.writeFileSync(workerClock, String(10 * 60_000 + 1));
     const native = workspace.parents[listed === 2 ? 0 : 20];

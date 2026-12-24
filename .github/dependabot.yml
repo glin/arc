@@ -16,10 +16,9 @@ updates:
     # Open major updates count toward this limit. It must leave room for the weekly groups when every major update is open.
     open-pull-requests-limit: 11
     groups:
-      # `oxlint` names the versions of its type-aware backend that it accepts, so the pattern matches both packages.
       checkers:
         patterns:
-          - oxlint*
+          - oxlint
           - oxfmt
           - tsrs
       # Each major version of the configuration accepts one major version of `stylelint`.
@@ -55,7 +54,7 @@ updates:
         patterns:
           - '*'
         exclude-patterns:
-          - oxlint*
+          - oxlint
           - oxfmt
           - tsrs
         update-types:
