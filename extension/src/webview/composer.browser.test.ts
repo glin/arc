@@ -1626,6 +1626,70 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
         [{ type: 'stopTurn', session: runningSession }],
         `${agent} Escape did not return to the selected running session`,
       );
+
+      // A waiting comment turns the button into Send. Escape still stops, and a click sends the comment.
+      const commented = composerView(
+        {
+          ...COMPOSER,
+          agent,
+          running: true,
+          session: runningSession,
+          sessionId: runningSession,
+          comments: [
+            {
+              id: 'c1',
+              sessionId: runningSession,
+              turnKey: `${runningSession}:1000`,
+              part: 'summary',
+              quote: 'the function it named',
+              note: 'This reads the wrong field.',
+              headline: 'Rewrote the reader',
+              sessionTitle: 'A session',
+              turnAt: 1000,
+              at: 2000,
+            },
+          ],
+        },
+        Date.now(),
+      );
+      assert.ok(commented);
+      await post(page, { type: 'usage', usage: usageWith(payload, commented) });
+      await page.locator('#composer [data-control="send"]').waitFor();
+      await page.evaluate(`window.__posted = []`);
+      await page.locator('#prompt').focus();
+      await page.keyboard.press('Escape');
+      await page.evaluate(SETTLED);
+      assert.deepEqual(
+        await page.evaluate(
+          `window.__posted.filter((message) => message.type === 'stopTurn' || message.type === 'sendPrompt')`,
+        ),
+        [{ type: 'stopTurn', session: runningSession }],
+        `${agent} Escape with a waiting comment did not stop, or sent the comment`,
+      );
+
+      // A comment editor open elsewhere keeps Escape only while it has focus.
+      const card = (payload.cards as { key: string }[])[0].key;
+      await writeComment(page, card, 'Half of a comment.', 'End');
+      const posted = () => page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn')`);
+      await page.evaluate(`window.__posted = []`);
+      await page.locator('#prompt').focus();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(`window.__posted.some((message) => message.type === 'stopTurn')`);
+      assert.deepEqual(await posted(), [{ type: 'stopTurn', session: runningSession }]);
+      await page.evaluate(`window.__posted = []`);
+      await page.locator('.quoteslot .notearea').press('Escape');
+      await page.locator('.noteedit').waitFor({ state: 'detached' });
+      assert.deepEqual(await posted(), [], `${agent} Escape inside the comment editor stopped the turn`);
+      await page.evaluate(`window.__posted = []`);
+      await page.locator('#composer [data-control="send"]').click();
+      await page.waitForFunction(`window.__posted.some((message) => message.type === 'sendPrompt')`);
+      assert.deepEqual(
+        await page.evaluate(`window.__posted
+          .filter((message) => message.type === 'stopTurn' || message.type === 'sendPrompt')
+          .map((message) => [message.type, message.session, message.text])`),
+        [['sendPrompt', runningSession, '']],
+        `${agent} the Send click did not submit the waiting comment`,
+      );
     }
   } finally {
     await browser.close();

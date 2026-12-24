@@ -1270,8 +1270,8 @@ export interface ComposerBox {
   heightName: string;
   heightHint: string;
   heightHintDetail: string;
-  // Send submits available prompt content. During active work with no prompt text
-  // or files, the same control becomes Stop. A reader compaction also shows Stop with a draft.
+  // Send submits available prompt content. During active work with nothing to send,
+  // the same control becomes Stop. A reader compaction also shows Stop with a draft.
   actionLabel: string;
   actionName: string;
   actionControl: string;
@@ -1280,6 +1280,8 @@ export interface ComposerBox {
   // False when there is nothing to send or the current operation cannot accept it. A Stop
   // remains enabled because stopping a turn needs no draft.
   actionEnabled: boolean;
+  // Escape stops the turn or the subagents. This holds with Send shown when waiting comments are all there is to send.
+  escapeStops: boolean;
   cancelCompactionAt?: number;
 }
 
@@ -3121,7 +3123,7 @@ function placeholderFor(agent: string, name: string, running: boolean, commands:
 }
 
 const SEND_LABEL = 'Send';
-// Escape takes the Stop action. An open popover or editor, another text field, or a draft during a turn can keep the key from it.
+// Escape stops while this shows. An open popover or editor, or another text field, can keep the key from it.
 const STOP_LABEL = 'Stop (Esc)';
 
 // Use the shared comment-name formatter to normalize and shorten prompt text.
@@ -4557,15 +4559,22 @@ function sendName(state: ComposerState, name: string, enabled: boolean): string 
 }
 
 // Share the Send or Stop decision between the control and its request-answer explanation.
-function sendState(state: ComposerState): { stopping: boolean; enabled: boolean; cancelCompactionAt?: number } {
+function sendState(state: ComposerState): {
+  stopping: boolean;
+  enabled: boolean;
+  escapeStops: boolean;
+  cancelCompactionAt?: number;
+} {
   const cancelCompactionAt = readerCompactionPress(state.live)?.at;
-  // Ordinary Stop requires a running turn or background subagents or workflows, no prompt text, and no attachments.
-  // Comments alone retain Stop.
-  const stopping =
-    cancelCompactionAt !== undefined ||
-    ((state.running || state.backgroundAgents === true) && !state.onScreen.trim() && !(state.assets?.length ?? 0));
+  const working = state.running || state.backgroundAgents === true;
+  const sendable = sendAction(state) !== 'nothing';
+  // Ordinary Stop requires a running turn or background subagents or workflows, and nothing to send.
+  const stopping = cancelCompactionAt !== undefined || (working && !sendable);
+  // Waiting comments show Send and leave Escape its stop. Typed text and attached files keep the key.
+  const escapeStops =
+    cancelCompactionAt === undefined && working && !state.onScreen.trim() && !(state.assets?.length ?? 0);
   // Stop stays enabled. Send is enabled when sendAction accepts the submission.
-  return { stopping, enabled: stopping || sendAction(state) !== 'nothing', cancelCompactionAt };
+  return { stopping, enabled: stopping || sendable, escapeStops, cancelCompactionAt };
 }
 
 // Explain how Send answers pending requests. Stop and disabled Send provide no request-answer explanation.
@@ -4601,7 +4610,7 @@ function sendOverAskLine(state: ComposerState): string {
 // Build the prompt box's labels and Send or Stop control.
 function composerBox(state: ComposerState, name: string, hasCommands: boolean): ComposerBox {
   const running = state.running;
-  const { stopping, enabled, cancelCompactionAt } = sendState(state);
+  const { stopping, enabled, escapeStops, cancelCompactionAt } = sendState(state);
   // Include the request-answer explanation in the Send control's accessible name.
   const overAsk = sendOverAskLine(state);
   return {
@@ -4626,6 +4635,7 @@ function composerBox(state: ComposerState, name: string, hasCommands: boolean): 
     actionControl: stopping ? 'stop' : 'send',
     actionKind: stopping ? 'stop' : 'send',
     actionEnabled: enabled,
+    escapeStops,
     ...(cancelCompactionAt !== undefined && { cancelCompactionAt }),
   };
 }

@@ -3355,18 +3355,24 @@ test('the one button follows the box: Stop over an empty one, Send the moment an
     'stop',
     'whitespace alone turns the stop into a send',
   );
-  // Comments preserve the Stop button during a running turn. The send chord can still submit them.
+  // Waiting comments are something to send, so the button offers Send and Escape keeps the stop.
 
-  assert.equal(
-    drawn({ draft: '', running: true, comments: [comment()] }).box.actionControl,
-    'stop',
-    'a written comment takes the Stop button away for the whole of a running turn',
-  );
-  assert.equal(
-    drawn({ draft: '   ', running: true, comments: [comment()] }).box.actionLabel,
-    'Stop (Esc)',
-    'a written comment takes the Stop button away for the whole of a running turn',
-  );
+  for (const working of [{ running: true }, { backgroundAgents: true }]) {
+    const commented = drawn({ draft: '   ', ...working, comments: [comment()] }).box;
+    assert.equal(commented.actionLabel, 'Send');
+    assert.equal(commented.actionControl, 'send');
+    assert.equal(commented.actionEnabled, true);
+    assert.match(commented.actionName, /^Send 1 comment to Claude/);
+    assert.equal(commented.escapeStops, true);
+  }
+  // A comment in delivery is nothing to send again.
+  const delivering = drawn({ draft: '', running: true, comments: [comment()], deliveringComments: [comment()] }).box;
+  assert.equal(delivering.actionControl, 'stop');
+  // Another session's comment is nothing to send from this box.
+  const elsewhere = drawn({ draft: '', running: true, comments: [comment({ sessionId: 'session-2' })] }).box;
+  assert.equal(elsewhere.actionControl, 'stop');
+  assert.equal(watching.escapeStops, true);
+  assert.equal(drawn({ draft: '' }).box.escapeStops, false);
 
   // Typed text changes the running Prompt box action to Send.
 
@@ -3374,6 +3380,7 @@ test('the one button follows the box: Stop over an empty one, Send the moment an
   assert.equal(typing.actionLabel, 'Send');
   assert.equal(typing.actionControl, 'send');
   assert.equal(typing.actionKind, 'send');
+  assert.equal(typing.escapeStops, false);
   assert.ok(typing.actionName.includes('Claude'), 'the send name does not say which agent receives the prompt');
 
   // Queue routing does not change the button's Send label.

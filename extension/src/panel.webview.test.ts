@@ -46272,8 +46272,10 @@ test.each(['claude', 'codex'] as const)(
     const saved = () => provider.saved.comments.map((entry: TurnComment) => entry.id);
 
     assert.equal(view().annotations?.count, 1);
+    assert.equal(view().box.actionControl, 'send');
     await press();
     assert.equal(sent.length, 1);
+    assert.equal(view().box.actionControl, 'stop');
     await press();
     assert.equal(sent.length, 1, 'the second press delivered the same comment again');
     assert.equal(view().annotations, null);

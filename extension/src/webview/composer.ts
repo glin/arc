@@ -1403,10 +1403,11 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       }
       return;
     }
-    if (current?.box.actionControl !== 'stop' || prompt.value.trim()) {
+    if (options.readOnly || !current?.box.escapeStops || prompt.value.trim() || options.isFileStaging(aim)) {
       return;
     }
-    controller.send(false);
+    // The button can read Send here, so Escape posts the stop itself.
+    options.sendToHost({ type: 'stopTurn', session: aim });
   });
   options.events.document('pointerdown', (raw) => {
     const event = raw as PointerEvent;
