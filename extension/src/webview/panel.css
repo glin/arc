@@ -3541,6 +3541,9 @@ button.cctx:hover {
 }
 .cpick[disabled] {
   cursor: default;
+}
+/* A starting draft's setup controls keep their normal look. */
+.cpick[disabled]:not(.starting) {
   opacity: 0.6;
 }
 .cpick[disabled]:hover {

@@ -79,7 +79,7 @@ Make every new or changed control that a reader can press one of six kinds. Pick
 
 Stop is a secondary button with the shape of Send. Its ground is the foreground color mixed at 16 percent, and at 24 percent under the pointer.
 
-Give a filled or secondary button the pointer cursor. Draw a disabled button at reduced opacity with the default cursor.
+Give a filled or secondary button the pointer cursor. Draw a disabled button at reduced opacity with the default cursor. The [setup controls of a starting draft](session-setup.md#session-controls) are an exception.
 
 Do not use an ink change from the description color to the foreground color as the only hover. Light Modern sets both to one color.
 
