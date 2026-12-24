@@ -2066,7 +2066,7 @@ test('static cost figures use captured catalog names and speed identities', asyn
     await projectSessionSite(model, writer, { script: '', stylesheet: '' });
     const { manifest } = exportedSiteData((await writer.publish(async () => {})).directory);
     const cost = manifest.stats.root.find((chip) => chip.metric === 'cost');
-    assert.match(JSON.stringify(cost), /Captured Opus · Fast/);
+    assert.match(JSON.stringify(cost), /Captured Opus Fast/);
   } finally {
     await writer.dispose();
   }

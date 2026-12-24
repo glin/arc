@@ -1,5 +1,8 @@
 import { COMMENT_ACTIONS } from './comments.ts';
 
+// Names a turn whose requests ran at more than one speed.
+export const MIXED_SPEEDS = 'Mixed speeds';
+
 // Shared panel control labels, accessible names and empty-state text.
 // Names that depend on card contents are assembled from the corresponding card data.
 export const CARD_ACTIONS = {

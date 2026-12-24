@@ -22,19 +22,19 @@ test('the Project cost face names its period without ever breaking its label', (
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, LAST_24_HOURS, 'rail'), {
     label: 'Project cost',
     value: '$4.82',
-    when: '· 24h',
+    when: '24h',
     quiet: false,
   });
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, SEVEN_DAYS, 'rail'), {
     label: 'Project cost',
     value: 'At least $18.24',
-    when: '· 7d',
+    when: '7d',
     quiet: false,
   });
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, THIRTY_DAYS, 'rail'), {
     label: 'Project cost',
     value: 'At least $52.10',
-    when: '· 30d',
+    when: '30d',
     quiet: false,
   });
   assert.deepEqual(projectSpendFace({ ...PROJECT_SPEND, calculating: true }, SEVEN_DAYS, 'rail'), {
@@ -56,7 +56,7 @@ test('the Project cost face names its period without ever breaking its label', (
   assert.deepEqual(projectSpendFace(PROJECT_SPEND, unknown, 'rail'), {
     label: 'Project cost',
     value: 'Cost unknown',
-    when: '· 24h',
+    when: '24h',
     quiet: true,
   });
   assert.equal(projectSpendFace(PROJECT_SPEND, { ...LAST_24_HOURS, id: 'ninetyDays' }, 'rail').when, '');

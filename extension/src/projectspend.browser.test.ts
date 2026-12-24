@@ -171,10 +171,10 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.equal(rail.label, 'Project cost', 'the rail face no longer names what the figure is');
     assert.match(
       rail.text,
-      /Project cost\$4\.82 · 24h/,
+      /Project cost\$4\.82 24h/,
       'the collapsed rail face does not show the supplied 24-hour value',
     );
-    assert.equal(rail.when, '· 24h', 'the rail face does not say which period the figure covers');
+    assert.equal(rail.when, '24h', 'the rail face does not say which period the figure covers');
     // The Project cost face uses the menu chevron in both states.
     assert.equal(rail.twist, 'true', 'the collapsed Project cost face has no hidden menu chevron');
     assert.ok(
@@ -423,7 +423,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     );
     assert.match(
       period.face,
-      /At least \$18\.24 · 7d/,
+      /At least \$18\.24 7d/,
       'the collapsed Project cost face stays on 24 hours after selecting 7 days',
     );
     assert.match(
@@ -453,7 +453,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     })()`)) as { text: string; name: string };
     assert.match(
       thirtyDayFace.text,
-      /At least \$52\.10 · 30d/,
+      /At least \$52\.10 30d/,
       'the collapsed Project cost face stays on 7 days after selecting 30 days',
     );
     assert.match(
@@ -753,13 +753,13 @@ test('project cost uses one popover without moving the rail or list', { timeout:
 
     await page.locator('.projectspendrailhost .projectspendbutton').click();
     await rollingPeriod.click();
-    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, /· 24h/);
+    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, / 24h/);
     await page.evaluate(selectCostTitle);
     await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'projectSpend', projectSpend: expired })}, '*')`);
     await page.waitForFunction(() =>
       document.querySelector('.projectspendrailhost .projectspendbutton')?.textContent?.includes('Cost unknown'),
     );
-    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, /Cost unknown · 24h/);
+    assert.match((await page.evaluate<FaceOpen>(FACE_OPEN)).text, /Cost unknown 24h/);
     assert.equal(await page.evaluate(() => getSelection()?.toString()), 'Project cost');
     await page.evaluate(() => {
       getSelection()?.removeAllRanges();
@@ -861,7 +861,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       );
       assert.match(
         compact.text,
-        /At least \$18\.24 · 7d/,
+        /At least \$18\.24 7d/,
         `the compact button stays on the 24-hour value or drops the period at ${width}px`,
       );
       assert.equal(compact.valueFits, true, `the selected Project cost amount is clipped at ${width}px`);
@@ -1209,7 +1209,7 @@ test(
       await page.locator('.projectspendperiod').nth(0).click();
       await page.keyboard.press('Escape');
       const opening = await faceAt(RAIL_WIDTH_DEFAULT);
-      assert.match(opening.value, /\$4\.82 · 24h/, 'the face did not return to the period the panel opens on');
+      assert.match(opening.value, /\$4\.82 24h/, 'the face did not return to the period the panel opens on');
       assert.ok(
         Math.abs(opening.amount.top - opening.name.top) <= 1,
         `the opening value is drawn at ${Math.round(opening.amount.top)} with the label at ` +

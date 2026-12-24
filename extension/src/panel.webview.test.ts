@@ -28348,6 +28348,8 @@ const FIGURE_SIZES = [
   '.cqact { font: inherit }',
   '.cqact { font-size: inherit }',
   '.chippopnamelink { font-size: inherit }',
+  '#labelpop .labelfind { font-size: var(--t-body) }',
+  '#labelpop .textfield > .fieldclear { font-size: var(--t-body) }',
   '.raillabel, .sessionlabel, .railfilterlabel { font-size: var(--t-small) }',
   '.sessionlabelact { font: inherit }',
   '.sessionlabelact { font-size: var(--t-small) }',

@@ -93,6 +93,7 @@ import {
   recordedModelSpeed,
   modelRequests,
   modelTierKey,
+  modelPhrase,
   modelWithSpeed,
   speedName,
   type ModelTierIdentity,
@@ -1128,7 +1129,8 @@ function agentDisplay(
   const open = state === 'running' || state === 'open';
   // Finished children have no state word.
   const stateWord = AGENT_STATE_WORDS[state];
-  const detail = [model, agent.effort, modelSpeed(agentModel(agent), agent.ownModelTiers), time, tools, ...usage];
+  const identity = modelPhrase([model, agent.effort], modelSpeed(agentModel(agent), agent.ownModelTiers));
+  const detail = [identity, time, tools, ...usage];
   // Child hover text contains tool count and duration while open.
   // Cost, artifacts, and token breakdowns belong to their figure records.
   const figures = [open ? time : null, tools].filter(Boolean).join(' · ');
@@ -1781,16 +1783,14 @@ function agentLaunches(turn: Turn): Map<string, AgentLaunch> {
 }
 
 function agentOutcome(agent: TurnAgent, labels?: ModelLabels): string {
+  const identity = modelPhrase(
+    [compactModel(agentModel(agent), labels), agent.effort],
+    modelSpeed(agentModel(agent), agent.ownModelTiers),
+  );
   const parts: string[] = [];
-  const model = compactModel(agentModel(agent), labels);
-  if (model) {
-    parts.push(model);
+  if (identity) {
+    parts.push(identity);
   }
-  if (agent.effort) {
-    parts.push(agent.effort);
-  }
-  const speed = modelSpeed(agentModel(agent), agent.ownModelTiers);
-  if (speed) parts.push(speed);
   if (agent.durationMs != null) {
     parts.push(formatDuration(agent.durationMs));
   }

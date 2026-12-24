@@ -41,9 +41,9 @@ export interface ProjectSpendFace {
 export const PROJECT_SPEND_INDEXING_SHOW_MS = 1500;
 export const PROJECT_SPEND_INDEXING_HOLD_MS = 4000;
 export const PROJECT_SPEND_WHEN: Record<string, string> = {
-  last24Hours: '· 24h',
-  sevenDays: '· 7d',
-  thirtyDays: '· 30d',
+  last24Hours: '24h',
+  sevenDays: '7d',
+  thirtyDays: '30d',
 };
 export const PROJECT_SPEND_RATE_ORDER: Record<string, number> = { reported: 0, configured: 1 };
 

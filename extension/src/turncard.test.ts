@@ -1891,8 +1891,8 @@ test('a GPT turn names its models with the model list spelling in the header, ch
   const listed = toCard(shown, true, NOW, [], null, false, new Set(), [], null, labels);
   assert.equal(listed.model, 'GPT-6.1-Sol');
   assert.equal(listed.agents[0].model, 'GPT-6.2 Sol Listed');
-  assert.equal(logOf(shown, null, true, NOW, labels).rows[0].figure, 'GPT-6.2 Sol Listed · high');
-  assert.match(listed.chips.find((chip) => chip.metric === 'agents')!.detail, /GPT-6\.2 Sol Listed · high/);
+  assert.equal(logOf(shown, null, true, NOW, labels).rows[0].figure, 'GPT-6.2 Sol Listed high');
+  assert.match(listed.chips.find((chip) => chip.metric === 'agents')!.detail, /GPT-6\.2 Sol Listed high/);
 });
 
 // A Claude turn header reads the name the model picker shows, with or without a model list.
@@ -6112,7 +6112,7 @@ test('a completed subagent detail puts its recorded effort before its usage', ()
     entries: [
       {
         label: 'Audit the parser',
-        lines: ['GPT-5.6-Sol \u00b7 high \u00b7 69 requests \u00b7 8.4M in \u00b7 17k out'],
+        lines: ['GPT-5.6-Sol high \u00b7 69 requests \u00b7 8.4M in \u00b7 17k out'],
       },
     ],
   });
@@ -6207,11 +6207,8 @@ test('a subagent row names the model the child ran, not the alias on the call or
   });
   const card = toCard(launched, true, NOW);
   assert.equal(card.agents[0].model, 'Opus 5.5');
-  assert.equal(logOf(launched).rows[0].figure, 'Opus 5.5 · high');
-  assert.equal(
-    card.chips.find((chip) => chip.metric === 'agents')?.detail.split('\n')[1],
-    '  Opus 5.5 · high · 90k in',
-  );
+  assert.equal(logOf(launched).rows[0].figure, 'Opus 5.5 high');
+  assert.equal(card.chips.find((chip) => chip.metric === 'agents')?.detail.split('\n')[1], '  Opus 5.5 high · 90k in');
   // A child with no recorded spend keeps the model named on the call.
   const unpriced = toCard(turn({ agents: [agent({ model: 'opus', spend: [] })] }), true, NOW);
   assert.equal(unpriced.agents[0].model, 'opus');
@@ -15455,7 +15452,7 @@ test('a child keeps its own speed while its same-model descendant prices separat
   assert.deepEqual(
     rows.map((row) => [row.label, row.value, row.count]),
     [
-      ['GPT-6.1-Sol · Fast', '$0.40', '1 agent'],
+      ['GPT-6.1-Sol Fast', '$0.40', '1 agent'],
       ['GPT-6.1-Sol', '$0.20', '1 agent'],
     ],
   );

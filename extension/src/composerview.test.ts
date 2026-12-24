@@ -5664,7 +5664,7 @@ test('recent setup rows say every visible fact and launch as recent', () => {
     assert.ok(row.name.includes(fact), `the recent row accessible name omits ${fact}`);
   }
   assert.ok(!/Recent|Pinned|Inherited|Custom/.test(row.detail), 'the recent row detail repeats its section heading');
-  assert.equal(row.detail, 'Codex · GPT-5.6 · High · Full Access', 'the recent row detail omits part of the setup');
+  assert.equal(row.detail, 'High · Full Access', 'the recent row detail repeats its name or omits part of the setup');
   assert.equal(
     sessionLauncherView(null, [stored], LAUNCH_MODELS).words.primaryDetail,
     'Codex · GPT-5.6 · High · Full Access',
@@ -5928,12 +5928,12 @@ test('a pinned row names its section and an unavailable one names its missing va
   assert.equal(row.profile.source, 'recent');
   assert.equal(row.name, 'Pinned setups: Claude · Opus 5 · high · Plan');
   assert.equal(row.label, 'Claude · Opus 5');
-  assert.equal(row.detail, 'Claude · Opus 5 · high · Plan');
+  assert.equal(row.detail, 'high · Plan');
   assert.ok(model.name.endsWith(`. ${view.words.missingReasons.model}`), model.name);
   assert.ok(model.detail.endsWith(view.words.missingReasons.model), model.detail);
   assert.ok(mode.name.endsWith(`. ${view.words.missingReasons.permission}`), mode.name);
   // Unavailable pinned permissions retain their stored value.
-  assert.equal(mode.detail, `Claude · Opus 5 · high · retired · ${view.words.missingReasons.permission}`);
+  assert.equal(mode.detail, `high · retired · ${view.words.missingReasons.permission}`);
   assert.equal(mode.name, `Pinned setups: Claude · Opus 5 · high · retired. ${view.words.missingReasons.permission}`);
 });
 
@@ -8615,8 +8615,7 @@ test('native Claude window defaults label and select the catalog model in drafts
   );
   assert.equal(selectedModelPick(NATIVE_WINDOW_MODELS, '', NATIVE_WINDOW_DEFAULTS)?.value, 'opus');
   assert.equal(modelLabel(NATIVE_WINDOW_MODELS, '', NATIVE_WINDOW_DEFAULTS), 'Opus 5.5');
-  assert.ok(launcher.primary?.detail.includes('Opus 5.5'));
-  assert.ok(launcher.primary?.detail.includes('Opus 5.5 (default)'));
+  assert.ok(launcher.primary?.name.includes('Opus 5.5 (default)'));
 });
 
 test('native Claude window defaults tag and check the live catalog model without a saved pick', () => {
@@ -8788,8 +8787,7 @@ test('omitted model summaries name the agent default without changing saved setu
         const pins = normalizePinnedSetups(JSON.parse(JSON.stringify(pinValues([], profile, 'saved'))));
         const pinned = sessionLauncherView(state, [profile], { [agent]: models }, pins, { [agent]: defaults });
         for (const row of [view.inherited!, view.recent[0], view.primary!, neutral.primary!, pinned.pinned[0]]) {
-          assert.ok(row.detail.includes(`${name} · ${label} ·`), `${status}: ${row.detail}`);
-          assert.ok(row.name.includes(label), row.name);
+          assert.ok(row.name.includes(`${name} · ${label} ·`), `${status}: ${row.name}`);
           assert.deepEqual([row.profile.model, row.profile.effort], ['', effort]);
         }
         assert.ok(view.recent[0].label.includes(label));

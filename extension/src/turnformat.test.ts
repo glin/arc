@@ -17,6 +17,7 @@ import {
   modelSpeed,
   recordedModelSpeed,
   modelTierKey,
+  modelPhrase,
   modelWithSpeed,
   speedName,
 } from './turnformat.ts';
@@ -381,5 +382,9 @@ test('recorded speed remains separate from model names and unknown evidence', ()
   assert.equal(modelTierKey(identity('fast')), modelTierKey(identity('priority')));
   assert.notEqual(modelTierKey(identity(null)), modelTierKey(identity('default')));
   assert.notEqual(modelTierKey(identity('priority')), modelTierKey(identity('priority', 'other')));
-  assert.equal(modelWithSpeed(identity('priority'), new Map([[model, 'Catalog Sol']])), 'Catalog Sol · Fast');
+  assert.equal(modelWithSpeed(identity('priority'), new Map([[model, 'Catalog Sol']])), 'Catalog Sol Fast');
+  const unrecorded = { ...identity('priority'), model: null };
+  assert.equal(modelWithSpeed(unrecorded, undefined, true), 'model not recorded · Fast');
+  assert.equal(modelPhrase(['Opus 5', 'high'], 'Fast'), 'Opus 5 high Fast');
+  assert.equal(modelPhrase(['Opus 5', 'high'], 'Mixed speeds'), 'Opus 5 high · Mixed speeds');
 });

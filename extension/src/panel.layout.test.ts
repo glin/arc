@@ -792,7 +792,7 @@ test(
       assert.deepEqual(
         pop.map((row) => [row.tag, row.mark, row.shown]),
         [
-          ['DIV', '\u2713', ['Review child opus-5 · high', '$0.31 2 commits 3 files +18 −4 48k tokens']],
+          ['DIV', '\u2713', ['Review child opus-5 high', '$0.31 2 commits 3 files +18 −4 48k tokens']],
           ['DIV', '\u2715', ['Broken child opus-5', 'failed']],
           ['DIV', '\u25CF', ['Busy child opus-5', 'running 21m']],
           ['DIV', '\u25CF', ['Quiet child haiku-4-5', 'running']],
@@ -803,7 +803,7 @@ test(
             'DIV',
             DONE_MARK,
             [
-              'Review the panel implementation for correctness, maintainability, and interaction design findings claude-haiku-4-5-20251001 · high',
+              'Review the panel implementation for correctness, maintainability, and interaction design findings claude-haiku-4-5-20251001 high',
               '$12.40 11 commits 148 files +24913 −10842',
             ],
           ],

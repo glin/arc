@@ -8,6 +8,7 @@ export {
   RELATIVE_STEPS,
   RELATIVE_UNDER_A_MINUTE,
 } from './view/time.ts';
+import { MIXED_SPEEDS } from './view/card-words.ts';
 export type { RelativeStep } from './view/time.ts';
 export { formatTokens } from './view/tokens.ts';
 import { modelWindowOf, normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity.ts';
@@ -71,8 +72,7 @@ export function modelRequests(
   return identities.every(Boolean) ? parts.filter((_, index) => identities[index] === own) : [];
 }
 
-// Names a turn whose requests ran at more than one speed.
-export const MIXED_SPEEDS = 'Mixed speeds';
+export { MIXED_SPEEDS };
 
 // Only the displayed model's own requests establish its recorded speed.
 export function recordedModelSpeed(
@@ -101,7 +101,13 @@ export function modelTierKey(part: ModelTierIdentity): string {
 export function modelWithSpeed(part: ModelTierIdentity, labels?: ModelLabels, short = false): string {
   const model = short ? (compactModel(part.model, labels) ?? 'model not recorded') : friendlyModel(part.model, labels);
   const speed = speedName(part.provider, part.serviceTier);
-  return speed && speed !== 'Standard' ? `${model} · ${speed}` : model;
+  return speed && speed !== 'Standard' ? `${model}${part.model ? ' ' : ' · '}${speed}` : model;
+}
+
+// `Mixed speeds` is a phrase of its own, so a middle dot sets it off from the model and effort.
+export function modelPhrase(identity: readonly (string | null | undefined)[], speed: string | null): string {
+  const named = identity.filter(Boolean).join(' ');
+  return [named, speed].filter(Boolean).join(speed === MIXED_SPEEDS ? ' · ' : ' ');
 }
 
 const MODEL_WORD = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);

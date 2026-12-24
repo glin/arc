@@ -2252,7 +2252,7 @@ button.sessionparent:focus-visible .sessionparenttitle {
   gap: 0 0.4em;
   align-items: baseline;
 }
-/* The model, reasoning effort, and recorded speed are one run, because `Opus` alone on a line and `· high`
+/* The model, reasoning effort, and recorded speed are one run, because `Opus` alone on a line and `high`
    alone on the next read as two facts. The run holds the right end of line one and never
    yields its width. A long name ends before the model run. The head's gap separates the name
    and model run. The model drops the margin it carries on the card head. */
@@ -5266,6 +5266,52 @@ button.sbread:hover {
   font-size: var(--t-body);
   line-height: 1.4;
 }
+/* The label editor's own insets. The view and session rename editors keep the shared ones. */
+#labelpop {
+  padding: 4px 0 6px;
+}
+#labelpop .launchhead {
+  padding: 9px 12px 7px;
+  color: var(--vscode-foreground);
+}
+#labelpop .labelsearch {
+  padding: 0 12px 8px;
+}
+#labelpop .labelfind {
+  padding: 4px 8px;
+  font-size: var(--t-body);
+  line-height: 1.4;
+  border-radius: 3px;
+}
+#labelpop .textfield > .labelfind {
+  padding-right: 2em;
+}
+#labelpop .textfield > .fieldclear {
+  width: 2em;
+  font-size: var(--t-body);
+}
+#labelpop .labelrow {
+  gap: 9px;
+  padding: 5px 12px;
+  line-height: 1.4;
+}
+#labelpop .labelcount {
+  min-width: 2ch;
+  text-align: right;
+  padding-left: 4px;
+}
+#labelpop .labelrow > .labelkey {
+  margin-right: 1em;
+}
+#labelpop .labelcreate {
+  padding: 6px 12px 7px;
+}
+#labelpop .labelnote {
+  padding: 0 12px 7px;
+}
+#labelpop .labelempty {
+  padding: 2px 12px 8px;
+}
 /* One saved view's name, and the way to delete it. It borrows the setup popover's heading,
    field and action rules the way the label editor borrows its heading and rows, so the three
    popovers stay one shape. Only the delete button is its own, because it sits at the end the
@@ -5808,8 +5854,11 @@ body {
 .projectspendtwist {
   color: var(--idle);
 }
-/* The period rides with the figure and reads as its unit. The dim colour sets it apart where
-   a space would break the pair up. A whole value the panel cannot price takes that colour. */
+/* The period rides with the figure and reads as its unit. A gap and the dim colour set it apart.
+   A whole value the panel cannot price takes that colour. */
+.projectspendwhen {
+  margin-left: 0.5em;
+}
 .projectspendwhen,
 .projectspendamount.quiet {
   color: var(--idle);
@@ -6642,7 +6691,7 @@ button.railfilterlabel:focus-visible {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 5px;
+  gap: 5px 6px;
   padding: 0 10px 8px calc(0.8em + 16px);
 }
 .sessionlower {
@@ -6664,16 +6713,20 @@ button.railfilterlabel:focus-visible {
 .sessionlabelact {
   appearance: none;
   flex: none;
-  padding: 0 6px;
+  margin-left: 2px;
   border: 1px solid var(--edge);
-  border-radius: 7px;
   background: none;
   color: var(--vscode-textLink-foreground);
   font: inherit;
   font-size: var(--t-small);
-  line-height: inherit;
   white-space: nowrap;
   cursor: pointer;
+}
+.sessionlabels .sessionlabel,
+.sessionlabelact {
+  padding: 1px 8px;
+  line-height: 1.45;
+  border-radius: 9px;
 }
 .sessionlabelact:hover,
 .sessionlabelact[aria-expanded='true'] {

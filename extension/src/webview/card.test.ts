@@ -1643,7 +1643,7 @@ test('a subagent row preserves compound text separators', () => {
   };
   assert.equal(
     drawnText(h(AgentRow, { cardKey: 'k', agent, post: () => {} })),
-    `${CARD_GLYPHS.done} Open Review child session, opus-5 · high reasoning effort $0.31 3 files +18 −4 finished`,
+    `${CARD_GLYPHS.done} Open Review child session, opus-5 high reasoning effort $0.31 3 files +18 −4 finished`,
   );
 });
 

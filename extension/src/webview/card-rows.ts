@@ -19,7 +19,7 @@ import {
   type CommitGrouping,
   type CommitGroupView,
 } from '../view/card-presentation.ts';
-import { CARD_ACTIONS } from '../view/card-words.ts';
+import { CARD_ACTIONS, MIXED_SPEEDS } from '../view/card-words.ts';
 import { runningFor } from '../view/rail.ts';
 import { inlineText } from './inline-text.ts';
 import { DiffPair, hasDiff, StaticStatChip } from './stat-chip.ts';
@@ -581,14 +581,15 @@ export function AgentRow({
                   agent.model ? h('span', { class: 'model' }, agent.model) : null,
                   agent.effort
                     ? h('span', { class: 'effort' }, [
-                        agent.model ? h('span', { 'aria-hidden': 'true' }, '· ') : null,
                         agent.effort,
                         h('span', { class: 'sr-only' }, ' reasoning effort'),
                       ])
                     : null,
                   agent.speed
                     ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, [
-                        agent.model || agent.effort ? h('span', { 'aria-hidden': 'true' }, '· ') : null,
+                        agent.speed === MIXED_SPEEDS && (agent.model || agent.effort)
+                          ? h('span', { 'aria-hidden': 'true' }, '· ')
+                          : null,
                         agent.speed,
                         h('span', { class: 'sr-only' }, ' recorded speed setting'),
                       ])
