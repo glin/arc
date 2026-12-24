@@ -6845,6 +6845,7 @@ test('the cached-read line keeps request scale when the cache share is high', ()
   // An inexact request count omits average input.
   const counted = sessionCostStats([{ ...part, requestCountExact: false }])[0];
   assert.equal(counted.label, priced.label);
+  assert.equal(counted.incompleteTexts, undefined);
   const linked = {
     ...part,
     role: 'delegated' as const,
@@ -15753,4 +15754,63 @@ test('a running scheduled turn headlines the stock working text, not the wake te
     'Still working.',
   );
   assert.equal(headlineFor({ summary: '', error: null, prompt: 'Loop tick' }, 'running'), 'Loop tick');
+});
+
+test('an uncertain request count is named, and never reads as usage without a price', () => {
+  const counted = 'Some requests could not be counted exactly';
+  const countedNote = `${counted}, so the estimated total may be off.`;
+  const unpriced = 'Some usage could not be priced';
+  const falseWords = /could not be priced|Cost unavailable|reliable cost estimate/i;
+  const usage = { input: 100_000, cacheWrite1h: 0, cacheWrite5m: 0, cacheRead: 0, output: 20_000, thinking: 0 };
+  const part = {
+    agent: 'codex',
+    role: 'main' as const,
+    model: 'gpt-5.6-terra',
+    provider: 'openai',
+    contextWindow: null,
+    contextBand: null,
+    inferenceClass: null,
+    serviceTier: null,
+    usage: { ...usage, requests: 1 },
+  };
+  const inexact = { ...part, requestCountExact: false as const };
+  const delegated = { ...inexact, role: 'delegated' as const, scopeId: 'child' };
+  const unlisted = { ...part, model: 'unlisted-model' };
+  for (const [name, parts, lines, other] of [
+    ['main count', [inexact], [counted], false],
+    ['delegated count', [part, delegated], [counted], false],
+    ['count and unpriced model', [inexact, unlisted], [unpriced, counted], true],
+    [
+      'count and unpriced in one part',
+      [part, { ...unlisted, requestCountExact: false as const }],
+      [unpriced, counted],
+      true,
+    ],
+    ['count and incomplete record', [inexact, { ...part, incomplete: true }], [unpriced, counted], true],
+    ['incomplete and inexact record', [{ ...part, incomplete: true, requestCountExact: false as const }], [], true],
+  ] as const) {
+    const chip = sessionCostStats(parts)[0];
+    const shown = [chip.detail, chip.partialDetail, ...(chip.incompleteTexts ?? [])].join('\n');
+    assert.equal(chip.partial, true, name);
+    assert.equal(chip.detail.includes(countedNote), lines.includes(counted as never), name);
+    assert.equal(chip.partialDetail?.includes(countedNote), lines.includes(counted as never), name);
+    if (lines.length) assert.deepEqual(chip.incompleteTexts, lines, name);
+    else assert.doesNotMatch(shown, new RegExp(counted), name);
+    if (!other) assert.doesNotMatch(shown, falseWords, name);
+  }
+  const uncertain = turn({ agent: 'codex', model: part.model, provider: 'openai', usage, usageParts: [inexact] });
+  const turnDetail = toCard(uncertain, true, uncertain.endedAt).chips.find((chip) => chip.metric === 'cost')!.detail;
+  assert.ok(turnDetail.includes(countedNote), turnDetail);
+  assert.doesNotMatch(turnDetail, falseWords);
+
+  const child = agent({
+    model: part.model,
+    spendFound: true,
+    spend: [{ model: part.model, usage, usageParts: [inexact] }],
+  });
+  const row = toCard(turn({ agent: 'codex', agents: [child] }), false, NOW).agents[0];
+  const own = row.figures.find((value) => value.metric === 'cost')!;
+  assert.ok(own.compactLabel.endsWith('+'), own.compactLabel);
+  assert.ok(own.record?.footer?.includes(countedNote), own.detail);
+  assert.doesNotMatch(own.detail!, falseWords);
 });

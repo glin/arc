@@ -42,7 +42,7 @@ Subscription limits and recorded request costs use separate sources. [Usage stat
 | Display | Meaning |
 | --- | --- |
 | Estimated total | A list-price estimate for the recorded usage Arc can price and for the Claude compaction requests it can estimate. |
-| `+` after a total | Some recorded usage has no supported price. The displayed total is a lower bound. |
+| `+` after a total | The total is partial. When some usage has no supported price or its record is incomplete, the total can be low. When a request count is uncertain, the total can be off in either direction. Both can apply at once. |
 | Context percentage | The recorded current context as a share of the model context window. It does not measure value or remaining work. |
 | Main agent | Usage from the selected session. |
 | Delegated work | Usage from child agents or linked work attributed to the selected session. |

@@ -315,14 +315,15 @@ export interface SessionStatChip extends StatChip {
   // One short text for each reason the figure draws the warning sign, for the session list row's hover box.
   // Present whenever `warnings` is.
   warningTexts?: string[];
-  // One short text for each reason the figure is a lower bound: each agent scope with incomplete usage, and usage
-  // that could not be priced. The hover box draws them, with or without a warning. Present whenever `partial` is true.
+  // One short text for each reason the figure is partial: each agent scope with incomplete usage, usage that could
+  // not be priced, and an uncertain request count. The hover box draws them, with or without a warning. Present
+  // whenever `partial` is true.
   incompleteTexts?: string[];
   // Unrounded cost estimate for sums across sessions.
   // Only cost chips carry it. Summing formatted labels would round twice.
   dollars?: number;
-  // True when the cost estimate is a lower bound, displayed with `+`.
-  // Any unpriced part makes an aggregate a lower bound.
+  // True when the cost estimate is partial, displayed with `+`.
+  // Any partial part makes an aggregate partial.
   partial?: boolean;
 }
 
@@ -1200,6 +1201,7 @@ function costRecordList(
       if (!into.includes(text)) into.push(text);
     }
   }
+  if (priced.costs.some(partialByCount)) footer.push(UNCERTAIN_COUNT_NOTE);
   // A part priced as a whole from its usage gets its categories here, from the same inputs.
   const costs = priced.costs.map((cost) =>
     cost.categories.length || !cost.publiclyPriced || cost.dollars === null
@@ -3502,6 +3504,7 @@ function costDetailList(
   const unavailable = unavailableUsage([...mainPriced, ...delegatedCosts], labels);
   const unavailableLines = unavailableUsageLines(unavailable);
   const unavailableTexts = new Set(unavailableLines);
+  const uncertain = [...mainPriced, ...delegatedCosts].some(partialByCount);
   const childFooter = [
     ...new Set(
       childExplanations.filter(({ text }) => !unavailableTexts.has(text)).map(({ label, text }) => `${label}: ${text}`),
@@ -3584,12 +3587,14 @@ function costDetailList(
     ...(mainEstimated ||
     compactionNote ||
     childCompactionNotes.length ||
+    uncertain ||
     (cost && (unavailable.size || childFooter.length))
       ? {
           footer: [
             ...(mainEstimated ? [COMPACTION_ESTIMATE_FOOTER] : []),
             ...(compactionNote ? [compactionNote] : []),
             ...childCompactionNotes,
+            ...(uncertain ? [UNCERTAIN_COUNT_NOTE] : []),
             ...(cost ? [...unavailableLines, ...childFooter] : []),
           ],
         }
@@ -6334,6 +6339,9 @@ function sortedUnavailableUsage(identities: ReadonlyMap<string, UnavailableUsage
 const UNPRICED_USAGE = 'Some usage could not be priced';
 const UNAVAILABLE_COST_NOTE = `${UNPRICED_USAGE}, so the estimated total may be low.`;
 const INCOMPLETE_RECORD = 'usage record incomplete';
+// A priced request that can be one request or two leaves the total uncertain in either direction.
+const UNCERTAIN_COUNT = 'Some requests could not be counted exactly';
+const UNCERTAIN_COUNT_NOTE = `${UNCERTAIN_COUNT}, so the estimated total may be off.`;
 
 function unavailableReasonText(identity: UnavailableUsageIdentity): string {
   return [...identity.reasons].sort().join('; ');
@@ -6347,16 +6355,25 @@ function unavailableUsageLines(identities: ReadonlyMap<string, UnavailableUsageI
   return sortedUnavailableUsage(identities).map(unavailableUsageLine);
 }
 
-function unavailableUsageName(identities: ReadonlyMap<string, UnavailableUsageIdentity>): string {
+// The footer lines of a partial total. `short` marks a cause other than an uncertain request count.
+function partialNotes(short: boolean, uncertain: boolean): string[] {
+  return [...(short ? [UNAVAILABLE_COST_NOTE] : []), ...(uncertain ? [UNCERTAIN_COUNT_NOTE] : [])];
+}
+
+function unavailableUsageName(
+  identities: ReadonlyMap<string, UnavailableUsageIdentity>,
+  notes: readonly string[],
+): string {
   const listed = sortedUnavailableUsage(identities);
+  const note = notes.join(' ');
   if (!listed.length) {
-    return UNAVAILABLE_COST_NOTE;
+    return note;
   }
   const first = unavailableUsageLine(listed[0]);
   if (listed.length === 1) {
-    return `${first} ${UNAVAILABLE_COST_NOTE}`;
+    return `${first} ${note}`;
   }
-  return `${first} Cost is also unavailable for ${listed.length - 1} more. ${UNAVAILABLE_COST_NOTE}`;
+  return `${first} Cost is also unavailable for ${listed.length - 1} more. ${note}`;
 }
 
 interface PricedSessionCost {
@@ -6366,6 +6383,21 @@ interface PricedSessionCost {
   categories: PricedUsageCategory[];
   unallocatedRecordedCost: boolean;
   publiclyPriced: boolean;
+}
+
+// Whether a part's request count alone can leave its total partial.
+function uncertainRequestCount(part: SessionCostUsage): boolean {
+  return (
+    part.requestCountExact === false &&
+    part.usageOrigin !== 'claude-cost-state' &&
+    part.agent?.toLowerCase() !== 'claude' &&
+    !part.linkedInvocationId
+  );
+}
+
+// An incomplete record is its own cause, so its request count adds none.
+function partialByCount(cost: { part: SessionCostUsage; partial: boolean }): boolean {
+  return cost.partial && cost.part.incomplete !== true && uncertainRequestCount(cost.part);
 }
 
 // A part's dollars and partial flag, with the usage and price context its categories need.
@@ -6390,10 +6422,7 @@ function priceSessionDollars(part: SessionCostUsage): SessionCostTotal & {
       : estimateCost(usage, part.model, part.provider, part.contextWindow, null, priceContext));
   const partial =
     part.incomplete === true ||
-    (part.requestCountExact === false &&
-      part.usageOrigin !== 'claude-cost-state' &&
-      part.agent?.toLowerCase() !== 'claude' &&
-      !part.linkedInvocationId) ||
+    uncertainRequestCount(part) ||
     (dollars === null && spentTokens(part.usage)) ||
     (!hasRecordedListCost && (part.unclassifiedCacheWrite ?? 0) > 0);
   return { dollars, partial, usage, priceContext, hasRecordedListCost };
@@ -6437,7 +6466,8 @@ function unavailableReasons(cost: PricedSessionCost): string[] {
   if ((cost.part.unclassifiedCacheWrite ?? 0) > 0) {
     reasons.push('cache-write duration not recorded');
   }
-  if (!reasons.length) {
+  // A priced part with an uncertain request count has no unavailable cost to name.
+  if (!reasons.length && !partialByCount(cost)) {
     reasons.push('reliable cost estimate unavailable');
   }
   return reasons;
@@ -6452,9 +6482,13 @@ function unavailableUsage(
     if (!cost.partial) {
       continue;
     }
+    const reasons = unavailableReasons(cost);
+    if (!reasons.length) {
+      continue;
+    }
     const identity = usageIdentity(cost.part, labels);
     const held = identities.get(identity.key) ?? { ...identity, reasons: new Set<string>() };
-    for (const reason of unavailableReasons(cost)) {
+    for (const reason of reasons) {
       held.reasons.add(reason);
     }
     identities.set(identity.key, held);
@@ -7426,15 +7460,17 @@ export function sessionCostProjection(
   const totals: readonly SessionCostTotal[] = incomplete ? [...costs, { dollars: null, partial: true }] : costs;
   const total = captured?.combined ?? sessionCostTotalOf(totals);
   const unavailable = unavailableUsage(costs, overheads.labels);
+  const uncertain = costs.some(partialByCount);
+  const notes = partialNotes(unavailable.size > 0 || incomplete, uncertain);
   const scope = 'Includes the main session and delegated work.';
   const chip = costStat(captured ? [total] : totals, scope, () =>
-    [...unavailableUsageLines(unavailable), UNAVAILABLE_COST_NOTE].join('\n'),
+    [...unavailableUsageLines(unavailable), ...(notes.length ? notes : [UNAVAILABLE_COST_NOTE])].join('\n'),
   );
   if (!chip) {
     return { stats: [], total };
   }
-  if (unavailable.size > 0 || incomplete) {
-    chip.partialDetail = unavailableUsageName(unavailable);
+  if (notes.length) {
+    chip.partialDetail = unavailableUsageName(unavailable, notes);
   }
   const delegated = costs.filter((cost) => cost.part.role === 'delegated');
   const main = costs.filter((cost) => cost.part.role !== 'delegated');
@@ -7569,7 +7605,11 @@ export function sessionCostProjection(
     const unpriced = [...unavailable.values()].some(({ reasons }) =>
       [...reasons].some((reason) => reason !== INCOMPLETE_RECORD),
     );
-    chip.incompleteTexts = [...incompleteTexts, ...(unpriced || !incompleteTexts.length ? [UNPRICED_USAGE] : [])];
+    chip.incompleteTexts = [
+      ...incompleteTexts,
+      ...(unpriced || (!incompleteTexts.length && (unavailable.size > 0 || !uncertain)) ? [UNPRICED_USAGE] : []),
+      ...(uncertain ? [UNCERTAIN_COUNT] : []),
+    ];
   }
   const included = includedAboveEntries(
     compactionCount > 0 ? { count: compactionCount, cost: compactionOverheadCost(compactionCount, main) } : null,
@@ -7603,7 +7643,7 @@ export function sessionCostProjection(
       // The compaction note says part of the total is a modelled estimate, so it stays visible.
       ...compactionNotes,
       ...incompleteTexts.map((text) => `${text}.`),
-      ...(unavailable.size > 0 || incomplete ? [UNAVAILABLE_COST_NOTE] : []),
+      ...notes,
     ],
     notes: [
       ...(costs.some((cost) => cost.categories.some((category) => category.key === 'cacheRead' && category.dollars > 0))
