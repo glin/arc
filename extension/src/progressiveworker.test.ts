@@ -21611,7 +21611,7 @@ test.skipIf(!zstdCompress)('the list of a request that ends partial reaches the 
     );
     assert.equal(pass?.value.kind, 'claude-children-progress');
     assert.equal(pass.value.compressedNames, 'recorded', 'a partial reply did not record the list');
-    // The worker waits out a busy check and flushes each store write to disk first, which takes over a second on a loaded disk.
+    // The worker waits out a busy check and flushes each store write to disk first, which can take over a second on a loaded disk.
     await vi.waitFor(() => assert.equal(published.length, 1, 'the backfill did not publish the entry'), {
       timeout: 10_000,
     });
