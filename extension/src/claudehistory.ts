@@ -427,7 +427,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
     },
     accepts: (record) => claudeSessionLineMayAffectRead(record.text),
     retain: claudeRetainedLine,
-    parse: (input, backward) => {
+    parse: (input, backward, pageEnd) => {
       const captured = opts.captureRepeated
         ? input.filter((record) => !insideClaudeRepeated(opts.captureRepeated, record.start))
         : input;
@@ -440,6 +440,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
         ...opts,
         ...(classify ? { repeatedRecord: () => false } : {}),
         maxTurns: Number.MAX_SAFE_INTEGER,
+        compactMetadataEnd: pageEnd,
         recoveredModelAttachment: evidence?.status === 'complete' ? evidence.identity : null,
         recoveredModelProfile: evidence?.status === 'complete' ? evidence.profile : null,
       });
@@ -548,7 +549,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       const compactMeta = new Map<string, ClaudeSessionParserState['compactMeta'][number]>();
       const pageMeta: ClaudeSessionParserState['compactMeta'] = [];
       for (const record of records) {
-        if (record.text.indexOf('"compactMetadata"') < 0) {
+        if (record.start >= pageEnd || record.text.indexOf('"compactMetadata"') < 0) {
           continue;
         }
         try {
@@ -589,7 +590,8 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       }
       const merged = createClaudeSessionReducer(sessionId, { ...opts, maxTurns: Number.MAX_SAFE_INTEGER }, snapshot);
       const openRange = merged.openRange();
-      const unfinished = opts.captureSessionText && openRange ? (merged.read().turns.at(-1) ?? null) : null;
+      const unfinishedRange = opts.captureSessionText ? merged.unfinishedRange() : null;
+      const unfinished = unfinishedRange ? (merged.read().turns.at(-1) ?? null) : null;
       return {
         turns: merged.completedTurns(),
         compactions: merged.completedCompactions(),
@@ -598,7 +600,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
           ? { firstRequestCachedTokens: snapshot.usageState.firstRequestCachedTokens ?? null }
           : {}),
         ...(opts.captureSessionText
-          ? { unfinished: unfinished && openRange ? { turn: unfinished, ...openRange } : null }
+          ? { unfinished: unfinished && unfinishedRange ? { turn: unfinished, ...unfinishedRange } : null }
           : {}),
         adapterState: {
           revision: backward.revision,
@@ -632,10 +634,11 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
         remaining: evidence.status === 'complete' ? [] : [...claims],
       };
     },
-    stateForOlder: (parsed, pageStart) => {
+    stateForOlder: (parsed, pageStart, pageEnd) => {
       // The turns of the page that are older than a record.
       const crossedTurns = (record: { start: number }) =>
-        parsed.turns.filter((entry) => entry.start >= pageStart && entry.end <= record.start).length;
+        parsed.turns.filter((entry) => entry.start >= pageStart && entry.start < pageEnd && entry.end <= record.start)
+          .length;
       const taskIdentities = parsed.adapterState.taskIdentities ?? [];
       const processBoundary = taskIdentities
         .filter((identity) => identity.start >= pageStart && claudeProcessEndedAt(identity.record) !== null)

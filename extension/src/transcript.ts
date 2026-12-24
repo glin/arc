@@ -8723,6 +8723,8 @@ export interface ReadOptions {
   dispatchResponse?: boolean;
   captureRepeated?: Pick<import('./clauderepeated').ClaudeRepeatedState, 'runs'>;
   exportTurnBytes?: number;
+  // A compaction boundary that starts at or after this byte offset gives its figures to no compaction.
+  compactMetadataEnd?: number;
   recoveredModelAttachment?: string | null;
   // The model id of the newest `model` attachment before the window. Its prefix prices the Bedrock requests
   // that precede the window's own attachment.
@@ -11092,7 +11094,9 @@ export interface ClaudeSessionParserState {
   // Text that subagents returned into this session's context since the newest compaction.
   subagents: SubagentContextState;
   turns: Turn[];
-  turnRanges: Array<{ start: number; end: number }>;
+  // `settledAt` is the end of the last record past the turn that settled it: the local command answer that
+  // handed the turn back, or a later record that changed its stop time while a command was the open turn.
+  turnRanges: Array<{ start: number; end: number; settledAt?: number }>;
   turnMembershipStarts: number[];
   compactions: Compaction[];
   compactionRanges: Array<{ start: number; end: number }>;
@@ -11233,9 +11237,11 @@ export interface ClaudeSessionReducer {
   read(readBytes?: number): SessionRead;
   // Finalizes and returns the reducer's owned state without cloning.
   finish(readBytes?: number): SessionRead;
-  completedTurns(): Array<{ turn: Turn; start: number; end: number }>;
+  completedTurns(): Array<{ turn: Turn; start: number; end: number; settledAt?: number }>;
   completedCompactions(): Array<{ compaction: Compaction; start: number; end: number }>;
   openRange(): { start: number; end: number } | null;
+  // The open range, or the range of the prompts that wait for a reply around an answered local command.
+  unfinishedRange(): { start: number; end: number } | null;
 }
 
 function emptyClaudeSessionParserState(opts: ReadOptions): ClaudeSessionParserState {
@@ -12048,7 +12054,11 @@ function applyClaudeLocalAnswer(
         state.curInferredStop = held.processEndedAt;
       }
       emitClaudeTurn(state, held, maxTurns);
-      state.curPrevious = state.turnRanges.at(-1)?.start ?? null;
+      const heldRange = state.turnRanges.at(-1);
+      if (heldRange) {
+        heldRange.settledAt = sourceEnd;
+      }
+      state.curPrevious = heldRange?.start ?? null;
       const heldParts = held.promptParts ?? [];
       const own = (ask: TurnAsk) => !heldParts.some((part) => part.text === ask.text && part.at === ask.at);
       const parts = (cur.promptParts ?? []).filter(own);
@@ -12126,7 +12136,7 @@ function reduceClaudeSessionLine(
           ? claudeCompactAnswer(o, state.curCommand, opening.at)
           : null;
       if (answer) applyClaudeLocalAnswer(state, answer, sourceStart, sourceEnd, maxTurns, true);
-      if (o.compactMetadata) {
+      if (o.compactMetadata && sourceStart < (opts.compactMetadataEnd ?? Infinity)) {
         const at = stamp(o.timestamp);
         expireClaudeCompactMetadata(state, at);
         let closestIndex = -1;
@@ -12270,6 +12280,8 @@ function reduceClaudeSessionLine(
           const newest = state.turns[state.turns.length - 1];
           if (newest) {
             newest.processEndedAt = Math.max(newest.processEndedAt ?? 0, processEndedAt);
+            const range = state.turnRanges.at(-1);
+            if (range) range.settledAt = sourceEnd;
           }
           state.curInferredStop = null;
         } else {
@@ -12329,6 +12341,8 @@ function reduceClaudeSessionLine(
     const newest = state.turns[state.turns.length - 1];
     if (newest?.processEndedAt === state.curInferredStop) {
       delete newest.processEndedAt;
+      const range = state.turnRanges.at(-1);
+      if (range?.settledAt !== undefined) range.settledAt = sourceEnd;
     }
     state.curInferredStop = null;
   }
@@ -12490,7 +12504,7 @@ function reduceClaudeSessionLine(
       toolUses: 0,
       toolCounts: emptyToolCounts(),
       toolTally: {},
-      laterPrompts: opts.captureSessionText ? carriedAsks : carriedAsks.slice(-TURN_ASK_LIMIT),
+      laterPrompts: opts.captureSessionText ? [...carriedAsks] : carriedAsks.slice(-TURN_ASK_LIMIT),
       steps: [],
       updates: [],
       stepCount: 0,
@@ -13738,6 +13752,13 @@ export function createClaudeSessionReducer(
     if (classify && typeof line !== 'string' && line.start !== undefined) return classify(line.start, text);
     return local(text);
   };
+  const openRange = () => {
+    const open = state.cur;
+    if (!open || open.finished || open.interrupted || open.error !== null || open.processEndedAt !== undefined) {
+      return null;
+    }
+    return { start: open[SOURCE_START] ?? 0, end: open[SOURCE_END] ?? 0 };
+  };
   return {
     pushLine: (line) => {
       if (skipRepeated(line)) return;
@@ -13818,11 +13839,15 @@ export function createClaudeSessionReducer(
       }
       // A history page's last completed turn has a later turn after it, outside this read.
       refreshClaudeAgentFacts(completed.turns, opts.agentSpendOf, opts.agentSessionTargetOf, false);
-      return completed.turns.map((turn, index) => ({
-        turn,
-        start: completed.turnRanges[index]?.start ?? 0,
-        end: completed.turnRanges[index]?.end ?? 0,
-      }));
+      return completed.turns.map((turn, index) => {
+        const range = completed.turnRanges[index];
+        return {
+          turn,
+          start: range?.start ?? 0,
+          end: range?.end ?? 0,
+          ...(range?.settledAt === undefined ? {} : { settledAt: range.settledAt }),
+        };
+      });
     },
     completedCompactions: () => {
       const completed = cloneParserState(state);
@@ -13833,12 +13858,12 @@ export function createClaudeSessionReducer(
         end: completed.compactionRanges[index]?.end ?? 0,
       }));
     },
-    openRange: () => {
-      const open = state.cur;
-      if (!open || open.finished || open.interrupted || open.error !== null || open.processEndedAt !== undefined) {
-        return null;
-      }
-      return { start: open[SOURCE_START] ?? 0, end: open[SOURCE_END] ?? 0 };
+    openRange,
+    unfinishedRange: () => {
+      const command = state.cur;
+      const waits =
+        command !== null && state.curLocalAnswer && !claudeTurnAnswered(command) && command.laterPrompts.length > 0;
+      return waits ? { start: command[SOURCE_START] ?? 0, end: command[SOURCE_END] ?? 0 } : openRange();
     },
   };
 }

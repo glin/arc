@@ -48,7 +48,7 @@ import { discoverCodexNewestTurn, openingRecordOf, readCodexSession } from './co
 import { Compaction, Turn, readSession, revisionOf, tailOf } from './transcript.ts';
 import { compressedByteSource, decodeCompressedRollout } from './compressedrollouts.ts';
 import { preservesLoadedHistory, type ProgressiveCheckpoint, type ProgressiveResult } from './progressiveworker.ts';
-import { compaction, turn } from './turnfixtures.ts';
+import { claudeCostState, compaction, turn } from './turnfixtures.ts';
 import { turnKey } from './turnread.ts';
 import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
 import { readSemanticHistoryPageAsync, type SemanticSourceAdapter, type SemanticHistoryResult } from './history.ts';
@@ -1700,6 +1700,324 @@ test('a paged turn reads a background agent that reported back as an attachment'
   assert.equal(launch.agents[0].tokens, 204311);
   assert.equal(launch.agents[0].toolUses, 31);
   assert.equal(launch.agents[0].durationMs, 512000);
+});
+
+type ClaudeRecords = (second: number) => object[];
+
+function claudeUser(text: string, second: number) {
+  return {
+    type: 'user',
+    uuid: `user-${second}`,
+    promptId: `p${second}`,
+    timestamp: stamp(second),
+    message: { role: 'user', content: text },
+  };
+}
+
+function claudeReply(text: string, second: number, finished = true) {
+  return {
+    type: 'assistant',
+    timestamp: stamp(second),
+    message: {
+      id: `reply-${second}`,
+      role: 'assistant',
+      model: 'claude-opus-5',
+      ...(finished ? { stop_reason: 'end_turn' } : {}),
+      content: [{ type: 'text', text }],
+      usage: { input_tokens: 20, output_tokens: 10 },
+    },
+  };
+}
+
+function claudeQueued(text: string, second: number) {
+  return {
+    type: 'attachment',
+    timestamp: stamp(second),
+    attachment: {
+      type: 'queued_command',
+      timestamp: stamp(second),
+      commandMode: 'prompt',
+      origin: { kind: 'human' },
+      prompt: [{ type: 'text', text }],
+    },
+  };
+}
+
+const answeredTurn =
+  (name: string): ClaudeRecords =>
+  (second) => [claudeUser(`ask ${name}`, second), claudeReply(`reply ${name}`, second + 1)];
+
+// A prompt without a reply, a command that the CLI answers, and a queued prompt. `between` follows the answer.
+function unansweredGroup(
+  name: string,
+  {
+    command = '/cost',
+    queuedAfter = false,
+    replied = true,
+    finished = true,
+    between = () => [],
+  }: {
+    command?: '/cost' | '/compact';
+    queuedAfter?: boolean;
+    replied?: boolean;
+    finished?: boolean;
+    between?: ClaudeRecords;
+  } = {},
+): ClaudeRecords {
+  return (second) => {
+    const typed = claudeUser(command === '/compact' ? command : `<command-name>${command}</command-name>`, second + 1);
+    const answer =
+      command === '/compact'
+        ? claudeBoundary(second + 3, { trigger: 'manual', preTokens: 10000, postTokens: 2000, durationMs: 4000 })
+        : {
+            type: 'system',
+            subtype: 'local_command',
+            parentUuid: typed.uuid,
+            timestamp: stamp(second + 3),
+            content: '<local-command-stdout>Total cost</local-command-stdout>',
+          };
+    const queued = claudeQueued(`queued ${name}`, second + (queuedAfter ? 6 : 2));
+    return [
+      claudeUser(`lost ${name}`, second),
+      typed,
+      ...(queuedAfter ? [answer, ...between(second + 4), queued] : [queued, answer, ...between(second + 4)]),
+      ...(replied ? [claudeReply(`did ${name}`, second + 7, finished)] : []),
+    ];
+  };
+}
+
+function writeClaudeParts(parts: readonly ClaudeRecords[]): string {
+  const file = path.join(transcriptDir(), 'sess.jsonl');
+  const records = parts.flatMap((part, index) => part((index + 1) * 10));
+  fs.writeFileSync(file, records.map((record) => `${JSON.stringify(record)}\n`).join(''));
+  return file;
+}
+
+const promptsOf = (turns: readonly Turn[]) => turns.map((entry) => entry.prompt);
+
+async function claudePages(file: string, targetTurns: number) {
+  const pages: Extract<Awaited<ReturnType<typeof readClaudeHistoryPageAsync>>, { kind: 'page' }>[] = [];
+  let cursor: ClaudeHistoryCursor | null = null;
+  do {
+    const result = await readClaudeHistoryPageAsync(file, 'sess', cursor, { targetTurns });
+    assert.equal(result.kind, 'page');
+    if (result.kind !== 'page') break;
+    pages.unshift(result);
+    cursor = result.page.nextOlderCursor;
+  } while (cursor);
+  return pages;
+}
+
+// Reads the session at every page size, and returns the turns that one whole page holds.
+async function sameTurnsAtEveryPageSize(file: string): Promise<Turn[]> {
+  const whole = (await claudePages(file, 1000)).flatMap(({ page }) => page.turns);
+  for (let targetTurns = 1; targetTurns <= whole.length; targetTurns++) {
+    const paged = (await claudePages(file, targetTurns)).flatMap(({ page }) => page.turns);
+    assert.deepStrictEqual(paged, whole, `${targetTurns} turns per page`);
+  }
+  return whole;
+}
+
+const claudeSummary = (second: number) => ({
+  type: 'user',
+  isCompactSummary: true,
+  timestamp: stamp(second),
+  message: { role: 'user', content: `summary ${second}` },
+});
+
+const claudeBoundary = (second: number, compactMetadata: object) => ({
+  type: 'system',
+  subtype: 'compact_boundary',
+  timestamp: stamp(second),
+  compactMetadata,
+});
+
+for (const [name, options, card] of [
+  ['before the answer of /cost', {}, 'queued a'],
+  ['after the answer of /cost', { queuedAfter: true }, 'queued a'],
+  ['after the boundary of /compact', { command: '/compact', queuedAfter: true }, '/compact'],
+] as const) {
+  test(`older pages keep an unanswered prompt when another prompt is queued ${name}`, async () => {
+    const file = writeClaudeParts([
+      answeredTurn('one'),
+      answeredTurn('two'),
+      unansweredGroup('a', options),
+      answeredTurn('three'),
+      answeredTurn('four'),
+    ]);
+    const prompts = ['ask one', 'ask two', 'lost a', card, 'ask three', 'ask four'];
+    assert.deepEqual(promptsOf(await sameTurnsAtEveryPageSize(file)), prompts);
+  });
+}
+
+test('a manual compaction after an unanswered prompt gives no figures to a compaction of an older page', async () => {
+  // The manual boundary at second 23 is six seconds after the automatic one.
+  const file = writeClaudeParts([
+    (second) => [
+      claudeUser('ask one', second),
+      claudeReply('part one', second + 1, false),
+      claudeBoundary(second + 7, { trigger: 'auto', preTokens: 150000, postTokens: 9000 }),
+      claudeSummary(second + 7),
+      claudeReply('reply one', second + 8),
+    ],
+    unansweredGroup('a', { command: '/compact', queuedAfter: true, between: (second) => [claudeSummary(second)] }),
+    answeredTurn('two'),
+    answeredTurn('three'),
+  ]);
+  // The page of three turns cuts right after the lost prompt, so the oldest page holds the first compaction.
+  for (const targetTurns of [1, 3]) {
+    const pages = await claudePages(file, targetTurns);
+    assert.deepEqual(promptsOf(pages.flatMap(({ page }) => page.turns)), [
+      'ask one',
+      'lost a',
+      '/compact',
+      'ask two',
+      'ask three',
+    ]);
+    assert.deepEqual(
+      pages.flatMap(({ page }) =>
+        page.compactions.map((entry) => [entry.trigger, entry.contextBefore, entry.contextAfter, entry.durationMs]),
+      ),
+      [
+        ['auto', 150000, 9000, 0],
+        ['manual', 10000, 2000, 4000],
+      ],
+    );
+  }
+});
+
+test('older pages count each turn after a task notice once when a prompt before it is unanswered', async () => {
+  const file = writeClaudeParts([
+    answeredTurn('one'),
+    answeredTurn('two'),
+    unansweredGroup('a'),
+    (second) => [
+      claudeUser('ask three', second),
+      {
+        type: 'attachment',
+        timestamp: stamp(second + 1),
+        attachment: {
+          type: 'queued_command',
+          commandMode: 'task-notification',
+          prompt:
+            '<task-notification><task-id>child</task-id><tool-use-id>launch</tool-use-id>' +
+            '<status>completed</status></task-notification>',
+        },
+      },
+      claudeReply('reply three', second + 2),
+    ],
+  ]);
+  const remaining = (await claudePages(file, 1)).map(({ page }) =>
+    page.nextOlderCursor?.adapterState.terminalChildren.map((notice) => notice.turnsRemaining),
+  );
+  assert.deepEqual(remaining, [undefined, [397], [398], [399], [400]]);
+});
+
+test('an export page holds a lost prompt whose settling records leave less than one read under the page limit', async () => {
+  const limits = { sliceBytes: 8192, recordBytes: 32768, turnBytes: 65536, pageBytes: 3 * 65536 };
+  const text = (name: string) => `${name} `.padEnd(31500, 'text ');
+  const padding = { type: 'progress', data: 'ignored' };
+  const file = writeClaudeParts([
+    (second) => [claudeUser('ask one', second), claudeReply(text('reply one'), second + 1)],
+    (second) => [claudeUser(text('ask two'), second), claudeReply(text('reply two'), second + 1)],
+    (second) => {
+      const [, command, answer] = unansweredGroup('a', { queuedAfter: true })(second);
+      return [
+        claudeUser(text('lost early'), second - 1),
+        claudeUser(text('lost late'), second),
+        command,
+        answer,
+        padding,
+        claudeQueued(text('queued early'), second + 5),
+        claudeQueued(text('queued late'), second + 6),
+        claudeReply('did a', second + 7),
+      ];
+    },
+    (second) => [claudeUser('ask three', second), claudeReply('reply three '.repeat(500), second + 1)],
+  ]);
+  const read = (cursor: ClaudeHistoryCursor | null) =>
+    readClaudeHistoryPageAsync(file, 'sess', cursor, { exportLimits: limits });
+  const content = fs.readFileSync(file);
+  const start = content.lastIndexOf('\n', content.indexOf('ask two')) + 1;
+  const needed = content.indexOf('did a') - start;
+  // Full reads from the end of the file pass the page limit before they hold the turn before the lost prompt.
+  const fullReads = Math.ceil((content.length - start) / limits.sliceBytes) * limits.sliceBytes;
+  const passed = needed + fullReads - (content.length - start);
+  assert.ok(needed < limits.pageBytes && passed > limits.pageBytes, `${needed} ${passed}`);
+  const prompts: string[] = [];
+  let cursor: ClaudeHistoryCursor | null = null;
+  do {
+    const result: Awaited<ReturnType<typeof read>> = await read(cursor);
+    assert.equal(result.kind, 'page');
+    if (result.kind !== 'page') break;
+    prompts.unshift(...result.page.turns.map((entry) => entry.prompt.slice(0, 10)));
+    cursor = result.page.nextOlderCursor;
+    assert.ok(!cursor?.heldRecords.some((held) => held.start > cursor!.pageEnd && held.text.includes('ignored')));
+  } while (cursor);
+  assert.deepEqual(prompts, ['ask one', 'ask two te', 'lost early', 'queued ear', 'ask three']);
+});
+
+test('older pages keep the unanswered prompts of two command groups in a row', async () => {
+  const file = writeClaudeParts([answeredTurn('one'), unansweredGroup('a'), unansweredGroup('b'), answeredTurn('two')]);
+  const prompts = ['ask one', 'lost a', 'queued a', 'lost b', 'queued b', 'ask two'];
+  assert.deepEqual(promptsOf(await sameTurnsAtEveryPageSize(file)), prompts);
+});
+
+test('the oldest page ends where the next turn starts when an unanswered prompt opens the file', async () => {
+  for (const finished of [true, false]) {
+    const file = writeClaudeParts([unansweredGroup('a', { finished }), answeredTurn('one')]);
+    assert.deepEqual(promptsOf(await sameTurnsAtEveryPageSize(file)), ['lost a', 'queued a', 'ask one']);
+    const [oldest] = await claudePages(file, 1);
+    assert.deepEqual(promptsOf(oldest.page.turns), ['lost a']);
+    assert.equal(oldest.page.nextOlderCursor, null);
+    const pageEnd = fs.readFileSync(file).indexOf('\n') + 1;
+    assert.deepEqual(oldest.page.ownedRange, { start: 0, end: pageEnd });
+    // A finished next turn leaves no open range.
+    assert.equal(oldest.openRange?.start, finished ? undefined : pageEnd);
+  }
+});
+
+test('an older page joins an unanswered prompt that lies before the read of the newer page', async () => {
+  const file = writeClaudeParts([
+    answeredTurn('one'),
+    (second) => [
+      claudeUser('lost early', second),
+      ...Array.from({ length: 36 }, () => ({ type: 'progress', data: 'x'.repeat(256 * 1024) })),
+    ],
+    unansweredGroup('a'),
+    answeredTurn('two'),
+    answeredTurn('three'),
+  ]);
+  const newer = await readClaudeHistoryPageAsync(file, 'sess', null, { targetTurns: 3 });
+  assert.equal(newer.kind, 'page');
+  const early = fs.readFileSync(file).indexOf('lost early');
+  assert.ok(newer.page!.nextOlderCursor!.end > early, 'the newer page read the earlier prompt');
+  const prompts = ['ask one', 'lost early\n\nlost a', 'queued a', 'ask two', 'ask three'];
+  assert.deepEqual(promptsOf(await sameTurnsAtEveryPageSize(file)), prompts);
+});
+
+test('an older page takes the stop time of its last turn from the records after a command answer', async () => {
+  const processEnd: ClaudeRecords = (second) => [claudeCostState({}, Date.parse(stamp(second)) - 1, 'sess')];
+  const time = (second: number) => Date.parse(stamp(second));
+  for (const [options, stoppedAt] of [
+    [{}, undefined],
+    [{ replied: false }, time(20)],
+    [{ queuedAfter: true, between: processEnd }, time(24)],
+  ] as const) {
+    const file = writeClaudeParts([answeredTurn('one'), unansweredGroup('a', options), answeredTurn('two')]);
+    const last = 'replied' in options ? ['queued a\n\nask two'] : ['queued a', 'ask two'];
+    const whole = await sameTurnsAtEveryPageSize(file);
+    assert.deepEqual(promptsOf(whole), ['ask one', 'lost a', ...last]);
+    assert.equal(whole[1].processEndedAt, stoppedAt);
+  }
+  // The turn before the command has a reply.
+  const answered: ClaudeRecords = (second) => [
+    ...answeredTurn('answered')(second),
+    ...unansweredGroup('a', { queuedAfter: true, between: processEnd })(second).slice(1),
+  ];
+  const whole = await sameTurnsAtEveryPageSize(writeClaudeParts([answeredTurn('one'), answered, answeredTurn('two')]));
+  assert.deepEqual(promptsOf(whole), ['ask one', 'ask answered', 'queued a', 'ask two']);
+  assert.equal(whole[1].processEndedAt, time(24));
 });
 
 test('Codex capture reuses older evidence bytes across semantic pages within the raw page allowance', async () => {

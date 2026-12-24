@@ -238,7 +238,8 @@ export type SemanticHistoryResult<State = unknown> =
   | { kind: 'missing' | 'stale' | 'cancelled'; page: null; openRange: null };
 
 export interface SemanticParse<State> {
-  turns: Array<{ turn: Turn; start: number; end: number }>;
+  // `settledAt` is the end of the last record past the turn that an older page needs to read the turn as complete.
+  turns: Array<{ turn: Turn; start: number; end: number; settledAt?: number }>;
   compactions: Array<{ compaction: Compaction; start: number; end: number }>;
   openRange: { start: number; end: number } | null;
   unfinished?: { turn: Turn; start: number; end: number } | null;
@@ -273,14 +274,15 @@ export interface SemanticSourceAdapter<State> {
   // holds the turn of the newest compaction before the page. When this is set, the search for older evidence waits for
   // the turns of the page and for this start, because its result serves one boundary.
   leadBytes?: number;
-  parse(records: readonly BufferedHistoryRecord[], state: State): SemanticParse<State>;
+  // The records can go on past `pageEnd`, the end of the page. Those records serve only to complete its last turn.
+  parse(records: readonly BufferedHistoryRecord[], state: State, pageEnd: number): SemanticParse<State>;
   scanOlderEvidence?(
     records: readonly BufferedHistoryRecord[],
     claims: readonly SemanticEvidenceClaim[],
     state: State,
     atBeginning: boolean,
   ): SemanticEvidenceScan<State>;
-  stateForOlder?(parsed: SemanticParse<State>, pageStart: number): State;
+  stateForOlder?(parsed: SemanticParse<State>, pageStart: number, pageEnd: number): State;
 }
 
 export interface SemanticHistoryOptions {
@@ -967,19 +969,25 @@ function* scanSemanticHistoryPage<State>(
     if (options.signal?.aborted) {
       return { kind: 'cancelled', page: null, openRange: null };
     }
-    // A page that holds its turns ends its lead before the lead passes the page limit.
-    if (limits && adapter.leadBytes !== undefined && byteCursor.end > 0 && !heldPage) {
+    let sliceBytes = chunkBytes;
+    if (limits && held.length && byteCursor.end > 0 && !heldPage) {
       const used = Math.max(cursor.pageEnd - byteCursor.end, heldBytes + byteCursor.fragment.length);
-      if (held.length && used + Math.min(chunkBytes, byteCursor.end) > limits.pageBytes) {
-        parsed ??= adapter.parse(held, parseState);
-        leadStopped = completeTurns(parsed).complete.length > targetTurns;
+      if (used + Math.min(chunkBytes, byteCursor.end) > limits.pageBytes) {
+        // A page that holds its turns ends its lead before the lead passes the page limit.
+        if (adapter.leadBytes !== undefined) {
+          parsed ??= adapter.parse(held, parseState, cursor.pageEnd);
+          leadStopped = completeTurns(parsed).complete.length > targetTurns;
+        }
+        // Another page reads no more than the limit has left.
+        sliceBytes = limits.pageBytes - used;
+        if (!leadStopped && sliceBytes <= 0) throw new ExportLimitError('page', limits.pageBytes);
       }
     }
     if (heldPage) {
       heldPage = false;
       yield;
     } else if (byteCursor.end > 0 && !leadStopped) {
-      const batch = readPreviousLines(file, byteCursor, chunkBytes, readRange, limits?.recordBytes);
+      const batch = readPreviousLines(file, byteCursor, sliceBytes, readRange, limits?.recordBytes);
       if (!batch) {
         return { kind: 'stale', page: null, openRange: null };
       }
@@ -1024,7 +1032,7 @@ function* scanSemanticHistoryPage<State>(
     ) {
       continue;
     }
-    parsed ??= adapter.parse(held, parseState);
+    parsed ??= adapter.parse(held, parseState, cursor.pageEnd);
     parsedBytes = heldBytes;
     if (parsed.deferOlderEvidence && !atBeginning) {
       continue;
@@ -1104,7 +1112,7 @@ function* scanSemanticHistoryPage<State>(
         }
       }
       parseState = evidenceState;
-      parsed = adapter.parse(held, parseState);
+      parsed = adapter.parse(held, parseState, cursor.pageEnd);
       parsedBytes = heldBytes;
       if (openEvidence(parsed).length) {
         continue;
@@ -1133,8 +1141,17 @@ function* scanSemanticHistoryPage<State>(
     const compactions = parsed.compactions
       .filter((entry) => entry.start >= pageStart && entry.end <= semanticEnd)
       .map(({ compaction }) => compaction);
-    const nextHeld = held.filter((record) => record.end <= pageStart || record.start === pageStart);
-    const nextAdapterState = adapter.stateForOlder ? adapter.stateForOlder(parsed, pageStart) : parsed.adapterState;
+    // The older page also parses the records that settled its last turn.
+    const settledAt = complete.filter((entry) => entry.start < pageStart).at(-1)?.settledAt ?? pageStart;
+    const nextHeld = held.filter(
+      (record) =>
+        record.end <= pageStart ||
+        record.start === pageStart ||
+        (record.end <= settledAt && (!limits || adapter.accepts(record))),
+    );
+    const nextAdapterState = adapter.stateForOlder
+      ? adapter.stateForOlder(parsed, pageStart, cursor.pageEnd)
+      : parsed.adapterState;
     const hasOlder = pageStart > 0 && (byteCursor.end > 0 || nextHeld.length > 0);
     const nextOlderCursor: SourceHistoryCursor<State> | null = hasOlder
       ? {
