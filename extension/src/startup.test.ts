@@ -576,6 +576,7 @@ import {
 } from '../scripts/panel-startup-measure/freeze';
 import {
   checkShape,
+  compressedStartupPrefix,
   fixtureIdentity,
   generateFixture,
   planFixture,
@@ -5663,6 +5664,7 @@ test('the owner shape file passes the shape check, and each new shape value take
     compressedTruncated: 4,
     receiptsCodex: 24,
     receiptsClaude: 6,
+    unlinkedLaunches: 210,
     foreignLaunches: 1000,
     foreignRepositories: 8,
     collisions: 3,
@@ -5788,6 +5790,17 @@ test('a dispatch shape refuses shares that its launches cannot hold', () => {
 test.skipIf(!rolloutCompression.zstdCompressSync)(
   'the dispatch store publishes each binding and intent and skips only out-of-scope launches after indexing',
   async () => {
+    const longRollout = Buffer.from(Uint8Array.from({ length: 140_000 }, (_, index) => 32 + (index % 95)));
+    assert.ok(
+      compressedStartupPrefix(longRollout).equals(longRollout.subarray(0, 131_072)),
+      'The long rollout prefix differs from its first 128 KiB.',
+    );
+    const partialRollout = longRollout.subarray(0, 100_000);
+    assert.ok(compressedStartupPrefix(partialRollout).equals(longRollout.subarray(0, 100_000)));
+    longRollout[65_535] = 10;
+    assert.ok(compressedStartupPrefix(longRollout).equals(longRollout.subarray(0, 65_536)));
+    const shortRollout = Buffer.from('short\n');
+    assert.ok(compressedStartupPrefix(shortRollout).equals(shortRollout));
     const shape = DISPATCH_SHAPE;
     const temporary = tempDir('generated-dispatch-store');
     const options = { shape, seed: 7, clock: GENERATED_CLOCK };
@@ -5841,7 +5854,14 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     );
     checkFrozenReferences(first.root, inputHashes(first.root, [plan.store]));
     assert.equal(receipts.readKeyIndex().size, 0);
-    rebindDispatch(receipts.root);
+    const rebound = rebindDispatch(receipts.root);
+    const folderRecords = ids
+      .flatMap((id) => ['startup.json', 'source-candidate.json'].map((name) => path.join(receipts.root, id, name)))
+      .filter((record) => {
+        if (!fs.existsSync(record)) return false;
+        const { file, ancestor } = JSON.parse(fs.readFileSync(record, 'utf8'));
+        return !fs.existsSync(file) && fs.existsSync(ancestor);
+      });
     const catalog: SessionFile[] = plan.files.map(({ agent, sessionId, file }) => ({
       agent,
       sessionId,
@@ -5884,6 +5904,8 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     const skipped: string[] = [];
     const locations = { main: 0, foreign: 0, hosted: 0, workspace: 0 };
     let codex = 0;
+    let compressedLaunches = 0;
+    let compressedLaunchBytes = 0;
     const unlinkedStops = new Set<string>();
     for (const [id, step] of steps) {
       const launch = receipts.launch(id);
@@ -5932,23 +5954,65 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
           continue;
         }
         assert.ok(step.absent?.includes(`${id}.startup-refused.json`));
-        if (!has('accepted') || !has('startup')) {
+        const startup = has('startup') ? receipts.startup(id) : null;
+        if (provider === 'codex' && startup) {
+          const child = catalog.find(({ file }) => file === `${startup.file}.zst`);
+          assert.ok(child);
+          const decoded = rolloutCompression.zstdDecompressSync!(fs.readFileSync(child.file));
+          const prefix = decoded.subarray(0, startup.bytes);
+          assert.equal(
+            startup.sha256,
+            createHash('sha256').update(prefix).digest('hex'),
+            'The compressed startup digest differs from the decoded prefix.',
+          );
+          assert.ok(startup.bytes > 1);
+          const openingEnd = decoded.indexOf(10);
+          assert.ok(openingEnd >= 0);
+          assert.equal(startup.bytes, Math.min(decoded.length, openingEnd < 65_536 ? 65_536 : 131_072));
+          const opening = JSON.parse(decoded.subarray(0, openingEnd).toString('utf8'));
+          assert.deepEqual(
+            [opening.type, opening.payload.id, opening.payload.source],
+            ['session_meta', child.sessionId, 'exec'],
+            'The compressed opening differs from the dispatched session metadata.',
+          );
+          if (has('accepted')) {
+            assert.equal(
+              opening.payload.id,
+              receipts.standaloneSession(id),
+              'The compressed rollout belongs to a different launch.',
+            );
+          }
+          assert.equal(startup.ancestor, path.dirname(startup.file));
+          const folder = fs.statSync(startup.ancestor, { bigint: true });
+          assert.equal(startup.directory, `${folder.dev}:${folder.ino}`, 'The startup folder identity is stale.');
+          assert.equal(startup.identity, '0:0');
+        }
+        if (!has('accepted') || !startup) {
           assert.equal(step.identities, undefined);
           continue;
         }
-        const file = receipts.startup(id)!.file;
+        const { file } = startup;
         assert.equal(fs.existsSync(file), false, file);
         assert.equal(step.identities?.requester.sessionId, launch.requester?.id);
         assert.equal(step.identities?.child?.sessionId, receipts.standaloneSession(id));
         assert.equal(step.stop, provider === 'codex' ? 'file' : 'session');
-        if (provider === 'codex') assert.ok(fs.existsSync(file + '.zst'), file);
-        else assert.equal(path.dirname(file), path.join(plan.projects, projectSlug(plan.workspace)));
+        if (step.stop === 'file') {
+          compressedLaunches++;
+          compressedLaunchBytes += startup.bytes;
+        } else assert.equal(path.dirname(file), path.join(plan.projects, projectSlug(plan.workspace)));
         unlinkedStops.add(step.stop);
       }
     }
     assert.deepEqual(locations, { main: 19, foreign: 7, hosted: 5, workspace: 19 });
     assert.equal(codex, 36);
     assert.deepEqual([...unlinkedStops].sort(), ['file', 'session']);
+    assert.equal(
+      expected.compressedLaunches,
+      compressedLaunches,
+      'The manifest has the wrong compressed launch count.',
+    );
+    assert.equal(expected.compressedLaunchBytes, compressedLaunchBytes);
+    assert.equal(rebound.folders, folderRecords.length);
     assert.equal(receipts.writeKeyIndex(keys)?.added, ids.length);
     const scope = repositoryScopeKeys([plan.workspace], process.platform);
     const index = receipts.readKeyIndex();

@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import * as zlib from 'node:zlib';
 import {
   claudeRecords,
   randomFrom,
@@ -16,7 +17,7 @@ import {
   writeDispatchReceipt,
   type BudgetSource,
 } from '../../src/budgetworkspace.ts';
-import { CODEX_USAGE_ASSOCIATION_LIMIT } from '../../src/codex.ts';
+import { CODEX_OPENING_BYTES, CODEX_USAGE_ASSOCIATION_LIMIT } from '../../src/codex.ts';
 import { compressedRolloutsReadable, createZstdDecoder, zstdFrames } from '../../src/compressedrollouts.ts';
 import { DispatchReceipts, type StandaloneStartup } from '../../src/dispatchreceipts.ts';
 import { comparableKeyPath, folderKeys, relatesToScope, repositoryScopeKeys } from '../../src/repositorykey.ts';
@@ -685,6 +686,7 @@ export function planFixture(
       const rollout = codexSlots.has(shape.foreignLaunches + index)
         ? compressed[compressedIndex++ % compressed.length]
         : undefined;
+      if (rollout) rollout.dispatched = true;
       const target: BudgetSource = rollout
         ? { ...rollout, file: rollout.file.slice(0, -'.zst'.length) }
         : { agent: 'claude', sessionId: claudeId, file: paths.join(project, `${claudeId}.jsonl`), cwd: workspace };
@@ -1005,12 +1007,25 @@ function checkForeignLaunches(plan: FixturePlan): number {
   return keys.size;
 }
 
+const STARTUP_READ_BYTES = 64 * 1024;
+const zstd: {
+  zstdDecompressSync?: (bytes: Buffer) => Buffer;
+  constants: typeof zlib.constants;
+} = zlib;
+
+// The standalone writer in cli/src/standalone.ts reads 64 KiB blocks until it finds a newline or reaches 128 KiB.
+// It hashes every byte it reads.
+export function compressedStartupPrefix(decoded: Buffer): Buffer {
+  const firstBlock = decoded.subarray(0, STARTUP_READ_BYTES);
+  return firstBlock.includes(10) ? firstBlock : decoded.subarray(0, CODEX_OPENING_BYTES);
+}
+
 function writeLaunch(
   receipts: DispatchReceipts,
   launch: PlannedLaunch,
   index: number,
   roots: { projects: string; codex: string },
-): void {
+): number {
   const { requester, target, transport, records } = launch;
   const hosted = transport === 'hosted';
   const id = reserveDispatchReceipt(
@@ -1024,10 +1039,19 @@ function writeLaunch(
   if (hosted) {
     if (records.has('accepted'))
       receipts.bind(id, { provider: target.agent, sessionId: target.sessionId, submissionId: 1, nativeTurnId: null });
-    return;
+    return 0;
   }
+  let startup: StandaloneStartup | null = null;
   if (records.has('startup') || records.has('source-candidate') || records.has('source-baseline')) {
-    const evidence: StandaloneStartup = fs.existsSync(target.file)
+    const plain = fs.existsSync(target.file);
+    const compressed = `${target.file}.zst`;
+    let prefix: Buffer | undefined;
+    if (!plain && fs.existsSync(compressed)) {
+      if (!zstd.zstdDecompressSync)
+        throw new Error(`This Node.js has no zstd, so the generator cannot read ${compressed}.`);
+      prefix = compressedStartupPrefix(zstd.zstdDecompressSync(fs.readFileSync(compressed)));
+    }
+    const evidence: StandaloneStartup = plain
       ? { ...dispatchStartup(target), identity: '0:0', directory: '0:0' }
       : {
           file: target.file,
@@ -1035,8 +1059,8 @@ function writeLaunch(
           cwd: target.cwd,
           identity: '0:0',
           directory: '0:0',
-          bytes: 1,
-          sha256: '0'.repeat(64),
+          bytes: prefix?.length ?? 1,
+          sha256: prefix ? createHash('sha256').update(prefix).digest('hex') : '0'.repeat(64),
         };
     if (records.has('source-candidate')) receipts.sourceCandidate(id, evidence);
     if (records.has('source-baseline'))
@@ -1047,11 +1071,12 @@ function writeLaunch(
         directory: '0:0',
         state: 'unavailable',
       });
-    if (records.has('startup')) receipts.startup(id, evidence);
+    if (records.has('startup')) startup = receipts.startup(id, evidence);
   }
   if (records.has('startup-refused')) receipts.startupRefused(id, true);
   if (records.has('background')) receipts.background(id, target.sessionId);
   if (records.has('accepted')) receipts.standaloneSession(id, target.sessionId);
+  return startup?.bytes ?? 0;
 }
 
 // Write a fixture that measure.ts and compare.ts accept. The output directory must not exist.
@@ -1111,10 +1136,21 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
   const roots = { projects: plan.projects, codex: plan.codex };
   writeRepositories(plan.repositories);
   checkForeignLaunches(plan);
+  let compressedLaunchCounts: { compressedLaunches: number; compressedLaunchBytes: number } | undefined;
   if (plan.launches) {
+    const compressedTargets = new Set(
+      plan.files.filter(({ kind }) => kind === 'compressed-workspace').map(({ file }) => file),
+    );
     for (const [index, launch] of plan.launches.entries()) {
       reservedAt = launch.reservedAt;
-      writeLaunch(receipts, launch, index, roots);
+      const bytes = writeLaunch(receipts, launch, index, roots);
+      if (!compressedTargets.has(`${launch.target.file}.zst`)) continue;
+      compressedLaunchCounts ??= { compressedLaunches: 0, compressedLaunchBytes: 0 };
+      const { records } = launch;
+      if (records.has('accepted') && records.has('startup') && !records.has('startup-refused')) {
+        compressedLaunchCounts.compressedLaunches++;
+        compressedLaunchCounts.compressedLaunchBytes += bytes;
+      }
     }
   } else {
     for (const [index, dispatch] of plan.dispatches.entries()) {
@@ -1274,6 +1310,7 @@ export async function generateFixture(options: GenerateOptions): Promise<Generat
               launchRecords: Object.fromEntries(
                 LAUNCH_RECORDS.map((kind) => [kind, plan.launches!.filter(({ records }) => records.has(kind)).length]),
               ),
+              ...compressedLaunchCounts,
             }),
             dayFolders,
           },

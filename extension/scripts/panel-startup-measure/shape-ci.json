@@ -12,6 +12,7 @@
   "compressedTruncated": 4,
   "receiptsCodex": 24,
   "receiptsClaude": 6,
+  "unlinkedLaunches": 210,
   "foreignLaunches": 1000,
   "foreignRepositories": 8,
   "collisions": 3,

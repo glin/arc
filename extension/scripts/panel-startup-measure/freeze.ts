@@ -501,8 +501,8 @@ export function rebindDispatch(
   root: string,
   rewrite?: (text: string) => string,
   identity: (file: string) => { dev: string; ino: string } = fileIdentity,
-): { anchors: number; witnesses: number; openings: number } {
-  const counts = { anchors: 0, witnesses: 0, openings: 0 };
+): { anchors: number; witnesses: number; openings: number; folders: number } {
+  const counts = { anchors: 0, witnesses: 0, openings: 0, folders: 0 };
   if (!fs.existsSync(root)) return counts;
   const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file, 'utf8'), 'utf8').digest('hex');
   const update = (file: string, change: (value: Record<string, unknown>) => boolean) => {
@@ -528,19 +528,20 @@ export function rebindDispatch(
     .filter((entry) => entry.isDirectory() && DISPATCH_ID.test(entry.name))
     .map((entry) => entry.name);
   for (const id of launches) {
-    for (const name of ['startup.json', 'source-candidate.json'])
-      if (
-        update(path.join(root, id, name), (value) => {
-          if (typeof value.file !== 'string' || typeof value.ancestor !== 'string') return false;
-          if (!fs.existsSync(value.file) || !fs.existsSync(value.ancestor)) return false;
+    for (const name of ['startup.json', 'source-candidate.json']) {
+      update(path.join(root, id, name), (value) => {
+        if (typeof value.file !== 'string' || typeof value.ancestor !== 'string') return false;
+        if (!fs.existsSync(value.ancestor)) return false;
+        const ancestor = identity(value.ancestor);
+        value.directory = `${ancestor.dev}:${ancestor.ino}`;
+        if (fs.existsSync(value.file)) {
           const file = identity(value.file);
-          const ancestor = identity(value.ancestor);
           value.identity = `${file.dev}:${file.ino}`;
-          value.directory = `${ancestor.dev}:${ancestor.ino}`;
-          return true;
-        })
-      )
-        counts.openings++;
+          counts.openings++;
+        } else counts.folders++;
+        return true;
+      });
+    }
     const baseline = path.join(root, `${id}.source-baseline.json`);
     if (fs.existsSync(baseline))
       update(path.join(root, id, 'source-baseline-witness.json'), (value) => {
