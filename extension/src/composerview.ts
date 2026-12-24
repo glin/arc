@@ -3191,8 +3191,9 @@ export function attachedComments(state: ComposerState): TurnComment[] {
 }
 
 // Leave out comments that a prompt in delivery carries. An edited comment differs from the captured one, so it still waits.
-function commentsOutsideDelivery(state: ComposerState): TurnComment[] {
-  return commentsAfterSend(state.comments, state.deliveringComments ?? [], true);
+function commentsOutsideDelivery(state: ComposerState): readonly TurnComment[] {
+  const carried = state.deliveringComments;
+  return carried?.length ? commentsAfterSend(state.comments, carried, true) : state.comments;
 }
 
 // Use the captured submission comments when supplied. Otherwise, exclude comments in delivery and those claimed by queued submissions, and include explicit draft claims.

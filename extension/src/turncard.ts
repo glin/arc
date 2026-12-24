@@ -945,9 +945,15 @@ function countStepKind(counts: ToolCounts, kind: string | undefined): void {
 
 // Rows from the retained steps for each counted category that has no tally row. A step numbered past the recorded
 // count is a live call.
-function stepTallyRows(turn: Turn, counts: ToolCounts, tallied: readonly ToolTallyRow[]): ToolTallyRow[] {
-  const empty = new Set<string>(toolCategoriesOf(counts).map((category) => category.key));
+function stepTallyRows(
+  turn: Turn,
+  counts: ToolCounts,
+  counted: readonly ActivityToolCategory[],
+  tallied: readonly ToolTallyRow[],
+): ToolTallyRow[] {
+  const empty = new Set<string>(counted.map((category) => category.key));
   for (const row of tallied) empty.delete(row.category);
+  if (!empty.size) return [];
   const rows = new Map<string, ToolTallyRow>();
   for (const step of turn.steps) {
     const category = toolCategoryOf(counts, turn.stepKinds[step.ordinal - 1]);
@@ -5791,7 +5797,11 @@ export function toCard(
     chips,
     marks,
     toolMix: [log.counts.join(', '), activityTools].filter(Boolean).join(' · '),
-    toolTally: [...tallied, ...stepTallyRows(turn, activityCounts, tallied)].sort(mostCalledFirst),
+    // Without recorded step kinds the categories come from the turn's totals, which name no step.
+    toolTally: [
+      ...tallied,
+      ...stepTallyRows(turn, activityCounts, turn.stepKinds.length ? activityToolCategories : [], tallied),
+    ].sort(mostCalledFirst),
     agents: agentCards,
     // List commits and landings together by timestamp. Only commits contribute to the commit count.
     commits: commitRows,

@@ -13366,6 +13366,16 @@ test('a category that only live calls or a saved Codex edit reach has popover ro
   }
 });
 
+test('totals without step kinds fill no row from the steps', () => {
+  const saved = turn({
+    stepCount: 1,
+    toolCounts: { ...turn({}).toolCounts, other: 1 },
+    stepKinds: [],
+    steps: [step({ name: 'Read' })],
+  });
+  assert.deepEqual(toCard(saved, true, 1_300).toolTally, []);
+});
+
 test('a category with a recorded row gets no filled row', () => {
   const base = turn({
     startedAt: 1_000,
