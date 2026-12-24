@@ -12928,8 +12928,23 @@ test('a running turn with no reply takes its heading from the model attachment',
   assert.deepEqual([bare.model, bare.headingAgent], [null, 'Claude']);
   assert.notEqual(cardPrint(card), cardPrint(bare));
   assert.deepEqual(card.chips, bare.chips);
-  const stopped = toCard({ ...waiting, finished: true, interrupted: true }, true, NOW);
-  assert.deepEqual([stopped.model, stopped.headingAgent], [null, 'Claude']);
+  const stopped = toCard({ ...waiting, openEffort: 'high', finished: true, interrupted: true }, true, NOW);
+  assert.deepEqual([stopped.model, stopped.headingAgent, stopped.effort], [null, 'Claude', null]);
+  assert.doesNotMatch(stopped.label, /high/);
+
+  // The effort of the turn's own request joins the heading and the spoken name, and no other figure reads it.
+  const requested = { ...waiting, openEffort: 'high' };
+  const sent = toCard(requested, true, NOW, [], null, true);
+  assert.deepEqual([card.effort, sent.effort], [null, 'high']);
+  assert.match(sent.label, /Claude Opus 5\.5 high/);
+  assert.notEqual(cardPrint(sent), cardPrint(card));
+  assert.deepEqual(sent.chips, card.chips);
+  const runtime = (one: Turn) => composerRuntimeBySession([one], new Map()).get(one.sessionId);
+  assert.equal(runtime(requested)?.confirmedEffort, null);
+  assert.deepEqual(runtime(requested), runtime(waiting));
+  const reply = { ...requested, model: 'claude-opus-5-5' };
+  assert.equal(toCard({ ...reply, effort: 'low' }, true, NOW, [], null, true).effort, 'low');
+  assert.equal(toCard(reply, true, NOW, [], null, true).effort, null, 'a reply that records no effort');
 });
 
 test('current context selects the newest recorded boundary', () => {

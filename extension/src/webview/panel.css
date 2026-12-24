@@ -3928,10 +3928,6 @@ details[open] > summary > .foldmark > .shut {
 .clive .headline {
   cursor: default;
 }
-/* The model keeps the right end of the row when the head names no agent. */
-.clive .head .model {
-  margin-left: auto;
-}
 .clive .head:hover .when {
   color: inherit;
 }

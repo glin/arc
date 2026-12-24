@@ -5774,6 +5774,8 @@ export function toCard(
     turn.model ?? (status === 'running' ? turn.openModelAttachment?.replace(WINDOW_SUFFIX, '') : null),
     labels,
   );
+  // Before the first reply, the effort comes from the turn's own request.
+  const effort = turn.effort ?? (status === 'running' && !turn.model ? (turn.openEffort ?? null) : null);
   const speed = modelSpeed(turn.model, ownTurnModelTiers(turn));
   const readableSummary = readableRichText(turn.summary);
   const headlineSource = headlineSourceOf(readableSummary);
@@ -5861,7 +5863,7 @@ export function toCard(
       lastRelative,
       duration ? `${durationWord(status)} ${duration}` : null,
       `started ${formatWhen(turn.startedAt, now)}`,
-      [AGENT_NAMES[turn.agent], model, turn.effort, speed ? `${speed} recorded speed setting` : null]
+      [AGENT_NAMES[turn.agent], model, effort, speed ? `${speed} recorded speed setting` : null]
         .filter(Boolean)
         .join(' ') || null,
       marks.map((m) => m.word).join(', ') || null,
@@ -5907,7 +5909,7 @@ export function toCard(
     agent: AGENT_NAMES[turn.agent],
     headingAgent: model ? null : AGENT_NAMES[turn.agent],
     model,
-    effort: turn.effort,
+    effort,
     speed,
     headline,
     ...(headlineHtml ? { headlineHtml } : {}),

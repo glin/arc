@@ -18319,6 +18319,118 @@ test('a running Claude turn with no reply carries the newest model attachment', 
   );
 });
 
+test('a running Claude turn with no reply carries the effort of its own newest request', () => {
+  const attach = (modelId: string) => ({
+    type: 'attachment',
+    timestamp: at(0),
+    attachment: { type: 'model', identity: { modelId } },
+  });
+  const { params: _params, ...ahead } = requestRecord('req', 2);
+  const request = (effort: string | null, over: object = {}, model: string | null = 'claude-opus-5') => ({
+    ...ahead,
+    ...over,
+    params: { ...(model && { model }), ...(effort && { output_config: { effort } }) },
+  });
+  const reply = { ...assistantAnswer('done', 4), effort: 'low' };
+  const readerOf = (reducer = createClaudeSessionReducer('sess')) => ({
+    push: (...records: object[]) => records.forEach((record) => reducer.pushLine(JSON.stringify(record))),
+    read: () => reducer.read().turns.map((turn) => [turn.prompt, turn.effort, turn.openEffort ?? null]),
+    reducer,
+  });
+  const { push, read, reducer } = readerOf();
+  push(request('max'), userPrompt('first', 1), request('high'));
+  assert.deepEqual(read(), [['first', null, null]], 'a heading that names no model');
+  push(attach('claude-opus-5[1m]'));
+  assert.deepEqual(read(), [['first', null, 'high']]);
+  push(attach('claude-sonnet-5-5'));
+  assert.deepEqual(read(), [['first', null, null]], 'the heading names another model than the request');
+  push(request('low', {}, 'claude-sonnet-5-5'));
+  assert.deepEqual(read(), [['first', null, 'low']]);
+  push(request('max'));
+  assert.deepEqual(read(), [['first', null, null]], 'a retry on another model');
+  push(attach('claude-opus-5'), request('high', { querySource: 'sdk' }));
+  assert.deepEqual(read(), [['first', null, 'high']]);
+  const helpers = [
+    request('max', { querySource: 'agent:builtin:Explore', agentId: 'a1' }),
+    request('max', { agentId: 'a1' }),
+    request('max', { isSidechain: true }),
+    request('max', { querySource: 'compact' }),
+    request('max', { querySource: 'repl_main_thread_helper' }),
+  ];
+  for (const helper of helpers) {
+    push(helper);
+    assert.deepEqual(read(), [['first', null, 'high']], JSON.stringify(helper));
+  }
+  const { querySource: _source, ...unnamed } = request('max');
+  const unknown = [request(null), request('max', {}, null), unnamed];
+  for (const record of unknown) {
+    push(request('high'), record);
+    assert.deepEqual(read(), [['first', null, null]], JSON.stringify(record));
+  }
+  push(request('medium', { querySource: 'repl_main_thread:outputStyle:custom' }));
+  assert.deepEqual(read(), [['first', null, 'medium']], 'a retry at another effort');
+  // Another member's `params` supplies nothing, and neither does a cut record or one over the parse limit.
+  const metadata = { params: { model: 'claude-opus-5', output_config: { effort: 'max' } } };
+  const effortAfter = (line: string) => {
+    push(request('high'));
+    reducer.pushLine(line);
+    return read()[0]?.[2];
+  };
+  const whole = [
+    JSON.stringify(request('high', { metadata })),
+    JSON.stringify(request('max')).slice(0, -2),
+    JSON.stringify(request('max', { padding: 'x'.repeat(64 * 1024) })),
+  ];
+  assert.deepEqual(whole.map(effortAfter), ['high', null, null]);
+  push(request('high'));
+
+  // A saved state carries the request across the restart, and the reply's own effort replaces it.
+  const resumed = readerOf(createClaudeSessionReducer('sess', {}, structuredClone(reducer.snapshot())));
+  assert.deepEqual(resumed.read(), [['first', null, 'high']]);
+  resumed.push(reply, request('max'));
+  assert.deepEqual(resumed.read(), [['first', 'low', null]]);
+  resumed.push(userPrompt('second', 5));
+  assert.deepEqual(resumed.read()[1], ['second', null, null], 'the turn before it supplies nothing');
+  resumed.push(request('high'), userPrompt('[Request interrupted by user]', 6));
+  assert.deepEqual(resumed.read()[1], ['second', null, null], 'a turn that ended without a reply');
+
+  // The words of an unanswered prompt join the next one, and its request does not.
+  push(userPrompt('third', 7));
+  assert.deepEqual(read().at(-1)?.slice(1), [null, null]);
+  push(request('high'));
+  reducer.skipped();
+  push(attach('claude-opus-5'));
+  assert.deepEqual(read().at(-1)?.slice(1), [null, null], 'skipped bytes can hold a newer request');
+  push(userPrompt('/compact', 8), request('high'));
+  assert.deepEqual(read().at(-1)?.slice(1), [null, null], 'a compaction command');
+});
+
+test('an incremental read keeps the effort between the prompt, the request record and the reply', () => {
+  const file = writeTranscript([
+    { type: 'attachment', timestamp: at(0), attachment: { type: 'model', identity: { modelId: 'claude-opus-5' } } },
+    userPrompt('work', 1),
+  ]);
+  let held = readClaudeSessionIncremental(file, 'sess');
+  const read = (...records: object[]) => {
+    for (const record of records) {
+      fs.appendFileSync(file, JSON.stringify(record) + '\n');
+      assert.ok(held.checkpoint);
+      held = readClaudeSessionIncremental(file, 'sess', structuredClone(held.checkpoint));
+    }
+    assert.deepEqual(held.read!.turns, readClaudeSessionIncremental(file, 'sess').read!.turns);
+    const turn = held.read!.turns[0];
+    return [turn.effort, turn.openEffort ?? null];
+  };
+  const request = (effort: string) => ({
+    ...requestRecord('req', 2),
+    params: { model: 'claude-opus-5', output_config: { effort } },
+  });
+  assert.deepEqual(read(), [null, null]);
+  assert.deepEqual(read(request('high')), [null, 'high']);
+  assert.deepEqual(read({ ...request('max'), querySource: 'agent:builtin:Explore' }), [null, 'high']);
+  assert.deepEqual(read({ ...assistantAnswer('done', 4), effort: 'high' }), ['high', null]);
+});
+
 test('a window that starts after the model attachment names the open turn once recovery finds it', () => {
   const identity = 'claude-opus-5-5[1m]';
   const reducer = createClaudeSessionReducer('sess');

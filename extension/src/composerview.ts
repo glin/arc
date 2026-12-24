@@ -5,6 +5,7 @@ import {
   effortPicks,
   modelLabel,
   effortLabel,
+  type AppliedDefaults,
   defaultsForModel,
   modelAfterPick,
   effortAfterPick,
@@ -1224,13 +1225,15 @@ export interface ComposerLive {
   state: LiveState;
   // The response state supplies the card's tone and glyph.
   tone: 'running' | 'failed' | 'done' | 'interrupted' | 'unknown';
-  // The header draws the glyph, time, model, and speed, and the agent when no model is known. The
+  // The header draws the glyph, time, model, effort, and speed, and the agent when no model is known. The
   // line under the headline draws the elapsed duration.
   relative: string;
   absolute: string;
   agent: string;
   // Empty until a model pick or recorded turn identifies the model.
   model: string;
+  // The effort that a prompt goes out with, left out when it is unknown or the model has no effort setting.
+  effort?: string;
   speed?: string | null;
   // The head row's spoken name, which carries what the eye reads off the row.
   label: string;
@@ -1607,6 +1610,21 @@ function stateOnChildModel(state: ComposerState, child: ChildModel): ComposerSta
 // Use the selected catalog model, then the recorded model. The recorded fallback supplies effort choices without creating a selection.
 export function settledModel(state: ComposerState): ModelChoice | null {
   return chosenModel(state.models, state.settings.selectedModel) ?? recordedModel(state);
+}
+
+// The applied default that a session runs on, as the draft it came from showed. Null once a pick or an answered turn
+// names the model, and while the default is not ready.
+function startedDefault(state: ComposerState): AppliedDefaults | null {
+  const { selectedModel, confirmedModel, answeredTurnStartedAt } = state.settings;
+  const base = state.defaults?.base;
+  return !selectedModel && !confirmedModel && answeredTurnStartedAt === undefined && base?.status === 'ready'
+    ? base
+    : null;
+}
+
+// The model whose effort choices the session's Effort control offers.
+function effortModel(state: ComposerState): ModelChoice | null {
+  return settledModel(state) ?? (startedDefault(state) ? resolvedChoice(state.models, '', state.defaults) : null);
 }
 
 // The launch value of the settled model. A recorded window survives a row listed in another window, so a 1M session inherits `opus[1m]` from `opus`.
@@ -2754,13 +2772,15 @@ function modelMenu(state: ComposerState, name: string): Menu {
 }
 
 function effortMenu(state: ComposerState, name: string): Menu {
-  const model = settledModel(state);
-  const efforts = model ? effortPicks(state.models, model.value, state.defaults) : [];
-  // Select the effort from the reader's choice, recorded level, then applied default.
+  const model = effortModel(state);
+  // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
+  // is the base reading, so a reading held for that model stays out.
+  const context = startedDefault(state) ? { ...state.defaults, models: undefined } : state.defaults;
+  const efforts = model ? effortPicks(state.models, model.value, context) : [];
   const at =
     state.settings.selectedEffort ||
     state.settings.confirmedEffort ||
-    defaultsForModel(state.models, model?.value ?? '', state.defaults)?.effort ||
+    (startedDefault(state) ?? defaultsForModel(state.models, model?.value ?? '', state.defaults))?.effort ||
     '';
   const chosen = efforts.find((effort) => effort.value === at) ?? null;
   return {
@@ -3003,7 +3023,7 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
 }
 
 function effortPick(state: ComposerState, name: string): ComposerPick {
-  const model = settledModel(state);
+  const model = effortModel(state);
   const menu = effortMenu(state, name);
   if (!model || menu.items.length === 0) {
     // An effort stays readable when its model matches no catalog row. The menu stays closed.
@@ -3011,7 +3031,11 @@ function effortPick(state: ComposerState, name: string): ComposerPick {
     const read =
       (!state.settings.selectedEffort || (!pending && state.settings.pendingEffort !== null)) &&
       Boolean(state.settings.confirmedEffort);
-    const named = model ? '' : read ? state.settings.confirmedEffort : state.settings.selectedEffort;
+    const named = model
+      ? ''
+      : read
+        ? state.settings.confirmedEffort
+        : state.settings.selectedEffort || startedDefault(state)?.effort;
     const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran at' : '';
     return {
       control: 'effort',
@@ -4158,6 +4182,8 @@ export interface LivePress extends PendingAskPosition {
   byAgent?: true;
   compaction?: 'running' | 'ending' | 'canceling' | 'canceled' | 'unknown';
   compactionEndedAt?: number;
+  // What a prompt went out with. Absent on a session control.
+  sent?: SentSettings;
 }
 
 export function readerCompactionPress(held: readonly LivePress[]): LivePress | undefined {
@@ -4405,6 +4431,87 @@ function liveStatus(kind: LiveKind, state: LiveState, name: string, waiting: boo
   return `Sending this to ${name}`;
 }
 
+// The settings that a prompt goes out with, read when it leaves for the agent. A later pick never changes them.
+export interface SentSettings {
+  // The compact model name. Empty when no pick, recorded turn or applied default identifies the model.
+  model: string;
+  // Empty when the applied effort is unknown or the model has no effort setting.
+  effort: string;
+  speed: string | null;
+}
+
+// The effort that a prompt on the given model goes out with. A selected effort travels with the prompt. Without one, the
+// recorded effort and the applied default count only where they establish what the agent applies.
+function sentEffort(state: ComposerState, identity: string, row: ModelChoice | null): string {
+  const { selectedEffort, confirmedModel, confirmedEffort, childModel, answeredTurnStartedAt } = state.settings;
+  const applied = defaultsForModel(state.models, identity && (row?.value ?? identity), state.defaults);
+  const base = (applied?.status === 'ready' && applied.effort) || '';
+  const claude = state.agent === 'claude';
+  let effort: string;
+  if (selectedEffort) {
+    // A loaded catalog without the model withholds the effort from the agent.
+    effort = row || !state.models.length ? selectedEffort : '';
+  } else if (!confirmedModel) {
+    // An earlier answer ran at an effort that the newest turn does not record.
+    effort = answeredTurnStartedAt === undefined ? base : '';
+  } else if (!(row ? choiceRuns(state.models, row, confirmedModel) : sameModelIdentity(identity, confirmedModel))) {
+    // Claude applies its default to a newly selected model. A Codex thread can keep the effort of the model before it.
+    effort = claude && !childModel ? base : '';
+  } else if (!claude || childModel) {
+    // The Codex thread or the running Claude process keeps the effort of its last turn.
+    effort = confirmedEffort ?? '';
+  } else {
+    // A new Claude process gets no effort from Arc, so a recorded effort that differs from the default settles nothing.
+    effort = !confirmedEffort || confirmedEffort === base ? base : '';
+  }
+  return !row || row.efforts.some((one) => one.value === effort) ? effort : '';
+}
+
+export function sentSettings(
+  state: ComposerState,
+  kind: LiveKind,
+  labels: ModelLabels = state.modelLabels ?? modelLabels([state.models]),
+): SentSettings {
+  // Prefer the running child's model when the selected row names another one, then the selected model, then the
+  // confirmed model.
+  // A picker alias names the current selection here, so the model list name applies to it.
+  const child = childModelBesideRow(state);
+  const identity = child?.model || state.settings.selectedModel || state.settings.confirmedModel || '';
+  // A prompt with no selected or confirmed model takes the applied default. It is named as the recorded card names a
+  // reply, which carries no window suffix. A listed alias names its row's model.
+  const applied = state.defaults?.base;
+  const fallback =
+    !identity && kind === 'prompt' && applied?.status === 'ready'
+      ? applied.model && (chosenModel(state.models, applied.model)?.resolvedModel ?? applied.model)
+      : undefined;
+  const model =
+    (identity && labels.get(normalizeModelIdentity(identity))) ||
+    (compactModel(identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
+  const row = child
+    ? recordedModel(stateOnChildModel(state, child))
+    : identity
+      ? settledModel(state)
+      : resolvedChoice(state.models, '', state.defaults);
+  const confirmed = Boolean(
+    identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),
+  );
+  const tier = selectedTier(state);
+  const tierMatches =
+    tier === undefined ||
+    canonicalPriceTier(state.settings.confirmedProvider, tier) ===
+      canonicalPriceTier(
+        state.settings.confirmedProvider,
+        recordedTier(state.agent, state.settings.confirmedServiceTier),
+      );
+  const speed =
+    confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
+  return {
+    model,
+    effort: kind === 'prompt' && model ? sentEffort(state, identity, row) : '',
+    speed: speedBesideModel(speed),
+  };
+}
+
 // Build a temporary timeline card from the submission, current settings, and response state.
 function liveCard(
   state: ComposerState,
@@ -4428,34 +4535,8 @@ function liveCard(
             : liveStatus(press.kind, which, name, waiting);
   const failed = press.failed;
   const tone = which === 'sent' ? 'running' : which;
-  // Prefer the running child's model when the selected row names another one, then the selected model, then the
-  // confirmed model.
-  // A picker alias names the current selection here, so the model list name applies to it.
-  const identity = childModelBesideRow(state)?.model || state.settings.selectedModel || state.settings.confirmedModel;
-  // A prompt with no selected or confirmed model takes the applied default. It is named as the recorded card names a
-  // reply, which carries no window suffix. A listed alias names its row's model.
-  const applied = state.defaults?.base;
-  const fallback =
-    !identity && press.kind === 'prompt' && applied?.status === 'ready'
-      ? applied.model && (chosenModel(state.models, applied.model)?.resolvedModel ?? applied.model)
-      : undefined;
-  const model =
-    (identity && labels.get(normalizeModelIdentity(identity))) ||
-    (compactModel(identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
-  const confirmed = Boolean(
-    identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),
-  );
-  const tier = selectedTier(state);
-  const tierMatches =
-    tier === undefined ||
-    canonicalPriceTier(state.settings.confirmedProvider, tier) ===
-      canonicalPriceTier(
-        state.settings.confirmedProvider,
-        recordedTier(state.agent, state.settings.confirmedServiceTier),
-      );
-  const speed =
-    confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
-  const compactSpeed = speedBesideModel(speed);
+  // Session controls and automatic compactions carry no captured settings, so their cards read the current ones.
+  const { model, effort, speed: compactSpeed } = press.sent ?? sentSettings(state, press.kind, labels);
   const relative = formatRelative(press.at, now);
   // Session controls have no prompt headline.
   const compaction = press.kind === 'compact' || press.kind === 'clear';
@@ -4470,13 +4551,16 @@ function liveCard(
     at: press.at,
     agent: name,
     model,
+    ...(effort ? { effort } : {}),
     ...(compactSpeed ? { speed: compactSpeed } : {}),
     label: headLabel(
       'Turn',
       [
         tone === 'unknown' || press.compaction === 'canceled' ? null : STATUS_WORDS[tone],
         relative,
-        [name, model, compactSpeed ? `${compactSpeed} recorded speed setting` : null].filter(Boolean).join(' ') || null,
+        [name, model, effort, compactSpeed ? `${compactSpeed} recorded speed setting` : null]
+          .filter(Boolean)
+          .join(' ') || null,
       ],
       said,
     ),

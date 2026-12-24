@@ -1,6 +1,7 @@
 import { foldMark } from './icons.ts';
-import { h, render, type ComponentChildren } from 'preact';
+import { h, render, type ComponentChild, type ComponentChildren } from 'preact';
 import type { CommentRenderer } from './comments.ts';
+import { inlineText } from './inline-text.ts';
 import { AttachmentFiles } from './attachments.ts';
 import type { ComposerLive, ComposerView, PanelToHost, QueuedPrompt } from './protocol.ts';
 
@@ -166,8 +167,18 @@ export function LiveCard(props: {
     // A recorded card names no agent beside a model. A head that does not open holds the name for a screen reader.
     live.agent && !live.model ? h('span', { class: 'agent' }, live.agent) : null,
     !live.reply && live.agent && live.model ? h('span', { class: 'sr-only' }, live.agent) : null,
-    live.model ? h('span', { class: 'model' }, live.model) : null,
-    live.speed ? h('span', { class: 'speed' }, live.speed) : null,
+    // The recorded card groups these the same way, so the group keeps its place when that card takes over.
+    live.model || live.speed
+      ? h(
+          'span',
+          { class: 'cardprofile' },
+          inlineText<ComponentChild>([
+            live.model ? h('span', { class: 'model' }, live.model) : null,
+            live.effort ? h('span', { class: 'effort' }, live.effort) : null,
+            live.speed ? h('span', { class: 'speed' }, live.speed) : null,
+          ]),
+        )
+      : null,
   ];
   return h(
     'div',

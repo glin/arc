@@ -858,6 +858,10 @@ export interface Turn {
   // The newest `model` attachment, set when a Claude turn is read out while it runs and has no reply.
   // It only names the card. Cost and speed read `model`.
   openModelAttachment?: string;
+  // The effort of the turn's newest own request, set when a Claude turn is read out while it runs and has no reply, and
+  // only when that request names the model of `openModelAttachment`.
+  // It only names the card. The confirmed effort and cost read `effort`.
+  openEffort?: string;
   provider?: string | null; // the provider that billed the turn, where the source records it
   effort: string | null; // reasoning effort, from the last reply that recorded one
   files: TurnFileChange[];
@@ -11268,6 +11272,8 @@ export interface ClaudeSessionParserState {
   usageState: ClaudeUsageReducerState;
   // Send times of recent `api-request` records, keyed by request id.
   requestTimes: Map<string, number>;
+  // The model and effort of the newest request that serves `cur` while it has no reply. Null once `cur` closes.
+  openRequest: { model: string; effort: string } | null;
   // Recent responses of this transcript's own thread, keyed by message id, for request-timed output rates.
   responseTimings: Map<string, ClaudeResponseTiming>;
   cur: SourcedBuilding | null;
@@ -11392,6 +11398,7 @@ function emptyClaudeSessionParserState(opts: ReadOptions): ClaudeSessionParserSt
       ...(recoveredProfile ? { modelProfile: recoveredProfile } : {}),
     },
     requestTimes: new Map(),
+    openRequest: null,
     responseTimings: new Map(),
     cur: null,
     curCommand: null,
@@ -11997,6 +12004,7 @@ function claudeQueuedCard(command: SourcedBuilding, asks: TurnAsk[]): SourcedBui
 // Returns whether the closed turn became the newest card.
 function closeClaudeTurn(state: ClaudeSessionParserState, maxTurns: number): boolean {
   const turn = state.cur;
+  state.openRequest = null;
   if (!turn) {
     return false;
   }
@@ -12199,6 +12207,7 @@ function reduceClaudeSessionLine(
   const request = claudeRequestRecord(line);
   if (request) {
     noteClaudeRequest(state, request);
+    noteClaudeOpenRequest(state, line);
     return;
   }
   noteClaudeToolResultLine(state.usageState, line);
@@ -13666,7 +13675,46 @@ function claudeRequestRecord(line: string): ClaudeRequestRecord | null {
   return null;
 }
 
-// The text that a filtered read keeps for a line. A request record shrinks to its type, id, and send time.
+// The `querySource` values of a request that the main thread sends for a turn. An output style follows a colon.
+const CLAUDE_TURN_SOURCE = /^(?:sdk|repl_main_thread(?::.*)?)$/;
+
+// A longer request record is not parsed, so its effort stays unknown.
+const CLAUDE_REQUEST_PARSE_BYTES = 64 * 1024;
+
+interface ClaudeRequestBody {
+  querySource?: unknown;
+  agentId?: unknown;
+  isSidechain?: unknown;
+  params?: { model?: unknown; output_config?: { effort?: unknown } | null } | null;
+}
+
+// The whole request record, or null for one that is too long, cut or unreadable.
+function claudeRequestBody(line: string): ClaudeRequestBody | null {
+  if (line.length > CLAUDE_REQUEST_PARSE_BYTES || Buffer.byteLength(line) > CLAUDE_REQUEST_PARSE_BYTES) return null;
+  try {
+    return JSON.parse(line) as ClaudeRequestBody;
+  } catch {
+    return null;
+  }
+}
+
+// Requests follow their prompt in the file, so a request serves the turn that is open at its line. Only an open turn
+// with no reply reads the record. A helper's request changes nothing. One that is not known to be a helper's, and does
+// not name its source, model and effort, leaves the turn's effort unknown.
+function noteClaudeOpenRequest(state: ClaudeSessionParserState, line: string): void {
+  const { cur } = state;
+  if (!cur || cur.model || cur.finished || /^\/compact(?:\s|$)/.test(cur.promptParts?.at(-1)?.text ?? '')) return;
+  const record = claudeRequestBody(line);
+  const source = typeof record?.querySource === 'string' ? record.querySource : '';
+  if (record?.agentId || record?.isSidechain === true || (source && !CLAUDE_TURN_SOURCE.test(source))) return;
+  const model = record?.params?.model;
+  const effort = record?.params?.output_config?.effort;
+  state.openRequest =
+    source && typeof model === 'string' && model && typeof effort === 'string' && effort ? { model, effort } : null;
+}
+
+// The text that a filtered read keeps for a line. A request record shrinks to its type, id, and send time. Its effort
+// stays out, because no filtered read shows an open turn.
 export function claudeRetainedLine(line: string): string {
   const request = claudeRequestRecord(line);
   return request ? JSON.stringify({ type: 'api-request', id: request.id, timestamp: request.timestamp }) : line;
@@ -13783,10 +13831,12 @@ function finishClaudeSession(state: ClaudeSessionParserState, opts: ReadOptions,
     !open.finished &&
     !open.interrupted &&
     open.error === null &&
-    open.processEndedAt === undefined &&
-    state.modelAttachment
+    open.processEndedAt === undefined
   ) {
-    open.openModelAttachment = state.modelAttachment;
+    if (state.modelAttachment) open.openModelAttachment = state.modelAttachment;
+    // The heading names the attachment's model, so the effort of a request on another model stays out.
+    if (state.openRequest && sameModelIdentity(state.modelAttachment, state.openRequest.model))
+      open.openEffort = state.openRequest.effort;
   }
   closeClaudeTurn(state, maxTurns);
   if (state.pending.held) {
@@ -13849,6 +13899,7 @@ export function createClaudeSessionReducer(
   state.pendingTypedSkill ??= null;
   state.handbacks ??= new Map();
   state.requestTimes ??= new Map();
+  state.openRequest ??= null;
   state.responseTimings ??= new Map();
   state.handedBack ??= false;
   state.closingReply ??= null;
@@ -13922,6 +13973,7 @@ export function createClaudeSessionReducer(
     skipped: () => {
       skipSubagentContext(state.subagents);
       state.modelAttachment = null;
+      state.openRequest = null;
       // The skipped bytes can hold another profile, so neither side of the gap prices from the other.
       settleClaudeProfile(state);
       state.usageState.modelProfile = null;

@@ -351,6 +351,21 @@ test('filtered Claude history pages time responses from compact request records'
     older.page.turns.map((turn) => turn.outputRate),
     [{ output: 200, milliseconds: 4000 }],
   );
+  // The export shows the turn that still runs, so it reads the effort of that turn's request.
+  const attachment = { type: 'model', identity: { modelId: 'claude-opus-5' } };
+  const { params: _params, ...ahead } = JSON.parse(request('open', 22));
+  const params = { model: 'claude-opus-5', output_config: { effort: 'high' }, ...body };
+  const sent = { ...ahead, querySource: 'sdk', params };
+  const records = [{ type: 'attachment', timestamp: at(20), attachment }, JSON.parse(prompt('open', 21)), sent];
+  fs.appendFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const exported = await readClaudeHistoryPageAsync(file, 'timed', null, {
+    targetTurns: 1,
+    exportLimits: { ...EXPORT_LIMITS, recordBytes: 64 * 1024, pageBytes: 8 * 1024 * 1024 },
+  });
+  assert.equal(exported.kind, 'page');
+  if (exported.kind !== 'page') return;
+  const turn = exported.page.unfinished?.turn;
+  assert.deepEqual([turn?.prompt, turn?.model, turn?.openEffort], ['open', null, 'high']);
 });
 
 test('commit ownership quanta count every range read and preserve split UTF-8 and ownership records', async () => {

@@ -515,6 +515,7 @@ import {
   pressesAfterLocalAnswer,
   succeedSession,
   pressesAfterSessionHandoff,
+  sentSettings,
   pressesAfterHandoff,
   pressForReply,
   pressOfKind,
@@ -2552,8 +2553,17 @@ export class PanelProvider implements vscode.Disposable {
   public onPanelsClosed: (() => void) | null = null;
   // Delivers a prompt-settings menu choice with its agent, session, control, and selected value.
   public onPicked:
-    | ((agent: string, session: string, control: string, value: string, model: string, cwd: string | null) => void)
+    | ((
+        agent: string,
+        session: string,
+        control: string,
+        value: string,
+        model: string,
+        cwd: string | null,
+      ) => void | Promise<void>)
     | null = null;
+  // The model and effort picks of each session that the agent has not answered yet.
+  private settlingPicks?: Map<string, number>;
   // Sends to the named session and returns delivery status. Successful delivery removes submitted comments, while failure retains them for retry.
   // The guarded mode delivers a coordinator's follow-up to the session's retained child and returns its structured result.
   // A `report` callback receives each failure message in place of an editor notification.
@@ -9787,6 +9797,29 @@ export class PanelProvider implements vscode.Disposable {
     return at;
   }
 
+  private trackPick(session: string, picked: Promise<void>): void {
+    const settling = (this.settlingPicks ??= new Map());
+    settling.set(session, (settling.get(session) ?? 0) + 1);
+    const settled = () => {
+      const left = (settling.get(session) ?? 1) - 1;
+      if (left) settling.set(session, left);
+      else settling.delete(session);
+    };
+    void picked.then(settled, settled);
+  }
+
+  // Record what a prompt goes out with. A pick that the agent has not answered leaves its effort unknown, and so does a
+  // second capture that names another model or effort, because the prompt can have left with either.
+  private noteSent(state: ComposerState, at: number): void {
+    const sent = sentSettings(state, 'prompt');
+    const before = this.live[state.sessionId]?.find((one) => one.at === at)?.sent;
+    const changed = before && (before.model !== sent.model || (before.effort && before.effort !== sent.effort));
+    if (changed || this.settlingPicks?.has(state.sessionId)) sent.effort = '';
+    this.live[state.sessionId] = (this.live[state.sessionId] ?? []).map((one) =>
+      one.at === at ? { ...one, sent } : one,
+    );
+  }
+
   // Append reply text to the submitting session's live prompt. Delivery ownership retains early responses and rejects unowned events.
   public noteReply(session: string, chunk: string, turnId?: number): void {
     const held = this.live[session];
@@ -12348,6 +12381,7 @@ export class PanelProvider implements vscode.Disposable {
     const attachmentOnly = going.assets.length > 0 && !going.text.trim() ? true : undefined;
     const display = attachmentOnly ? `Attached: ${going.assets.map((asset) => asset.name).join(', ')}` : going.text;
     const pressed = this.noteLive(state, 'prompt', display, carriedAssets, undefined, attachmentOnly);
+    this.noteSent(state, pressed);
     if (this.promptOriginHost) {
       this.livePressHosts.set(state.sessionId + '\0' + pressed, this.promptOriginHost);
     }
@@ -12355,7 +12389,11 @@ export class PanelProvider implements vscode.Disposable {
     const draft = capturedDraft ?? this.newDrafts[state.sessionId];
     let pendingTurnId: number | undefined;
     const onSubmitted = (session: string, turnId: number) => {
-      if (this.disposed || !session || !(this.live[state.sessionId] ?? []).some((one) => one.at === pressed)) return;
+      if (this.disposed || !(this.live[state.sessionId] ?? []).some((one) => one.at === pressed)) return;
+      // An existing session can take a pick while its process opens. A draft keeps the setup it was sent with.
+      const reached = draft ? null : this.stateFor(state.sessionId);
+      if (reached) this.noteSent(reached, pressed);
+      if (!session) return;
       if (pendingTurnId !== undefined) this.forgetPendingResponses(pendingTurnId);
       pendingTurnId = turnId;
       const timer = setTimeout(() => this.forgetPendingResponses(turnId), LIVE_PRESS_LIMIT_MS);
@@ -24717,7 +24755,7 @@ export class PanelProvider implements vscode.Disposable {
           }
           // The panel cannot tell whether the agent applies the setting, so a pick leaves the unknown-delivery block.
           this.onReaderInput?.(msg.session);
-          this.onPicked?.(
+          const picked = this.onPicked?.(
             aimed.agent,
             msg.session,
             msg.control,
@@ -24725,6 +24763,7 @@ export class PanelProvider implements vscode.Disposable {
             msg.model,
             this.ownCwdForSession(aimed.agent, msg.session),
           );
+          if (picked && (msg.control === 'model' || msg.control === 'effort')) this.trackPick(msg.session, picked);
         },
         // Update draft text for the session named by the typing message.
         draft: (msg) => {

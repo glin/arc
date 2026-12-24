@@ -25904,6 +25904,7 @@ test('a failed fresh-session launch keeps its reader parent for a successful ret
     noteLive() {
       return { kind: 'prompt' };
     },
+    noteSent() {},
     clearAttachmentNotice() {},
     dropCarriedComments() {},
     dropCarriedAssets() {},
@@ -35459,6 +35460,79 @@ function liveProviderFixture(press: LivePress, newest = turn({ startedAt: press.
   return { provider, call, host, posted, usage, publishUsage };
 }
 
+test('a sent card keeps the model and effort that its prompt went out with', async () => {
+  const efforts = ['low', 'high', 'max'].map((value) => ({ value, label: value, description: '' }));
+  for (const agent of ['claude', 'codex'] as const) {
+    const fixture = liveProviderFixture(livePress({ agent }));
+    const provider = fixture.provider as any;
+    const session = 'sess';
+    const row = (value: string, label: string) => ({ value, resolvedModel: value, label, description: '', efforts });
+    const pick = (selectedModel: string, selectedEffort: string) => {
+      provider.picks = { [session]: { ...sessionSettings({}, ''), selectedModel, selectedEffort } };
+    };
+    let submitted: (session: string, turn: number) => void = () => {};
+    let answer: (delivery: PromptDelivery) => void = () => {};
+    Object.assign(provider, {
+      live: {},
+      models: { [agent]: [row('first', 'First'), row('second', 'Second')] },
+      dropCarriedAssets() {},
+      dropCarriedComments() {},
+      writeDrafts: () => Promise.resolve(),
+      cwdForSession: () => 'C:/ws',
+      onSendPrompt: (...args: any[]) => {
+        submitted = args[4];
+        return new Promise<PromptDelivery>((resolve) => (answer = resolve));
+      },
+    });
+    const cards = () => (fixture.call.usagePayload() as { composer: { live: any[] } }).composer.live;
+    const shown = () => cards().map((card) => [card.model, card.effort]);
+    const send = (queued: unknown = null) =>
+      fixture.call.send(provider.stateFor(session), 'Work on this', queued as null);
+
+    pick('first', 'high');
+    send();
+    assert.deepEqual(shown(), [['First', 'high']]);
+    pick('second', 'low');
+    // The pick arrived while the process opened, so the prompt can have left with either effort.
+    submitted(session, 1);
+    assert.deepEqual(shown(), [['Second', undefined]]);
+    pick('first', 'max');
+    assert.deepEqual(shown(), [['Second', undefined]], 'a pick after the prompt went out');
+    assert.doesNotMatch(cards()[0].label, /low|high|max/);
+
+    // A retry goes out with the settings of its own time.
+    answer({ delivered: false, reason: 'refused' });
+    await vi.waitFor(() => assert.equal(cards()[0].state, 'failed'));
+    assert.deepEqual(shown(), [['Second', undefined]]);
+    send();
+    submitted(session, 2);
+    assert.deepEqual(shown(), [['First', 'max']]);
+
+    // A queued prompt goes out with the settings of its delivery.
+    provider.live = {};
+    const entry = queueSubmissionAfter([], 'waiting', 'Work on this', [], [], 1, false, { agent, owner: session })[0];
+    provider.queues = { [session]: [entry] };
+    pick('second', 'high');
+    provider.queueHandoffs = new Set([entry.id]);
+    send(entry);
+    pick('first', 'low');
+    assert.deepEqual(shown(), [['Second', 'high']]);
+
+    // The agent has not answered this pick, so the effort is unknown.
+    provider.live = {};
+    let settle: () => void = () => {};
+    provider.trackPick(session, new Promise<void>((resolve) => (settle = resolve)));
+    send();
+    assert.deepEqual(shown(), [['First', undefined]]);
+    settle();
+    await vi.waitFor(() => assert.equal(provider.settlingPicks.size, 0));
+    assert.deepEqual(shown(), [['First', undefined]]);
+    submitted(session, 3);
+    assert.deepEqual(shown(), [['First', 'low']]);
+    for (const { timer } of provider.pendingResponseOwners.values()) clearTimeout(timer);
+  }
+});
+
 test('completed responses replace streamed text and survive consecutive prompts during held discovery', async () => {
   vi.useFakeTimers();
   try {
@@ -36663,16 +36737,24 @@ test('the recorded turn replaces the live card while direct agent activity stays
     const provider = fixture.provider as unknown as Record<string, unknown>;
     provider.cards = [fixture.call.renderTurnCard(older, true, 'Session', 3_000)];
     provider.models = {
-      claude: [{ value: 'opus', resolvedModel: 'claude-opus-5-5', label: 'Opus 5.5', description: '', efforts: [] }],
+      claude: [
+        {
+          value: 'opus',
+          resolvedModel: 'claude-opus-5-5',
+          label: 'Opus 5.5',
+          description: '',
+          efforts: [{ value: 'high', label: 'High', description: '' }],
+        },
+      ],
     };
     provider.defaultContext = () => ({
       base: { status: 'ready', model: 'claude-opus-5-5', effort: 'high', reason: '' },
     });
-    type Named = { model: string | null; headingAgent?: string | null; label: string };
+    type Named = { model: string | null; effort?: string | null; headingAgent?: string | null; label: string };
     const named = (card: Named) => {
-      assert.equal(card.model, 'Opus 5.5');
+      assert.deepEqual([card.model, card.effort], ['Opus 5.5', 'high']);
       assert.ok(!card.headingAgent);
-      assert.match(card.label, /Claude Opus 5\.5/);
+      assert.match(card.label, /Claude Opus 5\.5 high/);
     };
     named((fixture.usage(await fixture.publishUsage()) as Named[])[0]);
 
@@ -36703,7 +36785,9 @@ test('the recorded turn replaces the live card while direct agent activity stays
       prompt: press.text,
       summary: '',
       model: null,
+      effort: null,
       openModelAttachment: 'claude-opus-5-5[1m]',
+      openEffort: 'high',
     });
     provider.newestBySession = new Map([['sess', accepted]]);
     fixture.call.dropSpentPresses();
@@ -36713,7 +36797,12 @@ test('the recorded turn replaces the live card while direct agent activity stays
     assert.equal((render.cards as Array<{ prompt: string }>)[0].prompt, press.text);
     assert.equal(fixture.usage(render).length, 0, 'the recorded turn appeared without replacing its live card');
     named((render.cards as Named[])[0]);
-    const replied = { ...accepted, model: 'claude-opus-5-5', summary: 'The recorded response is now visible.' };
+    const replied = {
+      ...accepted,
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      summary: 'The recorded response is now visible.',
+    };
     provider.newestBySession = new Map([['sess', replied]]);
     const repliedCard = fixture.call.renderTurnCard(replied, true, 'Session', 3_000);
     await fixture.call.post({ type: 'render', cards: [repliedCard], usage: fixture.call.usagePayload() });

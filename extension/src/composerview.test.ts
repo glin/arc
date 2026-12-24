@@ -4632,6 +4632,111 @@ test('a prompt on the default model is named by the applied default', () => {
   }
 });
 
+test('a sent card names the effort that the prompt goes out with', () => {
+  const efforts = ['low', 'high', 'max'].map((value) => ({ value, label: value.toUpperCase(), description: '' }));
+  const ready = (model: string, effort: string | null) => ({
+    base: { status: 'ready' as const, model, effort, reason: '' },
+  });
+  for (const [agent, model] of [
+    ['claude', 'claude-opus-5-5'],
+    ['codex', 'gpt-6.1-sol'],
+  ] as const) {
+    const row = { value: model, resolvedModel: model, label: model, description: '', efforts };
+    const plain = { ...row, value: 'plain', resolvedModel: `${model}-plain`, efforts: [] };
+    const other = { ...row, value: 'other', resolvedModel: 'other', label: 'Other' };
+    const card = (over: ComposerStateInput) =>
+      liveOf({
+        agent,
+        models: [row, plain, other],
+        model: '',
+        effort: '',
+        defaults: ready(model, 'low'),
+        live: [press({ agent })],
+        ...over,
+      })!;
+    const selected = card({ model, effort: 'max', ran: { model, effort: 'high' } });
+    assert.equal(selected.effort, 'max');
+    assert.ok(selected.label.includes(`${selected.model} max`), selected.label);
+    const settings = (over: Partial<ComposerState['settings']>) => ({
+      ...composerState({ model: '', effort: '', ran: { model, effort: 'high' } }).settings,
+      ...over,
+    });
+    const childModel = { model, attachment: null };
+    const both = (base: string | null, picked: string) => ({
+      ...ready(model, base),
+      models: { [other.value]: { status: 'ready' as const, model: other.value, effort: picked, reason: '' } },
+    });
+    const claude = agent === 'claude';
+    // The Codex thread and the running Claude process keep their last effort. A new Claude process starts on the default.
+    assert.equal(card({ settings: settings(claude ? { childModel } : {}) }).effort, 'high');
+    assert.equal(card({ settings: settings({}) }).effort, claude ? undefined : 'high', 'a resumed session');
+    assert.equal(card({ settings: settings({}), defaults: ready(model, 'high') }).effort, 'high');
+    // The effort of one model never stands beside another.
+    const picked = card({ settings: settings({ selectedModel: other.value }), defaults: ready(model, 'low') });
+    assert.deepEqual([picked.model, picked.effort], [other.label, undefined]);
+    const known = card({ settings: settings({ selectedModel: other.value }), defaults: both('low', 'max') });
+    assert.equal(known.effort, claude ? 'max' : undefined, 'the default of the selected model');
+    // The newest turn has no reply yet, so the effort of the answer before it is not known.
+    const open = settings({ confirmedModel: null, confirmedEffort: null, answeredTurnStartedAt: 1 });
+    assert.equal(card({ settings: open }).effort, undefined);
+    assert.equal(card({ model: 'gone', effort: 'max' }).effort, undefined, 'a loaded list without the model');
+    assert.equal(card({}).effort, 'low', 'the applied default');
+    assert.equal(card({ profile: draftProfile({ agent, model: '' }) }).effort, 'low', 'a draft');
+    assert.equal(card({ models: [], model, effort: 'max' }).effort, 'max', 'a model with no row');
+    for (const [name, none] of Object.entries<ComposerStateInput>({
+      'a model without effort settings': { model: 'plain', effort: 'max', ran: { model, effort: 'high' } },
+      'an effort that the model does not offer': { model, effort: 'other' },
+      'an unknown default': { defaults: ready(model, null) },
+      'a loading default': {
+        ran: { model, effort: null },
+        defaults: { base: { status: 'loading', model: null, effort: null, reason: '' } },
+      },
+      compaction: { model, effort: 'max', live: [press({ agent, kind: 'compact', text: '' })] },
+      clear: { model, effort: 'max', live: [press({ agent, kind: 'clear', text: '' })] },
+    })) {
+      const bare = card(none);
+      assert.equal(bare.effort, undefined, name);
+      assert.doesNotMatch(bare.label, /\b(?:low|high|max|other)\b/, name);
+    }
+  }
+});
+
+test('a session that started on the defaults offers the effort its draft named', () => {
+  const efforts = ['low', 'high'].map((value) => ({ value, label: value.toUpperCase(), description: '' }));
+  for (const [agent, model] of [
+    ['claude', 'claude-opus-5-5'],
+    ['codex', 'gpt-6.1-sol'],
+  ] as const) {
+    const models = [{ value: 'listed', resolvedModel: model, label: 'Listed', description: '', efforts }];
+    const defaults = { base: { status: 'ready' as const, model, effort: 'high', reason: '' } };
+    const started = { agent, models, defaults, model: '', effort: '' };
+    const effort = (over: ComposerStateInput) => {
+      const pick = drawn({ ...started, ...over }).picks.find((one) => one.control === 'effort')!;
+      const { model: aimed, items } = menu('effort', { ...started, ...over });
+      return [pick.label, pick.disabled, aimed, items.filter((item) => item.checked).map((item) => item.label)];
+    };
+    const named = ['HIGH', false, 'listed', ['HIGH (default)']];
+    assert.deepEqual(effort({ profile: draftProfile({ agent, model: '' }) }), named, 'the draft');
+    assert.deepEqual(effort({}), named, 'the session');
+    const retained = { [model]: { status: 'ready' as const, model, effort: 'low', reason: '' } };
+    assert.deepEqual(effort({ defaults: { ...defaults, models: retained } }), named, 'a retained reading');
+    const unset = ['No effort setting', true, '', []];
+    const loading = { base: { status: 'loading' as const, model: null, effort: null, reason: '' } };
+    assert.deepEqual(effort({ defaults: loading }), unset);
+    // Before the model list arrives, the control names the default and its menu stays closed, as in the draft.
+    assert.deepEqual(effort({ models: [] }), ['high', true, '', []]);
+    assert.equal(
+      drawn({ ...started, models: [], profile: draftProfile({ agent, model: '' }) }).picks.find(
+        (one) => one.control === 'effort',
+      )?.label,
+      'high',
+    );
+    // An answered session keeps the model it ran, which the default does not name.
+    const { settings } = composerState({ model: '', effort: '' });
+    assert.deepEqual(effort({ settings: { ...settings, answeredTurnStartedAt: 1 } }), unset);
+  }
+});
+
 test('a pending prompt retains the same attachment chips without remove controls', () => {
   const asset = {
     id: 'asset-1',

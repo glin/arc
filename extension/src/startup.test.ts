@@ -39,6 +39,7 @@ import {
   remoteControlLink,
   remoteControlReply,
   sentPromptsToSave,
+  sentSettings,
   turnEndCompletesEveryPrompt,
 } from './composerview';
 import {
@@ -27570,6 +27571,8 @@ function streamedCatalogHarness(
           queued: [],
           comments: provider.saved.comments,
           assets: [],
+          models: [],
+          settings: {},
           live: provider.live[row.id] ?? [],
         }
       : null;
@@ -27635,6 +27638,7 @@ const SEND_SCOPE = {
   renamePlace,
   selectedWindowContainsRecordedTurn,
   sentAfter,
+  sentSettings,
   storedAssetsForPrompt,
   queueAfterAcceptedRecovery,
   LIVE_ACTIVITY_STALE_MS: 30 * 60 * 1000,
@@ -27646,7 +27650,7 @@ async function sentPromptPosts(every: number | null): Promise<string | null> {
   vi.useFakeTimers(STREAM_TIMERS);
   const provider = streamedCatalogHarness(
     false,
-    ['send', 'noteLive', 'adoptDraft', 'livePressAnswered', 'notePrompted', 'isAgentRunLaunch'],
+    ['send', 'noteLive', 'noteSent', 'adoptDraft', 'livePressAnswered', 'notePrompted', 'isAgentRunLaunch'],
     SEND_SCOPE,
   );
   Object.assign(provider, {

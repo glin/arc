@@ -5002,6 +5002,9 @@ test('Codex history keeps an open turn in checkpoint-owned state', () => {
   // The turn_context names the model and the effort before any reply.
   const open = checkpoint.read.turns.at(-1)!;
   assert.deepEqual([open.finished, open.model, open.effort], [false, 'gpt-5.6-sol', 'high']);
+  const card = toCard(open, true, open.endedAt);
+  assert.deepEqual([card.status, card.effort], ['running', 'high']);
+  assert.match(card.label, /Codex GPT-5\.6-Sol high/);
   const revision = revisionOf(fs.statSync(file, { bigint: true }));
   const applied = afterHistoryPage(
     startSessionHistory({ sessionId: 'sess', size: revision.size, mtimeMs: revision.mtimeMs }, 1),

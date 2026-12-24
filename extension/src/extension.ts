@@ -2693,19 +2693,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     published: publishPicks,
   });
 
+  // The returned promise settles with the pick, also when the agent refuses it.
   panel.onPicked = (agent, session, control, value, settledModel, cwd) =>
-    reportFailures(async () => {
-      const which = agent as AgentName;
-      if (control === 'askmode') {
-        await acceptedAskModePick(which, value, (mode) => setAskModeFor(which, mode, session));
-      } else if (control === 'model') {
-        await inSettingTurn(session, () => setModelFor(which, session, value));
-      } else if (control === 'effort') {
-        await inSettingTurn(session, () => setEffortFor(which, session, value, settledModel));
-      } else if (control === 'mcp') {
-        await setMcpFor(which, session, cwd, value);
-      }
-    });
+    new Promise((settled) =>
+      reportFailures(async () => {
+        const which = agent as AgentName;
+        try {
+          if (control === 'askmode') {
+            await acceptedAskModePick(which, value, (mode) => setAskModeFor(which, mode, session));
+          } else if (control === 'model') {
+            await inSettingTurn(session, () => setModelFor(which, session, value));
+          } else if (control === 'effort') {
+            await inSettingTurn(session, () => setEffortFor(which, session, value, settledModel));
+          } else if (control === 'mcp') {
+            await setMcpFor(which, session, cwd, value);
+          }
+        } finally {
+          settled();
+        }
+      }),
+    );
 
   // Drawn from the start, before any agent has been driven.
   publishPicks();
