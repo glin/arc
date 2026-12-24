@@ -24498,7 +24498,14 @@ export class PanelProvider implements vscode.Disposable {
           );
         },
         requestDefaults: (msg) => {
-          this.defaultContext(msg.agent, this.folders()[0] ?? null, msg.model);
+          const cwd = this.folders()[0] ?? null;
+          const key = cwd ? defaultsKey(msg.agent, cwd, msg.model, this.defaultsPath ?? path) : '';
+          const held = this.appliedDefaults?.has(key);
+          const context = this.defaultContext(msg.agent, cwd, msg.model);
+          const reading = msg.model ? context.models?.[msg.model] : context.base;
+          // The first lookup of a key posts its saved reading, so the launcher draws it before the fresh read answers.
+          if (!held && reading && reading.status !== 'loading')
+            void this.post({ type: 'usage', usage: this.usagePayload() });
         },
         openControl: (msg) => {
           const state = this.stateFor(msg.session);

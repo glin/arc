@@ -1560,8 +1560,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (superseded()) return unavailableDefaults('The agent could not report its settings.');
         const plan =
           agent === 'claude'
-            ? claudeIdlePlan(launch, cwd, model)
-            : codexIdlePlan(launch, { cwd, model, clientInfo: CLIENT_INFO });
+            ? // A settings read needs no session plugins, and a refusal of them would end it.
+              claudeIdlePlan({ ...launch, sessionSkills: undefined }, cwd, model)
+            : codexIdlePlan(launch, { cwd, model, clientInfo: CLIENT_INFO, discoverCommands: false });
         return launch.problem
           ? Promise.resolve(unavailableDefaults('The agent could not report its settings.'))
           : askIdleDefaults(plan, spawner);
@@ -2617,10 +2618,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!cwd) return null;
     const launch = launchFor('codex');
     if (launch.problem) return null;
-    return (
-      (await askIdleDefaults(codexIdlePlan(launch, { cwd, model, clientInfo: CLIENT_INFO }), spawner)).serviceTier ??
-      null
-    );
+    const plan = codexIdlePlan(launch, { cwd, model, clientInfo: CLIENT_INFO, discoverCommands: false });
+    return (await askIdleDefaults(plan, spawner)).serviceTier ?? null;
   };
 
   const inSettingTurn = settingTurns();

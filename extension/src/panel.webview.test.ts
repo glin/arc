@@ -2827,6 +2827,7 @@ import {
   freshHostKey,
   AgentSession,
   codexIdlePlan,
+  prepareAgentPlan,
   askIdle,
   claudePlan,
   claudeRenamePlan,
@@ -18633,6 +18634,102 @@ test('independently rejected defaults requests publish unavailable metadata with
   }
 });
 
+// Opens a Codex plan's driver against answers in memory and returns the requests it sent.
+async function codexOpeningRequests(plan: AgentPlan): Promise<string[]> {
+  const sent: string[] = [];
+  const driver = plan.driver(
+    (line) => {
+      const { id, method } = JSON.parse(line);
+      sent.push(method);
+      const result = method === 'skills/list' ? { data: [] } : { userAgent: 'codex' };
+      if (id !== undefined) queueMicrotask(() => driver.receive(JSON.stringify({ id, result })));
+    },
+    () => {},
+  );
+  await driver.open(false);
+  driver.close('done');
+  return sent;
+}
+
+test('defaults reads skip session plugins and command discovery, and the discovery plan keeps both', async () => {
+  let releaseReads = 0;
+  const sessionSkills = { current: () => void releaseReads++ };
+  const launch = { command: 'fixture', leadingArgs: [], env: {}, sessionSkills };
+  const plans: AgentPlan[] = [];
+  const subscriptions: any[] = [];
+  const panel: any = { clearAppliedDefaults() {}, setAppliedDefaults() {} };
+  const environment = {
+    claudeIdlePlan,
+    codexIdlePlan,
+    CLIENT_INFO: { name: 'fixture', version: '0' },
+    askIdleDefaults: async (plan: AgentPlan) => {
+      plans.push(plan);
+      return unavailableDefaults('fixture');
+    },
+    spawner: () => {},
+  };
+  wireDefaultMetadata({ subscriptions }, panel, {
+    ...environment,
+    vscode: {
+      RelativePattern: class {
+        constructor(
+          public base: string,
+          public pattern: string,
+        ) {}
+      },
+      workspace: {
+        onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
+        onDidChangeConfiguration: () => ({ dispose() {} }),
+        onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+        createFileSystemWatcher: () => ({
+          dispose() {},
+          onDidCreate: () => ({ dispose() {} }),
+          onDidChange: () => ({ dispose() {} }),
+          onDidDelete: () => ({ dispose() {} }),
+        }),
+      },
+    },
+    path,
+    os: { homedir: () => path.resolve('Plan-Home') },
+    claudeLaunch: () => launch,
+    codexLaunch: () => launch,
+    readSetting: () => '',
+    thisMachine: () => ({}),
+    unavailableDefaults,
+    settingName: (key: string) => `arc.${key}`,
+    fs: { promises: { stat: () => Promise.reject(new Error('missing')) } },
+    ConfigWatches,
+    privateTools: { refresh: () => Promise.resolve() },
+    snapshotOffer: null,
+    snapshotPanelOpened: false,
+  });
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const code = esbuild.transformSync(
+    `${['const idlePlanFor =', 'const readIdleFastEvidence =']
+      .map((needle) => statementFrom(source, source.indexOf(needle)))
+      .join('\n')}\nreturn { idlePlanFor, readIdleFastEvidence };`,
+    { loader: 'ts' },
+  ).code;
+  const scope = { ...environment, launchFor: () => launch, commandConfigurations: {} };
+  const compiled = new Function(...Object.keys(scope), code)(...Object.values(scope));
+  try {
+    panel.onReadDefaults('claude', 'folder', 'haiku');
+    panel.onReadDefaults('codex', 'folder', '');
+    await vi.waitFor(() => assert.equal(plans.length, 2));
+    await compiled.readIdleFastEvidence('folder', '');
+    const [claude, codex, fast] = plans;
+    prepareAgentPlan(claude);
+    assert.equal(releaseReads, 0, 'the effort reading prepared the session plugins');
+    prepareAgentPlan(compiled.idlePlanFor('claude', 'folder', true));
+    assert.equal(releaseReads, 1, 'the discovery plan lost its plugin check');
+    assert.equal((await codexOpeningRequests(codex)).includes('skills/list'), false, 'the effort reading');
+    assert.equal((await codexOpeningRequests(fast)).includes('skills/list'), false, 'the speed reading');
+    assert.ok((await codexOpeningRequests(compiled.idlePlanFor('codex', 'folder', true))).includes('skills/list'));
+  } finally {
+    for (const subscription of subscriptions) subscription.dispose();
+  }
+});
+
 test('launcher initial and refreshed metadata requests follow its committed recent model', () => {
   const provider: any = Object.create(PanelProvider.prototype);
   provider.folders = () => ['folder'];
@@ -18764,6 +18861,24 @@ test('a host activated in one folder draws the saved reading of a draft in anoth
   fixture.provider.savedDefaults = saved;
   fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
   assert.deepEqual(fixture.labels(), ['Model: Haiku (default), for this draft', 'Effort: medium, for this draft']);
+});
+
+test('a launcher lookup posts a saved reading once, before the fresh read answers', async () => {
+  const cwd = path.resolve('Launcher-Folder');
+  const fixture = savedDefaultsDraftHost(cwd);
+  const saved = new SavedDefaults(memoryState(), path);
+  await saved.save('claude', cwd, 'haiku', SAVED_HAIKU);
+  fixture.provider.savedDefaults = saved;
+  const [host] = fixture.provider.hosts;
+  const usagePosts = () => fixture.posts.filter((message) => message.type === 'usage');
+  await fixture.provider.onMessage({ type: 'requestDefaults', agent: 'claude', model: 'sonnet' }, host);
+  assert.equal(usagePosts().length, 0, 'a lookup with only a loading value posted');
+  await fixture.provider.onMessage({ type: 'requestDefaults', agent: 'claude', model: 'haiku' }, host);
+  assert.equal(usagePosts().length, 1, 'the saved reading waited for the fresh read');
+  const claude = usagePosts()[0].usage.launcher.agents.find((agent: any) => agent.value === 'claude');
+  assert.deepEqual(claude.defaults.models.haiku, SAVED_HAIKU);
+  await fixture.provider.onMessage({ type: 'requestDefaults', agent: 'claude', model: 'haiku' }, host);
+  assert.equal(usagePosts().length, 1, 'a repeated lookup posted again');
 });
 
 test('a selected alias finds the saved reading stored under its launch value', async () => {

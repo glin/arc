@@ -5628,6 +5628,7 @@ export async function askIdleDefaults(plan: AgentPlan, spawner: Spawner): Promis
   } catch {
     return unavailableDefaults('The agent could not report its settings.');
   } finally {
-    await session?.dispose();
+    // The answer does not wait for the process to exit.
+    void session?.dispose().catch(() => {});
   }
 }
