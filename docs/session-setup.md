@@ -40,7 +40,7 @@ A stopped Codex turn without a model displays the session's last reported model.
 
 A draft takes its setup from its profile alone. Session picks and per-agent permission choices do not change it. Pending or successful first submissions block setup changes because the child uses the captured setup. In that time a setup control with choices keeps its normal look, and its hint says why it takes no press. A control with an empty menu stays dimmed and keeps its usual hint. Failed first submissions permit retry changes. Typing or draft-control changes retain a draft after selection changes. The launcher's custom form alone does not retain an untouched draft.
 
-[`webview/composer-controls.ts`](../extension/src/webview/composer-controls.ts) owns Remote Control presentation. [`webview/composer-presentation.ts`](../extension/src/webview/composer-presentation.ts) owns next-turn price changes and focus transfer. [Context evidence](accounting.md#context-evidence) owns pricing and cache qualifications.
+[`webview/composer-controls.ts`](../extension/src/webview/composer-controls.ts) owns Remote Control presentation. [`composerview.ts`](../extension/src/composerview.ts) owns its words for each agent. [`webview/composer-presentation.ts`](../extension/src/webview/composer-presentation.ts) owns next-turn price changes and focus transfer. [Context evidence](accounting.md#context-evidence) owns pricing and cache qualifications.
 
 An explicit programmatic service tier belongs to its launched session in the saved session-settings store. Reload, model and permission changes, child replacement, resume, clear, and fork retain it. Omitted selections remain absent. Independent sessions inherit no sibling tier.
 

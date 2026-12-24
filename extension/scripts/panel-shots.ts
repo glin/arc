@@ -120,7 +120,8 @@ export interface Shot {
   waitWarningTurnAgents?: boolean; // The turn holds the delegated children as its subagents.
   waitWarningNoChildTools?: boolean; // The delegated children read no tool results.
   composerSkill?: boolean;
-  remoteControl?: boolean; // Draw the prompt box of a session whose Remote Control is connected with a link.
+  // Draw the prompt box of a session whose Remote Control is connected: Claude with a link, or Codex.
+  remoteControl?: true | 'codex' | 'codex-reconnecting';
   raisedComposer?: boolean;
   launcherPins?: number | 'unavailable'; // Pinned setups for the New session menu fixture, beside ten recent setups.
 }
@@ -613,6 +614,22 @@ export const SHOTS: Shot[] = [
   { name: 'narrow-composer-skill', width: 340, escape: true, composerSkill: true, click: '.cskilltoken' },
   { name: 'wide-composer-remote-control', width: 1350, escape: true, remoteControl: true },
   { name: 'narrow-composer-remote-control', width: 340, escape: true, remoteControl: true },
+  { name: 'wide-codex-remote-control', width: 1350, escape: true, remoteControl: 'codex', click: '#composer-remote' },
+  {
+    name: 'wide-codex-remote-control-reconnecting',
+    width: 1350,
+    escape: true,
+    remoteControl: 'codex-reconnecting',
+    click: '#composer-remote',
+  },
+  { name: 'narrow-codex-remote-control', width: 340, escape: true, remoteControl: 'codex', click: '#composer-remote' },
+  {
+    name: 'narrow-codex-remote-control-reconnecting',
+    width: 340,
+    escape: true,
+    remoteControl: 'codex-reconnecting',
+    click: '#composer-remote',
+  },
   { name: 'wide-compaction-summary', width: 1350, escape: true, compactionSummary: 'collapsed' },
   {
     name: 'wide-compaction-summary-open',
@@ -1530,7 +1547,10 @@ export async function shoot(
     await page.evaluate(SETTLED);
   }
   if (shot.remoteControl) {
-    await page.evaluate(`window.postMessage(${JSON.stringify(withRemoteControl(renderPayload()))}, '*')`);
+    const codex =
+      shot.remoteControl === true ? undefined : shot.remoteControl === 'codex' ? {} : { reconnecting: true as const };
+    const payload = withRemoteControl(renderPayload(), undefined, codex);
+    await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
     await page.evaluate(SETTLED);
   }
   if (shot.composerSkill) {

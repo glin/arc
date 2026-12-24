@@ -10,7 +10,7 @@
 
 Claude commands lack ownership metadata. Classify them with the working directory's latest skill-name list, persisted across reloads. A session under a read-only launch policy never changes that list. Its narrowed list would hide the reader's skills from ordinary sessions. Before the first list, all commands receive skill highlighting except panel controls, `/compact`, `/model`, `/remote-control`, and `/rc`.
 
-[`composerview.ts`](../extension/src/composerview.ts)'s `availableCommands` adds `/remote-control` and `/rc` because Claude's published catalog omits them. [`claudeskillpath.ts`](../extension/src/claudeskillpath.ts) resolves missing definition paths, with project skills before the reader's Claude skills folder.
+[`composerview.ts`](../extension/src/composerview.ts)'s `availableCommands` adds `/remote-control` and `/rc` for both agents because neither published catalog holds them. [`claudeskillpath.ts`](../extension/src/claudeskillpath.ts) resolves missing definition paths, with project skills before the reader's Claude skills folder.
 
 [`composerview.ts`](../extension/src/composerview.ts)'s `sessionCommands` adds a local `/fast` row to one Codex session when the next turn's model offers Fast, when the session's accepted selection is Fast, or when no selection exists and a qualified Codex reading reports Fast. A model without a reported speed list otherwise gets no row, and a speed that an earlier turn returned does not count. A native skill named `fast` keeps its `$fast` form, and the bare `/fast` spelling is the [local control](prompt-delivery.md#local-controls).
 

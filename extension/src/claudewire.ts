@@ -65,6 +65,8 @@ import {
   type CompactionOutcome,
   CompactionFailed,
   type ReaderCompaction,
+  type RemoteControlResult,
+  type RemoteControlState,
 } from './agentwire';
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
 import { fastRequest } from './domain/composer-editing';
@@ -493,22 +495,6 @@ interface Waiting {
   // Cleared wherever the entry leaves the map, so a settled request leaves no timer behind.
   timer: ReturnType<typeof setTimeout> | null;
 }
-
-// Remote Control on one Claude child. `uncertain` follows a request that passed its deadline without a reply.
-// Every state except `off` holds the child against ordinary idle retirement.
-export type RemoteControlState = 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain';
-
-// The settled result of one Remote Control toggle. `url` is null when Claude reported success without a session link.
-export type RemoteControlResult =
-  | { outcome: 'connected'; url: string | null; late: boolean }
-  | { outcome: 'disconnected'; late: boolean }
-  | { outcome: 'ended'; reason: string }
-  | { outcome: 'refused'; reason: string; late: boolean }
-  | { outcome: 'busy'; state: RemoteControlState }
-  | { outcome: 'unsupported'; available: boolean | null }
-  | { outcome: 'policy' }
-  | { outcome: 'uncertain' }
-  | { outcome: 'closed' };
 
 // Control requests expire after one minute so unanswered reads do not block later reads indefinitely.
 // Turn events have no control-request deadline.

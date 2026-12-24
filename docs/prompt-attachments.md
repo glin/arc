@@ -42,7 +42,7 @@ Known filename extensions determine media type. Unknown extensions use normalize
 
 ## Staging races and refusals
 
-Send waits during staging, except for Codex `/rename` and Claude `/remote-control` or `/rc`. Those controls carry no attachment. A second paste or drop receives an inline refusal.
+Send waits during staging, except for Codex `/rename`, and for `/remote-control`, `/rc`, and `/fast` in either agent. Those controls carry no attachment. A second paste or drop receives an inline refusal.
 
 If an attachment is incompatible with the new agent, Arc keeps the file and blocks the change. Send and session-opening continuations recheck compatibility and staged contents.
 

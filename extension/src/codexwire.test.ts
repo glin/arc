@@ -6205,7 +6205,7 @@ test.each([
 
 test('a child that Remote Control never connected sends no read and shows a subagent approval at once', async () => {
   const h = await threadHarness(false);
-  for (const status of ['connecting', 'errored', 'disabled']) say(h, 'remoteControl/status/changed', { status });
+  for (const status of ['errored', 'disabled']) say(h, 'remoteControl/status/changed', { status });
   commandRequest(h, CHILD, 5);
   assert.equal(kinds(h, 'ask').length, 1);
   turnEvent(h, 'turn/started', THREAD, 'goal');
@@ -6421,3 +6421,388 @@ test('a token check refuses at one deadline, however many parents are left to re
     vi.useRealTimers();
   }
 });
+
+type RemoteHarness = ReturnType<typeof harness>;
+const SIGNED_IN = { account: { type: 'chatgpt' } };
+const remoteStatus = (h: RemoteHarness, status: string) =>
+  say(h, 'remoteControl/status/changed', { status, environmentId: 'env-1' });
+const remoteCalls = (h: RemoteHarness) =>
+  h
+    .parsed()
+    .filter((message) => /^remoteControl\//.test(message.method))
+    .map((message) => message.method.slice('remoteControl/'.length));
+// Every state event after the last one that this helper read.
+const remoteStates = (h: RemoteHarness) =>
+  h.events
+    .splice(0)
+    .flatMap((event) =>
+      event.kind === 'remoteControl' ? [event.reconnecting ? `${event.state} reconnecting` : event.state] : [],
+    );
+// Answers the newest request of one method, by result or by refusal.
+async function answerRemote(h: RemoteHarness, method: string, answer: object | string): Promise<void> {
+  await settled();
+  const id = h
+    .parsed()
+    .filter((message) => message.method === method)
+    .at(-1)?.id;
+  assert.notEqual(id, undefined, `Arc never sent ${method}`);
+  h.wire.receive(
+    JSON.stringify(typeof answer === 'string' ? { id, error: { code: -1, message: answer } } : { id, result: answer }),
+  );
+  await settled();
+}
+const PAIRED_PHONE = { data: [{ clientId: 'p', deviceType: 'phone' }], nextCursor: null };
+
+// Every enable and disable that Arc writes must be ephemeral, so each test checks its own traffic at the end.
+function remote(run: (h: RemoteHarness) => Promise<void>, userAgent: unknown = 'arc/0.179.0 (test)') {
+  return async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const h = harness();
+      const opening = h.wire.initialize();
+      reply(h, { userAgent });
+      await opening;
+      await run(h);
+      for (const message of h.parsed())
+        if (/^remoteControl\/(en|dis)able$/.test(message.method)) assert.deepEqual(message.params, { ephemeral: true });
+      h.wire.close('done');
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+}
+
+// Runs a toggle up to its enable request.
+async function enabling(h: RemoteHarness) {
+  const late: unknown[] = [];
+  const result = h.wire.toggleRemoteControl((settledLate) => late.push(settledLate));
+  await answerRemote(h, 'account/read', SIGNED_IN);
+  return { result, late };
+}
+async function connectedRemote(h: RemoteHarness) {
+  const toggle = await enabling(h);
+  await answerRemote(h, 'remoteControl/enable', { status: 'connecting', environmentId: 'env-1' });
+  remoteStatus(h, 'connected');
+  await answerRemote(h, 'remoteControl/client/list', PAIRED_PHONE);
+  assert.deepEqual(await toggle.result, {
+    outcome: 'connected',
+    url: null,
+    late: false,
+    pairing: { kind: 'paired' },
+  });
+  remoteStates(h);
+  return toggle;
+}
+
+for (const userAgent of ['arc/0.178.9 (test)', 'arc/next', null])
+  test(
+    `Remote Control sends nothing to Codex with the version ${userAgent}`,
+    remote(async (h) => {
+      const sent = h.sent.length;
+      const result = await h.wire.toggleRemoteControl(() => {});
+      assert.deepEqual(result, { outcome: 'refused', reason: '', late: false, cause: 'version' });
+      assert.equal(h.sent.length, sent);
+    }, userAgent),
+  );
+
+test(
+  'Remote Control needs a ChatGPT account and an unchanged target before it connects',
+  remote(async (h) => {
+    for (const account of [null, { type: 'apiKey' }]) {
+      const refused = h.wire.toggleRemoteControl(() => {});
+      await answerRemote(h, 'account/read', { account });
+      assert.deepEqual(await refused, { outcome: 'refused', reason: '', late: false, cause: 'signIn' });
+    }
+    const moved = h.wire.toggleRemoteControl(
+      () => {},
+      () => {
+        throw new Error('moved');
+      },
+    );
+    const rejected = assert.rejects(moved, /moved/);
+    await answerRemote(h, 'account/read', SIGNED_IN);
+    await rejected;
+    assert.deepEqual(remoteCalls(h), []);
+    assert.deepEqual(remoteStates(h), ['connecting', 'off', 'connecting', 'off', 'connecting', 'off']);
+  }),
+);
+
+test(
+  'Remote Control connects from the reply itself, and turns off and on again on the same child',
+  remote(async (h) => {
+    const first = await enabling(h);
+    assert.deepEqual(await h.wire.toggleRemoteControl(() => {}), { outcome: 'busy', state: 'connecting' });
+    await answerRemote(h, 'remoteControl/enable', { status: 'connected', environmentId: 'env-1' });
+    await answerRemote(h, 'remoteControl/client/list', PAIRED_PHONE);
+    assert.equal((await first.result).outcome, 'connected');
+    assert.equal(await h.wire.admitsThread(undefined), false, 'a connection in the reply did not share the child');
+    const off = h.wire.toggleRemoteControl(() => {});
+    await answerRemote(h, 'remoteControl/disable', { status: 'disabled' });
+    assert.deepEqual(await off, { outcome: 'disconnected', late: false });
+    assert.deepEqual(remoteStates(h), ['connecting', 'connected', 'disconnecting', 'off']);
+    await connectedRemote(h);
+    assert.deepEqual(first.late, []);
+  }),
+);
+
+test(
+  'a connection that fails first still counts within 20 seconds',
+  remote(async (h) => {
+    const toggle = await enabling(h);
+    await answerRemote(h, 'remoteControl/enable', { status: 'connecting', environmentId: 'env-1' });
+    remoteStatus(h, 'errored');
+    vi.advanceTimersByTime(19_999);
+    remoteStatus(h, 'connected');
+    await answerRemote(h, 'remoteControl/client/list', PAIRED_PHONE);
+    assert.equal((await toggle.result).outcome, 'connected');
+    assert.deepEqual(remoteStates(h), ['connecting', 'connected']);
+  }),
+);
+
+for (const [name, disable, outcome, state] of [
+  ['answered', { status: 'disabled' }, { outcome: 'refused', reason: '', late: false, cause: 'deadline' }, 'off'],
+  ['refused', 'no', { outcome: 'uncertain' }, 'uncertain'],
+  ['unanswered', null, { outcome: 'uncertain' }, 'uncertain'],
+] as const)
+  test(
+    `the connection deadline sends one disable, here ${name}`,
+    remote(async (h) => {
+      const toggle = await enabling(h);
+      vi.advanceTimersByTime(20_000);
+      await settled();
+      assert.deepEqual(remoteCalls(h), ['enable', 'disable']);
+      if (disable) await answerRemote(h, 'remoteControl/disable', disable);
+      else vi.advanceTimersByTime(15_000);
+      assert.deepEqual(await toggle.result, outcome);
+      assert.equal(h.wire.remoteControlState(), state);
+    }),
+  );
+
+test(
+  'a refused enable gives the reason of Codex and still sends a disable',
+  remote(async (h) => {
+    const toggle = await enabling(h);
+    await answerRemote(h, 'remoteControl/enable', 'managed policy');
+    assert.deepEqual(await toggle.result, { outcome: 'refused', reason: 'managed policy', late: false });
+    assert.deepEqual(remoteCalls(h), ['enable', 'disable']);
+    assert.deepEqual(remoteStates(h), ['connecting', 'off']);
+  }),
+);
+
+test(
+  'a refused disable leaves the session connected',
+  remote(async (h) => {
+    await connectedRemote(h);
+    const off = h.wire.toggleRemoteControl(() => {});
+    await answerRemote(h, 'remoteControl/disable', 'no');
+    assert.deepEqual(await off, { outcome: 'refused', reason: 'no', late: false });
+    assert.equal(h.wire.remoteControlState(), 'connected');
+  }),
+);
+
+// Answers one earlier disable, counted from the first.
+async function answerDisable(h: RemoteHarness, at: number): Promise<void> {
+  const sent = h.parsed().filter((message) => message.method === 'remoteControl/disable');
+  h.wire.receive(JSON.stringify({ id: sent[at].id, result: {} }));
+  await settled();
+}
+// Connects, then lets the first disable pass its deadline.
+async function uncertainRemote(h: RemoteHarness) {
+  await connectedRemote(h);
+  const late: unknown[] = [];
+  const off = h.wire.toggleRemoteControl((result) => late.push(result));
+  await settled();
+  vi.advanceTimersByTime(15_000);
+  assert.deepEqual(await off, { outcome: 'uncertain' });
+  return late;
+}
+
+test(
+  'a late successful disable settles the retry that still waits',
+  remote(async (h) => {
+    await uncertainRemote(h);
+    const again = h.wire.toggleRemoteControl(() => {});
+    await settled();
+    await answerDisable(h, 0);
+    vi.advanceTimersByTime(15_000);
+    assert.deepEqual(await again, { outcome: 'disconnected', late: false });
+    assert.equal(h.wire.remoteControlState(), 'off');
+  }),
+);
+
+test(
+  'a disabled status outranks a refused retry in the same output chunk',
+  remote(async (h) => {
+    await uncertainRemote(h);
+    const again = h.wire.toggleRemoteControl(() => {});
+    await settled();
+    const { id } = h
+      .parsed()
+      .filter((message) => message.method === 'remoteControl/disable')
+      .at(-1)!;
+    h.wire.receive(JSON.stringify({ id, error: { code: -1, message: 'no' } }));
+    remoteStatus(h, 'disabled');
+    assert.deepEqual(await again, { outcome: 'disconnected', late: false });
+  }),
+);
+
+test(
+  'a late disable answer never ends a newer connection',
+  remote(async (h) => {
+    const late = await uncertainRemote(h);
+    remoteStatus(h, 'disabled');
+    assert.deepEqual(late.splice(0), [{ outcome: 'disconnected', late: true }]);
+    const newer = await connectedRemote(h);
+    await answerDisable(h, 0);
+    assert.equal(h.wire.remoteControlState(), 'connected');
+    assert.deepEqual([late, newer.late], [[], []]);
+  }),
+);
+
+test(
+  'a connection that ends in the output chunk that reported it gives one result',
+  remote(async (h) => {
+    const toggle = await enabling(h);
+    remoteStatus(h, 'connected');
+    remoteStatus(h, 'disabled');
+    assert.deepEqual(await toggle.result, { outcome: 'ended', reason: '' });
+    assert.deepEqual(toggle.late, []);
+    assert.equal(h.wire.remoteControlState(), 'off');
+  }),
+);
+
+for (const settles of ['a late reply', 'a disabled status', 'another toggle'])
+  test(
+    `an uncertain connection settles on ${settles}`,
+    remote(async (h) => {
+      await connectedRemote(h);
+      const late: unknown[] = [];
+      const off = h.wire.toggleRemoteControl((result) => late.push(result));
+      await settled();
+      vi.advanceTimersByTime(15_000);
+      assert.deepEqual(await off, { outcome: 'uncertain' });
+      if (settles === 'another toggle') {
+        const again = h.wire.toggleRemoteControl(() => {});
+        await answerRemote(h, 'remoteControl/disable', {});
+        assert.deepEqual(await again, { outcome: 'disconnected', late: false });
+        assert.deepEqual(remoteCalls(h).slice(-2), ['disable', 'disable']);
+      } else {
+        if (settles === 'a late reply') await answerRemote(h, 'remoteControl/disable', {});
+        else remoteStatus(h, 'disabled');
+        assert.deepEqual(late, [{ outcome: 'disconnected', late: true }]);
+      }
+      assert.equal(remoteStates(h).at(-1), 'off');
+    }),
+  );
+
+test(
+  'a dropped connection is marked until it returns, and an unrequested end reports itself',
+  remote(async (h) => {
+    const { late } = await connectedRemote(h);
+    const sent = h.sent.length;
+    for (const status of ['errored', 'connecting', 'connected']) remoteStatus(h, status);
+    assert.deepEqual(remoteStates(h), ['connected reconnecting', 'connected']);
+    remoteStatus(h, 'disabled');
+    assert.deepEqual(remoteStates(h), ['off']);
+    assert.deepEqual(late, [{ outcome: 'ended', reason: '' }]);
+    assert.equal(h.sent.length, sent, 'Arc answered a status that needs no request');
+  }),
+);
+
+test(
+  'a connection that nobody asked for gets one disable',
+  remote(async (h) => {
+    remoteStatus(h, 'connecting');
+    remoteStatus(h, 'connected');
+    assert.deepEqual(remoteCalls(h), ['disable']);
+    assert.deepEqual(remoteStates(h), []);
+    await answerRemote(h, 'remoteControl/disable', {});
+    remoteStatus(h, 'connected');
+    assert.deepEqual(remoteCalls(h), ['disable', 'disable']);
+  }),
+);
+
+for (const stage of ['account', 'enable', 'pairing', 'connected', 'disable', 'uncertain'])
+  test(
+    `a child that closes at the ${stage} stage turns Remote Control off`,
+    remote(async (h) => {
+      let result: Promise<unknown> | null = null;
+      if (stage === 'account') result = h.wire.toggleRemoteControl(() => {});
+      else if (stage === 'enable' || stage === 'pairing') {
+        ({ result } = await enabling(h));
+        if (stage === 'pairing') remoteStatus(h, 'connected');
+      } else {
+        await connectedRemote(h);
+        if (stage !== 'connected') result = h.wire.toggleRemoteControl(() => {});
+      }
+      await settled();
+      if (stage === 'uncertain') {
+        vi.advanceTimersByTime(15_000);
+        assert.deepEqual(await result, { outcome: 'uncertain' });
+        result = null;
+      }
+      h.wire.close('gone');
+      if (result) assert.deepEqual(await result, { outcome: 'closed' });
+      assert.equal(remoteStates(h).at(-1), 'off');
+    }),
+  );
+
+const LAPTOP = { clientId: 'd', deviceType: 'desktop' };
+for (const [name, pages, start, pairing] of [
+  ['a phone on the second page', [{ data: [LAPTOP], nextCursor: 'two' }, PAIRED_PHONE], null, { kind: 'paired' }],
+  ['a tablet', [{ data: [{ deviceType: 'tablet' }] }], null, { kind: 'paired' }],
+  ['a client without a type', [{ data: [LAPTOP, { clientId: 'x' }] }], null, { kind: 'unknown' }],
+  ['a failed list', ['no'], null, { kind: 'unknown' }],
+  [
+    'a desktop only',
+    [{ data: [LAPTOP] }],
+    { pairingCode: 'LONG-CODE', manualPairingCode: 'SHORT-1', expiresAt: 1_800_000_000 },
+    { kind: 'code', code: 'SHORT-1', expiresAt: 1_800_000_000_000 },
+  ],
+  [
+    'no client and no short code',
+    [{ data: [] }],
+    { pairingCode: 'LONG-CODE', manualPairingCode: null, expiresAt: 1_800_000_000 },
+    { kind: 'unknown' },
+  ],
+  ['no client and a refused code', [{ data: [] }], 'no', { kind: 'unknown' }],
+] as [string, (object | string)[], object | string | null, object][])
+  test(
+    `the pairing check reads ${name}, and no event holds a code`,
+    remote(async (h) => {
+      const toggle = await enabling(h);
+      remoteStatus(h, 'connected');
+      for (const page of pages) await answerRemote(h, 'remoteControl/client/list', page);
+      if (start) await answerRemote(h, 'remoteControl/pairing/start', start);
+      assert.deepEqual(await toggle.result, { outcome: 'connected', url: null, late: false, pairing });
+      assert.equal(remoteCalls(h).includes('pairing/start'), start !== null);
+      assert.doesNotMatch(JSON.stringify(h.events), /LONG-CODE|SHORT-1/);
+    }),
+  );
+
+test(
+  'an unanswered pairing check keeps the connection, and an ended one drops its pairing',
+  remote(async (h) => {
+    const slow = await enabling(h);
+    remoteStatus(h, 'connected');
+    await settled();
+    remoteStatus(h, 'errored');
+    vi.advanceTimersByTime(15_000);
+    assert.deepEqual(await slow.result, {
+      outcome: 'connected',
+      url: null,
+      late: false,
+      pairing: { kind: 'unknown' },
+      reconnecting: true,
+    });
+    remoteStatus(h, 'disabled');
+    const ended = await enabling(h);
+    remoteStatus(h, 'connected');
+    await settled();
+    remoteStatus(h, 'disabled');
+    await answerRemote(h, 'remoteControl/client/list', { data: [] });
+    assert.deepEqual(await ended.result, { outcome: 'ended', reason: '' });
+    assert.deepEqual(ended.late, []);
+    assert.equal(remoteCalls(h).includes('pairing/start'), false);
+  }),
+);

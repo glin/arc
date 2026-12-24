@@ -1467,7 +1467,7 @@ test('the panel-owned MCP command is offered once to Codex and to an agent that 
   );
 });
 
-test('Claude sessions offer /remote-control and /rc once, and Codex sessions never do', () => {
+test('Claude and Codex sessions offer /remote-control and /rc once, in their own words', () => {
   const said = 'Turn Claude Remote Control on or off';
   const polish = { kind: 'command' as const, name: 'polish', description: 'Clean the writing', argumentHint: '' };
   assert.deepEqual(availableCommands([polish], 'claude'), [
@@ -1478,8 +1478,13 @@ test('Claude sessions offer /remote-control and /rc once, and Codex sessions nev
   ]);
   assert.deepEqual(
     availableCommands([polish], 'codex').map((command) => command.name),
-    ['polish', 'compact', 'clear', 'new', 'rename', 'mcp'],
+    ['polish', 'compact', 'clear', 'new', 'rename', 'mcp', 'remote-control', 'rc'],
   );
+  for (const name of ['remote-control', 'rc'])
+    assert.equal(
+      availableCommands([], 'codex').find((command) => command.name === name)?.description,
+      'Turn Codex Remote Control on or off',
+    );
   assert.equal(
     availableCommands([], 'codex').find((command) => command.name === 'mcp')?.description,
     'View MCP servers',
@@ -1509,7 +1514,7 @@ test('Claude sessions offer /remote-control and /rc once, and Codex sessions nev
   }
   assert.deepEqual(
     composerView(composerState({ agent: 'codex', commands: [] }))!.commands.map((entry) => entry.command),
-    ['compact', 'clear', 'new', 'rename', 'mcp'],
+    ['compact', 'clear', 'new', 'rename', 'mcp', 'remote-control', 'rc'],
   );
 });
 
@@ -1635,7 +1640,7 @@ test('draft discovery failures leave builtins and local controls available with 
   const empty = drawn({ agent: 'codex', commands: [] }).commands;
   assert.deepEqual(
     empty.map((entry) => entry.label),
-    ['/compact', '/clear', '/new', '/rename', '/mcp'],
+    ['/compact', '/clear', '/new', '/rename', '/mcp', '/remote-control', '/rc'],
   );
   const commands = ['fast', 'mcp', 'compact'].map((name) => ({
     kind: 'skill' as const,
@@ -9263,14 +9268,15 @@ test('reset retains agent messages on the original session while reader entries 
   assert.deepEqual(edited.queued, []);
 });
 
-test('Claude Remote Control commands are recognized only as bare Claude commands', () => {
+test('Claude Remote Control commands are recognized only as bare commands', () => {
   for (const text of ['/remote-control', '/rc', '  /RC  ', '/Remote-Control\n'])
     assert.equal(remoteControlRequest('claude', text), 'toggle', text);
   for (const text of ['/rc on', '/remote-control status', '/rc\nplease'])
     assert.equal(remoteControlRequest('claude', text), 'arguments', text);
   for (const text of ['/remote control', '/rcx', '/rc/file', '/plugin:rc', 'run /rc', '/remote-controls'])
     assert.equal(remoteControlRequest('claude', text), null, text);
-  assert.equal(remoteControlRequest('codex', '/rc'), null);
+  assert.equal(remoteControlRequest('codex', '/rc'), 'toggle');
+  assert.equal(remoteControlRequest('codex', '/rc on'), 'arguments');
 });
 
 const REMOTE_LINK = 'https://claude.ai/code/session_01ABCDEFGHJKMNPQRSTVWXYZ';
@@ -10504,5 +10510,79 @@ test('prompt recall offers each prompt of a turn that recorded two, so a press o
       laterPrompts: [],
     }),
     ['now commit', 'and add a test'],
+  );
+});
+
+test('a Codex session words its Remote Control item, Send control and notices for the ChatGPT app', () => {
+  const item = (remoteControl: { url: null; reconnecting?: true }) =>
+    composerView(composerState({ agent: 'codex', remoteControl }))!.remoteControl;
+  assert.deepEqual(item({ url: null }), {
+    label: 'Remote Control',
+    name: 'Remote Control is on. Press for how to turn it off.',
+    hint: 'Remote Control is on',
+    hintDetail: 'A paired phone can drive this session. Press for how to turn it off.',
+    link: null,
+    off: 'Open this session in the ChatGPT app. Run /remote-control or /rc to turn it off.',
+  });
+  assert.deepEqual(item({ url: null, reconnecting: true }), {
+    label: 'Remote Control',
+    name: 'Remote Control is reconnecting. Press for how to turn it off.',
+    hint: 'Remote Control is reconnecting',
+    hintDetail: 'Your phone cannot reach this session now.',
+    link: null,
+    off: 'Codex is reconnecting. Another Codex connection on this computer can hold it. Run /remote-control or /rc to turn it off.',
+  });
+  assert.match(
+    composerView(composerState({ agent: 'codex', draft: '/rc', onScreen: '/rc' }))!.box.actionName,
+    /^Turn Codex Remote Control on or off for .+\. /,
+  );
+  const said = (result: Parameters<typeof remoteControlNotice>[0], holder?: string) =>
+    remoteControlNotice(result, 'codex', holder).text;
+  const connected = { outcome: 'connected', url: null, late: false } as const;
+  const refused = { outcome: 'refused', reason: 'managed policy', late: false } as const;
+  const expiresAt = new Date(2027, 0, 2, 15, 4).getTime();
+  const time = new Date(expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const paired =
+    'Arc: Codex Remote Control is on for this session. Open it in the ChatGPT app. Run /remote-control again to turn it off.';
+  const gone = 'Arc: Remote Control needs this session to run in this window. No Codex process runs this session here.';
+  assert.deepEqual(
+    [
+      said({ ...connected, pairing: { kind: 'paired' } }),
+      said({ ...connected, pairing: { kind: 'code', code: 'AB-12', expiresAt } }),
+      said({ ...connected, pairing: { kind: 'unknown' } }),
+      said({ outcome: 'disconnected', late: false }),
+      said({ outcome: 'ended', reason: '' }),
+      said(refused),
+      said({ ...refused, cause: 'deadline' }),
+      said({ outcome: 'held', session: 's' }, 'Fix the build'),
+      said({ outcome: 'busy', state: 'connecting' }),
+      said({ outcome: 'uncertain' }),
+      said({ ...refused, cause: 'version' }),
+      said({ ...refused, cause: 'signIn' }),
+      said({ outcome: 'noPrompt' }),
+      said({ outcome: 'stopped' }),
+      said({ outcome: 'closed' }),
+      said({ outcome: 'policy' }),
+      said({ outcome: 'arguments' }),
+    ],
+    [
+      paired,
+      `Arc: Codex Remote Control is on for this session. No phone is paired. Enter the code AB-12 in the ChatGPT app before ${time}. Run /remote-control again to turn it off.`,
+      `${paired} Arc could not check whether a phone is paired.`,
+      'Arc: Codex Remote Control is off for this session.',
+      'Arc: Codex Remote Control ended for this session.',
+      'Arc: Codex did not change Remote Control: managed policy',
+      'Arc: Codex did not connect within 20 seconds. Remote Control in a terminal, the ChatGPT desktop app or another Arc window can hold the connection. Turn it off there and run /rc again.',
+      'Arc: Codex Remote Control is on for Fix the build. Turn it off there first.',
+      'Arc: Codex Remote Control is still changing for this session. Wait for its result.',
+      "Arc: Codex did not answer the Remote Control request. Run /rc again to turn it off. To end the connection for certain, run Developer: Reload Window, which stops this window's Codex processes.",
+      'Arc: Remote Control needs Codex 0.179.0 or later.',
+      'Arc: Remote Control needs Codex to be signed in with ChatGPT.',
+      'Arc: send a first prompt, then run /rc.',
+      gone,
+      gone,
+      remoteControlNotice({ outcome: 'policy' }).text,
+      remoteControlNotice({ outcome: 'arguments' }).text,
+    ],
   );
 });

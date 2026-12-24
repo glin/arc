@@ -2156,6 +2156,7 @@ test('response session navigation releases only its invoking clear route and ret
 });
 import type { Compaction, TurnOutcome } from './transcript';
 import { outcomeWithWiderChildren } from './turnrail';
+import { sessionLabelOf } from './sessionnames';
 import {
   discoveryParentsOf,
   guardedSourceRevision,
@@ -3908,6 +3909,8 @@ import {
   remoteControlRequest,
   remoteControlLink,
   REMOTE_CONTROL_ARGUMENTS,
+  REMOTE_CONTROL_FIRST_PROMPT,
+  remoteControlNotice,
   sendAction,
   sentPromptsToSave,
   pressesAfterLocalAnswer,
@@ -25260,6 +25263,7 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     'queueSuccessorDelivery',
     'remoteControlRequest',
     'REMOTE_CONTROL_ARGUMENTS',
+    'REMOTE_CONTROL_FIRST_PROMPT',
     'unsupportedPromptAsset',
     'claudePdfOverBudget',
     'attachmentRefusal',
@@ -25279,6 +25283,7 @@ function extractedFlushQueue(): (this: Record<string, any>, session: string, res
     queueSuccessorDelivery,
     remoteControlRequest,
     REMOTE_CONTROL_ARGUMENTS,
+    REMOTE_CONTROL_FIRST_PROMPT,
     unsupportedPromptAsset,
     claudePdfOverBudget,
     attachmentRefusal,
@@ -54845,6 +54850,7 @@ function remoteControlProvider() {
     showRemoteControlNotice(result: unknown) {
       notices.push(result);
     },
+    remoteControlTooEarly: compiledProviderMethod('function (state)', 'private remoteControlTooEarly('),
     usagePayload() {
       return {};
     },
@@ -54861,6 +54867,60 @@ function remoteControlProvider() {
   } as any;
   return { provider, sendPrompt, toggled, notices, delivered, deliveredComments };
 }
+
+test('a new Codex session refuses Remote Control until its first prompt and keeps the typed text', () => {
+  const { provider, sendPrompt, toggled, notices, delivered } = remoteControlProvider();
+  const stateFor = provider.stateFor;
+  provider.stateFor = function (...args: unknown[]) {
+    return { ...stateFor.apply(this, args), agent: 'codex' };
+  };
+  provider.newDrafts = { new: {} };
+  // The host answers for a started session: `cleared` has had no turn, and `connected` can still disconnect.
+  provider.remoteControlNeedsTurn = (session: string) => session === 'cleared';
+  for (const session of ['new', 'cleared']) {
+    sendPrompt.call(provider, '/rc', session, 3);
+    assert.deepEqual([toggled, delivered, notices.splice(0)], [[], [], [{ outcome: 'noPrompt' }]]);
+    assert.deepEqual(provider.posted.at(-1), { type: 'restoreDraft', session, text: '/rc', revision: 3 });
+    provider.queues[session] = [remoteQueued('q-rc', '/rc', session)];
+    provider.flushQueue(session);
+    assert.deepEqual([toggled, provider.queues[session][0].reason], [[], REMOTE_CONTROL_FIRST_PROMPT]);
+  }
+  sendPrompt.call(provider, '/rc', 'connected', 4);
+  provider.queues.connected = [remoteQueued('q-rc', '/rc', 'connected')];
+  provider.flushQueue('connected');
+  assert.deepEqual([toggled, delivered, provider.queues.connected], [['connected', 'connected'], [], []]);
+});
+
+test('a Codex refusal names the holding session as the session list does, and its name draws no link', () => {
+  const shown: string[] = [];
+  const listedSessionLabel = compiledProviderMethod('function (session)', 'private listedSessionLabel(');
+  const rowForSession = compiledProviderMethod('function (session)', 'private rowForSession(', {
+    syntheticDraftRows,
+    isInside: () => true,
+    AGENT_NAMES: { codex: 'Codex' },
+  });
+  const showNotice = compiledProviderMethod('function (result, agent)', 'private showRemoteControlNotice(', {
+    remoteControlNotice,
+    vscode: { window: { showWarningMessage: (text: string) => shown.push(text) } },
+  });
+  const provider = {
+    sessionRows: [{ id: 'listed', label: '[Open](command:x)', agentKey: 'codex' }],
+    newDrafts: {},
+    awaitingSessionRecords: { cleared: { sessionId: 'cleared', createdAt: 0, agent: 'codex', cwd: '/w' } },
+    repositoryScopeRoots: ['/w'],
+    listedSessionLabel,
+    rowForSession,
+    headingTitle: (session: string) => sessionLabelOf(null, session).label,
+  };
+  for (const session of ['listed', 'cleared', '0123456789'])
+    showNotice.call(provider, { outcome: 'held', session }, 'codex');
+  assert.deepEqual(
+    shown,
+    ['%5BOpen%5D(command:x)', 'New Codex session', 'Session 01234567'].map(
+      (name) => `Arc: Codex Remote Control is on for ${name}. Turn it off there first.`,
+    ),
+  );
+});
 
 test('Remote Control runs from a fresh submission, a queue flush, and a restored entry, and never as a prompt', async () => {
   const { provider, sendPrompt, toggled, notices, delivered } = remoteControlProvider();
@@ -55323,6 +55383,37 @@ test('the prompt box keeps Remote Control from a connected result until the conn
   assert.deepEqual(held(), { s2: { url: null } });
   await toggle('run', { outcome: 'connected', url: REMOTE_LINK, late: false });
   assert.deepEqual(held(), { s2: { url: null }, run: { url: REMOTE_LINK } });
+});
+
+test('a Codex toggle names its agent, keeps the reconnecting mark, and refuses an archived session', async () => {
+  const { provider, held } = remoteControlState();
+  const mark = compiledProviderMethod('function (session, reconnecting)', 'public noteRemoteControlReconnecting(').bind(
+    provider,
+  );
+  const pairing = { kind: 'code', code: 'AB-12', expiresAt: 1 };
+  const passed: unknown[][] = [];
+  const notices: unknown[][] = [];
+  provider.showRemoteControlNotice = (...shown: unknown[]) => notices.push(shown);
+  provider.onRemoteControl = async (...given: unknown[]) => {
+    passed.push(given);
+    return { result: { outcome: 'connected', url: null, late: false, pairing, reconnecting: true }, session: 's1' };
+  };
+  provider.remoteControlAim = () => 'off';
+  await provider.remoteControlFromComposer('s1', { agent: 'codex' });
+  assert.deepEqual(passed[0].slice(7), ['codex', 'off'], 'a queued command lost the direction it left the queue with');
+  const current = passed[0][4] as () => boolean;
+  assert.equal(current(), true);
+  provider.hidden.add('s1');
+  assert.equal(current(), false, 'an archived Codex session could still connect');
+  assert.deepEqual(held(), { s1: { url: null, reconnecting: true } });
+  mark('s1', false);
+  assert.deepEqual(held(), { s1: { url: null } });
+  mark('s1', false);
+  mark('other', true);
+  assert.equal(provider.posted.length, 2);
+  assert.equal(notices[0][1], 'codex');
+  assert.match(JSON.stringify(notices), /AB-12/);
+  assert.doesNotMatch(JSON.stringify([provider.posted, held(), provider.saved]), /AB-12/);
 });
 
 test('a late Remote Control result lands under the session id the child holds when it arrives', async () => {

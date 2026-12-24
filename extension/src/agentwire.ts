@@ -253,6 +253,40 @@ export interface EffortCacheRebuild {
   model: string | null;
 }
 
+// Remote Control on one child. `uncertain` follows a request that passed its deadline without a reply.
+// Every state except `off` holds the child against ordinary idle retirement.
+export type RemoteControlState = 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain';
+
+// Whether a phone is paired with a connected Codex child. `code` holds the short code that pairs one, and its expiry in
+// Unix milliseconds. Only the notification shows the code.
+export type RemoteControlPairing =
+  | { kind: 'paired' }
+  | { kind: 'code'; code: string; expiresAt: number }
+  | { kind: 'unknown' };
+
+// What a child knows about turns of its current thread: a new thread without one, a thread with one, or neither.
+export type FirstTurn = 'pending' | 'had' | 'unknown';
+
+// What a Codex `/rc` asks for. The host reads it when Arc accepts the command, because the connection and the process can
+// change before the command runs. `start` found no running child and is the only one that may start a process. `on` found
+// Remote Control off, `off` found it connected or uncertain, and `changing` found another toggle of the same child.
+export type RemoteControlAim = 'start' | 'on' | 'off' | 'changing';
+
+// The settled result of one Remote Control toggle. `url` is null when Claude reported success without a session link,
+// and always for Codex. Only Codex results hold `pairing`, `reconnecting`, and `cause`.
+export type RemoteControlResult =
+  | { outcome: 'connected'; url: string | null; late: boolean; pairing?: RemoteControlPairing; reconnecting?: true }
+  | { outcome: 'disconnected'; late: boolean }
+  | { outcome: 'ended'; reason: string }
+  | { outcome: 'refused'; reason: string; late: boolean; cause?: 'deadline' | 'version' | 'signIn' }
+  // Another Codex child of this window has the connection. `session` is that child's session.
+  | { outcome: 'held'; session: string | null }
+  | { outcome: 'busy'; state: RemoteControlState }
+  | { outcome: 'unsupported'; available: boolean | null }
+  | { outcome: 'policy' }
+  | { outcome: 'uncertain' }
+  | { outcome: 'closed' };
+
 export type WireEvent =
   | { kind: 'native'; event: NativeEvent }
   | { kind: 'responseStarted'; sourceId: string }
@@ -319,8 +353,9 @@ export type WireEvent =
   // subagent or a workflow.
   | { kind: 'backgroundTasks'; count: number; subagent: boolean }
   | { kind: 'rateLimit'; limit: RateLimit | null; creditResetsAtSeconds: number | null }
-  // Claude Remote Control state on one child. The event carries no session link.
-  | { kind: 'remoteControl'; state: 'off' | 'connecting' | 'connected' | 'disconnecting' | 'uncertain' }
+  // Remote Control state on one child. The event carries no session link.
+  // `reconnecting` says that Codex lost its connection and tries again by itself.
+  | { kind: 'remoteControl'; state: RemoteControlState; reconnecting?: true }
   | { kind: 'error'; message: string };
 
 export type CompactionOutcome = 'completed' | 'canceled' | 'unknown';

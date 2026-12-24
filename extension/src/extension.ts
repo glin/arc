@@ -83,6 +83,7 @@ import {
   retireDraftProfile,
   liveMcpTarget,
   openDraftMcp,
+  routeRemoteControlEvent,
 } from './agenthost';
 import { McpServer, type CliFile, type ModelList } from './agentwire';
 import {
@@ -662,10 +663,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (affected) panel.invalidateContext(affected);
         if (event.kind === 'session' && event.previous && event.previous !== affected)
           panel.invalidateContext(event.previous);
-        // A Claude `/clear` keeps a Remote Control connection, so its prompt box item follows the new id.
+        // A `/clear` keeps a Remote Control connection, so its prompt box item follows the new id.
         if (event.kind === 'session' && event.previous && event.previous !== event.sessionId)
           panel.moveRemoteControl(event.previous, event.sessionId);
       }
+      routeRemoteControlEvent(panel, host.get(key), event);
       if (event.kind === 'turnEnd') {
         const housekeeping = host.beginHousekeeping(key);
         const usageRead = agent
@@ -2502,8 +2504,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     });
   // Remote Control starts the session without submitting a prompt. Provisional children keep their draft owner until input starts.
-  panel.onRemoteControl = async (session, observer, cwd, draft, current, archived, reuseOnly) => {
-    const existing = draft ? null : host.find('claude', session);
+  // A Codex draft never reaches this callback.
+  panel.onRemoteControl = async (
+    session,
+    observer,
+    cwd,
+    draft,
+    current,
+    archived,
+    reuseOnly,
+    agent = 'claude',
+    aim,
+  ) => {
+    const existing = draft ? null : host.find(agent, session);
+    // The child that a Codex command was sent to has ended. The command never starts another process.
+    if (agent === 'codex' && aim && aim !== 'start' && !existing)
+      return { result: { outcome: 'closed' }, session: null };
     if (draft?.policy?.readOnly || (!draft && (existing ? existing.policy : policies.read(session))?.readOnly))
       return { result: { outcome: 'policy' }, session: null };
     if (archived) throw new Error('Unarchive this session before starting Remote Control.');
@@ -2513,10 +2529,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return draft && draftMcpKeys.get(draft.draftId) === live.key ? draft.draftId : live.state().sessionId;
     };
     const toggle = async (child: AgentSession) => {
-      if (!current() || (reuseOnly && child.state().sessionId !== session))
-        throw new Error(REMOTE_CONTROL_TARGET_CHANGED);
+      const exact = reuseOnly || agent === 'codex';
+      const confirm = () => {
+        if (!current() || (exact && child.state().sessionId !== session))
+          throw new Error(REMOTE_CONTROL_TARGET_CHANGED);
+      };
+      confirm();
       live = child;
-      return await host.remoteControl(child.key, (result) => observer(result, holder()));
+      return await host.remoteControl(child.key, (result) => observer(result, holder()), confirm, aim);
     };
     let result;
     if (draft) {
@@ -2536,16 +2556,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     } else {
       result = existing ? await host.withActivity(existing.key, toggle) : null;
+      // A Codex command that was sent to a running child ends with that child. It never starts another process.
+      if (result === null && existing && agent === 'codex') result = { outcome: 'closed' as const };
       if (result === null && !reuseOnly) {
         if (!cwd)
           throw new Error("This session's recorded working directory is unavailable. Reopen its folder and try again.");
-        result = await withExistingSessionActivity('claude', session, cwd, toggle, (reason) => {
+        result = await withExistingSessionActivity(agent, session, cwd, toggle, (reason) => {
           throw new Error(reason);
         });
       }
     }
     return { result: result ?? { outcome: 'stopped' }, session: holder() };
   };
+  panel.remoteControlNeedsTurn = (session) => host.remoteControlNeedsTurn(session);
+  panel.remoteControlAim = (session) => host.remoteControlAim(session);
   const openPanelControl = panel.onPanelCommand;
   panel.onPanelCommand = (owner, agent, control, draft, cwd) => {
     if (control === 'mcp') {

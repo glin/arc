@@ -188,7 +188,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `claudewire.ts` | Claude stream-json and control-channel adapter, including the per-child Remote Control state | no |
 | `compactrequest.ts` | Digest-bound self-compaction request and cancel commands, native operation bindings, separate continuation observations, durable admission ports, exact-child guarded delivery, and native completion evidence | no |
 | `compactstore.ts` | Workspace continuation receipts, exclusive immutable recovery leases, bounded storage, pure status reads, and ended-owner evidence | no |
-| `codexwire.ts` | Codex app-server JSON-RPC adapter, explicit service-tier capability and acceptance checks, ordered cancellable prompt preparation, child-local skill discovery authority for native prompt attachments, and the parser of the model list Codex saves as `models_cache.json` | no |
+| `codexwire.ts` | Codex app-server JSON-RPC adapter, the per-child Remote Control state with its pairing check, explicit service-tier capability and acceptance checks, ordered cancellable prompt preparation, child-local skill discovery authority for native prompt attachments, and the parser of the model list Codex saves as `models_cache.json` | no |
 | `codexcompactiontrace.ts` | Trace IDs that mark the native turn of a reader-started Codex compaction | no |
 | `codexreply.ts` | Codex async-question ids and the reply envelope that answers them | no |
 | `questionrecovery.ts` | Durable captured questions, exclusive origin leases, local dispositions, admission, per-question attempt settlement, and contextual answer construction | no |

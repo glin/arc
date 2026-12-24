@@ -456,6 +456,7 @@ import {
   remoteControlReply,
   remoteControlRequest,
   type RemoteControlOutcome,
+  REMOTE_CONTROL_FIRST_PROMPT,
   sendAction,
   agentPromptToSend,
   commentsForActiveSubmission,
@@ -573,6 +574,7 @@ import {
   WireActivity,
   type CompactionOutcome,
   type ReaderCompaction,
+  type RemoteControlAim,
 } from './agentwire';
 import { readerCarry } from './compactrequest';
 import {
@@ -1882,7 +1884,8 @@ export class PanelProvider implements vscode.Disposable {
   private draftRevisions = new Map<string, number>();
   // Connected Remote Control by session id, with the link that passed `remoteControlLink` or null.
   // Memory only: the link never enters saved drafts or workspace state.
-  private remoteControl = new Map<string, { url: string | null }>();
+  // `reconnecting` marks a Codex connection that dropped and that Codex is trying to restore.
+  private remoteControl = new Map<string, { url: string | null; reconnecting?: true }>();
   // Pending and late results follow adoption even after navigation aliases expire. Retirement invalidates their displayed identity.
   private remoteControlDrafts = new Map<string, { draft: NewSessionDraft; session: string | null }>();
   private clearingDraftRevision: { session: string; revision: number } | null = null;
@@ -2486,10 +2489,10 @@ export class PanelProvider implements vscode.Disposable {
   public onDraftFastChanged: ((draft: NewSessionDraft, fastMode: boolean) => Promise<void>) | undefined;
   // Reads a Codex speed setting without a session or turn.
   public onReadFastEvidence: ((cwd: string | null, model: string) => Promise<ServiceTierEvidence | null>) | undefined;
-  // Starts or reuses the session's Claude process, then toggles Remote Control. `observer` receives later results.
-  // Results name the displayed draft until adoption, then the process's session. Claude `/clear` changes that session.
+  // Starts or reuses the session's process, then toggles Remote Control. `observer` receives later results.
+  // Results name the displayed draft until adoption, then the process's session. A `/clear` changes that session.
   // An exited or retired process names no session. With `reuseOnly` no process starts, and a session without a live child
-  // answers `stopped`. A thrown error means that Claude received no request.
+  // answers `stopped`. A thrown error means that the agent received no request to turn Remote Control on or off.
   public onRemoteControl:
     | ((
         session: string,
@@ -2499,8 +2502,14 @@ export class PanelProvider implements vscode.Disposable {
         current: () => boolean,
         archived: boolean,
         reuseOnly: boolean,
+        agent?: SessionFile['agent'],
+        aim?: RemoteControlAim,
       ) => Promise<{ result: RemoteControlOutcome; session: string | null }>)
     | null = null;
+  // Whether a started Codex session must have a turn before Remote Control can connect it.
+  public remoteControlNeedsTurn: ((session: string) => boolean) | null = null;
+  // What a `/rc` sent to a Codex session now asks for.
+  public remoteControlAim: ((session: string) => RemoteControlAim) | null = null;
   public onDraftProfileChanged: ((draft: NewSessionDraft) => void) | null = null;
   public onDraftAdopted: ((provisional: string, actual: string) => void) | null = null;
   public onDraftRemoteInput: ((draft: NewSessionDraft) => void) | null = null;
@@ -10982,11 +10991,18 @@ export class PanelProvider implements vscode.Disposable {
     // A queued or restored Remote Control command runs as the toggle and never as a prompt. Its comments stay
     // with the draft for the next submission, and its files return to the prompt box. A command with arguments
     // stays in the queue with its reason and holds later entries until the reader edits or drops it.
+    // A command that would connect a Codex session without a turn waits in the same way.
     const remote = remoteControlRequest(state.agent, text);
-    if (remote === 'arguments') {
-      if (next.reason !== REMOTE_CONTROL_ARGUMENTS) {
+    const held =
+      remote === 'arguments'
+        ? REMOTE_CONTROL_ARGUMENTS
+        : remote === 'toggle' && this.remoteControlTooEarly(state)
+          ? REMOTE_CONTROL_FIRST_PROMPT
+          : null;
+    if (held) {
+      if (next.reason !== held) {
         this.queues[state.sessionId] = state.queued.map((entry) =>
-          entry.id === next.id ? { ...entry, reason: REMOTE_CONTROL_ARGUMENTS } : entry,
+          entry.id === next.id ? { ...entry, reason: held } : entry,
         );
         void this.writeDrafts();
         void this.post({ type: 'usage', usage: this.usagePayload() });
@@ -10994,7 +11010,10 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (remote === 'toggle') {
-      if (this.drainRemoteControl(state.sessionId, next, rest)) this.flushQueue(session);
+      if (this.drainRemoteControl(state.sessionId, next, rest)) {
+        void this.remoteControlFromComposer(state.sessionId, { agent: state.agent });
+        this.flushQueue(session);
+      }
       return;
     }
     // The agent can change after the prompt was queued, so the drain checks the files against the agent it sends to.
@@ -11725,6 +11744,10 @@ export class PanelProvider implements vscode.Disposable {
             draftCommentIds: state.draftCommentIds?.slice(),
             queued: state.queued.slice(),
             settings: { ...state.settings },
+            // Prompt retention can wait, and the connection can end in that time.
+            ...(state.agent === 'codex' && remoteControlRequest(state.agent, text) === 'toggle'
+              ? { remoteControlAim: this.remoteControlAim?.(session) }
+              : {}),
           }
         : null;
       const assets = (this.assets[session] ?? []).slice();
@@ -11887,18 +11910,20 @@ export class PanelProvider implements vscode.Disposable {
       void this.renameFromComposer(state.sessionId, renamed, text, browserSession, revision);
       return;
     }
-    // Run a Claude Remote Control toggle outside prompt delivery, before staging, attachments, and queueing.
+    // Run a Remote Control toggle outside prompt delivery, before staging, attachments, and queueing.
     // Comments and files stay with the draft. The submitted record is settled, so it is never recovered as a prompt.
     const remote = remoteControlRequest(state.agent, text);
-    if (remote === 'arguments') {
-      this.showRemoteControlNotice({ outcome: 'arguments' });
+    const aim = state.remoteControlAim;
+    const early = remote === 'toggle' && aim !== 'off' && aim !== 'changing' && this.remoteControlTooEarly(state);
+    if (remote === 'arguments' || early) {
+      this.showRemoteControlNotice({ outcome: early ? 'noPrompt' : 'arguments' }, state.agent);
       void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
       return;
     }
     if (remote === 'toggle') {
       this.holdDraft(state.sessionId, '');
       if (recoveryId) this.confirmPromptOwner(recoveryId, state.sessionId, true);
-      void this.remoteControlFromComposer(state.sessionId);
+      void this.remoteControlFromComposer(state.sessionId, { agent: state.agent, aim });
       return;
     }
     // Run a Fast toggle outside prompt delivery, before staging, comments, questions, and queueing.
@@ -13163,9 +13188,16 @@ export class PanelProvider implements vscode.Disposable {
     return result;
   }
 
-  // Removes a queued Remote Control command and runs it. Its comments and files return to the prompt box.
+  // Codex saves a session with its first turn, and the phone lists only saved sessions. So a toggle cannot connect a
+  // draft, or the session after `/clear` or `/new`, before its first turn. It can still disconnect one.
+  private remoteControlTooEarly(state: Pick<ComposerState, 'sessionId' | 'agent'>): boolean {
+    if (state.agent !== 'codex') return false;
+    return Boolean(this.newDrafts[state.sessionId]) || Boolean(this.remoteControlNeedsTurn?.(state.sessionId));
+  }
+
+  // Removes a queued Remote Control command so that the caller can run it. Its comments and files return to the prompt box.
   // When its files do not fit beside the prompt box's files, it stays in the queue with the reason and holds
-  // later entries. Answers whether the command ran.
+  // later entries. Answers whether the command left the queue.
   private drainRemoteControl(sessionId: string, entry: QueuedSubmission, rest: QueuedSubmission[]): boolean {
     let assets: StoredPromptAsset[];
     try {
@@ -13186,19 +13218,21 @@ export class PanelProvider implements vscode.Disposable {
       this.draftCommentIds[sessionId] = [...new Set([...(this.draftCommentIds[sessionId] ?? []), ...entry.commentIds])];
     this.queues[sessionId] = queueAfterAcceptedRecovery(rest, entry);
     void this.writeDrafts();
-    void this.remoteControlFromComposer(sessionId);
     return true;
   }
 
-  // Remote Control starts or reuses a Claude process in this window, including an agent run.
+  // Remote Control starts or reuses the session's process in this window, including an agent run.
   // A connection counts as the reader taking the session over, so the session that holds it leaves Run by agents.
   // The takeover leaves `agentRuns` unchanged, so the prompt-cache request of the session's resumes does not change.
-  // The window channel passes `options` and reads the answer. `asked` is false for a thrown error, a missing port, and a
+  // The window channel passes `reuseOnly` and `current` and reads the answer. `asked` is false for a thrown error, a missing port, and a
   // toggle that found another request in progress. `failure` is the text of a thrown error.
+  // A Codex command without `aim`, such as one that leaves the queue, reads what it asks for here, before the first wait.
   private async remoteControlFromComposer(
     sessionId: string,
-    options?: { reuseOnly: true; current: () => boolean },
+    options?: { reuseOnly?: true; current?: () => boolean; agent?: SessionFile['agent']; aim?: RemoteControlAim },
   ): Promise<{ result: RemoteControlOutcome; session: string | null; asked: boolean; failure: string | null }> {
+    const agent = options?.agent ?? 'claude';
+    const aim = options?.aim ?? (agent === 'codex' ? this.remoteControlAim?.(sessionId) : undefined);
     let draft = this.newDrafts[sessionId] ?? null;
     let owner = draft ? this.remoteControlDrafts.get(sessionId) : undefined;
     if (draft && owner?.draft !== draft) {
@@ -13222,7 +13256,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       this.noteRemoteControl(session, result);
       if (session !== null && result.outcome === 'connected') this.notePrompted(session);
-      this.showRemoteControlNotice(result);
+      this.showRemoteControlNotice(result, agent);
     };
     let result: RemoteControlOutcome;
     let holder: string | null = sessionId;
@@ -13234,14 +13268,19 @@ export class PanelProvider implements vscode.Disposable {
         ({ result, session: holder } = await this.onRemoteControl(
           sessionId,
           settle,
-          draft?.cwd ?? this.ownCwdForSession('claude', sessionId),
+          draft?.cwd ?? this.ownCwdForSession(agent, sessionId),
           draft,
           options?.current ??
             (() =>
-              !draft ||
-              (owner?.session !== null && this.newDrafts[sessionId] === owner?.draft && !this.hidden.has(sessionId))),
+              (!draft && !(agent === 'codex' && this.hidden.has(sessionId))) ||
+              (Boolean(draft) &&
+                owner?.session !== null &&
+                this.newDrafts[sessionId] === owner?.draft &&
+                !this.hidden.has(sessionId))),
           this.hidden.has(sessionId),
           options?.reuseOnly ?? false,
+          agent,
+          aim,
         ));
         asked = result.outcome !== 'busy';
       } catch (error) {
@@ -13258,14 +13297,26 @@ export class PanelProvider implements vscode.Disposable {
   // names no session and changes nothing, because `noteRemoteControlOff` already removed its item.
   private noteRemoteControl(session: string | null, result: RemoteControlOutcome): void {
     if (session === null) return;
-    if (result.outcome === 'connected') this.remoteControl.set(session, { url: remoteControlLink(result.url) });
+    if (result.outcome === 'connected')
+      this.remoteControl.set(session, {
+        url: remoteControlLink(result.url),
+        ...(result.reconnecting ? { reconnecting: true as const } : {}),
+      });
     else if (['disconnected', 'ended', 'closed'].includes(result.outcome)) {
       if (!this.remoteControl.delete(session)) return;
     } else return;
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  // A Claude process that exits, retires, or shuts down takes its Remote Control connection with it.
+  // Codex lost the connection of a session that holds one, or restored it.
+  public noteRemoteControlReconnecting(session: string, reconnecting: boolean): void {
+    const held = this.remoteControl.get(session);
+    if (!held || Boolean(held.reconnecting) === reconnecting) return;
+    this.remoteControl.set(session, { url: held.url, ...(reconnecting ? { reconnecting: true as const } : {}) });
+    void this.post({ type: 'usage', usage: this.usagePayload() });
+  }
+
+  // A process that exits, retires, or shuts down takes its Remote Control connection with it.
   public noteRemoteControlOff(session: string): void {
     const owner = this.remoteControlDrafts.get(session);
     if (owner) owner.session = null;
@@ -13278,7 +13329,7 @@ export class PanelProvider implements vscode.Disposable {
     for (const session of this.remoteControlDrafts.keys()) this.noteRemoteControlOff(session);
   }
 
-  // A Claude `/clear` gives the connected process a new session id and keeps the connection.
+  // A `/clear` gives the connected process a new session id and keeps the connection.
   public moveRemoteControl(previous: string, next: string): void {
     const held = this.remoteControl.get(previous);
     if (!held || previous === next) return;
@@ -13287,8 +13338,14 @@ export class PanelProvider implements vscode.Disposable {
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  private showRemoteControlNotice(result: RemoteControlOutcome): void {
-    const notice = remoteControlNotice(result);
+  // The label the session list shows for one session, including a session that waits for its first record.
+  private listedSessionLabel(session: string): string {
+    return this.rowForSession(session)?.label ?? this.headingTitle(session, new Map(), new Map());
+  }
+
+  private showRemoteControlNotice(result: RemoteControlOutcome, agent: SessionFile['agent']): void {
+    const holder = result.outcome === 'held' && result.session ? this.listedSessionLabel(result.session) : undefined;
+    const notice = remoteControlNotice(result, agent, holder);
     if (notice.level === 'info') void vscode.window.showInformationMessage(notice.text);
     else void vscode.window.showWarningMessage(notice.text);
   }

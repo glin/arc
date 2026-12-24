@@ -63,9 +63,9 @@ Continuation handoffs move submissions to the new session. Queued handoff failur
 
 [`composerview.ts`](../extension/src/composerview.ts) classifies `/compact`, `/clear`, and Codex `/new`. Exact controls ignore case and surrounding whitespace. Only `/new` accepts a same-line name. Mentions inside sentences and `/safe-compact` remain ordinary input. Codex controls use native app-server requests, except queued `/compact` submissions carrying comments or files.
 
-[`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares Codex `/rename` and Claude `/remote-control` or `/rc` recognition between browser and host. They bypass running work and staging without answering requests or carrying files and comments. Claude sends `/rename` to its CLI.
+[`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares Codex `/rename` recognition, and `/remote-control` or `/rc` recognition for both agents, between browser and host. They bypass running work and staging without answering requests or carrying files and comments. Claude sends `/rename` to its CLI.
 
-Remote Control refuses trailing text, including newlines. If Arc refuses a fresh command, it restores the line. If Arc refuses a queued command, it keeps that entry. Later entries wait until the reader chooses Edit or Drop. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
+Remote Control refuses trailing text, including newlines. It also refuses to connect a Codex session that has had no turn. Those two refusals restore the line of a fresh command and keep the entry of a queued command. Later entries wait until the reader chooses Edit or Drop. A refusal that the toggle itself returns, such as one for a change still in progress, arrives after the command has left the prompt box or the queue. It shows only a notification, and the queue goes on. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
 
 A bare `/fast`, ignoring case and surrounding whitespace, turns Fast on or off for the session's next turns. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares its recognition between browser and host. Text after the name refuses with usage. Embedded, quoted, escaped, fenced, and partial forms remain ordinary input. `ClaudeWire.prompt` refuses a bare `/fast` and `/fast` with text after the name. Every prompt that an Arc window sends to Claude passes there, including queued, recovered, and agent-sent text. A standalone `arc run` sends its prompt without this check.
 
@@ -73,7 +73,7 @@ Turning Claude Fast on requires a listed model that offers fast mode and an acco
 
 The `/fast` control bypasses running work, staging, open requests, comment claims, and the queue, and clears only its own text. A refusal restores the text and shows the reason in the prompt box notice. It refuses during a session transition, a queue handoff, or an unresolved delivery. A running turn keeps its captured settings, and a queued prompt takes the setting current at admission. While the change runs, Send returns to the prompt box and the queue waits.
 
-[`composerview.ts`](../extension/src/composerview.ts)'s `remoteControlLink` admits only HTTPS links without whitespace or Markdown link delimiters. Notifications percent-encode square brackets in rejected URLs because VS Code ignores Markdown escapes. [Remote Control](agent-protocols.md#claude-remote-control) owns eligibility refusals.
+[`composerview.ts`](../extension/src/composerview.ts)'s `remoteControlLink` admits only HTTPS links without whitespace or Markdown link delimiters. Notifications percent-encode square brackets in rejected URLs because VS Code ignores Markdown escapes. [Claude Remote Control](agent-protocols.md#claude-remote-control) and [Codex Remote Control](agent-protocols.md#codex-remote-control) own eligibility refusals.
 
 ## Delivery and recovery contracts
 

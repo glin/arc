@@ -50,6 +50,10 @@ import {
   CompactionFailed,
   type CompactionOutcome,
   type ReaderCompaction,
+  type FirstTurn,
+  type RemoteControlPairing,
+  type RemoteControlResult,
+  type RemoteControlState,
 } from './agentwire';
 import {
   QuestionReply,
@@ -241,6 +245,19 @@ const THREAD_READ_DEADLINE_MS = 10_000;
 
 // Bounds the whole thread check of one launch token request. The CLI waits five seconds for an unread reply.
 const THREAD_ADMISSION_DEADLINE_MS = 4_000;
+
+// Bounds the wait for a connection after an enable. Codex retries a failed connection by itself in that time.
+const REMOTE_CONNECT_DEADLINE_MS = 20_000;
+
+// Bounds the answer to a disable, and the whole pairing check.
+const REMOTE_ANSWER_DEADLINE_MS = 15_000;
+
+// Keeps an unanswered disable registered until the child closes, so that its late answer still settles the state.
+// It is the longest delay that a timer accepts.
+const REMOTE_LATE_ANSWER_MS = 2_147_483_647;
+
+// Every enable and disable is ephemeral. Without it Codex saves the setting for every later Arc child.
+const REMOTE_EPHEMERAL = { ephemeral: true };
 
 // One server request that waits for the reader. Two requests can name the same item, so the request id is its identity.
 interface OpenRequest {
@@ -434,6 +451,24 @@ export class CodexWire {
   private readonly ownTurns = new Set<string>();
   // Running turns whose owner is not decided yet.
   private readonly undecidedTurns = new Set<string>();
+  private remoteQualified = false;
+  private remoteState: RemoteControlState = 'off';
+  // Codex reported that a live connection dropped. It tries again by itself.
+  private remoteReconnecting = false;
+  // True from a requested enable until the state returns to `off`. A connection without it was never asked for.
+  private remoteRequested = false;
+  private remoteEnvironment: string | null = null;
+  // Counts the enables, so that a late disable answer settles only the connection it was sent for.
+  private remoteConnection = 0;
+  // Ends the wait for a connection, and the wait for a disable.
+  private remoteConnected: ((outcome: 'connected' | 'closed') => void) | null = null;
+  private remoteDisabled: (() => void) | null = null;
+  // True while a connecting toggle has yet to return its result. That toggle then reports an ended connection itself.
+  private remoteReporting = false;
+  // The disable that answers a connection nobody asked for.
+  private strayDisable: Promise<void> | null = null;
+  // Receives results that no toggle waits for.
+  private remoteObserver: ((result: RemoteControlResult) => void) | null = null;
   // An async question ask is built from a notification, not a server request, so it never
   // gets an `askIds` entry. No request waits for its answer, so the answer goes into the
   // thread as new input.
@@ -478,6 +513,9 @@ export class CodexWire {
   // Root turn ids this child has seen in any notification or response, each with the order of its
   // first sighting. A guarded start that returns one seen before its write joined existing work.
   private readonly seenTurns = new Map<string, number>();
+  // `pending` from the start of a new thread until its first turn, from any client. A resumed thread is `had` when Codex
+  // returns turns with it, and otherwise `unknown`.
+  private threadFirstTurn: FirstTurn = 'unknown';
   // Root turns the server reported as started and has not yet ended, including turns no
   // request of this client started.
   private readonly runningRootTurns = new Set<string>();
@@ -584,6 +622,7 @@ export class CodexWire {
   }
 
   private seeTurn(turnId: string): void {
+    this.threadFirstTurn = 'had';
     if (!this.seenTurns.has(turnId)) this.seenTurns.set(turnId, this.seenTurns.size + 1);
   }
 
@@ -624,6 +663,7 @@ export class CodexWire {
       CODEX_TIER_READING_FLOOR,
     );
     this.compactionCancelQualified = codexDefaultsQualified(str(result.userAgent), [], CODEX_COMPACTION_CANCEL_FLOOR);
+    this.remoteQualified = codexDefaultsQualified(str(result.userAgent), [], CODEX_REMOTE_CONTROL_FLOOR);
     this.notify('initialized', {});
     return result;
   }
@@ -1043,7 +1083,7 @@ export class CodexWire {
     );
     this.noteThreadSettings(result);
     if (options?.serviceTier !== undefined) await this.acceptServiceTier(result, options);
-    const threadId = this.adoptThread(result);
+    const threadId = this.adoptThread(result, true);
     if (name) {
       try {
         await this.renameThread(threadId, name);
@@ -2051,6 +2091,11 @@ export class CodexWire {
       return;
     }
     this.closed = true;
+    // The connection ends with the child.
+    this.remoteObserver = null;
+    this.setRemoteState('off');
+    this.remoteConnected?.('closed');
+    this.remoteDisabled?.();
     for (const cancel of this.pendingPrompts) cancel();
     this.turns.splice(0);
     if (this.compaction) {
@@ -2075,7 +2120,7 @@ export class CodexWire {
     this.undecidedTurns.clear();
   }
 
-  private adoptThread(result: Json): string {
+  private adoptThread(result: Json, started = false): string {
     const thread = obj(result.thread);
     const id = (thread && str(thread.id)) ?? str(result.threadId);
     if (!id) {
@@ -2094,6 +2139,8 @@ export class CodexWire {
     if (this.shared && previous !== id) this.closeRequests((threadId) => threadId !== id, 'unknown');
     if (previous && previous !== id) this.leaveThread(previous);
     this.thread = id;
+    const turns = thread?.turns;
+    this.threadFirstTurn = started ? 'pending' : Array.isArray(turns) && turns.length ? 'had' : 'unknown';
     this.rolloutPath = str(thread?.path) ?? (previous === id ? this.rolloutPath : null);
     // The wire ignores another thread's turns, so that thread's receipts can never end.
     this.unanswered = this.unanswered.filter((receipt) => receipt.threadId === id);
@@ -2419,7 +2466,7 @@ export class CodexWire {
         if (this.shared) this.requestResolved(params);
         return;
       case 'remoteControl/status/changed':
-        if (str(params.status) === 'connected') this.share();
+        this.remoteStatus(params);
         return;
       case 'item/fileChange/patchUpdated': {
         const id = str(params.itemId);
@@ -2552,6 +2599,267 @@ export class CodexWire {
       }
       default:
         return;
+    }
+  }
+
+  remoteControlState(): RemoteControlState {
+    return this.remoteState;
+  }
+
+  firstTurn(): FirstTurn {
+    return this.threadFirstTurn;
+  }
+
+  // Connects Remote Control when it is off. In `connected` and `uncertain` it disconnects. No request starts a turn.
+  // `confirm` runs directly before the enable and throws when the target changed during the reads.
+  // `observer` receives results that arrive after the toggle settled.
+  async toggleRemoteControl(
+    observer: (result: RemoteControlResult) => void,
+    confirm?: () => void,
+  ): Promise<RemoteControlResult> {
+    if (this.closed) return { outcome: 'closed' };
+    if (this.remoteState === 'connecting' || this.remoteState === 'disconnecting')
+      return { outcome: 'busy', state: this.remoteState };
+    if (this.remoteState === 'off') return await this.connectRemote(observer, confirm);
+    this.remoteObserver = observer;
+    return await this.disconnectRemote();
+  }
+
+  private async connectRemote(
+    observer: (result: RemoteControlResult) => void,
+    confirm?: () => void,
+  ): Promise<RemoteControlResult> {
+    if (!this.remoteQualified) return { outcome: 'refused', reason: '', late: false, cause: 'version' };
+    this.setRemoteState('connecting');
+    try {
+      const account = obj((await this.request('account/read', { refreshToken: false })).account);
+      if (account?.type !== 'chatgpt') {
+        this.setRemoteState('off');
+        return { outcome: 'refused', reason: '', late: false, cause: 'signIn' };
+      }
+      await this.strayDisable;
+      confirm?.();
+    } catch (error) {
+      this.setRemoteState('off');
+      if (this.closed) return { outcome: 'closed' };
+      throw error;
+    }
+    if (this.closed) return { outcome: 'closed' };
+    this.remoteObserver = observer;
+    this.remoteRequested = true;
+    this.remoteEnvironment = null;
+    this.remoteConnection++;
+    this.remoteReporting = true;
+    try {
+      return await this.finishConnect();
+    } finally {
+      this.remoteReporting = false;
+    }
+  }
+
+  private async finishConnect(): Promise<RemoteControlResult> {
+    const connected = await this.enableRemote();
+    if (connected === 'closed' || this.closed) return { outcome: 'closed' };
+    if (connected instanceof Error) {
+      // Codex refused the request, so nothing is connected. The disable covers an enable that failed part of the way.
+      this.setRemoteState('off');
+      this.disableStray();
+      return { outcome: 'refused', reason: connected.message, late: false };
+    }
+    if (connected === 'deadline') {
+      this.setRemoteState('disconnecting');
+      const disabled = await this.disableRemote();
+      if (this.closed) return { outcome: 'closed' };
+      this.setRemoteState(disabled === 'off' ? 'off' : 'uncertain');
+      return disabled === 'off'
+        ? { outcome: 'refused', reason: '', late: false, cause: 'deadline' }
+        : { outcome: 'uncertain' };
+    }
+    const pairing = await this.remotePairing();
+    if (this.closed) return { outcome: 'closed' };
+    // The connection can end while the pairing is read, and then its pairing says nothing.
+    if (this.remoteState !== 'connected') return { outcome: 'ended', reason: '' };
+    return {
+      outcome: 'connected',
+      url: null,
+      late: false,
+      pairing,
+      ...(this.remoteReconnecting ? { reconnecting: true as const } : {}),
+    };
+  }
+
+  // Codex answers the enable at once and reports the connection later. An `errored` status is not final.
+  private async enableRemote(): Promise<'connected' | 'closed' | 'deadline' | Error> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise((resolve) => {
+        this.remoteConnected = resolve;
+        timer = setTimeout(() => resolve('deadline'), REMOTE_CONNECT_DEADLINE_MS);
+        timer.unref?.();
+        this.request('remoteControl/enable', REMOTE_EPHEMERAL, undefined, undefined, REMOTE_CONNECT_DEADLINE_MS).then(
+          (reply) => {
+            this.remoteEnvironment = str(reply.environmentId) ?? this.remoteEnvironment;
+            // A notification that overtook this reply already holds a newer status.
+            if (this.remoteConnected === resolve && this.remoteState === 'connecting') this.remoteStatus(reply);
+          },
+          (error: Error) => {
+            if (!(error instanceof NoAnswer)) resolve(error);
+          },
+        );
+      });
+    } finally {
+      clearTimeout(timer);
+      this.remoteConnected = null;
+    }
+  }
+
+  private async disconnectRemote(): Promise<RemoteControlResult> {
+    const from = this.remoteState;
+    this.setRemoteState('disconnecting');
+    const disabled = await this.disableRemote();
+    if (this.closed) return { outcome: 'closed' };
+    if (disabled === 'off') {
+      this.setRemoteState('off');
+      return { outcome: 'disconnected', late: false };
+    }
+    if (disabled !== 'unanswered' && from === 'connected') {
+      this.setRemoteState('connected');
+      return { outcome: 'refused', reason: disabled.message, late: false };
+    }
+    this.setRemoteState('uncertain');
+    return { outcome: 'uncertain' };
+  }
+
+  // A `disabled` status settles the wait, and so does the successful answer to any disable of this connection. Either
+  // also outranks a refusal or a deadline that settled the wait just before it.
+  private async disableRemote(): Promise<'off' | 'unanswered' | Error> {
+    const connection = this.remoteConnection;
+    let off = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const answer = await new Promise<'off' | 'unanswered' | Error>((resolve) => {
+        this.remoteDisabled = () => {
+          off = true;
+          resolve('off');
+        };
+        timer = setTimeout(() => resolve('unanswered'), REMOTE_ANSWER_DEADLINE_MS);
+        timer.unref?.();
+        this.request('remoteControl/disable', REMOTE_EPHEMERAL, undefined, undefined, REMOTE_LATE_ANSWER_MS).then(
+          () => {
+            if (connection === this.remoteConnection) this.remoteTurnedOff();
+          },
+          (error: Error) => resolve(error instanceof NoAnswer ? 'unanswered' : error),
+        );
+      });
+      return off ? 'off' : answer;
+    } finally {
+      clearTimeout(timer);
+      this.remoteDisabled = null;
+    }
+  }
+
+  // Codex confirmed that the current connection is off. A waiting disable takes the result. A connection that is still
+  // being made keeps waiting for `connected` or its deadline.
+  private remoteTurnedOff(): void {
+    if (this.closed || this.remoteState === 'off' || this.remoteState === 'connecting') return;
+    if (this.remoteState === 'disconnecting') {
+      this.remoteDisabled?.();
+      return;
+    }
+    const uncertain = this.remoteState === 'uncertain';
+    this.setRemoteState('off');
+    if (uncertain) this.remoteObserver?.({ outcome: 'disconnected', late: true });
+    else if (!this.remoteReporting) this.remoteObserver?.({ outcome: 'ended', reason: '' });
+  }
+
+  // Ends a connection that no toggle asked for.
+  private disableStray(): void {
+    if (this.strayDisable || this.closed) return;
+    this.strayDisable = this.request('remoteControl/disable', REMOTE_EPHEMERAL).then(
+      () => {
+        this.strayDisable = null;
+      },
+      () => {
+        this.strayDisable = null;
+      },
+    );
+  }
+
+  // Reads one status from a notification or from the enable's reply.
+  private remoteStatus(params: Json): void {
+    const status = str(params.status);
+    if (status === 'connected') this.share();
+    if (!this.remoteRequested) {
+      if (status === 'connected' || status === 'connecting') this.disableStray();
+      return;
+    }
+    this.remoteEnvironment = str(params.environmentId) ?? this.remoteEnvironment;
+    if (this.remoteState === 'connecting') {
+      if (status !== 'connected') return;
+      this.setRemoteState('connected');
+      this.remoteConnected?.('connected');
+      return;
+    }
+    if (status === 'disabled') {
+      this.remoteTurnedOff();
+      return;
+    }
+    if (status !== 'connected' && status !== 'connecting' && status !== 'errored') return;
+    const reconnecting = status !== 'connected';
+    if (reconnecting === this.remoteReconnecting) return;
+    this.remoteReconnecting = reconnecting;
+    this.emitRemoteState();
+  }
+
+  private setRemoteState(state: RemoteControlState): void {
+    if (state === 'off') {
+      this.remoteRequested = false;
+      this.remoteReconnecting = false;
+    }
+    if (this.remoteState === state) return;
+    this.remoteState = state;
+    this.emitRemoteState();
+  }
+
+  private emitRemoteState(): void {
+    this.emit({
+      kind: 'remoteControl',
+      state: this.remoteState,
+      ...(this.remoteReconnecting ? { reconnecting: true as const } : {}),
+    });
+  }
+
+  // Reads whether a phone or a tablet is paired, and asks for a code only when Codex lists none.
+  private async remotePairing(): Promise<RemoteControlPairing> {
+    const environmentId = this.remoteEnvironment;
+    if (!environmentId) return { kind: 'unknown' };
+    const deadline = Date.now() + REMOTE_ANSWER_DEADLINE_MS;
+    const ask = (method: string, params: Json): Promise<Json> =>
+      this.request(method, params, undefined, undefined, Math.max(0, deadline - Date.now()));
+    try {
+      const seen = new Set<string>();
+      let untyped = false;
+      for (let cursor: string | null = null; ;) {
+        if (this.remoteState !== 'connected') return { kind: 'unknown' };
+        const page: Json = await ask('remoteControl/client/list', { environmentId, ...(cursor ? { cursor } : {}) });
+        if (!Array.isArray(page.data)) return { kind: 'unknown' };
+        for (const client of page.data) {
+          const type = str(obj(client)?.deviceType)?.toLowerCase();
+          if (type === 'phone' || type === 'tablet') return { kind: 'paired' };
+          if (!type) untyped = true;
+        }
+        cursor = str(page.nextCursor);
+        if (!cursor) break;
+        if (seen.has(cursor)) return { kind: 'unknown' };
+        seen.add(cursor);
+      }
+      if (untyped || this.remoteState !== 'connected') return { kind: 'unknown' };
+      const started = await ask('remoteControl/pairing/start', { manualCode: true });
+      const code = str(started.manualPairingCode);
+      const expiresAt = num(started.expiresAt);
+      return code && expiresAt !== null ? { kind: 'code', code, expiresAt: expiresAt * 1000 } : { kind: 'unknown' };
+    } catch {
+      return { kind: 'unknown' };
     }
   }
 
@@ -3401,6 +3709,10 @@ const CODEX_TIER_READING_FLOOR = parseVersion('0.167.0')!;
 // Codex 0.166.0 first propagates request trace IDs to the rollout with trace export disabled.
 // https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/otel_reloader.rs#L19-L43
 const CODEX_COMPACTION_CANCEL_FLOOR = parseVersion('0.166.0')!;
+
+// The first Codex version whose Remote Control requests Arc sends. An older server can ignore `ephemeral` and save the
+// setting.
+const CODEX_REMOTE_CONTROL_FLOOR = parseVersion('0.179.0')!;
 
 // Codex versions at or above the floor whose replies misdescribe the applied defaults.
 // `last` is the last refused version. A range without `last` refuses every later release,

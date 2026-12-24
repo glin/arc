@@ -1186,16 +1186,38 @@ export const PERMISSION_ASK: PermissionAsk = {
 // The placeholder Remote Control session link. A fixture never carries a real one.
 export const REMOTE_CONTROL_LINK = 'https://claude.ai/code/session_01ABCDEFGHJKMNPQRSTVWXYZ';
 
+// The prompt box of a Codex session, with its own models and commands.
+const CODEX_COMPOSER = {
+  ...COMPOSER,
+  agent: 'codex' as const,
+  models: [
+    {
+      value: 'gpt-5.6',
+      label: 'GPT-5.6',
+      description: '',
+      efforts: [{ value: 'high', label: 'High', description: '' }],
+    },
+  ],
+  commands: [],
+  settings: { ...COMPOSER.settings, selectedModel: 'gpt-5.6', effortModel: 'gpt-5.6' },
+  askMode: '',
+  nextTurn: null,
+};
+
 // Draw the Remote Control item in a payload's prompt box, as a connected session whose link is `url`.
+// `codex` draws a Codex session's whole prompt box, whose item has no link.
 export function withRemoteControl(
   payload: Record<string, unknown>,
   url: string | null = REMOTE_CONTROL_LINK,
+  codex?: { reconnecting?: true },
 ): Record<string, unknown> {
   const usage = payload.usage as { composer: Record<string, unknown> };
-  usage.composer = {
-    ...usage.composer,
-    remoteControl: composerView({ ...COMPOSER, remoteControl: { url } }, FIXTURE_CLOCK)!.remoteControl,
-  };
+  usage.composer = codex
+    ? { ...composerView({ ...CODEX_COMPOSER, remoteControl: { url: null, ...codex } }, FIXTURE_CLOCK)! }
+    : {
+        ...usage.composer,
+        remoteControl: composerView({ ...COMPOSER, remoteControl: { url } }, FIXTURE_CLOCK)!.remoteControl,
+      };
   return payload;
 }
 

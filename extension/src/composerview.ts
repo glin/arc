@@ -29,6 +29,8 @@ import {
   ModelChoice,
   PromptAsset,
   PromptEntry,
+  type RemoteControlAim,
+  type RemoteControlResult,
 } from './agentwire';
 import {
   assetKindWord,
@@ -49,7 +51,7 @@ import {
   MIXED_SPEEDS,
   type ModelLabels,
 } from './turnformat';
-import { PermissionMode, type RemoteControlResult } from './claudewire';
+import { PermissionMode } from './claudewire';
 import type { RemoteControlReply } from './sessionwrites';
 // `mcpview.ts` prepares the Servers control and menu. This module places the control
 // on the row. Type-only imports there prevent a runtime dependency cycle.
@@ -1037,6 +1039,8 @@ type ComposerPromptEntry = PromptEntry | (Omit<PromptEntry, 'kind'> & { kind?: '
 
 export interface ComposerState {
   submittedRecoveryId?: string;
+  // What a typed Codex `/rc` asked for when Arc accepted it.
+  remoteControlAim?: RemoteControlAim;
   submittedComments?: readonly TurnComment[];
   submittedDraftRevision?: number;
   // A local draft's complete launch setup. Draft controls read and update this
@@ -1078,7 +1082,7 @@ export interface ComposerState {
   contextGeneration?: number;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
-  remoteControl?: { url: string | null } | null;
+  remoteControl?: { url: string | null; reconnecting?: true } | null;
   // Inputs for the next-turn cost estimate. Null when context or pricing is unavailable.
   nextTurn?: NextTurnBasis | null;
   // What the reader has typed into the box, exactly as they typed it.
@@ -1285,7 +1289,7 @@ export interface ComposerRemoteControl {
   name: string;
   hint: string;
   hintDetail: string;
-  // Null when Claude reported no link or the link failed `remoteControlLink`.
+  // Null when the agent reported no link or the link failed `remoteControlLink`.
   link: { url: string; name: string; hint: string } | null;
   // The popover footer line.
   off: string;
@@ -1322,7 +1326,7 @@ export interface ComposerView {
   // Model, effort, and permission controls in that order, followed by Servers
   // when the session reports configured servers.
   picks: ComposerPick[];
-  // The Remote Control item after the picks. Null unless Claude reported a connected state.
+  // The Remote Control item after the picks. Null unless the agent reported a connected state.
   remoteControl: ComposerRemoteControl | null;
   // Prepared prompt entries. The browser matches current text locally so completion
   // uses the latest keystroke without a host round trip. Catalog changes update
@@ -3053,6 +3057,24 @@ function askModePick(state: ComposerState): ComposerPick {
 // presence is the state and it carries no tone.
 function remoteControlControl(state: ComposerState): ComposerRemoteControl | null {
   if (!state.remoteControl) return null;
+  if (state.agent === 'codex') {
+    const press = 'Press for how to turn it off.';
+    const off = 'Run /remote-control or /rc to turn it off.';
+    const reconnecting = Boolean(state.remoteControl.reconnecting);
+    const hint = reconnecting ? 'Remote Control is reconnecting' : 'Remote Control is on';
+    return {
+      label: 'Remote Control',
+      name: `${hint}. ${press}`,
+      hint,
+      hintDetail: reconnecting
+        ? 'Your phone cannot reach this session now.'
+        : `A paired phone can drive this session. ${press}`,
+      link: null,
+      off: reconnecting
+        ? `Codex is reconnecting. Another Codex connection on this computer can hold it. ${off}`
+        : `Open this session in the ChatGPT app. ${off}`,
+    };
+  }
   const url = remoteControlLink(state.remoteControl.url);
   const press = url ? 'Press for the session link.' : 'Press for how to turn it off.';
   return {
@@ -4506,7 +4528,7 @@ function sendName(state: ComposerState, name: string, enabled: boolean): string 
     return `Queue this prompt for ${name}. Arc will send it after the compaction or clear. ${SEND_HINT}.`;
   }
   if (remoteControlRequest(state.agent, state.onScreen) === 'toggle') {
-    return `Turn Claude Remote Control on or off for ${name}. ${SEND_HINT}.`;
+    return `${REMOTE_CONTROL_COMMAND[state.agent === 'codex' ? 'codex' : 'claude']} for ${name}. ${SEND_HINT}.`;
   }
   if (fastRequest(state.agent, state.onScreen) === 'toggle') {
     return `Turn Fast on or off for ${name}. ${SEND_HINT}.`;
@@ -5606,14 +5628,17 @@ const PANEL_COMMANDS: Record<string, { control: string; description: string }> =
   mcp: { control: 'mcp', description: 'Manage MCP servers' },
 };
 
-// Claude commands Arc runs itself that Claude's published catalog omits. They are not panel
-// commands: `sendPrompt` routes them through `remoteControlRequest`.
-const CLAUDE_TOGGLE_COMMANDS: Record<string, string> = {
-  'remote-control': 'Turn Claude Remote Control on or off',
-  rc: 'Turn Claude Remote Control on or off',
+// The words of a Remote Control toggle, for the command menu and the Send control.
+const REMOTE_CONTROL_COMMAND = {
+  claude: 'Turn Claude Remote Control on or off',
+  codex: 'Turn Codex Remote Control on or off',
 };
 
-// Append missing panel commands, and for Claude the commands Arc runs itself, to the agent catalog.
+// Commands Arc runs itself that no agent's published catalog holds. They are not panel
+// commands: `sendPrompt` routes them through `remoteControlRequest`.
+const REMOTE_CONTROL_NAMES = ['remote-control', 'rc'];
+
+// Append missing panel commands and the commands Arc runs itself to the agent catalog.
 // Compare non-skill names without case to avoid duplicate commands.
 export function availableCommands(commands: readonly ComposerPromptEntry[], agent?: string): ComposerPromptEntry[] {
   const available = [...commands];
@@ -5626,7 +5651,9 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
       ([name, command]) =>
         [name, agent === 'codex' && name === 'mcp' ? 'View MCP servers' : command.description] as const,
     ),
-    ...(agent === 'claude' ? Object.entries(CLAUDE_TOGGLE_COMMANDS) : []),
+    ...(agent === 'claude' || agent === 'codex'
+      ? REMOTE_CONTROL_NAMES.map((name) => [name, REMOTE_CONTROL_COMMAND[agent]] as const)
+      : []),
   ];
   for (const [name, description] of added) {
     if (!names.has(name)) {
@@ -5680,9 +5707,17 @@ function sessionCommands(state: ComposerState): ComposerPromptEntry[] {
 export const REMOTE_CONTROL_ARGUMENTS =
   'Send /remote-control or /rc by itself, with nothing after it. Edit or drop this prompt.';
 
-// A Remote Control toggle's result, including the refusals the panel decides before it reaches a Claude process.
+// The reason a queued Remote Control command in a new Codex session waits for the reader.
+export const REMOTE_CONTROL_FIRST_PROMPT = 'Send a first prompt, then run /rc. Edit or drop this prompt.';
+
+// A Remote Control toggle's result, including the refusals the panel decides before it reaches the agent's process.
+// `noPrompt` is a Codex session without a first prompt.
 // `stopped` covers a child that exited or entered retirement before the toggle, or an unavailable host callback.
-export type RemoteControlOutcome = RemoteControlResult | { outcome: 'arguments' } | { outcome: 'stopped' };
+export type RemoteControlOutcome =
+  | RemoteControlResult
+  | { outcome: 'arguments' }
+  | { outcome: 'noPrompt' }
+  | { outcome: 'stopped' };
 
 // The Remote Control session link Arc may store, draw, link, and open. Only an `https:` URL with no
 // whitespace and no character that can open or close a Markdown link passes. Any other value is null.
@@ -5691,19 +5726,30 @@ export function remoteControlLink(url: string | null): string | null {
   return url;
 }
 
+// Percent-encodes square brackets, so that a VS Code notification draws no link from the text.
+function withoutLinkSyntax(text: string): string {
+  return text.replace(/\[/g, '%5B').replace(/\]/g, '%5D');
+}
+
 // The notification for a Remote Control result. A session link that passes `remoteControlLink` is a
 // Markdown link whose text is the whole URL, so it opens in a browser when pressed and Copy still
 // carries the URL. Any other link stays plain text. Arc opens nothing by itself and leaves the
 // clipboard unchanged. VS Code notifications draw only `[text](target)` links and honor no escape
 // character, so a rejected value has its square brackets percent-encoded and can form no link.
-export function remoteControlNotice(result: RemoteControlOutcome): { level: 'info' | 'warning'; text: string } {
+// `holder` names the session that has the Codex connection when `result` is `held`.
+export function remoteControlNotice(
+  result: RemoteControlOutcome,
+  agent: string = 'claude',
+  holder?: string,
+): { level: 'info' | 'warning'; text: string } {
+  if (agent === 'codex') return codexRemoteControlNotice(result, holder);
   const again = 'Run /remote-control again to turn it off.';
   const reload =
     "To end the connection for certain, run Developer: Reload Window, which stops this window's Claude processes.";
   switch (result.outcome) {
     case 'connected': {
       const link = remoteControlLink(result.url);
-      const shown = link ? `[${link}](${link})` : result.url?.replace(/\[/g, '%5B').replace(/\]/g, '%5D');
+      const shown = link ? `[${link}](${link})` : result.url && withoutLinkSyntax(result.url);
       return {
         level: 'info',
         text: shown
@@ -5748,12 +5794,68 @@ export function remoteControlNotice(result: RemoteControlOutcome): { level: 'inf
       };
     case 'arguments':
       return { level: 'warning', text: 'Arc: send /remote-control or /rc by itself, with nothing after it.' };
-    // `stopped` and `closed`.
+    // `stopped` and `closed`. No Claude toggle gives `held` or `noPrompt`.
     default:
       return {
         level: 'warning',
         text: 'Arc: Remote Control needs this session to run in this window. No Claude process runs this session here.',
       };
+  }
+}
+
+// Codex gives no session link. A pairing code appears here and nowhere else.
+function codexRemoteControlNotice(
+  result: RemoteControlOutcome,
+  holder = 'another session',
+): { level: 'info' | 'warning'; text: string } {
+  const warning = (text: string) => ({ level: 'warning' as const, text: `Arc: ${text}` });
+  switch (result.outcome) {
+    case 'connected': {
+      const on = 'Arc: Codex Remote Control is on for this session.';
+      const again = 'Run /remote-control again to turn it off.';
+      const pairing = result.pairing;
+      if (pairing?.kind === 'code') {
+        const time = new Date(pairing.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return {
+          level: 'info',
+          text: `${on} No phone is paired. Enter the code ${pairing.code} in the ChatGPT app before ${time}. ${again}`,
+        };
+      }
+      const paired = `${on} Open it in the ChatGPT app. ${again}`;
+      return {
+        level: 'info',
+        text: pairing?.kind === 'paired' ? paired : `${paired} Arc could not check whether a phone is paired.`,
+      };
+    }
+    case 'disconnected':
+      return { level: 'info', text: 'Arc: Codex Remote Control is off for this session.' };
+    case 'ended':
+      return warning('Codex Remote Control ended for this session.');
+    case 'refused':
+      if (result.cause === 'deadline')
+        return warning(
+          'Codex did not connect within 20 seconds. Remote Control in a terminal, the ChatGPT desktop app or another Arc window can hold the connection. Turn it off there and run /rc again.',
+        );
+      if (result.cause === 'version') return warning('Remote Control needs Codex 0.179.0 or later.');
+      if (result.cause === 'signIn') return warning('Remote Control needs Codex to be signed in with ChatGPT.');
+      return warning(`Codex did not change Remote Control: ${result.reason}`);
+    case 'held':
+      return warning(`Codex Remote Control is on for ${withoutLinkSyntax(holder)}. Turn it off there first.`);
+    case 'busy':
+      return warning('Codex Remote Control is still changing for this session. Wait for its result.');
+    case 'uncertain':
+      return warning(
+        "Codex did not answer the Remote Control request. Run /rc again to turn it off. To end the connection for certain, run Developer: Reload Window, which stops this window's Codex processes.",
+      );
+    case 'noPrompt':
+      return warning('send a first prompt, then run /rc.');
+    case 'policy':
+    case 'arguments':
+      return remoteControlNotice(result);
+    default:
+      return warning(
+        'Remote Control needs this session to run in this window. No Codex process runs this session here.',
+      );
   }
 }
 

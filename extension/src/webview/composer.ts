@@ -368,7 +368,7 @@ function attachLineClipboard(box: HTMLTextAreaElement, platform: string): void {
   });
 }
 
-// Codex `/rename`, Codex `/fast`, and Claude Remote Control send no attachments and do not wait for staging.
+// Codex `/rename`, `/fast`, and Remote Control send no attachments and do not wait for staging.
 // All other drafts wait, including Claude `/rename`, which runs as a prompt.
 export function sendWaitsForStaging(agent: string, text: string, staging: boolean): boolean {
   return (

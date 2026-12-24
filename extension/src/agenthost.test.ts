@@ -71,6 +71,7 @@ import {
   freshHostKey,
   retireDraftProfile,
   liveMcpTarget,
+  routeRemoteControlEvent,
   STOP_ENDING_GRACE_MS,
 } from './agenthost.ts';
 
@@ -16201,9 +16202,10 @@ function extensionRemoteControl(
     compaction: null,
     keepalive: null,
     policies: { read: () => options.policy },
-    launchFor: () => CLAUDE,
+    launchFor: (agent: string) => (agent === 'codex' ? CODEX : CLAUDE),
+    CLIENT_INFO: CODEX_CLIENT,
     askMode,
-    askModeFor: () => askMode('claude', 'plan'),
+    askModeFor: (agent: string) => (agent === 'codex' ? null : askMode('claude', 'plan')),
     modelFor: () => 'opus',
     effortFor: () => 'high',
     randomUUID: () => 'new-remote-session',
@@ -16228,8 +16230,9 @@ function extensionRemoteControl(
     current: () => boolean = () => true,
     archived = false,
     reuseOnly = false,
+    agent?: 'codex',
   ) => {
-    const answer = await panel.onRemoteControl(session, observer, cwd, draft, current, archived, reuseOnly);
+    const answer = await panel.onRemoteControl(session, observer, cwd, draft, current, archived, reuseOnly, agent);
     // The callback runs in another context, so copy its objects into this one for strict comparisons.
     return { ...answer, result: { ...answer.result } };
   };
@@ -16387,6 +16390,338 @@ function extensionStatement(call: string, ...names: string[]): (...values: unkno
   return (...values: unknown[]) =>
     runInNewContext(statement, Object.fromEntries(names.map((name, index) => [name, values[index]])));
 }
+
+const REMOTE_CONTROL_MESSAGE = /^remoteControl\/(?:en|dis)able$/;
+const codexRemoteRequests = (child: FakeChild) =>
+  child
+    .sent()
+    .map((message) => String(message.method))
+    .filter((method) => REMOTE_CONTROL_MESSAGE.test(method));
+
+// Answers the child's newest request of one method once it has `count` of them.
+async function answerCodexRemote(child: FakeChild, method: string, result: object, count = 1): Promise<void> {
+  const requests = () => child.sent().filter((message) => message.method === method);
+  await vi.waitFor(() => assert.ok(requests().length >= count, `${method} was not sent`));
+  child.say(JSON.stringify({ id: requests().at(-1)!.id, result }) + '\n');
+}
+
+// Codex children with Remote Control support in one window, each idle in its own session.
+async function codexRemoteHost(sessions: string[], policy?: LaunchPolicy) {
+  const timer = new FakeAgentHostTimer();
+  const events: SessionEvent[] = [];
+  const fixture = fakeHost(undefined, undefined, {
+    idleDurationMs: 120,
+    timer,
+    onEvent: (event) => events.push(event),
+  });
+  for (const session of sessions) {
+    const opening = fixture.host.session(
+      session,
+      codexPlan(CODEX, { cwd: WS, resume: session, clientInfo: CODEX_CLIENT, policy }),
+    );
+    const child = fixture.children.at(-1)!;
+    await answerCodexRemote(child, 'initialize', { userAgent: 'arc/0.179.0 (test)' });
+    await answerCodexRemote(child, 'skills/list', { data: [{ cwd: WS, skills: [] }] });
+    await answerCodexRemote(child, 'thread/resume', { thread: { id: session } });
+    await opening;
+  }
+  const toggle = extensionRemoteControl(fixture.host);
+  // The account reads of a child when a test last sent `/rc` to it. Usage reads the account too.
+  const accountReads = (child: FakeChild) => child.sent().filter((message) => message.method === 'account/read').length;
+  const readsBefore = new Map<FakeChild, number>();
+  const rc = (session: string, current = () => true, later: unknown[][] = []) => {
+    const child = fixture.children[Math.max(0, sessions.indexOf(session))];
+    readsBefore.set(child, accountReads(child));
+    return toggle(session, (...delivered) => later.push(delivered), WS, null, current, false, false, 'codex');
+  };
+  const status = (child: FakeChild, value: string) =>
+    child.say(
+      JSON.stringify({
+        method: 'remoteControl/status/changed',
+        params: { status: value, environmentId: 'env' },
+      }) + '\n',
+    );
+  const signIn = (child: FakeChild) =>
+    answerCodexRemote(child, 'account/read', { account: { type: 'chatgpt' } }, readsBefore.get(child)! + 1);
+  const askedAccount = (child: FakeChild) =>
+    vi.waitFor(() => assert.ok(accountReads(child) > readsBefore.get(child)!, 'the toggle read no account'));
+  const connect = async (child: FakeChild, pending: Promise<unknown>) => {
+    await signIn(child);
+    await answerCodexRemote(child, 'remoteControl/enable', { status: 'connecting', environmentId: 'env' });
+    status(child, 'connected');
+    await answerCodexRemote(child, 'remoteControl/client/list', { data: [{ deviceType: 'phone' }] });
+    return await pending;
+  };
+  return { ...fixture, timer, events, rc, status, signIn, askedAccount, connect };
+}
+
+test('a connected Codex session holds its child, and a second session refuses and names it', async () => {
+  const { host, children, timer, rc, connect } = await codexRemoteHost(['a', 'b']);
+  const later: unknown[][] = [];
+  const connected = (await connect(children[0], rc('a', undefined, later))) as { result: object; session: string };
+  assert.deepEqual([(connected.result as { outcome: string }).outcome, connected.session], ['connected', 'a']);
+  assert.deepEqual((await rc('b')).result, { outcome: 'held', session: 'a' });
+  assert.deepEqual(codexRemoteRequests(children[1]), []);
+  fireActiveTimers(timer);
+  assert.notEqual(host.get('a'), null, 'a connected Codex child retired');
+});
+
+test('Codex toggles of two sessions run in order, and a second one in the same session answers at once', async () => {
+  const { host, children, rc, askedAccount, connect } = await codexRemoteHost(['a', 'b']);
+  let archived = false;
+  const first = rc('a');
+  await askedAccount(children[0]);
+  assert.deepEqual((await rc('a')).result, { outcome: 'busy', state: 'connecting' });
+  const waiting = assert.rejects(
+    rc('b', () => !archived),
+    { message: REMOTE_CONTROL_TARGET_CHANGED },
+  );
+  assert.deepEqual((await rc('b')).result, { outcome: 'busy', state: 'off' });
+  archived = true;
+  // The answered `/rc` read no account, so the first toggle's own read is the newest one.
+  await answerCodexRemote(children[0], 'account/read', { account: { type: 'chatgpt' } });
+  await answerCodexRemote(children[0], 'remoteControl/enable', { status: 'connected', environmentId: 'env' });
+  await answerCodexRemote(children[0], 'remoteControl/client/list', { data: [{ deviceType: 'phone' }] });
+  assert.equal((await first).result.outcome, 'connected');
+  await waiting;
+  assert.deepEqual(codexRemoteRequests(children[0]), ['remoteControl/enable']);
+  assert.deepEqual(codexRemoteRequests(children[1]), []);
+  const off = rc('a');
+  await answerCodexRemote(children[0], 'remoteControl/disable', { status: 'disabled' });
+  assert.deepEqual((await off).result, { outcome: 'disconnected', late: false });
+  assert.equal(host.get('a')!.remoteControlHeld(), false);
+  assert.equal(((await connect(children[1], rc('b'))) as { result: { outcome: string } }).result.outcome, 'connected');
+});
+
+test('a waiting Codex toggle ends as closed with its child and starts no other process', async () => {
+  const { children, rc, askedAccount, connect } = await codexRemoteHost(['a', 'b']);
+  const first = rc('a');
+  await askedAccount(children[0]);
+  const waiting = rc('b');
+  children[1].exit(1);
+  await connect(children[0], first);
+  assert.deepEqual((await waiting).result, { outcome: 'closed' });
+  assert.equal(children.length, 2, 'the waiting toggle started a process');
+});
+
+test('a Codex session needs a turn before Remote Control only while its new thread has had none', async () => {
+  const { host, children, rc, connect, status } = await codexRemoteHost(['a', 'b']);
+  const needs = (session: string) => host.remoteControlNeedsTurn(session);
+  const clear = async (key: string, child: FakeChild, next: string) => {
+    const clearing = host.get(key)!.clear();
+    await answerCodexRemote(child, 'thread/start', { thread: { id: next } });
+    await clearing;
+  };
+  const turn = (child: FakeChild, threadId: string) =>
+    child.say(
+      JSON.stringify({ method: 'turn/started', params: { threadId, turn: { id: `turn-${threadId}` } } }) + '\n',
+    );
+  assert.equal(needs('a'), false, 'a resumed session counted as new');
+  await connect(children[0], rc('a'));
+  await clear('a', children[0], 'a2');
+  assert.equal(needs('a2'), false, 'a connected session could not turn Remote Control off');
+  status(children[0], 'disabled');
+  assert.equal(needs('a2'), true);
+  // Arc sent no prompt, so this turn is the phone's.
+  turn(children[0], 'a2');
+  assert.equal(needs('a2'), false, 'a first prompt from another client did not count');
+  await clear('b', children[1], 'b2');
+  assert.equal(needs('b2'), true);
+  children[1].exit(1);
+  await vi.waitFor(() => assert.equal(host.find('codex', 'b2'), null));
+  assert.equal(needs('b2'), true, 'the session counted as saved after its child ended');
+  // Codex saved the session because it had a name. It resumes without turns, and later with the turn it was given.
+  const resume = async (key: string, turns: object[]) => {
+    const opening = host.session(key, codexPlan(CODEX, { cwd: WS, resume: 'b2', clientInfo: CODEX_CLIENT }));
+    const child = children.at(-1)!;
+    await answerCodexRemote(child, 'initialize', { userAgent: 'arc/0.179.0 (test)' });
+    await answerCodexRemote(child, 'skills/list', { data: [{ cwd: WS, skills: [] }] });
+    await answerCodexRemote(child, 'thread/resume', { thread: { id: 'b2', turns } });
+    await opening;
+    return child;
+  };
+  const exit = async (child: FakeChild) => {
+    child.exit(1);
+    await vi.waitFor(() => assert.equal(host.find('codex', 'b2'), null));
+  };
+  await exit(await resume('empty', []));
+  assert.equal(needs('b2'), true, 'a resume without a turn counted as a turn');
+  const resumed = await resume('turn', []);
+  turn(resumed, 'b2');
+  await exit(resumed);
+  assert.equal(needs('b2'), false, 'a session with a turn was still refused after its child ended');
+  await clear('a', children[0], 'b2');
+  children[0].exit(1);
+  await vi.waitFor(() => assert.equal(host.find('codex', 'b2'), null));
+  assert.equal(needs('b2'), true);
+  await exit(await resume('saved', [{ id: 'earlier' }]));
+  assert.equal(needs('b2'), false, 'a session that resumed with a turn was still refused');
+});
+
+// The panel's submission path over the extension callback and this host. `type` submits `/rc` for `a` and holds the
+// recovery write open until its answer is called.
+async function heldCodexSubmissions() {
+  const fixture = await codexRemoteHost(['a']);
+  const { panel, notices } = await draftRemoteControlFixture();
+  const { PanelProvider } = await import('./panelhost.ts');
+  const methods = PanelProvider.prototype as any;
+  const host = {};
+  const posted: any[] = [];
+  extensionRemoteControl(fixture.host, { panel });
+  Object.assign(panel, {
+    newDrafts: {},
+    saved: {},
+    comments: {},
+    hosts: [host],
+    assetIdsInHandoff: new Set(),
+    assetHandoffs: new Map(),
+    remoteControlNeedsTurn: (session: string) => fixture.host.remoteControlNeedsTurn(session),
+    remoteControlAim: (session: string) => fixture.host.remoteControlAim(session),
+    stateFor: () => ({ sessionId: 'a', agent: 'codex', comments: [], queued: [], settings: {} }),
+    cwdForSession: () => WS,
+    panelSession: () => 'a',
+    holdDraft() {},
+    confirmPromptOwner() {},
+    flushAgentQueue() {},
+    post: async (message: unknown) => posted.push(message),
+    acceptSubmission: methods.acceptSubmission,
+    sendPrompt: methods.sendPrompt,
+    remoteControlTooEarly: methods.remoteControlTooEarly,
+  });
+  const type = () => {
+    let release!: () => void;
+    panel.importPromptRecovery = () => new Promise<void>((resolve) => (release = resolve));
+    const accepted = panel.acceptSubmission('/rc', 'a', 1, 'a', host);
+    return async () => {
+      release();
+      await accepted;
+    };
+  };
+  const connect = () => fixture.connect(fixture.children[0], fixture.rc('a'));
+  return { ...fixture, panel, notices, posted, type, connect };
+}
+
+test.each(['its child exits', 'the connection ends', 'the first disable finishes', 'the session is cleared unsaved'])(
+  'a typed Codex disconnect never connects or launches when %s before its text is saved',
+  async (change) => {
+    const { host, children, panel, notices, posted, type, connect, status } = await heldCodexSubmissions();
+    await connect();
+    const child = children[0];
+    let first: Promise<unknown> | undefined;
+    if (change === 'the first disable finishes') {
+      first = panel.remoteControlFromComposer('a', { agent: 'codex' });
+      await vi.waitFor(() => assert.equal(codexRemoteRequests(child).length, 2));
+    }
+    if (change === 'the session is cleared unsaved') {
+      // The cleared thread has the submitted session's id here, so only its missing first turn differs.
+      const clearing = host.get('a')!.clear();
+      await answerCodexRemote(child, 'thread/start', { thread: { id: 'a' } });
+      await clearing;
+    }
+    const release = type();
+    if (first) {
+      await answerCodexRemote(child, 'remoteControl/disable', {});
+      await first;
+      assert.equal(notices.pop().outcome, 'disconnected');
+    } else if (change === 'the connection ends') status(child, 'disabled');
+    else {
+      child.exit(1);
+      await vi.waitFor(() => assert.equal(host.find('codex', 'a'), null));
+    }
+    await release();
+    await vi.waitFor(() => assert.ok(notices.length || children.length > 1, 'the command gave no result'));
+    const outcome = first ? 'busy' : change === 'the connection ends' ? 'disconnected' : 'closed';
+    assert.deepEqual(
+      notices.map((notice) => notice.outcome),
+      [outcome],
+    );
+    assert.equal(children.length, 1, 'a disconnect started a process');
+    assert.deepEqual(codexRemoteRequests(child), ['remoteControl/enable', ...(first ? ['remoteControl/disable'] : [])]);
+    assert.deepEqual(
+      posted.filter((message) => message.type === 'restoreDraft'),
+      [],
+    );
+  },
+);
+
+test('a typed Codex connect never disconnects, and starts a process only when none ran', async () => {
+  const { host, children, notices, type, connect } = await heldCodexSubmissions();
+  const late = type();
+  await connect();
+  await late();
+  await vi.waitFor(() => assert.equal(notices.pop()?.outcome, 'busy'));
+  assert.deepEqual(codexRemoteRequests(children[0]), ['remoteControl/enable']);
+  assert.equal(host.get('a')!.remoteControlHeld(), true);
+  const gone = await heldCodexSubmissions();
+  const release = gone.type();
+  gone.children[0].exit(1);
+  await vi.waitFor(() => assert.equal(gone.host.find('codex', 'a'), null));
+  await release();
+  await vi.waitFor(() => assert.equal(gone.notices.pop()?.outcome, 'closed'));
+  assert.equal(gone.children.length, 1);
+  await gone.type()();
+  await vi.waitFor(() =>
+    assert.equal(gone.children.length, 2, 'a command for a session without a process started none'),
+  );
+});
+
+test('a Codex session cleared or archived during the account check gets no enable', async () => {
+  const { children, rc, signIn, askedAccount } = await codexRemoteHost(['a']);
+  let archived = false;
+  const pending = assert.rejects(
+    rc('a', () => !archived),
+    { message: REMOTE_CONTROL_TARGET_CHANGED },
+  );
+  await askedAccount(children[0]);
+  archived = true;
+  await signIn(children[0]);
+  await pending;
+  assert.deepEqual(codexRemoteRequests(children[0]), []);
+});
+
+test('a Codex clear keeps the connection under the new session, and an unrequested end lets the child retire', async () => {
+  const { host, children, timer, events, rc, status, connect } = await codexRemoteHost(['a']);
+  const later: unknown[][] = [];
+  await connect(children[0], rc('a', undefined, later));
+  const clearing = host.get('a')!.clear();
+  await answerCodexRemote(children[0], 'thread/start', { thread: { id: 'next' } });
+  await clearing;
+  assert.equal(host.get('a')!.remoteControlHeld(), true);
+  assert.ok(events.some(({ event }) => event.kind === 'session' && event.previous === 'a'));
+  status(children[0], 'disabled');
+  assert.deepEqual(later, [[{ outcome: 'ended', reason: '' }, 'next']]);
+  await vi.waitFor(() => {
+    fireActiveTimers(timer);
+    assert.equal(host.get('a'), null, 'the ended connection still held its child');
+  });
+});
+
+test('a fixed read-only Codex session refuses Remote Control without a request', async () => {
+  const policy = { readOnly: true } as LaunchPolicy;
+  const { host, children } = await codexRemoteHost(['a'], policy);
+  assert.deepEqual(await host.remoteControl('a', () => {}), { outcome: 'policy' });
+  assert.deepEqual(codexRemoteRequests(children[0]), []);
+});
+
+test('a phone prompt counts as reader input only while Remote Control holds the child', () => {
+  const calls: unknown[][] = [];
+  const panel = {
+    onReaderDirected: (session: string) => calls.push(['reader', session]),
+    noteRemoteControlReconnecting: (session: string, on: boolean) => calls.push(['mark', session, on]),
+  };
+  const child = (held: boolean) => ({ state: () => ({ sessionId: 's' }), remoteControlHeld: () => held }) as any;
+  routeRemoteControlEvent(panel, child(true), { kind: 'foreignPrompt', turnId: 't' });
+  routeRemoteControlEvent(panel, child(true), { kind: 'remoteControl', state: 'connected', reconnecting: true });
+  routeRemoteControlEvent(panel, child(true), { kind: 'remoteControl', state: 'connected' });
+  routeRemoteControlEvent(panel, child(false), { kind: 'foreignPrompt', turnId: 't' });
+  routeRemoteControlEvent(panel, child(true), { kind: 'foreignTurn', turnId: 't' });
+  routeRemoteControlEvent(panel, null, { kind: 'foreignPrompt', turnId: 't' });
+  assert.deepEqual(calls, [
+    ['reader', 's'],
+    ['mark', 's', true],
+    ['mark', 's', false],
+  ]);
+});
 
 test('a late Remote Control result names the session the child holds after a Claude clear', async () => {
   const fixture = fakeHost(undefined, undefined, { idleDurationMs: 120, timer: new FakeAgentHostTimer() });
