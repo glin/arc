@@ -39,9 +39,11 @@ Agent calls must use `--json` when the command supports it.
 
 Read `docs/design-goals.md` before proposing a feature. State the requirement or reader job the proposal serves. Get author approval before proposing work that serves neither.
 
-New visible controls, dialogs, and panels require authority from the author's request or explicit approval. Serving a design goal alone does not grant that authority. Plans and reviewer suggestions do not supply it. Reviewers must compare each added visible surface with the author's request before approval.
+New visible controls, dialogs, and panels require authority from the author's request or explicit approval. So does removing correct information from view, even when it repeats something nearby. Serving a design goal alone does not grant that authority. Plans, style guides, and reviewer suggestions do not supply it. Reviewers must compare each such addition and removal with the author's request before approval.
 
-When an inference needs an unauthorized visible surface, pause the inference. Ask the author to resolve the conflict. Continue independent authorized work.
+Name each one in the approval question, or in a list that the question points to. A picture or a summary alone does not name it. A general reply, such as "looks good", approves only what was named.
+
+When an inference needs such an addition or removal without that authority, pause the inference. Ask the author to resolve the conflict. Continue independent authorized work.
 
 When a design goal blocks valuable work, state the conflict and its cost. The author decides whether to change the goal. Update `docs/design-goals.md` in the same commit when it changes.
 
