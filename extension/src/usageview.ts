@@ -140,7 +140,7 @@ const WINDOW_WORDS: Record<string, string> = {
   five_hour: '5h',
   seven_day: '7d',
 };
-const SPEND_LABEL = 'credits';
+const SPEND_LABEL = 'Credits';
 const SPEND_SPOKEN = 'the credit cap';
 const CURRENCY_SYMBOLS: Record<string, string> = { USD: '$' };
 

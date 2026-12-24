@@ -164,7 +164,7 @@ test('usage rows retain empty reset columns and identify credit caps', async () 
         {
           ...line,
           key: 'claude:spend',
-          label: 'credits',
+          label: 'Credits',
           resets: 'resets in 28d',
           resetsExact: 'Monday 6:00 PM',
           detail: '$1,875.19 of $2,000.00',

@@ -994,7 +994,7 @@ test('the credit cap reflows inside the opened usage popover', { timeout: 60_000
       const measured = (await page.evaluate(`(() => {
         const pop = document.getElementById('usagepop');
         const lines = [...document.querySelectorAll('.sbline')];
-        const cap = lines.find((line) => line.querySelector('.sblabel')?.textContent === 'credits');
+        const cap = lines.find((line) => line.querySelector('.sblabel')?.textContent === 'Credits');
         const resetLine = lines.find((line) => line.querySelector('.sbreset'));
         const detail = cap?.querySelector('.sbdetail');
         const label = cap?.querySelector('.sblabel');
