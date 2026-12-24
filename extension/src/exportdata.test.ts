@@ -1245,6 +1245,71 @@ test('an export does not charge a response again when an earlier page holds its 
   });
 });
 
+test('an export keeps each prompt around an answered command on the turn whose reply answers it', async () => {
+  const group = (id: string, second: number, queuedAfter = false) => {
+    const command = record('user', second + 1, {
+      uuid: `command-${id}`,
+      promptId: `command-${id}`,
+      message: { role: 'user', content: '<command-name>/cost</command-name>' },
+    });
+    const queued = record('attachment', second + 2, {
+      attachment: {
+        type: 'queued_command',
+        timestamp: at(second + 2),
+        commandMode: 'prompt',
+        origin: { kind: 'human' },
+        prompt: `queued ${id}`,
+      },
+    });
+    const answer = record('system', second + 3, {
+      subtype: 'local_command',
+      parentUuid: `command-${id}`,
+      content: '<local-command-stdout>Total cost</local-command-stdout>',
+    });
+    return [
+      claudeTurn(`lost-${id}`, second)[0],
+      command,
+      ...(queuedAfter ? [answer, queued] : [queued, answer]),
+      claudeTurn(`queued-${id}`, second + 4)[1],
+    ];
+  };
+  const one = ['prompt: prompt one', 'answer: answer one'];
+  const waiting = [one, ['prompt: prompt lost-a'], ['prompt: queued a']];
+  const unanswered = group('a', 10).filter((_entry, index) => index !== 2 && index !== 4);
+  for (const [records, expected] of [
+    [
+      [...group('a', 10), ...group('b', 20), ...claudeTurn('two', 30)],
+      [
+        one,
+        ['prompt: prompt lost-a'],
+        ['prompt: queued a', 'answer: answer queued-a'],
+        ['prompt: prompt lost-b'],
+        ['prompt: queued b', 'answer: answer queued-b'],
+        ['prompt: prompt two', 'answer: answer two'],
+      ],
+    ],
+    // The session ends right after the answer.
+    [group('a', 10).slice(0, 4), waiting],
+    [group('a', 10, true).slice(0, 4), waiting],
+    [unanswered, waiting.slice(0, 2)],
+  ] as const) {
+    const f = fixture([...claudeTurn('one'), ...records]);
+    const writer = await ExportTransaction.create(f.output);
+    try {
+      const captured = await captureSessionExport(f.options, writer);
+      const turns = (await readPages(captured.model, writer))
+        .flatMap((page) => page.turns)
+        .sort((left, right) => left.startedAt - right.startedAt);
+      assert.deepEqual(
+        turns.map((value) => value.blocks.map((block) => `${block.kind}: ${block.text}`)),
+        expected,
+      );
+    } finally {
+      await writer.dispose();
+    }
+  }
+});
+
 test('graph capture closes nested native children, external dispatch, and reader links without counting reader work', async () => {
   const f = fixture();
   const nativeChildren = [f.child('child'), f.child('grandchild', 'child')];
