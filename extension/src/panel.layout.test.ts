@@ -4257,3 +4257,173 @@ test(
     }
   },
 );
+
+test(
+  'a long file list scrolls under its total and its action, and a short popover still reaches both',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await page.setViewportSize({ width: 800, height: 700 });
+      await page.setContent(themed(pageHtml(), 'dark'));
+      const payload = renderPayload() as { cards: Array<Record<string, unknown> & { key: string }> };
+      const turn = payload.cards[LONG_TURN_INDEX];
+      const file = (turn.files as Array<Record<string, unknown>>)[0];
+      const paths = Array.from({ length: 40 }, (_, at) => `c:/repo/file-${at}.ts`);
+      const files = paths.map((path, at) => ({ ...file, path, name: `file-${at}.ts`, label: `File ${at}` }));
+      const agents = subagentRows(await page.evaluate<number>('Date.now()'));
+      Object.assign(
+        agents[0].figures.find((figure) => figure.metric === 'files')!,
+        { paths },
+      );
+      const chips = turn.chips as Array<{ metric?: string; detailList?: { footer?: string[] } }>;
+      chips.find((chip) => chip.metric === 'files')!.detailList!.footer = ['Some line counts are missing.'];
+      turn.files = files;
+      turn.agents = agents;
+      payload.cards = [turn];
+      const post = async () => {
+        await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
+        await page.evaluate(SETTLED);
+      };
+      await post();
+      const card = page.locator('#list .turn').first();
+      if ((await card.locator('.body').getAttribute('hidden')) !== null) {
+        await card.locator('.head').click();
+      }
+      await card.locator('.statchip[data-metric="files"]').click();
+
+      // The line above the action follows whether the popover scrolls.
+      const lined = (expected: boolean) =>
+        page.waitForFunction((shown) => {
+          const pop = document.querySelector('#chippop')!;
+          const line = getComputedStyle(pop.querySelector('.actions')!, '::after').content !== 'none';
+          return line === shown && pop.scrollHeight > pop.clientHeight === shown;
+        }, expected);
+      const scrollTo = async (root: string, top: number) => {
+        await page.locator(root).evaluate((pop, to) => (pop.scrollTop = to), top);
+        await page.evaluate(SETTLED);
+      };
+      const read = (root: string) =>
+        page.evaluate((selector) => {
+          const pop = document.querySelector<HTMLElement>(selector)!;
+          const box = (node: Element | null) => {
+            const rect = node?.getBoundingClientRect();
+            return rect ? { top: rect.top, bottom: rect.bottom } : null;
+          };
+          return {
+            pop: box(pop)!,
+            head: box(pop.querySelector('.chippophead'))!,
+            action: box(pop.querySelector('.actions')),
+            note: box(pop.querySelector('.chippopfoot')),
+            focused: pop.contains(document.activeElement) ? box(document.activeElement) : null,
+            top: pop.scrollTop,
+            end: pop.scrollHeight - pop.clientHeight,
+            page: document.scrollingElement!.scrollTop,
+          };
+        }, root);
+      await lined(true);
+      const first = await read('#chippop');
+      await scrollTo('#chippop', 300);
+      const middle = await read('#chippop');
+      assert.equal(middle.top, 300, 'the popover is not the scroller');
+      assert.deepEqual([middle.head, middle.action], [first.head, first.action], 'a pinned part moved with the rows');
+      assert.ok(middle.note!.top >= middle.pop.bottom, 'the note takes room from the files');
+
+      // The keys scroll the files from the action, and the page behind stays still.
+      await page.locator('#chippop .actions button').evaluate((button) => button.focus({ preventScroll: true }));
+      await page.keyboard.press('PageDown');
+      await page.waitForFunction(() => document.querySelector('#chippop')!.scrollTop > 300);
+      assert.equal((await read('#chippop')).page, middle.page, 'the page behind scrolled');
+
+      // The end keeps the total and the line, and shows the note below the action.
+      await scrollTo('#chippop', 1e6);
+      await lined(true);
+      const end = await read('#chippop');
+      assert.deepEqual(end.head, first.head);
+      assert.ok(end.note!.top >= end.action!.bottom && end.note!.bottom <= end.pop.bottom, 'the note is hidden');
+
+      // A live update keeps the reader's place, also at the end.
+      turn.files = files.map((row, at) => (at ? row : { ...row, label: 'Renamed file' }));
+      await post();
+      await page.locator('#chippop [aria-label="Renamed file"]').waitFor({ state: 'attached' });
+      await page.evaluate(SETTLED);
+      assert.equal((await read('#chippop')).top, end.top, 'a live update moved the list');
+
+      // A focused row is clear of both pinned parts.
+      for (const [at, key] of [
+        [39, 'Shift+Tab'],
+        [0, 'Tab'],
+      ] as const) {
+        await page.locator('#chippop .row').nth(at).focus();
+        for (let step = 0; step < 24; step++) {
+          const shown = await read('#chippop');
+          assert.ok(
+            shown.focused!.top >= shown.head.bottom && shown.focused!.bottom <= shown.action!.top,
+            `the focused row is covered ${step} rows from row ${at}`,
+          );
+          await page.keyboard.press(key);
+        }
+      }
+
+      // A window too short for the pinned parts scrolls them with the rows. Tab reaches the last file and the action.
+      const short = 170;
+      await page.setViewportSize({ width: 800, height: short });
+      await page.waitForFunction(() => document.querySelector('#chippop')!.clientHeight < 130);
+      // The popover keeps its place until an update places it again.
+      turn.files = files;
+      await post();
+      await page.locator('#chippop .row').nth(38).focus();
+      for (const control of ['File 39', 'Open the changes']) {
+        await page.keyboard.press('Tab');
+        const shown = await read('#chippop');
+        assert.equal(
+          await page.evaluate(
+            () => document.activeElement!.getAttribute('aria-label') ?? document.activeElement!.textContent,
+          ),
+          control,
+        );
+        assert.ok(
+          shown.focused!.top >= Math.max(0, shown.pop.top) &&
+            shown.focused!.bottom <= Math.min(short, shown.pop.bottom),
+          `${control} is out of view in a short window`,
+        );
+      }
+      await scrollTo('#chippop', 300);
+      const unpinned = await read('#chippop');
+      assert.ok(unpinned.head.bottom < unpinned.pop.top, 'the total covers the rows of a short window');
+
+      // A list that fits has no line, also after a shorter window made it scroll.
+      await page.setViewportSize({ width: 800, height: 900 });
+      turn.files = files.slice(0, 12);
+      await post();
+      await lined(false);
+      const tall = Math.ceil((await page.locator('#chippop').evaluate((pop) => pop.scrollHeight + 2)) / 0.7) + 2;
+      for (const [height, scrolls] of [
+        [tall, false],
+        [tall - 60, true],
+        [tall, false],
+      ] as const) {
+        await page.setViewportSize({ width: 800, height });
+        await lined(scrolls);
+      }
+
+      // A subagent's list has no action. Its total stays while its rows scroll.
+      turn.files = files;
+      await post();
+      await card.locator('.statchip[data-metric="agents"]').click();
+      await page.locator('#chippop .agentrow .railstatchip[data-metric="files"]').first().dispatchEvent('click');
+      await page.locator('#chippopnested .row').first().waitFor();
+      const child = await read('#chippopnested');
+      assert.deepEqual([child.end > 300, child.action], [true, null]);
+      await scrollTo('#chippopnested', 300);
+      assert.deepEqual((await read('#chippopnested')).head, child.head);
+    } finally {
+      await browser.close();
+    }
+  },
+);

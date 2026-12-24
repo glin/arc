@@ -856,6 +856,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     pop.classList.toggle('chippop-economics', listValue?.layout === 'economics');
     // Record rows accept pointer input even when the popover is unpinned.
     pop.classList.toggle('chippop-rows', !!listValue?.rows);
+    pop.classList.toggle('chippop-files', listValue?.rows?.kind === 'files');
     pop.classList.toggle('chippop-agents', listValue?.layout === 'agents' || listValue?.layout === 'dispatched');
     pop.classList.toggle('chippop-commits', listValue?.layout === 'commits');
     drawnPrint = value.print;
@@ -1018,9 +1019,12 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       '.chippopnotes summary',
       '.costmore summary',
     ].find((selector) => pop.querySelector(selector) === document.activeElement);
+    // Removing a focused row or action resets the scroll position, so a file list takes its own back.
+    const scrolled = drawnPrint === null ? 0 : pop.scrollTop;
     redrawing = true;
     try {
       drawInto(value, withActions);
+      if (scrolled && pop.classList.contains('chippop-files')) pop.scrollTop = scrolled;
       if (focused) {
         const target =
           pop.querySelector<HTMLElement>(focused) ?? pop.querySelector<HTMLElement>('.context-bound button') ?? pop;
@@ -1044,6 +1048,15 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   // popover keeps. A nested popover and the composer's next-turn detail keep their own bounds.
   const costFigure = (node: HTMLElement) =>
     !options.nested && node.dataset.metric === 'cost' && !node.closest('.cnextturn');
+  // The stylesheet pins a file list's total and action, and keeps a focused row clear of both by these heights.
+  const measurePinned = () => {
+    if (!pop.classList.contains('chippop-files')) return;
+    // Read both heights before writing either, so one layout serves both.
+    const total = pop.querySelector<HTMLElement>('.chippophead')?.offsetHeight ?? 0;
+    const action = pop.querySelector<HTMLElement>('.actions')?.offsetHeight ?? 0;
+    pop.style.setProperty('--total-height', `${total}px`);
+    pop.style.setProperty('--action-height', `${action}px`);
+  };
   const place = (node: HTMLElement) => {
     const bottom = view.innerHeight - FLOAT_EDGE;
     if (costFigure(node)) {
@@ -1053,6 +1066,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     } else if (!node.closest('.cnextturn')) {
       pop.style.removeProperty('max-height');
     }
+    measurePinned();
     options.placeFloat(pop, node, bottom);
   };
   const show = (node: HTMLElement, requested?: ResolvedDetailValue) => {
@@ -1365,8 +1379,11 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     true,
   );
   // A resize changes the room beside the cost figure, so an open cost popover takes its cap again.
+  // It can also wrap the total or the action of a file list.
   const onResize = () => {
-    if (anchor && !pop.hidden && costFigure(anchor)) place(anchor);
+    if (!anchor || pop.hidden) return;
+    if (costFigure(anchor)) place(anchor);
+    else measurePinned();
   };
   if (options.events.window) options.events.window('resize', onResize);
   else view.addEventListener('resize', onResize);

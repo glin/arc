@@ -4676,6 +4676,78 @@ summary:hover code:not(a code) {
 .chippoprows .actions {
   margin-top: 0.6em;
 }
+/* A file list keeps its total at the top and its action at the bottom while the popover scrolls.
+   The popover stays the only scroller, so every key and the wheel move the files from either part.
+   Pinning adds no height, so it never decides whether the popover scrolls.
+
+   `stat-detail.ts` writes the heights of the two parts, which wrap in a narrow panel. `--pin` is
+   zero while the popover's height limit has room for both parts and two rows. With less room it is
+   a large negative length, which puts both sticky offsets out of reach. Each clearance is the
+   popover's padding and the action's gap plus 1px, because the browser rounds scroll positions. */
+.chippop.chippop-files {
+  container-type: scroll-state;
+  --pinned-top: calc(var(--total-height, 0px) + 11px);
+  --pinned-bottom: 0px;
+  --pin: min(0px, (min(70vh, 520px) - var(--pinned-top) - var(--pinned-bottom) - 2.7em - 16px) * 100000);
+  --action-clearance: max(0px, var(--pinned-bottom) + var(--pin));
+  scroll-padding-block: max(0px, var(--pinned-top) + var(--pin)) var(--action-clearance);
+}
+.chippop.chippop-files:has(> .chippoprows > .actions) {
+  --pinned-bottom: calc(var(--action-height, 0px) + 19px);
+}
+/* These rules apply only while the popover has something to scroll, so a list that fits draws as any
+   other popover does. A browser without scroll-state queries scrolls both parts with the rows. */
+@container scroll-state(scrollable: y) {
+  .chippop-files > .chippophead,
+  .chippop-files > .chippoprows > .actions {
+    position: sticky;
+    z-index: 1;
+  }
+  .chippop-files > .chippophead {
+    top: var(--pin);
+  }
+  .chippop-files > .chippoprows > .actions {
+    bottom: var(--pin);
+  }
+  /* The ground reaches over the popover's padding and the gap above the action, so no row shows or
+     takes a press beside a pinned part. A shadow takes each ground one pixel further out, because a
+     fractional display scale can leave a line of row text at the popover's edge. */
+  .chippop-files > .chippophead::before,
+  .chippop-files > .chippoprows > .actions::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: -10px -12px 0;
+    --ground: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+    background: var(--ground);
+    box-shadow: 0 -1px var(--ground);
+  }
+  .chippop-files > .chippoprows > .actions::before {
+    inset: calc(-1 * min(8px, 0.6em)) -12px -10px;
+    box-shadow: 0 1px var(--ground);
+  }
+  /* The line parts the action from the rows as a footer's border does, inside the gap above it. */
+  .chippop-files > .chippoprows > .actions::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * min(8px, 0.6em)) 0 auto;
+    border-top: 1px solid var(--edge);
+  }
+  /* The pinned action sits inside the bottom scroll padding. Focus measures it from above that
+     padding, so focus on an action in view scrolls nothing. */
+  .chippop-files > .chippoprows > .actions > button {
+    scroll-margin-block: var(--action-clearance) calc(-1 * var(--action-clearance));
+  }
+  /* A focus ring outside the last row would run under the line. */
+  .chippop-files > .chippoprows > .row:focus-visible {
+    outline-offset: -1px;
+  }
+  /* The notes after the action come into view at the end of the scroll, over the action's ground. */
+  .chippop-files > .chippoprows ~ * {
+    position: relative;
+    z-index: 1;
+  }
+}
 .chips .detail-pinned,
 .sessionstats .detail-pinned,
 .agentfacts .detail-pinned {

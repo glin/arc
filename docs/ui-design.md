@@ -90,6 +90,8 @@ A figure with detail is not a button. Its hover opens its detail.
 
 Dismiss a transient popover when the reader presses Escape, presses outside it, or presses its expanded trigger. Also dismiss it when focus moves outside the popover and trigger. Escape and trigger dismissal return focus to the visible trigger. If no trigger is visible, focus an existing surrounding control. An outside press or a change of focus leaves focus where the reader moved it.
 
+A file list popover scrolls as a whole. While it scrolls, its total stays at the top, its action stays at the bottom and a line parts the action from the rows. A subagent's list and an exported session's list have no action. A note about missing line counts scrolls after the rows. When the popover's height limit leaves less than about two rows between the total and the action, both scroll with the rows. In a browser without scroll-state container queries, which an exported page can open in, the total and the action also scroll with the rows.
+
 Tab and Shift+Tab let focus leave at either end. Ignore a null focus destination when the window loses focus. Moving focus, selecting, or updating content within the popover keeps it open.
 
 Focus the selected available control on opening. Otherwise, focus another usable control or the named dialog with `tabindex="-1"`. Preserve the focused element through updates. If an update removes it, focus a remaining control or the dialog. Move focus only while the popover still owns it.
