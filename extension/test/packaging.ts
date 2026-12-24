@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from './source-parser.mjs';
 import { tempDir } from '../src/temproot.ts';
 
 export const extensionRoot = path.join(__dirname, '..');
@@ -66,7 +66,7 @@ export function embeddedHostIdentity(file: string): Record<string, unknown> {
   const bundle = fs.readFileSync(file, 'utf8');
   // Read the literal consumed by the shipping provider, independently of the sidecar.
   for (const match of bundle.matchAll(/JSON\.parse\(((?:"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*'))\)/g)) {
-    const source = ts.createSourceFile('identity.js', `const identity = ${match[1]};`, ts.ScriptTarget.Latest);
+    const source = ts.createSourceFile('identity.js', `const identity = ${match[1]};`);
     const declaration = (source.statements[0] as ts.VariableStatement).declarationList.declarations[0];
     if (!declaration.initializer || !ts.isStringLiteral(declaration.initializer)) continue;
     const literal = declaration.initializer.text;

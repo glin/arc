@@ -1,4 +1,4 @@
-import ts from 'typescript';
+import * as ts from './source-parser.mjs';
 
 const TIMER_TEXT = /setTimeout|waitForTimeout/;
 const SCANNED_TEXT = /setTimeout|waitForTimeout|timers\/promises/;
@@ -18,7 +18,7 @@ function promiseTimerBindings(file: ts.SourceFile): PromiseTimerBinding {
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const specifier = statement.moduleSpecifier;
-    if (!ts.isStringLiteralLike(specifier) || !/^(node:)?timers\/promises$/.test(specifier.text)) continue;
+    if (!ts.isStringLiteralLikeNode(specifier) || !/^(node:)?timers\/promises$/.test(specifier.text)) continue;
     const bindings = statement.importClause?.namedBindings;
     if (!bindings) continue;
     if (ts.isNamespaceImport(bindings)) {
@@ -39,7 +39,7 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
     ts.isAsExpression(current) ||
     ts.isSatisfiesExpression(current) ||
     ts.isNonNullExpression(current) ||
-    ts.isTypeAssertionExpression(current)
+    ts.isTypeAssertion(current)
   ) {
     current = current.expression;
   }
@@ -142,7 +142,7 @@ function collectWaitCalls(node: ts.Node, bindings: PromiseTimerBinding, out: ts.
     out.push(node);
     return;
   }
-  ts.forEachChild(node, (child) => collectWaitCalls(child, bindings, out));
+  node.forEachChild((child) => collectWaitCalls(child, bindings, out));
 }
 
 function soleBodyExpression(
@@ -157,10 +157,7 @@ function soleBodyExpression(
 }
 
 function hasExportModifier(node: ts.Node): boolean {
-  return (
-    ts.canHaveModifiers(node) &&
-    !!ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-  );
+  return !!node.getModifiers()?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
 }
 
 interface WaitHelper {
@@ -199,7 +196,7 @@ function findWaitHelpers(file: ts.SourceFile, bindings: PromiseTimerBinding): Wa
     } else if (ts.isFunctionDeclaration(node) && node.name) {
       consider(node.name.text, node, hasExportModifier(node));
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(file);
   return { helpers, templates };
@@ -210,12 +207,12 @@ function isDeclaredName(node: ts.Identifier): boolean {
   return (
     (ts.isVariableDeclaration(parent) ||
       ts.isFunctionDeclaration(parent) ||
-      ts.isParameter(parent) ||
+      ts.isParameterDeclaration(parent) ||
       ts.isBindingElement(parent) ||
       ts.isPropertyAssignment(parent) ||
       ts.isPropertyAccessExpression(parent) ||
       ts.isPropertyDeclaration(parent) ||
-      ts.isPropertySignature(parent) ||
+      ts.isPropertySignatureDeclaration(parent) ||
       ts.isMethodDeclaration(parent)) &&
     parent.name === node
   );
@@ -230,7 +227,7 @@ function templateText(node: ts.TemplateExpression): string {
 /** Counts fixed waits in TypeScript, JavaScript, and embedded page-code strings. */
 export function countFixedWaits(source: string, fileName = 'inline.ts'): number {
   if (!SCANNED_TEXT.test(source)) return 0;
-  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKindFor(fileName));
+  const file = ts.createSourceFile(fileName, source, scriptKindFor(fileName));
   const bindings = promiseTimerBindings(file);
   const { helpers, templates } = findWaitHelpers(file, bindings);
   const helperNames = new Set(helpers.map((helper) => helper.name));
@@ -254,7 +251,7 @@ export function countFixedWaits(source: string, fileName = 'inline.ts'): number 
       const text = templateText(node);
       if (TIMER_TEXT.test(text)) count += countFixedWaits(text);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(file);
   for (const helper of helpers) {

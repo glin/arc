@@ -153,7 +153,7 @@ import {
   STORE_LOCK,
   type CompressedAdoptionInput,
 } from './compressedstore.ts';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { agentSpendIsOpen, heaviestModel, OPEN_SPEND_BAND_MS, spendFileVersion, spendTokens } from './agentspend';
 import {
   CodexMetaCache,
@@ -1153,8 +1153,6 @@ test('isolated startup propagates cleanup refusal without retrying', () => {
   const source = ts.createSourceFile(
     'measure.ts',
     fs.readFileSync(path.join(__dirname, '../scripts/panel-startup-measure/measure.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
   );
   const functions = ['removeTree'].map((name) =>
     source.statements
@@ -1195,14 +1193,10 @@ test('isolated startup admits lowercase Windows retained paths while preserving 
   const runner = ts.createSourceFile(
     'measure.ts',
     fs.readFileSync(path.join(__dirname, '../scripts/panel-startup-measure/measure.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
   );
   const transcript = ts.createSourceFile(
     'transcript.ts',
     fs.readFileSync(path.join(__dirname, 'transcript.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
   );
   const extract = (source: ts.SourceFile, name: string) =>
     transformSync(
@@ -1279,7 +1273,7 @@ test('isolated startup observes accepted browser content without replacing start
 
 test('isolated startup pins source provenance before a moving reference builds', async () => {
   const text = fs.readFileSync(path.join(__dirname, '../scripts/panel-startup-measure/measure.ts'), 'utf8');
-  const file = ts.createSourceFile('measure.ts', text, ts.ScriptTarget.Latest, true);
+  const file = ts.createSourceFile('measure.ts', text);
   const main = file.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(statement) && statement.name?.text === 'main',
@@ -4609,12 +4603,7 @@ test('the host map reader gives the entry count of each named map and list', () 
     'an absent catalog gave entries',
   );
   // The constructor of the panel provider registers the reader with its counters.
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -4629,7 +4618,7 @@ test('the host map reader gives the entry count of each named map and list', () 
       node.expression.expression.getText(file) === 'this.performanceCounters'
     )
       registered.push(node.arguments.map((argument) => argument.getText(file)).join(', '));
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   if (built) visit(built);
   assert.deepEqual(registered, ['() => this.hostMapSizes()'], 'the panel provider registers no host map reader');
@@ -4651,12 +4640,7 @@ test('the settled readings read the rows of the session list and the newest work
   });
   assert.deepEqual(provider.startupSettledSource(), { sessions: 3, worker: memory });
   // The constructor of the panel provider registers the reader with its counters. The registered reader runs on this provider.
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -4672,12 +4656,12 @@ test('the settled readings read the rows of the session list and the newest work
       node.arguments.length === 1
     )
       registered.push(node.arguments[0].getText(file));
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   if (built) visit(built);
   assert.equal(registered.length, 1, 'the panel provider registers no settled reader with its counters');
   const reader = new Function(
-    `return ${ts.transpile(`(${registered[0]})`, { target: ts.ScriptTarget.ES2022 }).replace(/;\s*$/, '')};`,
+    `return ${ts.transpileModule(`(${registered[0]})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.replace(/;\s*$/, '')};`,
   ).call(provider) as () => unknown;
   assert.deepEqual(reader(), { sessions: 3, worker: memory }, 'the registered reader reads other values');
 });
@@ -6488,12 +6472,7 @@ const OPTIONAL_PANEL_PROVIDER_STUBS = `
 `;
 
 function panelProviderMemberNames(): Set<string> {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -6642,12 +6621,7 @@ function withCompanionMethods(names: Iterable<string>): string[] {
 }
 
 function harness(pendingRefresh = false, registerRefreshHandler = true, extraMethods: string[] = []): any {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -6713,7 +6687,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
   );
   const carried = withCompanionMethods(methods);
   const body = owner.members
-    .filter((member) => member.name && carried.includes(member.name.getText(file)))
+    .filter((member) => carried.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''))
     .map((member) => member.getText(file))
     .join('\n');
   const compiled = transformSync(
@@ -6894,12 +6868,7 @@ function completeDiscoveryHarness(
     orderTimelineEntries: cardConsumers.orderTimelineEntries,
     ...scope,
   };
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -7136,7 +7105,7 @@ function completeDiscoveryHarness(
   names.push(...withCompanionMethods(names).slice(names.length));
   if (names.includes('invalidateProjectSpendSnapshot')) names.push('scheduleProjectSpendBuild');
   const body = owner.members
-    .filter((member) => member.name && names.includes(member.name.getText(file)))
+    .filter((member) => names.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''))
     .map((member) => member.getText(file))
     .join('\n')
     .replaceAll('} catch {', SCOPE_MISS_CATCH);
@@ -7484,18 +7453,15 @@ function completeDiscoveryHarness(
 function railEnrichmentHarness(
   run: (request: ProgressiveRequest, generation: number, signal: AbortSignal) => Promise<ProgressiveResult | null>,
 ): any {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
   );
   assert.ok(owner);
-  const method = owner.members.find((member) => member.name?.getText(file) === 'prepareRailEnrichment');
+  const method = owner.members.find(
+    (member) => ts.getNameOfDeclaration(member)?.getText(file) === 'prepareRailEnrichment',
+  );
   assert.ok(method);
   const compiled = transformSync(
     `
@@ -7514,9 +7480,9 @@ function railEnrichmentHarness(
       revisionOf(session) { return { size: session.size, mtimeMs: session.mtimeMs, dev: 1, ino: 2 }; }
       observeStoredName(_session, entry) { return entry; }
       observeStoredEntry() {}
-      ${owner.members.find((member) => member.name?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
-      ${owner.members.find((member) => member.name?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
-      ${owner.members.find((member) => member.name?.getText(file) === 'noteSessionRead')?.getText(file) ?? ''}
+      ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
+      ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
+      ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'noteSessionRead')?.getText(file) ?? ''}
       ${method.getText(file)}
     }`,
     { loader: 'ts', format: 'cjs' },
@@ -7569,12 +7535,7 @@ function railEnrichmentHarness(
 // A supplied cache file also enables constructor restore statements and display checkpoint methods.
 // The statements of the provider constructor that read the derived cache file and restore what it holds.
 function derivedCacheRestoreSource(): string {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -7599,22 +7560,17 @@ function metadataHarness(
   sessionNames?: SessionNames,
   derivedCacheFile?: string,
 ): any {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
   );
   assert.ok(owner);
-  const method = owner.members.find((member) => member.name?.getText(file) === 'prepareMetadata');
+  const method = owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'prepareMetadata');
   assert.ok(method);
   const naming = ['observeStoredName', 'observeStoredEntry'];
   naming.push('titleEntryOf', 'compressedTitleOf', 'compressedCarriedNameOf');
-  const real = owner.members.filter((member) => member.name && naming.includes(member.name.getText(file)));
+  const real = owner.members.filter((member) => naming.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''));
   assert.equal(real.length, naming.length, 'panelhost.ts no longer reports a stored metadata entry to the name owner');
   const names = sessionNames
     ? real.map((member) => member.getText(file)).join('\n')
@@ -7636,7 +7592,9 @@ function metadataHarness(
       'spendSourcesFile',
       'writeSettledSpendSources',
     ];
-    const members = owner.members.filter((member) => member.name && drawn.includes(member.name.getText(file)));
+    const members = owner.members.filter((member) =>
+      drawn.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''),
+    );
     assert.equal(members.length, drawn.length, 'panelhost.ts no longer names sessions through these methods');
     drawing = members.map((member) => member.getText(file)).join('\n');
   }
@@ -7661,8 +7619,8 @@ function metadataHarness(
       }
       revisionOf(session) { return this.revision ?? { size: session.size, mtimeMs: session.mtimeMs, dev: 1, ino: 2 }; }
       ${names}
-      ${owner.members.find((member) => member.name?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
-      ${owner.members.find((member) => member.name?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
+      ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
+      ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
       ${drawing}
       ${method.getText(file)}
     }`,
@@ -7703,12 +7661,7 @@ function selectedWindowHarness(
   run: (request: ProgressiveRequest, generation: number, signal: AbortSignal) => Promise<ProgressiveResult | null>,
   extra: string[] = [],
 ): any {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -7773,7 +7726,7 @@ function selectedWindowHarness(
     ...withCompanionMethods(extra),
   ]);
   const body = owner.members
-    .filter((member) => member.name && names.has(member.name.getText(file)))
+    .filter((member) => names.has(ts.getNameOfDeclaration(member)?.getText(file) ?? ''))
     .map((member) => member.getText(file))
     .join('\n')
     .replace('} catch (error) {', '} catch (error) { this.lastError = error;')
@@ -21507,7 +21460,7 @@ function pollWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
 // The statement that ends the child event handler in `extension.ts`, which turns every remaining event into a refresh.
 function childEventRefresh(): (panel: unknown, host: unknown, key: string, event: unknown) => void {
   const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const file = ts.createSourceFile('extension.ts', source, ts.ScriptTarget.Latest, true);
+  const file = ts.createSourceFile('extension.ts', source);
   let refresh: string | undefined;
   const visit = (node: ts.Node) => {
     if (ts.isBlock(node)) {
@@ -21517,7 +21470,7 @@ function childEventRefresh(): (panel: unknown, host: unknown, key: string, event
       );
       if (at >= 0) refresh = node.statements[at + 1]?.getText(file);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   assert.ok(refresh, 'extension.ts no longer ends the child event handler after the session state report');
@@ -24580,12 +24533,7 @@ test('every refresh caller names its reason', () => {
     ['panelhost.ts', 'this'],
     ['extension.ts', 'panel'],
   ]) {
-    const file = ts.createSourceFile(
-      name,
-      fs.readFileSync(path.join(__dirname, name), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
+    const file = ts.createSourceFile(name, fs.readFileSync(path.join(__dirname, name), 'utf8'));
     const visit = (node: ts.Node, method: string | undefined): void => {
       const owner = ts.isMethodDeclaration(node) ? node.name.getText(file) : method;
       if (
@@ -24596,7 +24544,7 @@ test('every refresh caller names its reason', () => {
       ) {
         bare.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`);
       }
-      ts.forEachChild(node, (child) => visit(child, owner));
+      node.forEachChild((child) => visit(child, owner));
     };
     visit(file, undefined);
   }
@@ -42636,12 +42584,7 @@ function activationCacheFiles(root: string): {
   previousDerivedCacheFile?: string;
   legacyDerivedCacheFile?: string;
 } {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -42651,7 +42594,7 @@ function activationCacheFiles(root: string): {
   let created: ts.NewExpression | undefined;
   const visit = (node: ts.Node): void => {
     if (ts.isNewExpression(node) && node.expression.getText(file) === 'PanelProvider') created = node;
-    else ts.forEachChild(node, visit);
+    else node.forEachChild(visit);
   };
   visit(file);
   assert.ok(created?.arguments, 'panelhost.ts no longer creates the panel');
@@ -42673,12 +42616,7 @@ function derivedCacheMigrationHarness(
   files: ReturnType<typeof activationCacheFiles>,
   overrides: Record<string, unknown> = {},
 ): any {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === 'PanelProvider',
@@ -42705,7 +42643,7 @@ function derivedCacheMigrationHarness(
     'spendSourcesFile',
     'writeSettledSpendSources',
   ].map((name) => {
-    const member = owner.members.find((candidate) => candidate.name?.getText(file) === name);
+    const member = owner.members.find((candidate) => ts.getNameOfDeclaration(candidate)?.getText(file) === name);
     assert.ok(member, `panelhost.ts no longer declares ${name}`);
     return member.getText(file);
   });
@@ -45517,12 +45455,7 @@ test('a queued skill that the session withdraws refuses at delivery', async () =
 
 // Exercise the production host drain with a native receipt writer and no visible target selection.
 function agentMessageHost(agent: 'claude' | 'codex') {
-  const file = ts.createSourceFile(
-    'panelhost.ts',
-    fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('panelhost.ts', fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8'));
   const owner = file.statements.find(
     (one): one is ts.ClassDeclaration => ts.isClassDeclaration(one) && one.name?.text === 'PanelProvider',
   )!;
@@ -45570,7 +45503,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'moveRemoteControl',
   ];
   const body = owner.members
-    .filter((one) => one.name && names.includes(one.name.getText(file)))
+    .filter((one) => names.includes(ts.getNameOfDeclaration(one)?.getText(file) ?? ''))
     .map((one) => one.getText(file))
     .join('\n');
   const scope = {
@@ -47170,16 +47103,11 @@ test('idle agent messages wait for production panel staging and control facts un
 
 // Evaluates the callbacks that `extension.ts` assigns to these option names, with the given variables in scope.
 function extensionCallbacks(names: readonly string[], scope: Record<string, unknown>) {
-  const file = ts.createSourceFile(
-    'extension.ts',
-    fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('extension.ts', fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'));
   const found: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isPropertyAssignment(node) && names.includes(node.name.getText(file))) found.push(node.getText(file));
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   assert.equal(found.length, names.length);
@@ -47525,12 +47453,7 @@ function hostedChildEvent(
   busy = false,
   { turnId = 7, compaction }: { turnId?: number; compaction?: CompactHost<CompactChild> } = {},
 ) {
-  const file = ts.createSourceFile(
-    'extension.ts',
-    fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('extension.ts', fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'));
   const visit = (node: ts.Node): ts.IfStatement | undefined => {
     if (
       ts.isIfStatement(node) &&
@@ -47538,7 +47461,7 @@ function hostedChildEvent(
       node.getText(file).includes('panel.flushQueue(')
     )
       return node;
-    return ts.forEachChild(node, visit);
+    return node.forEachChild(visit);
   };
   const branch = visit(file);
   assert.ok(branch);

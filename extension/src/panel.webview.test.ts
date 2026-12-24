@@ -3728,7 +3728,7 @@ import { turnMenuContext } from './view/card-menu.ts';
 import * as path from 'node:path';
 import * as esbuild from 'esbuild';
 import { claudeCommandIsSkill, sameSkillList, withDirectorySkills } from './domain/claude-skills.ts';
-import * as ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { mergePromptAssets } from './promptassets.ts';
 import {
   TURN_MENU_SECTIONS,
@@ -11121,7 +11121,7 @@ test('a pin write finishing after a project switch stays durable in its captured
 
 test('activation loads the stored working-directory skill list and sends it to the panel', () => {
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const file = ts.createSourceFile('extension.ts', extensionSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = ts.createSourceFile('extension.ts', extensionSource, ts.ScriptKind.TS);
   const activation = file.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(statement) && statement.name?.text === 'activate',
@@ -11132,7 +11132,7 @@ test('activation loads the stored working-directory skill list and sends it to t
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       declarations.set(node.name.text, node);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(activation.body);
   const readsStoredSkills = (expression: ts.Expression): boolean => {
@@ -11183,7 +11183,7 @@ test('activation loads the stored working-directory skill list and sends it to t
         addDependencies(declaration.initializer);
       }
     }
-    ts.forEachChild(expression, (child) => addDependencies(child as ts.Expression));
+    expression.forEachChild((child) => addDependencies(child as ts.Expression));
   };
   addDependencies(publication.arguments[0]);
   const statements = activation.body.statements.filter(
@@ -11193,9 +11193,8 @@ test('activation loads the stored working-directory skill list and sends it to t
         (declaration) => ts.isIdentifier(declaration.name) && needed.has(declaration.name.text),
       ),
   );
-  const printer = ts.createPrinter();
-  const source = statements.map((statement) => printer.printNode(ts.EmitHint.Unspecified, statement, file)).join('\n');
-  const call = printer.printNode(ts.EmitHint.Unspecified, publication.parent, file);
+  const source = statements.map((statement) => ts.printNode(statement)).join('\n');
+  const call = ts.printNode(publication.parent);
   const compiled = esbuild.transformSync(`export function publish(context, panel, SKILLS_KEY) { ${source}\n${call} }`, {
     loader: 'ts',
     format: 'cjs',
@@ -13559,15 +13558,9 @@ test('the panel reads no name the table does not hold', () => {
 // Count imperative native-control construction in the selected browser modules.
 test('vanilla-owned interactive construction stays below the migration ceiling', () => {
   const sources = [
-    ts.createSourceFile('panel.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS),
-    ts.createSourceFile('composer.ts', browserComposerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS),
-    ts.createSourceFile(
-      'composer-presentation.ts',
-      browserComposerPresentationSource,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    ),
+    ts.createSourceFile('panel.ts', script, ts.ScriptKind.TS),
+    ts.createSourceFile('composer.ts', browserComposerSource, ts.ScriptKind.TS),
+    ts.createSourceFile('composer-presentation.ts', browserComposerPresentationSource, ts.ScriptKind.TS),
   ];
   const nativeTags = new Set(['button', 'input', 'select', 'textarea']);
   const createsNativeControl = (node: ts.Expression): boolean => {
@@ -13595,7 +13588,7 @@ test('vanilla-owned interactive construction stays below the migration ceiling',
         controls++;
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   for (const source of sources) {
     visit(source);
@@ -25181,7 +25174,7 @@ function methodBody(marker: string): string {
       ts.isBlock(node) &&
       node.parent !== undefined &&
       ts.isClassElement(node.parent) &&
-      ts.isClassLike(node.parent.parent) &&
+      ts.isClassLikeDeclaration(node.parent.parent) &&
       node.parent.getFullStart() <= at &&
       at < node.parent.end,
   );
@@ -37453,12 +37446,7 @@ test('webview and domain code treat Control and Command as one key in the shared
   const operands = (node: ts.Expression): ts.Expression[] =>
     isOr(node) ? [...operands(node.left), ...operands(node.right)] : [node];
   for (const file of scanned) {
-    const source = ts.createSourceFile(
-      file,
-      fs.readFileSync(path.join(__dirname, file), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
+    const source = ts.createSourceFile(file, fs.readFileSync(path.join(__dirname, file), 'utf8'));
     const visit = (node: ts.Node) => {
       if (isOr(node) && !isOr(node.parent)) {
         const read = new Set(operands(node).map((one) => (ts.isPropertyAccessExpression(one) ? one.name.text : '')));
@@ -37467,7 +37455,7 @@ test('webview and domain code treat Control and Command as one key in the shared
           offenders.push(`${file}: ${node.getText()}`);
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(source);
   }

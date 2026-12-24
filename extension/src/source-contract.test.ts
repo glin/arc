@@ -13,6 +13,7 @@ import {
   sourceMatch,
   statementFrom,
 } from '../test/source-contract.ts';
+import { ModuleKind, transpileModule } from '../test/source-parser.mjs';
 
 const WRAPPED_CALL = [
   'stop(',
@@ -40,6 +41,10 @@ test('a forbidden call fails a negative guard in any layout', () => {
       'busyInSession(host.states(), agent, sessionId)',
       /busyInSession\(host\.states\(\), agent, sessionId\)/,
     ),
+  );
+  assert.throws(
+    () => sourceDoesNotMatch(`\uFEFF${WRAPPED_CALL}`, /busyInSession\(host\.states\(\), agent, sessionId\)/),
+    /once its layout is set aside/,
   );
   sourceDoesNotMatch(WRAPPED_CALL, /busyInSession\(host\.states\(\), agent\)/);
 });
@@ -194,4 +199,17 @@ test('a match that starts at a moved comma or next to an inserted space reports 
   assert.equal(layoutIndexOf(split, 'const value = 1;', 1), split.indexOf('const'));
   assert.equal(layoutIndexOf(split, 'value = 1;'), split.indexOf('value'));
   assert.equal(layoutIndexOf(split, 'export const', 1), -1);
+});
+
+test('transpiled source keeps only the strict directive that the source holds', () => {
+  const output = (source: string) => transpileModule(source).outputText;
+  assert.equal(output('(x: number) => x'), '(x) => x;\n');
+  assert.equal(output('#!/usr/bin/env node\nlet a: number;'), '#!/usr/bin/env node\nlet a;\n');
+  assert.equal(output('// Note.\n"use strict";\nlet a: number;'), '// Note.\n"use strict";\nlet a;\n');
+  assert.equal(
+    transpileModule('export const a = 1;', { compilerOptions: { module: ModuleKind.CommonJS } }).outputText.split(
+      '\n',
+    )[0],
+    '"use strict";',
+  );
 });

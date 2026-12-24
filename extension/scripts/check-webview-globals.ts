@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 
 export interface BrowserGlobalViolation {
   file: string;
@@ -38,7 +38,7 @@ function importIsTypeOnly(node: ts.ImportDeclaration): boolean {
   if (!clause) {
     return false;
   }
-  if (clause.isTypeOnly) {
+  if (ts.isTypeOnlyImportDeclaration(clause)) {
     return true;
   }
   if (!clause.namedBindings || ts.isNamespaceImport(clause.namedBindings)) {
@@ -62,7 +62,7 @@ function exportIsTypeOnly(node: ts.ExportDeclaration): boolean {
 function runtimeSpecifiers(sourceFile: ts.SourceFile): string[] {
   const specifiers: string[] = [];
   function add(node: ts.Expression | undefined): void {
-    if (node && ts.isStringLiteralLike(node)) {
+    if (node && ts.isStringLiteralLikeNode(node)) {
       specifiers.push(node.text);
     }
   }
@@ -89,7 +89,7 @@ function runtimeSpecifiers(sourceFile: ts.SourceFile): string[] {
         add(node.arguments[0]);
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(sourceFile);
   return specifiers;
@@ -100,30 +100,29 @@ function isWithin(root: string, file: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-function browserRuntimeFiles(entries: string[], sourceRoot: string, options: ts.CompilerOptions): string[] {
+function browserRuntimeFiles(entries: string[], sourceRoot: string, options: ts.RawCompilerOptions): string[] {
+  const resolver = ts.createModuleResolver(options);
   const files = new Set(entries.map((file) => path.resolve(file)));
   const pending = [...files];
-  while (pending.length) {
-    const file = pending.pop()!;
-    const source = ts.createSourceFile(
-      file,
-      fs.readFileSync(file, 'utf8'),
-      options.target ?? ts.ScriptTarget.ES2022,
-      true,
-      file.endsWith('x') ? ts.ScriptKind.TSX : undefined,
-    );
-    for (const specifier of runtimeSpecifiers(source)) {
-      const resolved = ts.resolveModuleName(specifier, file, options, ts.sys).resolvedModule?.resolvedFileName;
-      if (!resolved) {
-        continue;
+  try {
+    while (pending.length) {
+      const file = pending.pop()!;
+      const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'));
+      for (const specifier of runtimeSpecifiers(source)) {
+        const resolved = resolver.resolveModuleName(specifier, path.dirname(file)).resolvedModule?.resolvedFileName;
+        if (!resolved) {
+          continue;
+        }
+        const dependency = path.resolve(resolved);
+        if (!isWithin(sourceRoot, dependency) || !isProductionSource(dependency) || files.has(dependency)) {
+          continue;
+        }
+        files.add(dependency);
+        pending.push(dependency);
       }
-      const dependency = path.resolve(resolved);
-      if (!isWithin(sourceRoot, dependency) || !isProductionSource(dependency) || files.has(dependency)) {
-        continue;
-      }
-      files.add(dependency);
-      pending.push(dependency);
     }
+  } finally {
+    resolver.dispose();
   }
   return [...files];
 }
@@ -136,15 +135,23 @@ export function browserGlobalViolations(
   root: string,
   configFile = path.join(root, 'tsconfig.json'),
 ): BrowserGlobalViolation[] {
-  const loaded = ts.readConfigFile(configFile, ts.sys.readFile);
+  const loaded = ts.readConfigFile(configFile);
   if (loaded.error) {
-    throw new Error(ts.flattenDiagnosticMessageText(loaded.error.messageText, '\n'));
+    throw new Error(ts.flattenDiagnosticMessage(loaded.error, '\n'));
   }
-  const configured = ts.parseJsonConfigFileContent(loaded.config, ts.sys, path.dirname(configFile));
+  const configured = ts.parseJsonConfigFileContent(loaded.config, { configFileName: configFile });
   const options = { ...configured.options, allowJs: true, checkJs: false };
   const files = browserRuntimeFiles(productionFiles(root), path.dirname(root), options);
   const program = ts.createProgram(files, options);
-  const checker = program.getTypeChecker();
+  try {
+    return programViolations(program, files, root);
+  } finally {
+    program.dispose();
+  }
+}
+
+function programViolations(program: ts.Program, files: string[], root: string): BrowserGlobalViolation[] {
+  const checker = program.getProject().checker;
   const violations: BrowserGlobalViolation[] = [];
   for (const file of files) {
     const parsed = program.getSourceFile(file);
@@ -152,22 +159,26 @@ export function browserGlobalViolations(
       throw new Error(`TypeScript did not load browser source ${file}`);
     }
     const sourceFile = parsed;
-    function unaliasedSymbol(node: ts.Node): ts.Symbol | undefined {
-      let symbol = checker.getSymbolAtLocation(node);
+    const identifiers: ts.Identifier[] = [];
+    function collect(node: ts.Node): void {
+      if (ts.isIdentifier(node)) {
+        identifiers.push(node);
+      }
+      node.forEachChild(collect);
+    }
+    collect(sourceFile);
+    // One request reads every identifier of the file. A request for each one takes several times as long.
+    const symbols = new Map(checker.getSymbolAtLocation(identifiers).map((symbol, at) => [identifiers[at], symbol]));
+    function unaliasedSymbol(node: ts.Expression): ts.Symbol | undefined {
+      let symbol = ts.isIdentifier(node) ? symbols.get(node) : checker.getSymbolAtLocation(node);
       if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
         symbol = checker.getAliasedSymbol(symbol);
       }
       return symbol;
     }
     function nodeOnly(symbol: ts.Symbol | undefined): boolean {
-      const declarations = symbol?.getDeclarations() ?? [];
-      const nodeDeclarations = declarations.filter((declaration) =>
-        fromNodeTypes(declaration.getSourceFile().fileName),
-      );
-      const browserDeclarations = declarations.filter(
-        (declaration) => !fromNodeTypes(declaration.getSourceFile().fileName),
-      );
-      return nodeDeclarations.length > 0 && browserDeclarations.length === 0;
+      const declarations = symbol?.declarations ?? [];
+      return declarations.length > 0 && declarations.every((declaration) => fromNodeTypes(declaration.path));
     }
     function expressionIsNodeOnly(node: ts.Expression): boolean {
       if (ts.isPropertyAccessExpression(node)) {
@@ -176,7 +187,7 @@ export function browserGlobalViolations(
       if (
         ts.isElementAccessExpression(node) &&
         node.argumentExpression &&
-        ts.isStringLiteralLike(node.argumentExpression)
+        ts.isStringLiteralLikeNode(node.argumentExpression)
       ) {
         return nodeOnly(
           checker.getPropertyOfType(checker.getTypeAtLocation(node.expression), node.argumentExpression.text),
@@ -205,7 +216,7 @@ export function browserGlobalViolations(
       } else if (
         ts.isElementAccessExpression(node) &&
         node.argumentExpression &&
-        ts.isStringLiteralLike(node.argumentExpression)
+        ts.isStringLiteralLikeNode(node.argumentExpression)
       ) {
         const symbol = checker.getPropertyOfType(
           checker.getTypeAtLocation(node.expression),
@@ -215,7 +226,7 @@ export function browserGlobalViolations(
           report(node.argumentExpression, node.argumentExpression.text);
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     }
     visit(sourceFile);
   }

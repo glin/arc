@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('../extension/node_modules/typescript');
+const ts = require('../extension/test/source-parser.mjs');
 const { createHash } = require('node:crypto');
 
 function testFiles(root) {
@@ -22,7 +22,7 @@ function hasSubprocessTag(source) {
 
 function importsBuild(file, source) {
   if (!/['"]esbuild['"]/.test(source)) return false;
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const ast = ts.createSourceFile(file, source);
   const names = new Set();
   const namespaces = new Set();
   function binding(name) {
@@ -44,7 +44,7 @@ function importsBuild(file, source) {
     }
     if (ts.isVariableDeclaration(node) && node.initializer && /['"]esbuild['"]/.test(node.initializer.getText(ast)))
       binding(node.name);
-    ts.forEachChild(node, imports);
+    node.forEachChild(imports);
   }
   imports(ast);
   let found = false;
@@ -59,7 +59,7 @@ function importsBuild(file, source) {
       )
         found = true;
     }
-    ts.forEachChild(node, calls);
+    node.forEachChild(calls);
   }
   calls(ast);
   return found;
@@ -83,7 +83,7 @@ function classification(file, source) {
 }
 
 function caseSignatures(file, source) {
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const ast = ts.createSourceFile(file, source);
   const cases = [];
   function visit(node, loops) {
     if (ts.isForOfStatement(node))
@@ -100,7 +100,7 @@ function caseSignatures(file, source) {
       );
       cases.push([...loops, node.expression.getText(ast), title?.getText(ast)].join(' | ').replace(/\s+/g, ' '));
     }
-    ts.forEachChild(node, (child) => visit(child, loops));
+    node.forEachChild((child) => visit(child, loops));
   }
   visit(ast, []);
   return cases.sort();
@@ -108,7 +108,7 @@ function caseSignatures(file, source) {
 
 function caseBudget(file, source) {
   const cases = caseSignatures(file, source);
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const ast = ts.createSourceFile(file, source);
   const initializers = new Map();
   const repetitions = [];
   function readRepetitions(node) {
@@ -134,7 +134,7 @@ function caseBudget(file, source) {
             .join(',') +
           ')',
       );
-    ts.forEachChild(node, readRepetitions);
+    node.forEachChild(readRepetitions);
   }
   readRepetitions(ast);
   function dependencies(expression, seen = new Set()) {

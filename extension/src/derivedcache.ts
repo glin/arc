@@ -809,7 +809,7 @@ export interface CarriedName {
 // `claudeRecordId`, `claudeCompactPrompt`, `advancePromptPair`, `readerQueuedAsk`, `isReaderQueued`, `claudeLocalAnswer`,
 // `claudeCompactAnswer`, `claudeModelWorks`, `claudeModelAnswered`, `failedATurn`, `interruptedATurn` and
 // `claudeProcessEndedAt`. The derived cache tests hash their source and fail when the hash moves without a bump.
-// Prompt rules hash at version 2: 8785c84ec1054288.
+// Prompt rules hash at version 2: a588113fe55dfe9c.
 export const PROMPT_SCAN_RULES_VERSION = 2;
 // The derived cache keeps the saved prompt scans of the most recently modified files up to this count.
 export const MAX_SAVED_PROMPT_SCANS = 10_000;

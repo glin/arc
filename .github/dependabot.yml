@@ -14,7 +14,7 @@ updates:
     cooldown:
       default-days: 7
     # Open major updates count toward this limit. It must leave room for the weekly groups when every major update is open.
-    open-pull-requests-limit: 11
+    open-pull-requests-limit: 10
     groups:
       checkers:
         patterns:
@@ -34,7 +34,7 @@ updates:
           - vitest
         update-types:
           - major
-      # `extension` and `cli` both declare each of these packages, so a group opens one pull request in place of two.
+      # `extension` and `cli` both declare `esbuild` and `tsx`, so a group for each opens one pull request in place of two.
       esbuild:
         patterns:
           - esbuild
@@ -43,11 +43,6 @@ updates:
       tsx:
         patterns:
           - tsx
-        update-types:
-          - major
-      typescript:
-        patterns:
-          - typescript
         update-types:
           - major
       minor-and-patch:

@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import mutableFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import * as ts from '../../extension/test/source-parser.mjs';
 import { declarationSource } from '../../extension/test/source-contract.ts';
 import { validContinuationPath } from '../../extension/src/compactrequest.ts';
 import { bundledTools } from '../../extension/scripts/bundled-tools.mjs';

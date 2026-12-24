@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import ts from 'typescript';
+import * as ts from './source-parser.mjs';
 
 // Source-text assertions accept formatter changes to whitespace and trailing commas.
 // sourceMatch accepts literal or normalized matches unless the pattern reads line structure.
@@ -23,7 +23,7 @@ function isWord(character: string | undefined): boolean {
 }
 
 function tokenSpans(source: string): { start: number; end: number; kind: ts.SyntaxKind }[] {
-  const file = ts.createSourceFile('contract.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = ts.createSourceFile('contract.ts', source, ts.ScriptKind.TS);
   const spans: { start: number; end: number; kind: ts.SyntaxKind }[] = [];
   const visit = (node: ts.Node): void => {
     // A JSDoc block is a comment, and the gap reader copies comments whole.
@@ -143,22 +143,21 @@ export function sourceNodes(source: string, select: (node: ts.Node) => boolean):
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
     if (select(node)) found.push(node.getText(file));
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return found;
 }
 
 function parse(source: string): ts.SourceFile {
-  const file =
-    parsed.get(source) ?? ts.createSourceFile('contract.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = parsed.get(source) ?? ts.createSourceFile('contract.ts', source, ts.ScriptKind.TS);
   parsed.set(source, file);
   return file;
 }
 
 /** Identifies class elements or direct body statements of top-level function declarations. */
 function isMember(node: ts.Node): boolean {
-  if (ts.isClassElement(node)) return ts.isClassLike(node.parent);
+  if (ts.isClassElement(node)) return ts.isClassLikeDeclaration(node.parent);
   const body = node.parent;
   return (
     ts.isStatement(node) &&
@@ -176,7 +175,7 @@ function holderOf(source: string, at: number, select: (node: ts.Node) => boolean
   const visit = (node: ts.Node): void => {
     if (at < node.getFullStart() || at >= node.end || (found && !innermost)) return;
     if (select(node)) found = node;
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return found;
@@ -228,7 +227,7 @@ export function callSources(source: string, callee: string, first?: string): str
       node.expression.getText() === callee &&
       (first === undefined ||
         (node.arguments[0] !== undefined &&
-          ts.isStringLiteralLike(node.arguments[0]) &&
+          ts.isStringLiteralLikeNode(node.arguments[0]) &&
           node.arguments[0].text === first)),
   );
 }
@@ -476,7 +475,7 @@ export interface ClassWords {
   prefixes: string[];
 }
 
-const CLASS_PROGRAM: ts.CompilerOptions = {
+const CLASS_PROGRAM: ts.RawCompilerOptions = {
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.ESNext,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -519,15 +518,27 @@ function writesClass(node: ts.Node): node is ts.Expression {
  * Trailing hyphens and adjacent substitutions identify prefixes. General string types contribute no candidates.
  * `values` adds a named string-union alias for fields with general string types. */
 export function classWords(files: string[], values?: { file: string; type: string }): ClassWords {
+  const program = ts.createProgram(values ? [...files, values.file] : files, CLASS_PROGRAM);
+  try {
+    return programClassWords(program, files, values);
+  } finally {
+    program.dispose();
+  }
+}
+
+function programClassWords(
+  program: ts.Program,
+  files: string[],
+  values: { file: string; type: string } | undefined,
+): ClassWords {
   const words = new Set<string>();
   const prefixes = new Set<string>();
   const name = /^-?[_a-zA-Z][\w-]*$/;
-  const program = ts.createProgram(values ? [...files, values.file] : files, CLASS_PROGRAM);
-  const checker = program.getTypeChecker();
+  const checker = program.getProject().checker;
   // Add string-literal type members. Adjacent suffix text makes the last word a prefix.
   const addType = (type: ts.Type, glued: boolean): void => {
-    for (const member of type.isUnion() ? type.types : [type]) {
-      if (!member.isStringLiteral()) continue;
+    for (const member of type.isUnionType() ? type.getTypes() : [type]) {
+      if (!member.isStringLiteralType()) continue;
       const pieces = member.value.split(/\s+/).filter((word) => name.test(word));
       pieces.forEach((word, at) => (glued && at === pieces.length - 1 ? prefixes : words).add(word));
     }
@@ -550,7 +561,7 @@ export function classWords(files: string[], values?: { file: string; type: strin
       }
       if (ts.isTemplateSpan(node)) addType(checker.getTypeAtLocation(node.expression), /^\S/.test(node.literal.text));
       if (writesClass(node)) addType(checker.getTypeAtLocation(node), false);
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(source);
   }
@@ -560,7 +571,7 @@ export function classWords(files: string[], values?: { file: string; type: strin
       ?.statements.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === values.type);
     if (!alias) throw new Error(`classWords cannot find the type ${values.type} in ${values.file}`);
     const type = checker.getTypeAtLocation((alias as ts.TypeAliasDeclaration).name);
-    if (!type.isUnion() || !type.types.every((member) => member.isStringLiteral())) {
+    if (!type.isUnionType() || !type.getTypes().every((member) => member.isStringLiteralType())) {
       throw new Error(`${values.type} in ${values.file} must be a union of strings`);
     }
     addType(type, false);

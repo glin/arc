@@ -31,7 +31,7 @@ import { parseSpendLedger } from './projectspendstate';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { revisionOf as fileRevisionOf } from './transcript';
 import { isCompressedRollout } from './compressedrollouts';
 import {
@@ -10244,7 +10244,7 @@ function countSpendNormalizations(action: () => void): number {
 
 function plainSpendIndexHost(makeReducer: UsageReducerFactory<ClaudeUsageReducerState>) {
   const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
-  const parsed = ts.createSourceFile('panelhost.ts', source, ts.ScriptTarget.Latest, true);
+  const parsed = ts.createSourceFile('panelhost.ts', source);
   const host = parsed.statements.find(
     (node): node is ts.ClassDeclaration => ts.isClassDeclaration(node) && node.name?.text === 'PanelProvider',
   )!;

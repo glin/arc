@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { readToolPackage, prepareEditorCommands } from './bundledtools.ts';
 import { TerminalTools, terminalToolPath, type ToolAdmission } from './toolpath.ts';
 import { childEnv } from './agenthost.ts';
@@ -207,8 +207,6 @@ test('closing the build during a panel rebuild closes every watcher and context'
   const source = ts.createSourceFile(
     'esbuild.mjs',
     fs.readFileSync(path.join(extensionRoot, 'esbuild.mjs'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
     ts.ScriptKind.JS,
   );
   const build = source.statements.find(

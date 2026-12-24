@@ -7,10 +7,10 @@ const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { testFiles, classification, caseBudget } = require('./test-classification.js');
 const { runChecks } = require('./typecheck-parallel.js');
+const ts = require('../extension/test/source-parser.mjs');
 
 const repositoryRoot = path.join(__dirname, '..');
 const ROOT_TEST_DIRECTORIES = ['plugins', 'scripts', 'test'];
-const nativeCompilerPackage = `@tsrs/${process.platform}-${process.arch}${process.platform === 'linux' ? '-gnu' : ''}`;
 // Files that reach child_process and carry no subprocess tag. Each entry names the reason.
 const UNTAGGED_PROCESS_FILES = {
   'test/hooks-smoke.test.js': 'The test:smoke lane runs it. Both root lanes exclude it.',
@@ -138,17 +138,14 @@ test('command entry points run through a linked checkout', { tags: ['subprocess'
     write('extension/src/example.test.ts', '');
     write('extension/src/example.browser.test.ts', '');
     write('extension/node_modules/vitest/vitest.mjs', 'console.log("Node child selected");process.stdin.resume();');
-    write(
-      'extension/node_modules/tsrs/package.json',
-      JSON.stringify({ optionalDependencies: { [nativeCompilerPackage]: '1' } }),
-    );
-    write('cli/node_modules/tsrs/package.json', JSON.stringify({ optionalDependencies: {} }));
     for (const file of [
       'node_modules/oxfmt/bin/oxfmt',
       'node_modules/oxlint/bin/oxlint',
       'node_modules/stylelint/bin/stylelint.mjs',
+      'extension/node_modules/tsrs/package.json',
       'extension/node_modules/tsrs/bin/tsrs',
-      'cli/node_modules/typescript/bin/tsc',
+      'cli/node_modules/tsrs/package.json',
+      'cli/node_modules/tsrs/bin/tsrs',
       'cli/node_modules/vitest/vitest.mjs',
       'cli/build.mjs',
     ])
@@ -638,6 +635,7 @@ test('admission detects build aliases, process helpers, added cases, and selecte
   for (const source of [
     "import { build as bundle } from 'esbuild'; test('bundle', () => bundle({}));",
     "const { build: bundle } = require('esbuild'); test('bundle', () => bundle({}));",
+    "\uFEFFconst { build: bundle } = require('esbuild'); test('bundle', () => bundle({}));",
     "const bundler = await import('esbuild'); test('bundle', () => bundler.build({}));",
   ])
     assert.equal(classification('ordinary.test.ts', source).build, true);
@@ -663,16 +661,15 @@ test('admission detects build aliases, process helpers, added cases, and selecte
 });
 
 test('unit discovery defers worker bundle builds until admitted execution', () => {
-  const ts = require('../extension/node_modules/typescript');
   for (const file of ['progressiveworker.test.ts', 'startup.test.ts', 'panel.webview.test.ts']) {
     const source = fs.readFileSync(path.join(repositoryRoot, 'extension/src', file), 'utf8');
-    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const ast = ts.createSourceFile(file, source);
     const eager = [];
     function visit(node, inFunction = false) {
       inFunction ||= ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node);
       if (!inFunction && ts.isCallExpression(node) && /(?:^|[.])buildSync$/.test(node.expression.getText(ast)))
         eager.push(node.expression.getText(ast));
-      ts.forEachChild(node, (child) => visit(child, inFunction));
+      node.forEachChild((child) => visit(child, inFunction));
     }
     visit(ast);
     assert.deepEqual(eager, [], file);
@@ -682,7 +679,6 @@ test('unit discovery defers worker bundle builds until admitted execution', () =
 });
 
 test('real window-channel and native background fixtures execute in integration', () => {
-  const ts = require('../extension/node_modules/typescript');
   for (const [file, helper] of [
     ['extension/src/sessionrequests.test.ts', /\bfixture\(|new (?:WindowChannel|WindowsPipeServer)\(/],
     ['extension/src/sessiondiscovery.test.ts', /\bfixture\(|new WindowChannel\(/],
@@ -697,7 +693,7 @@ test('real window-channel and native background fixtures execute in integration'
   ]) {
     const source = fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
     if (/^\/\/ @module-tag subprocess/m.test(source)) continue;
-    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const ast = ts.createSourceFile(file, source);
     function visit(node) {
       if (ts.isCallExpression(node) && /^test(?:\.|$)/.test(node.expression.getText(ast))) {
         const callback = node.arguments.find((arg) => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
@@ -710,7 +706,7 @@ test('real window-channel and native background fixtures execute in integration'
           );
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     }
     visit(ast);
   }
@@ -784,10 +780,7 @@ test('collection blocks compiler lanes whose npm installation is missing', async
     fs.mkdirSync(path.dirname(wrapper), { recursive: true });
     fs.writeFileSync(wrapper, '');
     fs.mkdirSync(extensionCompiler, { recursive: true });
-    fs.writeFileSync(
-      path.join(extensionCompiler, 'package.json'),
-      JSON.stringify({ optionalDependencies: { [nativeCompilerPackage]: '1' } }),
-    );
+    fs.writeFileSync(path.join(extensionCompiler, 'package.json'), '');
     const lanes = suite.suiteLanes(directory, 'typecheck').filter((lane) => lane.id.endsWith('-tsc'));
     const report = await suite.collectSuite({
       ...options,
@@ -2388,6 +2381,43 @@ test('every Vitest configuration runs at most four workers', () => {
   for (const config of configs) {
     const workers = /\bmaxWorkers:\s*(\d+)/.exec(fs.readFileSync(path.join(repositoryRoot, config), 'utf8'));
     assert.ok(workers && Number(workers[1]) <= 4, `${config} must set maxWorkers to at most 4.`);
+  }
+});
+
+test('a platform without a tsrs executable names the supported platforms', async () => {
+  const { unsupportedPlatform } = await import('./type-compiler.mjs');
+  const extension = path.join(repositoryRoot, 'extension');
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    for (const arch of ['x64', 'arm64']) assert.equal(unsupportedPlatform(extension, platform, arch), null);
+  }
+  for (const [platform, arch] of [
+    ['freebsd', 'x64'],
+    ['linux', 'riscv64'],
+  ]) {
+    assert.equal(
+      unsupportedPlatform(extension, platform, arch),
+      `tsrs has no executable for ${platform}-${arch}, so Arc cannot check types here. Supported platforms: darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-arm64, win32-x64.`,
+    );
+  }
+});
+
+test('a type check on a platform without a tsrs executable fails', { tags: ['subprocess'] }, () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-unsupported-'));
+  try {
+    const compiler = path.join(directory, 'node_modules/tsrs');
+    fs.mkdirSync(compiler, { recursive: true });
+    fs.writeFileSync(
+      path.join(compiler, 'package.json'),
+      JSON.stringify({ optionalDependencies: { '@tsrs/other-x64': '1' } }),
+    );
+    const checked = spawnSync(process.execPath, [path.join(__dirname, 'check-types.mjs')], {
+      cwd: directory,
+      encoding: 'utf8',
+    });
+    assert.equal(checked.status, 1);
+    assert.match(checked.stderr, /Supported platforms: other-x64\./);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 

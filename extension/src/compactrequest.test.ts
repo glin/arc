@@ -1,5 +1,5 @@
 import { revisionOf, supportedFileIdentity } from './transcript';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { runInNewContext } from 'node:vm';
 import { declarationSource } from '../test/source-contract';
 import { GuardedAttempt } from './agentwire.ts';

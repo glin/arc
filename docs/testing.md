@@ -58,7 +58,7 @@ node extension/test.mjs full
 
 Named-file commands retain tagged and untagged cases unless the caller supplies a tag filter.
 
-Root tests that start real processes carry the Vitest tag `subprocess`. The root tag supplies a 120 second test budget. Tagged hooks retain their own budget. A whole file uses `// @module-tag subprocess`. Other files tag individual tests or suites with `{ tags: ['subprocess'] }`. `scripts/test-subprocess.mjs` owns runner isolation and concurrency.
+Root tests that start real processes carry the Vitest tag `subprocess`. The root tag supplies a 120 second test budget. Tagged hooks retain their own budget. A whole file uses `// @module-tag subprocess`. Other files tag individual tests or suites with `{ tags: ['subprocess'] }`. The `tsrs` helper process of the [source parser](development.md#dependencies) does not make a test a `subprocess` test. `scripts/test-subprocess.mjs` owns runner isolation and concurrency.
 
 Update `scripts/test-admission.json` when adding expensive cases or expanding a matrix. It names failure boundaries, case budgets, and repetition identities. `scripts/test-lanes.test.js` checks admission and lane coverage. Keep corruption, installation, extraction, process identity, platform, accessibility, and browser interaction coverage. Put input variations in direct tests when they reach the same failure.
 

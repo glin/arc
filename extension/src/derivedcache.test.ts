@@ -4,7 +4,7 @@ import assert from 'node:assert';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import fsBuiltin from 'node:fs';
-import * as ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { tempDir } from './temproot.ts';
 import * as path from 'node:path';
 import {
@@ -622,11 +622,8 @@ test('the derived cache saves the found prompt scan of a transcript whose typed 
   );
 });
 
-// A saved scan keeps its answer until its file changes, so a change to any declaration that decides the answer must bump
-// the rules version. The hash covers every top-level declaration of transcript.ts that the scan reaches, without comments.
-test('the prompt scan rules version moves with the source of the prompt rules', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'transcript.ts'), 'utf8');
-  const file = ts.createSourceFile('transcript.ts', source, ts.ScriptTarget.ES2022, true);
+function promptRules(source: string): { hash: string; reached: Map<string, ts.Statement[]> } {
+  const file = ts.createSourceFile('transcript.ts', source);
   const declarations = new Map<string, ts.Statement[]>();
   for (const statement of file.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name)
@@ -643,23 +640,32 @@ test('the prompt scan rules version moves with the source of the prompt rules', 
     reached.add(name);
     const visit = (node: ts.Node): void => {
       if (ts.isIdentifier(node) && declarations.has(node.text)) queue.push(node.text);
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
-    for (const statement of declarations.get(name)!) ts.forEachChild(statement, visit);
+    for (const statement of declarations.get(name)!) statement.forEachChild(visit);
   }
-  const printer = ts.createPrinter({ removeComments: true });
   const hash = crypto
     .createHash('sha256')
     .update(
       [...reached]
         .sort()
-        .flatMap((name) =>
-          declarations.get(name)!.map((node) => printer.printNode(ts.EmitHint.Unspecified, node, file)),
-        )
+        .flatMap((name) => declarations.get(name)!.map((node) => ts.printNode(node)))
         .join('\n'),
     )
     .digest('hex')
     .slice(0, 16);
+  return { hash, reached: new Map([...reached].map((name) => [name, declarations.get(name)!])) };
+}
+
+// A saved scan keeps its answer until its file changes, so a change to any declaration that decides the answer must bump
+// the rules version. The hash covers every top-level declaration of transcript.ts that the scan reaches, without comments.
+test('the prompt scan rules version moves with the source of the prompt rules', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'transcript.ts'), 'utf8');
+  const { hash, reached } = promptRules(source);
+  const userRecord = "const typed = o.type === 'user' ?";
+  assert.equal(source.split(userRecord).length, 2);
+  const marked = source.replace(userRecord, userRecord.replace("'user'", "'\\uFEFFuser'"));
+  assert.notEqual(promptRules(marked).hash, hash, 'the hash misses a byte-order mark at the start of a literal');
   const cacheSource = fs.readFileSync(path.join(__dirname, 'derivedcache.ts'), 'utf8');
   const recorded = /\/\/ Prompt rules hash at version (\d+): ([0-9a-f]{16})\./.exec(cacheSource);
   assert.ok(recorded, 'derivedcache.ts records no prompt rules hash beside PROMPT_SCAN_RULES_VERSION');
@@ -670,9 +676,9 @@ test('the prompt scan rules version moves with the source of the prompt rules', 
     } and record "// Prompt rules hash at version ${PROMPT_SCAN_RULES_VERSION + 1}: ${hash}." beside it.`,
   );
   const comment = cacheSource.slice(cacheSource.lastIndexOf('\n\n', recorded.index), recorded.index);
-  const unnamed = [...reached].filter(
-    (name) => declarations.get(name)!.some(ts.isFunctionDeclaration) && !comment.includes(`\`${name}\``),
-  );
+  const unnamed = [...reached]
+    .filter(([name, declared]) => declared.some(ts.isFunctionDeclaration) && !comment.includes(`\`${name}\``))
+    .map(([name]) => name);
   assert.deepEqual(unnamed, [], 'the comment on PROMPT_SCAN_RULES_VERSION does not name every prompt rule function');
 });
 

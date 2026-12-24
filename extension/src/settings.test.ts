@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { SECTION, SETTING_KEYS, settingName, settingDefault } from './settings.ts';
 import { HISTORY_BUDGET_MAX_MIB, HISTORY_BUDGET_MIN_MIB } from './historypages.ts';
 import {
@@ -256,7 +256,7 @@ function namesRatherThanSays(node: ts.Node, source: ts.SourceFile): boolean {
   if (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) {
     return true;
   }
-  if ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent)) && parent.name === node) {
+  if ((ts.isPropertyAssignment(parent) || ts.isPropertySignatureDeclaration(parent)) && parent.name === node) {
     return true;
   }
   // Follow the containing expressions to identify the destination of both direct and conditional values.
@@ -289,7 +289,7 @@ function namesRatherThanSays(node: ts.Node, source: ts.SourceFile): boolean {
       // `setAttribute('class', busy ? 'chip busy' : 'chip')`, where the first argument names
       // the slot and the second one holds the class.
       const first = above.arguments[0];
-      if (method === 'setAttribute' && at > 0 && ts.isStringLiteralLike(first) && first.text === 'class') {
+      if (method === 'setAttribute' && at > 0 && ts.isStringLiteralLikeNode(first) && first.text === 'class') {
         return true;
       }
     }
@@ -302,7 +302,7 @@ function namesRatherThanSays(node: ts.Node, source: ts.SourceFile): boolean {
   // `{ class: 'chip busy' }`, `head.className = 'chip busy'`, and `const chipClass = 'chip'`.
   if (ts.isPropertyAssignment(above) && above.initializer === held) {
     const name = above.name;
-    return (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) && NAMES_AN_ELEMENT.has(name.text);
+    return (ts.isIdentifier(name) || ts.isStringLiteralLikeNode(name)) && NAMES_AN_ELEMENT.has(name.text);
   }
   if (
     ts.isBinaryExpression(above) &&
@@ -325,10 +325,13 @@ function sourceStrings(file: string, where: string, into: [string, string][]): v
 
 // Inspect source supplied in memory with the same traversal.
 function readerStrings(code: string, file: string, where: string, into: [string, string][]): void {
-  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile(file, code);
   const visit = (node: ts.Node): void => {
     const literal =
-      ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node);
+      ts.isStringLiteralLikeNode(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node);
     if (
       literal &&
       /\bchips?\b/i.test(node.text) &&

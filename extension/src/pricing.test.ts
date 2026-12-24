@@ -3,7 +3,7 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import {
   rateFor,
   effortChangeKeepsCache,
@@ -2253,12 +2253,7 @@ test('a retention lifetime without a write price keeps ordinary cold input', () 
 });
 
 test('pricing tests use fixed dates or controlled clocks', () => {
-  const file = ts.createSourceFile(
-    'pricing.test.ts',
-    readFileSync(path.join(__dirname, 'pricing.test.ts'), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const file = ts.createSourceFile('pricing.test.ts', readFileSync(path.join(__dirname, 'pricing.test.ts'), 'utf8'));
   const clocks: string[] = [];
   const unwrapExpression = (expression: ts.Expression): ts.Expression => {
     let current = expression;
@@ -2267,7 +2262,7 @@ test('pricing tests use fixed dates or controlled clocks', () => {
       ts.isAsExpression(current) ||
       ts.isSatisfiesExpression(current) ||
       ts.isNonNullExpression(current) ||
-      ts.isTypeAssertionExpression(current)
+      ts.isTypeAssertion(current)
     ) {
       current = current.expression;
     }
@@ -2287,7 +2282,7 @@ test('pricing tests use fixed dates or controlled clocks', () => {
       if ((date && (ts.isCallExpression(node) || !node.arguments?.length)) || (ts.isCallExpression(node) && now))
         clocks.push(node.getText(file));
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   assert.deepEqual(clocks, [], 'pricing tests must use fixed dates or controlled clocks');

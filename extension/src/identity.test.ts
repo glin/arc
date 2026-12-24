@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { sourceDoesNotMatch, sourceMatch } from '../test/source-contract.ts';
 import { ARC_IDENTITY, STORED_STATE_KEYS } from './identity.ts';
 import { inventorySourceTree } from '../test/source-tree.ts';
@@ -42,7 +42,7 @@ test('every contributed command registers under its Arc id', () => {
   // Read from the syntax tree, so a registration the formatter wraps after its opening
   // parenthesis still counts.
   const registered = ['extension.ts', 'panelhost.ts'].flatMap((name) => {
-    const file = ts.createSourceFile(name, fs.readFileSync(path.join(__dirname, name), 'utf8'), ts.ScriptTarget.Latest);
+    const file = ts.createSourceFile(name, fs.readFileSync(path.join(__dirname, name), 'utf8'));
     const found: string[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
@@ -57,7 +57,7 @@ test('every contributed command registers under its Arc id', () => {
           found.push(first.text);
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(file);
     return found;
@@ -73,29 +73,24 @@ test('every Arc command registers through the counting helper in panelhost.ts', 
   // The name a node reads: a property, a bracketed string, or a key taken out by destructuring.
   const readName = (node: ts.Node): string | undefined => {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
-    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLikeNode(node.argumentExpression)) {
       return node.argumentExpression.text;
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
       const key = node.propertyName ?? node.name;
-      return ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : undefined;
+      return key && (ts.isIdentifier(key) || ts.isStringLiteralLikeNode(key)) ? key.text : undefined;
     }
     return undefined;
   };
   const found = inventorySourceTree(__dirname)
     .components.filter((name) => name.endsWith('.ts'))
     .flatMap((name) => {
-      const file = ts.createSourceFile(
-        name,
-        fs.readFileSync(path.join(__dirname, name), 'utf8'),
-        ts.ScriptTarget.Latest,
-        true,
-      );
+      const file = ts.createSourceFile(name, fs.readFileSync(path.join(__dirname, name), 'utf8'));
       const matches: { name: string; node: ts.Node }[] = [];
       const visit = (node: ts.Node): void => {
         const read = readName(node);
         if (read !== undefined && names.has(read)) matches.push({ name, node });
-        ts.forEachChild(node, visit);
+        node.forEachChild(visit);
       };
       visit(file);
       return matches;

@@ -15,7 +15,7 @@ import { EventEmitter } from 'node:events';
 import { buildSync, transformSync } from 'esbuild';
 import { inflateRawSync } from 'node:zlib';
 import * as vm from 'node:vm';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { browserBundle, exportBrowserAssets } from './panelbundle.ts';
 import { BundledTools, readToolPackage, sessionSkillRelease, prepareEditorCommands } from './bundledtools.ts';
 import { TerminalTools, terminalToolPath, type ToolAdmission } from './toolpath.ts';

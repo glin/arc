@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { builtinModules } from 'node:module';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from './source-parser.mjs';
 
 export type SourceEntryKind = 'component' | 'test' | 'unsupported' | 'link';
 
@@ -116,7 +116,7 @@ export interface ModuleReference {
 }
 
 function stringLiteral(node: ts.Node | undefined): string | null {
-  return node && ts.isStringLiteralLike(node) ? node.text : null;
+  return node && ts.isStringLiteralLikeNode(node) ? node.text : null;
 }
 
 function importIsTypeOnly(node: ts.ImportDeclaration): boolean {
@@ -124,7 +124,7 @@ function importIsTypeOnly(node: ts.ImportDeclaration): boolean {
   if (!clause) {
     return false;
   }
-  if (clause.isTypeOnly) {
+  if (ts.isTypeOnlyImportDeclaration(clause)) {
     return true;
   }
   if (!clause.namedBindings || ts.isNamespaceImport(clause.namedBindings)) {
@@ -147,13 +147,7 @@ function exportIsTypeOnly(node: ts.ExportDeclaration): boolean {
 
 /** Read module references with TypeScript syntax awareness, including type-only metadata. */
 export function readModuleReferences(source: string, fileName = 'source.ts'): ModuleReference[] {
-  const file = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    fileName.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS,
-  );
+  const file = ts.createSourceFile(fileName, source, fileName.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS);
   const references: ModuleReference[] = [];
   function visit(node: ts.Node): void {
     if (ts.isImportDeclaration(node)) {
@@ -181,7 +175,7 @@ export function readModuleReferences(source: string, fileName = 'source.ts'): Mo
         references.push({ specifier, typeOnly: false, kind: 'require' });
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(file);
   return references;

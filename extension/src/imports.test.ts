@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import {
   inventorySourceTree,
   packageName,
@@ -144,12 +144,7 @@ test('Project cost native controls stay inside its Preact renderer', () => {
       ts.isIdentifier(expression.expression) &&
       expression.expression.text === 'options');
   for (const name of ['webview/panel.ts', 'webview/chrome.ts', 'webview/projectspend.ts']) {
-    const source = ts.createSourceFile(
-      name,
-      fs.readFileSync(path.join(__dirname, name), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
+    const source = ts.createSourceFile(name, fs.readFileSync(path.join(__dirname, name), 'utf8'));
     const visit = (node: ts.Node, projectSpendOwner: boolean): void => {
       const owner =
         projectSpendOwner ||
@@ -165,7 +160,7 @@ test('Project cost native controls stay inside its Preact renderer', () => {
       ) {
         offenders.push(`${name}:${node.getStart(source)}`);
       }
-      ts.forEachChild(node, (child) => visit(child, owner));
+      node.forEachChild((child) => visit(child, owner));
     };
     visit(source, false);
   }

@@ -185,7 +185,7 @@ import {
 } from './sessionwrites';
 import { queuedSubmissionBookFits } from './turnview';
 import { claudeBackgroundReports } from '../test/claude-background';
-import * as ts from 'typescript';
+import * as ts from '../test/source-parser.mjs';
 import { LaunchPolicyStore } from './launchpolicystore.ts';
 import * as esbuild from 'esbuild';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
@@ -6868,7 +6868,7 @@ test('a Codex async question stays open after its turn ends, and answering it st
 function agentMessagePanel(session: AgentSession, revision: () => string, controls: () => number): any {
   const id = session.state().sessionId!;
   const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
-  const file = ts.createSourceFile('panelhost.ts', source, ts.ScriptTarget.Latest, true);
+  const file = ts.createSourceFile('panelhost.ts', source);
   const owner = file.statements.find(
     (one): one is ts.ClassDeclaration => ts.isClassDeclaration(one) && one.name?.text === 'PanelProvider',
   )!;
@@ -6881,7 +6881,7 @@ function agentMessagePanel(session: AgentSession, revision: () => string, contro
     'queueHandoffInProgress',
   ];
   const body = owner.members
-    .filter((one) => one.name && names.includes(one.name.getText(file)))
+    .filter((one) => names.includes(ts.getNameOfDeclaration(one)?.getText(file) ?? ''))
     .map((one) => one.getText(file))
     .join('\n');
   const scope = {
