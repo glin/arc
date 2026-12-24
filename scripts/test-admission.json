@@ -162,7 +162,7 @@
   "extension/src/rail.filter.browser.test.ts": {
     "reason": "Session filters must update the rendered list through native input and keyboard events.",
     "cases": 52,
-    "matricesSha256": "b5dc7715729649f3b99e85cfe7c6fb76e545ce55a882f031104c12acd60bcc90"
+    "matricesSha256": "08ad50a1737ce2a93820fd93f7a20238dad64542447c3906877d4e3013bfa829"
   },
   "extension/src/rail.rows.browser.test.ts": {
     "reason": "Session rows must preserve selection, context actions, and browser focus.",

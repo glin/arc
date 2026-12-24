@@ -425,10 +425,14 @@ export function pressRailLens(query: string, lens: RailLens, window: ActiveWindo
   return add && terms.length ? withRailLensWords(query, lens, window) : withRailLens(query, lens, window);
 }
 
-// Move the held Active lens while keeping the other lenses and any typed Active window.
+// Select Active at the chosen window. An unheld lens is selected as a plain press selects it.
+// A held lens moves and keeps the other lenses and any typed Active window.
 export function withRailActiveWindow(query: string, window: ActiveWindow): string {
   const active = railHeldLensTerms(query).terms.find((term) => term.lens === 'active');
-  if (!active?.window || activeWindowValue(active.window) === activeWindowValue(window)) {
+  if (!active?.window) {
+    return pressRailLens(query, 'active', window);
+  }
+  if (activeWindowValue(active.window) === activeWindowValue(window)) {
     return query;
   }
   return withRailLensWords(withoutQueryTokens(query, active.covers), 'active', window);

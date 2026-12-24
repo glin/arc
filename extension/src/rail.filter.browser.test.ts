@@ -2139,6 +2139,7 @@ test('the Active window menu chooses a window from the keyboard', { timeout: 120
       railFilterId: ALL_RAIL_FILTER_ID,
       railQuickFilters: ['active'],
       railActiveWindow: '3h',
+      usageMetrics: true,
     });
     const caret = page.locator('[data-control="railactivewindow"]');
     const pop = page.locator('#railactivewindowpop');
@@ -2183,6 +2184,17 @@ test('the Active window menu chooses a window from the keyboard', { timeout: 120
     assert.equal(await focused(), 'railactivewindow', 'Escape did not return focus to the caret');
     assert.deepEqual(await saved(), ['active:6h -is:archived -is:agentrun', '3h'], 'Escape changed the window');
 
+    // Losing and regaining focus posts the counts and leaves the page running, which `pagehide` does not.
+    const selections = async () =>
+      await page.evaluate(`(() => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+        const counts = window.__posted
+          .filter((m) => m.type === 'panelUsageMetrics')
+          .map((m) => m.counts['view:lens=active'] ?? 0);
+        return counts.reduce((sum, count) => sum + count, 0);
+      })()`);
+
     // The saved window still moves a held lens that holds another window.
     await page.keyboard.press('Enter');
     await page.evaluate(SETTLED);
@@ -2194,6 +2206,7 @@ test('the Active window menu chooses a window from the keyboard', { timeout: 120
     assert.equal(await pop.isVisible(), false, 'choosing a row left the menu open');
     assert.equal(await focused(), 'railactivewindow', 'choosing a row did not return focus to the caret');
     assert.deepEqual(await saved(), ['active:3h -is:archived -is:agentrun', '3h'], 'the held lens did not move');
+    assert.equal(await selections(), 0, 'moving a held lens counted a selection');
     const button = page.locator('[data-control="railcount:active"]');
     assert.equal(await button.locator('.railcountfig').textContent(), '2', 'the button did not count the new window');
     assert.equal(await page.locator('.railcard').count(), 2, 'the list did not follow the new window');
@@ -2209,7 +2222,42 @@ test('the Active window menu chooses a window from the keyboard', { timeout: 120
     await page.evaluate(SETTLED);
     assert.equal(await focused(), 'railactivewindow');
     assert.deepEqual(await saved(), ['active:6h -is:archived -is:agentrun', '6h'], 'the choice was not saved');
+    assert.equal(await selections(), 0, 'moving a held lens counted a selection');
     assert.equal(await button.locator('.railcountfig').textContent(), '3');
+
+    // With Active unselected, another window and then the saved window each select it.
+    // Each pass counts the press that clears Active, then the choice that selects it.
+    for (const [step, count] of [
+      ['ArrowUp', 2],
+      [null, 4],
+    ] as const) {
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'false');
+      await caret.focus();
+      await page.keyboard.press('Enter');
+      await page.evaluate(SETTLED);
+      if (step) await page.keyboard.press(step);
+      await page.keyboard.press('Enter');
+      await page.evaluate(SETTLED);
+      assert.deepEqual(
+        await saved(),
+        ['active:3h -is:archived -is:agentrun', '3h'],
+        'the choice did not select Active',
+      );
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('.railcard').count(), 2, 'the list did not follow the selection');
+      assert.equal(await focused(), 'railactivewindow');
+      assert.equal(await selections(), count, 'the choice did not count one selection');
+    }
+
+    // Repeating the checked row while Active is held counts nothing.
+    await page.keyboard.press('Enter');
+    await page.evaluate(SETTLED);
+    assert.equal(await focused(), 'railactivewindow:3h');
+    await page.keyboard.press('Enter');
+    await page.evaluate(SETTLED);
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    assert.equal(await selections(), 4, 'repeating the checked row counted a selection');
 
     // Forget State restores the default window.
     await page.evaluate(`window.postMessage({ type: 'forgetState', since: 0 }, '*')`);
@@ -2456,7 +2504,7 @@ test(
 );
 
 test.for([
-  { outcome: 'removes an unheld Active and hands focus on', held: false },
+  { outcome: 'selects an unheld Active and returns focus to the caret', held: false },
   { outcome: 'keeps a held Active and returns focus to the caret', held: true },
 ])('choosing a window that counts 0 $outcome', { timeout: 60_000 }, async ({ held }, t) => {
   const browser = await browserOrNone();
@@ -2472,25 +2520,19 @@ test.for([
       ...(held ? { railFilter: 'active:6h -is:archived -is:agentrun', railFilterId: ALL_RAIL_FILTER_ID } : {}),
       railQuickFilters: ['active'],
       railActiveWindow: '6h',
+      usageMetrics: true,
     });
     await pressActiveWindowCaret(page);
     const row = page.locator('[data-control="railactivewindow:1h"]');
     const active = page.locator('[data-control="railcount:active"]');
     const focused = () => page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.tagName`);
-    if (held) {
-      await row.click();
-      await page.waitForFunction(`document.querySelector('#railactivewindowpop').hidden`);
-      assert.equal(await active.locator('.railcountfig').textContent(), '0');
-      assert.equal(await active.getAttribute('aria-pressed'), 'true');
-      assert.equal(await focused(), 'railactivewindow', 'focus did not return to the caret');
-    } else {
-      assert.equal(await row.locator('.railcountfig').textContent(), '0');
-      await row.click();
-      await page.waitForFunction(`!document.querySelector('[data-control="railactivewindow"]')`);
-      assert.equal(await active.count(), 0, 'Active stayed at zero');
-      assert.equal(await page.locator('#railactivewindowpop').isHidden(), true, 'the menu stayed open');
-      assert.equal(await focused(), 'railfilters', 'focus did not reach the funnel');
-    }
+    assert.equal(await row.locator('.railcountfig').textContent(), '0');
+    await row.click();
+    await page.waitForFunction(`document.querySelector('#railactivewindowpop').hidden`);
+    assert.equal(await active.locator('.railcountfig').textContent(), '0');
+    assert.equal(await active.getAttribute('aria-pressed'), 'true');
+    assert.equal(await focused(), 'railactivewindow', 'focus did not return to the caret');
+    assert.equal((await usagePosts(page)).counts['view:lens=active'], held ? undefined : 1);
     assert.deepEqual(failures, []);
   } finally {
     await browser.close();

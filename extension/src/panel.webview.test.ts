@@ -13255,7 +13255,7 @@ const browserComposerPresentationSource = fs.readFileSync(
 );
 const queueLiveSource = fs.readFileSync(path.join(__dirname, 'webview', 'queue-live.ts'), 'utf8');
 const railSource = fs.readFileSync(path.join(__dirname, 'webview', 'rail.ts'), 'utf8');
-// No control calls setActiveWindow, so a source scan is the only check that reaches its count.
+// A source scan checks that the count follows the return for an unchanged choice.
 test('the rail counts an Active window choice once, only after the choice changes', () => {
   sourceMatch(
     railSource,

@@ -609,6 +609,8 @@ test('each Active window row counts what the button counts after choosing it', (
     const { windows } = railHeadCounts(cards, RAIL_SHOWN_BUCKETS, now, { query }, railActiveWindow(saved));
     for (const value of RAIL_ACTIVE_WINDOWS) {
       assert.equal(windows?.[value], buttonAfter(query, value), `${query} at ${saved}, row ${value}`);
+      const chosen = withRailActiveWindow(query, railActiveWindow(value));
+      assert.equal(railShownCards(cards, { query: chosen }, now).length, windows?.[value], `${chosen} list`);
     }
     for (const [value, count] of Object.entries(expected)) {
       assert.equal(windows?.[value as RailActiveWindow], count, `${query} at ${saved}, row ${value}`);

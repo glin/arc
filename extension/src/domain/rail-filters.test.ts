@@ -492,9 +492,15 @@ test('every Active window reads as the Active lens', () => {
     assert.deepEqual(railQueryLenses(`label:ui ${words}`), ['active'], choice);
     assert.deepEqual(railQueryActiveWindow(`label:ui ${words}`), window, choice);
     assert.equal(pressRailLens(`${words} label:ui`, 'active'), 'label:ui', choice);
-    // Choosing another window moves a held lens and leaves any other query alone.
+    // Choosing a window moves a held lens and selects an unheld one as a plain press does.
     assert.equal(withRailActiveWindow(`${RAIL_LENS_WORDS.active} label:ui`, window), `${words} label:ui`, choice);
-    assert.equal(withRailActiveWindow('active:3h label:ui', window), 'active:3h label:ui', choice);
+    assert.equal(withRailActiveWindow('label:ui', window), `${words} label:ui`, choice);
+    assert.equal(withRailActiveWindow(`${RAIL_LENS_WORDS.unread} label:ui`, window), `${words} label:ui`, choice);
+    for (const typedWindow of [`active:${choice} label:ui`, 'active:5h label:ui']) {
+      const selected = withRailActiveWindow(typedWindow, window);
+      assert.equal(selected, pressRailLens(typedWindow, 'active', window), typedWindow);
+      assert.equal(railQueryHoldsLens(selected, 'active'), true, selected);
+    }
     // A typed `is:active` beside the held lens stays, and the lens reads the new window.
     const typed = withRailActiveWindow('active:12h is:active -is:archived -is:agentrun label:ui', window);
     assert.deepEqual(railQueryActiveWindow(typed), window, choice);

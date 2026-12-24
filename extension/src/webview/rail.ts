@@ -143,6 +143,7 @@ import {
   railFilterTermNegated,
   railFilterTermSelected,
   pressRailLens,
+  railQueryHoldsLens,
   sameRailFilterLens,
   toggleRailFilterTerm,
   withRailLens,
@@ -2294,14 +2295,9 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     drawActiveWindowPop();
     drawTop();
     if (returnFocus) {
-      // A held Active lens keeps Active and its caret at a count of 0, so focus returns to the caret.
-      // Without a held lens, choosing a window that counts 0 removes Active, and drawTop has already moved focus.
-      // The fallback covers a row that did not hold focus.
-      if (railWindowButton?.isConnected) {
-        railWindowButton.focus();
-      } else {
-        restoreRailCountFocus();
-      }
+      // A chosen row leaves Active held, so its caret stays. A draw that removes Active closes the menu
+      // and moves focus itself.
+      railWindowButton?.focus();
     }
   };
   const openActiveWindowMenu = () => {
@@ -4512,7 +4508,11 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       if (next !== value) {
         return;
       }
-      // The saved window still moves a held lens that holds another window, such as `active:4h`.
+      // A choice selects an unheld Active lens, and that selection counts as a press on Active does.
+      if (!railQueryHoldsLens(filter, 'active')) {
+        options.usageMetrics?.view('lens', 'active');
+      }
+      // The saved window still selects an unheld lens, or moves one held at another window, such as `active:4h`.
       const query = withRailActiveWindow(filter, railActiveWindow(next));
       if (next === railActiveChoice && query !== filter) {
         setLiveRailFilter({ ...liveRailFilter(), query }, railFilterId);
