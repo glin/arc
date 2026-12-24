@@ -22,7 +22,7 @@ import {
   startSessionHistory,
 } from './historypages.ts';
 import { turnCacheExpiryWarning, turnFileContributors, type CacheExpiryWarning } from './turncard.ts';
-import { AGENT_NAMES, orderTimelineEntries } from './turncard.ts';
+import { AGENT_NAMES, orderTimelineEntries, type ToolTallyRow } from './turncard.ts';
 
 // Draws turns and compactions the way the panel hands them to the timeline order.
 function drawnTimeline(turns: readonly Turn[], compactions: readonly Compaction[]) {
@@ -13197,6 +13197,60 @@ for (const recordedCount of [0, 1]) {
     }
   });
 }
+
+test('a category that only live calls or a saved Codex edit reach has popover rows', () => {
+  const live = (agent: 'claude' | 'codex', name: string, kind: 'tool' | 'collaboration' = 'tool', headline = '') => {
+    const base = turn({ agent, startedAt: 1_000, finished: false });
+    const item = { sourceId: name, kind, name, headline, detail: 'a.ts', status: 'done' as const, at: 1_100 };
+    return { base, shown: withLiveActivity(base, [item]) };
+  };
+  const cases: { base: Turn; shown: Turn; rows: ToolTallyRow[] }[] = [
+    { ...live('claude', 'Read'), rows: [{ name: 'Read', count: 1, category: 'reads', unrecorded: 1 }] },
+    { ...live('codex', 'Shell'), rows: [{ name: 'Shell', count: 1, category: 'commands', unrecorded: 1 }] },
+    { ...live('codex', 'Edit'), rows: [{ name: 'Edit', count: 1, category: 'edits', unrecorded: 1 }] },
+    {
+      ...live('codex', 'spawn_agent', 'collaboration', 'Started an agent'),
+      rows: [{ name: 'Started an agent', count: 1, category: 'agents', unrecorded: 1 }],
+    },
+    { ...live('claude', 'Skill'), rows: [] },
+  ];
+  const saved = turn({
+    agent: 'codex',
+    stepCount: 1,
+    toolTally: { exec: 1 },
+    stepKinds: ['edits'],
+    steps: [step({ name: 'apply_patch' })],
+  });
+  cases.push({
+    base: saved,
+    shown: saved,
+    rows: [
+      { name: 'apply_patch', count: 1, category: 'edits' },
+      { name: 'exec', count: 1, category: 'commands' },
+    ],
+  });
+  for (const { shown, rows } of cases) {
+    const input = structuredClone(shown);
+    const card = toCard(shown, true, 1_300);
+    assert.deepEqual(card.toolTally, rows);
+    for (const { key } of card.activityToolCategories) assert.ok(card.toolTally.some((row) => row.category === key));
+    assert.deepEqual(shown, input);
+  }
+});
+
+test('a category with a recorded row gets no filled row', () => {
+  const base = turn({
+    startedAt: 1_000,
+    finished: false,
+    stepCount: 1,
+    toolTally: { Read: 1 },
+    stepKinds: ['reads'],
+    steps: [step({ name: 'Read', sourceId: 'recorded' })],
+  });
+  const call = { kind: 'tool' as const, headline: '', detail: 'a.ts', status: 'done' as const, at: 1_100 };
+  const shown = withLiveActivity(base, [{ ...call, sourceId: 'live', name: 'Read' }]);
+  assert.deepEqual(toCard(shown, true, 1_300).toolTally, [{ name: 'Read', count: 1, category: 'reads' }]);
+});
 
 test('an interrupted live command remains interrupted on its activity row', () => {
   const merged = withLiveActivity(turn({ startedAt: 1_000, finished: false }), [

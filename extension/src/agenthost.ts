@@ -2851,7 +2851,7 @@ export class AgentSession {
         endedTurnId = event.sourceId ? this.responseOwners.get(event.sourceId) : undefined;
         endedTurnId ??= this.agentTurn
           ? this.agentTurn.id
-          : // Subagent text arrives between turns too, so only a root event opens a turn Claude started by itself.
+          : // A reply event opens no turn. Only a root event opens a turn Claude started by itself.
             this.preparingTurns.size === 0
             ? this.liveClaudeTurn()?.id
             : undefined;

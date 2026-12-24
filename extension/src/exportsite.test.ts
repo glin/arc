@@ -25,6 +25,31 @@ import { readCodexSession } from './codex';
 import { codexLeadingCompactionRecords } from './turnfixtures';
 import { toCompactionCard } from './turncard';
 
+test('an exported Codex edit beside a counted call is a recorded popover row', () => {
+  const reducer = createCodexSessionReducer('edit');
+  for (const [type, payload] of [
+    ['event_msg', { type: 'task_started', turn_id: 'turn' }],
+    ['event_msg', { type: 'user_message', message: 'Edit the file' }],
+    ['response_item', { type: 'function_call', name: 'exec', call_id: 'run', arguments: '{}' }],
+    [
+      'event_msg',
+      {
+        type: 'patch_apply_end',
+        call_id: 'patch',
+        success: true,
+        changes: { '/project/a.ts': { type: 'update', unified_diff: '@@ -1 +1 @@\n-a\n+b' } },
+      },
+    ],
+  ] as const)
+    reducer.pushLine(JSON.stringify({ type, timestamp: '2026-09-29T12:00:00.000Z', payload }));
+  const projected = projectTurn(reducer.read().turns[0], 'edit', { cwd: '/project' }, [], 'root', new Map());
+  const card = toCard(exportTurn(projected, 'codex', 'root'), false, projected.startedAt);
+  assert.deepEqual(
+    card.toolTally.filter((row) => row.category === 'edits'),
+    [{ name: 'apply_patch', count: 1, category: 'edits' }],
+  );
+});
+
 test('an exported compaction reads the held catalog name and keeps the recorded model', async () => {
   const folder = tempDir('compaction-names-');
   const writer = await ExportTransaction.create(folder);

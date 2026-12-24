@@ -1108,7 +1108,7 @@ function ActivitySection({
   };
   const toolDetail = (category: NonNullable<CardView['activityToolCategories']>[number]): StatDetailList => {
     const tally = (card.toolTally ?? []).filter((item) => item.category === category.key);
-    const rawTotal = tally.reduce((sum, item) => sum + item.count, 0);
+    const rawTotal = tally.reduce((sum, item) => sum + item.count - (item.unrecorded ?? 0), 0);
     return {
       layout: 'tool-breakdown',
       heading: {

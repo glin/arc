@@ -40,7 +40,7 @@ import { commitRecordCards, LONGEST_MAKER, type CommitRecordCase } from '../turn
 import { RepositoryCommits } from '../gitcommits.ts';
 import { recordCommits } from '../transcript.ts';
 import { turn } from '../turnfixtures.ts';
-import { commitCard, dispatchedAgentCard } from '../turncard.ts';
+import { commitCard, dispatchedAgentCard, toCard, withLiveActivity } from '../turncard.ts';
 
 // Click events used by the file's minimal DOM implementation.
 interface FakeClickEvent {
@@ -1928,13 +1928,17 @@ function drawHeads(
   cardLayout: CardLayout = 'compact',
   expanded = false,
   platform = 'Win32',
+  onDetail: (detail: StatDetailList) => void = () => {},
 ) {
   const noop = () => {};
   const renderer = createCardRenderer({
     platform,
     post: noop,
     layout: () => ({ cardLayout, promptPosition: 'above' }),
-    statDetails: { mount: () => noop, update: noop },
+    statDetails: {
+      mount: () => noop,
+      update: (_node: unknown, _stat: unknown, detail: StatDetailList) => onDetail(detail),
+    },
     read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
     comments: {
       subscribe: () => noop,
@@ -2625,6 +2629,33 @@ test('a run row joins its count and failure with a comma and sets the tool mix a
       '6 tool calls 5 run · 1 edit',
       '6 tool calls',
     ]);
+  });
+});
+
+test('the Tool calls popover rows a live call and a saved Codex edit, and notes the recorded calls alone', async () => {
+  await withFakeDocument(async (doc) => {
+    const call = { kind: 'tool' as const, headline: '', detail: 'a.ts', status: 'done' as const, at: 1_100 };
+    const live = withLiveActivity(turn({ startedAt: 1_000, finished: false }), [
+      { ...call, sourceId: 'live', name: 'Read' },
+    ]);
+    const saved = turn({
+      agent: 'codex',
+      stepCount: 1,
+      stepKinds: ['edits'],
+      steps: [{ ordinal: 1, name: 'apply_patch', detail: 'a.ts', at: 1_100, status: 'done' }],
+    });
+    for (const [subject, name, recorded] of [
+      [live, 'Read', 0],
+      [saved, 'apply_patch', 1],
+    ] as const) {
+      const details: StatDetailList[] = [];
+      const { draw } = drawHeads(doc, { value: false }, 'compact', true, 'Win32', (detail) => details.push(detail));
+      const { activityToolCategories, toolTally } = toCard(subject, false, 1_300);
+      await draw(headCard({ activityToolCategories, toolTally, activity: [runRow('run:1', '', '')] }));
+      const popover = details.find((detail) => detail.layout === 'tool-breakdown')!;
+      assert.deepEqual(popover.entries, [{ label: name, value: '1' }]);
+      assert.match(popover.notes![0], new RegExp(`^${recorded} recorded`));
+    }
   });
 });
 

@@ -492,6 +492,8 @@ export interface ToolTallyRow {
   count: number;
   // Skill loads retain their own category and stay outside unrecognized tool calls.
   category: keyof ToolCounts | typeof SKILL_STEP_KIND;
+  // How many of these calls the transcript has not recorded.
+  unrecorded?: number;
 }
 
 export interface ActivityToolCategory {
@@ -913,13 +915,36 @@ export function statusMoved(
   return false;
 }
 
-// Counts retained call categories while preserving step ordinals.
-// Unknown categories count as `other`. Skill loads count in no tool category.
-function countStepKind(counts: ToolCounts, kind: string | undefined): void {
+// Unknown categories count as `other`. Skill loads have no tool category.
+function toolCategoryOf(counts: ToolCounts, kind: string | undefined): keyof ToolCounts | null {
   if (kind === SKILL_STEP_KIND) {
-    return;
+    return null;
   }
-  counts[kind !== undefined && Object.hasOwn(counts, kind) ? (kind as keyof ToolCounts) : 'other']++;
+  return kind !== undefined && Object.hasOwn(counts, kind) ? (kind as keyof ToolCounts) : 'other';
+}
+
+// Counts retained call categories while preserving step ordinals.
+function countStepKind(counts: ToolCounts, kind: string | undefined): void {
+  const category = toolCategoryOf(counts, kind);
+  if (category) counts[category]++;
+}
+
+// Rows from the retained steps for each counted category that has no tally row. A step numbered past the recorded
+// count is a live call.
+function stepTallyRows(turn: Turn, counts: ToolCounts, tallied: readonly ToolTallyRow[]): ToolTallyRow[] {
+  const empty = new Set<string>(toolCategoriesOf(counts).map((category) => category.key));
+  for (const row of tallied) empty.delete(row.category);
+  const rows = new Map<string, ToolTallyRow>();
+  for (const step of turn.steps) {
+    const category = toolCategoryOf(counts, turn.stepKinds[step.ordinal - 1]);
+    if (!category || !empty.has(category)) continue;
+    const key = `${category}:${step.name}`;
+    const row = rows.get(key) ?? { name: step.name, count: 0, category };
+    row.count++;
+    if (step.ordinal > turn.stepCount) row.unrecorded = (row.unrecorded ?? 0) + 1;
+    rows.set(key, row);
+  }
+  return [...rows.values()];
 }
 
 // Lists nonzero tool categories by descending call count.
@@ -5608,6 +5633,15 @@ export function toCard(
     countStepKind(activityCounts, kind);
   }
   const activityToolCategories = toolCategoriesOf(turn.stepKinds.length ? activityCounts : turn.toolCounts);
+  const tallied = Object.entries(turn.toolTally).map(([name, count]): ToolTallyRow => ({
+    name,
+    count,
+    // Skill calls keep their own tally category outside other tools.
+    category:
+      name === 'Skill'
+        ? SKILL_STEP_KIND
+        : ((turn.agent === 'claude' ? CLAUDE_TOOL_KIND : CODEX_TOOL_KIND)[name] ?? 'other'),
+  }));
   const activitySkills = activitySkillsOf(turn.skillUses);
   const activityTools = activityToolCategories.map(({ count, label }) => `${count} ${label}`).join(' · ');
   const activityCount = activityCountOf(turn);
@@ -5742,17 +5776,7 @@ export function toCard(
     chips,
     marks,
     toolMix: [log.counts.join(', '), activityTools].filter(Boolean).join(' · '),
-    toolTally: Object.entries(turn.toolTally)
-      .map(([name, count]): ToolTallyRow => ({
-        name,
-        count,
-        // Skill calls keep their own tally category outside other tools.
-        category:
-          name === 'Skill'
-            ? SKILL_STEP_KIND
-            : ((turn.agent === 'claude' ? CLAUDE_TOOL_KIND : CODEX_TOOL_KIND)[name] ?? 'other'),
-      }))
-      .sort(mostCalledFirst),
+    toolTally: [...tallied, ...stepTallyRows(turn, activityCounts, tallied)].sort(mostCalledFirst),
     agents: agentCards,
     // List commits and landings together by timestamp. Only commits contribute to the commit count.
     commits: commitRows,

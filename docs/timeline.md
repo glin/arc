@@ -10,7 +10,7 @@ A `Compaction` is a context boundary, separate from a turn and its response.
 
 One-shot reads, append checkpoints, and semantic pages use the same forward reducers. Forward checkpoints own associations through their applied byte. Backward page state owns incomplete older edges separately. [Session history](session-history.md#selected-session-history) owns page admission and retention.
 
-Keep each call's `ordinal` and each message's `stepsBefore` position when trimming steps. `stepKinds` and `failedOrdinals` preserve complete categories and failures beyond that trim. Live activity extends displayed totals without changing recorded totals. Pending prompts retain submission-time positions until a parsed successor owns them.
+Keep each call's `ordinal` and each message's `stepsBefore` position when trimming steps. `stepKinds` and `failedOrdinals` preserve complete categories and failures beyond that trim. Live activity extends displayed totals without changing recorded totals. When a heading category has no `toolTally` row, its Tool calls popover rows come from the retained steps, and the note's recorded sum leaves out the live calls among them. Pending prompts retain submission-time positions until a parsed successor owns them.
 
 ### Claude turn boundaries
 

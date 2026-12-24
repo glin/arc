@@ -20,6 +20,8 @@ import { GuardedAttempt } from './agentwire.ts';
 import { sessionComponentsDiagnostics } from './sessionskills';
 import { CompactRequests } from './compactrequest.ts';
 import { createHash } from 'node:crypto';
+import { toCard, withLiveActivity } from './turncard.ts';
+import { turn } from './turnfixtures.ts';
 
 // Protocol fixtures retain the fields consumed by the wire adapter, including the unified context window.
 
@@ -718,6 +720,91 @@ test('Claude response speed uses final actual output and commits only a stopped 
   send({ type: 'message_stop' });
   send({ type: 'message_start', message: { id: 'response', model: 'claude-opus-5' } });
   assert.equal(events.filter((event) => event.kind === 'responseRate').length, 1);
+});
+
+function nestedHarness() {
+  const h = harness(undefined, SESSION);
+  const send = (payload: Record<string, unknown>) =>
+    h.wire.receive(JSON.stringify({ session_id: SESSION, ...payload }));
+  const say = (parent: string | null | undefined, content: object, message: object = {}) =>
+    send({ type: 'assistant', parent_tool_use_id: parent, message: { ...message, content: [content] } });
+  const stream = (parent: string | null, event: object) =>
+    send({ type: 'stream_event', parent_tool_use_id: parent, event });
+  const shown = () => h.events.filter((e) => e.kind === 'activity' || e.kind === 'text' || e.kind === 'delta');
+  return { ...h, say, stream, shown };
+}
+
+const toolUse = (id: string, name = 'Read') => ({ type: 'tool_use', id, name, input: { file_path: 'a.ts' } });
+const textBlock = (text: string) => ({ type: 'text', text });
+
+test('a subagent message supplies no activity and no reply, and a message without the parent field does', () => {
+  const h = nestedHarness();
+  h.say('agent-call', toolUse('child-read'));
+  h.say('agent-call', textBlock('child reply'), { id: 'child', stop_reason: 'end_turn' });
+  h.say('agent-call', textBlock('child note'), { id: 'child-note', stop_reason: 'tool_use' });
+  assert.deepEqual(h.shown(), []);
+  h.say(undefined, toolUse('root-read'));
+  h.say(undefined, textBlock('root reply'), { id: 'root', stop_reason: 'end_turn' });
+  assert.deepEqual(
+    h.shown().map((e) => e.kind),
+    ['activity', 'text'],
+  );
+});
+
+test.each([
+  ['tool call', toolUse('child-read'), {}],
+  ['text', textBlock('child reply'), { id: 'child' }],
+])('a parent reply stays a reply when a subagent %s arrives before its stop reason', (_name, block, message) => {
+  const h = nestedHarness();
+  h.say(null, textBlock('parent reply'), { id: 'parent' });
+  h.say('agent-call', block, message);
+  h.stream(null, { type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+  assert.deepEqual(h.shown(), [{ kind: 'text', text: 'parent reply', sourceId: 'parent' }]);
+});
+
+test('a subagent stream event changes neither the parent reply nor the source of its next delta', () => {
+  const h = nestedHarness();
+  const delta = (text: string) => ({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+  h.stream(null, { type: 'message_start', message: { id: 'parent' } });
+  h.say(null, textBlock('parent reply'), { id: 'parent' });
+  h.stream('agent-call', { type: 'message_start', message: { id: 'child' } });
+  h.stream('agent-call', delta('child words'));
+  h.stream('agent-call', { type: 'message_delta', delta: { stop_reason: 'tool_use' } });
+  assert.deepEqual(h.shown(), []);
+  h.stream(null, delta('parent words'));
+  h.stream(null, { type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+  assert.deepEqual(h.shown(), [
+    { kind: 'delta', text: 'parent words', sourceId: 'parent' },
+    { kind: 'text', text: 'parent reply', sourceId: 'parent' },
+  ]);
+});
+
+test('the Activity heading of a turn with subagents counts the calls of the parent alone', () => {
+  const h = nestedHarness();
+  const calls = (prefix: string, name: string, count: number) =>
+    Array.from({ length: count }, (_, index) => ({ id: `${prefix}-${index}`, name }));
+  const parent = [...calls('run', 'Bash', 25), ...calls('agent', 'Agent', 2)];
+  const child = [...calls('child-run', 'Bash', 28), ...calls('child-read', 'Read', 1)];
+  child.push(...calls('child-handback', 'SubagentHandback', 1));
+  for (const call of parent) h.say(null, toolUse(call.id, call.name));
+  for (const call of child) h.say('agent-call', toolUse(call.id, call.name));
+  const recorded = turn({
+    startedAt: 1_000,
+    finished: false,
+    stepCount: parent.length,
+    toolTally: { Bash: 25, Agent: 2 },
+    stepKinds: parent.map((call) => (call.name === 'Bash' ? 'commands' : 'agents')),
+    steps: parent.map((call, index) => ({
+      ordinal: index + 1,
+      name: call.name,
+      sourceId: call.id,
+      detail: '',
+      at: 1_100,
+      status: 'done' as const,
+    })),
+  });
+  const live = h.events.flatMap((e) => (e.kind === 'activity' ? [{ ...e.activity, at: 1_200 }] : []));
+  assert.equal(toCard(withLiveActivity(recorded, live), true, 1_300).activityTools, '25 run · 2 agent');
 });
 
 test('Claude response timing excludes invalid scopes, clocks, resets, and unfinished responses', async () => {

@@ -538,6 +538,12 @@ export class CodexWire {
     if (!this.seenTurns.has(turnId)) this.seenTurns.set(turnId, this.seenTurns.size + 1);
   }
 
+  // An item of another thread, such as a subagent's, supplies no reply or activity of this thread.
+  private otherThread(params: Json): boolean {
+    const threadId = str(params.threadId);
+    return Boolean(this.thread && threadId && threadId !== this.thread);
+  }
+
   private rootTurn(params: Json): string | null {
     const threadId = str(params.threadId);
     if (!this.thread || (threadId && threadId !== this.thread)) return null;
@@ -2073,7 +2079,7 @@ export class CodexWire {
       }
       case 'item/started':
         this.nativeItem(params, false);
-        this.itemStarted(obj(params.item));
+        this.itemStarted(obj(params.item), params);
         return;
       case 'item/completed':
         this.nativeItem(params, true);
@@ -2099,7 +2105,7 @@ export class CodexWire {
           questions: held?.questions ?? null,
           item,
         });
-        const activity = codexItemActivity(item, 'running');
+        const activity = this.otherThread(params) ? null : codexItemActivity(item, 'running');
         if (activity) {
           this.emit({ kind: 'activity', activity });
         }
@@ -2112,7 +2118,7 @@ export class CodexWire {
       // Streams agent-message text from delta. item/completed supplies the complete message.
       case 'item/agentMessage/delta': {
         const text = str(params.delta);
-        if (!text) {
+        if (!text || this.otherThread(params)) {
           return;
         }
         const itemId = str(params.itemId);
@@ -2558,7 +2564,7 @@ export class CodexWire {
     return true;
   }
 
-  private itemStarted(item: Json | null): void {
+  private itemStarted(item: Json | null, params: Json): void {
     if (!item) {
       return;
     }
@@ -2580,6 +2586,7 @@ export class CodexWire {
     if (approval) {
       this.emit({ kind: 'ask', ask: this.approvalAsk(id, approval.method, approval.params) });
     }
+    if (this.otherThread(params)) return;
     if (type === 'reasoning') {
       this.emit({
         kind: 'activity',
@@ -2615,6 +2622,10 @@ export class CodexWire {
         ? null
         : (active?.questions ?? null);
     const completedItem = active ? { ...active.item, ...item, type, phase } : item;
+    const other = this.otherThread(params);
+    const report = (event: WireEvent): void => {
+      if (!other) this.emit(event);
+    };
     if (type === 'agentMessage') {
       const text = itemText(completedItem);
       // Async tools can set final_answer without ending the turn.
@@ -2629,10 +2640,9 @@ export class CodexWire {
             ask,
           });
           this.emit({ kind: 'ask', ask });
-          // The ask leaves the live panel once the reader answers or dismisses it. Recording
-          // it as a done Activity row too keeps the question and its options visible after
-          // that happens.
-          this.emit({
+          // The ask leaves the live panel once the reader answers or dismisses it. For this
+          // thread's ask, a done Activity row keeps the question and its options visible.
+          report({
             kind: 'activity',
             activity: {
               sourceId: id,
@@ -2646,7 +2656,7 @@ export class CodexWire {
             },
           });
         } else if (id) {
-          this.emit({
+          report({
             kind: 'activity',
             activity: {
               sourceId: id,
@@ -2659,7 +2669,7 @@ export class CodexWire {
           });
         }
       } else if (phase === 'commentary' && id && text) {
-        this.emit({
+        report({
           kind: 'activity',
           activity: {
             sourceId: id,
@@ -2671,7 +2681,7 @@ export class CodexWire {
           },
         });
       } else if (phase !== 'commentary' && text) {
-        this.emit({
+        report({
           kind: 'text',
           text,
           ...(id ? { sourceId: id } : {}),
@@ -2682,7 +2692,7 @@ export class CodexWire {
       this.resolveRepliedAsks(completedItem);
     } else if (type === 'reasoning' && id) {
       const detail = reasoningSummary(completedItem);
-      this.emit({
+      report({
         kind: 'activity',
         activity: {
           sourceId: id,
@@ -2696,7 +2706,7 @@ export class CodexWire {
     } else {
       const activity = codexItemActivity(completedItem, completedStatus(completedItem));
       if (activity) {
-        this.emit({ kind: 'activity', activity });
+        report({ kind: 'activity', activity });
       }
     }
     if (id) {
