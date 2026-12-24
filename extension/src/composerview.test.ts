@@ -3306,17 +3306,11 @@ test('Codex prompts wait behind a manual compaction turn', () => {
   );
 });
 
-test('the box says what will happen to a prompt typed while a turn runs', () => {
-  // The running placeholder explains when the agent answers a new prompt.
+test('the box invites a prompt while a turn runs, and says when it waits', () => {
+  // An agent that takes prompts mid-turn invites one while it works.
 
-  assert.equal(
-    drawn({ agent: 'claude', running: true }).box.placeholder,
-    'Ask Claude anything. It answers after this turn',
-  );
-  assert.equal(
-    drawn({ agent: 'codex', running: true }).box.placeholder,
-    'Ask Codex anything. It answers after this turn',
-  );
+  assert.equal(drawn({ agent: 'claude', running: true }).box.placeholder, 'Ask Claude anything while it works');
+  assert.equal(drawn({ agent: 'codex', running: true }).box.placeholder, 'Ask Codex anything while it works');
   // Unsupported agents use the panel's waiting-prompt wording.
   assert.equal(
     drawn({ agent: UNKNOWN_AGENT, running: true }).box.placeholder.endsWith('. It waits until this turn ends'),

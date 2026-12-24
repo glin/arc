@@ -3107,11 +3107,11 @@ function mcpControl(state: ComposerState): ComposerPick | null {
   };
 }
 
-// Running placeholders describe prompt delivery for the agent. Idle placeholders name available command and skill prefixes.
+// Running placeholders invite a prompt the agent takes mid-turn, or say that it waits. Idle placeholders name available command and skill prefixes.
 function placeholderFor(agent: string, name: string, running: boolean, commands: boolean, skills: boolean): string {
   if (running) {
     return takesMidTurnPrompt(agent)
-      ? `Ask ${name} anything. It answers after this turn`
+      ? `Ask ${name} anything while it works`
       : `Ask ${name} anything. It waits until this turn ends`;
   }
   if (!commands) {
