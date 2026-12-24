@@ -2,7 +2,7 @@
 // The packaged entry bundles this module into the inline script served by panelhost.ts.
 import { editableTarget, markdownOf, nextId, placeFloat as placeFloatInView } from './dom.ts';
 import type { PanelDom } from './dom.ts';
-import { createHints } from './hints.ts';
+import { createHints, FIGURE_HOVER_DELAY_MS } from './hints.ts';
 import { createNavigation } from './navigation.ts';
 import { cardPrint, createCardRenderer, type CardRendererOptions } from './card.ts';
 import { createChromeRenderer } from './chrome.ts';
@@ -320,7 +320,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const hints = createHints({
     document,
     window,
-    platform: navigator.platform,
     events: kernel.events,
     observe(target, callback, init) {
       new MutationObserver(callback).observe(target, init);
@@ -546,6 +545,11 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
 
   const statDetails = createStatDetailRenderer({
     document,
+    hoverOpenDelayMs: FIGURE_HOVER_DELAY_MS,
+    // Anchors in the prompt box are no figures of a session heading or turn card, so they open at once. The layer that
+    // holds a skill mark is drawn over the prompt field with `pointer-events: none`, so the check after a delay cannot
+    // find the mark.
+    hoverOpensAtOnce: (anchor) => !!anchor.closest('#composer'),
     events: { document: onDocument, window: onWindow },
     placeFloat(host, anchor, bottomLimit) {
       if (anchor.closest('.cnextturn')) {
@@ -577,6 +581,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     document,
     id: 'chippopnested',
     nested: true,
+    hoverOpenDelayMs: FIGURE_HOVER_DELAY_MS,
     events: { document: onDocument, window: onWindow },
     placeFloat(host, anchor, bottomLimit) {
       placeFloat(host, anchor, bottomLimit);

@@ -4240,7 +4240,7 @@ test(
       // Opening a card-body figure detail does not pin an unrelated hovered popover.
 
       await card.locator('.statchip[data-metric="files"]').hover();
-      await page.evaluate(SETTLED);
+      await page.locator('#chippop').waitFor();
       await page.locator('#list .agentrow .railstatchip[data-metric="cost"]').first().dispatchEvent('click');
       await page.evaluate(SETTLED);
       assert.deepEqual(

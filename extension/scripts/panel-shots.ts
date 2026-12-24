@@ -1735,7 +1735,7 @@ export async function shoot(
       console.log(`${shot.name}.webp not written: nothing on the page matches ${shot.hover}`);
       return;
     }
-    // Wait for the hint itself because hover delay varies by platform and target.
+    // Wait for the hint itself because hover delay varies by target.
     try {
       await page.waitForFunction(() => document.getElementById('hintpop')?.hidden === false, undefined, {
         timeout: 5_000,

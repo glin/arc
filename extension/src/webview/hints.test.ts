@@ -1,6 +1,6 @@
 import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert';
-import { createHints, HINT_BODY_DELAY_MAC_MS, HINT_BODY_DELAY_MS, HINT_DELAY_MS, type HintBody } from './hints.ts';
+import { createHints, HINT_BODY_DELAY_MS, HINT_DELAY_MS, type HintBody } from './hints.ts';
 
 // Implements the element members the hint service uses. Disconnected anchors skip placement, leaving only hint contents under test.
 class FakeElement {
@@ -101,7 +101,6 @@ function service() {
   const hints = createHints({
     document,
     window: { innerWidth: 1000, innerHeight: 800 },
-    platform: 'Win32',
     events: {
       document(type, listener) {
         listeners.set(type, listener as (event: unknown) => void);
@@ -251,7 +250,7 @@ test('the hint of a focused link stays through every scroll that leaves it in pl
 const COMPLETE = 'Complete';
 
 // Pointer and focus events use a fake clock. Cleared delays never run. Advance runs due delays in order.
-function pointerService(platform: string) {
+function pointerService() {
   class FakePointerEvent {
     target: unknown = null;
     relatedTarget: unknown = null;
@@ -269,7 +268,6 @@ function pointerService(platform: string) {
       createTextNode: (textContent: string) => ({ textContent }),
     } as unknown as Document,
     window: { innerWidth: 1000, innerHeight: 800 },
-    platform,
     events: {
       document(type, listener) {
         listeners.set(type, listener as (event: unknown) => void);
@@ -320,7 +318,7 @@ function pointerService(platform: string) {
 
 // A pointer that crosses the list opens nothing until it rests. An open card then moves with the pointer.
 test('a pointer sweeping down rows opens no card until it rests, and an open card follows it at once', () => {
-  const { popover, hintBody, advance, pointer, row, drawn } = pointerService('Win32');
+  const { popover, hintBody, advance, pointer, row, drawn } = pointerService();
   const rows = Array.from({ length: 40 }, (_, index) => row({ hint: `Session ${index}`, hintBody: 'railcard' }));
   pointer('pointerover', rows[0], null);
   const sweep = (from: number, to: number) => {
@@ -340,7 +338,7 @@ test('a pointer sweeping down rows opens no card until it rests, and an open car
 });
 
 test('a row with nothing to add closes the open card, and the row after it waits its delay', () => {
-  const { popover, hintBody, advance, pointer, focus, row } = pointerService('Win32');
+  const { popover, hintBody, advance, pointer, focus, row } = pointerService();
   const complete = row({ hint: COMPLETE, hintBody: 'railcard' });
   const next = row({ hint: 'Ship the rail', hintBody: 'railcard' });
   focus(row({ hint: 'Fix login', hintBody: 'railcard' }));
@@ -355,7 +353,7 @@ test('a row with nothing to add closes the open card, and the row after it waits
 
 // A row's own controls show plain hints. Leaving one for the next row must not open a card at once.
 test('an open plain hint does not open a card before its delay', () => {
-  const { popover, advance, pointer, focus, row } = pointerService('Win32');
+  const { popover, advance, pointer, focus, row } = pointerService();
   focus(row({ hint: 'Archive' }));
   pointer('pointerover', row({ hint: 'Fix login', hintBody: 'railcard' }), null);
   assert.equal(popover.hidden, true);
@@ -365,30 +363,23 @@ test('an open plain hint does not open a card before its delay', () => {
 
 // Session list updates during a hover delay preserve the pending pointer target.
 test('a rail update during the wait still opens the card the pointer rests on', () => {
-  const { hints, popover, hintBody, advance, pointer, row, drawn } = pointerService('MacIntel');
+  const { hints, popover, hintBody, advance, pointer, row, drawn } = pointerService();
   pointer('pointerover', row({ hint: 'Ship the rail', hintBody: 'railcard' }), null);
-  advance(HINT_BODY_DELAY_MAC_MS / 2);
+  advance(HINT_BODY_DELAY_MS / 2);
   hints.redraw('railcard');
   assert.equal(popover.hidden, true, 'the rail update opened the card before the pointer rested');
-  advance(HINT_BODY_DELAY_MAC_MS / 2);
+  advance(HINT_BODY_DELAY_MS / 2);
   assert.equal(hintBody.textContent, 'Ship the rail', 'the rail update cancelled the card the pointer rests on');
   assert.deepEqual(drawn, ['Ship the rail']);
 });
 
-// Hover cards wait 500 ms on Windows and Linux, or 1500 ms on macOS. Plain hints use the shorter shared delay.
-test('a rail card waits the editor hover delay of each platform, and a plain hint waits less', () => {
-  for (const [platform, cardDelay] of [
-    ['Win32', 500],
-    ['Linux x86_64', 500],
-    ['MacIntel', 1500],
-  ] as const) {
-    const { timers, pointer, row } = pointerService(platform);
-    pointer('pointerover', row({ hint: 'Fix login', hintBody: 'railcard' }), null);
-    assert.equal(timers.at(-1)?.ms, cardDelay, `a rail card on ${platform} waited ${timers.at(-1)?.ms} ms`);
-    pointer('pointerover', row({ hint: 'Filters' }), null);
-    assert.equal(timers.at(-1)?.ms, HINT_DELAY_MS, `a plain hint on ${platform} waited ${timers.at(-1)?.ms} ms`);
-    assert.ok(cardDelay > HINT_DELAY_MS);
-  }
+test('a session list row box waits half a second, and a plain hint waits less', () => {
+  const { timers, pointer, row } = pointerService();
+  pointer('pointerover', row({ hint: 'Fix login', hintBody: 'railcard' }), null);
+  assert.equal(timers.at(-1)?.ms, 500, `a rail card waited ${timers.at(-1)?.ms} ms`);
+  pointer('pointerover', row({ hint: 'Filters' }), null);
+  assert.equal(timers.at(-1)?.ms, HINT_DELAY_MS, `a plain hint waited ${timers.at(-1)?.ms} ms`);
+  assert.ok(HINT_BODY_DELAY_MS > HINT_DELAY_MS);
 });
 
 // Draw a title's parts in order: text as itself, a wbr element as a bar, and a key span in brackets.

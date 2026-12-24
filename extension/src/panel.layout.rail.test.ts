@@ -1114,10 +1114,11 @@ test('a stat detail opens as a readable tooltip inside the viewport', { timeout:
       });
       await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
       await page.evaluate(SETTLED);
+      await page.locator('#list .turn .chips .has-detail').first().hover();
+      await page.locator('#chippop').waitFor();
       const shown = (await page.evaluate(`(() => {
         const chip = document.querySelector('#list .turn .chips .has-detail');
         if (!chip) return { error: 'the card drew no chip with detail' };
-        chip.dispatchEvent(new PointerEvent('pointerenter'));
         const pop = document.getElementById('chippop');
         const box = pop.getBoundingClientRect();
         const scaleLine = pop.querySelector('.chippopsubitem.chippopcost');
@@ -1242,12 +1243,11 @@ test('a stat detail opens as a readable tooltip inside the viewport', { timeout:
       assert.equal(pinned.pointerEvents, 'auto', `a pressed tooltip still blocks text selection at ${width}px`);
       assert.match(pinned.selected, /Main agent/, `the pressed tooltip text cannot be selected at ${width}px`);
       assert.equal(pinned.pressed, 'true', `Enter did not pin the focused tooltip at ${width}px`);
+      await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await page.locator('#list .turn .chips .has-detail').filter({ hasText: '8 agents' }).hover();
+      await page.locator('#chippop').waitFor();
       const agents = (await page.evaluate(`(() => {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         const costChip = document.querySelector('#list .turn .chips .has-detail');
-        const chip = [...document.querySelectorAll('#list .turn .chips .has-detail')]
-          .find((node) => node.textContent === '8 agents');
-        chip.dispatchEvent(new PointerEvent('pointerenter'));
         const pop = document.getElementById('chippop');
         return {
           hidden: pop.hidden,

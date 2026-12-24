@@ -32,23 +32,19 @@ export interface HintService {
 }
 
 export const HINT_DELAY_MS = 300;
-export const CONTEXT_HOVER_DELAY_MS = 200;
-// Hover boxes wait 500 ms on Windows and Linux, or 1500 ms on macOS.
-// The next row's box opens at once while a hover box is open.
+// A figure's popover waits this long on hover, so a brief pointer pass opens nothing.
+export const FIGURE_HOVER_DELAY_MS = 200;
+// A hover box waits this long. The next row's box opens at once while a hover box is open.
 export const HINT_BODY_DELAY_MS = 500;
-export const HINT_BODY_DELAY_MAC_MS = 1500;
 
 export function createHints(options: {
   document: Document;
   window: Pick<Window, 'innerHeight' | 'innerWidth'>;
-  // The browser's platform string, such as `Win32` or `MacIntel`.
-  platform: string;
   events: HintEvents;
   observe(target: Node, callback: MutationCallback, init: MutationObserverInit): void;
   setDelay(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
   clearDelay(handle: ReturnType<typeof setTimeout>): void;
 }): HintService {
-  const bodyDelay = /^Mac/.test(options.platform) ? HINT_BODY_DELAY_MAC_MS : HINT_BODY_DELAY_MS;
   const popover = element(options.document, 'div', 'pop');
   popover.id = 'hintpop';
   popover.hidden = true;
@@ -225,7 +221,7 @@ export function createHints(options: {
       return;
     }
     pendingFor = node;
-    const delay = node.dataset.hintBody ? bodyDelay : HINT_DELAY_MS;
+    const delay = node.dataset.hintBody ? HINT_BODY_DELAY_MS : HINT_DELAY_MS;
     timer = options.setDelay(() => {
       timer = null;
       pendingFor = null;

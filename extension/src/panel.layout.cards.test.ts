@@ -4,7 +4,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Page } from 'playwright-core';
-import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { browserOrNone, pauseClock, SETTLED } from '../test/browser.ts';
 import { logOf, toCard } from './turncard.ts';
 import { commitRecordCards, subagent, turn } from './turnfixtures.ts';
 import { CARD_ACTIONS, RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MIN } from './turnview.ts';
@@ -1435,7 +1435,7 @@ test(
       const categoryCounts = page.locator('#list .turn .acttool');
       const popoverNames = () => page.locator('#chippop .chippopitem .chippoplabel').allTextContents();
       await categoryCounts.nth(0).hover();
-      await page.evaluate(SETTLED);
+      await page.locator('#chippop').waitFor();
       assert.deepEqual(await popoverNames(), ['exec'], 'hover shows tools outside the run category');
       await categoryCounts.nth(1).focus();
       await page.evaluate(SETTLED);
@@ -1558,7 +1558,7 @@ test(
 
       const pop = page.locator('#chippop');
       await anchor.hover();
-      await page.evaluate(SETTLED);
+      await pop.waitFor();
       assert.equal(await pop.isHidden(), false);
       assert.equal(await pop.getAttribute('role'), 'dialog');
       assert.equal(
@@ -1898,7 +1898,7 @@ test(
 
       const tool = page.locator('#list .turn .acttool');
       await tool.hover();
-      await page.evaluate(SETTLED);
+      await pop.waitFor();
       assert.equal(await pop.getAttribute('role'), 'dialog');
       assert.equal(
         await tool.evaluate((node) =>
@@ -5757,3 +5757,69 @@ test(
     }
   },
 );
+
+test('turn chips and card-body figures open their popovers after the pointer rests', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml()));
+    const payload = renderPayload() as { cards: Record<string, any>[] };
+    const record = { heading: { label: '$1.23 spent' }, entries: [{ label: 'Cost by usage' }] };
+    // A card draws its record sections outside the compact layout.
+    Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+    payload.cards[0].dispatched = [
+      {
+        description: 'Audit the parser',
+        state: 'done',
+        stateWord: '',
+        since: null,
+        sessionId: null,
+        figures: [{ metric: 'cost', compactLabel: '$1.23', name: '$1.23 spent', record, detail: '$1.23 spent' }],
+      },
+    ];
+    await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
+    const chip = page.locator('#list .turn .chips .statchip.has-detail').first();
+    const figure = page.locator('#list .turn .railstatchip.has-detail').first();
+    const chipPop = page.locator('#chippop');
+    const figurePop = page.locator('#chippopnested');
+    await page.locator('#list .turn .head').first().click();
+    await figure.waitFor();
+    await pauseClock(page);
+    for (const [anchor, pop] of [
+      [chip, chipPop],
+      [figure, figurePop],
+    ] as const) {
+      await anchor.hover();
+      await page.clock.runFor(199);
+      assert.equal(await pop.isHidden(), true, 'a popover opened before the pointer rested');
+      await page.mouse.move(0, 0);
+      await page.clock.runFor(200);
+      assert.equal(await pop.isHidden(), true, 'a brief pointer pass opened a popover');
+      await anchor.hover();
+      await page.clock.runFor(200);
+      assert.equal(await pop.isVisible(), true, 'a rest of 200 ms opened no popover');
+      await page.mouse.move(0, 0);
+      await page.clock.runFor(150);
+    }
+    // No outer popover holds this figure, so its own renderer cancels the wait.
+    await figure.hover();
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(200);
+    assert.equal(await figurePop.isHidden(), true, 'Escape did not cancel the hover');
+    // Leaving the chip closes its popover during the figure's wait, and the figure is not inside that popover.
+    await page.mouse.move(0, 0);
+    await chip.hover();
+    await page.clock.runFor(200);
+    assert.equal(await chipPop.isVisible(), true, 'no chip popover stood to leave');
+    await figure.hover();
+    await page.clock.runFor(200);
+    assert.equal(await chipPop.isHidden(), true, 'the chip popover stayed open');
+    assert.equal(await figurePop.isVisible(), true, 'closing the chip popover cancelled the wait of the figure');
+  } finally {
+    await browser.close();
+  }
+});

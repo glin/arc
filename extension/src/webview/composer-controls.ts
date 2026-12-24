@@ -10,7 +10,7 @@ import type { ComposerView, Menu, PanelToHost } from './protocol.ts';
 import { found } from './dom.ts';
 import { WarningSign } from './stat-chip.ts';
 import { inlineText } from './inline-text.ts';
-import { CONTEXT_HOVER_DELAY_MS } from './hints.ts';
+import { FIGURE_HOVER_DELAY_MS } from './hints.ts';
 import { chevronIcon, menuCaretIcon } from './icons.ts';
 
 const CHOSEN = '\u2713';
@@ -655,7 +655,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
     id: 'composer-context-detail',
     events: options.events,
     actionAnchor: true,
-    hoverOpenDelayMs: CONTEXT_HOVER_DELAY_MS,
+    hoverOpenDelayMs: FIGURE_HOVER_DELAY_MS,
     selectionWithin: options.selectionWithin,
     placeFloat(pop, anchor, bottom) {
       placeFloat(options.document.defaultView!, pop, anchor, bottom, 6);

@@ -170,6 +170,8 @@ interface ResolvedDetailValue {
 export interface StatDetailRendererOptions {
   actionAnchor?: boolean;
   hoverOpenDelayMs?: number;
+  // Anchors that skip the hover delay.
+  hoverOpensAtOnce?(anchor: HTMLElement): boolean;
   onOpen?(node: HTMLElement): void;
   onClose?(): void;
   document: Document;
@@ -1109,7 +1111,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
     cancelGrace();
     // A record drawn over this one is about a figure inside it, so it goes with it.
-    nested?.dismiss();
+    nested?.dismissWithin(pop);
     // Return focus from inside the closing popover, including when the reader entered it without pinning.
     const held = refocus || pop.contains(document.activeElement);
     const prior = anchor;
@@ -1197,7 +1199,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       if (hoverOpenDelayMs && event.pointerType === 'touch') return;
       hoveredAnchor = node;
       if (dismissedAnchor === node || pinned) return;
-      if (!hoverOpenDelayMs || !pop.hidden) {
+      if (!hoverOpenDelayMs || !pop.hidden || options.hoverOpensAtOnce?.(node)) {
         show(node);
         return;
       }
@@ -1465,16 +1467,26 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     hide(null, true);
   });
 
+  // Every instance follows the pointer, and drops its own pending hover at a press or Escape.
+  const trackPointer = (event: PointerEvent) => {
+    if (hoverOpenDelayMs && event.pointerType === 'touch') return;
+    pointerPoint = event.pointerType === 'touch' ? null : { x: event.clientX, y: event.clientY };
+    if (dismissedAnchor && !options.actionAnchor && !pointerHits(dismissedAnchor)) dismissedAnchor = null;
+  };
+  options.events.document('pointermove', (raw) => trackPointer(raw as PointerEvent));
+  if (hoverOpenDelayMs) {
+    options.events.document('pointerdown', () => cancelHoverOpen());
+    options.events.document(
+      'keydown',
+      (raw) => {
+        if ((raw as KeyboardEvent).key === 'Escape') cancelHoverOpen();
+      },
+      { capture: true },
+    );
+  }
   if (!options.nested) {
-    const trackPointer = (event: PointerEvent) => {
-      if (hoverOpenDelayMs && event.pointerType === 'touch') return;
-      pointerPoint = event.pointerType === 'touch' ? null : { x: event.clientX, y: event.clientY };
-      if (dismissedAnchor && !options.actionAnchor && !pointerHits(dismissedAnchor)) dismissedAnchor = null;
-    };
-    options.events.document('pointermove', (raw) => trackPointer(raw as PointerEvent));
     options.events.document('pointerdown', (raw) => {
       const event = raw as PointerEvent;
-      cancelHoverOpen();
       trackPointer(event);
       const pointed = pointerAnchors.get(event);
       if (
@@ -1488,15 +1500,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       }
       hide(null, true);
     });
-    if (hoverOpenDelayMs) {
-      options.events.document(
-        'keydown',
-        (raw) => {
-          if ((raw as KeyboardEvent).key === 'Escape') cancelHoverOpen();
-        },
-        { capture: true },
-      );
-    }
     options.events.document('keydown', (raw) => {
       const event = raw as KeyboardEvent;
       if (event.key !== 'Escape' || (!pinned && pop.hidden)) {

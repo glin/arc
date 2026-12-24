@@ -1114,8 +1114,11 @@ test(
       assert.equal(await cost.evaluate((node) => document.activeElement === node), false);
       // A resize can deliver pointer departure and entry while the pointer remains over the same figure.
       await cost.dispatchEvent('pointerleave', point);
+      await pauseClock(page);
       await cost.dispatchEvent('pointerenter', point);
-      await page.waitForFunction(() => document.getElementById('chippop')?.hidden);
+      await page.clock.runFor(200);
+      assert.equal(await page.locator('#chippop').isHidden(), true, 'a resize reopened the dismissed popover');
+      await page.clock.resume();
       await page.mouse.move(0, 0);
       await cost.hover();
       await page.waitForFunction(() => document.getElementById('chippop')?.hidden === false);
@@ -1174,6 +1177,20 @@ test('a rebuild hands the price back to the reader who was holding it', { timeou
     assert.equal(after.onPrice, true, `the rebuild dropped the reader on ${after.tag} instead of the price`);
     assert.equal(after.state, 'cold', `the rebuild handed the reader the ${after.state} price`);
     assert.equal(after.hidden, false, 'the reader was handed a price on a face nobody can see');
+    // The price opens on hover at once, also when a rebuild replaces it under a resting pointer. The paused clock
+    // never reaches a hover delay.
+    await page.keyboard.press('Escape');
+    await page.evaluate(`document.activeElement.blur()`);
+    await pauseClock(page);
+    const price = page.locator('.cnextturnface:not(.is-off) .cnextturnprice');
+    await price.hover();
+    assert.equal(await page.locator('#chippop').isVisible(), true, 'the next turn price waited on hover');
+    // A context change leaves the next-turn line in place, so change the price to replace it.
+    (moved.usage as { composer: { nextTurn: { cold: { price: string } } } }).composer.nextTurn.cold.price = '$9.99';
+    await page.evaluate(`window.postMessage(${JSON.stringify(moved)}, '*')`);
+    await price.filter({ hasText: '$9.99' }).waitFor();
+    // The old popover closed with its price. The browser enters the new price on its next frame.
+    await page.locator('#chippop').waitFor();
     assert.deepEqual(failures, [], 'the panel threw while the foot rebuilt');
   } finally {
     await browser.close();
