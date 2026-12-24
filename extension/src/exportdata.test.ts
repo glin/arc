@@ -33,7 +33,7 @@ import { projectSessionSite, exportTurn } from './exportsite.ts';
 import type { SiteManifest } from './webview/export-model.ts';
 import type { SessionStatChip } from './turncard.ts';
 import { readCodexSession } from './codex.ts';
-import { toCard, turnCost, averageContextPerRequest } from './turncard.ts';
+import { repliesOf, toCard, turnCost, averageContextPerRequest } from './turncard.ts';
 import { formatCost } from './pricing.ts';
 import { readClaudeAgentSpend, readSessionMeta, scanForAgentRun, agentRunOfScan, readSession } from './transcript.ts';
 import { needsAgentRunScan } from './derivedcache.ts';
@@ -922,13 +922,19 @@ test('captured names reject index revisions and retain long saved names', async 
 });
 
 test('hand-back capture removes overlapping closing replies and keeps the longer report once', async () => {
-  for (const [closing, report, expected] of [
-    ['report', 'Complete report', 'Complete report'],
-    ['Complete report', 'report', 'Complete report'],
+  for (const { closing, report, unclosedCopy, expected } of [
+    { closing: 'report', report: 'Complete report', unclosedCopy: false, expected: ['Complete report'] },
+    { closing: 'Complete report', report: 'report', unclosedCopy: false, expected: ['Complete report'] },
+    // The copy that no stop reason closed stays as a message, and the closed reply goes.
+    { closing: 'report', report: 'Complete report', unclosedCopy: true, expected: ['report', 'Complete report'] },
   ]) {
     const f = fixture();
     const records = claudeTurn('overlap');
     (records[1] as { message: { content: { text: string }[] } }).message.content[0].text = closing;
+    if (unclosedCopy)
+      records.push(
+        record('assistant', 1, { message: { role: 'assistant', content: [{ type: 'text', text: closing }] } }),
+      );
     records.push(
       record('assistant', 2, {
         message: {
@@ -952,9 +958,21 @@ test('hand-back capture removes overlapping closing replies and keeps the longer
     const artifact = await artifactText(result.directory);
     assert.deepEqual(
       artifact.text.filter((text) => text.includes('report')),
-      [expected],
+      expected,
     );
-    assert.ok(artifact.text.indexOf(expected) < artifact.text.indexOf('Receipt.'));
+    assert.ok(artifact.text.indexOf('Complete report') < artifact.text.indexOf('Receipt.'));
+    const [ordinary] = readSession(f.root, 'root').turns;
+    const [captured] = readSession(f.root, 'root', { captureSessionText: true }).turns;
+    const saved = exportTurn(
+      projectTurn(captured, 'turn', { cwd: '/project' }, [], 'root', new Map()),
+      'claude',
+      'root',
+    );
+    for (const read of [ordinary, saved])
+      assert.deepEqual(
+        repliesOf(read, NOW).map((reply) => `${reply.part} ${reply.text}`),
+        ['summary Complete report'],
+      );
   }
 });
 

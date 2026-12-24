@@ -121,6 +121,7 @@ import { escapeHtml, markdownCodeBlocks, readableRichText, renderInlineMarkdown,
 import type { WireActivity } from './agentwire';
 import { CARD_ACTIONS, cacheWriteWarningCondition } from './view/card-words';
 import { commitHeadFact, groupCommitRows, repositoryWorkLabel } from './view/card-presentation';
+import { answerPart, saidPart, type CommentPart } from './view/comments.ts';
 import {
   TURN_MENU_SECTIONS as SHARED_TURN_MENU_SECTIONS,
   turnMenuContext as sharedTurnMenuContext,
@@ -4989,46 +4990,115 @@ function earlierAnswers(turn: Pick<Turn, 'answers' | 'summary'>): TurnAnswer[] {
   return turn.answers.filter((_, index) => index !== response).reverse();
 }
 
-// Combines commentary and nonresponse answers in timestamp order. Reasoning remains in Activity.
+// Orders entries by recorded step position, then timestamp. Equal entries keep their given order.
+function inActivityOrder<Entry extends { stepsBefore: number; at: number }>(entries: readonly Entry[]): Entry[] {
+  return [...entries].sort((one, other) => one.stepsBefore - other.stepsBefore || one.at - other.at);
+}
+
+// Every commentary message and closed answer in timestamp order, the response among them.
 // Equal timestamps preserve source order, with commentary before answers.
-// `answerIndex` preserves newest-first comment anchors independently of display position.
-// IDs use kind, timestamp, and the ordinal among entries sharing both.
-export function saidMessagesOf(
+// `answerIndex` preserves newest-first comment anchors independently of display position. The response has none.
+// IDs use kind, timestamp, and the ordinal among entries sharing both. The response takes no ordinal, so the
+// other entries are numbered as if it were absent.
+// `listed` holds the unmarked answers and the commentary sent to the reader.
+function messagesOf(
   turn: Pick<Turn, 'answers' | 'summary' | 'updates'>,
-  now: number = Date.now(),
-): SaidCard[] {
+  now: number,
+): { message: SaidCard; response: boolean; listed: boolean }[] {
   const said = (turn.updates ?? [])
     .filter((update) => update.kind === 'commentary')
     .map((update) => ({
-      kind: 'commentary' as const,
-      at: update.at,
-      text: update.text,
-      stepsBefore: update.stepsBefore,
+      entry: {
+        kind: 'commentary' as const,
+        at: update.at,
+        text: update.text,
+        stepsBefore: update.stepsBefore,
+      },
+      response: false,
+      listed: update.toReader === true,
     }));
-  // Restore record order while preserving the newest-first answer index used by comment anchors.
-  const answers = earlierAnswers(turn)
-    .map((answer, index) => ({
-      kind: 'answer' as const,
-      at: answer.at,
-      text: answer.text,
-      answerIndex: index,
-      stepsBefore: answer.stepsBefore,
-    }))
-    .reverse();
-  const ordered = [...said, ...answers].sort((one, other) => one.at - other.at);
+  const places = new Map(earlierAnswers(turn).map((answer, index) => [answer, index]));
+  const answers = turn.answers.map((answer) => {
+    const answerIndex = places.get(answer);
+    return {
+      entry: {
+        kind: 'answer' as const,
+        at: answer.at,
+        text: answer.text,
+        ...(answerIndex === undefined ? {} : { answerIndex }),
+        stepsBefore: answer.stepsBefore,
+      },
+      response: answerIndex === undefined,
+      listed: !answer.notResponse,
+    };
+  });
+  const ordered = [...said, ...answers].sort((one, other) => one.entry.at - other.entry.at);
   const ordinals = new Map<string, number>();
-  return ordered.map((entry) => {
+  return ordered.map(({ entry, response, listed }) => {
     const stamp = `${entry.kind}:${entry.at}`;
     const n = ordinals.get(stamp) ?? 0;
-    ordinals.set(stamp, n + 1);
+    if (!response) ordinals.set(stamp, n + 1);
     // Zero timestamps produce no clock text.
-    return {
+    const message = {
       ...entry,
       id: `${stamp}:${n}`,
       when: entry.at ? formatClock(entry.at) : '',
       absolute: entry.at ? formatWhen(entry.at, now) : '',
     };
+    return { message, response, listed };
   });
+}
+
+// Commentary and nonresponse answers in timestamp order. Reasoning remains in Activity.
+export function saidMessagesOf(
+  turn: Pick<Turn, 'answers' | 'summary' | 'updates'>,
+  now: number = Date.now(),
+): SaidCard[] {
+  return messagesOf(turn, now).flatMap(({ message, response }) => (response ? [] : [message]));
+}
+
+// One entry of the turn's reply list.
+export interface TurnReply {
+  part: CommentPart; // `summary`, `answer:N` or `said:<id>`
+  text: string;
+  at: number; // zero when no record holds the time
+  when: string; // the clock time
+  absolute: string; // the same moment in full
+  toolsSince: number; // tool calls since the entry before, zero on the first entry
+  response: boolean;
+}
+
+// Unmarked answers and messages sent to the reader, in Activity order. A response that matches no closed
+// answer comes last, without a time or a count.
+export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, now: number = Date.now()): TurnReply[] {
+  const listed = inActivityOrder(
+    messagesOf(turn, now).flatMap((entry) => (entry.listed ? [{ ...entry.message, response: entry.response }] : [])),
+  );
+  const replies: TurnReply[] = listed.map((entry, index) => ({
+    part: entry.response
+      ? 'summary'
+      : entry.answerIndex === undefined
+        ? saidPart(entry.id)
+        : answerPart(entry.answerIndex),
+    text: entry.text,
+    at: entry.at,
+    when: entry.when,
+    absolute: entry.absolute,
+    toolsSince: index ? entry.stepsBefore - listed[index - 1].stepsBefore : 0,
+    response: entry.response,
+  }));
+  if (turn.summary.trim() && !replies.some((reply) => reply.response)) {
+    replies.push({
+      part: 'summary',
+      text: turn.summary,
+      at: 0,
+      when: '',
+      absolute: '',
+      toolsSince: 0,
+      response: true,
+    });
+  }
+  return replies;
 }
 
 // Counts all messages and nonzero replies for section headings and accessible names.
@@ -5400,7 +5470,7 @@ export function logOf(
   const rows: ActivityRow[] = [];
   const messages = saidMessagesOf(turn, now);
   const waiting = pending ? [...turn.laterPrompts, pending] : turn.laterPrompts;
-  const prose = [
+  const prose = inActivityOrder([
     ...waiting.map((ask) => ({ ...ask, row: askRow(ask) })),
     ...messages.map((message) => ({
       ...message,
@@ -5422,7 +5492,7 @@ export function logOf(
     ...(turn.updates ?? [])
       .filter((update) => update.kind === 'reasoning')
       .map((update) => ({ ...update, row: updateRow(update) })),
-  ].sort((one, other) => one.stepsBefore - other.stepsBefore || one.at - other.at);
+  ]);
   let before = 0;
   let previousAt = turn.startedAt;
   let stepIndex = 0;

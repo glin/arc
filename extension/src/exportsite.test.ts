@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { EXPORT_LIMITS } from './exportlimits';
 import { ExportTransaction, ExportCancelled } from './exportwriter';
 import { exportCard, exportTurn, exportScriptJson, projectSessionSite } from './exportsite';
-import { type SessionStatChip, toCard } from './turncard';
+import { repliesOf, type SessionStatChip, toCard } from './turncard';
 import { turn, subagent, compaction, recordCommit, sessionSiteFixture, exportedSiteData } from './turnfixtures';
 import { tempDir } from './temproot';
 import type { CardView } from './webview/payload-contracts';
@@ -1961,7 +1961,15 @@ test('recorded opening prompts remain complete and later non-response answers ca
         notResponse: null,
       },
       { key: 'p2', kind: 'prompt', text: 'second opening', at: 1, sourceOrder: 1, opening: true, notResponse: null },
-      { key: 'a1', kind: 'answer', text: 'response '.repeat(10000), at: 2, sourceOrder: 2, notResponse: null },
+      {
+        key: 'a1',
+        kind: 'answer',
+        text: 'response '.repeat(10000),
+        at: 2,
+        sourceOrder: 2,
+        notResponse: null,
+        response: true,
+      },
       {
         key: 'a2',
         kind: 'answer',
@@ -1986,6 +1994,201 @@ test('recorded opening prompts remain complete and later non-response answers ca
     await writer.dispose();
   }
 });
+
+// Records at whole seconds, read once as the panel reads them and once as export capture does.
+const savedAt = (second: number) => new Date(Date.UTC(2026, 8, 29, 12, 0, second)).toISOString();
+const codexSaid = (second: number, text: string, extra: object = {}) => ({
+  type: 'event_msg',
+  timestamp: savedAt(second),
+  payload: {
+    type: 'item_completed',
+    item: {
+      type: 'AgentMessage',
+      id: `message-${second}`,
+      phase: 'final_answer',
+      content: [{ type: 'Text', text }],
+      ...extra,
+    },
+  },
+});
+const codexSaved = (second: number, type: string, payload: object) => ({
+  type,
+  timestamp: savedAt(second),
+  payload,
+});
+const codexOpening = [
+  codexSaved(0, 'event_msg', { type: 'task_started', turn_id: 'turn' }),
+  codexSaved(1, 'event_msg', { type: 'user_message', message: 'Fix it' }),
+];
+const codexCall = (second: number) =>
+  codexSaved(second, 'response_item', {
+    type: 'function_call',
+    name: 'exec_command',
+    call_id: `call-${second}`,
+    arguments: JSON.stringify({ cmd: 'npm test' }),
+  });
+const codexComplete = (second: number, text: string) =>
+  codexSaved(second, 'event_msg', {
+    type: 'task_complete',
+    turn_id: 'turn',
+    last_agent_message: text,
+  });
+const claudeOpening = {
+  type: 'user',
+  uuid: 'p',
+  timestamp: savedAt(0),
+  message: { role: 'user', content: 'Fix it' },
+};
+const claudeSaid = (second: number, texts: string[], stop: string | null, call?: { name: string; input: object }) => ({
+  type: 'assistant',
+  uuid: `line-${second}`,
+  timestamp: savedAt(second),
+  message: {
+    id: `message-${second}`,
+    role: 'assistant',
+    model: 'claude-sonnet-4-5',
+    stop_reason: stop,
+    content: [
+      ...texts.map((text) => ({ type: 'text', text })),
+      ...(call ? [{ type: 'tool_use', id: `call-${second}`, ...call }] : []),
+    ],
+  },
+});
+const bash = { name: 'Bash', input: { command: 'npm test' } };
+
+for (const { name, agent, records, replies, messages = [] } of [
+  {
+    name: 'a Codex completion that repeats an older answer',
+    agent: 'codex',
+    records: [...codexOpening, codexSaid(2, 'A'), codexCall(3), codexSaid(4, 'B'), codexComplete(5, 'A')],
+    replies: ['answer:1 A', 'answer:0 B', 'summary A'],
+    messages: ['answer A', 'answer B'],
+  },
+  {
+    name: 'an open Codex turn with a final answer',
+    agent: 'codex',
+    records: [...codexOpening, codexCall(2), codexSaid(3, 'A')],
+    replies: ['answer:0 A'],
+    messages: ['answer A'],
+  },
+  {
+    name: 'a Codex completion that matches no answer, after tool calls',
+    agent: 'codex',
+    records: [...codexOpening, codexCall(2), codexCall(3), codexComplete(4, 'Done')],
+    replies: ['summary Done'],
+  },
+  {
+    name: 'a Codex message sent to the reader before the final answer',
+    agent: 'codex',
+    records: [
+      ...codexOpening,
+      codexSaid(2, 'Told you', { delivery: 'async' }),
+      codexCall(3),
+      codexSaid(4, 'Done'),
+      codexComplete(5, 'Done'),
+    ],
+    replies: [`said:commentary:${Date.parse(savedAt(2))}:0 Told you`, 'summary Done'],
+    messages: ['commentary Told you'],
+  },
+  {
+    name: 'Codex answers whose clock runs backward',
+    agent: 'codex',
+    records: [
+      ...codexOpening,
+      codexCall(2),
+      codexSaid(30, 'First'),
+      codexCall(31),
+      codexSaid(20, 'Second'),
+      codexComplete(40, 'Second'),
+    ],
+    replies: ['answer:0 First', 'summary Second'],
+    messages: ['answer First'],
+  },
+  {
+    name: 'a Codex response without a time',
+    agent: 'codex',
+    records: [
+      ...codexOpening,
+      codexSaid(2, 'First'),
+      codexCall(3),
+      { ...codexSaid(4, 'Second'), timestamp: undefined },
+      codexComplete(5, 'Second'),
+    ],
+    replies: ['answer:0 First', 'summary Second'],
+    messages: ['answer First'],
+  },
+  {
+    name: 'two Claude text blocks in one record',
+    agent: 'claude',
+    records: [
+      claudeOpening,
+      claudeSaid(1, ['Earlier'], 'end_turn'),
+      claudeSaid(2, [], 'tool_use', bash),
+      claudeSaid(3, ['Replaced', 'Done'], 'end_turn'),
+    ],
+    replies: ['answer:0 Earlier', 'summary Done'],
+    messages: ['answer Earlier', 'commentary Replaced'],
+  },
+  {
+    name: 'unclosed Claude text that is the response',
+    agent: 'claude',
+    records: [
+      claudeOpening,
+      claudeSaid(1, ['Earlier'], 'end_turn'),
+      claudeSaid(2, ['Older open text'], null),
+      claudeSaid(3, ['Open text'], null),
+    ],
+    replies: ['answer:0 Earlier', 'summary Open text'],
+    messages: ['answer Earlier', 'commentary Older open text'],
+  },
+  {
+    name: 'unclosed Claude text before a closed reply',
+    agent: 'claude',
+    records: [claudeOpening, claudeSaid(1, ['Open text'], null), claudeSaid(2, ['Done'], 'end_turn')],
+    replies: ['summary Done'],
+    messages: ['commentary Open text'],
+  },
+] as {
+  name: string;
+  agent: 'claude' | 'codex';
+  records: object[];
+  replies: string[];
+  messages?: string[];
+}[]) {
+  test(`a saved page keeps the response and the replies of ${name}`, () => {
+    const read = (captureSessionText: boolean) => {
+      const reducer =
+        agent === 'claude'
+          ? createClaudeSessionReducer('root', { captureSessionText })
+          : createCodexSessionReducer('root', { captureSessionText });
+      let start = 0;
+      for (const record of records) {
+        const text = JSON.stringify(record);
+        const end = start + Buffer.byteLength(text) + 1;
+        reducer.pushLine({ text, start, end });
+        start = end;
+      }
+      return reducer.read().turns[0];
+    };
+    const ordinary = read(false);
+    const saved = exportTurn(
+      projectTurn(read(true), 'turn', { cwd: '/project' }, [], 'root', new Map()),
+      agent,
+      'root',
+    );
+    const now = Date.parse(savedAt(60));
+    assert.deepEqual(
+      repliesOf(ordinary, now).map((reply) => `${reply.part} ${reply.text}`),
+      replies,
+    );
+    assert.deepEqual(repliesOf(saved, now), repliesOf(ordinary, now));
+    assert.equal(saved.summary, ordinary.summary);
+    assert.deepEqual(
+      toCard(saved, false, now).saidMessages.map((message) => `${message.kind} ${message.text}`),
+      messages,
+    );
+  });
+}
 
 test('readable exported facts preserve literal source values that match classification names', () => {
   for (const key of ['title', 'model', 'subject', 'description', 'scope', 'path', 'sha256', 'error']) {

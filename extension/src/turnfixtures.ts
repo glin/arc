@@ -385,6 +385,7 @@ export async function sessionSiteFixture(writer: ExportTransaction): Promise<Ses
         at: startedAt + 100,
         sourceOrder: 20,
         notResponse: null,
+        response: true,
       });
       blocks.push({
         key: `${key}-${index}-commentary`,

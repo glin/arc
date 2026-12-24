@@ -32,7 +32,7 @@ An explicit CLI answer names one current question through `--answer-question`. I
 
 A new thread closes earlier-thread questions. Dismissal sends nothing. An envelope-only user message answers named questions, including replies from another client. Close an ask only when all its questions settle. Surrounding text makes a message ordinary prompt text.
 
-Saved async items use `event_msg` / `item_completed` with `AgentMessage`, `delivery: "async"`, `phase: "final_answer"`, and `questions`. The adjacent `function_call` is not a repeated response. No `response_item` repeats the text, and `task_complete.last_agent_message` excludes it. [`codex.ts`](../extension/src/codex.ts) owns saved-item projection.
+Saved async items use `event_msg` / `item_completed` with `AgentMessage`, `delivery: "async"`, `phase: "final_answer"`, and `questions`. The adjacent `function_call` is not a repeated response. No `response_item` repeats the text, and `task_complete.last_agent_message` excludes it. [`codex.ts`](../extension/src/codex.ts) owns saved-item projection. It marks a saved item without a titled question `toReader`. An update that Arc already holds gains no mark when a saved item joins it, and it loses its mark when that item has a titled question.
 
 ## Synchronous questions
 

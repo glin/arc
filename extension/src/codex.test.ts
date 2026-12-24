@@ -7495,6 +7495,7 @@ test('a recorded async message with no question is one Activity update and never
     turn.updates.map((update) => [update.sourceId, update.kind, update.text]),
     [['call_rail_notice', 'commentary', 'The build is running. I will report when it lands.']],
   );
+  assert.equal(turn.updates[0].toReader, true);
   assert.equal(turn.summary, '');
   assert.deepEqual(turn.answers, []);
 });
@@ -7595,7 +7596,67 @@ test('a recorded async item whose questions all lack a title reads as its own te
     turn.updates.map((update) => [update.sourceId, update.text]),
     [['call_rail_question', 'Pick one when the rebuild ends.']],
   );
+  assert.equal(turn.updates[0].toReader, true);
   assert.deepEqual(turn.answers, []);
+});
+
+test('an async question takes no reader mark from a message it shares an update with', () => {
+  const title = 'Does the rail look right?';
+  const recorded = (id: string, text: string, questions: object[] | null) =>
+    event('item_completed', 5, {
+      turn_id: TURN,
+      item: {
+        type: 'AgentMessage',
+        id,
+        content: [{ type: 'Text', text }],
+        phase: 'final_answer',
+        delivery: 'async',
+        questions,
+      },
+    });
+  for (const { joined, message } of [
+    { joined: 'text and time', message: recorded('message', title, null) },
+    { joined: 'id', message: recorded('question', 'See below.', null) },
+  ]) {
+    const question = recorded('question', 'A question.', [{ title }]);
+    for (const [order, asked] of [
+      ['question first', [question, message]],
+      ['message first', [message, question]],
+    ] as const) {
+      const [turn] = readCodexSession(writeRollout(asyncQuestionTurn([...asked])), 'sess').turns;
+      assert.deepEqual(
+        turn.updates.map((update) => [update.text, update.toReader]),
+        [[title, undefined]],
+        `${joined}, ${order}`,
+      );
+    }
+  }
+});
+
+test('a checkpoint saved before reader messages had a mark is refused and the rollout is read again', () => {
+  const said = event('item_completed', 5, {
+    turn_id: TURN,
+    item: {
+      type: 'AgentMessage',
+      id: 'call_rail_notice',
+      content: [{ type: 'Text', text: 'The build is running.' }],
+      phase: 'final_answer',
+      delivery: 'async',
+      questions: null,
+    },
+  });
+  const file = writeRollout(asyncQuestionTurn([said]));
+  const options = { tailBytes: fs.statSync(file).size };
+  for (const owner of ['parser state', 'parser key']) {
+    const { checkpoint } = readCodexSessionIncremental(file, 'sess', undefined, options);
+    assert.ok(checkpoint);
+    if (owner === 'parser state') (checkpoint.parserState as { version: number }).version = 30;
+    else checkpoint.parserKey = JSON.stringify({ ...JSON.parse(checkpoint.parserKey), version: 15 });
+    delete checkpoint.parserState.turns[0].updates[0].toReader;
+    const reread = readCodexSessionIncremental(file, 'sess', checkpoint, options);
+    assert.equal(reread.kind, 'reset', owner);
+    assert.equal(reread.read?.turns[0].updates[0].toReader, true, owner);
+  }
 });
 
 // Some rollouts write a message only as an `event_msg` `agent_message`. An async one there
@@ -7780,24 +7841,31 @@ test('a final answer paired by an item-N id and a msg_ id a few ms apart dedups 
         id: 'msg_0a56bff55a4c9f04016a59b48855ec819a8752e43afecfa96d',
         role: 'assistant',
         phase: 'final_answer',
-        content: [{ type: 'output_text', text: 'Fixed the parser.' }],
+        content: [{ type: 'output_text', text: 'Fixed the parser.\n' }],
       }),
       '2026-08-25T12:00:04.269Z',
     ),
     event('task_complete', 5, { turn_id: TURN, last_agent_message: 'Fixed the parser.' }),
   ];
-  const [turn] = readCodexSession(writeRollout(records), 'sess').turns;
-  assert.deepEqual(
-    turn.answers.map((a) => a.text),
-    ['Fixed the parser.'],
-  );
-  const card = toCard(turn, true, ms(6));
-  assert.equal(card.summary, 'Fixed the parser.');
-  assert.deepEqual(card.earlierAnswers, []);
-  assert.equal(
-    card.saidMessages.some((said) => said.kind === 'answer'),
-    false,
-  );
+  const file = writeRollout(records);
+  // Export capture keeps the outer whitespace that an ordinary read trims.
+  for (const [captureSessionText, text] of [
+    [false, 'Fixed the parser.'],
+    [true, 'Fixed the parser.\n'],
+  ] as const) {
+    const [turn] = readCodexSession(file, 'sess', { captureSessionText }).turns;
+    assert.deepEqual(
+      turn.answers.map((a) => a.text),
+      [text],
+    );
+    const card = toCard(turn, true, ms(6));
+    assert.equal(card.summary, text);
+    assert.deepEqual(card.earlierAnswers, []);
+    assert.equal(
+      card.saidMessages.some((said) => said.kind === 'answer'),
+      false,
+    );
+  }
 });
 
 test('two id-mismatched final answers with the same text on either side of a mid-turn prompt stay separate', () => {
@@ -13419,7 +13487,7 @@ test('a prior Codex parser state rebuilds child identity and exact compaction us
 
   const reset = readCodexSessionIncremental(file, 'sess', initial.checkpoint, options);
   assert.equal(reset.kind, 'reset');
-  assert.equal(reset.checkpoint?.parserState.version, 30);
+  assert.equal(reset.checkpoint?.parserState.version, 31);
   assert.deepEqual(
     reset.read?.turns[0].agents.map((row) => [row.id, row.description]),
     [[child.threadId, 'astra_implementer']],

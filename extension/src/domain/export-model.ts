@@ -92,6 +92,13 @@ export interface ExportBlock {
   at: number;
   sourceOrder: number | null;
   notResponse: 'repeat-notice' | 'no-response-requested' | 'after-handback' | null;
+  // The answer block that holds the turn's response. A turn without one has no response.
+  response?: true;
+  // The newest closed answer without `notResponse` does not match the summary, or no such answer exists.
+  // The block then holds the summary and is no reply of its own.
+  unrecorded?: true;
+  // A commentary block that Codex sent to the reader while it kept working.
+  toReader?: true;
   // Present on the opening prompt of a turn a scheduled wake opened.
   origin?: 'scheduled';
 }

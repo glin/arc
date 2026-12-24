@@ -285,6 +285,7 @@ import {
   CACHE_EXPIRY_SIGN_DOLLARS,
   sessionStats,
   sessionStatsFromFacts,
+  repliesOf,
   saidMessagesOf,
   sessionTurnStats,
   statusOf,
@@ -10563,6 +10564,165 @@ test('a mid-turn message the record gave no time carries no clock at all', () =>
   );
   assert.equal(stamped[0].when, '7:59 PM', 'a stamped message lost the clock the meta line draws');
   assert.equal(stamped[0].absolute, '7:59 PM', 'a stamped message lost the moment its hover reveals');
+});
+
+test('the reply list holds unmarked answers and reader messages in Activity order', () => {
+  const answer = (text: string, stepsBefore: number, at: number, notResponse?: 'repeat-notice') => ({
+    text,
+    stepsBefore,
+    at,
+    ...(notResponse ? { notResponse } : {}),
+  });
+  const message = (text: string, stepsBefore: number, at: number, toReader = true) => ({
+    sourceId: text,
+    kind: 'commentary' as const,
+    text,
+    stepsBefore,
+    at,
+    status: 'done' as const,
+    ...(toReader ? { toReader: true as const } : {}),
+  });
+  // Each entry reads as part, text, time, tool calls since the entry before, and whether it is the response.
+  type Entry = [string, string, number, number, boolean];
+  const cases: { name: string; of: Partial<Turn>; expected: Entry[]; activity?: string[] }[] = [
+    {
+      name: 'no reply',
+      of: { summary: '', updates: [message('Reading.', 0, 5, false)] },
+      expected: [],
+    },
+    {
+      name: 'one reply',
+      of: { summary: 'Done.', answers: [answer('Done.', 3, 10)] },
+      expected: [['summary', 'Done.', 10, 0, true]],
+    },
+    {
+      name: 'two replies with calls and a typed prompt between them',
+      of: {
+        summary: 'Second.',
+        answers: [answer('First.', 2, 10), answer('Second.', 16, 30)],
+        laterPrompts: [{ text: 'And the tests?', stepsBefore: 2, at: 20 }],
+      },
+      expected: [
+        ['answer:0', 'First.', 10, 0, false],
+        ['summary', 'Second.', 30, 14, true],
+      ],
+    },
+    {
+      name: 'a marked reply keeps its number and stays out',
+      of: {
+        summary: 'Third.',
+        answers: [answer('First.', 0, 10), answer('Again.', 1, 20, 'repeat-notice'), answer('Third.', 4, 30)],
+      },
+      expected: [
+        ['answer:1', 'First.', 10, 0, false],
+        ['summary', 'Third.', 30, 4, true],
+      ],
+    },
+    {
+      name: 'a completion that repeats an older answer',
+      of: { summary: 'A', answers: [answer('A', 0, 10), answer('B', 1, 20)] },
+      expected: [
+        ['answer:1', 'A', 10, 0, false],
+        ['answer:0', 'B', 20, 1, false],
+        ['summary', 'A', 0, 0, true],
+      ],
+    },
+    {
+      name: 'a reader message before the final answer',
+      of: {
+        summary: 'Done.',
+        answers: [answer('Done.', 5, 30)],
+        updates: [message('Told you.', 2, 10)],
+      },
+      expected: [
+        ['said:commentary:10:0', 'Told you.', 10, 0, false],
+        ['summary', 'Done.', 30, 3, true],
+      ],
+    },
+    {
+      name: 'a reader message after the final answer',
+      of: {
+        summary: 'Done.',
+        answers: [answer('Done.', 1, 10)],
+        updates: [message('Told you.', 1, 20)],
+      },
+      expected: [
+        ['summary', 'Done.', 10, 0, true],
+        ['said:commentary:20:0', 'Told you.', 20, 0, false],
+      ],
+    },
+    {
+      name: 'a reader message alone, beside ordinary narration of the same time',
+      of: {
+        summary: '',
+        updates: [message('Reading.', 0, 10, false), message('Told you.', 0, 10)],
+      },
+      expected: [['said:commentary:10:1', 'Told you.', 10, 0, false]],
+    },
+    {
+      name: 'equal times',
+      of: {
+        summary: 'Done.',
+        answers: [answer('First.', 1, 10), answer('Done.', 1, 10)],
+        updates: [message('Told you.', 1, 10)],
+      },
+      expected: [
+        ['said:commentary:10:0', 'Told you.', 10, 0, false],
+        ['answer:0', 'First.', 10, 0, false],
+        ['summary', 'Done.', 10, 0, true],
+      ],
+    },
+    {
+      name: 'a typed prompt tied with a reader message',
+      of: {
+        summary: 'Done.',
+        answers: [answer('First.', 1, 10), answer('Done.', 3, 30)],
+        laterPrompts: [{ text: 'And the tests?', stepsBefore: 1, at: 10 }],
+        updates: [message('Reading.', 1, 10, false), message('Told you.', 1, 10)],
+      },
+      expected: [
+        ['said:commentary:10:1', 'Told you.', 10, 0, false],
+        ['answer:0', 'First.', 10, 0, false],
+        ['summary', 'Done.', 30, 2, true],
+      ],
+      activity: ['You asked: And the tests?', 'said:commentary:10:0', 'said:commentary:10:1', 'answer:0'],
+    },
+    {
+      name: 'a clock that runs backward follows the recorded place',
+      of: { summary: 'Second.', answers: [answer('First.', 1, 30), answer('Second.', 4, 20)] },
+      expected: [
+        ['answer:0', 'First.', 30, 0, false],
+        ['summary', 'Second.', 20, 3, true],
+      ],
+    },
+  ];
+  for (const { name, of, expected, activity } of cases) {
+    const source = turn({ answers: [], updates: [], ...of });
+    const replies = repliesOf(source, NOW);
+    assert.deepEqual(
+      replies.map((reply) => [reply.part, reply.text, reply.at, reply.toolsSince, reply.response]),
+      expected,
+      name,
+    );
+    // The list and Activity agree on the place of every entry that both hold.
+    const places = logOf(source, null, false, NOW).rows.flatMap((row) =>
+      row.kind === 'ask'
+        ? [row.line]
+        : row.kind === 'message'
+          ? [row.answerIndex === undefined ? `said:${row.id}` : `answer:${row.answerIndex}`]
+          : [],
+    );
+    const parts: string[] = replies.filter((reply) => !reply.response).map((reply) => reply.part);
+    assert.deepEqual(
+      places.filter((place) => parts.includes(place)),
+      parts,
+      name,
+    );
+    if (activity) assert.deepEqual(places, activity, name);
+    // The mark changes no card.
+    const unmarked = { ...source, updates: source.updates.map(({ toReader: _toReader, ...update }) => update) };
+    assert.deepEqual(toCard(source, false, NOW), toCard(unmarked, false, NOW), name);
+  }
 });
 
 test('a card leads with latest activity and carries its start on the duration hover', () => {

@@ -24,6 +24,7 @@ import {
   normalizeSessionTitle,
   cleanPrompt,
   promptWordsOf,
+  responseAnswerIndex,
 } from './transcript';
 import {
   codexSessionsRoot,
@@ -469,6 +470,7 @@ function blocksOf(turn: Turn, key: string): ExportBlock[] {
     notResponse?: ExportBlock['notResponse'],
     opening?: boolean,
     stepsBefore?: number,
+    facts?: Pick<ExportBlock, 'response' | 'unrecorded' | 'toReader'>,
   ) => {
     if (text)
       entries.push({
@@ -479,6 +481,7 @@ function blocksOf(turn: Turn, key: string): ExportBlock[] {
         notResponse: notResponse ?? null,
         ...(opening === undefined ? {} : { opening }),
         ...(stepsBefore === undefined ? {} : { stepsBefore }),
+        ...facts,
         sequence: entries.length,
       });
   };
@@ -489,13 +492,46 @@ function blocksOf(turn: Turn, key: string): ExportBlock[] {
   for (const part of turn.laterPrompts)
     add('prompt', part.text, part.at, part.sourceOrder, undefined, false, part.stepsBefore);
   const answers = turn.agent === 'claude' ? (turn.recordedAnswers ?? turn.answers) : turn.answers;
-  for (const answer of answers)
-    add('answer', answer.text, answer.at, answer.sourceOrder, answer.notResponse, undefined, answer.stepsBefore);
-  if (turn.agent !== 'claude' && turn.summary && !answers.some((answer) => answer.text === turn.summary))
-    add('answer', turn.summary, turn.endedAt);
+  // An ordinary read decides the response, so text that only capture keeps cannot take it from a closed answer.
+  const closed = answers.filter((answer) => !answer.captureOnly);
+  const closedIndex = responseAnswerIndex({ answers: closed, summary: turn.summary });
+  const recorded = closedIndex < 0 ? null : closed[closedIndex];
+  const loose = !recorded && turn.summary.trim() !== '';
+  const looseAnswer = loose
+    ? [...answers].reverse().find((answer) => answer.captureOnly && answer.text === turn.summary)
+    : undefined;
+  const unrecorded = { response: true, unrecorded: true } as const;
+  for (const answer of answers) {
+    const facts = answer === recorded ? { response: true as const } : answer === looseAnswer ? unrecorded : undefined;
+    // Text that only capture keeps is an ordinary message, unless it is the response.
+    if (answer.captureOnly && !facts)
+      add('commentary', answer.text, answer.at, answer.sourceOrder, undefined, undefined, answer.stepsBefore);
+    else
+      add(
+        'answer',
+        answer.text,
+        answer.at,
+        answer.sourceOrder,
+        answer.notResponse,
+        undefined,
+        answer.stepsBefore,
+        facts,
+      );
+  }
+  if (loose && !looseAnswer)
+    add('answer', turn.summary, turn.endedAt, undefined, undefined, undefined, undefined, unrecorded);
   for (const update of turn.updates)
     if (update.kind === 'commentary')
-      add('commentary', update.text, update.at, update.sourceOrder, undefined, undefined, update.stepsBefore);
+      add(
+        'commentary',
+        update.text,
+        update.at,
+        update.sourceOrder,
+        undefined,
+        undefined,
+        update.stepsBefore,
+        update.toReader ? { toReader: true } : undefined,
+      );
   entries.sort((a, b) => {
     if (a.sourceOrder !== null && b.sourceOrder !== null)
       return a.sourceOrder - b.sourceOrder || a.sequence - b.sequence;

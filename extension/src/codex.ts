@@ -4934,6 +4934,8 @@ interface ParsedUpdate {
   kind: TurnUpdate['kind'];
   text: string;
   commentarySource?: 'root' | 'response';
+  toReader?: true;
+  titledQuestion?: true;
 }
 
 function blocksText(value: unknown): string {
@@ -4975,7 +4977,8 @@ function parsedMessageItem(
 }
 
 // Read asynchronous AgentMessage items as Activity, even when their phase says final_answer.
-// Question details use a title followed by one option per line. Other messages retain their own text.
+// Question details use a title followed by one option per line. Other messages retain their own text, and `toReader`
+// marks them. An item with a titled question has no mark, because its question card shows the text.
 // `parsedFinalAnswer` excludes asynchronous delivery from turn-ending answers.
 function parsedAsyncMessage(payload: Record<string, unknown>, captureSessionText = false): ParsedUpdate | null {
   const item = isRecord(payload.item) ? payload.item : null;
@@ -4997,7 +5000,14 @@ function parsedAsyncMessage(payload: Record<string, unknown>, captureSessionText
   });
   const raw = blocksText(item.content);
   const text = questions.length ? questions.join('\n\n') : captureSessionText ? raw : raw.trim();
-  return text ? { sourceId: str(item.id), kind: 'commentary', text } : null;
+  return text
+    ? {
+        sourceId: str(item.id),
+        kind: 'commentary',
+        text,
+        ...(questions.length ? { titledQuestion: true as const } : { toReader: true as const }),
+      }
+    : null;
 }
 
 // Visible assistant activity only. A final answer is handled by `parsedFinalAnswer` instead,
@@ -6454,7 +6464,7 @@ export function discoverCodexNewestTurn(
 }
 
 export interface CodexSessionParserState {
-  version: 30;
+  version: 31;
   // Text that subagents returned into this session's context.
   subagents: SubagentContextState;
   responseClock: CodexResponseClock;
@@ -6549,7 +6559,7 @@ function emptyCodexSessionParserState(meta: CodexSessionMeta | null): CodexSessi
   const replayBoundaryAt = meta?.replayBoundaryAt ?? null;
   const openingSessionId = meta?.sessionId ?? null;
   return {
-    version: 30,
+    version: 31,
     subagents: emptySubagentContext(),
     responseClock: emptyCodexResponseClock(),
     turns: [],
@@ -8389,7 +8399,7 @@ export function createCodexSessionReducer(
 ): CodexSessionReducer {
   const state = restored ? cloneParserState(restored) : emptyCodexSessionParserState(meta);
   if (!restored) state.usageState.serviceTier = opts.priorServiceTier || null;
-  if (state.version !== 30) {
+  if (state.version !== 31) {
     throw new Error('Incompatible Codex parser state');
   }
   applyHiddenParserState(codexHiddenSlots(state), state.hidden, CODEX_HIDDEN_POLICY);
@@ -8715,6 +8725,8 @@ function recordUpdate(
       held.text = parsed.text;
     }
     held.status = 'done';
+    // The question card shows this text, so the update is no message of its own.
+    if (parsed.titledQuestion) delete held.toReader;
     if (sourceId.startsWith('msg_') || (complementary && parsed.commentarySource === 'response')) {
       held.sourceId = sourceId;
     }
@@ -8729,6 +8741,8 @@ function recordUpdate(
     at,
     status: 'done',
     stepsBefore: turn.stepCount,
+    // Only a new update takes the mark. A held one can be a question with the same text and time.
+    ...(parsed.toReader ? { toReader: true as const } : {}),
   };
   turn.updates.push(update);
   if (parsed.commentarySource) {
@@ -8742,10 +8756,11 @@ function recordUpdate(
 // Matching records must fall within this window. The response remains excluded from earlier answers through `responseAnswerIndex`.
 const ANSWER_PAIRING_WINDOW_MS = 2000;
 
-// Match the latest answer by exact text and time window, provided no later prompt intervened.
+// Match the latest answer by text and time window, provided no later prompt intervened.
+// Export capture keeps outer whitespace, which two records of one answer can write differently.
 function recentMatchingAnswer(turn: Building, text: string, at: number): TurnAnswer | null {
   const last = turn.answers[turn.answers.length - 1];
-  if (!last || last.text !== text || Math.abs(at - last.at) > ANSWER_PAIRING_WINDOW_MS) {
+  if (!last || last.text.trim() !== text.trim() || Math.abs(at - last.at) > ANSWER_PAIRING_WINDOW_MS) {
     return null;
   }
   const crossedPrompt = turn.laterPrompts.some(

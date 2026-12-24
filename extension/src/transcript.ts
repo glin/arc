@@ -651,6 +651,9 @@ export interface TurnAnswer {
   // reports through a `SubagentHandback` call makes that call's message its response, and a
   // reply it writes after the call is `after-handback`.
   notResponse?: 'repeat-notice' | 'no-response-requested' | 'after-handback';
+  // Set only by export capture, on Claude text that an ordinary read does not keep as an answer:
+  // text that no stop reason closed, and closed text that later text of the same line replaces.
+  captureOnly?: true;
 }
 
 // The index in `answers` of the answer the summary came from, or -1 when the summary is
@@ -707,6 +710,8 @@ export interface TurnUpdate {
   text: string;
   at: number;
   status: TurnStepStatus;
+  // Codex sent this message to the reader while it kept working, with no titled question in it.
+  toReader?: true;
 }
 
 // Maximum later prompts retained on one turn.
@@ -13156,6 +13161,7 @@ function reduceClaudeSessionLine(
               while (
                 recordedIndex >= 0 &&
                 (recorded[recordedIndex].notResponse ||
+                  recorded[recordedIndex].captureOnly ||
                   recorded[recordedIndex].text !== prior.text ||
                   recorded[recordedIndex].at !== prior.at)
               )
@@ -13202,6 +13208,7 @@ function reduceClaudeSessionLine(
             stepsBefore: cur.stepCount,
             sourceOrder: sourceStart,
             ...(notResponse ? { notResponse } : {}),
+            ...(closes ? {} : { captureOnly: true as const }),
           });
         }
         if (!notResponse) {
@@ -13245,6 +13252,7 @@ function reduceClaudeSessionLine(
           stepsBefore: cur.stepCount,
           sourceOrder: sourceStart,
           ...(notResponse ? { notResponse } : {}),
+          ...(message.stop_reason ? {} : { captureOnly: true as const }),
         });
       }
       if (!notResponse) {
@@ -13421,7 +13429,8 @@ function claudeNotResponse(
 
 // Closes one answer in `cur` from a text block. An ordinary later block replaces an answer already
 // closed by the same line. A newly marked nonresponse keeps the preceding eligible response as a
-// separate answer.
+// separate answer. Export capture keeps the replaced answer too and marks it `captureOnly`. It has already
+// recorded `text` as the last of `recordedAnswers`, so the replaced answer is the one before it.
 function closeClaudeAnswer(
   state: ClaudeSessionParserState,
   cur: SourcedBuilding,
@@ -13436,9 +13445,15 @@ function closeClaudeAnswer(
   if (notResponse) {
     answer.notResponse = notResponse;
   }
-  const keepsLast = opts.captureSessionText || (notResponse && !cur.answers[cur.answers.length - 1]?.notResponse);
+  const keepsLast = notResponse && !cur.answers[cur.answers.length - 1]?.notResponse;
   if (answeredLine && !keepsLast) {
-    cur.answers[cur.answers.length - 1] = answer;
+    if (opts.captureSessionText) {
+      markCaptureOnly(cur.answers, cur.answers.length - 1);
+      markCaptureOnly(cur.recordedAnswers, (cur.recordedAnswers?.length ?? 0) - 2);
+      cur.answers.push(answer);
+    } else {
+      cur.answers[cur.answers.length - 1] = answer;
+    }
   } else {
     cur.answers.push(answer);
   }
@@ -13447,6 +13462,11 @@ function closeClaudeAnswer(
   } else {
     state.closingReply = cur.answers.length - 1;
   }
+}
+
+function markCaptureOnly(answers: TurnAnswer[] | undefined, index: number): void {
+  const answer = answers?.[index];
+  if (answers && answer) answers[index] = { ...answer, captureOnly: true };
 }
 
 // Ends a turn at its `ScheduleWakeup` call. The harness allows no text after the call, so the

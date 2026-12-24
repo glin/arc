@@ -309,7 +309,7 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
   );
   const answers = value.blocks.filter((block) => block.kind === 'answer');
   const prompt = opening.map((block) => block.text).join('\n\n');
-  const summary = [...answers].reverse().find((block) => !block.notResponse)?.text ?? '';
+  const summary = answers.find((block) => block.response)?.text ?? '';
   const turn: Turn = {
     agent,
     sessionId: session,
@@ -320,13 +320,15 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
     prompt,
     ...(opening.some((block) => block.origin === 'scheduled') ? { origin: 'scheduled' as const } : {}),
     summary,
-    answers: answers.map((block) => ({
-      text: block.text,
-      at: block.at,
-      sourceOrder: block.sourceOrder ?? undefined,
-      stepsBefore: block.stepsBefore ?? 0,
-      ...(block.notResponse ? { notResponse: block.notResponse } : {}),
-    })),
+    answers: answers
+      .filter((block) => !block.unrecorded)
+      .map((block) => ({
+        text: block.text,
+        at: block.at,
+        sourceOrder: block.sourceOrder ?? undefined,
+        stepsBefore: block.stepsBefore ?? 0,
+        ...(block.notResponse ? { notResponse: block.notResponse } : {}),
+      })),
     delegation: value.blocks.some((block) => block.kind === 'assignment')
       ? {
           text: value.blocks
@@ -442,6 +444,7 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
         sourceOrder: block.sourceOrder ?? undefined,
         stepsBefore: block.stepsBefore ?? 0,
         status: 'done',
+        ...(block.toReader ? { toReader: true } : {}),
       })),
     // An export holds no live calls. A saved Codex edit is a step without a call, so the categories can outnumber them.
     stepCount: Math.max(value.activity.calls, value.activity.categories.length),
