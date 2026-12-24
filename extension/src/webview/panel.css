@@ -4789,16 +4789,12 @@ summary:hover code:not(a code) {
   gap: 7px;
   font-size: var(--t-small);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--vscode-foreground);
 }
 .sbplan,
 .sbhead .sbage {
   color: var(--idle);
   font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
 }
 .sbhead .sbage {
   margin-left: auto;
@@ -6186,8 +6182,6 @@ body {
   font: inherit;
   font-size: 1em;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--idle);
   position: sticky;
   top: var(--rail-top, 0px);
@@ -6256,7 +6250,6 @@ body {
   flex: none;
   font-weight: 400;
   margin-left: 2px;
-  letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   opacity: 0.75;
 }

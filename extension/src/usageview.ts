@@ -426,6 +426,11 @@ const CLAUDE_PLAN_NAMES = new Map([
   ['enterprise', 'Enterprise plan'],
 ]);
 
+const CODEX_PLAN_NAMES = new Map([
+  ['plus', 'Plus plan'],
+  ['pro', 'Pro plan'],
+]);
+
 // Claude's usage response reports `max` for both Max and Ultra. The local profile's rate limit tier tells them
 // apart. A tier that contains `max_20x` or `ultra` names Ultra. The tier refines `max` only, so a Team or
 // Enterprise seat with a max-like tier keeps its own plan name.
@@ -443,8 +448,11 @@ export function usagePlanLabel(usage: AgentUsage | undefined): string {
       return name;
     }
   }
-  if (usage.agent === 'codex' && usage.plan === 'pro') {
-    return 'Pro plan';
+  if (usage.agent === 'codex') {
+    const name = CODEX_PLAN_NAMES.get(usage.plan);
+    if (name) {
+      return name;
+    }
   }
   return `${usage.plan} plan`;
 }

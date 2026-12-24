@@ -374,7 +374,7 @@ test('the opened list gives each agent its plan and every limit it reported', ()
   );
   assert.deepEqual(
     bar.groups.map((g) => g.plan),
-    ['Max plan', 'plus plan'],
+    ['Max plan', 'Plus plan'],
   );
   assert.deepEqual(
     bar.groups.map((g) => g.lines.length),
