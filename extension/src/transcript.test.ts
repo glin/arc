@@ -14449,6 +14449,10 @@ test('a closed turn reads background while a command it started in the backgroun
   const noCommand = railStatusFromTranscript([userPrompt('run the suite', 0), assistantAnswer('Done.', 3)], ms(4));
   assert.equal(noCommand, 'done');
   assert.equal(railStatusFromTranscript(backgroundCommandTurn, ms(4)), 'background');
+  // The call and its result are one command, from the time of the call.
+  assert.deepEqual(readSessionMeta(writeTranscript(backgroundCommandTurn)).outcome?.backgroundCommands, [
+    { id: 'cmd1', startedAt: ms(1) },
+  ]);
   // Any end record ends the state, whatever status it reports, in either notice shape.
   for (const status of ['completed', 'failed', 'killed']) {
     assert.equal(
@@ -14484,6 +14488,40 @@ test('a closed turn reads background while a command it started in the backgroun
   assert.equal(railStatusFromTranscript(backgroundCommandTurn, ms(1) + BACKGROUND_COMMAND_CAP_MS), noCommand);
   // Live subagents take precedence over background-command status.
   assert.equal(railStatusFromTranscript(backgroundCommandTurn, ms(4), new Map([['sess', 1]])), 'subagents');
+});
+
+test('a command whose result alone names a background task reads background until it ends', () => {
+  for (const [row, tool, input, moved] of [
+    ['Bash at the time limit', 'Bash', {}, { timedOutAfterMs: 120000 }],
+    ['PowerShell started in the background', 'PowerShell', { run_in_background: true }, {}],
+    ['PowerShell at the time limit', 'PowerShell', {}, { timedOutAfterMs: 120000 }],
+  ] as const) {
+    const records = [
+      userPrompt('run the suite', 0),
+      assistantTool(tool, 1, 'cmd1', { command: 'npm test', ...input }),
+      {
+        type: 'user',
+        timestamp: at(2),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'cmd1', content: '' }] },
+        toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bisswpakd', ...moved },
+      },
+      assistantAnswer('The suite is still running.', 3),
+    ];
+    assert.equal(railStatusFromTranscript(records, ms(4)), 'background', row);
+    assert.deepEqual(
+      readSessionMeta(writeTranscript(records)).outcome?.backgroundCommands,
+      [{ id: 'cmd1', startedAt: ms(2) }],
+      row,
+    );
+    for (const end of [
+      commandNotice('cmd1', 'bisswpakd', 'completed', 5),
+      assistantTool('TaskStop', 5, 'stop1', { task_id: 'bisswpakd' }),
+    ]) {
+      assert.equal(railStatusFromTranscript([...records, end], ms(6)), 'done', row);
+    }
+    assert.equal(railStatusFromTranscript(records, ms(2) + BACKGROUND_COMMAND_CAP_MS - 1), 'background', row);
+    assert.equal(railStatusFromTranscript(records, ms(2) + BACKGROUND_COMMAND_CAP_MS), 'done', row);
+  }
 });
 
 // A stop call writes no end record. Its input names the task id the launch result reported.

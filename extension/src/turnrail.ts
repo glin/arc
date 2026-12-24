@@ -560,7 +560,7 @@ export function sessionStatusOf(
       out.set(id, 'subagents');
     }
   }
-  // A command the agent started in the background wakes the agent when it ends, so the session
+  // A command that runs in the background wakes the agent when it ends, so the session
   // waits on it and is not finished. Subagents win, because a subagent is work in progress and
   // a command is a wait. A session already worded `subagents` fails `childrenOutliveTurn`.
   for (const [id, count] of backgroundCommands) {
@@ -630,7 +630,7 @@ export function liveOpenChildren(
 // Maximum background-command age without an ending record.
 export const BACKGROUND_COMMAND_CAP_MS = 60 * 60 * 1000;
 
-// Background command counts by session. Commands count from launch until their end record, bounded by BACKGROUND_COMMAND_CAP_MS.
+// Background command counts by session. Commands count from when they open until their end record, bounded by BACKGROUND_COMMAND_CAP_MS.
 // A recorded process end closes every command. An Arc-hosted process exit after the newest turn began does the same.
 // `noteCap` receives the time at which each counted command reaches the cap.
 export function liveBackgroundCommands(

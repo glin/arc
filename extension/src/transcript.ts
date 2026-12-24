@@ -2248,15 +2248,16 @@ export interface TurnOutcome {
   // recorded process end. A legacy persisted outcome can carry only an id. Without a close
   // time that child stays closed. Omitted when there is none.
   closedChildren?: ClosedChild[];
-  // The `Bash` calls launched with `run_in_background` that no completion notice, stop call or
-  // error result has ended, in launch order. Omitted when there is none.
+  // The background commands that no completion notice, stop call, error result or recorded process
+  // end has ended, in the order they opened. Omitted when there is none.
   backgroundCommands?: BackgroundCommand[];
 }
 
 export type ClosedChild = string | { id: string; closedAt: number };
 
-// A command the agent started in the background: the id of its `Bash` call and when the call
-// was recorded.
+// A command that runs in the background: the id of its tool call and when it opened. A `Bash` call
+// with `run_in_background` opens it at the call. A result that names a background task opens a
+// command that is not open yet, at the result.
 export interface BackgroundCommand {
   id: string;
   startedAt: number;
@@ -2642,9 +2643,11 @@ function addClosedChildNotices(
 // The background commands after one record, as a new list, or the same list when nothing
 // changed. A notice ends the command whose call it names, whatever status it reports, because
 // a stopped command can report a status nobody has seen. A stop call ends the command whose task
-// it names, and it writes no notice. `tasks` maps each task id a launch result reported to its
-// launch call id. A launch whose result is an error never started. A background `Agent` call is
-// left out, as its child has its own open-child record.
+// it names, and it writes no notice. `tasks` maps each task id a result reported to its call id.
+// A launch whose result is an error never started. A result that names a background task opens its
+// command, whether the command started in the background or moved there later. A background
+// `Agent` call is left out, as its result names no background task and its child has its own
+// open-child record.
 function nextBackgroundCommands(
   open: readonly BackgroundCommand[],
   record: Record<string, unknown>,
@@ -2678,6 +2681,7 @@ function nextBackgroundCommands(
         next = withoutCommand(next, block.tool_use_id);
       } else if (typeof taskId === 'string' && taskId) {
         tasks.set(taskId, block.tool_use_id);
+        next = withCommand(next, block.tool_use_id, record.timestamp);
       }
     }
     return next;
@@ -2704,16 +2708,18 @@ function nextBackgroundCommands(
     if (input?.run_in_background !== true) {
       continue;
     }
-    const id = block.id;
-    if (next.some((command) => command.id === id)) {
-      continue;
-    }
-    next = [...next, { id, startedAt: stamp(record.timestamp) }];
+    next = withCommand(next, block.id, record.timestamp);
   }
   return next;
 }
 
-// The commands without the one launched by call `id`, or the same list when none has that id.
+// The commands with the one of call `id` opened at `timestamp`. The list is the same when that
+// command is already open or the id is empty.
+function withCommand(open: readonly BackgroundCommand[], id: string, timestamp: unknown): readonly BackgroundCommand[] {
+  return !id || open.some((command) => command.id === id) ? open : [...open, { id, startedAt: stamp(timestamp) }];
+}
+
+// The commands without the one of call `id`, or the same list when none has that id.
 function withoutCommand(open: readonly BackgroundCommand[], id: string): readonly BackgroundCommand[] {
   return open.some((command) => command.id === id) ? open.filter((command) => command.id !== id) : open;
 }
@@ -3627,8 +3633,8 @@ function outcomeIn(
     if (line.length < 20) {
       continue;
     }
-    // An ordinary result is read only when it reports a background task id, because a stop call
-    // names the command by that id. It moves nothing else in the outcome.
+    // An ordinary result is read only when it reports a background task id. That id opens the
+    // command, and a stop call names the command by it. It moves nothing else in the outcome.
     const taskIdOnly = skipsOrdinaryToolResult(line, line.indexOf('"type":"user"') >= 0);
     if (taskIdOnly && line.indexOf('"backgroundTaskId"') < 0) {
       continue;
