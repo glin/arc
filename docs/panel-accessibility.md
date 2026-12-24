@@ -36,11 +36,11 @@ Draw width-dependent actions as controls only where they work. Session heading l
 
 Each recorded card places a native Turn actions button immediately after its disclosure in the roving walk. A static heading stays outside that walk, so its menu button is the card's first stop. Its accessible name identifies the turn. Whole-card hover or heading focus reveals it without moving content. It stays visible on devices without hover. Enter and Space open its native menu. Shift does not change its action. Updates preserve its focus identity. Closing the native menu returns focus to its surviving button unless another control owns focus.
 
-The session heading contains sibling name, pin, menu, and layout buttons in that order. The name button contains only the title. Its press pins the selectable full name open and exposes `aria-pressed`. The other buttons follow it in the roving walk. An `.sr-only` span supplies the full local activity time.
+The session heading contains sibling name, pin, menu, and layout buttons in that order. On an archived session, Unarchive replaces the pin in the same button. A read-only panel draws neither. The name button contains only the title. Its press pins the selectable full name open and exposes `aria-pressed`. The other buttons follow it in the roving walk. An `.sr-only` span supplies the full local activity time.
 
 Tab enters a pinned name's first Tab stop. Down enters its first action. Without Tab stops, either key enters the box only when its content overflows. Arrow, Page, Home, and End keys then scroll it. Escape, another name press, or an outside press closes it. Escape returns focus to the heading. Removing a focused worktree link keeps focus inside the popover.
 
-Local heading changes preserve the keyboard stop. Update the shared keyboard order only when its controls or active Tab stop change. Removing a focused pin chooses a surviving heading control. Removing a focused label chooses that heading's Labels action. Full draws own final normalization.
+Local heading changes preserve the keyboard stop. Update the shared keyboard order only when its controls or active Tab stop change. Archiving or unarchiving keeps focus on the button that holds the pin or Unarchive. Removing a focused label chooses that heading's Labels action. Full draws own final normalization.
 
 Open popovers must rebuild only for their own content changes. Replacing a focused native control closes its option list even if focus returns. Activity command disclosures follow step identity when grouping changes. If retention removes the focused log row, the log restores focus locally while the card survives.
 

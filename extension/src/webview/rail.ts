@@ -44,6 +44,7 @@ import {
   type RailTermWords,
 } from '../view/session-query.ts';
 import {
+  ARCHIVE_GLYPH,
   DEFAULT_RAIL_QUICK_FILTERS,
   clampRailWidth,
   effectiveRailWidth,
@@ -549,7 +550,7 @@ function pinIcon(): ComponentChildren {
 }
 
 function archiveIcon(): ComponentChildren {
-  return icon('M2 4h12v3H2zM3 7v6h10V7M6.5 10h3');
+  return icon(ARCHIVE_GLYPH);
 }
 
 function labelIcon(): ComponentChildren {

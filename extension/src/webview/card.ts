@@ -102,6 +102,8 @@ export interface CardWords {
   sessionActionsDetail: string;
   railPinHint: string;
   railPinDetail: string;
+  unarchiveSessionHint: string;
+  unarchiveSessionDetail: string;
   railUnpinHint: string;
   labelOpen: string;
   railFilterTake: string;

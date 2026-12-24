@@ -5007,6 +5007,10 @@ test('turn menus cover static and compaction headings while Codex retains comple
       'Recorded Codex',
     ]);
     assert.equal(await exported.locator('[data-key="s1:static"]').getByRole('heading', { name: /Codex/ }).count(), 1);
+    // A read-only panel cannot unarchive, so its archived heading draws no button in the pin's place.
+    await post(exported, { ...payload, hidden: ['s1'] });
+    assert.equal(await exported.locator('#list .sessionrow[data-session="s1"].is-archived').count(), 1);
+    assert.equal(await exported.locator('#list .sessionpin').count(), 0);
   } finally {
     await browser.close();
   }
@@ -5140,7 +5144,7 @@ test('one press on the heading pin pins that session alone, and the rail files i
   }
 });
 
-test('the heading pin follows a pin made from the rail, its P key or the menu, and an archived session draws none', async (t) => {
+test('the heading pin follows a pin made from the rail, its P key or the menu, and an archived session draws Unarchive in its place', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -5184,15 +5188,31 @@ test('the heading pin follows a pin made from the rail, its P key or the menu, a
     const pin = heading.locator('[data-control="sessionpin:s1"]');
     await pin.focus();
     assert.equal(await pin.evaluate((node) => node.tabIndex), 0);
-    // Archiving removes the focused pin. Its heading keeps focus and one timeline stop.
+    // Archiving turns the focused pin into Unarchive. The button keeps focus and the one timeline stop.
+    const unarchive = heading.locator('[data-control="sessionunarchive:s1"]');
+    const holdsFocus = (node: Element) => node === document.activeElement && (node as HTMLElement).tabIndex === 0;
     await post(page, { type: 'setSessionArchived', session: 's1', archived: true });
     assert.equal(await headingPin(page, 's1'), null, "an archived session's heading still draws a pin");
-    assert.equal(
-      await heading.evaluate((node) => node.contains(document.activeElement)),
-      true,
-      'archive lost actual heading focus',
+    assert.equal(await heading.evaluate((node) => node.classList.contains('is-archived')), true);
+    assert.deepEqual(
+      await unarchive.evaluate((node) => ({
+        tag: node.tagName,
+        type: node.getAttribute('type'),
+        name: node.getAttribute('aria-label'),
+        hint: (node as HTMLElement).dataset.hint,
+        detail: (node as HTMLElement).dataset.hintDetail,
+        pressed: node.getAttribute('aria-pressed'),
+      })),
+      {
+        tag: 'BUTTON',
+        type: 'button',
+        name: `${CARD_ACTIONS.unarchiveSessionHint}: ${await heading.locator('.session .name').textContent()}`,
+        hint: CARD_ACTIONS.unarchiveSessionHint,
+        detail: CARD_ACTIONS.unarchiveSessionDetail,
+        pressed: null,
+      },
     );
-    assert.equal(await heading.evaluate(() => (document.activeElement as HTMLElement).tabIndex), 0);
+    assert.equal(await unarchive.evaluate(holdsFocus), true, 'archive moved focus off the pressed pin');
     assert.equal(
       await page
         .locator('#list')
@@ -5203,9 +5223,22 @@ test('the heading pin follows a pin made from the rail, its P key or the menu, a
         ),
       1,
     );
+    // An unarchive from another surface keeps focus on the same button.
     await post(page, { type: 'setSessionArchived', session: 's1', archived: false });
     assert.equal((await headingPin(page, 's1'))?.pressed, 'false');
-    await pin.focus();
+    assert.equal(await heading.evaluate((node) => node.classList.contains('is-archived')), false);
+    assert.equal(await pin.evaluate(holdsFocus), true, 'unarchive moved focus off the button');
+    // A press on Unarchive asks the host once and brings back the unpinned pin.
+    await post(page, { type: 'setSessionArchived', session: 's1', archived: true });
+    await page.evaluate('window.__posted.length = 0');
+    await page.keyboard.press('Enter');
+    await page.evaluate(SETTLED);
+    assert.deepEqual(await page.evaluate(`window.__posted.filter(message => message.type === 'sessionMembership')`), [
+      { type: 'sessionMembership', action: 'unarchive', session: 's1' },
+    ]);
+    assert.equal(await unarchive.count(), 0);
+    assert.equal((await headingPin(page, 's1'))?.pressed, 'false');
+    assert.equal(await pin.evaluate(holdsFocus), true, 'a press on Unarchive lost focus');
     const prompt = page.locator('#prompt');
     await prompt.focus();
     await post(page, { type: 'setSessionArchived', session: 's1', archived: true });
@@ -5226,6 +5259,7 @@ test('the heading pin follows a pin made from the rail, its P key or the menu, a
       'the archived session drew no heading, so this measures nothing',
     );
     assert.equal(await headingPin(page, 's1'), null, "an archived session's heading draws a pin on a fresh render");
+    assert.equal(await unarchive.count(), 1, "an archived session's heading lost Unarchive on a fresh render");
   } finally {
     await browser.close();
   }

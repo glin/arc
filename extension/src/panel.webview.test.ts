@@ -27741,11 +27741,20 @@ test('a rail card wears the status that needs attention', () => {
   );
 });
 
-test('the heading pin wears its pinned blue through a tone the contrast guard measures', () => {
-  // Include the pinned heading control in notice-tone usage.
+test('the heading pin and both Unarchive buttons wear their blue through a tone the contrast guard measures', () => {
+  // Include the pinned heading control and the Unarchive buttons in notice-tone usage.
+  const notice = toneUsages(styleSource).notice;
   assert.ok(
-    toneUsages(styleSource).notice?.includes('.sessionmenu.sessionpin.is-pinned'),
+    notice?.includes('.sessionmenu.sessionpin.is-pinned'),
     'no rule paints a pinned heading pin with --notice, so the pin reads the same set and unset',
+  );
+  assert.ok(
+    notice?.includes('.sessionmenu.sessionpin.is-archived'),
+    'no rule paints Unarchive on an archived heading with --notice',
+  );
+  assert.ok(
+    notice?.includes('.railact.railhide.is-archived'),
+    'no rule paints Unarchive on an archived session list row with --notice',
   );
 });
 

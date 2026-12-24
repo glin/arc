@@ -1058,9 +1058,11 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     quietHint(target) {
       hints.press(target);
     },
-    // Heading pins share session-state membership with session list pins and native menus.
+    // The heading's pin and Unarchive share session-state membership with the session list and native menus.
     // Membership changes refresh mounted headings, including headings retained behind a replacement view.
-    pinned: (session) => (sessionState.hidden.has(session) ? null : sessionState.pinnedTop.has(session)),
+    archived: (session) => sessionState.hidden.has(session),
+    unarchive: (session) => sessionState.unarchive(session),
+    pinned: (session) => sessionState.pinnedTop.has(session),
     setPinned: (session, pinned) => sessionState.setPinned(session, pinned),
     labels: sessionLabelsOf,
     labelOpen(id) {

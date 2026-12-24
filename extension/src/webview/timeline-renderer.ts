@@ -1,7 +1,7 @@
 import { h, render } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { resumeCommand } from '../domain/resume.ts';
-import { PIN_GLYPH, sessionCount } from '../view/rail.ts';
+import { ARCHIVE_GLYPH, PIN_GLYPH, sessionCount } from '../view/rail.ts';
 import type { SessionDetailsRow } from './sessiondetails.ts';
 import type { CommentRenderer } from './comments.ts';
 import {
@@ -83,8 +83,10 @@ interface TimelineRendererOptions {
   rowContext(sessionId: string, persisted: boolean, turns: ShownTurns): string;
   // Closes the hint over a pressed control, so the popover the press opens is not covered.
   quietHint(target: EventTarget | null): void;
-  // Pin state, or null when pinning is unavailable, including archived sessions.
-  pinned(sessionId: string): boolean | null;
+  // An archived session has no pin state. Its heading draws Unarchive in the pin's place.
+  archived(sessionId: string): boolean;
+  unarchive(sessionId: string): void;
+  pinned(sessionId: string): boolean;
   setPinned(sessionId: string, pinned: boolean): void;
   labels(sessionId: string): string[];
   labelOpen(sessionId: string): boolean;
@@ -261,10 +263,13 @@ function layoutIcon() {
   ]);
 }
 
-// Mounted pin redraw callbacks by session. They read current membership even while timeline content waits.
+// Mounted pin slot redraw callbacks by session. They read current membership even while timeline content waits.
 type PinRedraws = Map<string, Set<() => void>>;
 
-// Keep the pin's accessible name stable. aria-pressed announces its state.
+// The pin slot of a heading: the pin, or Unarchive on an archived session. Both are one button, so
+// focus and the roving Tab stop stay on it when the archive state changes.
+// The pin's accessible name is the same set and unset, and aria-pressed announces its state.
+// Unarchive is an action, so it has no aria-pressed.
 function SessionPin({
   session,
   title,
@@ -289,26 +294,28 @@ function SessionPin({
       }
     };
   }, [session, pins]);
-  const pinned = options.pinned(session);
-  if (pinned === null || options.cardOptions.readOnly) {
+  if (options.cardOptions.readOnly) {
     return null;
   }
   const words = cardWords();
+  const archived = options.archived(session);
+  const pinned = options.pinned(session);
   return h(
     'button',
     {
-      class: pinned ? 'sessionmenu sessionpin is-pinned' : 'sessionmenu sessionpin',
+      class: `sessionmenu sessionpin${archived ? ' is-archived' : pinned ? ' is-pinned' : ''}`,
       type: 'button',
-      'data-control': `sessionpin:${session}`,
-      'aria-pressed': pinned ? 'true' : 'false',
-      'aria-label': `${words.railPinHint}: ${title}`,
-      'data-hint': pinned ? words.railUnpinHint : words.railPinHint,
-      'data-hint-detail': pinned ? undefined : words.railPinDetail,
+      'data-control': `${archived ? 'sessionunarchive' : 'sessionpin'}:${session}`,
+      'aria-pressed': archived ? undefined : pinned ? 'true' : 'false',
+      'aria-label': `${archived ? words.unarchiveSessionHint : words.railPinHint}: ${title}`,
+      'data-hint': archived ? words.unarchiveSessionHint : pinned ? words.railUnpinHint : words.railPinHint,
+      'data-hint-detail': archived ? words.unarchiveSessionDetail : pinned ? undefined : words.railPinDetail,
       onClick() {
-        options.setPinned(session, !pinned);
+        if (archived) options.unarchive(session);
+        else options.setPinned(session, !pinned);
       },
     },
-    h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: PIN_GLYPH })),
+    h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: archived ? ARCHIVE_GLYPH : PIN_GLYPH })),
   );
 }
 
@@ -550,6 +557,7 @@ function headingPrint(session: SessionView, options: TimelineRendererOptions): s
     session.labels,
     headingLabel(session),
     headingContext(session, options),
+    options.archived(session.id),
     options.pinned(session.id),
     options.labelOpen(session.id),
     options.filterable(),
@@ -710,7 +718,7 @@ function SessionHeading({
   return h(
     'div',
     {
-      class: 'sessionrow',
+      class: options.archived(session.id) ? 'sessionrow is-archived' : 'sessionrow',
       ref: row,
       'data-session': session.id,
       'data-vscode-context': headingContext(session, options),
@@ -1477,7 +1485,7 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   };
 
   // Membership updates the session's mounted headings, including a held or retained view.
-  // The heading captures its focus and keyboard stop before its pin can disappear.
+  // The heading captures its focus and keyboard stop before its controls can change.
   const drawRowContext = (session: string) => {
     for (const row of root.querySelectorAll<HTMLElement>('.sessionrow')) {
       if (row.dataset.session !== session) {

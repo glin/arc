@@ -42,9 +42,10 @@
      --busy. One glance at the rail still separates work that is moving from work
      that is stopped on the reader. */
   --need: #ffa657;
-  /* A notice carried in words rather than in a mark: the badge on a session heading, a
-     pinned rail control, and a context figure that has begun to fill. The tone the editor
-     uses for links, which is the one blue that reads as text on this background. */
+  /* A notice, in words or in a control's glyph: the badge on a session heading, a set pin and
+     Unarchive in the session heading and the session list, and a context figure that has begun
+     to fill. The tone the editor uses for links, which is the one blue that reads as text on
+     this background. */
   --notice: var(--vscode-textLink-foreground, #4daafc);
   /* The same idea as --bad, for text rather than for a glyph, and the one tone hotter than
      --warn. A failed-test icon's colour is meant for a few pixels of chrome and is hard to
@@ -840,9 +841,9 @@ button.railtermmore:hover {
   color: var(--idle);
   font-variant-numeric: tabular-nums;
 }
-/* The heading row: the title button, the pin and the menu button beside it, and the layout gear
-   at the end. A button cannot hold a button, so the pin and the menu are siblings here rather
-   than something drawn inside the title. Padded clear of the panel's right edge, where the host
+/* The heading row: the title button, the pin or Unarchive and the menu button beside it, and the
+   layout gear at the end. A button cannot hold a button, so they are siblings here rather than
+   something drawn inside the title. Padded clear of the panel's right edge, where the host
    draws an overlay scrollbar over the column's last pixels. The padding sits on the row
    itself rather than on any one child's margin, so the gear and whatever follows it share it. */
 .sessionheading {
@@ -886,6 +887,12 @@ button.railtermmore:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* An archived session's name, dimmed less than its card in the session list. Pointed at or
+   focused, it returns to full strength, because at this opacity the hover colour falls under
+   4.5:1. */
+.sessionrow.is-archived .session:not(:hover, :focus-visible) .name {
+  opacity: 0.72;
 }
 /* The gear that opens the Timeline layout dialog. It is the one item pushed to the row's right
    end, by its own margin, and it never shrinks. The title is the one thing that gives way, so
@@ -957,9 +964,10 @@ button.railtermmore:hover {
   color: var(--vscode-foreground);
   background-color: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
 }
-/* The pin on the session heading. The rail's pin glyph is stroked, not filled, so it undoes
-   the dots' fill. A set pin keeps the notice tone under the pointer too, the way the rail's
-   pinned pin does, because the tone is the heading's only pinned mark. */
+/* The pin on the session heading, or Unarchive in its place on an archived session. The rail's
+   glyphs are stroked, not filled, so it undoes the dots' fill. A set pin keeps the notice tone
+   under the pointer too, the way the rail's pinned pin does, because the tone is the heading's
+   only pinned mark. Unarchive keeps it the same way. */
 .sessionmenu.sessionpin svg {
   fill: none;
   stroke: currentColor;
@@ -968,6 +976,9 @@ button.railtermmore:hover {
   stroke-linejoin: round;
 }
 .sessionmenu.sessionpin.is-pinned {
+  color: var(--notice);
+}
+.sessionmenu.sessionpin.is-archived {
   color: var(--notice);
 }
 /* The panel's one control bar holds the session picker. It stays visible because which
@@ -6191,6 +6202,12 @@ body {
 }
 .railact.railpin.is-pinned {
   opacity: 1;
+  color: var(--notice);
+}
+/* Unarchive on an archived card wears the set pin's tone, under the pointer too. It sets no
+   opacity, so the button shows only while its row is under the pointer or the button itself has
+   keyboard focus. */
+.railact.railhide.is-archived {
   color: var(--notice);
 }
 .railact svg {

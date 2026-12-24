@@ -71,6 +71,9 @@ export const NEEDS_INPUT = 'needs input';
 // The pin glyph, a stroked 16 by 16 path. The rail card's pin and the session heading's pin
 // both draw it, so the two read as one control.
 export const PIN_GLYPH = 'M9 2l5 5-3 1-2.5 4L6 9.5 2 14M9 6L6.5 8.5';
+// The archive glyph, in the pin's stroke. The rail card's archive button and an archived session's
+// heading both draw it.
+export const ARCHIVE_GLYPH = 'M2 4h12v3H2zM3 7v6h10V7M6.5 10h3';
 // A pencil in the pin's stroke, for Edit beside a pin.
 export const PENCIL_GLYPH = 'M11 2.5l2.5 2.5L5.5 13H3v-2.5zM9.5 4l2.5 2.5';
 

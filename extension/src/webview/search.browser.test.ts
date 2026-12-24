@@ -113,7 +113,7 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
       document, events, list, retained, cardRenderer, cardOptions, open, saveOpen() {},
       cardPrint, interactions: comments,
       beforeCardDraw(node) { comments.beforeCardDraw(node); }, rowContext: () => '{}', quietHint() {},
-      pinned: () => false, setPinned() {}, labels: () => [],
+      archived: () => false, unarchive() {}, pinned: () => false, setPinned() {}, labels: () => [],
       labelOpen: () => false, filterable: () => false, filterByLabel() {}, toggleLabelEditor() {}, toggleLayoutDialog() {},
       syncDetails() {}, setRoving: navigation.setRoving, allControls: navigation.allControls,
       rovingControls: navigation.rovingControls, fallbackFocus: () => null,
