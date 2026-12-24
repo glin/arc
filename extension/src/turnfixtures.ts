@@ -259,7 +259,7 @@ export function receiptDispatchFixture(root: string, parentAgent: 'claude' | 'co
 }
 
 export function candidateGitRunner(
-  matches: Record<string, { sha: string; common?: string } | null | undefined>,
+  matches: Record<string, { sha: string; common?: string; subject?: string } | null | undefined>,
   reads: string[] = [],
 ): GitRunner {
   return {
@@ -286,7 +286,7 @@ export function candidateGitRunner(
         !args.every((arg, index) => arg === exact[index])
       )
         return null;
-      return `\x1e${match.sha}\x002026-09-02T04:08:19Z\x00Repository subject\n\n 1 file changed, 1 insertion(+), 1 deletion(-)\n`;
+      return `\x1e${match.sha}\x002026-09-02T04:08:19Z\x00${match.subject ?? ''}\n\n 1 file changed, 1 insertion(+), 1 deletion(-)\n`;
     },
   };
 }

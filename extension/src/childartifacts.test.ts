@@ -11,7 +11,10 @@ import {
   sameCommitSha,
   type Turn,
 } from './transcript.ts';
+import { projectTurn } from './exportdata.ts';
 import { tempDir } from './temproot.ts';
+import { toCard } from './turncard.ts';
+import { turn } from './turnfixtures.ts';
 
 const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
 
@@ -515,6 +518,68 @@ test('a child records the commit a command other than `git commit` printed', () 
     answer('Landed.', 7),
   ]);
   assert.deepEqual(artifacts?.commits, ['abc1234', 'def5678']);
+});
+
+test('hashes a child printed in brackets while it read git log give it no commit row, figure or credit', () => {
+  const file = path.join(tempDir('child-bracketed-hashes-'), 'agent-child.jsonl');
+  const loop = (label: string) => `for h in $(git log --format=%h -2); do echo "[${label} $h] "; done`;
+  const records = [
+    prompt('study the history', 0),
+    tool('b1', 'Bash', { command: loop('C') }, 1),
+    textResult('b1', '[C 3dcac262c] \n[C 5be1a0f77] ', 2),
+    tool('b2', 'Bash', { command: loop('S') }, 3),
+    committed('b2', '[S 71af154aa] \n[S 108efd5bb] ', 4),
+    answer('Studied.', 5),
+  ];
+  fs.writeFileSync(file, `${records.map((line) => JSON.stringify(line)).join('\n')}\n`);
+  const parent = turn({
+    commits: [],
+    agents: [
+      {
+        id: 'child',
+        toolUseId: 'task1',
+        description: 'Study the history',
+        agentType: null,
+        model: null,
+        effort: null,
+        spend: [],
+        spendFound: false,
+        spendPartial: false,
+        durationMs: null,
+        tokens: null,
+        toolUses: null,
+        status: 'completed',
+      },
+    ],
+  });
+  refreshClaudeAgentFacts([parent], () => readClaudeAgentSpend(file), undefined);
+  const card = toCard(parent, false, Date.parse(at(9)), []);
+  const figures = [...card.chips, ...card.agents[0].figures].filter((figure) => figure.metric === 'commits');
+  assert.deepEqual(
+    [card.commits, parent.agents[0].artifacts?.commits, figures.filter((figure) => /\d/.test(figure.name ?? ''))],
+    [[], [], []],
+  );
+  const exported = projectTurn(parent, 'turn', { cwd: 'c:/repo' }, [], 'root', new Map());
+  assert.deepEqual([exported.commits, exported.agents[0].artifacts?.commits], [[], []]);
+});
+
+test('a header a child printed in a later turn replaces the copied line its earlier turn printed for the same hash', () => {
+  const file = path.join(tempDir('child-later-header-'), 'agent-child.jsonl');
+  const records = [
+    prompt('watch the job', 0),
+    tool('b1', 'Bash', { command: 'git log --format="[C %h] %ct merge" -1' }, 1),
+    committed('b1', '[C abc1234] 1796642287 merge', 2),
+    answer('Running.', 3),
+    prompt('read its log', 4),
+    tool('b2', 'Bash', { command: 'git status; cat job.log' }, 5),
+    committed('b2', '[topic abc1234] Fix parser\n 1 file changed, 4 insertions(+)', 6),
+    answer('Landed.', 7),
+  ];
+  fs.writeFileSync(file, `${records.map((line) => JSON.stringify(line)).join('\n')}\n`);
+  assert.deepEqual(
+    readClaudeAgentSpend(file).commits?.map(({ subject, head, added }) => [subject, head, added]),
+    [['Fix parser', { kind: 'branch', name: 'topic' }, 4]],
+  );
 });
 
 test("a child's input of the wrong type draws no file", () => {

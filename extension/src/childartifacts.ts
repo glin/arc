@@ -227,6 +227,64 @@ export function lastLineWhole(line: string): boolean {
   }
 }
 
+export type PrintedHeader = Pick<TurnCommit, 'subject' | 'head' | 'files' | 'added' | 'removed'>;
+
+// The most headers a row keeps. A full list can miss a header, so its row is never rejected.
+export const MAX_PRINTED_HEADERS = 8;
+
+// Makes `header` the subject, head and figures that the row shows.
+export function showPrintedHeader(row: TurnCommit, header: PrintedHeader): void {
+  row.subject = header.subject;
+  row.head = header.head;
+  row.files = header.files;
+  row.added = header.added;
+  row.removed = header.removed;
+}
+
+const headerOf = ({ subject, head, files, added, removed }: PrintedHeader): PrintedHeader => ({
+  subject,
+  head,
+  files,
+  added,
+  removed,
+});
+
+// Folds a repeated header of one hash into the row that holds the hash. A header with figures replaces the shown header of a row without them.
+// The row keeps each header, because any of them can be the header of the commit. A repeated subject adds a header only when it brings the first figures.
+export function mergePrintedHeader(row: TurnCommit, header: PrintedHeader): void {
+  const held: readonly PrintedHeader[] = row.headers ?? [row];
+  if (held.some((one) => one.subject === header.subject && (one.files !== null || header.files === null))) return;
+  if (held.length < MAX_PRINTED_HEADERS) (row.headers ??= [headerOf(row)]).push(headerOf(header));
+  if (row.files === null && header.files !== null) showPrintedHeader(row, header);
+}
+
+// Adds a commit to a list that holds each hash once. A repeated hash merges into a copy of the held row, so neither source row changes.
+export function addDistinctCommit(
+  commits: TurnCommit[],
+  commit: TurnCommit,
+  sameCommit: (left: string, right: string) => boolean,
+): void {
+  const index = commits.findIndex((held) => sameCommit(held.sha, commit.sha));
+  if (index < 0) {
+    commits.push(commit);
+    return;
+  }
+  const held = commits[index];
+  const merged = { ...held, ...(held.headers ? { headers: [...held.headers] } : {}) };
+  for (const header of [...(commit.headers ?? []), commit]) mergePrintedHeader(merged, header);
+  commits[index] = merged;
+}
+
+// Removes the hashes of rejected rows without modifying the artifacts it receives. `withRecoveredCommits` adds back a hash that a kept row also holds.
+export function withoutRejectedCommits(
+  artifacts: ChildArtifacts,
+  rejected: readonly { sha: string }[],
+  sameCommit: (left: string, right: string) => boolean,
+): ChildArtifacts {
+  const commits = artifacts.commits.filter((sha) => !rejected.some((one) => sameCommit(one.sha, sha)));
+  return commits.length === artifacts.commits.length ? artifacts : { ...artifacts, commits };
+}
+
 // Adds distinct recovered commits without modifying cached artifacts. Returns the original object when every recovered commit is already present.
 export function withRecoveredCommits(
   artifacts: ChildArtifacts,

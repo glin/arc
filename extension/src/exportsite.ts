@@ -33,7 +33,7 @@ import {
   type SessionCostUsage,
   type DispatchedTurnCost,
 } from './turncard';
-import { reduceChildArtifacts, childToolCalls, type ChildArtifacts } from './childartifacts';
+import { addDistinctCommit, reduceChildArtifacts, childToolCalls, type ChildArtifacts } from './childartifacts';
 import { heaviestModel, type AgentSpend } from './agentspend';
 import { summedTurnRate } from './outputrate';
 import { sameCommitSha } from './domain/commit-sha';
@@ -573,8 +573,7 @@ async function sessionAgentFacts(
               : 'open';
           effort = value.effort;
         }
-        for (const commit of turn.commits)
-          if (!commits.some((held) => sameCommitSha(held.sha, commit.sha))) commits.push(commit);
+        for (const commit of turn.commits) addDistinctCommit(commits, commit, sameCommitSha);
       }
     }
     if (count > 1) artifacts.turnCount = count;
@@ -621,8 +620,7 @@ async function sessionAgentFacts(
     const descendants = pending.map((id) => facts.get(id)).filter((value) => value !== undefined);
     const commits: Turn['commits'] = [];
     for (const descendant of descendants)
-      for (const commit of descendant.spend.commits ?? [])
-        if (!commits.some((held) => sameCommitSha(held.sha, commit.sha))) commits.push(commit);
+      for (const commit of descendant.spend.commits ?? []) addDistinctCommit(commits, commit, sameCommitSha);
     const artifacts = reduceChildArtifacts(
       {
         turns: descendants.map((value) => ({

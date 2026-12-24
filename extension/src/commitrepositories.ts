@@ -252,6 +252,8 @@ export class CommitRepositories {
     if (!file) return false;
     let occurrence = this.occurrences.get(commit);
     if (!occurrence) {
+      // The first printed header identifies the occurrence, because a later header or Git's answer can change the shown one.
+      const first = commit.headers?.[0] ?? commit;
       occurrence = createHash('sha256')
         .update(
           JSON.stringify([
@@ -259,11 +261,11 @@ export class CommitRepositories {
             commit.intent,
             commit.printedSha,
             commit.at,
-            commit.subject,
-            commit.head,
-            commit.files,
-            commit.added,
-            commit.removed,
+            first.subject,
+            first.head,
+            first.files,
+            first.added,
+            first.removed,
             commit.dir && normalizeFsPath(commit.dir),
           ]),
         )

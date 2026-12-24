@@ -3918,7 +3918,7 @@ import {
   withLiveActivity,
   type AgentCard,
 } from './turncard.ts';
-import { withRecoveredCommits } from './childartifacts.ts';
+import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
 import { busyInSession, handoffRefusalMessage, pressIsMidTurn, pressesAfter } from './composerview.ts';
 import { compaction, livePress, powershellDispatchExecution, subagentCommitTurn, turn } from './turnfixtures.ts';
@@ -9485,23 +9485,43 @@ test('commit repository replies expire on parent-only changes and reject stale o
           parserVersion: request.parserVersion,
           readBytes: { parent: 0, child: 0 },
           covered: { parent: [0, request.parent.revision.size], child: [0, request.child.revision.size] },
-          targets: [
-            {
-              sha: commit.printedSha,
-              dirs: ['C:/first'],
-              occurrence: JSON.stringify([
-                commit.repositoryEvidence.turnId,
-                commit.at,
-                commit.repositoryEvidence.at,
-                commit.printedSha,
-                commit.repositoryEvidence.dirs,
-              ]),
-            },
-          ],
+          targets: request.commits.map((wanted: any) => ({
+            sha: wanted.sha,
+            dirs: wanted.dirs.map((dir: string) => dir.replace('/worktree', '')),
+            occurrence: JSON.stringify([wanted.turnId, wanted.at, wanted.evidenceAt, wanted.sha, wanted.dirs]),
+          })),
         },
       };
     },
   };
+  // Git rejects a copied row after the reply for both rows arrives. The reply still answers for the row left, so no request repeats.
+  const copied = {
+    ...reread()[0].commits[0],
+    sha: 'b'.repeat(7),
+    printedSha: 'b'.repeat(40),
+    subject: '1796642287 -0600 merge',
+    at: Date.parse('2026-09-03T00:00:00Z'),
+    repositoryEvidence: { dirs: ['C:/second/worktree'], at: 6, turnId: 'turn', complete: true },
+  };
+  const mixed = [turn({ commits: [reread()[0].commits[0], copied] })];
+  const requests = vi.spyOn(provider.progressiveWorker, 'run');
+  provider.repositoryCommits = new RepositoryCommits(
+    candidateGitRunner({
+      'c:/first': { sha: commit.printedSha },
+      'c:/second': { sha: copied.printedSha, subject: 'Land the topic' },
+    }),
+    () => {},
+  );
+  const drawMixed = async () => {
+    await provider.hydrateCommitRepositories(session, mixed, 1, new AbortController().signal);
+    provider.applyCommitRepositoryEvidence(session, mixed);
+    provider.repositoryCommits.apply(mixed, []);
+    return mixed[0].commits.map((one) => [one.subject, one.dir]);
+  };
+  await vi.waitFor(async () => assert.deepEqual(await drawMixed(), [['Recorded', 'c:/first']]));
+  assert.deepEqual(await drawMixed(), [['Recorded', 'c:/first']]);
+  assert.equal(requests.mock.calls.length, 1);
+  provider.commitRepositoryReplies.clear();
   await provider.hydrateCommitRepositories(session, turns, 1, new AbortController().signal);
   provider.applyCommitRepositoryEvidence(session, turns);
   assert.deepEqual(turns[0].commits[0].candidates, { dirs: ['C:/first'], complete: true });
@@ -12702,6 +12722,7 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
     'pressOfKind',
     'renderStoredMarkdown',
     'withRecoveredCommits',
+    'withoutRejectedCommits',
     'sameCommitSha',
     'countedDispatchedCosts',
     'dispatchedCostPrint',
@@ -12716,6 +12737,7 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
     () => null,
     renderStoredMarkdown,
     withRecoveredCommits,
+    withoutRejectedCommits,
     sameCommitSha,
     countedDispatchedCosts,
     dispatchedCostPrint,
@@ -12899,6 +12921,78 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
     statuses,
   );
   assert.equal(corrected.dispatched[0].commits[0].dir, 'C:/repo');
+});
+
+test('a dispatched session lists as many commits as its figure counts after Git names another subject for a printed hash', async () => {
+  const copied = 'b'.repeat(40);
+  const landed = 'c'.repeat(40);
+  const own = turn({ commits: [] });
+  recordTranscriptCommits(
+    own,
+    `[C ${copied.slice(0, 8)}] 1796642287 -0600 merge\n[C ddddddd] \n[main ${landed.slice(0, 8)}] Land the topic`,
+    NOW,
+    { command: 'git log -2 --format="[C %h] %ct merge"; sh land.sh', cwd: 'C:/first', shell: 'bash', at: NOW },
+  );
+  const answers = new Map([copied, landed].map((sha) => [sha.slice(0, 8), sha]));
+  const spend = {
+    models: [],
+    effort: null,
+    found: true,
+    partial: false,
+    commits: own.commits,
+    artifacts: { complete: true, revision: 'one', files: [], commits: own.commits.map((commit) => commit.sha) },
+  };
+  const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    live: {},
+    turnsByKey: new Map(),
+    cardCacheExpiryWarning: () => null,
+    projectSpendHydrated: true,
+    dispatchedDiscoveryWaiting: () => false,
+    dispatchedTurnCosts: () => ({}),
+    repositoryCommits: new RepositoryCommits(
+      {
+        run: (dir, args) =>
+          candidateGitRunner({
+            'c:/first': { sha: answers.get(args[1].slice(-8)) ?? args.at(-2)!, subject: 'Land the topic' },
+          }).run(dir, args),
+      },
+      () => {},
+    ),
+    claudeChildReferences: [
+      {
+        kind: 'dispatch',
+        agent: 'claude',
+        parentSessionId: 'parent',
+        sessionId: childId,
+        toolUseIds: ['launch'],
+        name: 'Child work',
+        owned: false,
+      },
+    ],
+    dispatchFacts: new Map([[childId, { spend, startedAt: NOW - 1000, endedAt: NOW, toolUses: 2 }]]),
+  });
+  const parent = turn({ sessionId: 'parent', files: [], commits: [], agents: [], dispatchToolUseIds: ['launch'] });
+  const drawn = () => {
+    const [row] = provider.renderTurnCard(
+      parent,
+      false,
+      'Parent',
+      NOW,
+      [],
+      new Set(),
+      new Map(),
+      new Map([[childId, 'done']]),
+    ).dispatched;
+    return [
+      row.commits.map((commit: { subject: string }) => commit.subject),
+      row.figures.find((figure: { metric: string }) => figure.metric === 'commits').compactLabel,
+    ];
+  };
+  assert.deepEqual(drawn(), [['1796642287 -0600 merge', 'Land the topic'], '2 commits']);
+  await vi.waitFor(() => assert.deepEqual(drawn(), [['Land the topic'], '1 commit']));
+  assert.deepEqual(drawn(), [['Land the topic'], '1 commit']);
+  assert.equal(spend.commits.length, 2);
 });
 test('collected turns place receipt-only dispatched sessions on the card that reserved them', () => {
   const hour = 3_600_000;

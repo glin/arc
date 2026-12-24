@@ -8928,6 +8928,7 @@ test('selected publication suppresses unchanged and obsolete repository enrichme
         const context = provider.commitRepositoryContexts(fixture.session, [fixture.newest])[0];
         provider.commitRepositoryReplies.set(context.child.file, {
           key: context.key,
+          wanted: context.wanted,
           reply: {
             status: 'complete',
             targets: [
@@ -8975,6 +8976,7 @@ test('selected enrichment retries an owning panel after rejected independent del
       const context = provider.commitRepositoryContexts(fixture.session, [fixture.newest])[0];
       provider.commitRepositoryReplies.set(context.child.file, {
         key: context.key,
+        wanted: context.wanted,
         reply: {
           status: 'complete',
           targets: [

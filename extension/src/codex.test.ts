@@ -9234,6 +9234,46 @@ test('an invalid completed-command directory leaves the printed commit unresolve
   assert.deepEqual(turn.commitIntents ?? [], []);
 });
 
+test('the outer output of a Codex tool call brings back no bare header that its completed command dropped', () => {
+  const copied = '[C 3dcac26] \n[S 71af154] ';
+  const read = (turnId: string, second: number, commands: object[], output: string) => [
+    event('task_started', second, { turn_id: turnId }),
+    turnContext(second + 1, turnId, 'gpt-5.6-sol', 'high'),
+    event('user_message', second + 2, { message: 'study the history' }),
+    item('custom_tool_call', second + 3, { name: 'exec', call_id: `call_${turnId}`, input: 'text(result);' }),
+    ...commands,
+    toolOutput(second + 5, `call_${turnId}`, output),
+  ];
+  const records = [
+    meta(),
+    ...read(
+      TURN,
+      1,
+      [commandCompleted(5, "git log -2 --format='[C %h] '", 0, 'completed', 'loop', { stdout: copied })],
+      copied,
+    ),
+    // `wait` returns the output of a command that has no completed record in this turn.
+    item('function_call', 7, { name: 'wait', call_id: 'cell', arguments: '{}' }),
+    item('function_call_output', 8, { call_id: 'cell', output: '[main 5a8c2fb] \n[main 108efd5] Land the topic' }),
+    event('task_complete', 9, { turn_id: TURN }),
+    ...read('second', 10, [], copied),
+    event('task_complete', 20, { turn_id: 'second' }),
+  ].map((record) => JSON.stringify(record));
+  // The outer output arrives in a later read than the completed command.
+  let reducer = createCodexSessionReducer('sess');
+  for (const record of records) {
+    reducer.pushLine(record);
+    reducer = createCodexSessionReducer('sess', {}, null, reducer.snapshot());
+  }
+  assert.deepEqual(
+    reducer.read().turns.map((turn) => turn.commits.map((commit) => commit.sha)),
+    [
+      ['5a8c2fb', '108efd5'],
+      ['3dcac26', '71af154'],
+    ],
+  );
+});
+
 test('completed Codex commit output stays a single printed row', () => {
   const records = ordinaryTurn();
   records.splice(

@@ -5,7 +5,13 @@
 import { execFile } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import * as path from 'node:path';
-import { withRecoveredCommits } from './childartifacts';
+import {
+  MAX_PRINTED_HEADERS,
+  showPrintedHeader,
+  withRecoveredCommits,
+  withoutRejectedCommits,
+  type PrintedHeader,
+} from './childartifacts';
 import type { ProcessStartSite } from './performancediagnostics';
 import {
   CommitHead,
@@ -276,6 +282,30 @@ export function parseCommitLog(stdout: string): RepositoryCommit[] {
   return found.reverse();
 }
 
+const PLAIN_ASCII = /^[\x20-\x7e]+$/;
+
+// Whether two subjects cannot name one commit. A cut subject starts the other one, and a wrongly decoded subject holds or replaces a character outside ASCII.
+function subjectsDiffer(printed: string, recorded: string): boolean {
+  if (!PLAIN_ASCII.test(printed) || !PLAIN_ASCII.test(recorded)) return false;
+  const [left, right] = [printed, recorded].map((subject) => subject.trim().replace(/[. ]+$/, ''));
+  return !left.startsWith(right) && !right.startsWith(left);
+}
+
+// The longest time that Claude Code lets a foreground command run. A command reports its own commit within this time.
+const COMMAND_LIMIT_MS = 10 * 60_000;
+
+// The printed header that fits the subject Git found. An equal subject comes before a cut or wrongly decoded one, and an empty subject comes last.
+// Among equal fits, a header with figures comes first. Null when every subject differs.
+function fittingHeader(commit: TurnCommit, recorded: string): PrintedHeader | null {
+  const fit = ({ subject, files }: PrintedHeader): number =>
+    (subject === recorded ? 4 : subject ? 2 : 0) + (files === null ? 0 : 1);
+  let best: PrintedHeader | null = null;
+  for (const header of [commit, ...(commit.headers ?? [])]) {
+    if (!subjectsDiffer(header.subject, recorded) && (best === null || fit(header) > fit(best))) best = header;
+  }
+  return best;
+}
+
 // Describe repository identity from `rev-parse`. Linked worktrees share `commonDir` and have a distinct Git directory.
 // `root` names the worktree root even when the command runs in a subdirectory.
 export interface RepositoryPlace {
@@ -518,6 +548,9 @@ export class RepositoryCommits {
         })),
       ];
       for (const owner of owners) {
+        // Reject copied headers before the intents run, so a rejected row cannot stand in for a quiet commit with the same hash.
+        if (owner.commits.length)
+          this.settleHeaders(owner.commits, folders, 'childAgent' in owner ? owner.childAgent : undefined);
         const restoredCommits = new Set<TurnCommit>();
         for (const intent of owner.commitIntents ?? []) {
           const restored = restore?.(
@@ -588,7 +621,7 @@ export class RepositoryCommits {
               }
               continue;
             }
-            const query = { sha: commit.printedSha ?? commit.sha, folders: [...evidence.dirs, ...folders] };
+            const query = candidateQuery(commit, evidence.dirs, folders);
             const key = candidateKey(query);
             const exact = this.exactAnswers.get(key);
             if (exact) {
@@ -685,6 +718,27 @@ export class RepositoryCommits {
     // Serialize batches. Catch batch failures so one rejected batch cannot block subsequent reads.
     this.work = this.work.then(() => this.ask(wanted, merged, dirs, shas, folders, keys, candidates)).catch(() => {});
     if (cleared) this.onFilled();
+  }
+
+  // Compares each row with the commit that its completed lookup found. The row shows the printed header that fits Git's subject.
+  // When no header fits and the commit is too old to come from the command, the row and its hash in the child's artifacts are removed.
+  // A row without a complete answer stays unchanged, and so does a row whose full hash names another commit.
+  private settleHeaders(commits: TurnCommit[], folders: string[], agent?: TurnAgent): void {
+    const rejected = new Set<TurnCommit>();
+    for (const commit of commits) {
+      if (!commit.candidates?.complete) continue;
+      const found = this.exactAnswers.get(
+        candidateKey(candidateQuery(commit, commit.candidates.dirs, folders)),
+      )?.commit;
+      if (!found || (commit.fullSha && !sameCommitSha(commit.fullSha, found.sha))) continue;
+      const header = fittingHeader(commit, found.subject);
+      if (header) showPrintedHeader(commit, header);
+      else if ((commit.headers?.length ?? 0) < MAX_PRINTED_HEADERS && found.at < commit.at - COMMAND_LIMIT_MS)
+        rejected.add(commit);
+    }
+    if (rejected.size === 0) return;
+    commits.splice(0, commits.length, ...commits.filter((commit) => !rejected.has(commit)));
+    if (agent?.artifacts) agent.artifacts = withoutRejectedCommits(agent.artifacts, [...rejected], sameCommitSha);
   }
 
   // Accept queries that are not in flight and have not reached the retry limit.
@@ -1019,5 +1073,10 @@ export class RepositoryCommits {
 
 const exactKey = (sha: string, folders: string[]): string =>
   `exact|${sha.toLowerCase()}|${[...new Set(folders.map(normalizeFsPath))].sort().join('|')}`;
+
+const candidateQuery = (commit: TurnCommit, dirs: string[], folders: string[]): CandidateQuery => ({
+  sha: commit.printedSha ?? commit.sha,
+  folders: [...dirs, ...folders],
+});
 
 const candidateKey = (query: CandidateQuery): string => `candidates|${exactKey(query.sha, query.folders)}`;

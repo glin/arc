@@ -9969,6 +9969,30 @@ test('a cherry-pick and a revert are recorded, though neither call says commit',
 
 // Scripts that quote commit output supply no commit rows without a Git command.
 
+test('a printed hash without a subject or figures is a commit only when the command holds git commit', () => {
+  const nested = `bash -c "cd $(pwd) && git commit --allow-empty --allow-empty-message -m ''"; git status`;
+  // The two shells read the second command differently, and its shell is unknown.
+  for (const command of [nested, String.raw`bash -c "git commit -m \"x\""`]) {
+    const { complete, commits } = inspectCommitCommand(command, null);
+    assert.deepEqual([complete, commits], [false, true], command);
+  }
+  for (const [command, stdout, rows] of [
+    ['git log -1 --format="[commit %h] "', '[commit 5a8c2fb] ', 0],
+    ['git -c alias.commit=x --git-dir commit log commit', '[commit 5a8c2fb] ', 0],
+    ['git -c user.name="A B" commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb] ', 1],
+    ['git --no-pager --git-dir C:/repo/.git commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb] ', 1],
+    ['git commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb] ', 1],
+    ['cd C:/repo && git commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb] ', 1],
+    ['git ci --allow-empty-message', '[main 5a8c2fb] \n 1 file changed, 1 insertion(+)', 1],
+    [nested, '[main 5a8c2fb] ', 1],
+  ] as const)
+    assert.equal(commitsFor(command, stdout).length, rows, command);
+  // Codex code mode and `wait` return output without the command that printed it.
+  const unread: Pick<Turn, 'commits'> = { commits: [] };
+  recordCommits(unread, '[main 5a8c2fb] ', 1, 'unreadable');
+  assert.equal(unread.commits.length, 1);
+});
+
 test('a script that quoted a commit line records nothing, since the call never ran git', () => {
   assert.deepEqual(commitsFor("cd /c/Users/dev/scratch && awk 'NR>95' sol.txt", PLAN_COMMIT), []);
   assert.deepEqual(commitsFor('python survey.py --root ~/.codex/sessions', PLAN_COMMIT), []);
@@ -18265,6 +18289,7 @@ test('literal nested commit scripts retain complete targets without output order
     dirs: ['C:/repo/notes/nested', 'C:/other'],
     complete: true,
     ran: true,
+    commits: true,
   });
   for (const reverse of [false, true]) {
     const row = { commits: [] as TurnCommit[] };
@@ -18358,6 +18383,7 @@ test('decoded PowerShell scripts preserve literal directory quotes and trailing 
         dirs: [dir],
         complete: true,
         ran: true,
+        commits: true,
       },
       command,
     );

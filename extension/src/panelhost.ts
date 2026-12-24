@@ -618,7 +618,7 @@ import {
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
 import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
 import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
-import { withRecoveredCommits } from './childartifacts.ts';
+import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import {
   hasImageReference,
   imageFileFor,
@@ -1930,7 +1930,10 @@ export class PanelProvider implements vscode.Disposable {
     },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
-  private readonly commitRepositoryReplies = new Map<string, { key: string; reply: CommitRepositoryReply }>();
+  private readonly commitRepositoryReplies = new Map<
+    string,
+    { key: string; wanted: CommitRepositoryRequest['commits']; reply: CommitRepositoryReply }
+  >();
   private readonly lifetimeRail = new SessionFiguresCache<
     SessionRailFacts,
     Readonly<Record<string, SessionRailFacts>>
@@ -22161,13 +22164,21 @@ export class PanelProvider implements vscode.Disposable {
         dirs: commit.repositoryEvidence!.dirs,
         turnId: commit.repositoryEvidence!.turnId,
       }));
-      const key = JSON.stringify([
-        commitRepositorySourceKey(parent),
-        commitRepositorySourceKey(child),
-        owner.child.parentThreadId,
-        COMMIT_REPOSITORY_PARSER_VERSION,
-        wanted,
-      ]);
+      const keyOf = (rows: CommitRepositoryRequest['commits']) =>
+        JSON.stringify([
+          commitRepositorySourceKey(parent),
+          commitRepositorySourceKey(child),
+          owner.child.parentThreadId,
+          COMMIT_REPOSITORY_PARSER_VERSION,
+          rows,
+        ]);
+      let key = keyOf(wanted);
+      // `RepositoryCommits` can reject a row after its reply arrives. The complete reply still answers for the rows left.
+      const held = this.commitRepositoryReplies.get(owner.child.file);
+      if (held && held.key !== key && held.reply.status === 'complete' && held.key === keyOf(held.wanted)) {
+        const answered = new Set(held.wanted.map(commitRepositoryOccurrence));
+        if (wanted.every((row) => answered.has(commitRepositoryOccurrence(row)))) key = held.key;
+      }
       return [{ parent, child, commits, key, wanted }];
     });
   }
@@ -22370,7 +22381,7 @@ export class PanelProvider implements vscode.Disposable {
         // Only an accepted reply returns its unread admission. Other outcomes keep the full charge.
         if (reply.status === 'pending' || reply.status === 'complete' || reply.status === 'exhausted')
           this.commitRepositoryReservations.settle(context.parent, context.child, allowance, reply.readBytes);
-        this.commitRepositoryReplies.set(context.child.file, { key: context.key, reply });
+        this.commitRepositoryReplies.set(context.child.file, { key: context.key, wanted: context.wanted, reply });
         if (reply.status === 'pending') return true;
       } finally {
         release();
@@ -23887,10 +23898,17 @@ export class PanelProvider implements vscode.Disposable {
           landings: [],
         };
         this.repositoryCommits.apply([owner], folders);
+        const rejected = (spend.commits ?? []).filter((commit) => !owner.commits.includes(commit));
         spend = {
           ...spend,
           commits: owner.commits,
-          artifacts: spend.artifacts ? withRecoveredCommits(spend.artifacts, owner.commits, sameCommitSha) : undefined,
+          artifacts: spend.artifacts
+            ? withRecoveredCommits(
+                withoutRejectedCommits(spend.artifacts, rejected, sameCommitSha),
+                owner.commits,
+                sameCommitSha,
+              )
+            : undefined,
         };
       }
       return dispatchedAgentCard(

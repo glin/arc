@@ -44,7 +44,7 @@ import {
   pointsAtArgs,
   sameRepositoryRoot,
 } from './gitcommits.ts';
-import { candidateGitRunner as candidateRunner, turn } from './turnfixtures.ts';
+import { candidateGitRunner as candidateRunner, subagentCommitTurn, turn } from './turnfixtures.ts';
 import { commitCard, commitRowsOf, landingCard } from './turncard.ts';
 import { groupCommitRows } from './view/card-presentation.ts';
 import {
@@ -56,6 +56,7 @@ import {
   CommitRepositories,
   type CommitRepositoryTimers,
 } from './commitrepositories.ts';
+import { mergePrintedHeader } from './childartifacts.ts';
 import { loadDerivedCache, saveDerivedCache } from './derivedcache.ts';
 import { tempDir } from './temproot.ts';
 import { readCodexAgentSpend, refreshCodexStructuralAgents } from './codex.ts';
@@ -1586,6 +1587,21 @@ test('an accepted source append refreshes proof and preserves a live foreign com
   await settle();
   apply(replacement);
   assert.equal(replacement.repository, null);
+});
+
+test('a saved repository proof survives a change of the header its commit shows', async () => {
+  const f = observedRepository();
+  const printed = () => ({ ...f.fresh(), files: null, added: null, removed: null });
+  const proofs = new CommitRepositories(f.runner, () => {});
+  proofs.apply(printed(), f.file, []);
+  await vi.waitFor(() => assert.equal(proofs.snapshot().length, 1));
+  const reloaded = new CommitRepositories(f.runner, () => {});
+  reloaded.load(proofs.snapshot());
+  const grown: TurnCommit = printed();
+  mergePrintedHeader(grown, { subject: 'Later header', head: null, files: 1, added: 1, removed: 0 });
+  assert.equal(grown.subject, 'Later header');
+  reloaded.apply(grown, f.file, []);
+  assert.equal(grown.repository?.root, normalizeFsPath(f.root));
 });
 
 test('a source race retries once at a newly accepted revision', async () => {
@@ -3448,7 +3464,10 @@ test('candidate exact lookup resolves each printed hash without changing recorde
   const original = { ...one.commits[0] };
   const reads: string[] = [];
   const commits = reader(
-    candidateRunner({ 'c:/repo': null, 'c:/plans': null, 'c:/notes': { sha: candidateSha } }, reads),
+    candidateRunner(
+      { 'c:/repo': null, 'c:/plans': null, 'c:/notes': { sha: candidateSha, subject: 'Printed subject in full' } },
+      reads,
+    ),
     () => {},
   );
   commits.apply([one], ['C:/repo']);
@@ -3461,6 +3480,205 @@ test('candidate exact lookup resolves each printed hash without changing recorde
     [original.subject, original.at, original.added],
   );
   assert.equal(reads.filter((s) => s.includes('--disambiguate=')).length, 3);
+});
+
+const COMMITTED_AT = Date.parse('2026-09-02T04:08:19Z');
+const LAND = 'node scripts/commit-topic.mjs; git status';
+const COPY = 'git log -1 --format="[C %h] %ct %cd merge" --shortstat';
+const COPIED = '[C abc1234a] 1796642287 -0600 merge';
+const STAT = '\n 1 file changed, 1 insertion(+)';
+
+// `prints` lists each call of the child with its output. `repository` is the subject Git holds, or null when no repository answers.
+// `shown` names the head and the subject of the row left. The calls run `minutes` after the commit.
+for (const {
+  name,
+  prints,
+  repository = 'Land the topic',
+  shown,
+  reads: asked = 3,
+  repeated = false,
+  apart = false,
+  minutes = 60,
+} of [
+  { name: 'a copied line with another subject', prints: [[COPY, COPIED]], shown: null },
+  { name: 'a commit a script made', prints: [[LAND, '[main abc1234a] Land the topic']], shown: 'main Land the topic' },
+  {
+    name: 'a header that a script words itself',
+    prints: [
+      ['git ci -qm "Land the topic" && echo "[main $(git rev-parse --short HEAD)] done"', '[main abc1234a] done'],
+    ],
+    minutes: 10,
+    shown: 'main done',
+  },
+  {
+    name: 'a background commit whose log a later call reads',
+    prints: [['git status; cat job.log', `[main abc1234a] Land the topic${STAT}`]],
+    shown: 'main Land the topic',
+  },
+  {
+    name: 'a hash printed with more subjects than a row keeps',
+    prints: [[COPY, Array.from({ length: 9 }, (_, index) => `[C abc1234a] copy ${index}`).join('\n')]],
+    shown: 'C copy 0',
+  },
+  { name: 'a cut subject', prints: [[LAND, '[main abc1234a] Land the t...']], shown: 'main Land the t...' },
+  {
+    name: 'a subject read as Latin-1',
+    prints: [[LAND, '[main abc1234a] CafÃ©']],
+    repository: 'Café',
+    shown: 'main CafÃ©',
+  },
+  {
+    name: 'a subject with a lost letter',
+    prints: [[LAND, '[main abc1234a] Caf?']],
+    repository: 'Café',
+    shown: 'main Caf?',
+  },
+  { name: 'an empty subject', prints: [['git ci', `[main abc1234a] ${STAT}`]], repository: '', shown: 'main ' },
+  {
+    name: 'a full hash of another commit',
+    prints: [[LAND, `[main abc1234a] Other work\ncommit abc1234a${'2'.repeat(32)}`]],
+    shown: 'main Other work',
+  },
+  {
+    name: 'a repository that is gone',
+    prints: [[COPY, COPIED]],
+    repository: null,
+    shown: `C ${COPIED.slice(13)}`,
+    reads: 4,
+  },
+  {
+    name: 'a hash two repositories hold',
+    prints: [[COPY, COPIED]],
+    repeated: true,
+    shown: `C ${COPIED.slice(13)}`,
+    reads: 14,
+  },
+  {
+    name: 'the real header without figures after a copied line',
+    prints: [
+      [COPY, COPIED],
+      [LAND, '[main abc1234a] Land the topic'],
+    ],
+    shown: 'main Land the topic',
+  },
+  {
+    name: 'the real header after a copied line with figures',
+    prints: [
+      [COPY, COPIED + STAT],
+      [LAND, `[main abc1234a] Land the topic${STAT}`],
+    ],
+    shown: 'main Land the topic',
+  },
+  {
+    name: 'the real header after a cut header and a copied line',
+    prints: [
+      ['git commit -F message', '[main abc1234a] '],
+      [COPY, COPIED],
+      [LAND, '[main abc1234a] Land the topic'],
+    ],
+    shown: 'main Land the topic',
+  },
+  {
+    name: 'a header cut before its subject and then a copied line with figures',
+    prints: [
+      ['git commit -F message', '[main abc1234a] '],
+      [COPY, COPIED + STAT],
+    ],
+    shown: 'main ',
+  },
+  {
+    name: 'a copied line beside the real header of a nested child',
+    prints: [
+      [COPY, COPIED],
+      [LAND, '[main abc1234a] Land the topic'],
+    ],
+    apart: true,
+    shown: 'main Land the topic',
+  },
+  {
+    name: 'a copied line with figures after the real header',
+    prints: [
+      [LAND, '[main abc1234a] Land the topic'],
+      [COPY, COPIED + STAT],
+    ],
+    shown: 'main Land the topic',
+  },
+] as {
+  name: string;
+  prints: [string, string][];
+  repository?: string | null;
+  shown: string | null;
+  reads?: number;
+  repeated?: boolean;
+  apart?: boolean;
+  minutes?: number;
+}[])
+  test(`${name} ${shown === null ? 'leaves' : 'keeps'} the child list and its figure after the lookup`, async () => {
+    const sources = prints.map(() => turn({ commits: [] }));
+    prints.forEach(([command, stdout], index) =>
+      recordCommits(sources[apart ? index : 0], stdout, COMMITTED_AT + minutes * 60_000 + index, {
+        command,
+        cwd: 'C:/notes',
+        shell: 'bash',
+        at: COMMITTED_AT + index,
+      }),
+    );
+    const printed = sources.flatMap((source) => source.commits);
+    assert.equal(printed.length, apart ? 2 : 1);
+    const one = turn({
+      commits: [],
+      agents: [
+        {
+          ...subagentCommitTurn().agents[0],
+          commits: printed,
+          artifacts: { files: [], commits: ['abc1234a'], complete: true, revision: 'r' },
+        },
+      ],
+    });
+    const held = one.agents[0].artifacts;
+    const reads: string[] = [];
+    const answer = repository === null ? undefined : { sha: candidateSha, subject: repository };
+    const commits = reader(
+      candidateRunner({ 'c:/notes': answer, ...(repeated ? { 'c:/plans': answer } : {}) }, reads),
+      () => {},
+    );
+    const folders = repeated ? ['C:/plans'] : [];
+    for (let draw = 0; draw < 6; draw++) {
+      commits.apply([one], folders);
+      await settle();
+    }
+    const [agent] = one.agents;
+    assert.deepEqual(
+      [
+        agent.commits?.map(({ head, subject }) => `${head?.kind === 'branch' ? head.name : ''} ${subject}`),
+        agent.artifacts?.commits,
+        held?.commits,
+        reads.length,
+      ],
+      [shown === null ? [] : [shown], shown === null ? [] : ['abc1234a'], ['abc1234a'], asked],
+    );
+  });
+
+test('a quiet commit reaches its card when a later call printed its hash with another subject', async () => {
+  const quiet = intent({ dir: REPO });
+  const one = turn({ commits: [], commitIntents: [quiet] });
+  recordCommits(one, COPIED, COMMITTED_AT + 60 * 60_000, { command: COPY, cwd: REPO, shell: 'bash', at: quiet.to });
+  const log = record(candidateSha, 'Land the topic', '2026-09-02T04:08:19Z');
+  const runner = fakeRunner({
+    ...treeAnswers(),
+    [`${REPO} ${BRANCH}`]: 'main\n',
+    [`${REPO} ${logArgs(quiet.from, quiet.to).join(' ')}`]: log,
+    [`${normalizeFsPath(REPO)} rev-parse --disambiguate=abc1234a`]: candidateSha,
+    [`${normalizeFsPath(REPO)} ${exactCommitArgs(candidateSha).join(' ')}`]: log,
+  });
+  const commits = reader(runner, () => {});
+  commits.apply([one], [REPO]);
+  await settle();
+  commits.apply([one], [REPO]);
+  assert.deepEqual(
+    one.commits.map((commit) => [commit.subject, commit.head]),
+    [['Land the topic', { kind: 'branch', name: 'main' }]],
+  );
 });
 
 test('full identities from native child JSON resolve separate roots and preserve recorded child details', async () => {

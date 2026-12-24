@@ -6498,6 +6498,8 @@ export interface CodexSessionParserState {
   // Current collaboration output can arrive before its matching completed item. This is
   // reducer-only association state, never a field on the public child row.
   currentSpawns: Set<string>;
+  // The hashes whose bare headers a completed command of the open turn dropped. The outer output of the same tool call repeats those lines.
+  bareHashes: Set<string>;
   byName: Map<string, TurnAgent>;
   seenClaudeCommands: Record<string, { accepted: boolean; invocationId: string }>;
   usageState: CodexUsageReducerState;
@@ -6572,6 +6574,7 @@ function emptyCodexSessionParserState(meta: CodexSessionMeta | null): CodexSessi
     pendingExec: new Map(),
     launched: new Map(),
     currentSpawns: new Set(),
+    bareHashes: new Set(),
     byName: new Map(),
     seenClaudeCommands: {},
     usageState: emptyCodexUsageReducerState(
@@ -6604,6 +6607,7 @@ function discardCodexTurn(state: CodexSessionParserState): void {
   }
   state.open = null;
   state.pendingExec.clear();
+  state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
   state.commentaryPair = null;
@@ -6972,6 +6976,7 @@ function closeCodexTurn(state: CodexSessionParserState, maxTurns: number, at = 0
   }
   state.open = null;
   state.pendingExec.clear();
+  state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
   state.commentaryPair = null;
@@ -7846,6 +7851,7 @@ function reduceCodexSessionLine(
           [],
           null,
           window,
+          state.bareHashes,
         );
         if (!command.failed) recordCodexCommitRepositories(turn, command.stdout, command.completedAt ?? at);
       }
@@ -7900,7 +7906,7 @@ function reduceCodexSessionLine(
       const expanded = state.pendingExec.get(callId)?.expanded === true;
       // Outer JavaScript output has no reliable association with one completed command.
       // Keep its commit evidence unresolved rather than assigning a command's repository.
-      recordCommits(turn, text, at, 'unreadable');
+      recordCommits(turn, text, at, 'unreadable', [], null, null, state.bareHashes);
       const child = state.launched.get(callId);
       const result = spawnResult(text);
       if (child && result) {
@@ -8397,6 +8403,7 @@ export function createCodexSessionReducer(
   state.usageState.pendingClaudeResults ??= {};
   state.seenClaudeCommands ??= {};
   state.currentSpawns ??= new Set();
+  state.bareHashes ??= new Set();
   if (state.open) {
     state.open.fileChanges ??= new Set();
   }

@@ -1831,7 +1831,7 @@ test('nested printed commits become clickable only after the owning repository r
       async run(dir, args) {
         if (args.includes('--git-common-dir')) return `${dir}/.git\n${dir}/.git\n${dir}\n`;
         if (args[0] === 'rev-parse') return dir === 'c:/notes' ? full : '';
-        return `\x1e${full}\x002026-09-02T04:08:19Z\x00Repository subject\n`;
+        return `\x1e${full}\x002026-09-02T04:08:19Z\x00Printed subject\n`;
       },
     },
     () => {},

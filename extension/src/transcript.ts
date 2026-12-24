@@ -62,13 +62,16 @@ import {
   type RequestSpan,
 } from './agentspend';
 import {
+  addDistinctCommit,
   ChildArtifacts,
   childToolCalls,
   childTurnSpan,
   cloneChildArtifacts,
   lastLineWhole,
+  mergePrintedHeader,
   reduceChildArtifacts,
   UNNAMED_TOOL,
+  type PrintedHeader,
 } from './childartifacts';
 import { HEX_SHA, sameCommitSha } from './domain/commit-sha';
 import { distinctModelTierIdentities, sameModelIdentity } from './domain/model-identity';
@@ -258,6 +261,8 @@ export interface TurnCommit {
   candidates?: { dirs: string[]; complete: boolean; awaiting?: boolean };
   repositoryEvidence?: { dirs: string[]; at: number; turnId: string; complete: boolean };
   subject: string;
+  // The distinct headers printed for this hash, first printed first, up to a limit. Omitted when one header holds everything printed.
+  headers?: PrintedHeader[];
   head?: CommitHead; // null or omitted when the source did not print a recognizable ref
   files: number | null; // null when no stat line was found under the commit line
   added: number | null;
@@ -7706,6 +7711,14 @@ function moveTarget(rest: string, shell?: ClaudeShellDialect): string | null | t
 // Git commit command with optional repeated `-C` directory arguments, matched against masked text.
 const COMMIT_CALL = /(^|[\s(])git((?:\s+-C\s+\S+)*)\s+commit(?=\s|$)/g;
 
+// Global options of Git that take their value as the next word.
+const GIT_VALUE_OPTION = String.raw`(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source))`;
+
+// A Git commit command with any global options before the verb, matched against masked text. It names no directory.
+const COMMIT_VERB = new RegExp(
+  String.raw`(?:^|[\s(])git(?:\s+(?:${GIT_VALUE_OPTION}\s+\S+|(?!${GIT_VALUE_OPTION}\s)-\S+))*\s+commit(?=\s|$)`,
+);
+
 // A `git merge`, read the same way. A merge makes no commit of its own when it fast-forwards,
 // so `commitDirs` never sees it and the call records nothing without this.
 const MERGE_CALL = /(^|[\s(])git((?:\s+-C\s+\S+)*)\s+merge(?=\s|$)/g;
@@ -7969,6 +7982,8 @@ interface CommitInspection {
   dirs: (string | null)[];
   complete: boolean;
   ran: boolean;
+  // The command holds a literal `git commit`, or it names `commit` and holds a nested command that this reader cannot read.
+  commits: boolean;
 }
 
 // Only literal shell arguments are decoded. The inner script uses the invoked shell's grammar.
@@ -8022,10 +8037,12 @@ export function inspectCommitCommand(
 ): CommitInspection {
   if (!NESTED_SHELL.test(command)) {
     const dirs = gitCallDirs(command, cwd, home, COMMIT_CALL, shell);
+    const segments = commandSegments(command, shell);
     return {
       dirs: dirs.slice(0, 32),
       complete: dirs.length <= 32 && !dirs.includes(null),
-      ran: commandSegments(command, shell).some((seg) => GIT_CALL.test(seg.masked)),
+      ran: segments.some((seg) => GIT_CALL.test(seg.masked)),
+      commits: segments.some((seg) => COMMIT_VERB.test(seg.masked)),
     };
   }
   if (!shell) {
@@ -8033,11 +8050,16 @@ export function inspectCommitCommand(
     const powershell = inspectCommitCommand(command, cwd, 'powershell', home, depth);
     return JSON.stringify(bash) === JSON.stringify(powershell)
       ? bash
-      : { dirs: [], ran: bash.ran || powershell.ran, complete: false };
+      : {
+          dirs: [],
+          ran: bash.ran || powershell.ran,
+          commits: /\bcommit\b/.test(command),
+          complete: false,
+        };
   }
   const homeDir = normalizeDir(driveForm(home.replace(/\\/g, '/')));
   let cur = cwd ? normalizeDir(driveForm(cwd.replace(/\\/g, '/'))) : null;
-  const out: CommitInspection = { dirs: [], complete: true, ran: false };
+  const out: CommitInspection = { dirs: [], complete: true, ran: false, commits: false };
   for (const seg of commandSegments(command, shell)) {
     const beforeDir = cur;
     const move = CHANGE_DIR.exec(seg.text.trim());
@@ -8053,6 +8075,7 @@ export function inspectCommitCommand(
             : resolveDir(arg, cur, homeDir);
     } else if (UNTRACKED_DIR.test(seg.text.trim())) cur = null;
     out.ran ||= GIT_CALL.test(seg.masked);
+    out.commits ||= COMMIT_VERB.test(seg.masked);
     // The established directory reader retains repeated -C and guarded direct Git calls.
     out.dirs.push(...gitCallDirs(seg.text, beforeDir, home, COMMIT_CALL, shell));
     for (const offset of commandStartOffsets(seg.masked)) {
@@ -8086,6 +8109,7 @@ export function inspectCommitCommand(
       }
       const nested = inspectCommitCommand(words[flag + 1], cur, innerShell, home, depth + 1);
       out.ran ||= nested.ran;
+      out.commits ||= nested.commits;
       out.complete &&= nested.complete;
       out.dirs.push(...nested.dirs);
     }
@@ -8094,6 +8118,7 @@ export function inspectCommitCommand(
       out.complete = false;
     }
   }
+  out.commits ||= !out.complete && /\bcommit\b/.test(command);
   out.complete &&= !out.dirs.includes(null);
   return out;
 }
@@ -8455,7 +8480,20 @@ export function parseStatLine(line: string): { files: number; added: number; rem
   };
 }
 
+// The figures under the header at `index`. The search stops at another commit identity. Null when no stat line follows.
+function statUnder(lines: readonly string[], index: number): ReturnType<typeof parseStatLine> {
+  for (let j = index + 1; j < lines.length && j <= index + STAT_LOOKAHEAD; j++) {
+    const next = lines[j].trim();
+    if (COMMIT_LINE.test(next)) return null;
+    const stat = parseStatLine(next);
+    if (stat) return stat;
+  }
+  return null;
+}
+
 // Reads printed commit identities only from eligible Git commands or explicitly unpaired command output.
+// A header with no subject and no figures counts only when `CommitInspection.commits` is true or the output has no command text.
+// `bareHashes` collects the hashes of the headers that a readable command drops under that rule. Output without command text then drops the bare headers of those hashes.
 // Repository candidates retain the command's directory evidence.
 // A successful readable execution window also permits quiet-commit and landing recovery intents.
 export function recordCommits(
@@ -8466,6 +8504,7 @@ export function recordCommits(
   folders: string[] = [],
   defaultDir: string | null = null,
   window: { from: number; failed: boolean } | null = null,
+  bareHashes?: Set<string>,
 ): void {
   if (call === null || (call !== 'unreadable' && !ranGit(call.command, call.shell))) {
     return;
@@ -8489,14 +8528,33 @@ export function recordCommits(
     if (!m) {
       continue;
     }
+    const stat = statUnder(lines, i);
+    const subject = m[3].trim();
+    if (!subject && !stat) {
+      if (inspection && !inspection.commits) {
+        bareHashes?.add(m[2]);
+        continue;
+      }
+      if (!inspection && bareHashes?.has(m[2])) {
+        continue;
+      }
+    }
     printed = true;
     if (place === undefined) {
       place = commitPlaceOf(ran, folders);
     }
     const sha = m[2].slice(0, 8);
     const full = fullShaOf(lines, m[2]);
+    const header: PrintedHeader = {
+      subject,
+      head: m[1] === 'detached HEAD' ? { kind: 'detached' } : m[1] ? { kind: 'branch', name: m[1] } : null,
+      files: stat ? stat.files : null,
+      added: stat ? stat.added : null,
+      removed: stat ? stat.removed : null,
+    };
     const duplicate = turn.commits.find((c) => sameCommitSha(c.printedSha ?? c.sha, m[2]));
     if (duplicate) {
+      mergePrintedHeader(duplicate, header);
       if (m[2].length > (duplicate.printedSha ?? duplicate.sha).length) duplicate.printedSha = m[2];
       if (full && !duplicate.fullSha) duplicate.fullSha = full;
       if (candidates) {
@@ -8509,28 +8567,12 @@ export function recordCommits(
       } else if (ran && dir !== null && !duplicate.candidates) duplicate.dir = dir;
       continue;
     }
-    // Inspect nearby stat lines through Git headers, stopping at another commit identity. Missing stats leave counts unknown.
-    let stat: { files: number; added: number; removed: number } | null = null;
-    for (let j = i + 1; j < lines.length && j <= i + STAT_LOOKAHEAD; j++) {
-      const next = lines[j].trim();
-      if (COMMIT_LINE.test(next)) {
-        break;
-      }
-      stat = parseStatLine(next);
-      if (stat) {
-        break;
-      }
-    }
     turn.commits.push({
       sha,
       ...(m[2].length > 8 ? { printedSha: m[2] } : {}),
       ...(full ? { fullSha: full } : {}),
       ...(candidates ? { candidates } : {}),
-      subject: m[3].trim(),
-      head: m[1] === 'detached HEAD' ? { kind: 'detached' } : m[1] ? { kind: 'branch', name: m[1] } : null,
-      files: stat ? stat.files : null,
-      added: stat ? stat.added : null,
-      removed: stat ? stat.removed : null,
+      ...header,
       at,
       place,
       dir,
@@ -10761,9 +10803,7 @@ function readClaudeOwnSpend(
     const toolUses = childTurns.reduce((total, turn) => total + turn.stepCount, 0);
     const commits: TurnCommit[] = [];
     for (const commit of childTurns.flatMap((turn) => turn.commits)) {
-      if (!commits.some((kept) => sameCommitSha(kept.sha, commit.sha))) {
-        commits.push(commit);
-      }
+      addDistinctCommit(commits, commit, sameCommitSha);
     }
     const commitIntents = childTurns.flatMap((turn) => turn.commitIntents ?? []);
     const artifacts = reduceChildArtifacts(
