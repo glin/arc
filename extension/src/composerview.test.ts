@@ -6767,16 +6767,27 @@ test('a draft whose first prompt has gone keeps its setup and refuses every pres
     ['Claude', 'Opus 5', 'high', 'Auto'],
   );
   assert.deepEqual(
+    started.picks.map((pick) => [pick.starting, pick.detail]),
+    Array(4).fill([true, 'This draft is starting and its setup cannot change now.']),
+  );
+  assert.deepEqual(
     started.picks.map((pick) => pick.name),
     [
-      'Agent: Claude, for this draft. It is starting and its setup cannot change now.',
-      'Model: Opus 5, for this draft. It is starting and its setup cannot change now.',
-      'Effort: high, for this draft. It is starting and its setup cannot change now.',
+      'Agent: Claude, for this draft.',
+      'Model: Opus 5, for this draft.',
+      'Effort: high, for this draft.',
       'Permissions: Auto, for this draft. ' +
-        'Claude acts without routine prompts, and a separate model reviews actions before they run. ' +
-        'It is starting and its setup cannot change now.',
+        'Claude acts without routine prompts, and a separate model reviews actions before they run.',
     ],
   );
+  // A control with an empty menu keeps its reason and stays dimmed.
+
+  const quick = { model: 'haiku-5', effort: '' };
+  const empty = draftDrawn({ live: [press()] }, quick).picks[2];
+  assert.equal(empty.disabled, true);
+  assert.equal(empty.starting, undefined);
+  assert.equal(empty.name, 'Effort: none to set, for this draft. Haiku 5 takes no effort setting.');
+  assert.equal(empty.detail, draftDrawn({}, quick).picks[2].detail);
   // Failed delivery restores draft setup editing.
 
   const failed = draftDrawn({ live: [press({ failed: true })] });
@@ -6784,6 +6795,7 @@ test('a draft whose first prompt has gone keeps its setup and refuses every pres
     failed.picks.map((pick) => pick.disabled),
     [false, false, false, false],
   );
+  assert.ok(failed.picks.every((pick) => !pick.starting && !pick.detail.includes('is starting')));
   assert.ok(failed.picks[0].name.endsWith('Press to start it with another agent.'));
   assert.equal(draftStarted([]), false);
   assert.equal(draftStarted([press({ failed: true })]), false);

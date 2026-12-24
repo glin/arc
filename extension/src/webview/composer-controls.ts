@@ -519,7 +519,7 @@ function ControlsView(props: {
             suffix: pick.speed,
             name: pick.name,
             detail: pick.detail,
-            className: `cpick${pick.speed ? ' has-speed' : ''}${pick.caution ? ' caution' : ''}`,
+            className: `cpick${pick.speed ? ' has-speed' : ''}${pick.caution ? ' caution' : ''}${pick.starting ? ' starting' : ''}`,
             options: props.menus[pick.control]?.items.filter((item) => item.kind === 'radio') ?? [],
             selected: props.menus[pick.control]?.items.find((item) => item.checked)?.value ?? null,
             head: HEADED_PICKS.has(pick.control) ? props.menus[pick.control]?.head : undefined,

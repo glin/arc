@@ -495,7 +495,7 @@ export interface ComposerPick {
   // Identifies the control across renders.
   control: string;
   label: string;
-  // A model control's speed other than Standard, drawn after the label. The name and the hint already say it.
+  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the hint, except while a draft starts.
   speed?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
@@ -504,6 +504,8 @@ export interface ComposerPick {
   // Keep the control visible but disable it. Models without effort settings retain
   // the effort control's position.
   disabled: boolean;
+  // Set on a control that is disabled only because its draft is starting. The panel gives it its normal look.
+  starting?: boolean;
   // A failed server gives its control the caution tone because its tools are unavailable.
   // The panel reads this flag rather than matching the visible label.
   caution: boolean;
@@ -4597,7 +4599,7 @@ export function draftStarted(presses: readonly LivePress[]): boolean {
 }
 
 // Explain why setup controls are disabled after draft submission.
-const DRAFT_STARTING = 'It is starting and its setup cannot change now.';
+const DRAFT_STARTING = 'This draft is starting and its setup cannot change now.';
 
 // Build the draft's agent, model, effort, and permission controls from its profile.
 function draftProfilePicks(state: ComposerState, profile: SessionProfile): ComposerPick[] {
@@ -4612,16 +4614,16 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
   const [, modelLabel, effortLabel] = profileFacts(profile, state.models, state.defaults);
   // Disable empty menus and all setup controls while the draft starts.
-  const noModel = models.items.length === 0;
   const noEffort = efforts.items.length === 0;
   const starting = draftStarted(state.live);
-  // The starting explanation takes priority over an empty-menu reason or action offer.
-  const nameEnding = (offer: string, empty: string): string => {
-    if (starting) {
-      return DRAFT_STARTING;
-    }
-    return empty || offer;
-  };
+  // An empty-menu reason stays in the name while the draft starts. An action offer does not.
+  const draftName = (lead: string, offer: string, empty: string): string =>
+    [lead, empty || (starting ? '' : offer)].filter(Boolean).join(' ');
+  // A starting control with choices explains itself in its detail, which is its hint and its description.
+  const setupState = (menu: Menu, detail: string): Pick<ComposerPick, 'detail' | 'disabled' | 'starting'> =>
+    starting && menu.items.length > 0
+      ? { detail: DRAFT_STARTING, disabled: true, starting: true }
+      : { detail, disabled: menu.items.length === 0 };
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
   const applied = defaultsForModel(state.models, profile.model, state.defaults);
   const tier = selectedTier(state);
@@ -4636,38 +4638,52 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
     {
       control: 'agent',
       label: name,
-      name: `Agent: ${name}${DRAFT_SCOPE} ${nameEnding('Press to start it with another agent.', agents.empty)}`,
-      detail: 'Which agent this draft will start',
-      disabled: starting || agents.items.length === 0,
+      name: draftName(`Agent: ${name}${DRAFT_SCOPE}`, 'Press to start it with another agent.', agents.empty),
+      ...setupState(agents, 'Which agent this draft will start'),
       caution: false,
     },
     {
       control: 'model',
       label: modelLabel,
       ...(shownSpeed && { speed: shownSpeed }),
-      name: `Model: ${modelLabel}${DRAFT_SCOPE} ${speedNote}${speedNote ? ' ' : ''}${nameEnding('Press to start it on another model.', models.empty)}`,
-      detail: [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
-      disabled: starting || noModel,
+      name: draftName(
+        [`Model: ${modelLabel}${DRAFT_SCOPE}`, speedNote].filter(Boolean).join(' '),
+        'Press to start it on another model.',
+        models.empty,
+      ),
+      ...setupState(
+        models,
+        [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
+      ),
       caution: false,
     },
     {
       control: 'effort',
       // Display an explicit label when the model has no effort setting.
       label: noEffortToSet ? NO_EFFORT_LABEL : effortLabel,
-      name: `Effort: ${noEffortToSet ? 'none to set' : effortLabel}${DRAFT_SCOPE} ${nameEnding('Press to start it at another effort.', efforts.empty)}`,
-      detail: noEffort
-        ? defaultsForModel(state.models, profile.model, state.defaults)?.reason || efforts.empty
-        : effort?.description || 'Effort',
-      disabled: starting || noEffort,
+      name: draftName(
+        `Effort: ${noEffortToSet ? 'none to set' : effortLabel}${DRAFT_SCOPE}`,
+        'Press to start it at another effort.',
+        efforts.empty,
+      ),
+      ...setupState(
+        efforts,
+        noEffort
+          ? defaultsForModel(state.models, profile.model, state.defaults)?.reason || efforts.empty
+          : effort?.description || 'Effort',
+      ),
       caution: false,
     },
     {
       control: 'askmode',
       label: mode.label,
       // Include the permission menu heading, selected mode, and mode description in the accessible name.
-      name: `${modes.head}: ${mode.label}${DRAFT_SCOPE}${mode.description ? ` ${sentence(mode.description)}` : ''} ${nameEnding('Press to change it.', modes.empty)}`,
-      detail: mode.description || modes.head,
-      disabled: starting || modes.items.length === 0,
+      name: draftName(
+        `${modes.head}: ${mode.label}${DRAFT_SCOPE}${mode.description ? ` ${sentence(mode.description)}` : ''}`,
+        'Press to change it.',
+        modes.empty,
+      ),
+      ...setupState(modes, mode.description || modes.head),
       caution: false,
     },
   ];
