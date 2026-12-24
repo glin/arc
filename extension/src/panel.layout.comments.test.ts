@@ -1811,10 +1811,14 @@ test('saved comments keep the second identical paragraph when model speed change
       payload.cards = [card];
       payload.comments = [];
       card.speed = initialSpeed;
+      // The panel's clock words the age from `endedAt`. The fixture's card ended ten minutes before the panel's time.
+      const tenMinutesAgo = card.endedAt;
+      card.endedAt = tenMinutesAgo + 594_500;
       card.summaryHtml = '<p>yes</p><p>yes</p>';
       await page.evaluate((value) => window.postMessage(value, '*'), payload);
       await page.locator('.turn .head').click();
       await page.locator('.turn .summary p').nth(1).waitFor({ state: 'visible' });
+      assert.equal(await page.locator('.turn .cardheading .when').textContent(), 'just now');
       await page.evaluate(() => {
         const line = document.querySelectorAll('.turn .summary p')[1];
         const range = document.createRange();
@@ -1835,10 +1839,30 @@ test('saved comments keep the second identical paragraph when model speed change
       );
       assert.equal(saved.quote, 'yes');
       assert.equal(typeof saved.offset, 'number');
+      if (initialSpeed === undefined) {
+        await page.evaluate(() => {
+          getSelection()!.removeAllRanges();
+          document.dispatchEvent(new Event('selectionchange'));
+          document
+            .querySelectorAll('.turn .summary p')[1]
+            .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+        });
+        await page.evaluate((key) => window.postMessage({ type: 'openComment', key }, '*'), card.key);
+        await page.locator('.notearea').fill('The clicked paragraph.');
+        await page.locator('.notesave').click();
+        await page.waitForFunction(
+          () => (window as any).__posted.filter((message: any) => message.type === 'note').length === 2,
+        );
+        const clicked = await page.evaluate(
+          () => (window as any).__posted.filter((message: any) => message.type === 'note').at(-1).note.note,
+        );
+        assert.equal(clicked.offset, saved.offset, 'A right-click without a selection lost the clicked paragraph.');
+      }
       const persisted = JSON.stringify([saved]);
       payload.comments = normalizeComments(JSON.parse(persisted));
       assert.equal((payload.comments[0] as typeof saved).offset, saved.offset);
       await page.close();
+      card.endedAt = tenMinutesAgo;
       for (const speed of ['Fast', 'Ultrafast', undefined]) {
         const restoredPage = await browser.newPage();
         restoredPage.on('pageerror', (error) => failures.push(String(error)));
@@ -1855,10 +1879,11 @@ test('saved comments keep the second identical paragraph when model speed change
           speed: node.querySelector('.cardheading .speed')?.textContent,
         }));
         assert.equal(seen.speed, speed);
+        assert.equal(await restoredPage.locator('.turn .cardheading .when').textContent(), '10 mins ago');
         assert.deepEqual(
           { marks: seen.marks, tints: seen.tints },
           { marks: [false, true], tints: ['', 'yes'] },
-          `The saved comment moved when speed changed from ${initialSpeed || 'default'} to ${speed || 'default'}.`,
+          `The saved comment moved when the age changed and speed changed from ${initialSpeed || 'default'} to ${speed || 'default'}.`,
         );
         await restoredPage.close();
       }

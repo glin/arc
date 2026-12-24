@@ -209,6 +209,9 @@ function besideBlock(node: Text, view: Window & typeof globalThis, side: 'previo
 const FENCE = '```';
 const MARK_LEAVE_MS = 260;
 const MENU_ARM_MS = 30_000;
+// The length that offsets count for the age and duration in a card heading, whatever they read.
+// It is the length of the usual text of a finished turn, `10 mins ago` and `ran for 20m` with nothing between.
+const TIMING_LENGTH = 22;
 
 export function createCommentRenderer(options: CommentRendererOptions): CommentRenderer {
   const document = options.document;
@@ -372,6 +375,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const partBlocks = (card: Element, part: CommentPart): Element[] =>
     countedBlocks(card).filter((node) => partOfNode(node) === part);
 
+  // The length a whole block adds to the offsets after it. The clock rewrites a heading's age and duration.
+  const countedLength = (block: Element, quote: string): number => {
+    const timing = block.matches('.cardheading') ? block.querySelector('.timing') : null;
+    const drift = timing ? TIMING_LENGTH - (timing.textContent || '').replace(/\s+/g, ' ').trim().length : 0;
+    return quote.replace(/\s+/g, ' ').trim().length + 1 + drift;
+  };
+
   const offsetInBlock = (block: Element, node: Node, offset: number): number => {
     const before = contentRange(block);
     before.setEnd(node, offset);
@@ -393,7 +403,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           return total;
         }
       }
-      total += lineQuote(candidate).replace(/\s+/g, ' ').trim().length + 1;
+      total += countedLength(candidate, lineQuote(candidate));
     }
     return undefined;
   };
@@ -1621,7 +1631,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       const part = partOfNode(node);
       const quote = lineQuote(node);
       const offset = offsets.get(part) ?? 0;
-      offsets.set(part, offset + quote.replace(/\s+/g, ' ').trim().length + 1);
+      offsets.set(part, offset + countedLength(node, quote));
       blocks.set(node, { node, part, quote, offset });
     }
     const placementFor = (scope: Element) => {
@@ -1630,7 +1640,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       for (const block of blocks.values()) {
         const { node, part, quote, offset } = block;
         if (!scope.contains(node)) {
-          lead.set(part, offset + quote.replace(/\s+/g, ' ').trim().length + 1);
+          lead.set(part, offset + countedLength(node, quote));
         } else {
           const values = sides.get(part) ?? [];
           values.push(block);
@@ -2003,7 +2013,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       text: inside?.text ?? lineQuote(block),
       ...(inside?.matchQuote === undefined ? {} : { matchQuote: inside.matchQuote }),
       part,
-      offset: inside?.offset,
+      offset: inside ? inside.offset : block ? offsetOf(host, part, block, 0) : undefined,
       rect: inside?.rect ?? (block ?? host).getBoundingClientRect(),
       range: inside?.range ?? (block ? contentRange(block) : undefined),
     };

@@ -29964,6 +29964,9 @@ test('persisted repeated-paragraph comments retain their block across model spee
     matches(selector: string) {
       return selector === '.cardheading' && this === blocks[0];
     },
+    querySelector() {
+      return null;
+    },
   }));
   const fragment = (block: Block, end?: number) => {
     let heldSpeed = block.heading ? speed : '';
@@ -30061,6 +30064,8 @@ test('persisted repeated-paragraph comments retain their block across model spee
     'countedBlocks',
     'partOfNode',
     'partBlocks',
+    'TIMING_LENGTH',
+    'countedLength',
     'offsetOf',
     'anchorOf',
     'selectionHere',
