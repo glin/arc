@@ -1,0 +1,107 @@
+version: 2
+
+updates:
+  # The cooldown gives a compromised release time to be found. It does not delay security updates.
+  # A group covers every listed folder in one pull request. A major update outside a group gets a pull request of its own
+  # for each folder, so one blocked package does not hold back the others.
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /extension
+      - /cli
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # Open major updates count toward this limit. It must leave room for the weekly groups when every major update is open.
+    open-pull-requests-limit: 11
+    groups:
+      # `oxlint` names the versions of its type-aware backend that it accepts, so the pattern matches both packages.
+      checkers:
+        patterns:
+          - oxlint*
+          - oxfmt
+          - tsrs
+      # Each major version of the configuration accepts one major version of `stylelint`.
+      stylelint:
+        patterns:
+          - stylelint*
+        update-types:
+          - major
+      # Each major version of `vitest` accepts a range of `vite` versions.
+      test-tools:
+        patterns:
+          - vite
+          - vitest
+        update-types:
+          - major
+      # `extension` and `cli` both declare each of these packages, so a group opens one pull request in place of two.
+      esbuild:
+        patterns:
+          - esbuild
+        update-types:
+          - major
+      tsx:
+        patterns:
+          - tsx
+        update-types:
+          - major
+      typescript:
+        patterns:
+          - typescript
+        update-types:
+          - major
+      minor-and-patch:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - oxlint*
+          - oxfmt
+          - tsrs
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # A newer major describes Node.js APIs that a supported runtime can lack.
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+      # Vitest 5 does not accept the major version of `@types/node` that the rule above keeps.
+      - dependency-name: vitest
+        update-types:
+          - version-update:semver-major
+      # These libraries produce what the panel shows. A major update needs its own plan and visual checks.
+      - dependency-name: marked
+        update-types:
+          - version-update:semver-major
+      - dependency-name: preact
+        update-types:
+          - version-update:semver-major
+      - dependency-name: diff
+        update-types:
+          - version-update:semver-major
+      # The type packages follow the major versions of `marked` and `diff`.
+      - dependency-name: '@types/marked'
+        update-types:
+          - version-update:semver-major
+      - dependency-name: '@types/diff'
+        update-types:
+          - version-update:semver-major
+      # Types newer than the minimum in `engines.vscode` allow calls that the oldest supported editor lacks. The
+      # repository owner sets this version by hand. These rules do not stop a security update.
+      - dependency-name: '@types/vscode'
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - '*'

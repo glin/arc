@@ -490,7 +490,7 @@ test('test:root and test:subprocess together select every root test file', () =>
   assert.equal(scripts['test:unit'], 'node scripts/test-unit.mjs');
 });
 
-test('both GitHub workflows retain complete categories', () => {
+test('GitHub workflows retain complete categories and pin each action', () => {
   const workflow = fs.readFileSync(path.join(repositoryRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
   const commands = [...workflow.matchAll(/^\s*run:\s*(\S.*)$/gm)].map((match) => match[1].trim());
   assert.ok(commands.includes('npm run test:unit'), 'The workflow must run test:unit.');
@@ -500,6 +500,15 @@ test('both GitHub workflows retain complete categories', () => {
   assert.match(candidate, /^\s*- run: npm run test:all\s*$/m);
   for (const file of [workflow, candidate])
     assert.match(file, /^env:\n {2}ARC_TEST_MEMORY_FLOOR_GB: '0'$/m, 'CI runners must not wait for free memory.');
+  const directory = path.join(repositoryRoot, '.github', 'workflows');
+  const unpinned = fs
+    .readdirSync(directory)
+    .filter((file) =>
+      /^(?!\s*#).*\buses:(?! ['"]?(?:\.\/|[\w./-]+@[0-9a-f]{40}['"]?(?: \})? # v\d+\.\d+\.\d+$))/m.test(
+        fs.readFileSync(path.join(directory, file), 'utf8'),
+      ),
+    );
+  assert.deepEqual(unpinned, [], 'A tag can move to other code. Name the full commit SHA, then `# vX.Y.Z`.');
 });
 
 test('the default runs direct units and the complete command adds every integration category', () => {

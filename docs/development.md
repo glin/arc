@@ -26,6 +26,8 @@ npm run format
 
 With upstream access and authorization, use the [GitHub tests workflow](../.github/workflows/tests.yml) for heavy test lanes and the full suite. Use [perf-compare](performance.md#github-workflow) under the same conditions for supported startup comparisons. Prefer these workflows even when local memory is available.
 
+A new push to a branch cancels the older tests run of that branch, except on `main`. When you need a result, let its run finish before you push again.
+
 The GitHub tests workflow skips the host work check, which runs only on Windows with Node 25. On such a machine, run it before a landing on `main`, from `extension/`:
 
 ```bash
@@ -129,6 +131,18 @@ Validate the Claude plugin and marketplace before changing their packaging:
 claude plugin validate --strict ./plugins/arc-hooks
 claude plugin validate --strict .
 ```
+
+### Dependency updates
+
+`.github/dependabot.yml` owns the update schedule, the groups, and the ignored versions. Dependabot opens the pull requests. The repository owner reviews and merges each one, and nothing merges an update automatically.
+
+Before the merge:
+
+- Read the release notes of each direct dependency in the pull request.
+- Every job of the [GitHub tests workflow](../.github/workflows/tests.yml) must pass. Its `checks` job refuses a new dependency with a known vulnerability of high or critical severity, and an installed package without a valid registry signature.
+- For an action, check that the new commit SHA belongs to the named version in the action's own repository.
+- Dependabot sends no alert for an action that a workflow pins to a SHA. Search the [GitHub Advisory Database](https://github.com/advisories?query=ecosystem%3Aactions) for each action that the workflows use, and read the advisories that cover its version.
+- For an action in `vsix-candidate.yml`, `perf-compare.yml` or `web-demo-site.yml`, run that workflow manually on the branch. For `perf-compare.yml`, set `repeat` to 1 and `idle_minutes` to 1, which gives the shortest run. A manual run skips the release job of `vsix-candidate.yml`, so the next release is the first run of an updated `actions/download-artifact`.
 
 ## Panel-mockup link
 
