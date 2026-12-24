@@ -217,13 +217,13 @@
         "category": "Arc Session"
       },
       {
-        "command": "arc.showSessionDetails",
-        "title": "Show Session Details",
+        "command": "arc.copySessionId",
+        "title": "Copy Session ID",
         "category": "Arc Session"
       },
       {
-        "command": "arc.copySessionId",
-        "title": "Copy Session ID",
+        "command": "arc.copyResumeCommand",
+        "title": "Copy Resume Command",
         "category": "Arc Session"
       },
       {
@@ -581,13 +581,13 @@
           "group": "z_details@1"
         },
         {
-          "command": "arc.showSessionDetails",
-          "when": "webviewSection == 'arcSessionLive' || webviewSection == 'arcSessionArchived'",
+          "command": "arc.copyResumeCommand",
+          "when": "sessionResumable && (webviewSection == 'arcSessionLive' || webviewSection == 'arcSessionArchived')",
           "group": "z_details@2"
         },
         {
-          "command": "arc.showSessionDetails",
-          "when": "webviewSection == 'arcRailUnread' || webviewSection == 'arcRailRead' || webviewSection == 'arcRail'",
+          "command": "arc.copyResumeCommand",
+          "when": "sessionResumable && (webviewSection == 'arcRailUnread' || webviewSection == 'arcRailRead' || webviewSection == 'arcRail')",
           "group": "z_details@2"
         },
         {
@@ -722,11 +722,11 @@
           "when": "false"
         },
         {
-          "command": "arc.showSessionDetails",
+          "command": "arc.copySessionId",
           "when": "false"
         },
         {
-          "command": "arc.copySessionId",
+          "command": "arc.copyResumeCommand",
           "when": "false"
         },
         {

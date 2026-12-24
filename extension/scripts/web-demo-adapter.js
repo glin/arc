@@ -192,15 +192,17 @@
       case 'arc.labelSession':
         if (session) deliver({ type: 'openLabelEditor', session });
         break;
-      case 'arc.showSessionDetails':
-        if (session) deliver({ type: 'showSessionDetails', session });
-        break;
       case 'arc.exportSession':
         exportSession(session);
         break;
       case 'arc.copySessionId':
         copy(session);
         break;
+      case 'arc.copyResumeCommand': {
+        const row = sample.payloads[selected].sessions.find((item) => item.id === session);
+        if (row) copy(sample.resumeCommand(row.agentKey, session));
+        break;
+      }
       case 'arc.copyTurnSummary':
         copy(card?.summary);
         break;
@@ -319,7 +321,7 @@
           break;
         case 'painted':
         case 'perf':
-        case 'armSessionDetails':
+        case 'armSessionMenu':
         case 'armSelectedText':
         case 'armComposer':
           break;

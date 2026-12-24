@@ -219,10 +219,10 @@ test('demo samples keep dispatched costs and reader-started usage separate from 
   const before = README_SCENES.map((scene) => readmePayload(scene));
   const samples = DEMO_SESSION_IDS.map((id) => demoPayload(id) as DemoPayload);
   assert.ok(Object.values(DEMO_TURNS).flat().every((item) => item.agents.every((agent) => agent.id !== 'background-review')));
-  assert.equal(DEMO_TURNS['arc-read-state'][0].agents.filter((agent) => agent.status === 'running').length, 1);
-  assert.ok(DEMO_TURNS['arc-read-state'][0].agents.some((agent) => agent.status !== 'running' && agent.artifacts?.files.length && agent.commits?.length));
-  assert.deepEqual(DEMO_SESSION_IDS.slice(-3), ['arc-demo-dispatch', 'arc-demo-review', 'arc-demo-continuation']);
-  assert.equal(samples[0].showing, 'arc-read-state');
+  assert.equal(DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].agents.filter((agent) => agent.status === 'running').length, 1);
+  assert.ok(DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].agents.some((agent) => agent.status !== 'running' && agent.artifacts?.files.length && agent.commits?.length));
+  assert.deepEqual(DEMO_SESSION_IDS.slice(-3), ['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60', 'arc-demo-review', 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43']);
+  assert.equal(samples[0].showing, '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
   assert.equal(samples[0].cards[0].agent, 'Claude');
   assert.equal(DEMO_TURNS['arc-codex-read-state'][0].agent, 'codex');
   const prompts = new Set<string>();
@@ -244,8 +244,8 @@ test('demo samples keep dispatched costs and reader-started usage separate from 
   }
   const [parent, review, continuation] = samples.slice(-3);
   const parentOf = (payload: DemoPayload) => payload.sessions.find((row) => row.id === payload.showing)?.parent;
-  assert.deepEqual(parentOf(review), { id: 'arc-demo-dispatch', label: 'Review the web demo', relation: 'dispatched' });
-  assert.deepEqual(parentOf(continuation), { id: 'arc-demo-dispatch', label: 'Review the web demo', relation: 'reader' });
+  assert.deepEqual(parentOf(review), { id: '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60', label: 'Review the web demo', relation: 'dispatched' });
+  assert.deepEqual(parentOf(continuation), { id: '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60', label: 'Review the web demo', relation: 'reader' });
   assert.equal(parentOf(parent), undefined);
   assert.equal(review.rail.find((row) => row.id === review.showing)?.runByAgent, true);
   assert.equal(continuation.rail.find((row) => row.id === continuation.showing)?.runByAgent, false);
@@ -272,9 +272,9 @@ test('demo samples keep dispatched costs and reader-started usage separate from 
   assert.ok(Math.abs(dollars(parent) - own - dollars(review)) < 1e-9);
   assert.equal(card.chips.find((chip) => chip.metric === 'cost')?.label, formatCost(own));
   const readerOwn = estimateCost({ requests: 2, input: 4_000, cacheWrite5m: 0, cacheWrite1h: 9_000, cacheRead: 9_000, output: 1_500, thinking: 0 }, 'claude-opus-5-6', null, 1_000_000)!;
-  assert.equal(dollars(continuation), readerOwn + demoSessionCostParts('arc-demo-continuation').filter((part) => part.compactionEstimate).reduce((sum, part) => sum + estimateCost(part.usage, part.model)!, 0));
-  assert.deepEqual(DEMO_LABELS['arc-demo-continuation'], DEMO_LABELS['arc-demo-dispatch']);
-  assert.notEqual(DEMO_LABELS['arc-demo-continuation'], DEMO_LABELS['arc-demo-dispatch']);
+  assert.equal(dollars(continuation), readerOwn + demoSessionCostParts('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43').filter((part) => part.compactionEstimate).reduce((sum, part) => sum + estimateCost(part.usage, part.model)!, 0));
+  assert.deepEqual(DEMO_LABELS['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'], DEMO_LABELS['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60']);
+  assert.notEqual(DEMO_LABELS['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'], DEMO_LABELS['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60']);
   assert.deepEqual(README_SCENES.map((scene) => readmePayload(scene)), before);
   assert.equal((readmePayload('main').usage as { bar: unknown }).bar, null);
 });
@@ -297,39 +297,39 @@ test('demo selections keep available setups, cache facts, and their own prompt t
     const model = agent.models.find((model) => model.value === setup.model || model.identity === setup.model || model.aliases?.includes(setup.model))!;
     assert.ok(model);
     assert.ok(model.efforts.some((effort) => effort.value === setup.effort));
-    const warm = payload.rail.find((row) => row.id === 'delegated-cost')!.cache!;
-    const compacted = payload.rail.find((row) => row.id === 'arc-demo-continuation')!;
+    const warm = payload.rail.find((row) => row.id === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12')!.cache!;
+    const compacted = payload.rail.find((row) => row.id === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43')!;
     assert.ok(warm.expiresAt > CAPTURE_TIME);
     assert.ok(warm.nearlyGoneAt! > CAPTURE_TIME);
     assert.equal(compacted.cache, null);
   }
-  const main = demoPayload('arc-read-state') as Payload;
+  const main = demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as Payload;
   assert.equal(main.usage.launcher.primary!.profile.model, 'opus');
   assert.doesNotMatch(main.cards[0].summaryHtml, /<table>/);
   assert.deepEqual(DEMO_SESSION_IDS.filter((id) => id === 'arc-open-changes' || id === 'session-search'), []);
-  const cost = demoPayload('delegated-cost') as Payload;
+  const cost = demoPayload('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') as Payload;
   assert.equal(cost.cards.length, 5);
-  assert.ok(cost.cards.every((card) => card.sessionId === 'delegated-cost'));
+  assert.ok(cost.cards.every((card) => card.sessionId === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'));
 });
 
 test('default demo review command supports direct Codex dispatch recognition', () => {
-  const launch = DEMO_TURNS['arc-read-state'][0].steps.find((step) => step.name === 'Bash' && step.detail.startsWith('codex exec'));
+  const launch = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].steps.find((step) => step.name === 'Bash' && step.detail.startsWith('codex exec'));
   assert.ok(launch);
   assert.deepEqual(claudeLaunchKind(launch.detail, 'bash'), { kind: 'codex-native', count: 1 });
 });
 
 test('demo makers open distinct children with matching parent and turn chronology', () => {
-  const main = demoPayload('arc-read-state') as { cards: TurnCard[] };
+  const main = demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as { cards: TurnCard[] };
   const maker = main.cards[0].agents.find((agent) => agent.sessionId === 'arc-luna-read-state-tests')!;
   assert.ok(maker);
-  const sourceAgent = DEMO_TURNS['arc-read-state'][0].agents.find((agent) => agent.childSessionId === maker.sessionId)!;
+  const sourceAgent = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].agents.find((agent) => agent.childSessionId === maker.sessionId)!;
   const sourceChild = DEMO_TURNS[maker.sessionId!][0];
   assert.deepEqual(sourceAgent.spend[0].usage, sourceChild.usage, 'the child and parent disagree on delegated usage');
   assert.equal(sourceAgent.model, sourceChild.model, 'the child and parent disagree on the priced model');
   const usage = sourceChild.usage;
   assert.equal(sourceAgent.tokens, usage.input + usage.cacheWrite1h + usage.cacheWrite5m + (usage.cacheWrite30m ?? 0) + usage.cacheRead + usage.output, 'delegated tokens omit a usage category');
   const child = demoPayload('arc-luna-read-state-tests') as { cards: TurnCard[]; sessions: { id: string; parent?: SessionParent }[]; rail: RailCard[] };
-  assert.equal(child.sessions.find((row) => row.id === 'arc-luna-read-state-tests')!.parent!.id, 'arc-read-state');
+  assert.equal(child.sessions.find((row) => row.id === 'arc-luna-read-state-tests')!.parent!.id, '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
   assert.equal(child.rail.find((row) => row.id === 'arc-luna-read-state-tests')!.runByAgent, true);
   assert.ok(child.cards[0].startedAt >= main.cards[0].startedAt);
   assert.ok(child.cards[0].endedAt <= main.cards[0].endedAt);
@@ -339,9 +339,9 @@ test('demo makers open distinct children with matching parent and turn chronolog
     assert.ok(commit.at >= child.cards[0].startedAt, 'the child commit precedes its turn');
     assert.ok(commit.at <= child.cards[0].endedAt, 'the child commit follows its turn');
   }
-  const parent = demoPayload('arc-demo-dispatch') as { cards: TurnCard[] };
+  const parent = demoPayload('2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60') as { cards: TurnCard[] };
   const review = demoPayload('arc-demo-review') as { cards: TurnCard[] };
-  const continuation = demoPayload('arc-demo-continuation') as { cards: (TurnCard | CompactionCard)[] };
+  const continuation = demoPayload('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43') as { cards: (TurnCard | CompactionCard)[] };
   assert.ok(review.cards[0].startedAt >= parent.cards[0].startedAt);
   assert.ok(continuation.cards.find((card) => card.kind === 'turn')!.startedAt >= parent.cards[0].endedAt);
 });
@@ -349,9 +349,9 @@ test('demo makers open distinct children with matching parent and turn chronolog
 test('demo catalogs, permissions, groups and running children match production inputs', () => {
   assert.deepEqual(DEMO_RAIL_FOLDS, { [RAIL_FOLDS.agent]: false, [RAIL_FOLDS.archived]: false });
   assert.match(fs.readFileSync(path.join(__dirname, '../scripts/web-demo-adapter.js'), 'utf8'), /railFolds: sample.railFolds/);
-  const main = demoPayload('arc-read-state') as { rail: RailCard[]; views: Parameters<typeof railSections>[2]; hidden: string[]; cards: TurnCard[]; projectSpend: unknown; usage: { composer: ComposerView; menus: Record<string, { items: { value: string; checked: boolean }[] }>; launcher: SessionLauncherView } };
+  const main = demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as { rail: RailCard[]; views: Parameters<typeof railSections>[2]; hidden: string[]; cards: TurnCard[]; projectSpend: unknown; usage: { composer: ComposerView; menus: Record<string, { items: { value: string; checked: boolean }[] }>; launcher: SessionLauncherView } };
   for (const agent of ['claude', 'codex'] as const) {
-    const sample = demoPayload(agent === 'claude' ? 'arc-read-state' : 'arc-codex-read-state') as typeof main;
+    const sample = demoPayload(agent === 'claude' ? '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' : 'arc-codex-read-state') as typeof main;
     const production = modelPicks(DEMO_MODELS[agent], DEMO_DEFAULTS[agent], true);
     assert.deepEqual(sample.usage.menus.model.items.map((row) => row.value), production.map((row) => row.value));
     const launcher = sample.usage.launcher.agents.find((row) => row.value === agent)!;
@@ -363,7 +363,7 @@ test('demo catalogs, permissions, groups and running children match production i
   assert.ok(groups.find((group) => group.id === RAIL_FOLDS.agent)!.cards.length > 0);
   assert.ok(groups.find((group) => group.id === RAIL_FOLDS.archived)!.cards.length > 0);
   assert.ok(groups.find((group) => group.id.includes('view:review'))!.cards.length < 3);
-  assert.deepEqual(main.hidden, ['arc-demo-dispatch']);
+  assert.deepEqual(main.hidden, ['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60']);
   const running = demoPayload('arc-cache-run') as typeof main;
   assert.equal(running.cards[0].status, 'running');
   assert.equal(running.cards[0].live, true);
@@ -374,15 +374,15 @@ test('demo catalogs, permissions, groups and running children match production i
   assert.equal(child.cards[0].status, 'running');
   assert.equal(child.cards[0].endedAt, CAPTURE_TIME);
   assert.equal(main.cards[0].status, 'done');
-  assert.equal(main.rail.find((row) => row.id === 'arc-read-state')!.status, 'subagents');
-  assert.equal(main.rail.find((row) => row.id === 'arc-read-state')!.subagents, 1);
+  assert.equal(main.rail.find((row) => row.id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')!.status, 'subagents');
+  assert.equal(main.rail.find((row) => row.id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')!.subagents, 1);
   const runningChild = main.cards[0].agents.find((row) => row.sessionId === 'arc-sol-read-state')!;
   assert.equal(runningChild.state, 'running');
   assert.notEqual(runningChild.since, null);
   assert.equal(runningChild.since, child.cards[0].startedAt);
   assert.ok(main.usage.composer.nextTurn);
   assert.ok(main.projectSpend);
-  const comment = demoPayload('delegated-cost') as { comments: TurnComment[]; cards: TurnCard[]; usage: { composer: ComposerView } };
+  const comment = demoPayload('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') as { comments: TurnComment[]; cards: TurnCard[]; usage: { composer: ComposerView } };
   assert.equal(comment.comments[0].turnKey, comment.cards[0].key);
   assert.ok(comment.usage.composer.annotations);
   assert.ok(comment.usage.composer.draft);
@@ -391,8 +391,8 @@ test('demo catalogs, permissions, groups and running children match production i
   assert.equal(reviewRunningChild.state, 'running');
   assert.notEqual(reviewRunningChild.since, null);
   assert.equal(reviewRunningChild.since, child.cards[0].startedAt);
-  assert.equal(review.rail.find((row) => row.id === 'arc-read-state')!.subagents, 1);
-  assert.equal(review.stats['arc-read-state'].find((chip) => chip.metric === 'cost')!.label, review.cards[0].chips.find((chip) => chip.metric === 'cost')!.label);
+  assert.equal(review.rail.find((row) => row.id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')!.subagents, 1);
+  assert.equal(review.stats['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].find((chip) => chip.metric === 'cost')!.label, review.cards[0].chips.find((chip) => chip.metric === 'cost')!.label);
   assert.equal(review.rail.find((row) => row.id === 'arc-sol-read-state')!.runningSince, child.cards[0].startedAt);
   const waiting = main.rail.filter((row) => row.status === 'waiting');
   assert.deepEqual(waiting.map((row) => row.id), []);
@@ -454,7 +454,7 @@ test('README Project cost scene is the same under any host time zone', async () 
 
 test('sample Project cost covers the sample sessions of the last 24 hours in every period', () => {
   type Sample = { rail: RailCard[]; stats: Record<string, SessionStatChip[]>; projectSpend: ProjectSpendView };
-  const sample = demoPayload('arc-read-state') as Sample;
+  const sample = demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as Sample;
   // A subagent's cost is already in its parent's figure.
   const sessions = DEMO_SESSION_IDS.filter((id) => demoParentEdges.get(id)?.relation !== 'subagent');
   assert.ok(sessions.length < DEMO_SESSION_IDS.length, 'the sample has no subagent session');
@@ -701,26 +701,26 @@ test('demo handled messages have adapter branches and use the production parsers
 });
 
 test('default demo history keeps distinct turns and provider-scoped expiry evidence', () => {
-  const main = demoPayload('arc-read-state') as { cards: TurnCard[]; stats: Record<string, SessionStatChip[]>; sessions: { id: string; parent?: SessionParent }[] };
+  const main = demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as { cards: TurnCard[]; stats: Record<string, SessionStatChip[]>; sessions: { id: string; parent?: SessionParent }[] };
   assert.equal(main.cards.length, 3);
   for (let index = 1; index < main.cards.length; index++) assert.ok(main.cards[index].endedAt < main.cards[index - 1].startedAt);
   assert.equal(new Set(main.cards.map((card) => card.key)).size, 3);
   assert.ok(main.cards.slice(1).every((card) => !card.agents.length && !card.commits.length && !card.files.length));
-  const expiry = main.stats['arc-read-state'].find((chip) => chip.metric === 'cache-expiry')!;
+  const expiry = main.stats['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].find((chip) => chip.metric === 'cache-expiry')!;
   assert.equal(expiry.label, '2 cache expiries');
   assert.equal(expiry.detailList!.heading!.value, '2 affected requests');
   assert.equal(expiry.detailList!.entries.find((entry) => entry.label === 'Cache lifetimes')!.value, '1 at 5m · 1 at 1h');
   // The session's expiries reach the warning floor, so its cost popover leads with them.
-  assert.match(main.stats['arc-read-state'].find((chip) => chip.metric === 'cost')!.detail, /^2 cache expiries added \$\d+\.\d\d$/m);
-  const expired = demoPayload('delegated-cost') as typeof main;
+  assert.match(main.stats['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].find((chip) => chip.metric === 'cost')!.detail, /^2 cache expiries added \$\d+\.\d\d$/m);
+  const expired = demoPayload('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') as typeof main;
   const warning = main.cards[1].chips.find((chip) => chip.metric === 'cost')!.warnings!.find((warning) => warning.scope === 'cache-expiry');
   assert.ok(warning && warning.scope === 'cache-expiry' && warning.dollars! > 1, 'invented cold turn must cross the production warning threshold');
-  // The delegated-cost session holds its own expiry evidence, so its newest return turn warns.
+  // The 9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12 session holds its own expiry evidence, so its newest return turn warns.
   assert.ok(expired.cards[0].chips.some((chip) => chip.warnings?.some((warning) => warning.scope === 'cache-expiry')));
   const readme = readmePayload('cost') as typeof main;
   assert.ok(readme.cards[0].chips.find((chip) => chip.metric === 'cost')!.warnings!.some((warning) => warning.scope === 'cache-expiry'));
   assert.equal(DEMO_DEFAULT_EXPIRY.returns.length, 1);
-  const history = DEMO_TURNS['arc-read-state'].filter((item) => item.usage.requests === 1);
+  const history = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].filter((item) => item.usage.requests === 1);
   for (const item of history) {
     assert.equal(item.contextRequest!.lifetime, '1h', 'the Claude request lost its recorded cache lifetime');
   }
@@ -729,18 +729,18 @@ test('default demo history keeps distinct turns and provider-scoped expiry evide
   assert.ok(codex.stats['arc-codex-read-state'].find((chip) => chip.metric === 'cache-expiry')!.detail.includes('cache reuse'));
   assert.equal(main.cards[0].dispatched![0].sessionId, 'arc-demo-sketch');
   const child = demoPayload('arc-demo-sketch') as typeof main;
-  assert.equal(child.sessions.find((row) => row.id === 'arc-demo-sketch')!.parent!.id, 'arc-read-state');
+  assert.equal(child.sessions.find((row) => row.id === 'arc-demo-sketch')!.parent!.id, '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
   assert.equal(child.cards[0].agent, 'Codex');
   assert.equal(DEMO_TURNS['arc-demo-sketch'][0].model, 'gpt-6.2-sol');
   assert.equal(DEMO_TURNS['arc-demo-sketch'][0].effort, 'high');
-  assert.ok(DEMO_TURNS['arc-read-state'][0].agents.some((agent) => agent.model === 'claude-sonnet-5-6'));
+  assert.ok(DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].agents.some((agent) => agent.model === 'claude-sonnet-5-6'));
   assert.ok(child.cards[0].startedAt >= main.cards[0].startedAt);
   assert.ok(child.cards[0].endedAt <= main.cards[0].endedAt);
-  const dollars = main.stats['arc-read-state'].find((chip) => chip.metric === 'cost')!.dollars!;
-  const own = DEMO_TURNS['arc-read-state'].reduce((sum, item) => sum + turnCost(item).dollars!, 0);
+  const dollars = main.stats['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].find((chip) => chip.metric === 'cost')!.dollars!;
+  const own = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].reduce((sum, item) => sum + turnCost(item).dollars!, 0);
   const childDollars = child.stats['arc-demo-sketch'].find((chip) => chip.metric === 'cost')!.dollars!;
   const cost = main.cards[0].chips.find((chip) => chip.metric === 'cost')!;
-  assert.equal(cost.label, formatCost(turnCost(DEMO_TURNS['arc-read-state'][0]).dollars! + childDollars)! + '+', 'turn total omits dispatched usage');
+  assert.equal(cost.label, formatCost(turnCost(DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0]).dollars! + childDollars)! + '+', 'turn total omits dispatched usage');
   const entries = cost.detailList!.entries;
   const dispatched = entries.find((entry) => entry.label === DEMO_TURNS['arc-demo-sketch'][0].sessionTitle);
   assert.ok(dispatched, 'turn cost detail omits the dispatched child');
@@ -753,12 +753,12 @@ test('demo samples reach each cost popover state', () => {
   const sessionCost = (id: string) => (demoPayload(id) as Demo).stats[id].find((chip) => chip.metric === 'cost')!.detailList!.cost!;
   const turnChip = (id: string, metric: string) => (demoPayload(id) as Demo).cards[0].chips.find((chip) => chip.metric === metric)!.detailList!;
   const tools = (id: string) => turnChip(id, 'cost').cost!.tabs.find((tab) => tab.name === 'Tools');
-  const claude = tools('arc-read-state');
+  const claude = tools('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
   assert.ok(claude, 'the Claude turn has no Tools tab');
   assert.equal(claude.parts.length, 2, 'the Claude turn lacks a Tools section');
   assert.ok(claude.parts.every((part) => part.rows.length), 'the Claude turn lacks tool rows in a section');
-  // The arc-read-state turn holds all of that session's delegated work, so both popovers show the same Delegated tool rows.
-  const claudeSession = sessionCost('arc-read-state').tabs.find((tab) => tab.name === 'Tools');
+  // The 7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91 turn holds all of that session's delegated work, so both popovers show the same Delegated tool rows.
+  const claudeSession = sessionCost('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91').tabs.find((tab) => tab.name === 'Tools');
   const sessionRows = claudeSession!.parts[1].rows;
   const turnRows = claude.parts[1].rows;
   assert.deepEqual(sessionRows.map(({ share: _share, ...row }) => row), turnRows.map(({ share: _share, ...row }) => row), 'the session and turn price delegated tool results differently');
@@ -766,16 +766,16 @@ test('demo samples reach each cost popover state', () => {
   assert.equal(tools('arc-codex-read-state')?.parts[1].empty, 'No tool results');
   const codex = sessionCost('arc-codex-read-state');
   assert.match(codex.warnings[0].text, /^Waiting on subagents took \$\d+\.\d\d$/);
-  assert.ok(demoSessionCostParts('arc-read-state').every((part) => !part.waits), 'the Claude session carries wait data');
-  assert.ok(turnChip('arc-read-state', 'cost').cost!.tabs[0].parts[1].more?.open.startsWith('View '));
-  const delegated = sessionCost('delegated-cost');
+  assert.ok(demoSessionCostParts('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91').every((part) => !part.waits), 'the Claude session carries wait data');
+  assert.ok(turnChip('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'cost').cost!.tabs[0].parts[1].more?.open.startsWith('View '));
+  const delegated = sessionCost('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
   assert.notEqual(delegated.sections[0].facts?.warning, undefined, 'the main share is not amber');
   assert.notEqual(delegated.sections[1].facts?.warning, undefined, 'the Delegated share is not amber');
   assert.ok(delegated.warnings.some((warning) => warning.text.startsWith('Low cache reuse in this session')));
   assert.ok(delegated.warnings.some((warning) => warning.text.includes('Low cache reuse in delegated work')));
   assert.match(delegated.warnings.find((warning) => warning.text.includes('cache expir'))?.quiet ?? '', /^\d+% of the total$/);
-  assert.ok(turnChip('arc-read-state', 'context').entries.some((entry) => entry.label === 'Subagent results'));
-  const main = (demoPayload('arc-read-state') as Demo).cards[0];
+  assert.ok(turnChip('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'context').entries.some((entry) => entry.label === 'Subagent results'));
+  const main = (demoPayload('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') as Demo).cards[0];
   const history = main.agents.find((agent) => agent.description === 'Find earlier unread fixes')!;
   const cost = history.figures.find((figure) => figure.metric === 'cost')!;
   assert.deepEqual(cost.warnings, ['cache-expiry', 'low-cache']);
@@ -786,15 +786,15 @@ test('demo samples reach each cost popover state', () => {
   assert.equal(speed.label, '100 tok/s');
   assert.ok(speed.detailList?.entries.some((entry) => entry.label === 'Output'));
   assert.ok(main.chips.every((chip) => chip.metric !== 'tokens'));
-  const context = turnChip('arc-read-state', 'context').entries.find((entry) => entry.label === 'Subagent results')!;
+  const context = turnChip('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'context').entries.find((entry) => entry.label === 'Subagent results')!;
   assert.equal(context.breakdown?.rows.length, 2);
-  const source = DEMO_TURNS['arc-read-state'][0].agents.find((agent) => agent.id === 'unread-history')!;
+  const source = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0].agents.find((agent) => agent.id === 'unread-history')!;
   assert.equal(source.tokens, Object.entries(source.spend[0].usage).filter(([key]) => ['input', 'cacheWrite1h', 'cacheWrite5m', 'cacheRead', 'output'].includes(key)).reduce((sum, [, value]) => sum + Number(value), 0));
   const child = DEMO_DEFAULT_EXPIRY.childSources![0];
   const returned = child.facts.returns[0];
   assert.equal(child.facts.returns.length, 1);
   assert.equal(returned.lifetime, '5m');
-  const turn = DEMO_TURNS['arc-read-state'][0];
+  const turn = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'][0];
   const launch = turn.steps.find((step) => step.name === 'Agent' && step.detail === source.description)!;
   assert.ok(launch.at <= source.startedAt!, 'the child starts before its launch');
   for (let index = 1; index < turn.steps.length; index++) {
@@ -816,7 +816,7 @@ test('demo session costs retain usage details and count compaction estimates onc
     const cost = payload.stats[id].find((chip) => chip.metric === 'cost');
     if (cost) assert.ok(cost.detailList?.entries.some((entry) => entry.lines?.length), id);
   }
-  const id = 'arc-demo-continuation';
+  const id = 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43';
   const payload = demoPayload(id) as { stats: Record<string, SessionStatChip[]> };
   const cost = payload.stats[id].find((chip) => chip.metric === 'cost')!;
   const parts = demoSessionCostParts(id);

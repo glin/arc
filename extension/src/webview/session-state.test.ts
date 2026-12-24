@@ -26,6 +26,7 @@ function owner(initial: Record<string, unknown> = {}, rail: () => RailSnapshot |
     reading: () => null,
     comments: () => null,
     promptFloor: () => null,
+    agentKey: (session) => (session === 'a1b2c3d4e5f60718' ? 'claude' : 'codex'),
     composerHidden: () => initial.composerHidden === true,
     refreshContext(session) {
       events.push(`context:${session}`);
@@ -113,6 +114,7 @@ test('a membership action does not queue saveState through the real saved-state 
     reading: () => null,
     comments: () => null,
     promptFloor: () => null,
+    agentKey: (session) => (session === 'a1b2c3d4e5f60718' ? 'claude' : 'codex'),
     composerHidden: () => false,
     refreshContext() {},
   });
@@ -131,6 +133,7 @@ test('session context follows adopted archived and pinned state', () => {
     session: 'archived',
     sessionPinned: false,
     sessionPersisted: true,
+    sessionResumable: true,
   });
   assert.deepEqual(JSON.parse(state.context('pinned', false)), {
     webviewSection: 'arcSessionLive',
@@ -149,12 +152,14 @@ test('a heading context merges in the read state a caller already knows', () => 
     session: 's1',
     sessionPinned: false,
     sessionPersisted: true,
+    sessionResumable: true,
   });
   assert.deepEqual(JSON.parse(state.context('s1', true, { sessionRead: 'unread' })), {
     webviewSection: 'arcSessionLive',
     session: 's1',
     sessionPinned: false,
     sessionPersisted: true,
+    sessionResumable: true,
     sessionRead: 'unread',
   });
   assert.deepEqual(JSON.parse(state.context('s1', true, { sessionRead: 'read' })), {
@@ -162,6 +167,7 @@ test('a heading context merges in the read state a caller already knows', () => 
     session: 's1',
     sessionPinned: false,
     sessionPersisted: true,
+    sessionResumable: true,
     sessionRead: 'read',
   });
 });
@@ -320,6 +326,7 @@ test('a rail context names its own section and spells out archived state directl
       session: 's1',
       sessionPinned: false,
       sessionPersisted: true,
+      sessionResumable: true,
       sessionArchived: true,
       preventDefaultContextMenuItems: true,
     },
@@ -332,4 +339,12 @@ test('a rail context names its own section and spells out archived state directl
     sessionPersisted: false,
     sessionArchived: false,
   });
+});
+
+test('only a saved session whose ID words a resume command is resumable', () => {
+  const { state } = owner();
+  assert.equal(JSON.parse(state.context('s1', true, { menuSection: 'arcRail' })).sessionResumable, true);
+  assert.equal('sessionResumable' in JSON.parse(state.context('s1', false)), false);
+  assert.equal('sessionResumable' in JSON.parse(state.context('safe;calc', true)), false);
+  assert.equal('sessionResumable' in JSON.parse(state.context('a1b2c3d4e5f60718', true)), false);
 });

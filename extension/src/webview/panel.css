@@ -5470,8 +5470,6 @@ button.sbread:hover {
 .caskaction.deny:hover:not([disabled]),
 .caskaction.decline:hover:not([disabled]),
 .codeblock .copy:hover,
-.sessiondetailscopy:hover,
-.sessiondetailsclose:hover,
 .corigin:hover {
   background: var(
     --vscode-button-secondaryHoverBackground,
@@ -6659,82 +6657,6 @@ button.railfilterlabel:focus-visible {
   padding: 0;
   flex: 1 1 auto;
   min-width: 0;
-}
-.sessiondetailscopy,
-.sessiondetailsclose {
-  appearance: none;
-  border: 1px solid var(--edge);
-  border-radius: 3px;
-  background: var(--vscode-button-secondaryBackground, transparent);
-  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
-  font: inherit;
-  font-size: var(--t-small);
-  line-height: inherit;
-  cursor: pointer;
-  padding: 0 0.5em;
-  flex: none;
-  white-space: nowrap;
-}
-.sessiondetails {
-  position: fixed;
-  width: 32em;
-  max-width: calc(100vw - 2em);
-  max-height: calc(100vh - 2em);
-  overflow: auto;
-  padding: 0.8em 1em;
-}
-.sessiondetails[hidden] {
-  display: none;
-}
-.sessiondetailshead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5em;
-}
-.sessiondetails h2 {
-  margin: 0 0 0.6em;
-  font-size: var(--t-body);
-}
-.sessiondetails dl {
-  margin: 0;
-}
-.sessiondetails dt {
-  margin-top: 0.5em;
-  color: var(--idle);
-  font-size: var(--t-small);
-}
-.sessiondetails dd {
-  display: flex;
-  gap: 0.5em;
-  align-items: start;
-  margin: 0.1em 0 0;
-}
-.sessiondetailsvalue {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: text;
-}
-.sessiondetailscopy:focus-visible,
-.sessiondetailsclose:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
-}
-@media (max-width: 360px) {
-  .sessiondetails {
-    width: auto;
-    left: 6px;
-    right: 6px;
-    max-width: none;
-  }
-  .sessiondetails dd {
-    flex-wrap: wrap;
-  }
-  .sessiondetailscopy {
-    margin-left: auto;
-  }
 }
 /* The press that opens the editor, at the size and shape of the chips beside it so the line
    reads as one run. Drawn in the link colour rather than the resting grey, because it is the

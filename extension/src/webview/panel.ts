@@ -8,7 +8,6 @@ import { cardPrint, createCardRenderer, type CardRendererOptions } from './card.
 import { createChromeRenderer } from './chrome.ts';
 import { createProjectSpendRenderer } from './projectspend.ts';
 import { createRailRenderer } from './rail.ts';
-import { createSessionDetails } from './sessiondetails.ts';
 import { createTimelineRenderer } from './timeline-renderer.ts';
 import { createLayoutDialog } from './layout-dialog.ts';
 import { DEFAULT_TIMELINE_LAYOUT, timelineLayout, type TimelineLayout } from '../view/timeline-layout.ts';
@@ -266,6 +265,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     reading: () => readState?.snapshot() ?? null,
     comments: () => commentsRenderer?.snapshot() ?? null,
     promptFloor: () => composerPresentation?.floor() ?? null,
+    agentKey: (session) => latest?.sessions.find((row) => row.id === session)?.agentKey,
     composerHidden: () => composerHidden,
     refreshContext: (session) => {
       timelineRenderer?.drawRowContext(session);
@@ -789,31 +789,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     railRenderer.updateLoading(stamp.failed || stamp.complete || stamp.held ? null : loadingText(stamp));
   }
 
-  const sessionDetails = createSessionDetails(
-    document,
-    {
-      document(type, listener, options) {
-        onDocument(type, listener, options);
-      },
-      window(type, listener, options) {
-        onWindow(type, listener, options);
-      },
-    },
-    function (message) {
-      vscode.postMessage(message);
-    },
-    function () {
-      const inList = rovingControls().find(function (control) {
-        return !railRenderer.element.contains(control);
-      });
-      if (inList) return inList;
-      return railRenderer.visible() ? railRenderer.newButton() : list.querySelector('.compactnew');
-    },
-  );
-  // The host routes the native-menu command to the panel that armed it.
-  // Retain the pressed control for dialog placement and focus return, including session list rows outside the selected timeline.
-  const DETAILS_ARM_MS = 30_000;
-  let detailsArm: { session: string; node: HTMLElement; at: number } | null = null;
+  // The host routes a native session menu command to the panel that armed it.
   onDocument('contextmenu', function (event) {
     const start = event.target instanceof Element ? (event.target as HTMLElement) : null;
     if (start?.closest('#composer')) {
@@ -829,13 +805,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     if (!session) {
       return;
     }
-    const heading = row.classList.contains('sessionrow')
-      ? start?.closest<HTMLElement>('.sessionheading > .sessionmenu:not(.sessionlayout):not(.sessionpin)') ||
-        row.querySelector<HTMLElement>('.session')
-      : null;
-    const node = heading || card || row;
-    detailsArm = { session, node, at: Date.now() };
-    vscode.postMessage({ type: 'armSessionDetails', session });
+    vscode.postMessage({ type: 'armSessionMenu', session });
   });
   // The prompt box owner mounts stable controls and routes their actions to the host.
   composerRenderer = createComposerRenderer({
@@ -1079,9 +1049,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     toggleLayoutDialog(gear) {
       layoutDialog.toggle(gear);
-    },
-    syncDetails(rows) {
-      sessionDetails.sync(rows);
     },
     footersDrawn(nodes) {
       history.drawn(nodes);
@@ -1382,13 +1349,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       // Open the label editor only in the panel whose native-menu arm matches the session.
       openLabelEditor: function (msg) {
         railRenderer.openArmedLabelEditor(msg.session);
-      },
-      // Open session details in the panel that armed the native menu.
-      showSessionDetails: function (msg) {
-        const arm = detailsArm;
-        detailsArm = null;
-        const anchor = arm && arm.session === msg.session && Date.now() - arm.at <= DETAILS_ARM_MS ? arm.node : null;
-        sessionDetails.openById(composerRenderer.sessionIdentity(msg.session), anchor);
       },
       // Opens the requested view editor in rename or delete mode.
       openViewEditor: function (msg) {

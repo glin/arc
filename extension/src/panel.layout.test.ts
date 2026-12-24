@@ -1272,7 +1272,7 @@ test(
 );
 
 test(
-  'Details keeps its identity, copy actions, and focus behavior across panel redraws',
+  'a clipped session heading gives its full title in the panel hint and its accessible name',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -1287,84 +1287,9 @@ test(
         const payload = renderPayload();
         const rows = payload.sessions as Array<Record<string, unknown>>;
         rows[0].fullLabel = 'A complete session name that is longer than the compact heading value';
-        // The expected resume command is formed from the session row.
-        const command = 'claude --resume s1';
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
         await page.evaluate(SETTLED);
-        const sessionRow = page.locator('#list .sessionrow').first();
-        assert.equal(
-          await sessionRow.locator('.sessiondetails').count(),
-          0,
-          `the session heading still carries a Details control at ${width}px`,
-        );
-        const openDetails = async () => {
-          const session = (await sessionRow.getAttribute('data-session')) ?? '';
-          await sessionRow.evaluate((row) => {
-            row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-          });
-          await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'showSessionDetails', session })}, '*')`);
-          await page.evaluate(SETTLED);
-        };
-        await openDetails();
-        await page.locator('.sessiondetailscopy').filter({ hasText: 'Copy ID' }).click();
-        await page.locator('.sessiondetailscopy').filter({ hasText: 'Copy command' }).click();
-        assert.deepEqual(
-          await page.evaluate('window.__posted.slice(-2)'),
-          [
-            { type: 'copy', text: 's1' },
-            { type: 'copy', text: command },
-          ],
-          `Details sends incorrect copy payloads at ${width}px`,
-        );
-        const measured = (await page.evaluate(`(() => {
-        const dialog = document.getElementById('sessiondetails');
-        const row = document.querySelector('#list .sessionrow');
-        const r = dialog.getBoundingClientRect(); const h = row.getBoundingClientRect();
-        const value = dialog.querySelector('.sessiondetailsvalue');
-        const range = document.createRange(); range.selectNodeContents(value); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-        const copy = dialog.querySelectorAll('.sessiondetailscopy')[1];
-        const copyStyle = getComputedStyle(copy);
-        const copyRect = copy.getBoundingClientRect();
-        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: innerWidth, height: innerHeight,
-          wraps: getComputedStyle(value).overflowWrap, afterRow: r.top >= h.bottom || r.bottom <= h.top,
-          copyWhiteSpace: copyStyle.whiteSpace, copyShrink: copyStyle.flexShrink,
-          copyBelow: copyRect.top > value.getBoundingClientRect().bottom,
-          copyRight: copyRect.right > r.right - 20,
-          rowRight: h.right };
-      })()`)) as {
-          left: number;
-          top: number;
-          right: number;
-          bottom: number;
-          width: number;
-          height: number;
-          wraps: string;
-          copyWhiteSpace: string;
-          copyShrink: string;
-          copyBelow: boolean;
-          copyRight: boolean;
-          rowRight: number;
-        };
-        assert.ok(
-          measured.left >= 0 &&
-            measured.top >= 0 &&
-            measured.right <= measured.width &&
-            measured.bottom <= measured.height,
-          `Details leaves the viewport at ${width}px`,
-        );
-        assert.equal(measured.wraps, 'anywhere', `Details does not wrap long values at ${width}px`);
-        assert.equal(measured.copyWhiteSpace, 'nowrap', `Details copy action wraps at ${width}px`);
-        assert.equal(measured.copyShrink, '0', `Details copy action shrinks at ${width}px`);
-        assert.ok(
-          Math.abs(measured.right - measured.rowRight) <= 6,
-          `Details is not aligned to the session heading at ${width}px`,
-        );
-        if (width === 340) {
-          assert.ok(measured.left <= 6, 'the narrow Details dialog does not use the available panel width');
-          assert.equal(measured.copyBelow, true, 'the narrow Details copy action does not drop below its value');
-          assert.equal(measured.copyRight, true, 'the narrow Details copy action is not right-aligned');
-        }
         const sessionHeading = page.locator('#list .sessionrow .session').first();
         const sessionName = sessionHeading.locator('.name');
         await sessionName.hover();
@@ -1392,110 +1317,6 @@ test(
           (await sessionHeading.getAttribute('aria-label')) || '',
           new RegExp(String(rows[0].fullLabel)),
           `the session heading accessible name drops its full title at ${width}px`,
-        );
-        const full: Record<string, unknown> = { ...payload, showing: null };
-        await page.evaluate(`window.postMessage(${JSON.stringify(full)}, '*')`);
-        await page.evaluate(SETTLED);
-        assert.equal(
-          await page.locator('#sessiondetails').isHidden(),
-          false,
-          `Details closes when a full render replaces its session row at ${width}px`,
-        );
-        assert.equal(
-          await page.evaluate('getSelection().toString().length > 0'),
-          true,
-          `an ordinary update replaced Details and lost its selected value at ${width}px`,
-        );
-        await page.locator('.sessiondetailsclose').focus();
-        await page.evaluate(`(() => {
-        const value = document.querySelectorAll('#sessiondetails .sessiondetailsvalue')[2];
-        const range = document.createRange();
-        range.selectNodeContents(value);
-        const selection = getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-      })()`);
-        const renamedRows = (full.sessions as Array<Record<string, unknown>>).map((row) =>
-          row.id === 's1' ? { ...row, fullLabel: `${row.fullLabel} after a live rename` } : row,
-        );
-        await page.evaluate(`window.postMessage(${JSON.stringify({ ...full, sessions: renamedRows })}, '*')`);
-        await page.evaluate(SETTLED);
-        assert.equal(
-          await page.evaluate(
-            `document.activeElement && document.activeElement.classList.contains('sessiondetailsclose')`,
-          ),
-          true,
-          `a live title change drops focus from the open Details dialog at ${width}px`,
-        );
-        assert.equal(
-          await page.locator('#sessiondetails .sessiondetailsvalue').first().textContent(),
-          renamedRows[0].fullLabel,
-          `a live title change leaves stale Details text at ${width}px`,
-        );
-        assert.equal(
-          await page.evaluate('getSelection().toString()'),
-          's1',
-          `a live title change clears selected session ID text at ${width}px`,
-        );
-        await page.keyboard.press('Escape');
-        assert.equal(
-          await page.evaluate('document.activeElement && document.activeElement.dataset.control'),
-          'session:s1',
-          `Escape does not return focus to the session heading at ${width}px`,
-        );
-        const closedRenamedRows = renamedRows.map((row) =>
-          row.id === 's1' ? { ...row, fullLabel: `${row.fullLabel} while Details is closed` } : row,
-        );
-        await page.evaluate(`window.postMessage(${JSON.stringify({ ...full, sessions: closedRenamedRows })}, '*')`);
-        await page.evaluate(SETTLED);
-        await openDetails();
-        assert.equal(
-          await page.locator('#sessiondetails .sessiondetailsvalue').first().textContent(),
-          closedRenamedRows[0].fullLabel,
-          `opening Details after a closed title change shows stale text at ${width}px`,
-        );
-        await page.keyboard.press('Escape');
-        assert.equal(
-          await page.locator('#sessiondetails').isHidden(),
-          true,
-          `Escape does not close Details at ${width}px`,
-        );
-        await openDetails();
-        if (width === 1350) {
-          const sash = (await page.evaluate(`(() => {
-          const box = document.getElementById('railsash').getBoundingClientRect();
-          return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-        })()`)) as { x: number; y: number };
-          await page.mouse.move(sash.x, sash.y);
-          await page.mouse.down();
-          assert.equal(
-            await page.locator('#sessiondetails').isHidden(),
-            true,
-            'pressing the rail sash does not dismiss the open Details dialog before the rail moves',
-          );
-          await page.mouse.up();
-          await openDetails();
-        }
-        const missing = {
-          ...full,
-          cards: [],
-          rail: [],
-          sessions: (full.sessions as Array<Record<string, unknown>>).filter((row) => row.id !== 's1'),
-        };
-        await page.evaluate(`window.postMessage(${JSON.stringify(missing)}, '*')`);
-        await page.evaluate(SETTLED);
-        assert.equal(
-          await page.locator('#sessiondetails').isHidden(),
-          true,
-          `Details remains open after its session identity disappears at ${width}px`,
-        );
-        assert.equal(
-          await page.evaluate(`(() => {
-        const active = document.activeElement;
-        return !!active && active.matches('.railnew, .compactnew') && active.offsetParent !== null;
-      })()`),
-          true,
-          `removing the open session leaves focus inside hidden Details at ${width}px`,
         );
       }
     } finally {
@@ -1957,67 +1778,6 @@ test(
     }
   },
 );
-
-test('Details follows a first-prompt heading before and after its durable render', { timeout: 60_000 }, async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
-    return;
-  }
-  try {
-    const page = await browser.newPage();
-    await page.setContent(pageHtml());
-    const provisionalId = 'draft:s1';
-    const durableId = 'thread-one';
-    const provisional = JSON.parse(
-      JSON.stringify(renderPayload([], [LIVE_PRESS])).replaceAll(JSON.stringify('s1'), JSON.stringify(provisionalId)),
-    ) as Record<string, unknown>;
-    provisional.sessionAdoptions = [];
-    await page.evaluate(`window.postMessage(${JSON.stringify(provisional)}, '*')`);
-    await page.evaluate(SETTLED);
-    const arm = async () => {
-      await page.locator('#list .sessionrow').evaluate((row) => {
-        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-      });
-    };
-    const choose = async () => {
-      await page.evaluate(
-        `window.postMessage(${JSON.stringify({
-          type: 'showSessionDetails',
-          session: provisionalId,
-        })}, '*')`,
-      );
-      await page.evaluate(SETTLED);
-    };
-
-    await arm();
-    await choose();
-    assert.equal(
-      await page.locator('#sessiondetails').isVisible(),
-      true,
-      'choosing Details before adoption did not open the provisional session',
-    );
-    assert.equal(await page.locator('#sessiondetails .sessiondetailsvalue').nth(2).textContent(), provisionalId);
-    await page.keyboard.press('Escape');
-
-    await arm();
-    const durable = JSON.parse(
-      JSON.stringify(renderPayload([], [LIVE_PRESS])).replaceAll(JSON.stringify('s1'), JSON.stringify(durableId)),
-    ) as Record<string, unknown>;
-    durable.sessionAdoptions = [{ provisional: provisionalId, durable: durableId }];
-    await page.evaluate(`window.postMessage(${JSON.stringify(durable)}, '*')`);
-    await page.evaluate(SETTLED);
-    await choose();
-    assert.equal(
-      await page.locator('#sessiondetails').isVisible(),
-      true,
-      'choosing Details after adoption did not resolve the provisional menu target',
-    );
-    assert.equal(await page.locator('#sessiondetails .sessiondetailsvalue').nth(2).textContent(), durableId);
-  } finally {
-    await browser.close();
-  }
-});
 
 test(
   'the first-prompt shell stays complete until the durable session render arrives',

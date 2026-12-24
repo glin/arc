@@ -1987,7 +1987,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const menuCard = at?.closest<HTMLElement>('.turn, .compaction');
     const armed = menuCard ? cards.get(menuCard) : undefined;
     if (armed) {
-      options.post({ type: 'armSessionDetails', session: armed.sessionId });
+      options.post({ type: 'armSessionMenu', session: armed.sessionId });
     }
     if (!at || !host || !card) {
       return;

@@ -11,7 +11,8 @@ test("resume commands use each terminal tool's stable session identity syntax", 
   assert.equal(resumeCommand('claude', 'safe; calc'), null);
   assert.equal(resumeCommand('codex', 'safe && calc'), null);
   assert.equal(resumeCommand('claude', '--dangerously-skip-permissions'), null);
-  assert.equal(resumeCommand('claude', 's1'), 'claude --resume s1');
+  assert.equal(resumeCommand('claude', 'a1b2c3d4e5f60718'), null);
+  assert.equal(resumeCommand('codex', 's1'), 'codex resume s1');
   assert.equal(resumeCommand('agent', claude), null);
 });
 

@@ -233,7 +233,7 @@ test(
           const context = merged(node);
           return [place, {
             labeled: context.sessionLabeled === true, session: context.session, key: 'key' in context,
-            armed: window.__posted.filter((message) => message.type === 'armSessionDetails').map((message) => message.session),
+            armed: window.__posted.filter((message) => message.type === 'armSessionMenu').map((message) => message.session),
           }];
         }));
       })()`);
@@ -298,7 +298,7 @@ test(
 );
 
 test(
-  'Show session details opens from a rail card for a session the timeline is not showing, and returns focus to the card',
+  'a right-click on a rail card for a session the timeline is not showing arms its native menu',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -309,7 +309,6 @@ test(
     try {
       const page = await browser.newPage();
       // The fixture draws s1 in the timeline. s2 appears only in the session list and session rows.
-
       await openPage(page);
       await page.evaluate(`window.__posted = []`);
       await page.evaluate(`(() => {
@@ -318,94 +317,9 @@ test(
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     })()`);
       assert.deepEqual(
-        await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionDetails')`),
-        [{ type: 'armSessionDetails', session: 's2' }],
+        await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionMenu')`),
+        [{ type: 'armSessionMenu', session: 's2' }],
         'a right-click on a rail card for a session the timeline is not showing did not arm the native menu',
-      );
-
-      // Reply to the panel that requested session details.
-
-      await postToPage(page, { type: 'showSessionDetails', session: 's2' });
-      const opened = (await page.evaluate(`(() => {
-      const dialog = document.getElementById('sessiondetails');
-      const values = [...dialog.querySelectorAll('.sessiondetailsvalue')].map((node) => node.textContent);
-      return { hidden: dialog.hidden, sessionId: values[2], command: values[3] };
-    })()`)) as { hidden: boolean; sessionId: string; command: string };
-      // Session details builds the resume command from the row's agent key and id.
-
-      assert.deepEqual(
-        opened,
-        { hidden: false, sessionId: 's2', command: 'codex resume s2' },
-        'the dialog opened for a rail card the timeline is not showing without its resume command',
-      );
-
-      await page.keyboard.press('Escape');
-      assert.equal(await page.evaluate(`document.getElementById('sessiondetails').hidden`), true);
-      assert.equal(
-        await page.evaluate(`document.activeElement?.dataset?.control`),
-        'rail:s2',
-        'closing the dialog did not return focus to the rail card that opened it',
-      );
-    } finally {
-      await browser.close();
-    }
-  },
-);
-
-test(
-  'Show session details opens from a rail card for the session the timeline is showing, and places against and returns focus to the card, not the heading',
-  { timeout: 60_000 },
-  async (t) => {
-    const browser = await browserOrNone();
-    if (!browser) {
-      t.skip('no installed Edge or Chrome, so the rail page was not measured');
-      return;
-    }
-    try {
-      const page = await browser.newPage();
-      // Both the heading and session list row identify s1. The dialog must distinguish their anchors.
-
-      await openPage(page);
-      await page.evaluate(`window.__posted = []`);
-      await page.evaluate(`(() => {
-      const card = document.querySelector('[data-control="rail:s1"]');
-      card.focus();
-      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    })()`);
-      assert.deepEqual(
-        await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionDetails')`),
-        [{ type: 'armSessionDetails', session: 's1' }],
-        'a right-click on the rail card for the shown session did not arm the native menu',
-      );
-
-      await postToPage(page, { type: 'showSessionDetails', session: 's1' });
-      // The dialog edge identifies the measured anchor after viewport width clamping.
-
-      const placement = (await page.evaluate(`(() => {
-      const dialog = document.getElementById('sessiondetails');
-      const card = document.querySelector('[data-control="rail:s1"]');
-      const heading = document.querySelector('[data-control="session:s1"]');
-      const dialogBox = dialog.getBoundingClientRect();
-      const cardBox = card.getBoundingClientRect();
-      const headingBox = heading.getBoundingClientRect();
-      return {
-        hidden: dialog.hidden,
-        cardGap: Math.abs(dialogBox.top - (cardBox.bottom + 6)),
-        headingGap: Math.abs(dialogBox.top - (headingBox.bottom + 6)),
-      };
-    })()`)) as { hidden: boolean; cardGap: number; headingGap: number };
-      assert.equal(placement.hidden, false, 'the dialog did not open for the rail card of the shown session');
-      assert.ok(
-        placement.cardGap <= 1 && placement.cardGap < placement.headingGap,
-        'the dialog aligned to the session heading rather than to the rail card that opened it',
-      );
-
-      await page.keyboard.press('Escape');
-      assert.equal(await page.evaluate(`document.getElementById('sessiondetails').hidden`), true);
-      assert.equal(
-        await page.evaluate(`document.activeElement?.dataset?.control`),
-        'rail:s1',
-        'closing the dialog returned focus to the session heading instead of the rail card that opened it',
       );
     } finally {
       await browser.close();
@@ -1455,7 +1369,7 @@ test(
 );
 
 test(
-  'Rename session and Session details opened from the heading pin return focus to the disclosure, not the pin',
+  'the heading pin arms the native menu, and Rename session opened from it returns focus to the disclosure',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -1483,28 +1397,14 @@ test(
         'closing the rename editor opened from the pin left focus off the disclosure',
       );
 
-      // Shift+F10 on the focused pin raises a contextmenu event on it. Session details places
-      // itself against the heading row, and closing it returns focus to the disclosure.
+      // Shift+F10 on the focused pin raises a contextmenu event on it.
       await pin.focus();
       await page.evaluate(`window.__posted = []`);
       await pin.dispatchEvent('contextmenu', { bubbles: true, cancelable: true });
       assert.deepEqual(
-        await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionDetails')`),
-        [{ type: 'armSessionDetails', session: 's1' }],
+        await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionMenu')`),
+        [{ type: 'armSessionMenu', session: 's1' }],
         'Shift+F10 on the heading pin did not arm the native menu',
-      );
-      await postToPage(page, { type: 'showSessionDetails', session: 's1' });
-      assert.equal(
-        await page.evaluate(`document.getElementById('sessiondetails').hidden`),
-        false,
-        'Session details did not open from the heading pin',
-      );
-      await page.keyboard.press('Escape');
-      await page.evaluate(SETTLED);
-      assert.equal(
-        await focused(),
-        'session:s1',
-        'closing Session details opened from the pin left focus off the disclosure',
       );
     } finally {
       await browser.close();

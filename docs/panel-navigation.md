@@ -68,12 +68,12 @@ Session menus order their groups as follows:
 2. Expand Every Shown Turn and Collapse Every Shown Turn, on headings only.
 3. Rename and Edit Labels, with trailing ellipses.
 4. New Session with the Same Labels.
-5. Copy Session ID and Show Session Details.
+5. Copy Session ID and Copy Resume Command.
 6. Export Session as HTML, on saved headings only, with a trailing ellipsis.
 
 Use short verb phrases without “this session”, capitalized as [UI text](ui-design.md#ui-text) describes. Put the most-used entry first within a group.
 
-Offer only the applicable toggle direction. Heading `sessionRead` uses explicit words and stays absent when nothing is markable. Session list sections determine their read entries. Plain `arcRail` rows offer neither read direction. Rename requires `sessionPersisted`. Bulk turn entries require a shown turn with a body that their direction changes. Opening turns marks them read. Each panel owns its own open turns.
+Offer only the applicable toggle direction. Heading `sessionRead` uses explicit words and stays absent when nothing is markable. Session list sections determine their read entries. Plain `arcRail` rows offer neither read direction. Rename requires `sessionPersisted`. Copy Resume Command requires `sessionResumable`, which a saved session has when `resumeCommand` can word its ID. A Claude ID must be a UUID, so a Claude subagent transcript has no entry. It copies `claude --resume <ID>` or `codex resume <ID>` under the durable ID. Bulk turn entries require a shown turn with a body that their direction changes. Opening turns marks them read. Each panel owns its own open turns.
 
 Read, pin, and archive actions update shared extension state and the affected surfaces together. Every menu action needs a keyboard route.
 
@@ -96,10 +96,6 @@ Each native link invocation supplies a fresh token and typed destination through
 Copy-path actions use one extension-prepared spelling. Ordinary Markdown links receive native Copy Path context without target resolution or a workspace-containment check. [Literal citations](#response-link-and-citation-contracts) keep separate native actions.
 
 In local desktop windows, file rows and local response links offer Reveal in File Explorer on Windows, Reveal in Finder on macOS, and Open Containing Folder on Linux. The entry passes the file or folder that Copy Path copies to VS Code's own reveal command. A missing target shows a notice instead.
-
-### Session details
-
-Show Session Details resolves its named session from every session the panel knows, including sessions outside the timeline. The dialog keeps copy actions available during redraws. When the dialog closes, it returns focus to the control that opened it. It closes if its session leaves.
 
 ## Hosting the panel
 

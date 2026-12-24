@@ -17494,7 +17494,7 @@ test('turn handoff commands validate context and preserve labels only when reque
       ) {
         return createHandoffDraft.call(this, session, key, text, copyLabels, owner, readerParent);
       },
-      detailsMenuArm: null as { host: object; session: string; at: number } | null,
+      sessionMenuArm: null as { host: object; session: string; at: number } | null,
       panelSession(id: string) {
         return id;
       },
@@ -17830,7 +17830,7 @@ test('turn handoff commands validate context and preserve labels only when reque
       fixture.host.saved.labels.source = labels;
       fixture.host.hosts = [menuHost];
       fixture.host.hostSessions.set(menuHost, 'other');
-      fixture.host.detailsMenuArm = { host: menuHost, session: 'source', at: Date.now() };
+      fixture.host.sessionMenuArm = { host: menuHost, session: 'source', at: Date.now() };
       newWithLabels.call(fixture.host, 'source');
       assert.deepEqual(fixture.host.saved.readerParents, { [fixture.created[0].id]: 'source' }, webviewSection);
       assert.equal(fixture.created[0].text, '');
@@ -17844,7 +17844,7 @@ test('turn handoff commands validate context and preserve labels only when reque
   labeled.host.hosts = [focusedPanel, menuPanel];
   labeled.host.hostSessions.set(focusedPanel, 'focused');
   labeled.host.hostSessions.set(menuPanel, 'source');
-  labeled.host.detailsMenuArm = { host: menuPanel, session: 'source', at: Date.now() };
+  labeled.host.sessionMenuArm = { host: menuPanel, session: 'source', at: Date.now() };
   newWithLabels.call(labeled.host, 'source');
   assert.deepEqual(
     labeled.created,
@@ -17879,7 +17879,7 @@ test('turn handoff commands validate context and preserve labels only when reque
   const unlabeled = makeHost();
   unlabeled.host.saved.labels.source = [];
   unlabeled.host.hosts = [menuPanel, focusedPanel];
-  unlabeled.host.detailsMenuArm = { host: menuPanel, session: 'source', at: Date.now() };
+  unlabeled.host.sessionMenuArm = { host: menuPanel, session: 'source', at: Date.now() };
   newWithLabels.call(unlabeled.host, 'source');
   assert.deepEqual(
     unlabeled.created.map(({ cwd, profile, labels, origin, text }) => ({ cwd, profile, labels, origin, text })),
@@ -17898,7 +17898,7 @@ test('turn handoff commands validate context and preserve labels only when reque
   const unarmed = makeHost();
   unarmed.host.hosts = [activePanel];
   newWithLabels.call(unarmed.host, 'source');
-  unarmed.host.detailsMenuArm = { host: activePanel, session: 'other', at: Date.now() };
+  unarmed.host.sessionMenuArm = { host: activePanel, session: 'other', at: Date.now() };
   newWithLabels.call(unarmed.host, 'source');
   assert.deepEqual(
     unarmed.created,
@@ -17908,18 +17908,18 @@ test('turn handoff commands validate context and preserve labels only when reque
   const noFolder = makeHost();
   noFolder.host.hosts = [activePanel];
   noFolder.host.recordedCwdForSession = () => null;
-  noFolder.host.detailsMenuArm = { host: activePanel, session: 'source', at: Date.now() };
+  noFolder.host.sessionMenuArm = { host: activePanel, session: 'source', at: Date.now() };
   newWithLabels.call(noFolder.host, 'source');
   assert.deepEqual(noFolder.created, [], 'a source without a recorded working directory started a new session');
   const unlisted = makeHost();
   unlisted.host.hosts = [activePanel];
   unlisted.host.stateFor = () => null;
-  unlisted.host.detailsMenuArm = { host: activePanel, session: 'source', at: Date.now() };
+  unlisted.host.sessionMenuArm = { host: activePanel, session: 'source', at: Date.now() };
   newWithLabels.call(unlisted.host, 'source');
   profileAvailable = false;
   const noSetup = makeHost();
   noSetup.host.hosts = [activePanel];
-  noSetup.host.detailsMenuArm = { host: activePanel, session: 'source', at: Date.now() };
+  noSetup.host.sessionMenuArm = { host: activePanel, session: 'source', at: Date.now() };
   newWithLabels.call(noSetup.host, 'source');
   profileAvailable = true;
   assert.deepEqual([...unlisted.created, ...noSetup.created], [], 'a refused source started a new session');
@@ -17937,7 +17937,7 @@ test('turn handoff commands validate context and preserve labels only when reque
   (fromDraft.host.saved.labels as Record<string, string[]>)[draftSource] = ['draft label'];
   fromDraft.host.recordedCwdForSession = () => null;
   fromDraft.host.ownCwdForSession = (_agent: string, id: string) => (id === draftSource ? 'C:/draft-folder' : null);
-  fromDraft.host.detailsMenuArm = { host: activePanel, session: draftSource, at: Date.now() };
+  fromDraft.host.sessionMenuArm = { host: activePanel, session: draftSource, at: Date.now() };
   newWithLabels.call(fromDraft.host, draftSource);
   assert.deepEqual(
     fromDraft.created.map(({ cwd, labels, origin, text }) => ({ cwd, labels, origin, text })),
@@ -18020,7 +18020,7 @@ test('an unselected native menu follows only its invoking panel through clear an
     hosts: [invoking, other],
     sessionAliases: new Map<string, { actual: string; expiresAt: number }>(),
     clearRoutes: new Map([['source', { successor: 'successor', hosts: new Map([[invoking, 7]]) }]]),
-    detailsMenuArm: { host: invoking, session: 'successor', at: Date.now() } as {
+    sessionMenuArm: { host: invoking, session: 'successor', at: Date.now() } as {
       host: object;
       session: string;
       at: number;
@@ -18040,7 +18040,7 @@ test('an unselected native menu follows only its invoking panel through clear an
     [['successor', null, '', true, invoking, true]],
     'the predecessor native argument did not create one empty draft from the invoking successor',
   );
-  provider.detailsMenuArm = { host: other, session: 'source', at: Date.now() };
+  provider.sessionMenuArm = { host: other, session: 'source', at: Date.now() };
   invoke.call(provider, 'source');
   assert.deepEqual(
     created[1],
@@ -18048,16 +18048,16 @@ test('an unselected native menu follows only its invoking panel through clear an
     'clear in another panel changed this menu source',
   );
   rememberSessionAlias(provider.sessionAliases, 'provisional', 'adopted');
-  provider.detailsMenuArm = { host: invoking, session: 'adopted', at: Date.now() };
+  provider.sessionMenuArm = { host: invoking, session: 'adopted', at: Date.now() };
   invoke.call(provider, 'provisional');
   assert.deepEqual(created[2], ['adopted', null, '', true, invoking, true]);
-  provider.detailsMenuArm = { host: invoking, session: 'successor', at: Date.now() - 30_001 };
+  provider.sessionMenuArm = { host: invoking, session: 'successor', at: Date.now() - 30_001 };
   invoke.call(provider, 'source');
   provider.hosts = [other];
-  provider.detailsMenuArm = { host: invoking, session: 'successor', at: Date.now() };
+  provider.sessionMenuArm = { host: invoking, session: 'successor', at: Date.now() };
   invoke.call(provider, 'source');
   assert.equal(created.length, 3, 'an expired or closed-panel menu created a draft');
-  assert.equal(provider.detailsMenuArm, null);
+  assert.equal(provider.sessionMenuArm, null);
 });
 
 test('selected-text handoff returns to one native-menu host and accepts one reply', () => {
@@ -23392,7 +23392,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
       stop() {},
     },
     clearRoutes: new Map(),
-    detailsMenuArm: null,
+    sessionMenuArm: null,
     composerMenuArm: null,
     selectedTextMenuArm: null,
     onPanelsClosed: null,
@@ -25753,7 +25753,7 @@ test('provider acceptance adopts overlapping drafts without losing either setup'
     saved: normalizePanelState({ readerParents: { first: 'ancestor', second: 'first' } }),
     pinnedTop: new Set(),
     hidden: new Set(),
-    detailsMenuArm: null,
+    sessionMenuArm: null,
     selectedTextMenuArm: null,
     onArchivedSessionsChange: null as ((sessions: ReadonlySet<string>) => void) | null,
     rememberStarted() {},
@@ -28349,8 +28349,6 @@ const FIGURE_SIZES = [
   '.cqact { font-size: inherit }',
   '.chippopnamelink { font-size: inherit }',
   '.raillabel, .sessionlabel, .railfilterlabel { font-size: var(--t-small) }',
-  '.sessiondetails h2 { font-size: var(--t-body) }',
-  '.sessiondetails dt { font-size: var(--t-small) }',
   '.sessionlabelact { font: inherit }',
   '.sessionlabelact { font-size: var(--t-small) }',
   '.context-columns > span { font-size: var(--t-small) }',
@@ -29037,7 +29035,7 @@ test('the rail card and the session heading both offer the read state the sessio
     'arc.unarchiveSession',
     'arc.renameSession',
     'arc.labelSession',
-    'arc.showSessionDetails',
+    'arc.copyResumeCommand',
   ]) {
     const expected = command.includes('Turn') ? 'Arc Turn' : 'Arc Session';
     assert.equal(
@@ -29232,7 +29230,7 @@ test('read changes belong to mounted headings without a full timeline refresh', 
   );
 });
 
-test('the rail card and the session heading offer Copy session ID beside details, and neither is in the palette', () => {
+test('the rail card and the session heading offer Copy resume command after Copy session ID, and neither is in the palette', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const copyTitle = manifest.contributes.commands.find(
     (command: { command: string }) => command.command === 'arc.copySessionId',
@@ -29243,16 +29241,16 @@ test('the rail card and the session heading offer Copy session ID beside details
     category: 'Arc Session',
   });
   const title = manifest.contributes.commands.find(
-    (command: { command: string }) => command.command === 'arc.showSessionDetails',
+    (command: { command: string }) => command.command === 'arc.copyResumeCommand',
   );
   assert.deepEqual(title, {
-    command: 'arc.showSessionDetails',
-    title: 'Show Session Details',
+    command: 'arc.copyResumeCommand',
+    title: 'Copy Resume Command',
     category: 'Arc Session',
   });
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
   const copies = menu.filter((entry) => entry.command === 'arc.copySessionId');
-  const details = menu.filter((entry) => entry.command === 'arc.showSessionDetails');
+  const resumes = menu.filter((entry) => entry.command === 'arc.copyResumeCommand');
   assert.deepEqual(
     copies.map((entry) => entry.when),
     [
@@ -29260,12 +29258,10 @@ test('the rail card and the session heading offer Copy session ID beside details
       `webviewSection == '${RAIL_MENU_SECTIONS.unread}' || webviewSection == '${RAIL_MENU_SECTIONS.read}' || webviewSection == '${RAIL_MENU_SECTIONS.plain}'`,
     ],
   );
+  // A row with no resume command draws no entry.
   assert.deepEqual(
-    details.map((entry) => entry.when),
-    [
-      `webviewSection == '${SESSION_MENU_SECTIONS.live}' || webviewSection == '${SESSION_MENU_SECTIONS.archived}'`,
-      `webviewSection == '${RAIL_MENU_SECTIONS.unread}' || webviewSection == '${RAIL_MENU_SECTIONS.read}' || webviewSection == '${RAIL_MENU_SECTIONS.plain}'`,
-    ],
+    resumes.map((entry) => entry.when),
+    copies.map((entry) => `sessionResumable && (${entry.when})`),
   );
   // Copy session ID shares the details group after session-change actions.
   const archive = menu.find((entry) => entry.command === 'arc.archiveSession');
@@ -29276,8 +29272,8 @@ test('the rail card and the session heading offer Copy session ID beside details
   );
   assert.equal(
     section(copies[0].group),
-    section(details[0].group),
-    `copy is in ${copies[0].group}, separated from details in ${details[0].group}`,
+    section(resumes[0].group),
+    `copy is in ${copies[0].group}, separated from the resume copy in ${resumes[0].group}`,
   );
   assert.ok(
     copies.every((entry) => entry.group === 'z_details@1'),
@@ -29288,20 +29284,20 @@ test('the rail card and the session heading offer Copy session ID beside details
     'the rail card and the session heading draw Copy session ID in different groups',
   );
   assert.ok(
-    section(archive!.group) < section(details[0].group),
-    `details is in ${details[0].group}, which the editor draws above ${archive?.group}`,
+    section(archive!.group) < section(resumes[0].group),
+    `the resume copy is in ${resumes[0].group}, which the editor draws above ${archive?.group}`,
   );
   assert.ok(
-    section(details[0].group) > '9_cutcopypaste',
-    `details is in ${details[0].group}, which the editor draws over its own copy entries`,
+    section(resumes[0].group) > '9_cutcopypaste',
+    `the resume copy is in ${resumes[0].group}, which the editor draws over its own copy entries`,
   );
   assert.ok(
-    details.every((entry) => entry.group === 'z_details@2'),
-    'the rail card and the session heading do not draw Show session details after Copy session ID',
+    resumes.every((entry) => entry.group === 'z_details@2'),
+    'the rail card and the session heading do not draw Copy resume command after Copy session ID',
   );
   assert.ok(
-    details.every((entry) => entry.group === details[0].group),
-    'the rail card and the session heading draw Show session details in different groups',
+    resumes.every((entry) => entry.group === resumes[0].group),
+    'the rail card and the session heading draw Copy resume command in different groups',
   );
   const palette = manifest.contributes.menus.commandPalette as { command: string; when: string }[];
   assert.ok(
@@ -29309,8 +29305,8 @@ test('the rail card and the session heading offer Copy session ID beside details
     'Copy session ID is available in the command palette',
   );
   assert.ok(
-    palette.some((entry) => entry.command === 'arc.showSessionDetails' && entry.when === 'false'),
-    'session details is available in the command palette',
+    palette.some((entry) => entry.command === 'arc.copyResumeCommand' && entry.when === 'false'),
+    'Copy resume command is available in the command palette',
   );
   sourceMatch(
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
@@ -29318,24 +29314,15 @@ test('the rail card and the session heading offer Copy session ID beside details
   );
   sourceMatch(
     fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8'),
-    /reg\('arc\.showSessionDetails', \(arg\) => showSessionDetails\(panel, arg\)\);/,
+    /reg\('arc\.copyResumeCommand', \(arg\) => copyResumeCommand\(panel, arg\)\);/,
   );
-  sourceMatch(script, /vscode\.postMessage\(\{ type: 'armSessionDetails', session \}\);/);
-  // Retain the invoking heading or session-list card as the dialog's focus-return target.
+  sourceMatch(script, /vscode\.postMessage\(\{ type: 'armSessionMenu', session \}\);/);
   sourceMatch(
     script,
     /const row = start\?\.closest<HTMLElement>\('\.sessionrow'\) \|\| start\?\.closest<HTMLElement>\('\.railrow'\);/,
   );
   sourceMatch(script, /const card = row\.querySelector<HTMLElement>\('\.railcard'\);/);
-  sourceMatch(hostHandler('armSessionDetails'), /browserSession: browserSession \?\? msg\.session/);
-  sourceMatch(
-    panelHostSource,
-    /void this\.sendToHost\(arm\.host, \{ type: 'showSessionDetails', session: arm\.browserSession \}\);/,
-  );
-  sourceMatch(
-    panelHandler('showSessionDetails'),
-    /sessionDetails\.openById\(composerRenderer\.sessionIdentity\(msg\.session\), anchor\);/,
-  );
+  sourceMatch(hostHandler('armSessionMenu'), /browserSession: browserSession \?\? msg\.session/);
 });
 
 test('the session heading offers Expand and Collapse every shown turn after triage, and neither is in the palette', () => {
@@ -29391,7 +29378,7 @@ test('the session heading offers Expand and Collapse every shown turn after tria
   );
 });
 
-test('the context menu and Session details dispatch the exact session ID to the clipboard', async () => {
+test('the context menu and the panel copy message write the exact session ID to the clipboard', async () => {
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   const functionSource = (start: string, next: string): string => {
     const from = extensionSource.indexOf(start);
@@ -29401,12 +29388,15 @@ test('the context menu and Session details dispatch the exact session ID to the 
   };
   const registration = /^\s*reg\('arc\.copySessionId'.*$/m.exec(extensionSource)?.[0];
   assert.ok(registration, 'the native Copy session ID command is not registered');
+  const resumeRegistration = /^\s*reg\('arc\.copyResumeCommand'.*$/m.exec(extensionSource)?.[0];
+  assert.ok(resumeRegistration, 'the native Copy resume command is not registered');
   const compiled = esbuild.transformSync(
     `
     ${functionSource('function sessionIdFrom(', 'function setSessionRead(')}
-    ${functionSource('function copySessionId(', 'function showSessionDetails(')}
+    ${functionSource('function copySessionId(', 'function copyTurnSummary(')}
     export function wire(reg: (id: string, fn: (arg: unknown) => void) => void, panel: PanelProvider): void {
       ${registration}
+      ${resumeRegistration}
     }
   `,
     { loader: 'ts', format: 'cjs', target: 'node18' },
@@ -29423,6 +29413,8 @@ test('the context menu and Session details dispatch the exact session ID to the 
   const stubWindow = vscode.window as unknown as Record<string, unknown>;
   const priorClipboard = stubEnv.clipboard;
   const priorStatus = stubWindow.setStatusBarMessage;
+  const priorNotice = stubWindow.showInformationMessage;
+  const notices: string[] = [];
   stubEnv.clipboard = {
     async writeText(text: string) {
       copied.push(text);
@@ -29441,6 +29433,30 @@ test('the context menu and Session details dispatch the exact session ID to the 
       `return async function copyMessage(msg) {${handlerBody(panelHostSource, 'copy')}\n}`,
     )() as (this: PanelProviderType, msg: { type: 'copy'; text: string }) => Promise<void>;
     await copyMessage.call(provider, { type: 'copy', text: 'details:Exact/43' });
+
+    Object.assign(provider, {
+      sessionAliases: new Map([['draft-1', { actual: 'durable-1', expiresAt: Date.now() + 60_000 }]]),
+      sessionRows: [
+        { id: '5b0c2a9e-1f44-4d8b-9a6e-3c7d1e2f4a5b', agentKey: 'claude', persisted: true },
+        { id: 'durable-1', agentKey: 'codex', persisted: true },
+        { id: 'unsaved', agentKey: 'claude', persisted: false },
+        { id: 'safe;calc', agentKey: 'claude', persisted: true },
+        { id: 'a1b2c3d4e5f60718', agentKey: 'claude', persisted: true },
+      ],
+    });
+    const menuResume = commands.get('arc.copyResumeCommand')!;
+    stubWindow.showInformationMessage = async (message: string) => void notices.push(message);
+    for (const session of [
+      '5b0c2a9e-1f44-4d8b-9a6e-3c7d1e2f4a5b',
+      'draft-1',
+      'unsaved',
+      'safe;calc',
+      'a1b2c3d4e5f60718',
+      'unknown',
+    ]) {
+      menuResume({ session });
+      await Promise.resolve();
+    }
   } finally {
     if (priorClipboard === undefined) {
       delete stubEnv.clipboard;
@@ -29452,12 +29468,23 @@ test('the context menu and Session details dispatch the exact session ID to the 
     } else {
       stubWindow.setStatusBarMessage = priorStatus;
     }
+    if (priorNotice === undefined) {
+      delete stubWindow.showInformationMessage;
+    } else {
+      stubWindow.showInformationMessage = priorNotice;
+    }
   }
   assert.deepEqual(
     copied,
-    ['context-menu:Exact/42', 'details:Exact/43'],
-    'one of the two session ID copy routes did not reach the clipboard unchanged',
+    [
+      'context-menu:Exact/42',
+      'details:Exact/43',
+      'claude --resume 5b0c2a9e-1f44-4d8b-9a6e-3c7d1e2f4a5b',
+      'codex resume durable-1',
+    ],
+    'a copy route did not reach the clipboard, or a session without a resume command copied something',
   );
+  assert.deepEqual(notices, Array(4).fill('Arc: this session has no resume command.'));
 });
 
 test('the Composer context menu offers the visibility action for its current state', () => {
@@ -29529,58 +29556,6 @@ test('the Composer context command returns only to its menu host', () => {
   assert.equal(sent.length, 1, 'an expired Composer menu arm changes a panel after its native menu has closed');
 });
 
-test('session details returns only to the panel that opened its native menu', () => {
-  const from = panelHostSource.indexOf('public showSessionDetails(session: string): void {');
-  assert.notEqual(from, -1, 'the provider no longer exposes the native details command');
-  const rest = memberFrom(panelHostSource, from);
-  const end = rest.lastIndexOf('}');
-  assert.notEqual(end, -1, 'the native details command no longer has a readable body');
-  const body = rest.slice(rest.indexOf('{') + 1, end);
-  const showSessionDetails = new Function(`return function showSessionDetails(session) {${body}\n}`)() as (
-    this: {
-      detailsMenuArm: { host: object; session: string; browserSession: string; at: number } | null;
-      hosts: object[];
-      sendToHost: (host: object, message: unknown) => void;
-      post: (message: unknown) => void;
-    },
-    session: string,
-  ) => void;
-  const firstPanel = {};
-  const secondPanel = {};
-  const sent: Array<{ host: object; message: unknown }> = [];
-  const provider = {
-    detailsMenuArm: { host: firstPanel, session: 's1', browserSession: 's1', at: Date.now() },
-    hosts: [firstPanel, secondPanel],
-    sendToHost(host: object, message: unknown) {
-      sent.push({ host, message });
-    },
-    post(message: unknown) {
-      for (const host of this.hosts) {
-        this.sendToHost(host, message);
-      }
-    },
-    panelSession(session: string) {
-      return session;
-    },
-  };
-
-  showSessionDetails.call(provider, 's1');
-  assert.deepEqual(
-    sent,
-    [{ host: firstPanel, message: { type: 'showSessionDetails', session: 's1' } }],
-    'the command broadcasts the dialog to every panel instead of returning to its menu host',
-  );
-
-  provider.detailsMenuArm = {
-    host: firstPanel,
-    session: 's1',
-    browserSession: 's1',
-    at: Date.now() - 30_001,
-  };
-  showSessionDetails.call(provider, 's1');
-  assert.equal(sent.length, 1, 'an expired native-menu arm opens a stale dialog instead of being discarded');
-});
-
 test('expanding or collapsing every shown turn reaches only the panel that opened its native menu', () => {
   const from = panelHostSource.indexOf('public setSessionTurnsOpen(session: string, open: boolean): void {');
   assert.notEqual(from, -1, 'the provider no longer exposes the native bulk turn command');
@@ -29590,7 +29565,7 @@ test('expanding or collapsing every shown turn reaches only the panel that opene
   const body = rest.slice(rest.indexOf('{') + 1, end);
   const setSessionTurnsOpen = new Function(`return function setSessionTurnsOpen(session, open) {${body}\n}`)() as (
     this: {
-      detailsMenuArm: { host: object; session: string; browserSession: string; at: number } | null;
+      sessionMenuArm: { host: object; session: string; browserSession: string; at: number } | null;
       hosts: object[];
       sendToHost: (host: object, message: unknown) => void;
       post: (message: unknown) => void;
@@ -29602,7 +29577,7 @@ test('expanding or collapsing every shown turn reaches only the panel that opene
   const secondPanel = {};
   const sent: Array<{ host: object; message: unknown }> = [];
   const provider = {
-    detailsMenuArm: { host: secondPanel, session: 's1', browserSession: 'draft-1', at: Date.now() } as {
+    sessionMenuArm: { host: secondPanel, session: 's1', browserSession: 'draft-1', at: Date.now() } as {
       host: object;
       session: string;
       browserSession: string;
@@ -29631,11 +29606,11 @@ test('expanding or collapsing every shown turn reaches only the panel that opene
   setSessionTurnsOpen.call(provider, 's1', false);
   assert.equal(sent.length, 1, 'one native menu opening changes a panel twice');
 
-  provider.detailsMenuArm = { host: firstPanel, session: 's2', browserSession: 's2', at: Date.now() };
+  provider.sessionMenuArm = { host: firstPanel, session: 's2', browserSession: 's2', at: Date.now() };
   setSessionTurnsOpen.call(provider, 's1', false);
   assert.equal(sent.length, 1, 'a menu armed on another session changes the turns of this one');
 
-  provider.detailsMenuArm = { host: firstPanel, session: 's1', browserSession: 's1', at: Date.now() - 30_001 };
+  provider.sessionMenuArm = { host: firstPanel, session: 's1', browserSession: 's1', at: Date.now() - 30_001 };
   setSessionTurnsOpen.call(provider, 's1', false);
   assert.equal(sent.length, 1, 'an expired native-menu arm changes a panel after its menu has closed');
 });
@@ -38676,45 +38651,8 @@ test('a cached-read request scale has its own muted span', () => {
   assert.match(styleRulesNaming('.chippopscale'), /color: var\(--idle\)/);
 });
 
-test('session details keeps native controls and dialog lifetime outside the redraw path', () => {
-  const details = fs.readFileSync(path.join(__dirname, 'webview', 'sessiondetails.ts'), 'utf8');
-  sourceMatch(script, /createSessionDetails\(/, 'the panel never starts the typed Details owner');
-  sourceDoesNotMatch(
-    panelSource,
-    /function sessionDetailsNode\b/,
-    'the removed Details control remains in a browser layer',
-  );
-  sourceDoesNotMatch(details, /`details:\$\{row\.id\}`/, 'the Details dialog still depends on a visible opener');
+test('the session row arms its native menu, and the payload carries only the drawn names', () => {
   sourceMatch(script, /contextmenu/, 'the panel does not arm the session row for its native context menu');
-  sourceMatch(
-    script,
-    /sessionDetails\.openById\(composerRenderer\.sessionIdentity\(msg\.session\), anchor\)/,
-    'the native menu message does not open the dialog by session id',
-  );
-  sourceMatch(
-    panelHostSource,
-    /type: 'showSessionDetails', session/,
-    'the provider does not hand the native menu command to the panel',
-  );
-  const syncs = sourceNodes(details, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'sync');
-  assert.equal(syncs.length, 1, 'the Details sync function cannot be inspected');
-  const [detailsSync] = syncs;
-  assert.equal((detailsSync.match(/querySelectorAll/g) ?? []).length, 0, 'Details sync scans for a removed opener');
-  sourceDoesNotMatch(detailsSync, /opener\(/, 'Details sync performs a control-tree scan for each session row');
-  sourceMatch(details, /type: 'copy'; text/, 'copying a session id bypasses the existing copy message');
-  sourceMatch(details, /key\.key !== 'Escape'/, 'Escape cannot close Details and return focus');
-  sourceMatch(details, /document\.body\.appendChild\(dialog\)/, 'the dialog is destroyed with a heading redraw');
-  sourceMatch(
-    details,
-    /!row\) \{ close\(true\); return; \}/,
-    'a removed session hides the focused dialog without moving focus',
-  );
-  sourceMatch(
-    details,
-    /fullTitle !== shortTitle \|\| node\.scrollWidth > node\.clientWidth/,
-    'a shortened full title has no native hover path',
-  );
-  sourceMatch(details, /print !== dialogPrint/, 'ordinary redraws replace the Details dialog');
   sourceMatch(
     panelHostSource,
     /const hostDrawn = drawnSessionCards\(this\.cards, hostSession\)/,
@@ -38732,7 +38670,7 @@ test('session details keeps native controls and dialog lifetime outside the redr
   );
   sourceDoesNotMatch(
     panelHostSource,
-    /resumeCommand/,
+    /resumeCommand:/,
     'the payload carries a resume command the panel words from the fields every row already holds',
   );
   sourceMatch(
@@ -42367,7 +42305,7 @@ test.each([false, true])('the first reader child selection includes its parent (
       ...f.result.value,
       revision: f.result.revision,
     });
-  provider.detailsMenuArm = { host: f.owner, session: 'source', at: Date.now() };
+  provider.sessionMenuArm = { host: f.owner, session: 'source', at: Date.now() };
   provider.newSessionWithLabels('source');
   if (recovery) {
     assert.equal(posted.length, 0);
@@ -42490,7 +42428,7 @@ test.each(['complete', 'moved', 'closed', 'generation'])(
   async (outcome) => {
     const f = pendingModelLauncher();
     f.provider.sessionAliases = new Map();
-    f.provider.detailsMenuArm = { host: f.owner, session: 'source', at: Date.now() };
+    f.provider.sessionMenuArm = { host: f.owner, session: 'source', at: Date.now() };
     f.provider.newSessionWithLabels('source');
     assert.deepEqual(f.provider.saved.readerParents, {});
     assert.deepEqual(f.created, []);
@@ -42565,7 +42503,7 @@ test('reader menu keeps a provisional source identity until either end adopts', 
     view: sessionLauncherView(source, [], { claude: source.models }, []),
   });
   f.provider.sessionAliases = new Map();
-  f.provider.detailsMenuArm = { host: f.owner, session: parent, at: Date.now() };
+  f.provider.sessionMenuArm = { host: f.owner, session: parent, at: Date.now() };
   f.provider.newSessionWithLabels(parent);
   assert.equal(f.created.length, 1);
   assert.deepEqual(f.provider.saved.readerParents, { [f.created[0][0] as string]: parent });

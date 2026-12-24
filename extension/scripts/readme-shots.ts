@@ -320,7 +320,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     if (!labels || !title) throw new Error('The session heading has no Labels control.');
     await page.mouse.click(labels.x + labels.width + 120, title.y + title.height / 2, { button: 'right' });
     await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Edit Labels...', 'New Session with the Same Labels', 'Show Session Details']);
+    await menuHolds(page, ['Edit Labels...', 'New Session with the Same Labels', 'Copy Resume Command']);
   }
   if (scene === 'response-menu') {
     await installMenu(page);

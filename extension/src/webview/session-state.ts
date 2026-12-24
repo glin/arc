@@ -1,3 +1,4 @@
+import { resumeCommand } from '../domain/resume.ts';
 import type { RailSort } from '../domain/rail-sort.ts';
 import {
   migrateStoredRailLens,
@@ -48,6 +49,7 @@ interface SessionStateOptions {
   promptFloor(): number | null;
   composerHidden(): boolean;
   refreshContext(session: string): void;
+  agentKey(session: string): string | undefined;
 }
 
 export interface PanelSessionState {
@@ -257,6 +259,9 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
         sessionPinned: pinnedTop.has(session),
         sessionPersisted: persisted,
       };
+      if (persisted && resumeCommand(options.agentKey(session) ?? '', session)) {
+        out.sessionResumable = true;
+      }
       // Session list sections encode read state, so they need a separate archived key.
       if (extra?.menuSection) {
         out.sessionArchived = archived;

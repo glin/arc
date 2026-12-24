@@ -3416,8 +3416,8 @@ test('unselected folded headline inherits its native turn menu and keeps descend
     );
     assert.equal(commandsFor(headline).includes('arc.newSessionWithLabels'), true);
     assert.equal(commandsFor(headline).includes('arc.sendSelectedText'), false);
-    assert.deepEqual(await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionDetails')`), [
-      { type: 'armSessionDetails', session: card.sessionId },
+    assert.deepEqual(await page.evaluate(`window.__posted.filter((message) => message.type === 'armSessionMenu')`), [
+      { type: 'armSessionMenu', session: card.sessionId },
     ]);
     for (const candidate of [bare, live]) {
       const context = await contextFor(`[data-key=${JSON.stringify(candidate.key)}] .headline`);
@@ -3632,7 +3632,7 @@ test('selected text owns native turn context and a one-shot handoff arm', async 
     await post(page, { type: 'sendSelectedText', key: cards[1].key, copyLabels: false });
     // The right-click still names this panel for the session's own menu entries.
     assert.deepEqual(
-      await page.evaluate(`window.__posted.filter((message) => message.type !== 'armSessionDetails')`),
+      await page.evaluate(`window.__posted.filter((message) => message.type !== 'armSessionMenu')`),
       [],
       'a clicked line without selected text created a selected-text handoff',
     );
@@ -4852,7 +4852,7 @@ test('turn menus preserve disclosure, selection scope, current context, and focu
     assert.equal((await context()).arcSelection, true);
     assert.ok(
       await page.evaluate(
-        (session) => (window as any).__posted.some((m: any) => m.type === 'armSessionDetails' && m.session === session),
+        (session) => (window as any).__posted.some((m: any) => m.type === 'armSessionMenu' && m.session === session),
         first.sessionId,
       ),
     );

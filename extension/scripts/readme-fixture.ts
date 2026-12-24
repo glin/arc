@@ -68,7 +68,7 @@ const file = (name: string, added: number, removed: number, isNew = false) => ({
 
 const readStateTurn: Turn = turn({
   agent: 'codex',
-  sessionId: 'arc-read-state',
+  sessionId: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
   sessionTitle: 'Keep unread results visible',
   promptId: 'unread-results',
   startedAt: start,
@@ -1071,11 +1071,11 @@ const demoTestAgent = demoReadStateTurn.agents.find((agent) => agent.id === 'lun
 const demoTestEndedAt = demoTestAgent.commits![0].at;
 
 export const DEMO_TURNS: Record<string, Turn[]> = {
-  'arc-read-state': [
+  '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': [
     demoReadStateTurn,
     turn({
       agent: 'codex',
-      sessionId: 'arc-read-state',
+      sessionId: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
       sessionTitle: readStateTurn.sessionTitle,
       promptId: 'inspect-unread-reproduction',
       outputRate: { output: 900, milliseconds: 36_000 },
@@ -1111,7 +1111,7 @@ See [the read-state test](extension/src/webview/read-state.test.ts).
     }),
     turn({
       agent: 'codex',
-      sessionId: 'arc-read-state',
+      sessionId: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
       sessionTitle: readStateTurn.sessionTitle,
       promptId: 'map-unread-behavior',
       outputRate: { output: 700, milliseconds: 28_000 },
@@ -1222,10 +1222,10 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       commits: readStateTurn.agents[0].commits,
     }),
   ],
-  'delegated-cost': [
+  '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12': [
     turn({
       agent: 'claude',
-      sessionId: 'delegated-cost',
+      sessionId: '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12',
       sessionTitle: 'Count delegated work once',
       promptId: 'delegated-cost-turn',
       outputRate: { output: 2_300, milliseconds: 23_000 },
@@ -1302,7 +1302,7 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       },
     ].map((item) => ({
       ...item,
-      sessionId: 'delegated-cost',
+      sessionId: '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12',
       sessionTitle: 'Count delegated work once',
     })),
   ],
@@ -1333,10 +1333,10 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       toolCounts: counts({ reads: 5, searches: 2 }),
     }),
   ],
-  'arc-demo-dispatch': [
+  '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60': [
     turn({
       agent: 'claude',
-      sessionId: 'arc-demo-dispatch',
+      sessionId: '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60',
       sessionTitle: 'Review the web demo',
       promptId: 'demo-dispatch-prompt',
       outputRate: { output: 2_500, milliseconds: 25_000 },
@@ -1414,10 +1414,10 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       stepKinds: ['reads', 'reads', 'commands'],
     }),
   ],
-  'arc-demo-continuation': [
+  'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43': [
     turn({
       agent: 'claude',
-      sessionId: 'arc-demo-continuation',
+      sessionId: 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43',
       sessionTitle: 'Check unread marks in fresh context',
       promptId: 'demo-continuation-prompt',
       outputRate: { output: 1_500, milliseconds: 15_000 },
@@ -1457,7 +1457,7 @@ ARC_DEMO_SHOTS="$HOME/demo-shots" node test.mjs browser src/web-demo.browser.tes
   ],
 };
 
-DEMO_TURNS['arc-codex-read-state'] = DEMO_TURNS['arc-read-state'].map((item, index) => {
+DEMO_TURNS['arc-codex-read-state'] = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].map((item, index) => {
   const source = index === 0 ? demoCodexReadStateTurn : item;
   return {
     ...source,
@@ -1487,26 +1487,27 @@ DEMO_TURNS['arc-codex-read-state'] = DEMO_TURNS['arc-read-state'].map((item, ind
     }),
   };
 });
-DEMO_TURNS['arc-read-state'] = DEMO_TURNS['arc-read-state'].map((item, index) =>
-  index === 0
-    ? item
-    : {
-        ...item,
-        agent: 'claude',
-        model: 'claude-opus-5-6',
-        outputRate: { output: item.usage.output, milliseconds: item.usage.output * 10 },
-        outputRateBasis: 'request',
-        contextWindow: 1_000_000,
-        startedAt: item.startedAt - (index === 2 ? 60 * 60_000 : 0),
-        endedAt: item.endedAt - (index === 2 ? 60 * 60_000 : 0),
-        contextRequest: {
-          ...item.contextRequest!,
-          at: item.contextRequest!.at - (index === 2 ? 60 * 60_000 : 0),
-          lifetime: '1h' as const,
+DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'] = DEMO_TURNS['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].map(
+  (item, index) =>
+    index === 0
+      ? item
+      : {
+          ...item,
+          agent: 'claude',
+          model: 'claude-opus-5-6',
+          outputRate: { output: item.usage.output, milliseconds: item.usage.output * 10 },
+          outputRateBasis: 'request',
+          contextWindow: 1_000_000,
+          startedAt: item.startedAt - (index === 2 ? 60 * 60_000 : 0),
+          endedAt: item.endedAt - (index === 2 ? 60 * 60_000 : 0),
+          contextRequest: {
+            ...item.contextRequest!,
+            at: item.contextRequest!.at - (index === 2 ? 60 * 60_000 : 0),
+            lifetime: '1h' as const,
+          },
+          contextTokens: index === 2 ? 160_000 : 180_000,
+          usage: { ...item.usage, input: 0, cacheWrite1h: index === 2 ? 160_000 : 180_000 },
         },
-        contextTokens: index === 2 ? 160_000 : 180_000,
-        usage: { ...item.usage, input: 0, cacheWrite1h: index === 2 ? 160_000 : 180_000 },
-      },
 );
 
 for (const [id, turns] of Object.entries(DEMO_TURNS)) {
@@ -1528,17 +1529,17 @@ for (const [id, turns] of Object.entries(DEMO_TURNS)) {
   if (
     id === 'arc-demo-sketch' ||
     id === 'arc-cache-run' ||
-    id === 'delegated-cost' ||
-    id === 'arc-read-state' ||
+    id === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12' ||
+    id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' ||
     id === 'arc-codex-read-state' ||
     id === 'arc-sol-read-state' ||
     id === 'arc-luna-read-state-tests'
   )
     continue;
   const age =
-    id === 'arc-demo-continuation'
+    id === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'
       ? 46 * 60_000
-      : id === 'arc-demo-dispatch' || id === 'arc-demo-review'
+      : id === '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60' || id === 'arc-demo-review'
         ? 120 * 60_000
         : 2 * 24 * 60 * 60_000;
   DEMO_TURNS[id] = turns.map((item) => ({
@@ -1546,7 +1547,7 @@ for (const [id, turns] of Object.entries(DEMO_TURNS)) {
     startedAt: item.startedAt - age,
     endedAt: item.endedAt - age,
     contextRequest: item.contextRequest ? { ...item.contextRequest, at: item.contextRequest.at - age } : undefined,
-    ...(id === 'arc-demo-continuation'
+    ...(id === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'
       ? {
           contextRequest: {
             at: item.endedAt - age,
@@ -1569,10 +1570,10 @@ for (const [id, turns] of Object.entries(DEMO_TURNS)) {
 }
 
 export const DEMO_COMPACTIONS: Record<string, Compaction[]> = {};
-const compactedTurn = DEMO_TURNS['arc-demo-continuation'][0];
+const compactedTurn = DEMO_TURNS['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'][0];
 const compactionSummary =
   'Keep response read marks and session unread state together. Check opening a response, marking it unread, and switching sessions.';
-DEMO_COMPACTIONS['arc-demo-continuation'] = [
+DEMO_COMPACTIONS['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'] = [
   {
     sessionId: compactedTurn.sessionId,
     at: compactedTurn.endedAt + 15_000,
@@ -1652,9 +1653,9 @@ for (const turns of Object.values(DEMO_TURNS)) {
 }
 // Single-request turns supply complete adjacent request evidence.
 for (const [sessionId, facts] of [
-  ['arc-read-state', DEMO_DEFAULT_EXPIRY],
+  ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', DEMO_DEFAULT_EXPIRY],
   ['arc-codex-read-state', demoCodexExpiry],
-  ['delegated-cost', demoDelegatedExpiry],
+  ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12', demoDelegatedExpiry],
 ] as const) {
   const defaultHistory = DEMO_TURNS[sessionId].filter((item) => item.usage.requests === 1).reverse();
   for (let index = 1; index < defaultHistory.length; index++) {
@@ -1798,11 +1799,11 @@ export function demoSessionOverheads(id: string) {
     labels: DEMO_MODEL_LABELS,
     compactionCount: DEMO_COMPACTIONS[id]?.length ?? 0,
     expiry:
-      id === 'arc-read-state'
+      id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'
         ? DEMO_DEFAULT_EXPIRY
         : id === 'arc-codex-read-state'
           ? demoCodexExpiry
-          : id === 'delegated-cost'
+          : id === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'
             ? demoDelegatedExpiry
             : null,
   };
@@ -1830,27 +1831,29 @@ export const demoParentEdges = new Map<string, SessionParentEdge>(
       : [],
   ),
 );
-demoParentEdges.set('arc-demo-sketch', { parent: 'arc-read-state', relation: 'dispatched' });
-demoParentEdges.set('arc-demo-review', { parent: 'arc-demo-dispatch', relation: 'dispatched' });
+demoParentEdges.set('arc-demo-sketch', { parent: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', relation: 'dispatched' });
+demoParentEdges.set('arc-demo-review', { parent: '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60', relation: 'dispatched' });
 
-export const demoReaderParents: Readonly<Record<string, string>> = { 'arc-demo-continuation': 'arc-demo-dispatch' };
+export const demoReaderParents: Readonly<Record<string, string>> = {
+  'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43': '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60',
+};
 
 // Initial demo session labels. The adapter edits a page-local copy and rebuilds session list label fields from it.
 export const DEMO_LABELS: Readonly<Record<string, readonly string[]>> = {
-  'arc-read-state': ['review', 'navigation'],
+  '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': ['review', 'navigation'],
   'arc-codex-read-state': ['navigation'],
   'arc-cache-run': ['cost'],
   'arc-luna-read-state-tests': [],
   'arc-sol-read-state': [],
-  'delegated-cost': ['cost'],
+  '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12': ['cost'],
   'arc-demo-sketch': [],
-  'arc-demo-dispatch': ['demo'],
+  '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60': ['demo'],
   'arc-demo-review': [],
-  'arc-demo-continuation': ['demo'],
+  'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43': ['demo'],
 };
 
 export function demoPayload(sessionId: string): Record<string, unknown> {
-  const selected = DEMO_TURNS[sessionId] ? sessionId : 'arc-read-state';
+  const selected = DEMO_TURNS[sessionId] ? sessionId : '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91';
   const childExpiry = new ChildCacheExpiryAttribution().read(
     DEMO_TURNS[selected],
     { [selected]: demoSessionOverheads(selected).expiry ?? emptyCacheExpiryFacts() },
@@ -1907,7 +1910,7 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
     : sessionParentOf(rows, demoParentEdges, selected);
   const sketch = DEMO_TURNS['arc-demo-sketch'][0];
   const statuses = new Map<string, RailStatus>([
-    ['arc-read-state', 'subagents'],
+    ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'subagents'],
     ['arc-sol-read-state', 'running'],
     ['arc-cache-run', 'running'],
   ]);
@@ -1943,12 +1946,12 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
       {},
       runningSince,
       CAPTURE_TIME,
-      new Map([['arc-read-state', 1]]),
+      new Map([['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 1]]),
     );
   const rail = railFor(
-    new Set(['arc-demo-dispatch']),
-    new Set(['delegated-cost']),
-    new Map([['arc-demo-continuation', { count: 1, atLeast: false }]]),
+    new Set(['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60']),
+    new Set(['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12']),
+    new Map([['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43', { count: 1, atLeast: false }]]),
   );
   type RailVariant = Pick<
     RailCard,
@@ -1995,7 +1998,7 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
   const commentScene = readmePayload('comment') as { comments: TurnComment[]; usage: { composer: { draft: string } } };
   const commentCard = toCard(item, true, CAPTURE_TIME, [], null, false, new Set(), [], null, DEMO_MODEL_LABELS);
   const comments =
-    selected === 'delegated-cost'
+    selected === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'
       ? commentScene.comments.map((comment) => ({
           ...comment,
           sessionId: selected,
@@ -2005,7 +2008,7 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
           turnAt: item.startedAt,
         }))
       : [];
-  const draft = selected === 'delegated-cost' ? commentScene.usage.composer.draft : '';
+  const draft = selected === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12' ? commentScene.usage.composer.draft : '';
   const recordedModel = item.model ?? '';
   const defaults = DEMO_DEFAULTS[item.agent];
   const composer = {
@@ -2060,8 +2063,8 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
           [],
           null,
           !item.finished,
-          selected === 'arc-read-state' ? new Set(['sol-implementation']) : new Set(),
-          selected === 'arc-read-state' && item === demoReadStateTurn
+          selected === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' ? new Set(['sol-implementation']) : new Set(),
+          selected === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' && item === demoReadStateTurn
             ? [
                 {
                   sessionId: sketch.sessionId,
@@ -2083,9 +2086,9 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
             : [],
           turnCacheExpiryWarning(
             item,
-            selected === 'arc-read-state'
+            selected === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'
               ? DEMO_DEFAULT_EXPIRY
-              : selected === 'delegated-cost'
+              : selected === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'
                 ? demoDelegatedExpiry
                 : selected === 'arc-codex-read-state'
                   ? demoCodexExpiry
@@ -2094,8 +2097,12 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
           ),
           DEMO_MODEL_LABELS,
         );
-        if (selected === 'arc-demo-dispatch' || (selected === 'arc-read-state' && item === demoReadStateTurn)) {
-          const review = DEMO_TURNS[selected === 'arc-read-state' ? 'arc-demo-sketch' : 'arc-demo-review'][0];
+        if (
+          selected === '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60' ||
+          (selected === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' && item === demoReadStateTurn)
+        ) {
+          const review =
+            DEMO_TURNS[selected === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' ? 'arc-demo-sketch' : 'arc-demo-review'][0];
           card.dispatched = [
             dispatchedAgentCard(
               review.sessionId,
@@ -2156,8 +2163,8 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
     views: [{ id: 'review', name: 'Review', query: 'label:review', archived: false }],
     railFilters: [],
     stats,
-    hidden: ['arc-demo-dispatch'],
-    pinnedTop: ['delegated-cost'],
+    hidden: ['2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60'],
+    pinnedTop: ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'],
     comments,
     projectSpend: README_PROJECT_SPEND,
     showing: selected,
@@ -2189,11 +2196,11 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
                 ? readmeFilesTurn
                 : readStateTurn;
   const rows = [
-    ['arc-read-state', 'Keep unread results visible', 'Codex', CAPTURE_TIME - 8 * 60_000],
+    ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'Keep unread results visible', 'Codex', CAPTURE_TIME - 8 * 60_000],
     ['session-search', 'Search across sessions', 'Codex', CAPTURE_TIME - 2 * 60_000],
     ['arc-open-changes', 'Open changed files', 'Claude', CAPTURE_TIME - 5 * 60_000],
     ['archive', 'Keep the list responsive', 'Codex', CAPTURE_TIME - 47 * 60_000],
-    ['delegated-cost', 'Count delegated work once', 'Claude', CAPTURE_TIME - 74 * 60_000],
+    ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12', 'Count delegated work once', 'Claude', CAPTURE_TIME - 74 * 60_000],
     ['arc-sol-read-state', 'Preserve unread state', 'Codex', CAPTURE_TIME - 4 * 60 * 60_000],
   ]
     .map((row) =>
@@ -2219,16 +2226,19 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
       agentKey: String(agent).toLowerCase(),
     }));
   const labels = {
-    'arc-read-state': ['review', 'navigation'],
+    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': ['review', 'navigation'],
     'session-search': ['review'],
     'arc-open-changes': ['review'],
     archive: ['navigation'],
-    'delegated-cost': ['cost'],
+    '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12': ['cost'],
     'arc-sol-read-state': ['review'],
     'arc-cache-run': ['cost'],
   };
   const stats = {
-    'arc-read-state': sessionStats(scene === 'review' || scene === 'files' ? [selected] : [readStateTurn], []),
+    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': sessionStats(
+      scene === 'review' || scene === 'files' ? [selected] : [readStateTurn],
+      [],
+    ),
     'arc-open-changes': [
       ...sessionStats(
         scene === 'cache-expiry' ? expiryHistory : scene === 'next-turn' ? [nextTurn] : [changesTurn],
@@ -2240,10 +2250,10 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
   };
   const statuses = new Map<string, RailStatus>([
     ['session-search', 'running'],
-    ['delegated-cost', 'waiting'],
+    ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12', 'waiting'],
     ...(scene === 'review'
       ? ([
-          ['arc-read-state', 'subagents'],
+          ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'subagents'],
           ['arc-sol-read-state', 'running'],
         ] as [string, RailStatus][])
       : []),
@@ -2256,7 +2266,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     statuses,
     new Set(),
     selected.sessionId,
-    new Set(['delegated-cost']),
+    new Set(['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12']),
     new Map(),
     stats,
     labels,
@@ -2267,7 +2277,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
       ...(scene === 'review' ? [['arc-sol-read-state', DEMO_TURNS['arc-sol-read-state'][0].startedAt] as const] : []),
     ]),
     CAPTURE_TIME,
-    scene === 'review' ? new Map([['arc-read-state', 1]]) : new Map(),
+    scene === 'review' ? new Map([['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 1]]) : new Map(),
   );
   const catalogModel = (agent: 'claude' | 'codex', value: string) => {
     // The catalog lists a current Claude model under its short name and an older one under its full ID.
@@ -2368,7 +2378,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     railFilters: [],
     stats,
     hidden: [],
-    pinnedTop: ['delegated-cost'],
+    pinnedTop: ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'],
     comments,
     showing: selected.sessionId,
     sessionAdoptions: [],

@@ -99,7 +99,6 @@ export interface Shot {
   waiting?: boolean; // Show a queued attachment above a running compaction.
   labels?: boolean; // Supply label editor rows after the control requests them.
   labelTyped?: string; // Text to type into the label editor's find box after its rows arrive.
-  details?: boolean; // Open session details through a host message.
   rename?: 'heading' | 'rail'; // Open Rename session from the first session heading or session list card.
   filter?: string; // Text to type into the session list filter box.
   railQuery?: string; // Query to fill into the session list filter box, then blur so its terms draw.
@@ -382,7 +381,6 @@ export const SHOTS: Shot[] = [
   // Capture custom fields with the Codex model catalog.
   { name: 'wide-launcher-codex', click: '#launcher [data-control="launch-agent:codex"]' },
   { name: 'wide-label-editor', escape: 2, click: '.railrow .raillabelact', labels: true },
-  { name: 'wide-details', escape: 2, details: true },
   // Capture session labels and their editor under the session heading. The action closes the editor after capture, since Escape alone leaves it open.
   {
     name: 'wide-session-labels',
@@ -763,7 +761,6 @@ export const SHOTS: Shot[] = [
   { name: 'narrow-activity-skills', width: 340, escape: true, activity: 'breakdown', click: '.actskills' },
   { name: 'wide-activity-all', width: 1350, escape: true, activity: 'all', click: '.actviewaction' },
   { name: 'narrow-activity-all', width: 340, activity: 'all' },
-  { name: 'narrow-details', escape: true, details: true },
   { name: 'narrow-project-cost', click: '.projectspendcompacthost .projectspendbutton' },
   { name: 'narrow-launcher', escape: true, click: '.controls .compactnewmenu' },
   // Capture a short narrow panel where the setup list shrinks before the menu scrolls.
@@ -1760,18 +1757,6 @@ export async function shoot(
       element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
     await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'openSessionRename', ...named })}, '*')`);
-    await page.evaluate(SETTLED);
-  }
-  if (shot.details) {
-    const row = page.locator('.sessionrow').first();
-    const session = (await row.getAttribute('data-session')) ?? '';
-    await row.evaluate((node) => {
-      node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    });
-    await row.evaluate((node) => {
-      node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    });
-    await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'showSessionDetails', session })}, '*')`);
     await page.evaluate(SETTLED);
   }
   // Supply provider-specific context detail for the prompt box popover.

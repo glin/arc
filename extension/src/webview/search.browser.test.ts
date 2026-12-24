@@ -115,7 +115,7 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
       beforeCardDraw(node) { comments.beforeCardDraw(node); }, rowContext: () => '{}', quietHint() {},
       archived: () => false, unarchive() {}, pinned: () => false, setPinned() {}, labels: () => [],
       labelOpen: () => false, filterable: () => false, filterByLabel() {}, toggleLabelEditor() {}, toggleLayoutDialog() {},
-      syncDetails() {}, setRoving: navigation.setRoving, allControls: navigation.allControls,
+      setRoving: navigation.setRoving, allControls: navigation.allControls,
       rovingControls: navigation.rovingControls, fallbackFocus: () => null,
     });
     list.append(timeline.element);

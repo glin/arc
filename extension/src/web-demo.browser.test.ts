@@ -71,7 +71,12 @@ describe('read-only web demo', () => {
     const downloadPage = await browser!.newPage();
     downloadPage.setDefaultTimeout(5_000);
     await downloadPage.setViewportSize({ width: 390, height: 850 });
-    for (const session of ['arc-read-state', 'arc-demo-dispatch', 'delegated-cost', 'arc-demo-continuation']) {
+    for (const session of [
+      '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
+      '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60',
+      '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12',
+      'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43',
+    ]) {
       await downloadPage.goto(`${base}/`);
       await downloadPage.locator('[data-control="picker"]').selectOption(session);
       await downloadPage.locator(`[data-control="sessionmenu:${session}"]`).click();
@@ -98,7 +103,7 @@ describe('read-only web demo', () => {
         expect(cost.partial).toBe(live.partial);
         expect(cost.detailList.heading.value).toBe(live.label);
         expect(cost.detail.startsWith(`Estimated total: ${live.label}`)).toBe(true);
-        if (captured.key === 'delegated-cost') {
+        if (captured.key === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') {
           assert.deepEqual(captured.numbers.coverage, { usage: 'complete', cost: 'complete' });
           assert.doesNotMatch(cost.detail, /usage is incomplete|cost unavailable/);
           // A saved session carries no cache-expiry facts, so its cost detail has no expiry lead.
@@ -112,18 +117,29 @@ describe('read-only web demo', () => {
         manifest.sessions
           .find((item: { key: string }) => item.key === session)
           .numbers.parts.every(
-            (part: { scope: string }) => part.scope !== 'arc-demo-continuation' || session === 'arc-demo-continuation',
+            (part: { scope: string }) =>
+              part.scope !== 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43' ||
+              session === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43',
           ),
       ).toBe(true);
       const expectedSessions: Record<string, string[]> = {
-        'arc-read-state': ['arc-demo-sketch', 'arc-luna-read-state-tests', 'arc-read-state', 'arc-sol-read-state'],
-        'arc-demo-dispatch': ['arc-demo-continuation', 'arc-demo-dispatch', 'arc-demo-review'],
-        'delegated-cost': ['delegated-cost'],
-        'arc-demo-continuation': ['arc-demo-continuation'],
+        '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': [
+          '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
+          'arc-demo-sketch',
+          'arc-luna-read-state-tests',
+          'arc-sol-read-state',
+        ],
+        '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60': [
+          '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60',
+          'arc-demo-review',
+          'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43',
+        ],
+        '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12': ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'],
+        'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43': ['c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'],
       };
       expect(manifest.sessions.map((item: { key: string }) => item.key).sort()).toEqual(expectedSessions[session]);
       expect(manifest.relationships.find((edge: { kind: string }) => edge.kind === 'reader-started')?.ownership).toBe(
-        session === 'arc-demo-dispatch' ? 'navigation' : undefined,
+        session === '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60' ? 'navigation' : undefined,
       );
       const offline = await browser!.newPage();
       const requests: string[] = [];
@@ -141,18 +157,18 @@ describe('read-only web demo', () => {
       ).toBe(0);
       await offline.locator('.sessionstats [data-metric="cost"]').click();
       const expectedDetail =
-        session === 'arc-demo-continuation'
+        session === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'
           ? ['Included above', '1 compaction', 'Claude Code records no usage for a compaction.']
           : ['Estimated total'];
       for (const text of expectedDetail)
         await expect.poll(() => offline.locator('#chippop').textContent()).toContain(text);
-      if (session === 'arc-demo-continuation' && process.env.ARC_DEMO_SHOTS)
+      if (session === 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43' && process.env.ARC_DEMO_SHOTS)
         await offline.screenshot({
           path: path.join(process.env.ARC_DEMO_SHOTS, 'offline-compaction-cost.png'),
           fullPage: true,
         });
       await offline.keyboard.press('Escape');
-      if (session === 'arc-read-state') {
+      if (session === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') {
         const history = offline.locator('#list .cardrecord .agentrow').filter({ hasText: 'Find earlier unread fixes' });
         const name = await history.locator('[data-metric="cost"]').getAttribute('aria-label');
         assert.match(name!, /Warning: 17% cached/);
@@ -194,7 +210,7 @@ describe('read-only web demo', () => {
       await page.setViewportSize({ width, height: 850 });
       await page.goto(`${base}/`);
       const picker = page.locator('[data-control="picker"]');
-      await page.locator('[data-control="session:arc-read-state"]').waitFor();
+      await page.locator('[data-control="session:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
       const unchanged = async (messages: unknown[]) => {
         expect(
           await page.evaluate((messages) => {
@@ -224,11 +240,11 @@ describe('read-only web demo', () => {
       await unchanged([
         { type: 'goBack' },
         { type: 'goForward' },
-        { type: 'showSession', session: 'arc-read-state' },
+        { type: 'showSession', session: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' },
         { type: 'showSession', session: 'unknown-session' },
       ]);
-      await choose('arc-demo-continuation');
-      await page.locator('[data-control="sessionlabels:arc-demo-continuation"]').click();
+      await choose('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
+      await page.locator('[data-control="sessionlabels:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').click();
       await page.locator('#labelpop [data-control="label-find"]').fill('navigation');
       await page.locator('#labelpop input[data-control="label:navigation"]').check();
       await page
@@ -240,11 +256,11 @@ describe('read-only web demo', () => {
         const state = (window as unknown as { acquireVsCodeApi(): { getState(): { read: string[] } } })
           .acquireVsCodeApi()
           .getState();
-        return state.read.filter((key) => key.startsWith('arc-demo-continuation:'));
+        return state.read.filter((key) => key.startsWith('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43:'));
       });
       expect(readKeys.length).toBeGreaterThan(0);
-      await page.locator('[data-control="sessionparent:arc-demo-dispatch"]').click();
-      await page.locator('[data-control="session:arc-demo-dispatch"]').waitFor();
+      await page.locator('[data-control="sessionparent:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').click();
+      await page.locator('[data-control="session:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').waitFor();
       const responseLink = page.getByRole('link', { name: 'Open session: Check the demo read state', exact: true });
       for (const href of [
         'arc-session:unknown-session',
@@ -256,7 +272,7 @@ describe('read-only web demo', () => {
           (link as HTMLElement).dataset.link = href;
         }, href);
         await responseLink.click();
-        expect(await picker.inputValue()).toBe('arc-demo-dispatch');
+        expect(await picker.inputValue()).toBe('2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
       }
       await responseLink.evaluate((link) => {
         (link as HTMLElement).dataset.link = 'arc-session:arc-demo-review';
@@ -267,25 +283,25 @@ describe('read-only web demo', () => {
         { type: 'showSession', session: 'unknown-session', responseLink: true },
         { type: 'openLink', href: 'https://example.com/' },
       ]);
-      await move(3, 'arc-demo-dispatch');
+      await move(3, '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
       await move(4, 'arc-demo-review');
-      await move(3, 'arc-demo-dispatch');
-      await move(3, 'arc-demo-continuation');
+      await move(3, '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
+      await move(3, 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
       await page
         .locator('.sessionlabels .sessionlabel')
         .filter({ hasText: /^navigation$/ })
         .waitFor();
-      await move(4, 'arc-demo-dispatch');
-      await move(3, 'arc-demo-continuation');
+      await move(4, '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
+      await move(3, 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
       await unchanged([
-        { type: 'showSession', session: 'arc-demo-continuation' },
+        { type: 'showSession', session: 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43' },
         { type: 'showReaderParent', session: 'unknown-parent' },
       ]);
-      await move(4, 'arc-demo-dispatch');
-      await move(3, 'arc-demo-continuation');
-      await choose('delegated-cost');
+      await move(4, '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
+      await move(3, 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
+      await choose('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
       await unchanged([{ type: 'goForward' }]);
-      await move(3, 'arc-demo-continuation');
+      await move(3, 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
       await page
         .locator('.sessionlabels .sessionlabel')
         .filter({ hasText: /^navigation$/ })
@@ -298,7 +314,7 @@ describe('read-only web demo', () => {
               .getState().read,
         ),
       ).toEqual(expect.arrayContaining(readKeys));
-      await move(3, 'arc-read-state');
+      await move(3, '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
       await unchanged([{ type: 'goBack' }]);
       await page.close();
     }
@@ -320,19 +336,19 @@ describe('read-only web demo', () => {
       await page.setViewportSize({ width: 390, height: 850 });
       await page.goto(`${base}/`);
       const picker = page.locator('[data-control="picker"]');
-      await picker.selectOption('delegated-cost');
-      await page.locator('[data-control="session:delegated-cost"]').waitFor();
+      await picker.selectOption('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
+      await page.locator('[data-control="session:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').waitFor();
       await page.locator('#prompt').fill('Keep this draft');
       await page.locator('#prompt').press(back);
-      expect(await picker.inputValue()).toBe('delegated-cost');
+      expect(await picker.inputValue()).toBe('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
       expect(await page.locator('#prompt').inputValue()).toBe('Keep this draft');
       await page.locator('#list .session').first().focus();
       await page.keyboard.press(back);
-      await page.locator('[data-control="session:arc-read-state"]').waitFor();
+      await page.locator('[data-control="session:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
       await page.locator('#list .session').first().focus();
       await page.keyboard.press(forward);
-      await page.locator('[data-control="session:delegated-cost"]').waitFor();
-      expect(await picker.inputValue()).toBe('delegated-cost');
+      await page.locator('[data-control="session:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').waitFor();
+      expect(await picker.inputValue()).toBe('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
       await page.close();
     }
   });
@@ -531,7 +547,7 @@ describe('read-only web demo', () => {
         await page.locator('#chippop').waitFor({ state: 'visible' });
         await capture('session-cache-expiry');
         await page.keyboard.press('Escape');
-        for (const session of ['arc-read-state', 'delegated-cost']) {
+        for (const session of ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12']) {
           if (width === 1280) await page.locator(`[data-control="rail:${session}"]`).first().click();
           else await page.locator('[data-control="picker"]').selectOption(session);
           await page.locator('.cctx').focus();
@@ -555,8 +571,9 @@ describe('read-only web demo', () => {
           }
           await page.keyboard.press('Escape');
         }
-        if (width === 1280) await page.locator('[data-control="rail:arc-read-state"]').first().click();
-        else await page.locator('[data-control="picker"]').selectOption('arc-read-state');
+        if (width === 1280)
+          await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().click();
+        else await page.locator('[data-control="picker"]').selectOption('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
         const child = page.locator('#list .cardrecord [data-control$=":arc-demo-sketch"]');
         await child.waitFor();
         if (process.env.ARC_DEMO_SHOTS)
@@ -567,13 +584,13 @@ describe('read-only web demo', () => {
         await child.click();
         await page.locator('[data-control="session:arc-demo-sketch"]').waitFor();
         expect(await page.locator('#list .turn .head').first().getAttribute('aria-label')).toContain('Codex');
-        await page.locator('[data-control="sessionparent:arc-read-state"]').click();
-        await page.locator('[data-control="session:arc-read-state"]').waitFor();
+        await page.locator('[data-control="sessionparent:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
+        await page.locator('[data-control="session:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
         expect(await page.locator('#list .turn').count()).toBe(3);
         if (width === 1280) {
           await page.locator('[data-control="railarchived"]').click();
-          await page.locator('[data-control="rail:arc-demo-continuation"]').first().click();
-        } else await page.locator('[data-control="picker"]').selectOption('arc-demo-continuation');
+          await page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first().click();
+        } else await page.locator('[data-control="picker"]').selectOption('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
         await page.locator('#list .compaction [data-metric="cost"]').click();
         await page.locator('#chippop.pinned .costsection').first().waitFor({ state: 'visible' });
         await capture('compaction-cost');
@@ -588,7 +605,7 @@ describe('read-only web demo', () => {
     const page = await browser!.newPage();
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.goto(`${base}/arc-vscode/`);
-    await page.locator('[data-control="rail:arc-read-state"]').first().waitFor();
+    await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().waitFor();
     const failedRun = page.locator('.activitysec button.actrow.run[data-control$=":run:17"]');
     await page.locator('.activitysec .actviewaction').click();
     await failedRun.waitFor();
@@ -604,19 +621,27 @@ describe('read-only web demo', () => {
     expect(await page.locator('[data-bucket="railgroup:view:review"]').count()).toBe(1);
     await page.locator('.activitysec .actcode').getByText('read-state test failed after switching views').waitFor();
     await page.locator('.activitysec .actcode').getByText('read-state test passed').waitFor();
-    await page.locator('[data-control="railpin:delegated-cost"]').first().click();
-    await page.locator('[data-control="railpin:delegated-cost"]').first().click();
-    await page.locator('[data-control="railpin:delegated-cost"].is-pinned').first().waitFor();
-    expect(await page.locator('[data-control="rail:delegated-cost"]').first().getAttribute('aria-label')).toContain(
-      'pinned',
-    );
-    await page.locator('[data-control="rail:delegated-cost"]').first().click();
+    await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').first().click();
+    await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').first().click();
+    await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"].is-pinned').first().waitFor();
+    expect(
+      await page
+        .locator('[data-control="rail:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]')
+        .first()
+        .getAttribute('aria-label'),
+    ).toContain('pinned');
+    await page.locator('[data-control="rail:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').first().click();
     await page.waitForFunction(() => document.querySelectorAll('#list .turn').length === 5);
-    expect(await page.locator('[data-control="railpin:delegated-cost"].is-pinned').count()).toBeGreaterThan(0);
-    await page.locator('[data-control="railpin:delegated-cost"]').first().click();
-    expect(await page.locator('[data-control="rail:delegated-cost"]').first().getAttribute('aria-label')).not.toContain(
-      'pinned',
-    );
+    expect(
+      await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"].is-pinned').count(),
+    ).toBeGreaterThan(0);
+    await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').first().click();
+    expect(
+      await page
+        .locator('[data-control="rail:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]')
+        .first()
+        .getAttribute('aria-label'),
+    ).not.toContain('pinned');
     const heading = page.locator('#list .turn h3.cardheading button.head').first();
     if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
     await page.locator('#list .turn .recordfiles').first().waitFor({ state: 'visible' });
@@ -628,16 +653,16 @@ describe('read-only web demo', () => {
       Array.from(document.querySelectorAll('#rail .railcard')).every((row) => row.textContent?.includes('Claude')),
     );
     expect(await page.locator('#rail .railcard').count()).toBeGreaterThan(0);
-    expect(await page.locator('[data-control="rail:arc-read-state"]').count()).toBeGreaterThan(0);
+    expect(await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').count()).toBeGreaterThan(0);
     expect(await page.locator('[data-control="rail:arc-codex-read-state"]').count()).toBe(0);
-    await page.locator('.railfilter').fill('id:arc-read-state OR id:arc-cache-run');
+    await page.locator('.railfilter').fill('id:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91 OR id:arc-cache-run');
     await expect
       .poll(() =>
         page
           .locator('[data-control^="rail:"]')
           .evaluateAll((rows) => [...new Set(rows.map((row) => row.getAttribute('data-control')))].sort()),
       )
-      .toEqual(['rail:arc-cache-run', 'rail:arc-read-state']);
+      .toEqual(['rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'rail:arc-cache-run']);
     await page.locator('[data-control="railclear"]').click();
     await page.locator('[data-control="railcount:running"]').click();
     expect(await page.locator('[data-control="railcount:running"]').getAttribute('aria-pressed')).toBe('true');
@@ -711,14 +736,18 @@ describe('read-only web demo', () => {
           else await page.locator('[data-control="picker"]').selectOption(session);
           await page.locator(`[data-control="session:${session}"]`).waitFor();
         };
-        await page.locator('[data-control="session:arc-read-state"]').waitFor();
-        expect((await comments()).filter((entry) => entry.sessionId === 'arc-read-state')).toEqual([]);
+        await page.locator('[data-control="session:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
+        expect(
+          (await comments()).filter((entry) => entry.sessionId === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'),
+        ).toEqual([]);
         expect(await page.locator('#list .linemark, #list .cmark').count()).toBe(0);
         expect(await page.locator('[data-composer-slot="annotations"] .cchip').count()).toBe(0);
-        await navigate('delegated-cost');
-        expect(await page.locator('[data-control="railpin:delegated-cost"].is-pinned').count()).toBeGreaterThan(0);
+        await navigate('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
+        expect(
+          await page.locator('[data-control="railpin:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"].is-pinned').count(),
+        ).toBeGreaterThan(0);
         const pinnedComment = (await comments()).find((entry) => entry.id === 'comment-open-changes')!;
-        expect(pinnedComment.sessionId).toBe('delegated-cost');
+        expect(pinnedComment.sessionId).toBe('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
         const pinnedResponse = page.locator('#list .turn .summary').first();
         expect(await pinnedResponse.evaluate((response) => response.closest<HTMLElement>('.turn')!.dataset.key)).toBe(
           pinnedComment.turnKey,
@@ -727,7 +756,7 @@ describe('read-only web demo', () => {
         expect(await pinnedResponse.locator('.cmark').textContent()).toBe(pinnedComment.quote);
         await page.locator(`[data-control="linemark:${pinnedComment.id}"]`).first().waitFor();
         expect(await page.locator('[data-composer-slot="annotations"] .cchip').count()).toBe(1);
-        await navigate('arc-read-state');
+        await navigate('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
         const summary = page.locator('#list .turn .summary').first();
         await summary.waitFor({ state: 'visible' });
         await summary.scrollIntoViewIfNeeded();
@@ -781,7 +810,7 @@ describe('read-only web demo', () => {
         else await area.press('Enter');
         await expect.poll(comments).toContainEqual(
           expect.objectContaining({
-            sessionId: 'arc-read-state',
+            sessionId: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
             turnKey: selected.key,
             quote: selected.quote,
             note: 'Please check this response',
@@ -792,14 +821,14 @@ describe('read-only web demo', () => {
         await mark.waitFor();
         if (process.env.ARC_DEMO_SHOTS)
           await page.screenshot({ path: path.join(process.env.ARC_DEMO_SHOTS, `saved-${theme}-${width}.png`) });
-        await navigate('delegated-cost');
+        await navigate('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
         expect(await page.locator(`[data-control="linemark:${comment.id}"]`).count()).toBe(0);
         await page.dispatchEvent('#list', 'mousedown', { button: 3 });
         await page.dispatchEvent('#list', 'mouseup', { button: 3 });
         await mark.waitFor();
         await page.dispatchEvent('#list', 'mousedown', { button: 4 });
         await page.dispatchEvent('#list', 'mouseup', { button: 4 });
-        await page.locator('[data-control="session:delegated-cost"]').waitFor();
+        await page.locator('[data-control="session:9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12"]').waitFor();
         expect(await page.locator(`[data-control="linemark:${comment.id}"]`).count()).toBe(0);
         await page.dispatchEvent('#list', 'mousedown', { button: 3 });
         await page.dispatchEvent('#list', 'mouseup', { button: 3 });
@@ -812,13 +841,13 @@ describe('read-only web demo', () => {
         await expect
           .poll(comments)
           .toContainEqual(expect.objectContaining({ id: comment.id, note: 'Please check both providers' }));
-        await navigate('delegated-cost');
-        await navigate('arc-read-state');
+        await navigate('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
+        await navigate('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
         await mark.press('Enter');
         await page.locator(`[data-control="notedel:${comment.id}"]`).press('Enter');
         await expect.poll(comments).not.toContainEqual(expect.objectContaining({ id: comment.id }));
-        await navigate('delegated-cost');
-        await navigate('arc-read-state');
+        await navigate('9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12');
+        await navigate('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
         expect(await page.locator(`[data-control="linemark:${comment.id}"]`).count()).toBe(0);
         const heading = page.locator('#list .turn h3.cardheading button.head').first();
         // A tint around the space between two flex or grid parts becomes one more part and moves its neighbors.
@@ -865,7 +894,9 @@ describe('read-only web demo', () => {
         await area.press('Escape');
         expect(await page.locator('.noteedit').count()).toBe(0);
         expect(
-          (await comments()).filter((entry) => entry.sessionId === 'arc-read-state').map((entry) => entry.id),
+          (await comments())
+            .filter((entry) => entry.sessionId === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')
+            .map((entry) => entry.id),
         ).toEqual([]);
         const row = page.locator('#list .turn .agentrow', { hasText: 'Find earlier unread fixes' }).first();
         // The row starts just above the prompt box, so its open comment list has no room below for the edit box.
@@ -970,7 +1001,7 @@ describe('read-only web demo', () => {
         for (const type of ['sendPrompt', 'answerAsk', 'stopTurn', 'openFile', 'openLink', 'newSession', 'unknown']) {
           (window as unknown as { acquireVsCodeApi(): { postMessage(message: unknown): void } })
             .acquireVsCodeApi()
-            .postMessage({ type, session: 'arc-read-state', text: 'private' });
+            .postMessage({ type, session: '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', text: 'private' });
         }
         window.postMessage({ type: 'render', cards: [], sessions: [], rail: [] }, '*');
         return { reads, textPasteBlocked: textPaste.defaultPrevented };
@@ -1066,7 +1097,7 @@ describe('read-only web demo', () => {
       expect(completed).not.toBe('/');
       expect(await recovery()).toEqual(before);
       await prompt.fill(draft);
-      await page.locator('[data-control="picker"]').selectOption('arc-read-state');
+      await page.locator('[data-control="picker"]').selectOption('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
       await page.locator('[data-control="picker"]').selectOption('arc-cache-run');
       expect(await prompt.inputValue()).toBe(draft);
       await page.locator('.compactnew').click();
@@ -1119,7 +1150,7 @@ describe('read-only web demo', () => {
     await page.locator('[data-control="railviewsave"]').click();
     await page.locator('.railfilter').fill('Review work');
     await page.locator('.railfilter').press('Enter');
-    await page.locator('[data-control="rail:arc-read-state"]').first().click();
+    await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().click();
     await page.waitForFunction(() =>
       document.querySelector('.sessionheading')?.textContent?.includes('Keep unread results visible'),
     );
@@ -1133,7 +1164,7 @@ describe('read-only web demo', () => {
         .getState()
         .hidden.includes('arc-cache-run'),
     );
-    await page.locator('[data-control="rail:arc-read-state"]').first().click();
+    await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().click();
     expect(await page.locator('[data-bucket="railgroup:view:review"]').count()).toBe(1);
     expect(
       await page.evaluate(() =>
@@ -1175,13 +1206,16 @@ describe('read-only web demo', () => {
     const loaded = requests.length;
     const railName = (id: string) => page.locator(`[data-control="rail:${id}"]`).first().getAttribute('aria-label');
 
-    await page.locator('[data-control="sessionlabels:arc-read-state"]').click();
+    await page.locator('[data-control="sessionlabels:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
     await page.locator('#labelpop [data-control="label-find"]').fill('triage');
     await page.locator('#labelpop [data-control="label-create"]').click();
     await page.locator('.sessionlabels .sessionlabel[data-label="triage"]').waitFor();
     expect(await headingLabels.allTextContents()).toEqual(['review', 'navigation', 'triage']);
     await page.waitForFunction(() =>
-      document.querySelector('[data-control="rail:arc-read-state"]')?.getAttribute('aria-label')?.includes('triage'),
+      document
+        .querySelector('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]')
+        ?.getAttribute('aria-label')
+        ?.includes('triage'),
     );
     await page.keyboard.press('Escape');
     await page.locator('#labelpop').waitFor({ state: 'hidden' });
@@ -1208,10 +1242,10 @@ describe('read-only web demo', () => {
     await page.locator('[data-control="rail:arc-demo-review"]').first().click();
     await page.waitForFunction(() => document.querySelector('[data-control="sessionlabels:arc-demo-review"]'));
     expect(await headingLabels.count()).toBe(0);
-    await page.locator('[data-control="rail:arc-read-state"]').first().click();
-    await page.locator('[data-control="sessionlabels:arc-read-state"]').waitFor();
+    await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().click();
+    await page.locator('[data-control="sessionlabels:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
     expect(await headingLabels.allTextContents()).toEqual(['review', 'navigation', 'triage']);
-    expect(await railName('arc-read-state')).toContain('triage');
+    expect(await railName('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')).toContain('triage');
     expect(await railName('arc-demo-review')).not.toContain('review');
     expect(ignored).toEqual([]);
     expect(requests.length).toBe(loaded);
@@ -1224,7 +1258,7 @@ describe('read-only web demo', () => {
     page.setDefaultTimeout(5_000);
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.goto(`${base}/`);
-    const cache = page.locator('[data-control="rail:arc-demo-continuation"]').first();
+    const cache = page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first();
     await cache.waitFor();
     expect(await cache.getAttribute('aria-label')).toContain('1 new');
     await showUnread(page);
@@ -1236,13 +1270,16 @@ describe('read-only web demo', () => {
     await page.waitForFunction(
       () =>
         !document
-          .querySelector('[data-control="rail:arc-demo-continuation"]')
+          .querySelector('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]')
           ?.getAttribute('aria-label')
           ?.includes('1 new'),
     );
-    await page.locator('[data-control="rail:arc-read-state"]').first().click();
+    await page.locator('[data-control="rail:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').first().click();
     expect(
-      await page.locator('[data-control="rail:arc-demo-continuation"]').first().getAttribute('aria-label'),
+      await page
+        .locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]')
+        .first()
+        .getAttribute('aria-label'),
     ).not.toContain('1 new');
     expect(await page.locator('[data-control="railcount:unread"]').count()).toBe(0);
   });
@@ -1253,7 +1290,7 @@ describe('read-only web demo', () => {
     page.setDefaultTimeout(5_000);
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.goto(`${base}/`);
-    const cache = page.locator('[data-control="rail:arc-demo-continuation"]').first();
+    const cache = page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first();
     const cacheUnread = async () => (await cache.getAttribute('aria-label'))?.includes('1 new');
     const unreadFilter = page.locator('[data-control="railcount:unread"]');
     const menu = page.locator('.demo-menu');
@@ -1287,7 +1324,7 @@ describe('read-only web demo', () => {
       await page.goto(`${base}/`);
       const picker = page.locator('[data-control="picker"]');
       await picker.waitFor({ state: 'attached' });
-      expect(await page.locator('[data-control="sessionparent:arc-read-state"]').count()).toBe(0);
+      expect(await page.locator('[data-control="sessionparent:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').count()).toBe(0);
       if (width === 1280) {
         await page.locator('[data-control="railruns"]').click();
         await page.locator('[data-control="rail:arc-sol-read-state"]').first().click();
@@ -1296,12 +1333,14 @@ describe('read-only web demo', () => {
       pages.push(page);
     }
     for (const page of pages) {
-      const parent = page.locator('[data-control="sessionparent:arc-read-state"]');
+      const parent = page.locator('[data-control="sessionparent:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]');
       expect(await parent.count()).toBe(1);
       expect(await parent.getAttribute('aria-label')).toContain('Keep unread results visible');
       await parent.click();
       await page.waitForFunction(
-        () => document.querySelector<HTMLSelectElement>('[data-control="picker"]')?.value === 'arc-read-state',
+        () =>
+          document.querySelector<HTMLSelectElement>('[data-control="picker"]')?.value ===
+          '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
       );
       expect(await parent.count()).toBe(0);
       await page.close();
@@ -1344,21 +1383,12 @@ describe('read-only web demo', () => {
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     expect(await page.evaluate(() => document.activeElement?.matches('#list .sessionrow .session'))).toBe(true);
-    await page.locator('[data-control="sessionmenu:arc-read-state"]').click();
+    await page.locator('[data-control="sessionmenu:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
     await menu.getByRole('menuitem', { name: 'Copy Session ID' }).click();
-    await expect.poll(clipboard).toBe('arc-read-state');
-    await page.locator('[data-control="sessionmenu:arc-read-state"]').click();
-    await menu.getByRole('menuitem', { name: 'Show Session Details' }).click();
-    const details = page.locator('#sessiondetails');
-    await details.waitFor();
-    await details.getByRole('button', { name: 'Copy command' }).click();
-    const command = await details.locator('dd').nth(3).locator('.sessiondetailsvalue').textContent();
-    expect(command).toContain('arc-read-state');
-    await expect.poll(clipboard).toBe(command);
-    await details.getByRole('button', { name: 'Copy ID' }).click();
-    await expect.poll(clipboard).toBe('arc-read-state');
-    await page.keyboard.press('Escape');
-    await details.waitFor({ state: 'hidden' });
+    await expect.poll(clipboard).toBe('7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91');
+    await page.locator('[data-control="sessionmenu:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
+    await menu.getByRole('menuitem', { name: 'Copy Resume Command' }).click();
+    await expect.poll(clipboard).toMatch(/^(claude --resume|codex resume) 7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91$/);
 
     const heading = page.locator('#list .turn h3.cardheading button.head').first();
     if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
@@ -1368,7 +1398,7 @@ describe('read-only web demo', () => {
     const summary = await page.evaluate(
       () =>
         (window as unknown as { __ARC_DEMO_SAMPLES__: { payloads: Record<string, { cards: { summary?: string }[] }> } })
-          .__ARC_DEMO_SAMPLES__.payloads['arc-read-state'].cards[0].summary,
+          .__ARC_DEMO_SAMPLES__.payloads['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].cards[0].summary,
     );
     expect(summary).toContain('Finished sessions stay unread');
     await expect.poll(clipboard).toBe(summary);
@@ -1418,10 +1448,11 @@ describe('read-only web demo', () => {
       await page.goto(`${base}/`);
       await page.locator('.commitmakerlink[data-control$=":arc-luna-read-state-tests"]').click();
       await page.locator('[data-control="session:arc-luna-read-state-tests"]').waitFor();
-      await page.locator('[data-control="sessionparent:arc-read-state"]').click();
+      await page.locator('[data-control="sessionparent:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
       const picker = page.locator('[data-control="picker"]');
-      if (width === 1280) await page.locator('[data-control="rail:arc-demo-continuation"]').first().click();
-      else await picker.selectOption('arc-demo-continuation');
+      if (width === 1280)
+        await page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first().click();
+      else await picker.selectOption('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
       const next = page.locator('.cnextturnface:not(.is-off) .cnextturnprice');
       await next.click();
       await page.locator('#chippop.pinned').waitFor({ state: 'visible' });
@@ -1429,7 +1460,7 @@ describe('read-only web demo', () => {
       const loaded = requests.length;
       await page.locator('#prompt').fill('Keep this as a local draft');
       await page.locator('#prompt').press('Control+Enter');
-      expect(await picker.inputValue()).toBe('arc-demo-continuation');
+      expect(await picker.inputValue()).toBe('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
       expect(await page.locator('#demo-notice').count()).toBe(0);
       expect(requests.length).toBe(loaded);
       await page.close();
@@ -1447,8 +1478,8 @@ describe('read-only web demo', () => {
       await picker.waitFor({ state: 'attached' });
       if (width === 1280) {
         await page.locator('[data-control="railarchived"]').click();
-        await page.locator('[data-control="rail:arc-demo-dispatch"]').first().click();
-      } else await picker.selectOption('arc-demo-dispatch');
+        await page.locator('[data-control="rail:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').first().click();
+      } else await picker.selectOption('2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60');
       const heading = page.locator('#list .turn h3.cardheading button.head').first();
       if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
       const child = page.locator('#list .cardrecord [data-control$=":arc-demo-review"]');
@@ -1470,25 +1501,26 @@ describe('read-only web demo', () => {
           fullPage: true,
         });
       }
-      const parent = page.locator('[data-control="sessionparent:arc-demo-dispatch"]');
+      const parent = page.locator('[data-control="sessionparent:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]');
       expect(await parent.getAttribute('aria-label')).toContain('Review the web demo');
       await parent.click();
-      await page.locator('[data-control="session:arc-demo-dispatch"]').waitFor();
-      await page.locator('[data-control="sessionlayout:arc-demo-dispatch"]').click();
+      await page.locator('[data-control="session:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').waitFor();
+      await page.locator('[data-control="sessionlayout:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').click();
       await page.locator('[data-control="layout:cardLayout:compact"]').click();
       await page.keyboard.press('Escape');
       await page.locator('#list .turn [data-metric="dispatched"]').click();
       await page.locator('#chippop [data-control$=":arc-demo-review"]').click();
       await page.locator('[data-control="session:arc-demo-review"]').waitFor();
       await parent.click();
-      await page.locator('[data-control="session:arc-demo-dispatch"]').waitFor();
-      await page.locator('[data-control="sessionmenu:arc-demo-dispatch"]').click();
+      await page.locator('[data-control="session:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').waitFor();
+      await page.locator('[data-control="sessionmenu:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').click();
       const archiveAction = page.locator('.demo-menu').getByRole('menuitem', { name: 'Archive', exact: true });
       if (await archiveAction.count()) await archiveAction.click();
       else await page.keyboard.press('Escape');
-      if (width === 1280) await page.locator('[data-control="rail:arc-demo-continuation"]').first().click();
-      else await picker.selectOption('arc-demo-continuation');
-      await page.locator('[data-control="session:arc-demo-continuation"]').waitFor();
+      if (width === 1280)
+        await page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first().click();
+      else await picker.selectOption('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
+      await page.locator('[data-control="session:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').waitFor();
       const continuationHeading = page.locator('#list .turn h3.cardheading button.head').first();
       if ((await continuationHeading.getAttribute('aria-expanded')) === 'false') await continuationHeading.click();
       if (process.env.ARC_DEMO_SHOTS) {
@@ -1499,8 +1531,8 @@ describe('read-only web demo', () => {
       }
       expect(await parent.getAttribute('aria-label')).toContain('Review the web demo');
       await parent.click();
-      await page.locator('[data-control="session:arc-demo-dispatch"]').waitFor();
-      await page.locator('[data-control="sessionmenu:arc-demo-dispatch"]').click();
+      await page.locator('[data-control="session:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').waitFor();
+      await page.locator('[data-control="sessionmenu:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').click();
       expect(await page.locator('.demo-menu').getByRole('menuitem', { name: 'Unarchive', exact: true }).count()).toBe(
         1,
       );
@@ -1524,8 +1556,8 @@ describe('read-only web demo', () => {
     const picker = page.locator('[data-control="picker"]');
     await picker.waitFor({ state: 'attached' });
     const loaded = requests.length;
-    await page.locator('[data-control="rail:arc-demo-continuation"]').first().click();
-    await page.locator('[data-control="sessionlabels:arc-demo-continuation"]').click();
+    await page.locator('[data-control="rail:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').first().click();
+    await page.locator('[data-control="sessionlabels:c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43"]').click();
     await page.locator('#labelpop [data-control="label-find"]').fill('follow-up');
     await page.locator('#labelpop [data-control="label-create"]').click();
     await page.locator('.sessionlabels .sessionlabel[data-label="follow-up"]').waitFor();
@@ -1537,9 +1569,9 @@ describe('read-only web demo', () => {
       api.postMessage({ type: 'showReaderParent', session: 'unknown-parent' });
       api.postMessage({ type: 'showSession', session: 'unknown-parent' });
     });
-    expect(await picker.inputValue()).toBe('arc-demo-continuation');
-    await page.locator('[data-control="sessionparent:arc-demo-dispatch"]').click();
-    await page.locator('[data-control="session:arc-demo-dispatch"]').waitFor();
+    expect(await picker.inputValue()).toBe('c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43');
+    await page.locator('[data-control="sessionparent:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').click();
+    await page.locator('[data-control="session:2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60"]').waitFor();
     expect(await page.locator('.sessionlabels .sessionlabel').allTextContents()).toEqual(['demo']);
     await page.locator('[data-control="usage"]').click();
     await page.locator('[data-control="usage:read"]').click();

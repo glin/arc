@@ -409,7 +409,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   reg('arc.expandShownTurns', (arg) => setSessionTurnsOpen(panel, arg, true));
   reg('arc.collapseShownTurns', (arg) => setSessionTurnsOpen(panel, arg, false));
   reg('arc.copySessionId', (arg) => copySessionId(panel, arg));
-  reg('arc.showSessionDetails', (arg) => showSessionDetails(panel, arg));
+  reg('arc.copyResumeCommand', (arg) => copyResumeCommand(panel, arg));
   reg('arc.exportSession', (arg) => {
     const session = sessionIdFrom(arg);
     if (session) void panel.exportSession(session);
@@ -3279,12 +3279,12 @@ function copySessionId(panel: PanelProvider, arg: unknown): void {
   void panel.copySessionId(session);
 }
 
-function showSessionDetails(panel: PanelProvider, arg: unknown): void {
+function copyResumeCommand(panel: PanelProvider, arg: unknown): void {
   const session = sessionIdFrom(arg);
   if (!session) {
     return;
   }
-  panel.showSessionDetails(session);
+  void panel.copyResumeCommand(session);
 }
 
 function copyTurnSummary(panel: PanelProvider, arg: unknown): void {

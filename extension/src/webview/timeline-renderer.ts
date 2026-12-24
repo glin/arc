@@ -1,8 +1,6 @@
 import { h, render } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { resumeCommand } from '../domain/resume.ts';
 import { ARCHIVE_GLYPH, PIN_GLYPH, sessionCount } from '../view/rail.ts';
-import type { SessionDetailsRow } from './sessiondetails.ts';
 import type { CommentRenderer } from './comments.ts';
 import {
   cardHasBody,
@@ -94,7 +92,6 @@ interface TimelineRendererOptions {
   filterByLabel(name: string): void;
   toggleLabelEditor(sessionId: string, button: HTMLButtonElement): void;
   toggleLayoutDialog(gear: HTMLElement): void;
-  syncDetails(rows: readonly SessionDetailsRow[]): void;
   footersDrawn?(nodes: readonly Node[]): void;
   setRoving(node: HTMLElement | null, controls?: HTMLElement[]): void;
   allControls(): HTMLElement[];
@@ -438,18 +435,6 @@ function SessionLabels({ session, options }: { session: SessionView; options: Ti
     },
     inlineText([...labels, edit]),
   );
-}
-
-function detailsRow(session: SessionView, readOnly = false): SessionDetailsRow {
-  const row = session.row;
-  return {
-    id: session.id,
-    label: row?.label || session.title,
-    fullLabel: row?.fullLabel || row?.label || session.title,
-    agent: row?.agent || session.cards[0]?.agent || '',
-    // Build a resume command for each persisted row, so Session details works for any session list card.
-    resumeCommand: row?.persisted && !readOnly ? resumeCommand(row.agentKey || '', session.id) : null,
-  };
 }
 
 function SessionLower({ session, options }: { session: SessionView; options: TimelineRendererOptions }) {
@@ -1181,21 +1166,6 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     const sessions = sessionsOf(shown, sessionStats, options);
     render(h(Timeline, { sessions, options, hosts, redraws, prints, pins, headings, toggles }), tree);
     options.onDraw?.();
-    options.syncDetails(
-      shown.sessions.map((row) =>
-        detailsRow(
-          {
-            id: row.id,
-            title: row.label || 'Session',
-            cards: shown.cards.filter((card) => card.sessionId === row.id),
-            row,
-            stats: sessionStats[row.id] || [],
-            labels: options.labels(row.id),
-          },
-          options.cardOptions.readOnly,
-        ),
-      ),
-    );
     renderedCards.clear();
     for (const [key, card] of nextCards) {
       renderedCards.set(key, card);
@@ -1381,7 +1351,6 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
         renderedShowing = next;
       }
       render(null, tree);
-      options.syncDetails([]);
       tree.hidden = true;
       footer.replaceChildren(...footers);
       options.footersDrawn?.(footers);

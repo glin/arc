@@ -93,7 +93,7 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   armSelectedText: false,
   selectedTextHandoff: false,
   armLinkMenu: false,
-  armSessionDetails: false,
+  armSessionMenu: false,
   armComposer: false,
 };
 

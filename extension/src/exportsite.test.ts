@@ -1676,24 +1676,28 @@ test('export cost details retain missing main and unresolved child coverage besi
 test('demo HTML downloads retain recorded files and incomplete delegated cost', async () => {
   const directory = tempDir('arc-demo-export-content-');
   await writeDemoExports(directory);
-  for (const root of ['arc-read-state', 'delegated-cost', 'arc-demo-dispatch']) {
+  for (const root of [
+    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
+    '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12',
+    '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60',
+  ]) {
     const html = await fs.readFile(path.join(directory, `export-${root}.html`), 'utf8');
     await fs.writeFile(path.join(directory, 'index.html'), html);
     const { manifest, data } = exportedSiteData(directory);
     assert.equal(JSON.stringify([...data.values()]).includes('C:/sample/arc'), false);
-    if (root === 'arc-demo-dispatch') {
+    if (root === '2b8e6d14-5a7c-4f39-8c02-9e1d4a7b3f60') {
       const numbers = manifest.sessions.find((session) => session.key === root)!.numbers;
-      assert.ok(numbers.parts.every((part) => part.scope !== 'arc-demo-continuation'));
+      assert.ok(numbers.parts.every((part) => part.scope !== 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43'));
       continue;
     }
     const expected =
-      root === 'arc-read-state'
+      root === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'
         ? ([
             ['arc-sol-read-state', 'extension/src/webview/read-state.ts', 38, 12],
             ['arc-sol-read-state', 'extension/src/webview/session-state.ts', 21, 7],
             ['arc-luna-read-state-tests', 'extension/src/webview/read-state.test.ts', 44, 6],
           ] as const)
-        : ([['delegated-cost', 'extension/src/turncard.ts', 28, 6]] as const);
+        : ([['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12', 'extension/src/turncard.ts', 28, 6]] as const);
     for (const [session, file, added, removed] of expected) {
       const page = manifest.sessions.find((item) => item.key === session)!.pages[0];
       const { card } = data.get(page.cards![0].id) as { card: CardView };
@@ -1703,7 +1707,7 @@ test('demo HTML downloads retain recorded files and incomplete delegated cost', 
       assert.equal(recorded.removed, removed);
     }
     assert.ok(manifest.omissions.every((omission) => omission.reason !== 'external-path'));
-    if (root === 'arc-read-state') {
+    if (root === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') {
       const numbers = manifest.sessions.find((session) => session.key === root)!.numbers;
       assert.ok(
         Math.abs(numbers.combined.dollars! - sessionCostProjection(demoSessionCostParts(root)).total.dollars!) < 1e-10,
@@ -1729,10 +1733,10 @@ test('demo downloads retain production cost categories and compaction overhead',
   const directory = tempDir('arc-demo-export-cost-');
   await writeDemoExports(directory);
   for (const root of [
-    'arc-read-state',
-    'delegated-cost',
+    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91',
+    '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12',
     'arc-demo-review',
-    'arc-demo-continuation',
+    'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43',
     'arc-sol-read-state',
   ]) {
     await fs.copyFile(path.join(directory, `export-${root}.html`), path.join(directory, 'index.html'));
@@ -1785,7 +1789,7 @@ test('demo downloads retain production cost categories and compaction overhead',
       ).total;
       assert.equal(priced.dollars, expected.dollars, child.key);
     }
-    if (root === 'delegated-cost') {
+    if (root === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') {
       assert.deepEqual(session.numbers.coverage, { usage: 'complete', cost: 'complete' });
       assert.doesNotMatch(cost.detail, /usage is incomplete|cost unavailable/);
       // A saved session carries no cache-expiry facts, so its cost detail has no expiry lead.
@@ -1795,7 +1799,7 @@ test('demo downloads retain production cost categories and compaction overhead',
       );
     }
     if (root === 'arc-sol-read-state') assert.ok(cost.partial);
-    if (root !== 'arc-demo-continuation') continue;
+    if (root !== 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43') continue;
     assert.equal(session.compactionCount, 1);
     const estimates = session.numbers.parts.filter((part) => part.estimated);
     assert.equal(estimates.length, 1);

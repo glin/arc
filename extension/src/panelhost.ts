@@ -762,6 +762,7 @@ import {
   SAVED_SPEND_SOURCES_FILE,
 } from './derivedcache';
 import { drawnSessionCards } from './sessiondetails';
+import { resumeCommand } from './domain/resume';
 import {
   SessionHistory,
   HistoryPageOutcome,
@@ -1967,7 +1968,7 @@ export class PanelProvider implements vscode.Disposable {
   private readonly compressedSkipsNamed = new Set<string>();
   private compressedDecoderNamed = false;
   // The newest session menu's host. Native commands carry no webview identity.
-  private detailsMenuArm: { host: PanelHost; session: string; browserSession: string; at: number } | null = null;
+  private sessionMenuArm: { host: PanelHost; session: string; browserSession: string; at: number } | null = null;
   private linkMenuArm: { host: PanelHost; token: string; destination: LinkDestination; at: number } | null = null;
   private composerMenuArm: { host: PanelHost; at: number } | null = null;
   // Native selected-text commands carry no host identity. The armed host supplies the selected text.
@@ -6609,8 +6610,8 @@ export class PanelProvider implements vscode.Disposable {
           }
         }
         this.releaseQueuedEditOffer(host);
-        if (this.detailsMenuArm?.host === host) {
-          this.detailsMenuArm = null;
+        if (this.sessionMenuArm?.host === host) {
+          this.sessionMenuArm = null;
         }
         if (this.linkMenuArm?.host === host) this.linkMenuArm = null;
         if (this.composerMenuArm?.host === host) {
@@ -8713,8 +8714,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // Open a labelled draft in the host that armed the native session menu.
   public newSessionWithLabels(session: string): void {
-    const arm = this.detailsMenuArm;
-    this.detailsMenuArm = null;
+    const arm = this.sessionMenuArm;
+    this.sessionMenuArm = null;
     session = this.panelSession(session, arm?.host);
     if (!arm || arm.session !== session || Date.now() - arm.at > 30_000 || !this.hosts.includes(arm.host)) {
       return;
@@ -8922,8 +8923,8 @@ export class PanelProvider implements vscode.Disposable {
     this.remoteControlDrafts.delete(provisional);
     if (this.remoteControl.has(provisional)) this.moveRemoteControl(provisional, actual);
     this.onDraftAdopted?.(provisional, actual);
-    if (this.detailsMenuArm?.session === provisional) {
-      this.detailsMenuArm = { ...this.detailsMenuArm, session: actual };
+    if (this.sessionMenuArm?.session === provisional) {
+      this.sessionMenuArm = { ...this.sessionMenuArm, session: actual };
     }
     if (this.selectedTextMenuArm?.session === provisional) {
       this.selectedTextMenuArm = { ...this.selectedTextMenuArm, session: actual };
@@ -13461,8 +13462,8 @@ export class PanelProvider implements vscode.Disposable {
   // Open or close every shown turn only in the panel that opened the native menu. Open turns are that panel's own view, and opening one marks it read.
   public setSessionTurnsOpen(session: string, open: boolean): void {
     session = this.panelSession(session);
-    const arm = this.detailsMenuArm;
-    this.detailsMenuArm = null;
+    const arm = this.sessionMenuArm;
+    this.sessionMenuArm = null;
     if (!arm || arm.session !== session || Date.now() - arm.at > 30_000 || !this.hosts.includes(arm.host)) {
       return;
     }
@@ -13559,16 +13560,6 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     void this.sendToHost(arm.host, { type: 'setComposerHidden', hidden });
-  }
-
-  public showSessionDetails(session: string): void {
-    session = this.panelSession(session);
-    const arm = this.detailsMenuArm;
-    this.detailsMenuArm = null;
-    if (!arm || arm.session !== session || Date.now() - arm.at > 30_000 || !this.hosts.includes(arm.host)) {
-      return;
-    }
-    void this.sendToHost(arm.host, { type: 'showSessionDetails', session: arm.browserSession });
   }
 
   public exportSession(session: string): Promise<void> {
@@ -13668,6 +13659,18 @@ export class PanelProvider implements vscode.Disposable {
 
   public async copySessionId(session: string): Promise<void> {
     await this.copyText(session);
+  }
+
+  // Copy the terminal command that resumes a saved session, under its durable ID.
+  public async copyResumeCommand(session: string): Promise<void> {
+    const id = this.panelSession(session);
+    const row = this.sessionRows.find((row) => row.id === id);
+    const command = row?.persisted ? resumeCommand(row.agentKey, id) : null;
+    if (!command) {
+      void vscode.window.showInformationMessage('Arc: this session has no resume command.');
+      return;
+    }
+    await this.copyText(command);
   }
 
   private async copyText(text: string): Promise<void> {
@@ -24733,8 +24736,8 @@ export class PanelProvider implements vscode.Disposable {
         armLinkMenu: (msg) => {
           this.linkMenuArm = { host, token: msg.token, destination: msg.destination, at: Date.now() };
         },
-        armSessionDetails: (msg) => {
-          this.detailsMenuArm = {
+        armSessionMenu: (msg) => {
+          this.sessionMenuArm = {
             host,
             session: msg.session,
             browserSession: browserSession ?? msg.session,

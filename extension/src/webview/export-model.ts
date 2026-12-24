@@ -67,7 +67,7 @@ export const EXPORT_HOST_POLICY = {
   armSelectedText: 'blocked',
   selectedTextHandoff: 'blocked',
   armLinkMenu: 'blocked',
-  armSessionDetails: 'blocked',
+  armSessionMenu: 'blocked',
   armComposer: 'blocked',
   showReaderParent: 'local',
   showSession: 'local',

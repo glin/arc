@@ -28,7 +28,7 @@ export const DEMO_MENU_COMMANDS: ReadonlySet<string> = new Set([
   'arc.labelSession',
   'arc.newSessionWithLabels',
   'arc.copySessionId',
-  'arc.showSessionDetails',
+  'arc.copyResumeCommand',
   'arc.exportSession',
   'arc.markTurnRead',
   'arc.markTurnUnread',

@@ -892,7 +892,6 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.running .glyph { color: var(--busy) }',
   '.session { color: var(--vscode-foreground) }',
   '.session:hover { color: var(--vscode-textLink-foreground) }',
-  '.sessiondetails dt { color: var(--idle) }',
   '.sessionstats .warn { color: var(--warn) }',
   '.sessionworktreedestination { color: var(--idle) }',
   '.sessionworktreelink { color: var(--vscode-textLink-foreground) }',

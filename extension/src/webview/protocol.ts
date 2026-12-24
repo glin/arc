@@ -319,7 +319,6 @@ export type HostToPanel =
   | { type: 'labelEditor'; session: string; heading: string; rows: LabelEditorRow[] }
   | { type: 'labelsChanged'; session: string }
   | { type: 'openLabelEditor'; session: string }
-  | { type: 'showSessionDetails'; session: string }
   | { type: 'openViewEditor'; view: string; mode: 'rename' | 'delete' }
   | { type: 'openSessionRename'; session: string; title: string }
   // `request` is the id the panel sent with the rename it answers.
@@ -384,7 +383,6 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   labelEditor: true,
   labelsChanged: true,
   openLabelEditor: true,
-  showSessionDetails: true,
   openViewEditor: true,
   openSessionRename: true,
   sessionRenameResult: true,
@@ -491,7 +489,7 @@ export type PanelToHost =
   | { type: 'armSelectedText'; session: string; key: string }
   | { type: 'selectedTextHandoff'; session: string; key: string; text: string; copyLabels: boolean }
   | { type: 'armLinkMenu'; token: string; destination: LinkDestination }
-  | { type: 'armSessionDetails'; session: string }
+  | { type: 'armSessionMenu'; session: string }
   | { type: 'armComposer' }
   | { type: 'showReaderParent'; session: string }
   | { type: 'showSession'; session: string; parent?: true; responseLink?: true }
@@ -853,8 +851,6 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return isString(m.session) ? { type: 'labelsChanged', session: m.session } : null;
     case 'openLabelEditor':
       return isString(m.session) ? { type: 'openLabelEditor', session: m.session } : null;
-    case 'showSessionDetails':
-      return isString(m.session) && m.session.length > 0 ? { type: 'showSessionDetails', session: m.session } : null;
     case 'openViewEditor':
       return isString(m.view) && (m.mode === 'rename' || m.mode === 'delete')
         ? { type: 'openViewEditor', view: m.view, mode: m.mode }
@@ -1475,8 +1471,8 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         ? { type: 'armLinkMenu', token: m.token, destination }
         : null;
     }
-    case 'armSessionDetails':
-      return isString(m.session) && m.session.length > 0 ? { type: 'armSessionDetails', session: m.session } : null;
+    case 'armSessionMenu':
+      return isString(m.session) && m.session.length > 0 ? { type: 'armSessionMenu', session: m.session } : null;
     case 'armComposer':
       return { type: 'armComposer' };
     case 'showReaderParent':
@@ -1643,8 +1639,6 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.labelsChanged(message);
     case 'openLabelEditor':
       return handlers.openLabelEditor(message);
-    case 'showSessionDetails':
-      return handlers.showSessionDetails(message);
     case 'openViewEditor':
       return handlers.openViewEditor(message);
     case 'openSessionRename':
@@ -1816,8 +1810,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.selectedTextHandoff(message);
     case 'armLinkMenu':
       return handlers.armLinkMenu(message);
-    case 'armSessionDetails':
-      return handlers.armSessionDetails(message);
+    case 'armSessionMenu':
+      return handlers.armSessionMenu(message);
     case 'armComposer':
       return handlers.armComposer(message);
     case 'showReaderParent':

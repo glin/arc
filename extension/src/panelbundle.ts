@@ -58,7 +58,7 @@ export function exportBrowserAssets(): { script: string; stylesheet: string; inp
   const manifestPath = path.join(__dirname, '..', 'package.json');
   const menu = manifestMenu(
     JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
-    new Set(['arc.copySessionId', 'arc.showSessionDetails', 'arc.copyTurnSummary']),
+    new Set(['arc.copySessionId', 'arc.copyTurnSummary']),
   );
   return {
     script: `window.__arcExportMenu=${JSON.stringify(menu)};` + host.text + fillPanelText(browser.text, panelValues()),
