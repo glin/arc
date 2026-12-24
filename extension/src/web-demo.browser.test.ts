@@ -1138,6 +1138,8 @@ describe('read-only web demo', () => {
     page.setDefaultTimeout(5_000);
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.goto(`${base}/`);
+    await page.locator('[data-control="rail:arc-cache-run"]').first().hover();
+    await page.locator('.hintcard').filter({ hasText: 'Inspect low cache reuse' }).waitFor();
     await page.locator('[data-control="railfilters"]').click();
     await page.locator('[data-control="raillens:running"]').click();
     expect(await page.locator('[data-control="rail:arc-cache-run"]').count()).toBeGreaterThan(0);
@@ -1187,6 +1189,11 @@ describe('read-only web demo', () => {
     );
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.locator('[data-control="rail:arc-cache-run"]').first().waitFor();
+    // The wide heading draws Unarchive where the pin stands.
+    await page.locator('[data-control="rail:arc-cache-run"]').first().click();
+    await page.locator('[data-control="railhide:arc-cache-run"]').first().click();
+    await page.locator('[data-control="sessionunarchive:arc-cache-run"]').click();
+    await page.locator('[data-control="sessionpin:arc-cache-run"]').waitFor({ state: 'hidden' });
   });
 
   it('edits labels in the page from the session heading and a rail row', async (t) => {
