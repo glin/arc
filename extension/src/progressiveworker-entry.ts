@@ -162,6 +162,8 @@ import {
   recordCompressedNames,
 } from './compressedstore';
 import { CompressedBackfill, DiscoveryQueue } from './compressedbackfill';
+import { CompressedProofs } from './compressedproofs';
+import { arcHome } from './store';
 import { heldSessionScope } from './sessionscope';
 import { folderKeys, relatesToScope, repositoryScopeKeys } from './repositorykey';
 import {
@@ -1167,7 +1169,7 @@ function postToHost(message: object): void {
   parentPort?.postMessage({ ...message, postedAt: performance.timeOrigin + performance.now() });
 }
 
-// The host counts every decoder before the worker creates it.
+// The host counts every announced decoder before the worker creates it. The decoder of a launch proof is not announced.
 let compressedDecodeIds = 0;
 const compressedDecodeAcks = new Map<number, () => void>();
 if (parentPort)
@@ -1301,6 +1303,17 @@ function backfillBusy(): boolean {
   return discovery.busy || readerWaits();
 }
 
+// The proof phase copies the launch IDs of the kept stops and reads two files of each launch. It keeps no reference to a
+// scan, changes no state of a scan or a reply, and runs only while every backfill of the worker is idle.
+const compressedProofs = new CompressedProofs({
+  home: arcHome,
+  idle: () =>
+    !backfillBusy() &&
+    compressedBackfills.size > 0 &&
+    [...compressedBackfills.values()].every((backfill) => backfill.idle),
+  post: (counts) => postToHost({ compressedProofs: counts }),
+});
+
 function startCompressedBackfill(
   stores: import('./compressedstore').CompressedStorePaths,
   start: NonNullable<Extract<ProgressiveRequest, { kind: 'compressed-load' }>['backfill']>,
@@ -1342,6 +1355,7 @@ function noteCompressedNames(
     heldCompressedNames.set(stores.facts, list);
     return 'held';
   }
+  compressedProofs.abort();
   backfill.setNames(list);
   // The record holds the worker for up to one slice, so it starts after the reply.
   setImmediate(() => {
@@ -3706,6 +3720,8 @@ async function handleMessage(message: {
           id: message.id,
           result: { generation: message.generation, revision: null, value, workerMemory: workerMemory() },
         });
+        if (value.kind === 'claude-children' && value.complete && keptReceiptScan)
+          compressedProofs.noteReply(keptReceiptScan.stops);
       }
       return;
     }
@@ -3915,6 +3931,7 @@ parentPort?.on(
       for (const backfill of compressedBackfills.values()) backfill.dispose();
       compressedBackfills.clear();
       heldCompressedNames.clear();
+      compressedProofs.dispose();
       postToHost({ storesReleased: true });
       return;
     }
@@ -3932,6 +3949,8 @@ parentPort?.on(
       void handleMessage({ ...message });
       return;
     }
+    // The mark stops a proof run before the request waits or runs.
+    if (['claude-children', 'window', 'page'].includes(message.request.kind)) compressedProofs.abort();
     if (message.request.kind === 'claude-children') {
       if (discovery.busy) discoveryYield = true;
       discovery.submit(message);

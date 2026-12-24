@@ -10,6 +10,7 @@ import {
   CAUSE_COUNTER_PREFIXES,
   COMPRESSED_FACTS_BYTES,
   COMPRESSED_LOAD_MEASURES,
+  COMPRESSED_PROOF_PREFIX,
   DERIVED_CACHE_WRITE_MEASURES,
   DISCOVERY_CAUSE_MEASURES,
   PROCESS_START_COUNTER_PREFIXES,
@@ -163,6 +164,7 @@ export const REPORT_ONLY_PREFIXES = [
   'openingsRead:',
   ...CAUSE_COUNTER_PREFIXES,
   'compressedMerge',
+  COMPRESSED_PROOF_PREFIX,
   ...PROCESS_START_COUNTER_PREFIXES,
   'processStartMaxMs:',
   STARTUP_HEAP_PREFIX,
@@ -187,6 +189,8 @@ function kindOf(name: string): Kind {
     SNAPSHOT_WORK_PREFIXES.some((prefix) => snapshotName.startsWith(prefix))
   )
     return snapshotName.endsWith('Ms') ? 'time' : 'count';
+  if (name.startsWith(COMPRESSED_PROOF_PREFIX))
+    return name.endsWith('Ms') ? 'time' : name.endsWith('Bytes') ? 'bytes' : 'count';
   return COUNTS.has(name) ||
     name.startsWith('refreshCount:') ||
     name.startsWith('openingsRead:') ||

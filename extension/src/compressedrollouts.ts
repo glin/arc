@@ -48,8 +48,8 @@ export function createZstdDecoder(windowLog?: number): Transform | null {
 
 let compressedDecodeAnnounce: (() => Promise<void>) | null = null;
 
-// Set the announcement of each decoder. The worker posts each one to the host and waits for the acknowledgement, so a
-// decoder never starts uncounted.
+// Set the announcement of each decoder except the decoder of a launch proof. The worker posts each announcement to the
+// host and waits for the acknowledgement, so an announced decoder never starts uncounted.
 export function announceCompressedDecodes(announce: (() => Promise<void>) | null): void {
   compressedDecodeAnnounce = announce;
 }
@@ -115,8 +115,10 @@ export function zstdFrames() {
       }
     }
   };
+  const boundary = () => state === 'magic' && !held.length && !skip;
   return {
-    push(chunk: Buffer) {
+    // `onEnd` hears the offset in the chunk after each frame that ends in it, a skippable frame included.
+    push(chunk: Buffer, onEnd?: (offset: number) => void) {
       for (let at = 0; at < chunk.length;) {
         if (state === 'invalid') return;
         if (skip) {
@@ -127,6 +129,7 @@ export function zstdFrames() {
           if (!skip) {
             if (ending) end = offset;
             ending = false;
+            if (boundary()) onEnd?.(at);
           }
           continue;
         }
@@ -140,10 +143,11 @@ export function zstdFrames() {
           const ended = frames;
           take(head);
           if (frames !== ended && !ending) end = offset;
+          if (boundary()) onEnd?.(at);
         }
       }
     },
-    complete: () => state === 'magic' && !held.length && !skip && frames > 0,
+    complete: () => boundary() && frames > 0,
     // The frames that ended so far.
     count: () => frames - (ending ? 1 : 0),
     end: () => end,
@@ -207,8 +211,8 @@ export const COMPRESSED_BODY_BYTES = 512 * 1024 * 1024;
 export const COMPRESSED_REDUCE_ABOVE = 1024 * 1024;
 // A record that stays above this many bytes after reduction is skipped.
 export const COMPRESSED_RECORD_BYTES = 16 * 1024 * 1024;
-// The decoder window of an open is at most 8 MiB.
-const DECODER_WINDOW_LOG = 23;
+// The decoder window of an open and of a launch proof is at most 8 MiB.
+export const DECODER_WINDOW_LOG = 23;
 // The bytes at the start of a skipped record that name its type.
 const RECORD_TYPE_BYTES = 512;
 

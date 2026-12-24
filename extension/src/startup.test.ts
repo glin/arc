@@ -4682,11 +4682,17 @@ test('the settled readings read the rows of the session list and the newest work
   assert.deepEqual(reader(), { sessions: 3, worker: memory }, 'the registered reader reads other values');
 });
 
-test('the compressed fact bytes, the entry gauge and the startup heap appear in each sample as report-only rows', () => {
+test('the compressed fact bytes, the launch proof counters and the startup heap appear in each sample as report-only rows', () => {
   const measures = soakMeasures({
     counters: {
-      work: { compressedFactsFullBytes: 4096, compressedFactsPostedBytes: 1024 },
-      gauges: { compressedFactsEntries: 9 },
+      work: {
+        compressedFactsFullBytes: 4096,
+        compressedFactsPostedBytes: 1024,
+        'compressedProofWritten:refuted:digest': 3,
+        compressedProofInputBytes: 2048,
+        compressedProofMs: 70,
+      },
+      gauges: { compressedFactsEntries: 9, 'compressedProofCurrent:proved': 2139 },
       startup: { heapMiB: { completeRender: 812.5, compressedLoaded: 640 } },
     },
   });
@@ -4694,6 +4700,10 @@ test('the compressed fact bytes, the entry gauge and the startup heap appear in 
     compressedFactsFullBytes: ['bytes', 4096],
     compressedFactsPostedBytes: ['bytes', 1024],
     compressedFactsEntries: ['count', 9],
+    'compressedProofWritten:refuted:digest': ['count', 3],
+    compressedProofInputBytes: ['bytes', 2048],
+    compressedProofMs: ['time', 70],
+    'compressedProofCurrent:proved': ['count', 2139],
     'startupHeapMiB:completeRender': ['count', 812.5],
     'startupHeapMiB:compressedLoaded': ['count', 640],
   };

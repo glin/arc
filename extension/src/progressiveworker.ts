@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { CODEX_META_VERSION, CODEX_OPENINGS_LOCK_STALE_MS } from './codexopenings';
 import { brotliDecompressSync } from 'node:zlib';
 import { CODEX_TITLE_BYTES, type CodexSessionMeta, type CodexSubagentFile } from './codex';
+import type { CompressedProofCounts } from './compressedproofs';
 import type { ClaudeChildReferenceCacheEntry, DerivedTitleEntry } from './derivedcache';
 import { HEAD_KEY_BYTES, SESSION_HEAD_BYTES, type MetadataCoverage } from './transcript';
 import { heldClaudeRepeatedMap } from './clauderepeated';
@@ -949,6 +950,8 @@ export class ProgressiveWorker {
     private readonly hostStep: <T>(name: string, run: () => T) => T = (_name, run) => run(),
     // Hears the wait of each worker message and each worker start.
     private readonly timing?: WorkerTiming,
+    // Hears each message of the proof counters. A message of a stopped worker holds no gauge.
+    private readonly onCompressedProofs?: (counts: CompressedProofCounts) => void,
   ) {}
 
   snapshot(): {
@@ -1288,6 +1291,7 @@ export class ProgressiveWorker {
           compressedDecode?: number;
           compressedStoreWrite?: number;
           compressedFacts?: CompressedFactsBatch;
+          compressedProofs?: CompressedProofCounts;
           postedAt?: number;
         }) => {
           if (message.cancelled !== undefined) {
@@ -1317,7 +1321,9 @@ export class ProgressiveWorker {
                   ? 'dispatchSpend'
                   : message.repeatedCoverage !== undefined
                     ? 'repeatedCoverage'
-                    : (this.pending.get(message.id)?.kind ?? 'unknown');
+                    : message.compressedProofs
+                      ? 'compressedProofs'
+                      : (this.pending.get(message.id)?.kind ?? 'unknown');
           // A message of a stopped worker records no wait.
           if (typeof message.postedAt === 'number' && this.worker === worker)
             this.timing?.workerWait(
@@ -1329,6 +1335,11 @@ export class ProgressiveWorker {
           this.hostStep(`workerMessage:${kind}`, () => {
             if (message.compressedFacts) {
               if (this.worker === worker) this.onCompressedFacts?.(message.compressedFacts);
+              return;
+            }
+            if (message.compressedProofs) {
+              const { work, gauges } = message.compressedProofs;
+              this.onCompressedProofs?.({ work, gauges: this.worker === worker ? gauges : {} });
               return;
             }
             if (message.compressedStoreWrite !== undefined) {

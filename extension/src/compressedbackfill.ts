@@ -385,6 +385,7 @@ export class CompressedBackfill {
   private openingsLoaded = false;
   private running = false;
   private dirty = false;
+  private planned = false;
   private disposed = false;
   private inFolders: (cwd: string) => boolean;
   private rootsKey: string;
@@ -508,6 +509,14 @@ export class CompressedBackfill {
     return !!held && !this.outbox.has(entry.file) && compressedEntrySame(held, entry);
   }
 
+  // True after one plan finished, while no plan, job, batch or timed retry runs or waits.
+  get idle(): boolean {
+    if (!this.planned || this.disposed || this.running || this.dirty || this.queue.length) return false;
+    if (this.outbox.size || this.cancelFlush || this.cancelReplan) return false;
+    for (const retry of this.retries.values()) if (Number.isFinite(retry.at)) return false;
+    return true;
+  }
+
   // The number of batches posted so far. A load reads it before its poll.
   get flushes(): number {
     return this.flushCount;
@@ -593,6 +602,7 @@ export class CompressedBackfill {
           if (this.disposed) return;
           try {
             await this.plan();
+            this.planned = true;
           } catch {
             this.replanLater();
             break;

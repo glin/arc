@@ -1928,6 +1928,10 @@ export class PanelProvider implements vscode.Disposable {
       workerKept: (cause, kind) => this.performanceCounters?.recordWork(`workerKept:${cause}:${kind}`),
       firstScanOpen: () => this.dispatchDiscoveryPending && !this.claudeChildrenDiscovered,
     },
+    ({ work, gauges }) => {
+      for (const [name, count] of Object.entries(work)) this.performanceCounters?.recordWork(name, count);
+      for (const [name, value] of Object.entries(gauges)) this.performanceCounters?.recordGauge?.(name, value);
+    },
   );
   private readonly commitRepositoryReservations = new CommitRepositoryReservations();
   private readonly commitRepositoryReplies = new Map<

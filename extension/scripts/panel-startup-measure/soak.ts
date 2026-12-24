@@ -345,6 +345,10 @@ export const PROJECT_SPEND_COUNTERS = [
   'projectSpendIndexChanged',
 ] as const;
 
+// The work counters of the launch proofs of compressed children. Each one appears only when the snapshot holds it. The
+// gauges with this prefix pass through with every other gauge.
+export const COMPRESSED_PROOF_PREFIX = 'compressedProof';
+
 // The bytes of the compressed facts as the worker holds them and as it posts them. Each one appears only when the snapshot
 // holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
 export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
@@ -471,6 +475,7 @@ export function soakMeasures(snapshot: {
         ...STORE_READ_PREFIXES,
         ...WORKER_COUNT_PREFIXES,
         ...SNAPSHOT_WORK_PREFIXES,
+        COMPRESSED_PROOF_PREFIX,
       ].some((prefix) => name.startsWith(prefix))
     )
       out[name] = value;

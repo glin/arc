@@ -8190,7 +8190,10 @@ test('a message of a stopped worker records no wait', async () => {
       workerWait: (kind, postedAt, arrivedAt, bytes) => counters.recordWorkerWait(kind, postedAt, arrivedAt, bytes),
       workerStarted: () => counters.recordWork('workerStarts'),
     },
+    (counts) => proofs.push(counts),
   );
+  const proofs: object[] = [];
+  const compressedProofs = { work: { compressedProofAborts: 1 }, gauges: { compressedProofPending: 2 } };
   try {
     const stores = { root: 'unused' } as unknown as import('./compressedstore').CompressedStorePaths;
     const reply = await within(
@@ -8199,8 +8202,12 @@ test('a message of a stopped worker records no wait', async () => {
     );
     assert.equal(reply?.value.kind, 'stale');
     const thread = (worker as unknown as { worker: import('node:worker_threads').Worker }).worker;
+    thread.emit('message', { compressedProofs });
     worker.stop();
     // The listeners run in this turn, before the release timer of the stop can end the thread.
+    thread.emit('message', { compressedProofs, postedAt: performance.timeOrigin + performance.now() });
+    assert.deepEqual(proofs, [compressedProofs, { ...compressedProofs, gauges: {} }]);
+    assert.equal(steps.filter((step) => step === 'workerMessage:compressedProofs').length, 2);
     thread.emit('message', { storesReleased: true, postedAt: performance.timeOrigin + performance.now() });
     assert.ok(steps.includes('workerMessage:unknown'), 'the old worker listener never took the release reply');
     assert.deepEqual(
@@ -21496,9 +21503,11 @@ test('an unreadable entry that the store does not answer stays due for a later p
   const { backfill, batches, advance, scheduled } = harness;
   seedBody(harness, 'a.jsonl.zst');
   try {
+    assert.equal(backfill.idle, false, 'a backfill without a plan reads as idle');
     backfill.setNames(['a.jsonl.zst']);
     for (const delay of [10_000, 60_000, 600_000]) {
       await vi.waitFor(() => assert.equal(scheduled.length, 1, 'no retry timer'));
+      assert.equal(backfill.idle, false, 'a backfill with a retry timer reads as idle');
       advance(delay);
     }
     await vi.waitFor(() => assert.equal(storeReads, 1, 'the last retry read no store'));
@@ -21511,6 +21520,8 @@ test('an unreadable entry that the store does not answer stays due for a later p
       assert.equal(batches.flatMap((batch) => batch.entries)[0]?.unreadable, true, 'no unreadable entry');
     });
     assert.equal(decodes, 5, 'the later plan did not read the name once more');
+    // The saved unreadable mark keeps a retry entry without a timer.
+    await vi.waitFor(() => assert.equal(backfill.idle, true, 'a finished backfill is not idle'));
   } finally {
     backfill.dispose();
   }
@@ -21902,6 +21913,251 @@ test.skipIf(!zstdCompress)(
       assert.deepEqual(new Set(known), new Set([1]), 'the source count holds a row the request did not send');
     } finally {
       worker.stop();
+    }
+  },
+);
+
+// A Claude requester with one standalone launch, whose Codex child was compressed after the launch. The worker runs with
+// `prelude`, which appends a line to a log for each file call of the proof phase, each request that arrives and each post.
+// A call holds after its answer while the hold file names it. The timers of the phase fire in the next turn, so a round
+// trip through the worker proves that a waiting phase had its chance to start.
+function compressedProofFixture() {
+  const root = tempDir('worker-compressed-proof-');
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  fs.mkdirSync(fx.receipts.root, { recursive: true });
+  const { launchId } = fx.launch();
+  const twin = `${fx.child.file}.zst`;
+  fs.writeFileSync(twin, zstdCompress!(fs.readFileSync(fx.child.file)));
+  fs.unlinkSync(fx.child.file);
+  const stores = { facts: path.join(root, 'facts'), openings: path.join(root, 'openings') };
+  const [log, hold] = [path.join(root, 'log'), path.join(root, 'hold')];
+  fs.writeFileSync(log, '');
+  const prelude = `process.env.ARC_HOME=${JSON.stringify(fx.home)};{
+    const fs=require('node:fs'),port=require('node:worker_threads').parentPort,later=setTimeout;
+    const log=(line)=>fs.appendFileSync(${JSON.stringify(log)},line+'\\n');
+    const held=()=>{try{return fs.readFileSync(${JSON.stringify(hold)},'utf8')}catch{return ''}};
+    const call=async(name,file,run)=>{
+      const step=name+' '+(/\\.zst$/.test(file)?'zst':/\\.tmp$/.test(file)?'tmp':/(startup|accepted)\\.json$/.exec(file)?.[0]??'record');
+      log('proof '+step);const answer=run();await answer.catch(()=>{});
+      if(held()===step){log('held '+step);while(held()===step)await new Promise((done)=>later(done,1))}
+      return answer};
+    const proof=(file)=>/[\\\\/]dispatch[\\\\/]|dispatch-compressed-proofs-v1[\\\\/]/.test(file);
+    let proving=false;
+    for(const name of ['lstat','open','writeFile','rename','unlink']){const real=fs.promises[name].bind(fs.promises);
+      fs.promises[name]=(file,...rest)=>{
+        if(proof(file))proving=true;
+        if(!proving||!(proof(file)||String(file).endsWith('.zst')))return real(file,...rest);
+        return call(name,String(file),async()=>{const answer=await real(file,...rest);
+          if(name==='open'&&String(file).endsWith('.zst')){const read=answer.read.bind(answer);answer.read=(...range)=>call('read',file,()=>read(...range))}
+          return answer})}}
+    const post=port.postMessage.bind(port);
+    port.postMessage=(message)=>{const value=message.result?.value;
+      log('post '+(value?value.kind+(value.complete?' complete':''):Object.keys(message)[0]));post(message)};
+    port.on('message',(message)=>log('got '+(message.request?.kind??Object.keys(message)[0])));
+    globalThis.setTimeout=(run,wait,...rest)=>later(run,wait===10||wait===500?0:wait,...rest);
+  }`;
+  const request = { kind: 'claude-children' as const, parents: [fx.parent, fx.grandchild], repositoryRoots: [root] };
+  return {
+    root,
+    fx,
+    twin,
+    launchId,
+    prelude,
+    request,
+    listed: { ...request, compressed: [twin], compressedStores: stores },
+    load: { kind: 'compressed-load' as const, stores, backfill: { workspace: root, roots: [root], launch: 'one' } },
+    record: path.join(fx.home, 'cache', 'dispatch-compressed-proofs-v1', `${launchId}.json`),
+    lines: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean),
+    clear: () => fs.writeFileSync(log, ''),
+    hold: (step: string) => fs.writeFileSync(hold, step),
+  };
+}
+
+test.skipIf(!zstdCompress)(
+  'the proof phase starts after a complete reply and an idle backfill, and changes no reply and no count of it',
+  { timeout: 60_000 },
+  async () => {
+    const fixture = compressedProofFixture();
+    const { listed, load, record, lines } = fixture;
+    const note = 'compressedProofs.noteReply(keptReceiptScan.stops)';
+    assert.equal(source.split(note).length - 1, 1, 'The note of a complete reply did not match');
+    const quiet = quietReceiptClock();
+    const signal = new AbortController().signal;
+    const run = async (code: string, proves: boolean, generation: number) => {
+      let gauges: Record<string, number> = {};
+      const kinds = new Set<string>();
+      let decodes = 0;
+      const worker = new ProgressiveWorker(
+        fixture.prelude + quiet + code,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => decodes++,
+        undefined,
+        undefined,
+        undefined,
+        { workerWait: (kind) => kinds.add(kind), workerStarted: () => undefined },
+        (counts) => (gauges = counts.gauges),
+      );
+      fixture.clear();
+      const replies: unknown[] = [];
+      const discover = async (sent: typeof listed | typeof fixture.request) => {
+        const reply = await completeDiscovery(worker, sent, generation, signal);
+        assert.ok(reply?.value.kind === 'claude-children');
+        assert.deepEqual(reply.value.references, [], 'the launch linked');
+        const charges = Object.entries(reply.value.charges ?? {}).filter(([name]) => !name.endsWith('Ms'));
+        const checkpoint = { ...reply.value.checkpoint, epoch: undefined };
+        replies.push({ ...reply.value, checkpoint, charges: Object.fromEntries(charges) });
+      };
+      try {
+        // A complete reply alone starts nothing, and neither does a backfill that has work.
+        await discover(listed);
+        for (let trip = 0; trip < 3; trip++) await worker.run({ ...load, backfill: undefined }, generation, signal);
+        assert.ok(!lines().some((line) => line.startsWith('proof')), 'a proof ran without a backfill');
+        await worker.run(load, generation, signal);
+        if (proves) await vi.waitFor(() => assert.ok(fs.existsSync(record), 'no record'), { timeout: 10_000 });
+        await discover(fixture.request);
+      } finally {
+        await stopWorker(worker);
+      }
+      return { replies, gauges, kinds, decodes, lines: lines() };
+    };
+    const first = await run(source, true, 1);
+    const [complete, posted, proof] = ['post claude-children complete', 'post compressedFacts', 'proof'].map((start) =>
+      first.lines.findIndex((line) => line.startsWith(start)),
+    );
+    assert.ok(complete >= 0 && complete < posted && posted < proof, `${complete}, ${posted}, ${proof}`);
+    assert.equal(first.gauges.compressedProofCandidates, 1);
+    assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).result, 'proved');
+    assert.ok(first.kinds.has('compressedProofs') && !first.kinds.has('unknown'), [...first.kinds].join(', '));
+
+    // Both workers find the same stores, and only the first of them proves the launch again.
+    fs.unlinkSync(record);
+    const proving = await run(source, true, 2);
+    const without = await run(source.replace(note, 'void 0'), false, 3);
+    assert.ok(!without.lines.some((line) => line.startsWith('proof')));
+    assert.deepEqual(proving.replies, without.replies);
+    assert.equal((proving.replies[1] as any).charges.receiptScanReuseUnlinkedFile, 1, 'the stop of the launch moved');
+    assert.deepEqual([proving.decodes, without.decodes], [0, 0], 'a proof announced its decoder');
+  },
+);
+
+// The first request reads the launch and ends before the scan does, so the scan already holds the stop of the launch. A
+// later request finishes the scan, and its cancel arrives before the complete reply. It carries no name list, so the backfill
+// stays idle.
+test.skipIf(!zstdCompress)(
+  'a partial reply and a finished scan without its reply start no proof',
+  { timeout: 60_000 },
+  async () => {
+    const fixture = compressedProofFixture();
+    const { fx, listed, load, lines } = fixture;
+    for (let index = 0; index < 1200; index++)
+      fs.mkdirSync(path.join(fx.receipts.root, `${index.toString(16).padStart(8, '0')}-1111-2222-3333-444444444444`));
+    const signal = new AbortController().signal;
+    const cancel = new AbortController();
+    const finished = 'keptReceiptScan = activeReceipts;';
+    assert.equal(source.split(finished).length - 1, 1, 'The end of a scan did not match');
+    const worker = new ProgressiveWorker(
+      `${fixture.prelude + launchesFirst(fx.receipts.root)}let scanHeld=false;` +
+        narrowReceiptBudget(source).replace(
+          finished,
+          `${finished}if(!scanHeld){scanHeld=true;require('node:worker_threads').parentPort.postMessage({repeatedCoverage:'scan-finished'});while(!signal.aborted)await receiptScanTurn();}`,
+        ),
+      undefined,
+      (message) => {
+        if (message === 'scan-finished') cancel.abort();
+      },
+    );
+    const quiet = async (name: string) => {
+      for (let trip = 0; trip < 5; trip++) await worker.run({ ...load, backfill: undefined }, 1, signal);
+      assert.ok(!lines().some((line) => line.startsWith('proof')), `${name} started a proof`);
+    };
+    try {
+      await worker.run(load, 1, signal);
+      const partial = await worker.run(listed, 1, signal);
+      assert.equal(partial?.value.kind, 'claude-children-progress');
+      assert.equal(partial.value.charges?.receiptLaunchesRead, 1, 'the first request did not read the launch');
+      await vi.waitFor(() => assert.ok(lines().includes('post compressedFacts'), 'the backfill did not finish'), {
+        timeout: 10_000,
+      });
+      await quiet('a partial reply');
+      assert.equal(await completeDiscovery(worker, fixture.request, 1, cancel.signal), null);
+      assert.ok(cancel.signal.aborted && !lines().includes('post claude-children complete'));
+      await quiet('a scan without its reply');
+      await completeDiscovery(worker, listed, 1, signal);
+      await vi.waitFor(() => assert.ok(fs.existsSync(fixture.record), 'no record after the complete reply'), {
+        timeout: 10_000,
+      });
+    } finally {
+      await stopWorker(worker);
+    }
+  },
+);
+
+// Each request arrives and gets its reply while one call of the phase is held open. The run then ends, so the next call of
+// the phase is the first one of a new run.
+test.skipIf(!zstdCompress)(
+  'a request gets its reply while a call of the proof phase is open, and ends the run',
+  { timeout: 150_000 },
+  async () => {
+    const fixture = compressedProofFixture();
+    const { request, listed, load, lines } = fixture;
+    const signal = new AbortController().signal;
+    const worker = new ProgressiveWorker(fixture.prelude + quietReceiptClock() + source);
+    const session = fixture.fx.parent;
+    const discover = () => completeDiscovery(worker, request, 1, signal);
+    const read = () =>
+      worker.run(
+        { kind: 'window', input: { session, folders: [fixture.root], children: [], maxTurns: 40, tailBytes: 65536 } },
+        1,
+        signal,
+      );
+    const kinds = { 'claude-children': discover, window: read };
+    const steps = [
+      ['open startup.json', ['window']],
+      ['open record', ['window']],
+      ['open zst', ['claude-children']],
+      ['read zst', ['claude-children']],
+      ['writeFile tmp', ['claude-children', 'window']],
+      ['rename tmp', ['claude-children', 'window']],
+    ] as const;
+    try {
+      fixture.hold(steps[0][0]);
+      await worker.run(load, 1, signal);
+      await completeDiscovery(worker, listed, 1, signal);
+      for (const [index, [step, sent]] of steps.entries()) {
+        await vi.waitFor(() => assert.equal(lines().filter((line) => line === `held ${step}`).length, 1, step), {
+          timeout: 10_000,
+        });
+        const before = lines().length;
+        for (const kind of sent) assert.equal((await kinds[kind]())?.value.kind, kind, step);
+        const during = lines().slice(before);
+        assert.ok(!during.some((line) => line.startsWith('proof')), `${step}: ${during.join(', ')}`);
+        if (step === 'rename tmp') break;
+        fixture.hold(steps[index + 1][0]);
+        await vi.waitFor(
+          () =>
+            assert.ok(
+              lines()
+                .slice(before)
+                .some((line) => line.startsWith('proof open')),
+              step,
+            ),
+          { timeout: 10_000 },
+        );
+        const next = lines()
+          .slice(before)
+          .filter((line) => line.startsWith('proof'));
+        const restart = ['proof open startup.json'];
+        if (step === 'writeFile tmp') restart.unshift('proof unlink tmp');
+        assert.deepEqual(next.slice(0, restart.length), restart, `${step} went on`);
+      }
+    } finally {
+      // The rename is still open, and the worker answers the release of its stores without it.
+      const before = lines().length;
+      await stopWorker(worker);
+      assert.deepEqual(lines().slice(before), ['got releaseStores', 'post storesReleased']);
     }
   },
 );
