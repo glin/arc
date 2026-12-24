@@ -4874,6 +4874,12 @@ test('the ledger save rows count the slices, the bytes and the failures of the s
     let clock = 0;
     let sliced = 0;
     provider = ledgerSaveProvider(storage, gate, [], {
+      // The snapshot step is timed on the injected clock too, where it takes no time.
+      meteredSlice: (
+        meter: Parameters<typeof meteredSlice>[0],
+        run: () => unknown,
+        step: Parameters<typeof meteredSlice>[2],
+      ) => meteredSlice(meter, run, step, () => clock),
       saveSpendLedgerAsync: (
         directory: string,
         workspace: string,
