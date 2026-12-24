@@ -1571,7 +1571,6 @@ export class AgentSession {
   private readonly respondingTurns = new Set<number>();
   private unansweredTurnIds: readonly number[] = [];
   private readonly responseOwners = new Map<string, number>();
-  private readonly responseRateOwners = new Map<string, number>();
   private readonly pendingResponses: WireEvent[] = [];
   private acceptingPrompts = 0;
   private readonly modelInputs = new WeakSet();
@@ -2729,32 +2728,6 @@ export class AgentSession {
       this.pendingResponses.push(event);
       return;
     }
-    if (event.kind === 'responseStarted') {
-      const owner = this.agentTurn ?? this.liveClaudeTurn();
-      if (
-        this.agent === 'claude' &&
-        owner &&
-        (this.agentTurn || (!this.acceptingPrompts && this.preparingTurns.size === 0))
-      ) {
-        if (owner && !this.responseRateOwners.has(event.sourceId)) {
-          this.responseRateOwners.set(event.sourceId, owner.id);
-          if (this.responseRateOwners.size > 512)
-            this.responseRateOwners.delete(this.responseRateOwners.keys().next().value!);
-        }
-      }
-      return;
-    }
-    if (event.kind === 'responseRate') {
-      const owner = this.responseRateOwners.get(event.sourceId);
-      this.responseRateOwners.delete(event.sourceId);
-      if (
-        owner !== undefined &&
-        (this.liveClaudeTurn()?.id === owner || this.agentTurn?.id === owner) &&
-        (this.agentTurn?.id === owner || this.preparingTurns.size === 0)
-      )
-        this.report(event, owner);
-      return;
-    }
     if (event.kind === 'backgroundTasks') {
       this.observeTaskList(event.count, event.subagent);
       return;
@@ -3034,7 +3007,6 @@ export class AgentSession {
     this.unansweredTurnIds = [...this.respondingTurns];
     this.respondingTurns.clear();
     this.responseOwners.clear();
-    this.responseRateOwners.clear();
     this.pendingResponses.length = 0;
     this.agentRunning = false;
     this.interruptedTurnEnds = 0;

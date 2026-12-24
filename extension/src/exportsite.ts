@@ -409,10 +409,13 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
           inferenceClass: value.context.request.inferenceClass ?? null,
         }
       : undefined,
-    outputRate: value.outputRate ?? undefined,
-    outputRateModel: value.outputRateModel,
-    ...(value.outputRate && (value.outputRateBasis === 'stream' || value.outputRateBasis === 'request')
-      ? { outputRateBasis: value.outputRateBasis }
+    // A Claude speed draws only when it is request-timed. A file may hold one timed another way.
+    ...(value.outputRate && (agent !== 'claude' || value.outputRateBasis === 'request')
+      ? {
+          outputRate: value.outputRate,
+          outputRateModel: value.outputRateModel,
+          ...(value.outputRateBasis === 'request' ? { outputRateBasis: value.outputRateBasis } : {}),
+        }
       : {}),
     toolUses: value.activity.calls,
     toolCounts: value.activity.counts,

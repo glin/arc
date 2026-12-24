@@ -289,8 +289,6 @@ export type RemoteControlResult =
 
 export type WireEvent =
   | { kind: 'native'; event: NativeEvent }
-  | { kind: 'responseStarted'; sourceId: string }
-  | { kind: 'responseRate'; sourceId: string; rate: import('./outputrate').ResponseRate }
   | { kind: 'ready'; commands: PromptEntry[]; commandOutcome?: CommandDiscoveryOutcome }
   | { kind: 'commands'; commands: PromptEntry[]; optionalOnly?: boolean; commandOutcome?: CommandDiscoveryOutcome }
   | { kind: 'sessionInitialized'; sessionId: string; changed: boolean }

@@ -592,11 +592,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const draftOwner = [...draftMcpKeys].find(([, childKey]) => childKey === key)?.[0];
         if (draftOwner) panel.noteDraftSession(draftOwner, event.sessionId);
       }
-      if (event.kind === 'responseRate') {
-        const where = host.get(key)?.state().sessionId;
-        if (where === event.rate.sessionId) panel.noteResponseRate(where, event.rate, turnId);
-        return;
-      }
       if (event.kind === 'activity') {
         const where = host.get(key)?.state().sessionId;
         if (where) {

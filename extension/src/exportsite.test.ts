@@ -863,6 +863,24 @@ test('an exported Claude turn keeps the interval that timed its output speed', (
   assert.match(JSON.stringify(speed(toCard(restored, false, 200_000))), /Request time includes the wait/);
 });
 
+test('an exported Claude turn draws no speed timed another way than by its request', () => {
+  const original = turn({
+    agent: 'claude',
+    usage: { requests: 1, input: 0, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0, output: 300, thinking: 0 },
+    outputRate: { output: 300, milliseconds: 5 },
+    outputRateModel: 'claude-opus-5',
+  });
+  const saved = projectTurn(original, 'turn', { cwd: '/project' }, [], 'root', new Map());
+  for (const outputRateBasis of ['stream' as const, undefined]) {
+    const restored = exportTurn({ ...saved, outputRateBasis }, 'claude', 'root');
+    assert.equal(
+      toCard(restored, false, 200_000).chips.find((chip) => chip.metric === 'rate'),
+      undefined,
+      outputRateBasis,
+    );
+  }
+});
+
 test('an exported subagent row keeps the warning sign on its dollars', () => {
   const low = {
     requests: 6,
@@ -926,6 +944,7 @@ test('exported turn figures retain production records, warnings and counted part
       contextTokens: 34_000,
       contextWindow: 200_000,
       outputRate: { output: 300, milliseconds: 2000 },
+      outputRateBasis: 'request',
       agents: [
         subagent({
           durationMs: 123_000,

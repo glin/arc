@@ -2,7 +2,7 @@ import { wholePercent } from './view/tokens.ts';
 import { normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity';
 import { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
 import type { ChildExpiryAgent, ChildExpiryCost } from './childcacheexpiry';
-import { outputRateFigure, outputRateText, type OutputRate, type OutputRateBasis } from './outputrate';
+import { outputRateFigure, outputRateText, type OutputRate } from './outputrate';
 // Reduces turns to card headlines, status, figures, and control text.
 // `turnview.ts` re-exports these projections for compatibility.
 
@@ -1260,7 +1260,7 @@ function costRecordList(
     // section with no Output row carries them on its heading's title.
     const output = [
       model === measured && agent.outputRateModel
-        ? outputRateTitle(agent.outputRate, runner, agent.outputRateModel, agentRateBasis(runner) ?? 'stream', row)
+        ? outputRateTitle(agent.outputRate, runner, agent.outputRateModel, row)
         : null,
       usage.thinking && usage.output
         ? `Thinking: ${detailedTokens(usage.thinking)} tokens (${Math.round((usage.thinking / usage.output) * 100)}% of output), included in output`
@@ -1306,11 +1306,6 @@ function costRecordList(
   };
 }
 
-// A Claude child has no observed stream, so its own request records time it.
-function agentRateBasis(runner: AgentKind): OutputRateBasis | undefined {
-  return runner === 'claude' ? 'request' : undefined;
-}
-
 // The token counts one child's tokens figure and speed figure both open.
 function agentUsageRecord(
   agent: TurnAgent,
@@ -1340,7 +1335,6 @@ function agentUsageRecord(
             spend.usageParts?.length ? spend.usageParts : [spend],
           ),
         ),
-        agentRateBasis(runner),
         row,
       ),
       ...(running ? { footer: [noEnding ? AGENT_USAGE_NO_ENDING : AGENT_USAGE_SO_FAR] } : {}),
@@ -2132,16 +2126,13 @@ function outputRateTitle(
   measurement: OutputRate | undefined,
   provider: AgentKind,
   measuredModel: string | undefined,
-  basis: OutputRateBasis,
   row: TimedRow,
 ): string | null {
   const rate = outputRateText(measurement);
   if (!rate) return null;
   const title =
     provider === 'claude'
-      ? basis === 'request'
-        ? 'Output tokens per second. Actual output includes thinking. Request time includes the wait for the first response event. Untimed responses are excluded.'
-        : 'Output tokens per second. Actual output includes thinking. Observed response time excludes untimed responses.'
+      ? 'Output tokens per second. Actual output includes thinking. Request time includes the wait for the first response event. Untimed responses are excluded.'
       : 'Output tokens per second. Actual output includes reasoning. Request time includes preparation and hooks. Blocking local tool waits and untimed responses are excluded.';
   return `${rate}. ${title}${measuredModel ? ` Measured model: ${measuredModel}. Only this ${TIMED_ROW_NAMES[row]} is timed. Usage totals include any delegated work.` : ''}`;
 }
@@ -2153,7 +2144,6 @@ function usageDetailEntries(
   provider: AgentKind = 'claude',
   measuredModel?: string,
   cacheUsage = u,
-  basis: OutputRateBasis = 'stream',
   row: TimedRow = 'subagent',
 ): StatDetailEntry[] {
   const entries: StatDetailEntry[] = [...lead];
@@ -2164,7 +2154,7 @@ function usageDetailEntries(
   if (u.output) {
     const rate = outputRateText(measurement);
     const lines: StatDetailLine[] = rate
-      ? [{ text: rate, title: outputRateTitle(measurement, provider, measuredModel, basis, row) ?? rate }]
+      ? [{ text: rate, title: outputRateTitle(measurement, provider, measuredModel, row) ?? rate }]
       : [];
     if (u.thinking)
       lines.push(
@@ -2215,7 +2205,6 @@ function tokenDetailList(turn: Turn): StatDetailList {
     turn.agent,
     undefined,
     cacheDetailUsage(turn.usage, turn.usageParts ?? []),
-    turn.outputRateBasis,
   );
   return { entries };
 }

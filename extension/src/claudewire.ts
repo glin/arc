@@ -70,7 +70,6 @@ import {
 } from './agentwire';
 import { agentTakesAsset, claudePdfOverBudget, validatePromptAssetBytes } from './promptassets';
 import { fastRequest } from './domain/composer-editing';
-import { ClaudeResponseClock } from './outputrate';
 import {
   CLAUDE_TASK_END_STATUSES,
   claudeTaskEnd,
@@ -555,7 +554,6 @@ export interface WireOptions {
     hooks?: boolean;
     withheld?(record: SessionComponentsWithheld): void;
   };
-  now?(): number;
   // Receives each outbound JSON line with its terminating newline.
   send(line: string): void;
   // Every event the panel acts on.
@@ -609,9 +607,6 @@ interface PendingCompaction {
 }
 
 export class ClaudeWire {
-  private readonly responseClock = new ClaudeResponseClock();
-  private responseTimingBlocked = false;
-  private readonly now: () => number;
   private readonly send: (line: string) => void;
   private readonly emit: (event: WireEvent) => void;
   private readonly nextId: () => string;
@@ -686,7 +681,6 @@ export class ClaudeWire {
 
   constructor(options: WireOptions) {
     this.sessionSkills = options.sessionSkills;
-    this.now = options.now ?? (() => performance.now());
     this.send = options.send;
     this.emit = options.emit;
     this.nextId = options.nextId ?? (() => `arc_${++this.counter}`);
@@ -817,7 +811,6 @@ export class ClaudeWire {
     modelAccepted?: () => void,
     written?: (generation: number) => void,
   ): Promise<void> {
-    this.responseClock.reset();
     if (this.closed) {
       throw new Error('the agent is no longer running');
     }
@@ -1111,7 +1104,7 @@ export class ClaudeWire {
       pending.deadline.unref?.();
     }
     if (pending.phase !== 'compacting') return;
-    // This interrupt leaves the prompt queue, replay receipts, and response timing intact.
+    // This interrupt leaves the prompt queue and replay receipts intact.
     pending.interrupt = this.request({ subtype: 'interrupt' }).then(
       () => true,
       () => {
@@ -1196,8 +1189,6 @@ export class ClaudeWire {
 
   // Stops the active turn. `cancelQueued` also cancels queued prompts and prevents pending attachments from reaching the child.
   async interrupt(cancelQueued = false): Promise<void> {
-    this.responseClock.reset();
-    this.responseTimingBlocked = true;
     if (cancelQueued) {
       this.promptGeneration += 1;
       this.receipts.clear();
@@ -1450,7 +1441,6 @@ export class ClaudeWire {
     try {
       parsed = JSON.parse(text);
     } catch {
-      this.responseClock.reset();
       this.emit({ kind: 'error', message: `unreadable line from the agent: ${text.slice(0, 200)}` });
       return;
     }
@@ -1468,8 +1458,6 @@ export class ClaudeWire {
     const session = str(m.session_id);
     const changed = !!session && session !== this.session;
     if (session && session !== this.session) {
-      this.responseClock.reset();
-      if (this.session !== null) this.responseTimingBlocked = true;
       // Preserve the previous session id for the session-change event.
       const previous = this.session;
       this.session = session;
@@ -1494,12 +1482,6 @@ export class ClaudeWire {
         if (!compaction && !nested) this.assistant(obj(m.message));
         return;
       case 'stream_event':
-        {
-          const timing = this.closed || this.responseTimingBlocked ? {} : this.responseClock.observe(m, this.now());
-          if (timing.started) this.emit({ kind: 'responseStarted', sourceId: timing.started });
-          if (timing.completed)
-            this.emit({ kind: 'responseRate', sourceId: timing.completed.responseId, rate: timing.completed });
-        }
         if (!nested) this.partial(obj(m.event));
         return;
       case 'result':
@@ -1507,8 +1489,6 @@ export class ClaudeWire {
           const localCommand = compaction ? 'compact' : str(m.local_command);
           if (!localCommand && !inputGenerations) {
             this.endReplayWait('The agent finished a turn without confirming the prompt.', true);
-            this.responseClock.reset();
-            this.responseTimingBlocked = false;
           }
           this.emit({
             kind: 'turnEnd',
@@ -1785,7 +1765,6 @@ export class ClaudeWire {
   // Rejects pending control requests and clears asks when the child exits.
   close(reason: string): void {
     this.readerCompaction?.finish('unknown');
-    this.responseClock.reset();
     this.backgroundCommands.clear();
     this.contextRequests.clear();
     this.endReplayWait(reason);

@@ -41,7 +41,6 @@ import {
   type SessionQueryContext,
 } from './domain/session-query';
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
-import { savedResponseRates, retainResponseRate, responseRateForTurn } from './outputrate';
 import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
 import {
   keepLostPage,
@@ -2850,7 +2849,6 @@ export class PanelProvider implements vscode.Disposable {
   // Compactions a live child runs on its own, by session, with their start time and active items. A Claude
   // compaction holds one empty item. This display state stays outside `live`, so no press rule reads it.
   private automaticCompactions?: Map<string, { agent: AgentKind; at: number; items: Set<string> }>;
-  private responseRates: import('./outputrate').ResponseRate[] = [];
   // A clear is complete only after the agent accepts it and names its successor. Claude
   // reports those in separate events. Codex names the successor before its request resolves.
   // Keeping this outside `live` prevents a command-only operation from drawing a turn card.
@@ -4740,7 +4738,6 @@ export class PanelProvider implements vscode.Disposable {
       };
       this.performanceOutput = performanceOutput ?? null;
       this.codeHighlighting = startCodeHighlighting();
-      this.responseRates = savedResponseRates(this.memento?.get(STORED_STATE_KEYS.responseRates));
       this.repositoryScope = this.createRepositoryScope(this.scopeGitRunner());
       // A transcript append can record a final response that a turn Claude started by itself waits for.
       this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) => {
@@ -9822,18 +9819,6 @@ export class PanelProvider implements vscode.Disposable {
           this.settleRecordedReplies();
         }, RECORDED_REPLY_RETRY_MS)
       : null;
-  }
-
-  public noteResponseRate(session: string, rate: import('./outputrate').ResponseRate, turnId?: number): void {
-    if (this.disposed || turnId === undefined || session !== rate.sessionId) return;
-    const reconciled = this.reconciledResponseOwners?.get(turnId) === session;
-    const press = reconciled
-      ? null
-      : this.responsePress(session, turnId, () => this.noteResponseRate(session, rate, turnId));
-    if (!reconciled && !press) return;
-    this.responseRates = retainResponseRate(this.responseRates, rate);
-    void this.memento?.update(STORED_STATE_KEYS.responseRates, this.responseRates);
-    if (this.showing === session) void this.completeSelectedWindow(session, this.selectionGeneration);
   }
 
   public noteResponseEnded(session: string, outcome: import('./agentwire').TurnOutcome, turnId?: number): void {
@@ -23842,19 +23827,7 @@ export class PanelProvider implements vscode.Disposable {
       this.cardLifetimeFigures().cacheExpiryFacts,
     childCosts?: ReadonlyMap<string, ChildExpiryCost>,
   ): RenderCard {
-    const activeTurn = latest ? this.withActivity(this.stoppedTurnOf(recordedTurn)) : recordedTurn;
-    const rate =
-      activeTurn.agent === 'claude' && this.responseRates?.length
-        ? responseRateForTurn(activeTurn, this.responseRates)
-        : activeTurn.outputRate;
-    // A rate from the live join replaces the transcript's request-timed rate and names its own interval.
-    const turn: Turn = rate
-      ? {
-          ...activeTurn,
-          outputRate: rate,
-          ...(rate !== activeTurn.outputRate ? { outputRateBasis: 'stream' as const } : {}),
-        }
-      : activeTurn;
+    const turn = latest ? this.withActivity(this.stoppedTurnOf(recordedTurn)) : recordedTurn;
     const callIds = new Set([
       ...(turn.dispatchToolUseIds ?? []),
       ...turn.steps.map((step) => step.sourceId).filter((id): id is string => !!id),

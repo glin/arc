@@ -368,7 +368,7 @@ test('turn token detail places qualified measurement under Output before Thinkin
     const line = output.lines![0];
     assert.ok(typeof line === 'object' && 'text' in line);
     assert.equal(line.text, '8.4 tok/s');
-    assert.ok(line.title?.includes(provider === 'claude' ? 'Observed response' : 'Request time'));
+    assert.ok(line.title?.includes(provider === 'claude' ? 'first response event' : 'local tool waits'));
     assert.ok(typeof output.lines![1] === 'string');
     assert.ok(!entries.some((entry) => entry.label === 'Speed'));
     const flat = tokenLines(subject);

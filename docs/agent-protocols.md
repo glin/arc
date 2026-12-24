@@ -28,7 +28,7 @@ Classify completed assistant messages, not partial deltas. [`claudewire.ts`](../
 
 Local command results carry `num_turns: 0` and null `stop_reason`. Model work reports positive turns. Keep local command settlement separate from model completion. [Timeline parsing](timeline.md#shared-turn-model) owns whether recorded command scaffolding opens or withdraws a turn.
 
-Claude uses `interrupt` with `cancel_queued: true` for ordinary Stop. Canceling a reader compaction sends a plain `interrupt`. It preserves queued inputs, prompt receipts, and response timing.
+Claude uses `interrupt` with `cancel_queued: true` for ordinary Stop. Canceling a reader compaction sends a plain `interrupt`. It preserves queued inputs and prompt receipts.
 
 ### Clear identity
 

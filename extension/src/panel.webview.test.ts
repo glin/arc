@@ -2167,11 +2167,11 @@ import {
 } from './sessionreads.ts';
 import { ClaudeChildWorkCache, liveTimelineChildren } from './timelinestate';
 import { openReadWindow, closeReadWindow } from './readmeter';
-import { responseRateForTurn, savedResponseRates } from './outputrate';
 import { emptyUsage } from './agentspend';
 
-// A session the CLI ran in a terminal has no observed stream, so its speed comes from its transcript's request records.
-test('a terminal Claude turn shows request-timed speed while observed rates hold other sessions', () => {
+// A Claude turn's speed comes from its transcript's request records, whether a connected child or a terminal ran it.
+// Workspace state an earlier build wrote can hold a rate timed from the stream, which no card reads.
+test('a connected Claude turn shows request-timed speed whatever rate workspace state holds', () => {
   const at = (second: number) => new Date(Date.UTC(2026, 0, 3, 0, 0, second)).toISOString();
   const file = path.join(tempDir('terminal-speed-'), 'terminal.jsonl');
   const message = (id: string, second: number, stop: string) => ({
@@ -2205,129 +2205,31 @@ test('a terminal Claude turn shows request-timed speed while observed rates hold
       .join('\n') + '\n',
   );
   const recorded = readSession(file, 'terminal').turns[0];
-  const observed = (sessionId: string) => ({
-    sessionId,
-    responseId: 'm-terminal',
-    model: 'claude-opus-5',
-    output: 400,
-    milliseconds: 2000,
+  const saved = [
+    { sessionId: 'terminal', responseId: 'm-terminal', model: 'claude-opus-5', output: 400, milliseconds: 5 },
+  ];
+  const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});
+  const provider = new PanelProvider('', {} as vscode.Uri, {
+    keys: () => ['arc.responseRates.v1'],
+    get: (key: string) => (key === 'arc.responseRates.v1' ? saved : undefined),
+    update: () => Promise.resolve(),
   });
-  const host = Object.assign(Object.create(PanelProvider.prototype), {
-    live: {},
-    liveActivity: {},
-    turnsByKey: new Map([[turnKey(recorded), recorded]]),
-    newestBySession: new Map(),
-    sessionNames: new SessionNames(),
-    hosts: [{ webview: {} }],
-    projectSpendHydrated: true,
-    responseRates: [observed('hosted')],
-    lifetimeFiguresBySession: () => ({ cacheExpiryFacts: {} }),
-    dispatchedTurnCosts: () => ({}),
-    dispatchedCostsForTurn: () => [],
-    folders: () => [],
-    runningSessions: () => new Set(),
-    liveOpenChildren: () => new Map(),
-    railStatuses: () => ({ statuses: new Map(), openChildren: new Map() }),
-  });
-  const speed = () =>
-    host
+  try {
+    const connected = provider as unknown as Record<string, any>;
+    connected.live = { terminal: [{ ...livePress({ sessionId: 'terminal', agent: 'claude' }), turnId: 1 }] };
+    const speed = connected
       .renderTurnCard(recorded, false, 'Terminal', NOW)
       .chips.find((chip: { metric?: string }) => chip.metric === 'rate')
       .detailList.entries.find((entry: { label: string }) => entry.label === 'Output').lines[0];
-  assert.deepEqual(speed(), {
-    text: '100.0 tok/s',
-    title:
-      '100.0 tok/s. Output tokens per second. Actual output includes thinking. Request time includes the wait for the first response event. Untimed responses are excluded.',
-  });
-  host.responseRates = [observed('terminal')];
-  assert.deepEqual(speed(), {
-    text: '200.0 tok/s',
-    title:
-      '200.0 tok/s. Output tokens per second. Actual output includes thinking. Observed response time excludes untimed responses.',
-  });
-});
-
-test('the panel persists an owned response speed and omits unowned or foreign completions', () => {
-  const saves: Array<{ key: string; rates: unknown }> = [];
-  const rate = {
-    sessionId: 'speed-session',
-    responseId: 'response',
-    model: 'claude-opus-5',
-    output: 84,
-    milliseconds: 10000,
-  };
-  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
-    live: { 'speed-session': [{ kind: 'prompt', at: 1000, turnId: 1 }] },
-    responseRates: [],
-    pendingResponseOwners: new Map(),
-    showing: null,
-    memento: {
-      update: async (key: string, rates: unknown) => {
-        saves.push({ key, rates });
-      },
-    },
-  });
-  provider.noteResponseRate('speed-session', rate, 2);
-  provider.noteResponseRate('foreign', rate, 1);
-  assert.equal(saves.length, 0);
-  provider.noteResponseRate('speed-session', rate, 1);
-  assert.equal(saves.length, 1);
-  assert.equal(saves[0].key, 'arc.responseRates.v1');
-  assert.deepEqual(
-    responseRateForTurn(
-      { sessionId: 'speed-session', model: rate.model, responseIds: ['response'], interrupted: false },
-      savedResponseRates(JSON.parse(JSON.stringify(saves[0].rates))),
-    ),
-    { output: 84, milliseconds: 10000 },
-  );
-});
-
-test('Claude response speed persists after a running prompt reconciles to its recorded turn', () => {
-  const press = {
-    ...livePress({ sessionId: 'speed-session', agent: 'claude' }),
-    at: 1000,
-    ran: true,
-    started: true,
-    turnId: 1,
-  };
-  const recorded = turn({
-    sessionId: press.sessionId,
-    agent: 'claude',
-    startedAt: press.at,
-    model: 'claude-opus-5',
-    responseIds: ['first', 'second'],
-  });
-  const fixture = liveProviderFixture(press, recorded);
-  const provider = fixture.provider as any;
-  const saves: unknown[] = [];
-  provider.responseRates = [];
-  provider.memento = {
-    update: async (_key: string, rates: unknown) => {
-      saves.push(rates);
-    },
-  };
-  provider.completeSelectedWindow = () => Promise.resolve();
-  provider.running.add('claude:' + press.sessionId);
-  const rate = {
-    sessionId: press.sessionId,
-    responseId: 'first',
-    model: recorded.model!,
-    output: 84,
-    milliseconds: 10000,
-  };
-  assert.equal(fixture.call.dropSpentPresses(), true);
-  assert.equal(provider.live[press.sessionId], undefined);
-  provider.noteResponseRate(press.sessionId, rate, 99);
-  provider.noteResponseRate('foreign', { ...rate, sessionId: 'foreign' }, press.turnId);
-  assert.equal(saves.length, 0);
-  provider.noteResponseRate(press.sessionId, rate, press.turnId);
-  provider.noteResponseRate(press.sessionId, { ...rate, responseId: 'second', output: 168 }, press.turnId);
-  assert.equal(saves.length, 2);
-  const reloaded = savedResponseRates(JSON.parse(JSON.stringify(saves.at(-1))));
-  assert.deepEqual(responseRateForTurn(recorded, reloaded), { output: 252, milliseconds: 20000 });
-  provider.noteResponseEnded(press.sessionId, { status: 'ok' }, press.turnId);
-  provider.noteResponseRate(press.sessionId, { ...rate, responseId: 'late' }, press.turnId);
-  assert.equal(saves.length, 2);
+    assert.deepEqual(speed, {
+      text: '100.0 tok/s',
+      title:
+        '100.0 tok/s. Output tokens per second. Actual output includes thinking. Request time includes the wait for the first response event. Untimed responses are excluded.',
+    });
+  } finally {
+    provider.dispose();
+    listener.mockRestore();
+  }
 });
 
 // Catches a final reply whose saved callback is lost after a panel refresh retires the prompt card, because the

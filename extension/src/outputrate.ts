@@ -1,21 +1,15 @@
-import { obj, str, num, type Json } from './agentwire';
+import { obj, num, type Json } from './agentwire';
 
 export interface OutputRate {
   output: number;
   milliseconds: number;
 }
 
-export interface ResponseRate extends OutputRate {
-  sessionId: string;
-  responseId: string;
-  model: string;
-}
-
 export const RESPONSE_RATE_LIMIT = 512;
 
-// `stream` times a Claude response from its first stream event to its stop. `request` times it from
-// the recorded request send time to its last recorded content block.
-export type OutputRateBasis = 'stream' | 'request';
+// `request` times a Claude response from the recorded request send time to its last recorded content block.
+// A Codex turn records no basis.
+export type OutputRateBasis = 'request';
 
 export function validRate(value: OutputRate): boolean {
   return (
@@ -28,54 +22,6 @@ export function validRate(value: OutputRate): boolean {
 
 function identity(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : null;
-}
-
-export function savedResponseRates(value: unknown): ResponseRate[] {
-  if (!Array.isArray(value)) return [];
-  const rates: ResponseRate[] = [];
-  for (const entry of value.slice(-RESPONSE_RATE_LIMIT)) {
-    const rate = obj(entry);
-    if (
-      rate &&
-      identity(rate.sessionId) &&
-      identity(rate.responseId) &&
-      identity(rate.model) &&
-      validRate(rate as unknown as OutputRate)
-    ) {
-      rates.push({
-        sessionId: rate.sessionId as string,
-        responseId: rate.responseId as string,
-        model: rate.model as string,
-        output: rate.output as number,
-        milliseconds: rate.milliseconds as number,
-      });
-    }
-  }
-  return rates;
-}
-
-export function retainResponseRate(rates: readonly ResponseRate[], rate: ResponseRate): ResponseRate[] {
-  if (!validRate(rate)) return [...rates];
-  return [
-    ...rates.filter((held) => held.sessionId !== rate.sessionId || held.responseId !== rate.responseId),
-    rate,
-  ].slice(-RESPONSE_RATE_LIMIT);
-}
-
-export function responseRateForTurn(
-  turn: { sessionId: string; model: string | null; responseIds?: readonly string[]; interrupted: boolean },
-  rates: readonly ResponseRate[],
-): OutputRate | undefined {
-  if (turn.interrupted || !turn.model || !turn.responseIds?.length) return undefined;
-  const ids = new Set(turn.responseIds);
-  const matching = rates.filter(
-    (rate) => rate.sessionId === turn.sessionId && rate.model === turn.model && ids.has(rate.responseId),
-  );
-  if (!matching.length || matching.some((rate) => !validRate(rate))) return undefined;
-  return matching.reduce(
-    (total, rate) => ({ output: total.output + rate.output, milliseconds: total.milliseconds + rate.milliseconds }),
-    { output: 0, milliseconds: 0 },
-  );
 }
 
 // Sums one source's measured turns. Interrupted and unmeasured turns add nothing. An invalid
@@ -116,90 +62,6 @@ export function outputRateFigure(rate: OutputRate | undefined): string | null {
   if (value === null) return null;
   const whole = Math.round(value);
   return whole > 0 ? `${whole} tok/s` : '<1 tok/s';
-}
-
-// A single main response retains final cumulative usage until its terminal event.
-export class ClaudeResponseClock {
-  private pending: {
-    responseId: string;
-    model: string;
-    sessionId: string;
-    started: number;
-    ended: number | null;
-    output: number | null;
-  } | null = null;
-  private readonly completed: string[] = [];
-
-  reset(): void {
-    this.pending = null;
-  }
-
-  observe(wrapper: Json, now: number): { started?: string; completed?: ResponseRate } {
-    if (wrapper.parent_tool_use_id !== null) {
-      if (wrapper.parent_tool_use_id === undefined) this.reset();
-      return {};
-    }
-    if (!identity(wrapper.session_id)) {
-      this.reset();
-      return {};
-    }
-    const event = obj(wrapper.event);
-    if (!event) {
-      this.reset();
-      return {};
-    }
-    if (event.type === 'message_start') {
-      this.reset();
-      const message = obj(event.message);
-      const responseId = identity(message?.id);
-      const model = identity(message?.model);
-      if (
-        !responseId ||
-        !model ||
-        model === '<synthetic>' ||
-        this.completed.includes(responseId) ||
-        !Number.isFinite(now)
-      )
-        return {};
-      this.pending = {
-        responseId,
-        model,
-        sessionId: str(wrapper.session_id)!,
-        started: now,
-        ended: null,
-        output: null,
-      };
-      return { started: responseId };
-    }
-    const pending = this.pending;
-    if (!pending || pending.sessionId !== wrapper.session_id) {
-      this.reset();
-      return {};
-    }
-    if (event.type === 'message_delta' && str(obj(event.delta)?.stop_reason)) {
-      const output = num(obj(event.usage)?.output_tokens);
-      if (output === null || !Number.isSafeInteger(output) || output < 0) {
-        this.reset();
-        return {};
-      }
-      pending.output = output;
-      pending.ended ??= now;
-    }
-    if (event.type !== 'message_stop') return {};
-    this.reset();
-    if (pending.output === null || pending.ended === null) return {};
-    const rate: ResponseRate = {
-      sessionId: pending.sessionId,
-      responseId: pending.responseId,
-      model: pending.model,
-      output: pending.output,
-      milliseconds: pending.ended - pending.started,
-    };
-    if (!validRate(rate)) return {};
-    this.completed.push(pending.responseId);
-    if (this.completed.length > RESPONSE_RATE_LIMIT) this.completed.shift();
-    return { completed: rate };
-  }
 }
 
 export interface CodexResponseClock {
