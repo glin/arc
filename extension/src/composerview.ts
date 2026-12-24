@@ -1042,6 +1042,8 @@ export interface ComposerState {
   // What a typed Codex `/rc` asked for when Arc accepted it.
   remoteControlAim?: RemoteControlAim;
   submittedComments?: readonly TurnComment[];
+  // Comments as captured by the prompts whose delivery has no answer yet. They stay on their turns until one is accepted.
+  deliveringComments?: readonly TurnComment[];
   submittedDraftRevision?: number;
   // A local draft's complete launch setup. Draft controls read and update this
   // profile without changing the session that supplied it.
@@ -3187,12 +3189,17 @@ export function attachedComments(state: ComposerState): TurnComment[] {
   return commentsFor(state.comments, state.sessionId);
 }
 
-// Use the captured submission comments when supplied. Otherwise, exclude comments claimed by queued submissions and include explicit draft claims.
+// Leave out comments that a prompt in delivery carries. An edited comment differs from the captured one, so it still waits.
+function commentsOutsideDelivery(state: ComposerState): TurnComment[] {
+  return commentsAfterSend(state.comments, state.deliveringComments ?? [], true);
+}
+
+// Use the captured submission comments when supplied. Otherwise, exclude comments in delivery and those claimed by queued submissions, and include explicit draft claims.
 export function commentsForActiveSubmission(state: ComposerState): TurnComment[] {
   if (state.submittedComments) return [...state.submittedComments];
   const queued = new Set(state.queued.flatMap((entry) => entry.commentIds));
   const draft = new Set(state.draftCommentIds ?? []);
-  return state.comments
+  return commentsOutsideDelivery(state)
     .filter((comment) => draft.has(comment.id) || (comment.sessionId === state.sessionId && !queued.has(comment.id)))
     .map((comment) =>
       draft.has(comment.id) && comment.sessionId !== state.sessionId
@@ -3602,7 +3609,7 @@ export function queueSubmissionAfter(
     : [...queued];
 }
 
-// Include this entry's explicit comment claims and this session's unclaimed comments. Exclude later and draft claims from the unclaimed set. Rebind explicit claims to the delivery session without changing stored comments.
+// Include this entry's explicit comment claims and this session's unclaimed comments. Exclude comments in delivery, and exclude later and draft claims from the unclaimed set. Rebind explicit claims to the delivery session without changing stored comments.
 export function commentsForQueuedSubmission(
   state: ComposerState,
   next: QueuedSubmission,
@@ -3612,7 +3619,7 @@ export function commentsForQueuedSubmission(
   const own = new Set(next.commentIds);
   const laterIds = new Set(later.flatMap((entry) => entry.commentIds));
   const draftIds = new Set(state.draftCommentIds ?? []);
-  return state.comments
+  return commentsOutsideDelivery(state)
     .filter(
       (comment) =>
         own.has(comment.id) ||
@@ -3634,6 +3641,7 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
       ...state,
       draft: text,
       queued: [],
+      deliveringComments: [],
       draftCommentIds: entry.commentIds,
       comments: state.comments.filter((comment) => ownedComments.has(comment.id)),
     },

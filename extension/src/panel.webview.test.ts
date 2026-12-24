@@ -46224,6 +46224,86 @@ test.each(['storage', 'acceptance'])(
   },
 );
 
+test.each(['claude', 'codex'] as const)(
+  'a second %s send during delivery carries only comments the first one does not',
+  async (agent) => {
+    const comment: TurnComment = {
+      id: 'first',
+      sessionId: 'source',
+      turnKey: 'source:1',
+      part: 'summary',
+      quote: '',
+      note: 'comment in delivery',
+      headline: 'Turn',
+      sessionTitle: 'Source',
+      turnAt: 1,
+      at: 2,
+    };
+    const { provider } = queueRecoveryProvider([comment]);
+    const host = { webview: {} };
+    Object.assign(provider, {
+      hosts: [host],
+      hostSessions: new Map([[host, 'source']]),
+      readyHosts: new Set([host]),
+      sessionRows: [{ id: 'source', label: 'Source', agentKey: agent }],
+      running: new Set([runningKey(agent, 'source')]),
+    });
+    const answers: ((answer: PromptDelivery) => void)[] = [];
+    const sent: string[] = [];
+    provider.onSendPrompt = (_agent: string, _session: string, _cwd: string, prompt: { text: string }) => {
+      sent.push(prompt.text);
+      return new Promise<PromptDelivery>((resolve) => answers.push(resolve));
+    };
+    let revision = 0;
+    const press = async () => {
+      revision++;
+      await provider.onMessage(
+        {
+          type: 'sendPrompt',
+          session: 'source',
+          text: '',
+          revision,
+          attempt: { id: `press-${revision}`, order: revision, source: 'source', revision, text: '' },
+        },
+        host,
+      );
+    };
+    const view = () => composerView(provider.stateFor('source'), 10)!;
+    const saved = () => provider.saved.comments.map((entry: TurnComment) => entry.id);
+
+    assert.equal(view().annotations?.count, 1);
+    await press();
+    assert.equal(sent.length, 1);
+    await press();
+    assert.equal(sent.length, 1, 'the second press delivered the same comment again');
+    assert.equal(view().annotations, null);
+    assert.deepEqual(saved(), ['first'], 'the comment left its turn before the agent accepted it');
+
+    const later = { ...comment, id: 'later', note: 'comment written during delivery' };
+    await provider.onMessage({ type: 'note', note: { op: 'write', note: later } }, host);
+    assert.equal(view().annotations?.count, 1);
+    await press();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /comment written during delivery/);
+    assert.doesNotMatch(sent[1], /comment in delivery/);
+
+    // The later prompt is accepted, and the first one is refused after its card has gone.
+    answers[1]({ delivered: true, reason: '', session: 'source' });
+    await vi.waitFor(() => assert.deepEqual(saved(), ['first']));
+    assert.equal(view().annotations, null);
+    provider.live = {};
+    let drawnCount: number | undefined;
+    provider.post = async (message: { type: string }) => {
+      if (message.type === 'usage') drawnCount = view().annotations?.count;
+    };
+    answers[0]({ delivered: false, reason: 'refused' });
+    await vi.waitFor(() => assert.equal(drawnCount, 1, 'the refused comment was not offered again'));
+    await press();
+    assert.equal(sent.length, 3);
+    assert.match(sent[2], /comment in delivery/);
+  },
+);
+
 test.each(['typing', 'emptied', 'untouched', 'success'])(
   'submitted recovery retains host drafts across rename %s and provider reconstruction',
   async (change) => {

@@ -44,7 +44,7 @@ Switching sessions closes the departing session's comment box or comment list. O
 
 `emitComments` groups unsent comments for the selected session and formats them as ordinary reader text beneath the prompt. Queue and draft claims keep stable comment ids. Prompt assembly creates temporary delivery copies when a reset moved the payload to a successor session.
 
-An empty prompt with comments is still a sendable prompt. A prompt without comments is sent unchanged. A queued reset snapshots late unclaimed comments before its control request starts. After the agent accepts the prompt, Arc removes only comments that still match their captured values. Edited comments remain available for the next prompt. A rejected reset or prompt leaves them on the source cards.
+An empty prompt with comments is still a sendable prompt. A prompt without comments is sent unchanged. A queued reset snapshots late unclaimed comments before its control request starts. After the agent accepts the prompt, Arc removes only comments that still match their captured values. Edited comments remain available for the next prompt. While a prompt waits for that answer, its comments keep their marks and no other prompt carries them. A comment edited in that time can go with another prompt. A rejected reset or prompt leaves them on the source cards.
 
 Delivery copies can name a successor session without changing the source comment. That session change does not retain an otherwise unchanged comment.
 

@@ -1631,7 +1631,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
         return false;
       }
       // Key sends use local comments before the host's annotation count arrives.
-      // The host rejects comments already assigned to queued submissions, so this check does not guarantee delivery.
+      // The host rejects comments that queued submissions claim or a prompt in delivery carries, so this check does not guarantee delivery.
       if (!fromKey) {
         if (box.actionControl === 'stop') {
           if (aim !== null) {

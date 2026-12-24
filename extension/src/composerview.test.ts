@@ -3025,6 +3025,32 @@ test('a queued prompt cannot take comments reserved by the prompt being edited',
   );
 });
 
+test('no other prompt carries a comment in delivery until its delivery fails', () => {
+  const sending = comment({ id: 'sending', note: 'already on its way' });
+  const later = comment({ id: 'later', note: 'written during delivery' });
+  const edited = { ...sending, note: 'edited during delivery' };
+  const next = queued('waiting prompt', { id: 'waiting' });
+  const waiting = (comments: TurnComment[], deliveringComments: TurnComment[]) => {
+    const state = composerState({ comments, deliveringComments });
+    const active = commentsForActiveSubmission(state);
+    assert.deepEqual(commentsForQueuedSubmission(state, next, []), active);
+    assert.equal(drawn({ comments, deliveringComments }).annotations?.count ?? 0, active.length);
+    assert.equal(sendAction(state), active.length ? 'send' : 'nothing');
+    return active;
+  };
+  assert.deepEqual(waiting([sending], [sending]), []);
+  assert.deepEqual(waiting([sending, later], [sending]), [later]);
+  assert.deepEqual(waiting([edited], [sending]), [edited]);
+  assert.deepEqual(waiting([sending], []), [sending]);
+  // The waiting row of a queued prompt in delivery still copies its own comments.
+  const row = drawn({
+    comments: [sending],
+    deliveringComments: [sending],
+    queued: [queued('', { id: 'own', commentIds: [sending.id] })],
+  }).queue[0];
+  assert.ok(row.copyText.includes(sending.note));
+});
+
 test('attached files have a complete visible shape and accessible Remove action', () => {
   const asset = {
     id: 'asset-1',

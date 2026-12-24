@@ -1875,7 +1875,8 @@ export class PanelProvider implements vscode.Disposable {
   private submissionWrites: Promise<void> = Promise.resolve();
   private promptRecoveryRecipients?: Map<PanelHost, () => void>;
   private submissionsInFlight = new Set<string>();
-  private readerDeliveries = new Map<string, number>();
+  // Prompts handed to an agent that has not answered, by session, each with the comments it carries.
+  private readerDeliveries = new Map<string, Set<{ comments: readonly TurnComment[] }>>();
   private submittingDrafts = new Map<
     string,
     { revision: number; commentIds: readonly string[]; assets: readonly StoredPromptAsset[] }
@@ -8001,6 +8002,9 @@ export class PanelProvider implements vscode.Disposable {
       backgroundAgents: this.hostedObservations?.get(activityKey)?.backgroundAgents === true,
       clearing: this.clearSettlements?.has(row.id) ?? false,
       comments: this.saved.comments,
+      deliveringComments: [...(this.readerDeliveries?.values() ?? [])].flatMap((deliveries) =>
+        [...deliveries].flatMap((delivery) => delivery.comments),
+      ),
       session: row.label,
       models: this.models[row.agentKey] ?? [],
       modelLabels: this.modelLabels,
@@ -10000,6 +10004,9 @@ export class PanelProvider implements vscode.Disposable {
           this.hostSessions.set(attachedHost, destination);
         }
         this.refreshFrom('press-answered', true);
+      } else if (!delivery.delivered) {
+        // The refused prompt's comments wait again, so the prompt box draws them without the card.
+        void this.post({ type: 'usage', usage: this.usagePayload() });
       }
       return;
     }
@@ -12270,7 +12277,9 @@ export class PanelProvider implements vscode.Disposable {
           onSubmitted,
         );
     this.readerDeliveries ??= new Map();
-    this.readerDeliveries.set(state.sessionId, (this.readerDeliveries.get(state.sessionId) ?? 0) + 1);
+    const inDelivery = { comments: carried };
+    const deliveries = this.readerDeliveries.get(state.sessionId) ?? new Set();
+    this.readerDeliveries.set(state.sessionId, deliveries.add(inDelivery));
     // Delivery status controls live-card settlement and removal of submitted comments.
     void Promise.resolve(went)
       .then((answer) => {
@@ -12324,6 +12333,8 @@ export class PanelProvider implements vscode.Disposable {
           const flush = () => this.flushQueue(state.sessionId);
           void this.writeDrafts().then(flush, flush);
         }
+        // The answer ends the hold. Refused comments wait for the next prompt again.
+        inDelivery.comments = [];
         this.dropCarriedComments(carried, delivery.delivered);
         this.dropCarriedAssets(
           assetSession,
@@ -12354,9 +12365,8 @@ export class PanelProvider implements vscode.Disposable {
         if (queued) {
           this.queueHandoffs.delete(queued.id);
         }
-        const remaining = (this.readerDeliveries.get(state.sessionId) ?? 1) - 1;
-        if (remaining) this.readerDeliveries.set(state.sessionId, remaining);
-        else this.readerDeliveries.delete(state.sessionId);
+        deliveries.delete(inDelivery);
+        if (!deliveries.size) this.readerDeliveries.delete(state.sessionId);
         this.onReaderUnsent?.(state.sessionId);
         this.flushAgentQueue(state.sessionId);
       });
