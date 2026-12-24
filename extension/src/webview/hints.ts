@@ -278,9 +278,12 @@ export function createHints(options: {
     if (!(event instanceof KeyboardEvent) || event.key !== 'Escape' || popover.hidden || !visibleFor) {
       return;
     }
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
+    // The Stop hint names Escape, so this press closes the hint and still reaches the Stop action.
+    if (visibleFor.dataset.control !== 'stop') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
     hide();
   });
   options.events.window('resize', () => {

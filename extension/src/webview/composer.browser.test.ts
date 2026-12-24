@@ -1562,6 +1562,28 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
         `${agent} Escape did not take the visible Stop action for the selected session`,
       );
 
+      // The open Stop hint names Escape, so one press closes it and stops.
+      const stop = page.locator('[data-control="stop"]');
+      assert.equal(await stop.getAttribute('aria-keyshortcuts'), 'Escape');
+      const pressOverStopHint = async (open: () => Promise<void>, by: string) => {
+        await page.evaluate(`window.__posted = []`);
+        await open();
+        await page.locator('#hintpop').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await page.locator('#hintpop').waitFor({ state: 'hidden' });
+        assert.deepEqual(
+          await page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn')`),
+          [{ type: 'stopTurn', session: runningSession }],
+          `${agent} Escape with the Stop hint open by ${by} did not stop once`,
+        );
+        await page.mouse.move(0, 0);
+      };
+      await pressOverStopHint(async () => {
+        await page.locator('#prompt').focus();
+        await stop.hover();
+      }, 'pointer');
+      await pressOverStopHint(() => stop.focus(), 'keyboard');
+
       await page.evaluate(`window.__posted = []`);
       await page.locator('#prompt').fill('Keep editing this draft.');
       await page.keyboard.press('Escape');

@@ -1368,13 +1368,13 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       event.preventDefault();
     }
   });
-  // Capture open popovers before their owners close them. Escape stops work only when no popover was open.
+  // Capture open popovers before their owners close them. Escape stops work only when no popover other than the hint was open. A hint other than Stop's consumes the key itself.
   const transientEscapes = new WeakSet<Event>();
   options.events.window(
     'keydown',
     (raw) => {
       const event = raw as KeyboardEvent;
-      if (event.key === 'Escape' && options.document.querySelector('.pop:not([hidden])')) {
+      if (event.key === 'Escape' && options.document.querySelector('.pop:not([hidden]):not(#hintpop)')) {
         transientEscapes.add(event);
       }
     },

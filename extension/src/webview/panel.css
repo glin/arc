@@ -3573,6 +3573,20 @@ button.cctx:hover {
 .cpick.cremote.is-glyph .cremotelabel {
   display: none;
 }
+/* A speed after the model name. The name gives up width first. */
+.cpick.has-speed {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+}
+.cpick.has-speed .choice-suffix {
+  flex: none;
+  margin-left: 0.2em;
+  color: var(--vscode-descriptionForeground);
+}
+.cpick.has-speed .cchev {
+  flex: none;
+}
 .cchev {
   font-size: var(--t-small);
   margin-left: 0.15em;

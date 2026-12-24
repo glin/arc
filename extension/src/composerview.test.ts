@@ -3313,7 +3313,7 @@ test('the one button follows the box: Stop over an empty one, Send the moment an
 
   // An empty running Prompt box offers Stop.
   const watching = drawn({ draft: '', running: true }).box;
-  assert.equal(watching.actionLabel, 'Stop');
+  assert.equal(watching.actionLabel, 'Stop (Esc)');
   assert.equal(watching.actionControl, 'stop');
   assert.equal(watching.actionKind, 'stop');
   assert.ok(/stop/i.test(watching.actionName), 'the stop name does not say that it stops anything');
@@ -3331,7 +3331,7 @@ test('the one button follows the box: Stop over an empty one, Send the moment an
   );
   assert.equal(
     drawn({ draft: '   ', running: true, comments: [comment()] }).box.actionLabel,
-    'Stop',
+    'Stop (Esc)',
     'a written comment takes the Stop button away for the whole of a running turn',
   );
 
@@ -3989,7 +3989,7 @@ test('how to send rides the send control rather than a line of its own', () => {
   // The Stop control omits the send-key hint.
 
   const stopping = drawn({ draft: '', running: true }).box;
-  assert.equal(stopping.actionLabel, 'Stop');
+  assert.equal(stopping.actionLabel, 'Stop (Esc)');
   assert.equal(stopping.actionName.includes(stopping.hint), false);
   // Typing during a running turn restores Send and its key hint.
   const typing = drawn({ draft: 'take the sandbox', running: true }).box;
@@ -9739,6 +9739,44 @@ test('a stored Claude speed names and prices the next turn, uncached while it di
     standardTurnStartedAt: null,
   });
   assert.equal(speedShown(unread)[0], 'Fast selected for the next turn.');
+});
+
+test('the model button names a speed other than Standard beside the model', () => {
+  const picked = (state: ComposerState) => composerView(state, AT)!.picks.find((pick) => pick.control === 'model')!;
+  // Claude, with Fast selected after a turn that ran at Standard.
+  const fellBack = picked(claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT - 1 }));
+  assert.equal(fellBack.speed, 'Fast');
+  assert.ok(fellBack.detail.includes('Fast is selected. The last turn did not run fast.'));
+  assert.equal(picked(claudeSpeedState('fast', {})).speed, 'Fast');
+  // A mix of recorded speeds leaves the button with the selected speed, or with nothing.
+  const mixed = (fastMode?: boolean) =>
+    picked(claudeSpeedState('fast', { fastMode, confirmedSpeed: 'Mixed speeds', fastPickedAt: AT }));
+  assert.equal(mixed(true).speed, 'Fast');
+  assert.ok(mixed(true).name.includes('Fast is selected. Recorded speed: Mixed speeds.'));
+  assert.equal(mixed(false).speed, undefined);
+  assert.equal(mixed().speed, undefined);
+  assert.ok(mixed().detail.includes('Recorded speed: Mixed speeds.'));
+  assert.equal(picked(claudeSpeedState('standard', {})).speed, undefined);
+  assert.equal(picked(claudeSpeedState('fast', { fastMode: false, fastPickedAt: AT })).speed, undefined);
+  const codex = (serviceTier?: ComposerState['settings']['serviceTier']) => {
+    const state = composerState({ agent: 'codex' });
+    return picked({ ...state, settings: { ...state.settings, ...(serviceTier && { serviceTier }) } });
+  };
+  assert.equal(codex('priority').speed, 'Fast');
+  assert.equal(codex('ultrafast').speed, 'Ultrafast');
+  assert.equal(codex('default').speed, undefined);
+  assert.equal(codex().speed, undefined, 'an unknown speed names nothing');
+  // A draft has run no turn, so only its selection names a speed.
+  const draftState = (speed: Partial<ComposerState['settings']>) => {
+    const state = composerState({
+      profile: draftProfile({ model: 'claude-opus-5' }),
+      model: 'claude-opus-5',
+      models: CLAUDE_SPEED_MODELS,
+    });
+    return { ...state, settings: { ...state.settings, fastModel: 'claude-opus-5', ...speed } };
+  };
+  assert.equal(picked(draftState({ fastMode: true })).speed, 'Fast');
+  assert.equal(picked(draftState({ fastMode: false })).speed, undefined);
 });
 
 test('a Claude API service tier other than fast counts as the selected Standard', () => {

@@ -29,6 +29,8 @@ export interface ChoicePickerProps {
   owner: string;
   control: string;
   label: string;
+  // Quieter text after the label. The label truncates before it does.
+  suffix?: string;
   name: string;
   detail?: string;
   // The visible heading of the list. A field with its own visible label passes none.
@@ -303,6 +305,7 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
     [
       h('span', { class: 'choice-label' }, props.label),
       ' ',
+      props.suffix ? [h('span', { class: 'choice-suffix', 'aria-hidden': 'true' }, props.suffix), ' '] : null,
       h('span', { class: 'cchev', 'aria-hidden': 'true' }, menuCaretIcon()),
     ],
   );

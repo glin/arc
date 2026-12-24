@@ -71,6 +71,9 @@ export function modelRequests(
   return identities.every(Boolean) ? parts.filter((_, index) => identities[index] === own) : [];
 }
 
+// Names a turn whose requests ran at more than one speed.
+export const MIXED_SPEEDS = 'Mixed speeds';
+
 // Only the displayed model's own requests establish its recorded speed.
 export function recordedModelSpeed(
   model: string | null,
@@ -81,7 +84,7 @@ export function recordedModelSpeed(
   const speeds = held.map((part) => speedName(part.provider, part.serviceTier));
   if (speeds.some((speed) => speed === null)) return null;
   const distinct = new Set(speeds);
-  if (distinct.size > 1) return 'Mixed speeds';
+  if (distinct.size > 1) return MIXED_SPEEDS;
   return speeds[0];
 }
 

@@ -40,7 +40,15 @@ import {
   MAX_PROMPT_IMAGE_BYTES,
   MAX_PROMPT_ASSET_TOTAL_BYTES,
 } from './promptassets';
-import { compactModel, formatMegabytes, modelLabels, shortModel, speedName, type ModelLabels } from './turnformat';
+import {
+  compactModel,
+  formatMegabytes,
+  modelLabels,
+  shortModel,
+  speedName,
+  MIXED_SPEEDS,
+  type ModelLabels,
+} from './turnformat';
 import { PermissionMode, type RemoteControlResult } from './claudewire';
 import type { RemoteControlReply } from './sessionwrites';
 // `mcpview.ts` prepares the Servers control and menu. This module places the control
@@ -487,6 +495,8 @@ export interface ComposerPick {
   // Identifies the control across renders.
   control: string;
   label: string;
+  // A model control's speed other than Standard, drawn after the label. The name and the hint already say it.
+  speed?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
   // The button's hint.
@@ -2875,6 +2885,11 @@ function recordedModelName(state: ComposerState, labels: ModelLabels): string {
   return (severalWindows ? shortModel(reply) : compactModel(reply, labels)) ?? '';
 }
 
+// Standard is the unmarked speed.
+function speedBesideModel(speed: string | null): string | null {
+  return speed === 'Standard' ? null : speed;
+}
+
 // Disable the model control when its menu has no rows.
 function modelPick(state: ComposerState, name: string, labels: ModelLabels): ComposerPick {
   const selected = state.settings.selectedModel;
@@ -2936,20 +2951,24 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
     standardTurnStartedAt != null &&
     fastPickedAt !== undefined &&
     turnConfirmsPick(standardTurnStartedAt, fastPickedAt);
+  // The button has no room for a mix of speeds, so it names only a selected one. The hint names that one and the recorded mix.
+  const selectedSpeed = tier === undefined ? null : speedName(provider, tier);
+  const shownSpeed = speedBesideModel(speed === MIXED_SPEEDS ? selectedSpeed : speed);
   const speedDetail = !speed
     ? ''
     : fellBack
       ? 'Fast is selected. The last turn did not run fast.'
       : forNextTurn
         ? `${speed} selected for the next turn.`
-        : `Recorded speed: ${speed}.`;
+        : `${speed === MIXED_SPEEDS && shownSpeed ? `${shownSpeed} is selected. ` : ''}Recorded speed: ${speed}.`;
   const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran on' : '';
   return {
     control: 'model',
     label,
+    ...(shownSpeed && { speed: shownSpeed }),
     name: waiting
-      ? // A selected speed can bill, so it is named even when no model can be picked.
-        `Model: ${label}. ${tier !== undefined && speedDetail ? `${speedDetail} ` : ''}${menu.empty}`
+      ? // A selected speed can bill, and a shown speed is visible, so each is named when no model can be picked.
+        `Model: ${label}. ${(tier !== undefined || shownSpeed) && speedDetail ? `${speedDetail} ` : ''}${menu.empty}`
       : `Model: ${label}${application}. ${speedDetail}${speedDetail ? ' ' : ''}` +
         'Press to run this session on another model.',
     detail:
@@ -3075,7 +3094,8 @@ function placeholderFor(agent: string, name: string, running: boolean, commands:
 }
 
 const SEND_LABEL = 'Send';
-const STOP_LABEL = 'Stop';
+// Escape takes the Stop action. An open popover or editor, another text field, or a draft during a turn can keep the key from it.
+const STOP_LABEL = 'Stop (Esc)';
 
 // Use the shared comment-name formatter to normalize and shorten prompt text.
 function oneLine(text: string): string {
@@ -4375,7 +4395,7 @@ function liveCard(
       );
   const speed =
     confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
-  const compactSpeed = speed === 'Standard' ? null : speed;
+  const compactSpeed = speedBesideModel(speed);
   const relative = formatRelative(press.at, now);
   // Session controls have no prompt headline.
   const compaction = press.kind === 'compact' || press.kind === 'clear';
@@ -4605,10 +4625,9 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
   const applied = defaultsForModel(state.models, profile.model, state.defaults);
   const tier = selectedTier(state);
-  const speedNote =
-    tier === undefined
-      ? ''
-      : `${speedName(profile.agent === 'codex' ? 'openai' : null, tier)} selected for the next turn.`;
+  const draftSpeed = tier === undefined ? null : speedName(profile.agent === 'codex' ? 'openai' : null, tier);
+  const speedNote = tier === undefined ? '' : `${draftSpeed} selected for the next turn.`;
+  const shownSpeed = speedBesideModel(draftSpeed);
   const noEffortToSet =
     noEffort &&
     !!resolvedChoice(state.models, profile.model, state.defaults) &&
@@ -4625,6 +4644,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
     {
       control: 'model',
       label: modelLabel,
+      ...(shownSpeed && { speed: shownSpeed }),
       name: `Model: ${modelLabel}${DRAFT_SCOPE} ${speedNote}${speedNote ? ' ' : ''}${nameEnding('Press to start it on another model.', models.empty)}`,
       detail: [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
       disabled: starting || noModel,

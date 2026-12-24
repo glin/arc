@@ -108,8 +108,9 @@ export function createComposerAction(
     );
     const spoken = sends ? `${actionName} ${line}` : actionName;
     node.setAttribute('aria-label', spoken);
-    if (sends) {
-      node.setAttribute('aria-keyshortcuts', keys);
+    const shortcut = view.box.actionKind === 'stop' ? 'Escape' : sends ? keys : null;
+    if (shortcut) {
+      node.setAttribute('aria-keyshortcuts', shortcut);
     } else {
       node.removeAttribute('aria-keyshortcuts');
     }
