@@ -519,6 +519,8 @@ function ControlsView(props: {
             suffix: pick.speed,
             name: pick.name,
             detail: pick.detail,
+            hint: pick.hint,
+            hintDetail: pick.hintDetail,
             className: `cpick${pick.speed ? ' has-speed' : ''}${pick.caution ? ' caution' : ''}${pick.starting ? ' starting' : ''}`,
             options: props.menus[pick.control]?.items.filter((item) => item.kind === 'radio') ?? [],
             selected: props.menus[pick.control]?.items.find((item) => item.checked)?.value ?? null,

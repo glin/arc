@@ -9903,6 +9903,57 @@ test('a Claude API service tier other than fast counts as the selected Standard'
   );
 });
 
+test('a prompt box hover names its setting and keeps only what the button and its menu do not say', () => {
+  const hovers = (view: ComposerView) => view.picks.slice(0, 3).map((pick) => [pick.hint, pick.hintDetail]);
+  const model = (state: ComposerState) => composerView(state, AT)!.picks[0];
+  const ordinary = drawn({ askMode: 'auto' });
+  assert.deepEqual(hovers(ordinary), [
+    ['Model', ''],
+    ['Effort', ''],
+    ['Permissions', ''],
+  ]);
+  // The accessible description keeps what the hover leaves out.
+  const ran = model(claudeSpeedState('standard', {}));
+  assert.equal(ran.hintDetail, '');
+  assert.match(ran.detail, /What the last turn.*Recorded speed: Standard\./);
+  assert.equal(ordinary.picks[2].detail, askMode('claude', 'auto').description);
+  const kept = (speed: Partial<ComposerState['settings']>, sentence: string) => {
+    const pick = model(claudeSpeedState('standard', speed));
+    assert.equal(pick.hintDetail, sentence);
+    assert.ok(pick.detail.includes(sentence), pick.detail);
+  };
+  kept({ fastMode: true, fastPickedAt: AT }, 'Fast selected for the next turn.');
+  kept({ fastMode: true, fastPickedAt: AT - 1 }, 'Fast is selected. The last turn did not run fast.');
+  kept({ confirmedSpeed: 'Mixed speeds' }, 'Recorded speed: Mixed speeds.');
+  // A control that takes no press says why.
+  const unlisted = drawn({ models: [] });
+  for (const at of [0, 1]) {
+    const pick = unlisted.picks[at];
+    assert.equal(pick.disabled, true);
+    assert.ok(pick.hintDetail, pick.control);
+    assert.ok(pick.name.includes(pick.hintDetail), pick.name);
+  }
+  assert.equal(unlisted.picks[1].hintDetail, unlisted.picks[1].detail);
+  assert.deepEqual(hovers(draftDrawn()).slice(1), [
+    ['Model', ''],
+    ['Effort', ''],
+  ]);
+  const starting = draftDrawn({ live: [press()] });
+  assert.equal(starting.picks[0].hint, undefined);
+  for (const pick of starting.picks.slice(1)) {
+    assert.equal(pick.hintDetail, 'This draft is starting and its setup cannot change now.');
+    assert.equal(pick.detail, pick.hintDetail);
+  }
+  // A reported mode without a menu row keeps its sentence.
+  const reported = drawn({ askMode: undefined });
+  assert.equal(reported.picks[2].hintDetail, '');
+  const state = composerState({ askMode: '' });
+  state.effectivePermissionMode = 'dontAsk';
+  const asking = composerView(state)!.picks[2];
+  assert.equal(asking.hintDetail, 'Claude denies anything that would ask for permission.');
+  assert.equal(asking.detail, asking.hintDetail);
+});
+
 test('a compaction leaves the selected Claude speed in the price and names no speed change', () => {
   const state = claudeSpeedState('standard', { fastMode: true });
   state.nextTurn = { ...state.nextTurn!, serviceTier: null, tier: null, afterCompaction: true };

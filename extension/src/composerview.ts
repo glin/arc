@@ -497,12 +497,16 @@ export interface ComposerPick {
   // Identifies the control across renders.
   control: string;
   label: string;
-  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the usual hint.
+  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the usual detail.
   speed?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
-  // The button's hint.
+  // The button's accessible description. A button without `hint` also shows it on hover.
   detail: string;
+  // The hover's title, the name of the setting, on a button that shows only its value.
+  hint?: string;
+  // The sentence under that title, for what neither the button nor its open menu says. Empty in ordinary states.
+  hintDetail?: string;
   // Keep the control visible but disable it. Models without effort settings retain
   // the effort control's position.
   disabled: boolean;
@@ -2976,6 +2980,11 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
     control: 'model',
     label,
     ...(shownSpeed && { speed: shownSpeed }),
+    hint: 'Model',
+    // A single recorded speed stays off the hover.
+    hintDetail: [fellBack || forNextTurn || speed === MIXED_SPEEDS ? speedDetail : '', waiting ? menu.empty : '']
+      .filter(Boolean)
+      .join(' '),
     name: waiting
       ? // A selected speed can bill, and a shown speed is visible, so each is named when no model can be picked.
         `Model: ${label}. ${(tier !== undefined || shownSpeed) && speedDetail ? `${speedDetail} ` : ''}${menu.empty}`
@@ -3009,6 +3018,8 @@ function effortPick(state: ComposerState, name: string): ComposerPick {
       label: named || NO_EFFORT_LABEL,
       name: named ? `Effort: ${named}${application}. ${menu.empty}` : `Effort: none to set. ${menu.empty}`,
       detail: menu.empty,
+      hint: 'Effort',
+      hintDetail: menu.empty,
       disabled: true,
       caution: false,
     };
@@ -3035,6 +3046,8 @@ function effortPick(state: ComposerState, name: string): ComposerPick {
       !pending && read
         ? 'What the last turn in this session ran at. Nothing has been picked for it yet.'
         : chosen?.description || 'Effort',
+    hint: 'Effort',
+    hintDetail: '',
     disabled: false,
     caution: false,
   };
@@ -3050,6 +3063,9 @@ function askModePick(state: ComposerState): ComposerPick {
     label: mode.label,
     name: `${menu.head}: ${mode.label}.${description} Press to change it.`,
     detail: mode.description || menu.head,
+    hint: menu.head,
+    // A reported mode can have no menu row to describe it.
+    hintDetail: menu.items.some((item) => item.label === mode.label) ? '' : mode.description,
     disabled: menu.items.length === 0,
     // Permission controls use no caution styling.
     caution: false,
@@ -4669,11 +4685,20 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   // An empty-menu reason stays in the name while the draft starts. An action offer does not.
   const draftName = (lead: string, offer: string, empty: string): string =>
     [lead, empty || (starting ? '' : offer)].filter(Boolean).join(' ');
-  // A starting control with choices explains itself in its detail, which is its hint and its description.
-  const setupState = (menu: Menu, detail: string): Pick<ComposerPick, 'detail' | 'disabled' | 'starting'> =>
+  // A starting control with choices explains itself in its hover and its description.
+  const setupState = (
+    menu: Menu,
+    detail: string,
+    hintDetail?: string,
+  ): Pick<ComposerPick, 'detail' | 'hintDetail' | 'disabled' | 'starting'> =>
     starting && menu.items.length > 0
-      ? { detail: DRAFT_STARTING, disabled: true, starting: true }
-      : { detail, disabled: menu.items.length === 0 };
+      ? {
+          detail: DRAFT_STARTING,
+          ...(hintDetail !== undefined && { hintDetail: DRAFT_STARTING }),
+          disabled: true,
+          starting: true,
+        }
+      : { detail, ...(hintDetail !== undefined && { hintDetail }), disabled: menu.items.length === 0 };
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
   const applied = defaultsForModel(state.models, profile.model, state.defaults);
   const tier = selectedTier(state);
@@ -4701,9 +4726,11 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
         'Press to start it on another model.',
         models.empty,
       ),
+      hint: 'Model',
       ...setupState(
         models,
         [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
+        [speedNote, state.defaults?.base?.reason, models.empty].filter(Boolean).join(' '),
       ),
       caution: false,
     },
@@ -4716,11 +4743,11 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
         'Press to start it at another effort.',
         efforts.empty,
       ),
+      hint: 'Effort',
       ...setupState(
         efforts,
-        noEffort
-          ? defaultsForModel(state.models, profile.model, state.defaults)?.reason || efforts.empty
-          : effort?.description || 'Effort',
+        noEffort ? applied?.reason || efforts.empty : effort?.description || 'Effort',
+        noEffort ? applied?.reason || efforts.empty : '',
       ),
       caution: false,
     },
@@ -4733,7 +4760,8 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
         'Press to change it.',
         modes.empty,
       ),
-      ...setupState(modes, mode.description || modes.head),
+      hint: modes.head,
+      ...setupState(modes, mode.description || modes.head, ''),
       caution: false,
     },
   ];

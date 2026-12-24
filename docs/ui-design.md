@@ -113,6 +113,7 @@ These rules cover every label, hover, menu, message, and accessible name a reade
 - Before writing a sentence, trace each state that reaches it, and keep it true in all of them. An empty list can also mean that no answer has arrived.
 - Use the words a reader would say. When an exact label reads awkwardly, keep the short plain one and put its limits in the popover, as `no file changes` does.
 - Say it once. Drop a hint that repeats visible text, and a legend for a mark whose hover explains it.
+- A control that shows only its value names its setting on hover. Add a sentence only for something that neither the control nor its open menu shows.
 - Map a known status code to words, or leave it out when the reader has nothing to do about it, and show an unrecognized value as reported. Never put an identifier or an internal name where a label belongs.
 - Capitalize each main word in command titles and native menu items, as VS Code does. The words `a`, `an`, `the`, `and`, `as`, `at`, `in`, `of`, `on`, `to`, and `with` stay lowercase unless first or last, as in `Mark as Read` and `Set Up Claude Hooks`. End a menu title that opens a dialog with three dots. Use sentence case for text the panel draws, and start text after a middle dot in lowercase.
 - Read the label, hover, and accessible name together as composed.

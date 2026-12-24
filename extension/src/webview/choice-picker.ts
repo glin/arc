@@ -33,6 +33,9 @@ export interface ChoicePickerProps {
   suffix?: string;
   name: string;
   detail?: string;
+  // A hover title and sentence that replace `detail` on hover. `detail` stays the accessible description.
+  hint?: string;
+  hintDetail?: string;
   // The visible heading of the list. A field with its own visible label passes none.
   head?: string;
   className?: string;
@@ -277,7 +280,10 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
       disabled: props.disabled || !props.options.length,
       'data-control': props.control,
       'data-value': props.storedValue ?? props.selected ?? '',
-      'data-hint': props.open ? undefined : props.detail,
+      'data-hint': props.open ? undefined : (props.hint ?? props.detail),
+      'data-hint-detail': props.hintDetail || undefined,
+      // With a separate hover, `aria-description` alone describes the button, so the hover links no second description.
+      'data-hint-description': props.hint === undefined ? undefined : '',
       'aria-label': props.name,
       'aria-description': props.detail,
       'aria-haspopup': 'listbox',

@@ -2009,6 +2009,43 @@ test('composer controls keep hints while context inspection opens one detail', {
       );
     }
 
+    // A setting's hover is its title and any kept sentence. The button's own description is the only one.
+    const settingHover = async (control: string) => {
+      const settingButton = page.locator(`#composer [data-control="${control}"]`);
+      await settingButton.focus();
+      await page.locator('#hintpop').waitFor();
+      const hoverShown = [
+        await page.locator('#hintpop .hinttitle').textContent(),
+        (await page.locator('#hintpop .hintdetail').isHidden())
+          ? ''
+          : await page.locator('#hintpop .hintdetail').textContent(),
+      ];
+      assert.equal(await settingButton.getAttribute('aria-describedby'), null, `${control} is described twice`);
+      const hoverDescribed = await settingButton.getAttribute('aria-description');
+      await settingButton.blur();
+      await page.locator('#hintpop').waitFor({ state: 'hidden' });
+      return { hoverShown, hoverDescribed };
+    };
+    const plainHover = async (control: string, title: string) => {
+      const { hoverShown, hoverDescribed } = await settingHover(control);
+      assert.deepEqual(hoverShown, [title, '']);
+      const settingPick = (composer.picks as { control: string; detail: string }[]).find(
+        (one) => one.control === control,
+      );
+      assert.equal(hoverDescribed, settingPick?.detail, `${control} lost its description`);
+    };
+    await plainHover('model', 'Model');
+    await plainHover('effort', 'Effort');
+    await plainHover('askmode', 'Permissions');
+    const dontAskView = composerView(
+      { ...(COMPOSER as unknown as ComposerState), askMode: '', effectivePermissionMode: 'dontAsk' },
+      Date.now(),
+    );
+    assert.ok(dontAskView);
+    await post(page, { type: 'usage', usage: usageWith(payload, dontAskView) });
+    const dontAskHover = await settingHover('askmode');
+    assert.deepEqual(dontAskHover.hoverShown, ['Permissions', dontAskHover.hoverDescribed]);
+
     const context = page.locator('.cctx');
     await context.hover();
     await page.clock.fastForward(350);
