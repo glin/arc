@@ -3868,6 +3868,66 @@ test('a model list nobody answers is no list, and a late answer changes nothing'
   reply(h, MODEL_ANSWER);
 });
 
+async function openThread(): Promise<ReturnType<typeof harness>> {
+  const h = harness();
+  const starting = h.wire.startThread({ cwd: 'C:\\ws' });
+  reply(h, { thread: { id: THREAD } });
+  reply(h, MODEL_ANSWER);
+  await starting;
+  h.events.length = 0;
+  return h;
+}
+
+test.each([
+  [
+    'a started command',
+    'item/started',
+    { item: { type: 'commandExecution', id: 'call', command: 'ls', status: 'inProgress' } },
+  ],
+  ['started reasoning', 'item/started', { item: { type: 'reasoning', id: 'thought' } }],
+  [
+    'a completed command',
+    'item/completed',
+    { item: { type: 'commandExecution', id: 'call', command: 'ls', status: 'completed' } },
+  ],
+  [
+    'a completed final answer',
+    'item/completed',
+    { item: { type: 'agentMessage', id: 'said', text: 'Done', phase: 'final_answer' } },
+  ],
+  [
+    'completed commentary',
+    'item/completed',
+    { item: { type: 'agentMessage', id: 'note', text: 'Looking', phase: 'commentary' } },
+  ],
+  [
+    'a file change update',
+    'item/fileChange/patchUpdated',
+    { itemId: 'edit', changes: [{ path: 'a.ts', kind: 'update', diff: '@@' }] },
+  ],
+  ['a reply delta', 'item/agentMessage/delta', { itemId: 'said', delta: 'Do' }],
+])('%s from another thread supplies no parent reply or activity', async (_label, method, params) => {
+  const h = await openThread();
+  const shown = () => h.events.filter((e) => e.kind === 'activity' || e.kind === 'text' || e.kind === 'delta');
+  h.wire.receive(JSON.stringify({ method, params: { threadId: 'child-thread', turnId: 'child-turn', ...params } }));
+  assert.deepEqual(shown(), []);
+  h.wire.receive(JSON.stringify({ method, params: { turnId: TURN, ...params } }));
+  assert.equal(shown().length, 1, 'a notification without a thread id belongs to the parent');
+});
+
+test('a file approval from another thread shows the paths its held item supplies', async () => {
+  const h = await openThread();
+  const item = { type: 'fileChange', id: 'child-edit', changes: [{ path: 'src/a.ts', kind: 'update', diff: '@@' }] };
+  const ids = { threadId: 'child-thread', turnId: 'child-turn' };
+  h.wire.receive(JSON.stringify({ method: 'item/started', params: { ...ids, item } }));
+  h.wire.receive(
+    JSON.stringify({ id: 41, method: 'item/fileChange/requestApproval', params: { ...ids, itemId: item.id } }),
+  );
+  const ask = h.events.flatMap((e) => (e.kind === 'ask' ? [e.ask] : [])).at(-1);
+  assert.ok(ask && ask.kind === 'permission');
+  assert.deepEqual(ask.input, { paths: ['src/a.ts'] });
+});
+
 // Reply chunks carry delta text with thread, turn, and item IDs.
 
 const REPLY_CHUNKS = ['Running', ' the', ' requested command.'].map((delta) =>

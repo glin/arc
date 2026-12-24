@@ -1495,6 +1495,8 @@ export class ClaudeWire {
     const compaction = this.compactionFrame(m);
     const inputGenerations = this.classifyModelInput(m);
     this.nativeMessage(m, compaction?.generation);
+    // A subagent's message names the call that launched it. It supplies no reply or activity of this session.
+    const nested = typeof m.parent_tool_use_id === 'string';
     switch (str(m.type)) {
       case 'control_response':
         this.settle(obj(m.response));
@@ -1503,7 +1505,7 @@ export class ClaudeWire {
         this.incoming(m);
         return;
       case 'assistant':
-        if (!compaction) this.assistant(obj(m.message));
+        if (!compaction && !nested) this.assistant(obj(m.message));
         return;
       case 'stream_event':
         {
@@ -1512,7 +1514,7 @@ export class ClaudeWire {
           if (timing.completed)
             this.emit({ kind: 'responseRate', sourceId: timing.completed.responseId, rate: timing.completed });
         }
-        this.partial(obj(m.event));
+        if (!nested) this.partial(obj(m.event));
         return;
       case 'result':
         {

@@ -440,7 +440,8 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
         stepsBefore: block.stepsBefore ?? 0,
         status: 'done',
       })),
-    stepCount: value.activity.calls,
+    // An export holds no live calls. A saved Codex edit is a step without a call, so the categories can outnumber them.
+    stepCount: Math.max(value.activity.calls, value.activity.categories.length),
     stepKinds: value.activity.categories,
     failedOrdinals: value.activity.failedOrdinals ?? [],
     skillUses: [],

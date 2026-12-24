@@ -128,7 +128,7 @@ export interface CardView extends Record<string, unknown> {
   startedAt: number;
   endedAt?: number;
   toolMix?: string;
-  toolTally?: Array<{ name: string; count: number; category: string }>;
+  toolTally?: Array<{ name: string; count: number; category: string; unrecorded?: number }>;
   agents?: Array<{
     kind?: 'subagent' | 'dispatch';
     files?: NonNullable<CardView['files']>;

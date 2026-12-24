@@ -16,6 +16,8 @@ Prompt assets name staged files, never reader-selected originals. [`agentwire.ts
 
 Retain stable source identities so recorded activity replaces live activity. Unknown tool inputs contribute only safe subject fields through `activitydetail.ts`. Unknown protocol messages must not block the line reader.
 
+A subagent's frames arrive on its parent's connection and supply no parent reply or activity. A Claude `assistant` or `stream_event` message is a subagent's when its `parent_tool_use_id` is a string. A Codex item belongs to another thread when a thread is open and the notification's `threadId` names a different one. Its asks and approvals still reach the reader.
+
 ## Claude stream-json
 
 [`claudewire.ts`](../extension/src/claudewire.ts) uses the [launch flags](agent-launches.md#agent-launch-commands). Control replies share stdout with turn events. Match replies by request ID and expire unanswered controls. Seed resumed session identity before output arrives.
