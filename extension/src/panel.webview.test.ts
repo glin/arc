@@ -57106,7 +57106,8 @@ test('focus return counts a mark below the cut of a bounded message as off scree
   const onScreen = new Function('floatBounds', code)(() => ({ top: 0, bottom: 500 }));
   // A mark 15px high inside a message whose box ends at 100.
   const classes = (selector: string) => Array.from(selector.matchAll(/\.([\w-]+)/g), (found) => found[1]);
-  const mark = (top: number, message: string[]) => ({
+  const mark = (top: number, message: string[], dataset: { clipped?: string } = {}) => ({
+    dataset,
     getBoundingClientRect: () => ({ top, bottom: top + 15, width: 13, height: 15 }),
     // Answers a selector of classes and `:not` classes against the classes of the message.
     closest: (selector: string) => {
@@ -57119,4 +57120,6 @@ test('focus return counts a mark below the cut of a bounded message as off scree
   assert.equal(onScreen(mark(40, ['saidtext'])), true);
   assert.equal(onScreen(mark(120, ['saidtext'])), false);
   assert.equal(onScreen(mark(120, ['saidtext', 'is-full'])), true);
+  // The cut can run through a mark, which the stylesheet then hides.
+  assert.equal(onScreen(mark(95, ['saidtext'], { clipped: '' })), false);
 });

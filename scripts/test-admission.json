@@ -111,8 +111,8 @@
   },
   "extension/src/panel.layout.messages.test.ts": {
     "reason": "Rendered messages must preserve browser selection and interaction for rich content.",
-    "cases": 11,
-    "matricesSha256": "90572e3ca5e2ed86643210c6cec609cf0284f914fdde7d0459a8312fa01912eb"
+    "cases": 12,
+    "matricesSha256": "6f06d721955efe51eeb823de7507f289c261df97d40e81d8c6f6369108ae6b9d"
   },
   "extension/src/panel.layout.rail.test.ts": {
     "reason": "Session-list controls must preserve native browser interaction across layout changes.",

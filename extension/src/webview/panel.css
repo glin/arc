@@ -1920,6 +1920,10 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .summary pre code .linemark {
   font-size: calc(var(--t-small) / 0.9);
 }
+/* A mark below the cut of a bounded message. Hidden and not removed, so it keeps the place the cut is measured against. */
+.linemark[data-clipped] {
+  visibility: hidden;
+}
 /* The bubble's tail, hanging off its square corner. */
 .linemark::before {
   content: '';
@@ -2121,7 +2125,7 @@ button.sessionparent:focus-visible .sessionparenttitle {
    `overflow: hidden` clips both axes, and there is no way to ask for one: `overflow-x:
    visible` beside `overflow-y: hidden` computes to `auto`, which is a scrollbar. So the block
    takes the mark's own offset, plus the lead of its words inside the row, as padding on its
-   left and gives the same back as margin. The mark then lands inside what is clipped, the text
+   left and gives the same back as margin. The mark then lands within the block's width, the text
    stays exactly where it was drawn, and the bound measures what it measured before, because
    horizontal padding is no part of a height. */
 .saidtext {

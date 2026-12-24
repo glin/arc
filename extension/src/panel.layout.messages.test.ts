@@ -9,7 +9,7 @@ import { keyText } from './domain/keys.ts';
 import { CARD_ACTIONS } from './turnview.ts';
 import { startCodeHighlighting } from './codehighlight.ts';
 import { imageFileFor, renderRichMarkdown } from './richtext.ts';
-import { NOW, pageHtml, renderPayload } from './panelfixture.ts';
+import { NOW, pageHtml, renderPayload, themed } from './panelfixture.ts';
 import { layoutAt, setLogMessages, BoundedBlock, SnappedBlock, Measured, TALL_PICTURE } from '../test/layout.ts';
 
 // The words the panel draws depend on the platform of the browser, which is this machine's.
@@ -828,6 +828,7 @@ test(
           left: mark.getBoundingClientRect().left,
           right: mark.getBoundingClientRect().right,
           stop: mark.getAttribute('tabindex'),
+          shown: mark.checkVisibility({ visibilityProperty: true }),
         })),
       };
     })()`;
@@ -916,6 +917,11 @@ test(
         [null, '-1'],
         'a held redraw put a mark under the cut into the tab order',
       );
+      assert.deepEqual(
+        held.marks.map((m) => m.shown),
+        [true, false],
+        'a held redraw showed a mark under the cut',
+      );
 
       // Opening the whole message restores the comment marks to the tab order.
       await page.evaluate(`document.querySelector('#list .turn .activitysec .said button.more').click()`);
@@ -927,12 +933,175 @@ test(
         [null, null],
         'a mark the reader has just been shown is still out of the tab order',
       );
+      assert.deepEqual(
+        opened.marks.map((m) => m.shown),
+        [true, true],
+        'a mark stayed hidden after the whole message opened',
+      );
       assert.deepEqual(failures, [], 'the panel threw while the bounded message was opened');
     } finally {
       await browser.close();
     }
   },
 );
+
+// The marks are absolutely positioned, so the clipping of the message does not reach them.
+
+test('a comment mark hides while its line is below the cut of a bounded message', { timeout: 90_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const failures: string[] = [];
+    page.on('pageerror', (e) => failures.push(String(e)));
+    await page.setViewportSize({ width: 1100, height: 1000 });
+    await page.setContent(themed(pageHtml()));
+    const payload = renderPayload() as { cards: Record<string, unknown>[]; comments: unknown[] };
+    const card = payload.cards[0] as { key: string; sessionId: string };
+    // At full width each paragraph is one line, so the fourth stays above the cut. In a narrow panel the paragraphs wrap and it falls below.
+    const lines = Array.from(
+      { length: 14 },
+      (_, n) => `Line ${n + 1} of a message that is long enough to wrap when the panel is narrow, and short otherwise.`,
+    );
+    const message = (id: string, kind: string, texts: string[]) => ({
+      id,
+      kind,
+      text: texts.join('\n\n'),
+      summaryHtml: texts.map((text) => `<p>${text}</p>`).join(''),
+      at: NOW - 3000,
+      when: '2:31 PM',
+      absolute: '2:31 PM',
+    });
+    payload.cards = [payload.cards[0]];
+    payload.cards[0].saidMessages = [
+      message('commentary:1:0', 'commentary', lines),
+      message('commentary:2:0', 'commentary', ['The next row, which has no comment.']),
+      message('commentary:3:0', 'commentary', ['The row after it, which has none either.']),
+    ];
+    setLogMessages(payload.cards[0]);
+    const note = (id: string, quote: string) => ({
+      id,
+      sessionId: card.sessionId,
+      turnKey: card.key,
+      part: 'said:commentary:1:0',
+      quote,
+      note: `about ${id}`,
+      headline: '',
+      sessionTitle: '',
+      turnAt: NOW - 600_000,
+      at: NOW,
+    });
+    payload.comments = [
+      note('first', lines[0]),
+      note('fourth', lines[3]),
+      note('late', lines[11]),
+      note('last', lines[12]),
+    ];
+    await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
+    await page.locator('#list .turn .head').first().click();
+
+    const mark = (id: string) => page.locator(`.activitysec .linemark[data-control="linemark:${id}"]`);
+    const list = page.locator('.markfloat');
+    const more = page.locator('.activitysec .said button.more').first();
+    await more.waitFor();
+
+    // The first draw is folded.
+    await mark('first').waitFor();
+    await mark('fourth').waitFor();
+    await mark('last').waitFor({ state: 'hidden', timeout: 5_000 });
+
+    // `Show all` brings the mark back, and `Show less` closes the list and hides the mark again.
+    await more.click();
+    await mark('last').waitFor();
+    await mark('last').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    await list.locator('textarea').fill('words not saved yet');
+    await more.press('Enter');
+    await mark('last').waitFor({ state: 'hidden', timeout: 5_000 });
+    await list.waitFor({ state: 'hidden', timeout: 5_000 });
+    assert.equal(
+      await more.evaluate((node) => node === document.activeElement),
+      true,
+      'closing the list took the focus from Show all',
+    );
+
+    // The unsaved words wait for the reader to open the comment again.
+    await more.click();
+    await mark('last').waitFor();
+    assert.equal(await list.isVisible(), false, 'the list came back without a press');
+    await mark('last').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    assert.equal(await list.locator('textarea').inputValue(), 'words not saved yet');
+    await list.locator('textarea').press('Escape');
+    await mark('last').press('Escape');
+
+    // One fold hides the mark of an open edit and another mark that has the focus.
+    await mark('last').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    await mark('late').focus();
+    await more.evaluate((node: HTMLElement) => node.click());
+    await list.waitFor({ state: 'hidden', timeout: 5_000 });
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-control') === 'linemark:fourth',
+      undefined,
+      { timeout: 5_000 },
+    );
+    await mark('last').waitFor({ state: 'hidden' });
+
+    // A narrower panel wraps the lines and moves the cut above a mark that has the focus.
+    await mark('first').focus();
+    await mark('fourth').focus();
+    await list.waitFor();
+    await page.setViewportSize({ width: 420, height: 1000 });
+    await mark('fourth').waitFor({ state: 'hidden', timeout: 5_000 });
+    await list.waitFor({ state: 'hidden', timeout: 5_000 });
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-control') === 'linemark:first',
+      undefined,
+      { timeout: 5_000 },
+    );
+    await page.setViewportSize({ width: 1100, height: 1000 });
+    await mark('fourth').waitFor();
+
+    // A section that closes over the mark closes its list too.
+    await mark('fourth').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    await page.locator('.activitysec .actword').first().click();
+    await mark('fourth').waitFor({ state: 'hidden' });
+    await list.waitFor({ state: 'hidden', timeout: 5_000 });
+
+    // A draft kept across a session switch shows the whole message again, and its list opens beside the mark.
+    // An older draft on a mark above the cut does not open in its place.
+    await page.locator('.activitysec .actword').first().click();
+    await more.click();
+    await mark('first').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    await list.locator('textarea').fill('older words');
+    await mark('last').click();
+    await list.getByRole('button', { name: /^Edit/ }).click();
+    await list.locator('textarea').fill('words from before the switch');
+    const other = structuredClone(payload) as typeof payload & { showing: string };
+    other.showing = 's2';
+    other.cards = other.cards.map((each) => ({
+      ...each,
+      key: String(each.key).replace(/^s1:/, 's2:'),
+      sessionId: 's2',
+    }));
+    await page.evaluate(`window.postMessage(${JSON.stringify(other)}, '*')`);
+    await page.locator('#list .turn[data-key^="s2:"]').waitFor();
+    await list.waitFor({ state: 'hidden' });
+    await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
+    await list.locator('textarea').waitFor();
+    assert.equal(await list.locator('textarea').inputValue(), 'words from before the switch');
+    await mark('last').waitFor();
+    assert.deepEqual(failures, [], 'the panel threw while the message was folded');
+  } finally {
+    await browser.close();
+  }
+});
 
 test('the files and the lines are one pill, and its words are drawn off the screen', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();

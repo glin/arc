@@ -136,6 +136,8 @@ export interface CommentRenderer {
   writeContext(node: HTMLElement, card: CommentCard, where: TurnMenuNode): void;
   renderAnnotations(body: HTMLElement, card: CommentCard): void;
   beforeCardDraw(node: HTMLElement): void;
+  // The cut of a bounded message hid a mark or showed one again. `focused` held the focus before that.
+  marksClipped(focused: Element | null): void;
   refreshSelection(): void;
   // Refreshes menu contexts for drawn cards in sessions whose labels changed.
   refreshSessionContexts(sessions: ReadonlySet<string>): void;
@@ -225,6 +227,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   let emptyPress: { editor: OpenEditor } | null = null;
   let quoteWidth = '';
   let quoteResize: ResizeObserver | null = null;
+  let markWatch: ResizeObserver | null = null;
   let showing: string | null = null;
   const drafts = new Map<string | null, CommentDraft[]>();
   const draftObservers = new Map<HTMLElement, MutationObserver>();
@@ -677,7 +680,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   // Check visibility between the sticky heading and fixed Prompt box.
   const onScreen = (node: HTMLElement): boolean => {
     const box = node.getBoundingClientRect();
-    if (!box.width && !box.height) {
+    if ((!box.width && !box.height) || node.dataset.clipped !== undefined) {
       return false;
     }
     // A bounded Activity message hides what lies below its cut.
@@ -688,6 +691,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const bounds = floatBounds();
     return box.top >= bounds.top && box.bottom <= bounds.bottom;
   };
+
+  // True below the cut of a bounded message, and inside a closed section or card. A filtered row removes its mark instead,
+  // and an open edit of that comment stays open.
+  const markHidden = (mark: CommentMark): boolean =>
+    mark.isConnected && (mark.dataset.clipped !== undefined || !mark.getClientRects().length);
 
   const nearestOnScreen = (nodes: HTMLElement[], top: number): HTMLElement | null => {
     let best: HTMLElement | null = null;
@@ -767,6 +775,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       return null;
     }
     unlightMarks();
+    markWatch?.unobserve(previous.mark);
     previous.mark.setAttribute('aria-expanded', 'false');
     previous.mark.removeAttribute('aria-describedby');
     const place = placeOf(previous.mark);
@@ -785,6 +794,20 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const closeMarkFloat = (refocus = false, finishedId?: string) => {
     parkEdits(finishedId === undefined ? 'dismiss' : 'finish', finishedId);
     shutMarkFloat(refocus, true);
+  };
+
+  // Close the list of a mark that stopped showing, and move the focus off such a mark.
+  const leaveHiddenMark = (focused: Element | null) => {
+    const mark = focused?.closest<CommentMark>('.linemark');
+    // Closing the list can redraw the card and remove the mark, so read its place first.
+    const place = mark && markHidden(mark) ? placeOf(mark) : null;
+    if (markOpen && markHidden(markOpen.mark)) {
+      closeMarkFloat();
+    }
+    // The browser can blur a hidden mark before this runs.
+    if (place && [mark, document.body].includes(document.activeElement as HTMLElement)) {
+      returnFocus(place);
+    }
   };
 
   // Detach the list before replacing its mark. Preserve its location and focused control without releasing redraws mid-draw.
@@ -808,7 +831,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     listToReopen = null;
     const mark = pending.pinned ? markAt(pending.place) : null;
-    if (!mark) {
+    if (!mark || markHidden(mark)) {
       if (pending.control !== null) {
         returnFocus(pending.place);
       }
@@ -876,7 +899,15 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     document.body.appendChild(markFloat);
     if (typeof ResizeObserver === 'function') {
       // An edit box makes the list taller, and dragging the box resizes it. A list that still fits keeps its place.
-      new ResizeObserver(fitMarkFloat).observe(markFloat);
+      markWatch = new ResizeObserver(() => {
+        // A mark in a section or card that closes loses its size.
+        if (markOpen && markHidden(markOpen.mark)) {
+          closeMarkFloat();
+        } else {
+          fitMarkFloat();
+        }
+      });
+      markWatch.observe(markFloat);
     }
     return markFloat;
   };
@@ -1440,6 +1471,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     host.hidden = false;
     const held = pinned || !!(markOpen && markOpen.mark === mark && markOpen.pinned);
     markOpen = { mark, pinned: held };
+    markWatch?.observe(mark);
     mark.setAttribute('aria-expanded', 'true');
     mark.setAttribute('aria-describedby', host.id);
     const limits = listBounds();
@@ -1863,6 +1895,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         const mark = markAt({ host, ids: [draft.id], top: null });
         const note = notesOn(card).find(({ id }) => id === draft.id);
         if (!mark || !note || !mark.getClientRects().length) continue;
+        if (markHidden(mark)) {
+          // The draft shows the whole message that holds its comment. `marksClipped` then opens the list.
+          // Stop here, because an older draft that opens first would keep this one closed.
+          mark.closest('.said')?.querySelector<HTMLElement>('.more[aria-expanded="false"]')?.click();
+          break;
+        }
         openMarkFloat(mark, false);
         const row = markFloat?.querySelector<HTMLElement>(`[data-note="${CSS.escape(draft.id)}"]`);
         if (!row) continue;
@@ -2230,6 +2268,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (pending.control !== null) {
           returnFocus(pending.place);
         }
+        retryDrafts();
+      });
+    },
+    marksClipped(focused) {
+      // The measurement can run inside a card draw, and closing the list can redraw cards.
+      queueMicrotask(() => {
+        leaveHiddenMark(focused);
         retryDrafts();
       });
     },

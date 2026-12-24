@@ -640,7 +640,7 @@ export interface Measured {
   panel: number;
   drawn: number;
   cap: number;
-  marks: { under: boolean; left: number; right: number; stop: string | null }[];
+  marks: { under: boolean; left: number; right: number; stop: string | null; shown: boolean }[];
 }
 
 // A 400-by-2000 image exercises height limits that width limits alone cannot enforce.

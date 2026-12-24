@@ -634,14 +634,25 @@ const MESSAGE_CONTROLS = 'a[href], a[data-link], button, input, select, textarea
 // Remove wholly clipped controls from the Tab order while a message is bounded.
 // `overflow: hidden` alone leaves hidden controls focusable. Partly visible controls retain their stop.
 // Restoring visibility restores each control's original `tabindex`.
-function clipFocus(node: HTMLElement, bounded: boolean): void {
+// The clipping does not reach a comment mark, which is positioned from the card body, so the stylesheet hides a mark that
+// holds `data-clipped`. A mark is clipped when its middle is at or below the cut. Returns whether a mark changed.
+function clipFocus(node: HTMLElement, bounded: boolean): boolean {
   const edge = bounded ? node.getBoundingClientRect().bottom : 0;
-  for (const control of Array.from(node.querySelectorAll<HTMLElement>(MESSAGE_CONTROLS))) {
-    const under = bounded && control.getBoundingClientRect().top >= edge;
+  let marksChanged = false;
+  // Read every position first. A read after a focused mark hides blurs that mark in the middle of the pass.
+  // An unbounded message reads none, and restores only the controls that an earlier pass clipped.
+  const selector = bounded ? MESSAGE_CONTROLS : '[data-clipped]';
+  const controls = Array.from(node.querySelectorAll<HTMLElement>(selector), (control) => {
+    const mark = control.classList.contains('linemark');
+    const box = bounded ? control.getBoundingClientRect() : null;
+    return { control, mark, under: !!box && (mark ? box.top + box.height / 2 : box.top) >= edge };
+  });
+  for (const { control, mark, under } of controls) {
     const held = control.dataset.clipped;
     if (under && held === undefined) {
       control.dataset.clipped = control.getAttribute('tabindex') ?? '';
       control.tabIndex = -1;
+      marksChanged ||= mark;
     } else if (!under && held !== undefined) {
       if (held) {
         control.setAttribute('tabindex', held);
@@ -649,8 +660,10 @@ function clipFocus(node: HTMLElement, bounded: boolean): void {
         control.removeAttribute('tabindex');
       }
       delete control.dataset.clipped;
+      marksChanged ||= mark;
     }
   }
+  return marksChanged;
 }
 
 // Reapply focus clipping after comment marks are replaced.
@@ -776,7 +789,10 @@ function SaidBlock({
       }
       setOverflow((was) => (was === over ? was : over));
       onCut(entry.id, clipped);
-      clipFocus(node, clipped);
+      const focused = document.activeElement;
+      if (clipFocus(node, clipped)) {
+        options.comments?.marksClipped(focused);
+      }
     };
     measure();
     node.addEventListener('toggle', measure, true);
