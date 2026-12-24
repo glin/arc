@@ -34,7 +34,7 @@ A reader skims a breakdown before reading it. Each figure must be findable at a 
 - Omit a chart that has one part. A split bar at 100 percent shows nothing.
 - Pick the mark by the reader's question. A meter shows the share one part takes of one whole. Rows with bars compare parts of real size. Aligned rows without bars list parts whose digits already carry the comparison. One popover carries one kind of mark.
 - Keep every visible figure in a row of one kind. A cost row shows dollars and its share, and its hover gives the token count.
-- Show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`.
+- Show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`. A file list popover shows every row and scrolls instead.
 
 Follow the [project UI rules](../extension/AGENTS.md#ui-work) for text ownership, relative sizing, and shared treatments. Read production markup before reusing a CSS class.
 
@@ -90,7 +90,7 @@ A figure with detail is not a button. Its hover opens its detail.
 
 Dismiss a transient popover when the reader presses Escape, presses outside it, or presses its expanded trigger. Also dismiss it when focus moves outside the popover and trigger. Escape and trigger dismissal return focus to the visible trigger. If no trigger is visible, focus an existing surrounding control. An outside press or a change of focus leaves focus where the reader moved it.
 
-A file list popover scrolls as a whole. While it scrolls, its total stays at the top, its action stays at the bottom and a line parts the action from the rows. A subagent's list and an exported session's list have no action. A note about missing line counts scrolls after the rows. When the popover's height limit leaves less than about two rows between the total and the action, both scroll with the rows. In a browser without scroll-state container queries, which an exported page can open in, the total and the action also scroll with the rows.
+Give a file list popover, and any new popover with a long list and an action, one scroll area. While it scrolls, keep the total at the top and the action at the bottom, with a line between the action and the rows. A note after the rows scrolls into view below the action. When there is no room for about two rows between the total and the action, let everything scroll together. That also happens in a browser without scroll-state container queries, which an exported page can open in.
 
 Tab and Shift+Tab let focus leave at either end. Ignore a null focus destination when the window loses focus. Moving focus, selecting, or updating content within the popover keeps it open.
 
@@ -113,9 +113,11 @@ These rules cover every label, hover, menu, message, and accessible name a reade
 - Before writing a sentence, trace each state that reaches it, and keep it true in all of them. An empty list can also mean that no answer has arrived.
 - Use the words a reader would say. When an exact label reads awkwardly, keep the short plain one and put its limits in the popover, as `no file changes` does.
 - Say it once. Drop a hint that repeats visible text, and a legend for a mark whose hover explains it.
-- A control that shows only its value names its setting on hover. Add a sentence only for something that neither the control nor its open menu shows.
+- When a control shows only its value and has no visible label, its hover names the setting. Add a sentence only for something that neither the control nor its open menu shows.
 - Map a known status code to words, or leave it out when the reader has nothing to do about it, and show an unrecognized value as reported. Never put an identifier or an internal name where a label belongs.
 - Capitalize each main word in command titles and native menu items, as VS Code does. The words `a`, `an`, `the`, `and`, `as`, `at`, `in`, `of`, `on`, `to`, and `with` stay lowercase unless first or last, as in `Mark as Read` and `Set Up Claude Hooks`. End a menu title that opens a dialog with three dots. Use sentence case for text the panel draws, and start text after a middle dot in lowercase.
+- Keep the case a reader typed in a name or a label. Write the capitals of Arc's own text in the text, and never set them in CSS.
+- A short status beside or under figures, such as `resets in 2h` and `updated just now`, can start in lowercase.
 - Read the label, hover, and accessible name together as composed.
 
 ## Review and enforcement
