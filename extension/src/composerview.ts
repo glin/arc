@@ -1760,8 +1760,7 @@ function launchProfileRow(
   }
   const heading = section === 'pinned' ? PINNED_HEADING : RECENT_HEADING;
   const label = facts.slice(0, 2).join(PROFILE_FACT_SEPARATOR);
-  // The name already says the agent and the model.
-  const detail = [...facts.slice(2), ...(reason ? [reason] : [])].join(PROFILE_FACT_SEPARATOR);
+  const detail = [...facts, ...(reason ? [reason] : [])].join(PROFILE_FACT_SEPARATOR);
   const name = `${heading}: ${facts.join(PROFILE_FACT_SEPARATOR)}${reason ? `. ${reason}` : ''}`;
   return { key, label, detail, name, profile: { ...profile } };
 }
