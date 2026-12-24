@@ -8,6 +8,7 @@ import { payloadSha256, requesterOf } from './sessionwrites';
 import { MEASUREMENT_ENVIRONMENT } from './identity';
 import { askIdleDefaults } from './agenthost';
 import { hostedPanelLink } from './hostedpanel';
+import { ClaudeContextReads, ClaudeContextSource, SavedClaudeContext } from './claudecontext';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
@@ -435,6 +436,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // `composerview.ts` decides prompt routing, reader choices, and delivery results. This host starts children and displays errors.
   // Usage arrives through live events, end-of-turn requests, and idle children. These control reads consume no model tokens.
   const USAGE_KEY = STORED_STATE_KEYS.usage;
+  const savedContext = new SavedClaudeContext(path.join(arcHome(), 'claude-context'));
   const recorder = new UsageRecorder(path.join(arcHome(), 'usage', USAGE_STORE_DIRECTORY));
   usageRecorder = recorder;
   context.subscriptions.push({
@@ -658,6 +660,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (affected) panel.invalidateContext(affected);
         if (event.kind === 'session' && event.previous && event.previous !== affected)
           panel.invalidateContext(event.previous);
+        // A `/clear` moves the child to a new id, and the reply saved for the old one no longer describes it.
+        if (agent === 'claude' && event.kind === 'session' && event.previous && event.previous !== event.sessionId)
+          savedContext.forget(event.previous);
         // A `/clear` keeps a Remote Control connection, so its prompt box item follows the new id.
         if (event.kind === 'session' && event.previous && event.previous !== event.sessionId)
           panel.moveRemoteControl(event.previous, event.sessionId);
@@ -772,6 +777,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           panel.releaseDeliveredPromptAssets(ended, turnEndCompletesEveryPrompt(agent ?? ''), turnId);
           panel.flushQueue(ended, !state.exited && !state.busy);
           void compaction?.drain(ended);
+          const child = host.get(key);
+          if (child && agent === 'claude') contextSource.turnEnded(child);
         }
       }
       // Claude's idle report ends the prompts that joined a running turn.
@@ -788,6 +795,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           panel.releaseDeliveredPromptAssets(state.sessionId, false, event.settledTurnIds);
           panel.flushQueue(state.sessionId, !state.busy);
           void compaction?.drain(state.sessionId);
+          const child = host.get(key);
+          if (child) contextSource.idle(child);
         }
         return;
       }
@@ -842,6 +851,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!state.busy && !state.exited && state.sessionId) panel.flushAgentQueue(state.sessionId);
     },
   });
+  const contextSource = new ClaudeContextSource<AgentSession>(
+    new ClaudeContextReads(savedContext),
+    host,
+    (sessionId) => panel.contextGeneration(sessionId),
+    (sessionId) => panel.readerWork(sessionId, true) === 'pending',
+  );
   panel.onDispatchEvent = (key, event, submission) => {
     const child = host.get(key);
     if (child) dispatch.observe(child, event, submission);
@@ -2195,6 +2210,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     compaction?.submitted(child, turnId, 'followup'),
   );
   // Read Codex context from the panel's source. Read Claude context only through the current live child for this session.
+  panel.savedClaudeContext = savedContext;
   panel.contextSource = (agent, sessionId) => {
     if (agent === 'codex') return panel.codexContextSource(sessionId);
     if (agent !== 'claude') return null;
@@ -2203,8 +2219,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return {
       id: child.key,
       current: () => host.find(agent, sessionId) === child && !child.state().exited,
-      read: () =>
-        host.withActivity(child.key, (live) => (live === child ? live.contextUsage() : Promise.resolve(null))),
+      read: () => contextSource.read(child, sessionId),
     };
   };
   panel.onSendPrompt = async (

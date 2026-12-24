@@ -65,8 +65,28 @@ export interface ContextDetail extends ContextIdentity {
   capacity: number | null;
   remaining: number | null;
   reserve: number | null;
+  // The used context at which the agent compacts on its own, null when Arc does not know it. A Codex detail without a
+  // breakdown can hold it, because it follows from the recorded window and the folder's settings.
+  autoCompactLimit: number | null;
   categories: ContextCategory[];
   messageBreakdown?: ContextMessage[];
+  // A saved Claude reply, shown while no live process can answer. Its figures are those at the time of that reply.
+  lastKnown?: true;
+}
+
+// The auto-compact settings that Codex reports for a folder. A null limit means that the reader set none.
+export interface CodexAutoCompact {
+  limit: number | null;
+}
+
+// Codex records the usable window, which is 95% of the whole one, and compacts at 90% of the whole one or at the
+// reader's own lower limit: `auto_compact_token_limit` in `codex-rs/protocol/src/openai_models.rs`.
+export function codexAutoCompactLimit(usable: number, settings: unknown): number | null {
+  if (!settings || typeof settings !== 'object') return null;
+  const { limit } = settings as CodexAutoCompact;
+  if (limit !== null && (!contextNumber(limit) || limit === 0)) return null;
+  const standard = Math.floor((Math.round((usable * 100) / 95) * 9) / 10);
+  return Math.min(standard, limit ?? standard);
 }
 
 export function contextString(value: unknown): value is string {
@@ -104,6 +124,7 @@ export function unavailableContext(
     capacity: null,
     remaining: null,
     reserve: null,
+    autoCompactLimit: null,
     categories: [],
   };
 }
@@ -161,6 +182,8 @@ export function normalizeContext(payload: unknown, identity: ContextIdentity, ca
   // While auto-compact is on, an auto-compact window caps `rawMaxTokens`. `ClaudeWire` adds `modelWindow`, the model's own window.
   let capacity = raw.rawMaxTokens;
   if (contextNumber(raw.modelWindow) && raw.modelWindow > capacity) capacity = raw.modelWindow;
+  // Claude counts free space up to the point where it compacts.
+  const limit = raw.isAutoCompactEnabled === true && remaining !== null ? raw.totalTokens + remaining : null;
   return {
     ...identity,
     model: raw.model,
@@ -171,6 +194,7 @@ export function normalizeContext(payload: unknown, identity: ContextIdentity, ca
     capacity,
     remaining,
     reserve,
+    autoCompactLimit: limit !== null && limit <= capacity ? limit : null,
     categories,
     ...(messageBreakdown ? { messageBreakdown } : {}),
   };
@@ -257,6 +281,7 @@ function normalizeCodexContext(payload: unknown, identity: ContextIdentity, capt
     raw.categories.length > CONTEXT_ROWS
   )
     return unavailable;
+  const limit = codexAutoCompactLimit(raw.capacity, raw.autoCompact);
   const detail: ContextDetail = {
     ...identity,
     model: raw.model,
@@ -267,8 +292,9 @@ function normalizeCodexContext(payload: unknown, identity: ContextIdentity, capt
       raw.categories.reduce((total, row) => total + (row?.tokens ?? NaN), 0) === raw.used ? 'available' : 'mismatch',
     used: raw.used,
     capacity: raw.capacity,
-    remaining: Math.max(0, raw.capacity - raw.used),
+    remaining: Math.max(0, (limit ?? raw.capacity) - raw.used),
     reserve: null,
+    autoCompactLimit: limit,
     categories: raw.categories.map((row) => ({
       key: row?.key,
       name: row?.name,
@@ -284,6 +310,7 @@ function normalizeCodexContext(payload: unknown, identity: ContextIdentity, capt
 export function validContextDetail(value: unknown): value is ContextDetail {
   if (!contextIdentity(value)) return false;
   const row = value as ContextDetail;
+  const codexUnavailable = row.provider === 'codex' && row.status === 'unavailable';
   if (
     !['loading', 'available', 'mismatch', 'unavailable', 'stale'].includes(row.status) ||
     (row.reason !== undefined &&
@@ -295,7 +322,11 @@ export function validContextDetail(value: unknown): value is ContextDetail {
     !['provider-estimate', 'local-estimate'].includes(row.measurement) ||
     (row.measurement === 'local-estimate' && (row.provider !== 'codex' || row.reserve !== null)) ||
     (row.measurement === 'local-estimate' && !['request', 'retained-estimate'].includes(String(row.basis))) ||
-    ![row.used, row.capacity, row.remaining, row.reserve].every((number) => number === null || contextNumber(number)) ||
+    ![row.used, row.capacity, row.remaining, row.reserve, row.autoCompactLimit].every(
+      (number) => number === null || contextNumber(number),
+    ) ||
+    (row.autoCompactLimit !== null &&
+      (row.capacity === null ? !codexUnavailable : row.autoCompactLimit > row.capacity)) ||
     !Array.isArray(row.categories) ||
     row.categories.length > CONTEXT_ROWS
   )
@@ -315,6 +346,8 @@ export function validContextDetail(value: unknown): value is ContextDetail {
     keys.add(category.key);
   }
   const measured = row.status === 'available' || row.status === 'mismatch';
+  if (row.lastKnown !== undefined && (!Object.is(row.lastKnown, true) || row.provider !== 'claude' || !measured))
+    return false;
   if (row.messageBreakdown !== undefined) {
     if (
       row.provider !== 'claude' ||

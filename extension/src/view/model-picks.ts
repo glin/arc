@@ -1,4 +1,5 @@
 import { windowedChoice, type ModelChoice } from '../domain/model-catalog';
+import type { CodexAutoCompact } from '../domain/context-detail';
 import { modelWindowOf, namesDeploymentOf, sameModelIdentity, WINDOW_SUFFIX } from '../domain/model-identity';
 export type { ModelChoice } from '../domain/model-catalog';
 export { windowedChoice } from '../domain/model-catalog';
@@ -11,6 +12,8 @@ export interface AppliedDefaults {
   reason: string;
   // Present only when the agent's settings reply qualifies as speed evidence.
   serviceTier?: ServiceTierEvidence;
+  // Codex only. Present when its settings establish the auto-compact limit.
+  autoCompact?: CodexAutoCompact;
 }
 
 // The speed an agent's own settings report for a session that names none. `absent` is no named speed.

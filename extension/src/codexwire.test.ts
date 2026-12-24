@@ -5066,7 +5066,13 @@ test('Codex configuration overrides catalog suggestions and TUI-only policy defa
     ],
   };
   const config = { config: { model: 'gpt-current', model_reasoning_effort: 'high' } };
-  const expected = { status: 'ready', model: 'gpt-current', effort: 'high', reason: '' };
+  const expected = {
+    status: 'ready',
+    model: 'gpt-current',
+    effort: 'high',
+    reason: '',
+    autoCompact: { limit: null },
+  };
   assert.deepEqual(readAppliedDefaults(config, catalog, { requirements: null }), expected);
   assert.deepEqual(
     readAppliedDefaults(config, catalog, {
@@ -6806,3 +6812,24 @@ test(
     assert.equal(remoteCalls(h).includes('pairing/start'), false);
   }),
 );
+
+test('Codex settings establish the auto-compact limit only for the whole context', () => {
+  const read = (config: Record<string, unknown>) =>
+    readAppliedDefaults(readDefaultConfiguration({ config: { model: 'gpt-current', ...config } }), null, {
+      requirements: null,
+    }).autoCompact;
+  const limit = 'model_auto_compact_token_limit';
+  const scope = 'model_auto_compact_token_limit_scope';
+  assert.deepEqual(read({}), { limit: null });
+  assert.deepEqual(read({ [limit]: null, [scope]: null }), { limit: null });
+  assert.deepEqual(read({ [limit]: 150_000, [scope]: 'total' }), { limit: 150_000 });
+  for (const config of [
+    { [limit]: 150_000, [scope]: 'body_after_prefix' },
+    { [limit]: 150_000, [scope]: 'another' },
+    { [limit]: '150000' },
+    { [limit]: {} },
+    { [limit]: -1 },
+    { [limit]: 0 },
+  ])
+    assert.equal(read(config), undefined, JSON.stringify(config));
+});

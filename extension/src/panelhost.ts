@@ -41,7 +41,16 @@ import {
   type SessionQueryContext,
 } from './domain/session-query';
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
-import { ContextDemand, unavailableContext, validContextDetail, type ContextIdentity } from './domain/context-detail';
+import { sameModelIdentity } from './domain/model-identity';
+import {
+  codexAutoCompactLimit,
+  ContextDemand,
+  unavailableContext,
+  validContextDetail,
+  type CodexAutoCompact,
+  type ContextDetail,
+  type ContextIdentity,
+} from './domain/context-detail';
 import {
   keepLostPage,
   pageLossAllowed,
@@ -547,6 +556,7 @@ import {
   storedAskValue,
   prospectiveNextTurn,
   type SessionAlias,
+  pickedModelId,
 } from './composerview';
 import { completePath } from './pathcompletion';
 import { resolveDroppedUris, urisFromTransfer, type DroppedImage, type DropPlatform } from './droppeduris';
@@ -1795,6 +1805,8 @@ interface HeldDefaults {
   defaults: AppliedDefaults;
   // The invalidation revision whose read this value started or answered. An older revision marks a carried value.
   revision: number;
+  // Set when the value answers the read of `revision`. Unset marks a carried, saved or loading value.
+  answered?: true;
 }
 
 // A first catalog that the saved links of the previous activation can publish.
@@ -2405,7 +2417,9 @@ export class PanelProvider implements vscode.Disposable {
       model,
       defaults,
       revision: this.appliedDefaultsRevision,
+      answered: true,
     });
+    if (agent === 'codex' && !model) this.refreshCodexContexts(cwd);
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
@@ -2554,6 +2568,8 @@ export class PanelProvider implements vscode.Disposable {
       ) => Promise<PromptDelivery & { guarded?: GuardedSendResult }>)
     | null = null;
   private contextGenerations = new Map<string, number>();
+  // The auto-compact settings behind the context replies of each Codex session, since the session's last invalidation.
+  private contextAutoCompacts = new Map<string, Set<string>>();
   private contextDemands = new WeakMap<PanelHost, ContextDemand>();
   private contextRequests = new WeakMap<PanelHost, number>();
   private contextReadControllers = new Map<string, Set<AbortController>>();
@@ -2604,10 +2620,53 @@ export class PanelProvider implements vscode.Disposable {
       },
     };
   }
+  // The last Claude context replies saved on this computer. Read only when a popover asks.
+  public savedClaudeContext: { read(session: string): ContextDetail | null } | null = null;
+  public contextGeneration(session: string): number {
+    return this.contextGenerations?.get(session) ?? 0;
+  }
+  // The last known Claude figures, for a session that no live process answers for. Null after a compaction, for another
+  // model, and when the held turns start after the saved reply, because an unread compaction can lie between them.
+  private lastKnownClaudeContext(state: ComposerState): ContextDetail | null {
+    const session = state.sessionId;
+    const saved = this.savedClaudeContext?.read(session);
+    if (!saved) return null;
+    const compactedAt = this.newestCompactionBySession?.get(session)?.at;
+    if (compactedAt !== undefined && compactedAt >= saved.capturedAt) return null;
+    const listed = this.catalog?.sessions.find((row) => row.agent === 'claude' && row.sessionId === session);
+    const turns = (listed && this.cache?.get(listed.file)?.read.turns)?.filter((turn) => turn.sessionId === session);
+    if (turns?.length && !turns.some((turn) => turn.startedAt <= saved.capturedAt)) return null;
+    const { selectedModel, confirmedModel } = state.settings;
+    const present =
+      pickedModelId(state.models, selectedModel) || (/claude-/i.test(selectedModel) ? selectedModel : confirmedModel);
+    return sameModelIdentity(saved.model, present) ? saved : null;
+  }
   public invalidateContext(session: string): void {
     for (const controller of this.contextReadControllers?.get(session) ?? []) controller.abort();
     this.contextGenerations ??= new Map();
     this.contextGenerations.set(session, (this.contextGenerations.get(session) ?? 0) + 1);
+    this.contextAutoCompacts?.delete(session);
+  }
+  // The auto-compact settings of the session's folder, only from a completed read of the present revision. A carried or
+  // saved value can be outdated. This lookup starts no read.
+  private codexAutoCompact(session: string): CodexAutoCompact | undefined {
+    const cwd = this.cwdForSession('codex', session);
+    const held = cwd && this.appliedDefaults?.get(defaultsKey('codex', cwd, '', this.defaultsPath ?? path));
+    return held && held.answered && held.revision === this.appliedDefaultsRevision
+      ? held.defaults.autoCompact
+      : undefined;
+  }
+  // Refreshes the context of the folder's Codex sessions whose replies used other auto-compact settings than the ones
+  // just read. A page keeps a reply while its popover is closed, so this covers both.
+  private refreshCodexContexts(cwd: string): void {
+    const rules = this.defaultsPath ?? path;
+    const folder = comparableFolder(cwd, rules);
+    for (const [session, used] of [...(this.contextAutoCompacts ?? [])]) {
+      const own = this.cwdForSession('codex', session);
+      if (!own || comparableFolder(own, rules) !== folder) continue;
+      const present = JSON.stringify(this.codexAutoCompact(session) ?? null);
+      if ([...used].some((settings) => settings !== present)) this.invalidateContext(session);
+    }
   }
   private async requestContext(host: PanelHost, session: string, request: number, generation: number): Promise<void> {
     if (
@@ -2621,6 +2680,12 @@ export class PanelProvider implements vscode.Disposable {
     const aggregate = JSON.stringify(state.context);
     const model = state.settings.selectedModel || state.settings.confirmedModel || '';
     const source = this.contextSource?.(state.agent, session) ?? null;
+    const autoCompact = state.agent === 'codex' ? this.codexAutoCompact(session) : undefined;
+    if (state.agent === 'codex') {
+      this.contextAutoCompacts ??= new Map();
+      const used = this.contextAutoCompacts.get(session) ?? new Set();
+      this.contextAutoCompacts.set(session, used.add(JSON.stringify(autoCompact ?? null)));
+    }
     const identity: ContextIdentity = {
       session,
       request,
@@ -2648,20 +2713,28 @@ export class PanelProvider implements vscode.Disposable {
     const detail = source
       ? await demand.read(
           identity,
-          JSON.stringify({ ...identity, request: 0, aggregate }),
-          () => source.read(),
+          JSON.stringify({ ...identity, request: 0, aggregate, autoCompact }),
+          async () => {
+            const reply = await source.read();
+            return autoCompact && reply && typeof reply === 'object' ? { ...reply, autoCompact } : reply;
+          },
           current,
         )
-      : {
-          ...unavailableContext(identity),
-          ...(state.agent === 'claude' ? { reason: 'claude-no-live-session' as const } : {}),
-        };
+      : state.agent === 'claude'
+        ? ((saved) =>
+            saved
+              ? { ...saved, ...identity, model: saved.model }
+              : { ...unavailableContext(identity), reason: 'claude-no-live-session' as const })(
+            this.lastKnownClaudeContext(state),
+          )
+        : unavailableContext(identity);
     if (!current() || detail.status === 'stale' || this.contextRequests.get(host) !== request) return;
     const reply = { ...detail, request };
-    await this.sendToHost(host, {
-      type: 'contextDetail',
-      detail: validContextDetail(reply) ? reply : unavailableContext({ ...identity, model: '', source: '' }),
-    });
+    const shown = validContextDetail(reply) ? reply : unavailableContext({ ...identity, model: '', source: '' });
+    // Without a breakdown, the limit follows from the recorded window that the prompt box divides by.
+    if (state.agent === 'codex' && shown.status === 'unavailable' && state.context)
+      shown.autoCompactLimit = codexAutoCompactLimit(state.context.max, autoCompact);
+    await this.sendToHost(host, { type: 'contextDetail', detail: shown });
   }
   public onCompact:
     | ((

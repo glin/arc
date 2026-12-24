@@ -914,7 +914,7 @@ const runningClaudeModel = ({ settings }: SpeedState): string =>
 
 // The resolved model that a picked menu value runs. Null when Arc does not know it, as for an alias without a resolved
 // model. Without a model list, only a full model ID names its own model.
-function pickedModelId(models: readonly ModelChoice[], picked: string): string | null {
+export function pickedModelId(models: readonly ModelChoice[], picked: string): string | null {
   const row = chosenModel(models, picked);
   const id = row ? (row.resolvedModel ?? row.value) : models.length ? '' : picked;
   return row?.resolvedModel || /claude-/i.test(id) ? id : null;

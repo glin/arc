@@ -13,6 +13,12 @@ export interface ContextDetailView {
   run(): void;
 }
 
+const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
+  Unattributed: 'Context that Claude does not assign to another message category.',
+  'Unattributed context':
+    'Context that Arc cannot assign to a category, such as uncounted tool results and hidden inputs.',
+};
+
 export function drawContextDetail(document: Document, host: HTMLElement, value: ContextDetailView): void {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
@@ -20,42 +26,79 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     if (text !== undefined) node.textContent = text;
     return node;
   };
+  // The bar of the whole, with a mark and a label at the limit when one is known.
+  const mainBar = () => {
+    const block = el('div', 'popmain');
+    const track = el('div', 'popmaintrack');
+    const bar = el('div', 'sbbar popmainbar');
+    bar.setAttribute('aria-hidden', 'true');
+    const fill = el('i', '');
+    fill.style.width = `${Math.min(100, (used / capacity) * 100)}%`;
+    if (used > 0) bar.append(fill);
+    track.append(bar);
+    block.append(track);
+    if (limit === null) return block;
+    block.style.setProperty('--popmainlimit', `${(limit / capacity) * 100}%`);
+    const mark = el('span', 'popmainmark');
+    mark.setAttribute('aria-hidden', 'true');
+    track.append(mark);
+    const caption = el('div', 'popmaincaption');
+    const label = el('span', 'popmainlabel', `Auto-compacts at ${about}${formatTokens(limit)}`);
+    label.title = `${limit.toLocaleString('en-US')} tokens`;
+    label.append(el('span', 'sr-only', ` (${limit.toLocaleString('en-US')} tokens)`));
+    caption.append(el('span', 'popmainpad'), label);
+    block.append(caption);
+    return block;
+  };
   const native = value.detail && ['available', 'mismatch'].includes(value.detail.status) ? value.detail : null;
-  const used = native?.used ?? value.used;
-  const capacity = native?.capacity ?? value.capacity;
-  const exact = `${wholePercent(used / capacity)}% of the context window used, ${used.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} tokens`;
-  const head = el('div', 'chippophead');
+  // Last known figures keep the breakdown of the saved reply, and take the used context and the window from the record,
+  // as the prompt box does.
+  const measured = native && !native.lastKnown ? native : null;
+  const used = measured?.used ?? value.used;
+  const capacity = measured?.capacity ?? value.capacity;
+  const breakdownUsed = native?.used ?? used;
+  const known = value.detail?.autoCompactLimit ?? null;
+  const limit = known !== null && known <= capacity ? known : null;
+  const about = value.detail?.provider === 'codex' && limit !== null ? 'about ' : '';
+  const caveat = native?.lastKnown
+    ? 'These are the last known figures. They update with the next message.'
+    : native?.basis === 'retained-estimate'
+      ? 'Codex estimates this total after a compaction.'
+      : '';
+  const tokens = `${used.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} tokens`;
+  const head = el('div', 'chippophead popmainhead');
   const figure = el(
     'span',
     'chippopvalue',
     `${wholePercent(used / capacity)}% of ${formatTokens(capacity)} (${formatTokens(used)})`,
   );
-  figure.title = exact;
-  figure.append(
-    el('span', 'sr-only', `, ${used.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} tokens`),
-  );
+  figure.title = `${wholePercent(used / capacity)}% of the context window used, ${tokens}${caveat && `. ${caveat}`}`;
+  figure.append(el('span', 'sr-only', `, ${tokens}${caveat && `. ${caveat}`}`));
   head.append(...inlineText([el('span', 'chippoplabel', 'Context'), figure]));
-  host.append(head);
+  host.append(head, mainBar());
   const notes = el('ul', 'context-notes');
-  let reserveNotes = notes;
-  if (native?.status === 'available' && used > 0) {
+  if (native?.status === 'available' && breakdownUsed > 0) {
     const breakdown = el('div', 'context-breakdown');
     const columns = el('div', 'context-columns');
     columns.append(...inlineText([el('span', '', 'Used by'), el('span', '', '% of used')]));
     breakdown.append(columns);
-    const list = el('ul', 'context-categories');
+    const list = el('ul', 'context-categories shortbars');
     list.setAttribute('role', 'list');
     const drawRow = (item: HTMLElement, row: { name: string; tokens: number }) => {
-      const share = el('span', 'context-share', contextShare(row.tokens, used));
+      const share = el('span', 'context-share', contextShare(row.tokens, breakdownUsed));
       share.title = `${row.tokens.toLocaleString('en-US')} tokens`;
       share.append(el('span', 'sr-only', ` of used context, ${row.tokens.toLocaleString('en-US')} tokens`));
       const label = el('span', 'context-category-label', row.name);
-      if (row.name === 'Unattributed') label.title = 'Context that Claude does not assign to another message category.';
+      const meaning = UNATTRIBUTED_TITLES[row.name];
+      if (meaning) {
+        label.title = meaning;
+        label.append(el('span', 'sr-only', `. ${meaning}`));
+      }
       item.append(...inlineText([label, share]));
       const meter = el('div', 'sbbar context-meter');
       meter.setAttribute('aria-hidden', 'true');
       const fill = el('i', '');
-      fill.style.width = `${(row.tokens / used) * 100}%`;
+      fill.style.width = `${(row.tokens / breakdownUsed) * 100}%`;
       meter.append(fill);
       item.append(meter);
     };
@@ -70,7 +113,7 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
         summary.append(summaryMark(document), parent);
         const children = el('div', 'context-message-children');
         children.append(el('p', 'context-included', 'Included in Messages. Shares of all used context.'));
-        const childList = el('ul', 'context-categories');
+        const childList = el('ul', 'context-categories shortbars');
         childList.setAttribute('role', 'list');
         for (const child of native.messageBreakdown
           .filter((row) => row.tokens !== 0)
@@ -87,33 +130,6 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     }
     breakdown.append(list);
     host.append(breakdown);
-    notes.classList.add('context-caveats');
-    const measurement = el('details', 'context-measurement');
-    const measurementHead = el('summary', '');
-    measurementHead.append(summaryMark(document), 'Measurement details');
-    measurement.append(measurementHead, notes);
-    host.append(measurement);
-    reserveNotes = el('ul', 'context-notes context-caveats');
-    notes.append(
-      el(
-        'li',
-        'context-note',
-        native.measurement === 'local-estimate'
-          ? 'Local estimate. Arc divides text size in bytes by four to approximate tokens.'
-          : 'Estimated breakdown.',
-      ),
-      el('li', 'context-note', 'Percentages of used context are rounded separately.'),
-    );
-    if (native.measurement === 'local-estimate')
-      notes.append(
-        el(
-          'li',
-          'context-note',
-          "Context left after subtracting Arc's category estimates, including uncounted tool results, hidden inputs, and estimation differences.",
-        ),
-      );
-    if (native.measurement === 'local-estimate')
-      notes.append(el('li', 'context-note', 'Only tool results saved after context truncation are counted.'));
   } else {
     notes.append(
       el(
@@ -151,20 +167,20 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
         const tr = el('tr', '');
         const name = el('th', '', row.name);
         name.scope = 'row';
-        const share = el('td', '', contextShare(row.tokens, used));
+        const share = el('td', '', contextShare(row.tokens, breakdownUsed));
         share.title = `${row.tokens.toLocaleString('en-US')} tokens`;
         share.append(
-          el('span', 'sr-only', `${used ? ' of used context' : ''}, ${row.tokens.toLocaleString('en-US')} tokens`),
+          el(
+            'span',
+            'sr-only',
+            `${breakdownUsed ? ' of used context' : ''}, ${row.tokens.toLocaleString('en-US')} tokens`,
+          ),
         );
         tr.append(name, share);
         body.append(tr);
       }
       table.append(body);
       host.append(table);
-      if (native.reserve !== null) {
-        reserveNotes = el('ul', 'context-notes context-caveats');
-        host.append(reserveNotes);
-      }
     }
   }
   if (native?.status === 'mismatch' && native.measurement === 'local-estimate') {
@@ -176,23 +192,20 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
       ),
     );
   }
-  if (native?.measurement === 'local-estimate' && native.basis === 'retained-estimate') {
-    notes.append(el('li', 'context-note', 'Codex estimates the context total after compaction.'));
-  }
   if (native?.reserve !== null && native?.reserve !== undefined) {
-    const note = el('li', 'context-note');
+    const note = el('p', 'context-reserve');
     const count = el('span', '', `${formatTokens(native.reserve)} tokens reserved for compaction`);
     count.title = `${native.reserve.toLocaleString('en-US')} tokens set aside for compaction`;
     count.append(el('span', 'sr-only', ` (${native.reserve.toLocaleString('en-US')} tokens)`));
     note.append(count);
-    reserveNotes.append(note);
-    if (!reserveNotes.parentNode) host.append(reserveNotes);
+    host.append(note);
   }
-  if (!notes.parentNode) host.append(notes);
   const bound = el('div', 'chippopbound chippopitemhead context-bound');
-  const remaining = native ? native.remaining : Math.max(0, capacity - used);
+  // Claude reports its own free space. Codex and last known figures count to the limit on the bar.
+  const reported = native?.remaining === null || (measured && measured.provider === 'claude');
+  const remaining = reported ? (native?.remaining ?? null) : Math.max(0, (limit ?? capacity) - used);
   const remainder = el('span', 'context-remaining');
-  const amount = el('span', 'chippopvalue', remaining === null ? 'Unavailable' : formatTokens(remaining));
+  const amount = el('span', 'chippopvalue', remaining === null ? 'Unavailable' : `${about}${formatTokens(remaining)}`);
   if (remaining !== null) {
     amount.title = `${remaining.toLocaleString('en-US')} tokens`;
     amount.append(el('span', 'sr-only', ` (${remaining.toLocaleString('en-US')} tokens)`));

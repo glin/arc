@@ -977,8 +977,11 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       contextLoading = false;
       contextDetail = detail;
       const transient = detail.status === 'unavailable' && contextUnavailableReason(detail.reason);
-      if (!transient || !contextShown || !['available', 'mismatch'].includes(contextShown.status))
-        contextShown = detail;
+      // The kept breakdown takes the reply's limit, because the settings behind it can have changed.
+      contextShown =
+        transient && contextShown && ['available', 'mismatch'].includes(contextShown.status)
+          ? { ...contextShown, autoCompactLimit: detail.autoCompactLimit }
+          : detail;
       if (contextAnchor) contextDetails.update(contextAnchor, '', contextList);
     },
     statusBar,

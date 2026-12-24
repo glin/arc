@@ -320,7 +320,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   let drawnPrint: string | null = null;
   // Track whether the current draw includes actions. The content print does not include this flag.
   let drawnActions = false;
-  let contextMeasurementOpen = false;
   let contextMessagesOpen = false;
   // Ids of the drawn parts before the notes disclosure, which describe a figure with notes.
   let breakdownIds: string[] = [];
@@ -523,7 +522,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   const POP_PRESSES = '.chippopnamelink, .chippoprows button, .context-bound button, .sessionworktreelink';
   // The Tab walk holds presses, row figure stops, rows without links, the cost tabs, the View more
   // expander, the Context disclosures and the notes disclosure. The arrow keys walk presses alone.
-  const POP_TAB_STOPS = `${POP_PRESSES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .context-measurement summary, .chippopnotes summary`;
+  const POP_TAB_STOPS = `${POP_PRESSES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .chippopnotes summary`;
   // Every action the reader can reach inside the popover, in reading order.
   const actionButtons = () => Array.from(pop.querySelectorAll<HTMLElement>(POP_PRESSES));
   // Every stop Tab takes inside the popover, in reading order.
@@ -842,8 +841,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       pop.tabIndex = -1;
       pop.removeAttribute('aria-describedby');
       drawContextDetail(document, pop, listValue.context);
-      const measurement = pop.querySelector<HTMLDetailsElement>('.context-measurement');
-      if (measurement) measurement.open = contextMeasurementOpen;
       const messages = pop.querySelector<HTMLDetailsElement>('.context-messages');
       if (messages) messages.open = contextMessagesOpen;
       return;
@@ -1003,8 +1000,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   // Ignore focus departure during redraws. Removing focused rows does not represent reader navigation.
   let redrawing = false;
   const draw = (value: ResolvedDetailValue, withActions: boolean) => {
-    const measurement = pop.querySelector<HTMLDetailsElement>('.context-measurement');
-    if (measurement && drawnPrint !== null) contextMeasurementOpen = measurement.open;
     const messages = pop.querySelector<HTMLDetailsElement>('.context-messages');
     if (messages && drawnPrint !== null) contextMessagesOpen = messages.open;
     const notes = pop.querySelector<HTMLDetailsElement>('.chippopnotes');
@@ -1015,7 +1010,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       '.poptabs [tabindex="0"]',
       '.context-bound button',
       '.context-messages summary',
-      '.context-measurement summary',
       '.chippopnotes summary',
       '.costmore summary',
     ].find((selector) => pop.querySelector(selector) === document.activeElement);
@@ -1082,7 +1076,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       release(anchor);
       drawDebt = null;
       drawnPrint = null;
-      contextMeasurementOpen = false;
       contextMessagesOpen = false;
       costTab = '';
       moreOpen = false;
@@ -1146,7 +1139,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     focusBack = null;
     drawnPrint = null;
     drawnActions = false;
-    contextMeasurementOpen = false;
     contextMessagesOpen = false;
     drawDebt = null;
     // Return focus after hiding. Suppress the anchor handler so it cannot reopen the popover.
@@ -1371,7 +1363,6 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       if (!(disclosure instanceof HTMLDetailsElement)) return;
       if (!anchor || pop.hidden) return;
       if (disclosure.matches('.chippopnotes')) notesOpen.set(document, disclosure.open);
-      else if (disclosure.matches('.context-measurement')) contextMeasurementOpen = disclosure.open;
       else if (disclosure.matches('.context-messages')) contextMessagesOpen = disclosure.open;
       else return;
       if (anchor && !pop.hidden) place(anchor);

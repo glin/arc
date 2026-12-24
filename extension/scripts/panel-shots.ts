@@ -57,7 +57,14 @@ import { toCard } from '../src/turncard.ts';
 
 // Capture options for one panel state. Shots share page state, so `escape` closes popovers before the next capture.
 export interface Shot {
-  contextDetail?: 'claude' | 'claude-unavailable' | 'codex' | 'codex-compacted';
+  contextDetail?:
+    | 'claude'
+    | 'claude-near-limit'
+    | 'claude-last-known'
+    | 'claude-messages'
+    | 'claude-unavailable'
+    | 'codex'
+    | 'codex-compacted';
   name: string; // Output filename without the extension.
   width?: number; // Viewport width before capture.
   height?: number; // Viewport height when setting the width.
@@ -174,7 +181,17 @@ export const SHOTS: Shot[] = [
   { name: 'wide', width: 1350 },
   { name: 'wide-usage-open', width: 1350, click: '.sbrow', escape: true },
   { name: 'narrow-usage-open', width: 340, click: '.sbrow', escape: true },
-  ...(['claude', 'claude-unavailable', 'codex', 'codex-compacted'] as const).flatMap((contextDetail) =>
+  ...(
+    [
+      'claude',
+      'claude-near-limit',
+      'claude-last-known',
+      'claude-messages',
+      'claude-unavailable',
+      'codex',
+      'codex-compacted',
+    ] as const
+  ).flatMap((contextDetail) =>
     [1350, 340].map((width) => ({
       name: `${width === 1350 ? 'wide' : 'narrow'}-composer-context-${contextDetail}`,
       width,
@@ -1784,7 +1801,14 @@ export async function shoot(
     const payload = renderPayload();
     const composer = (payload.usage as { composer: any }).composer;
     composer.agent = provider;
-    composer.context = { ...composer.context, used: 10_100, capacity: 20_000, generation: 1 };
+    const near = shot.contextDetail === 'claude-near-limit';
+    const [used, capacity] =
+      shot.contextDetail === 'codex-compacted'
+        ? [10_100, 20_000]
+        : provider === 'codex'
+          ? [110_000, 258_400]
+          : [near ? 350_000 : 68_000, 1_000_000];
+    composer.context = { ...composer.context, used, capacity, generation: 1 };
     await page.evaluate((message) => window.postMessage(message, '*'), payload);
     await page.evaluate(SETTLED);
     await page.locator('#prompt').focus();
@@ -1793,31 +1817,69 @@ export async function shoot(
       'window.__posted.filter(m => m.type === "contextDetail").at(-1)',
     );
     let raw: unknown;
-    if (provider === 'codex') {
-      const records = codexContextRecords('s1', shot.contextDetail === 'codex-compacted');
-      if (shot.contextDetail === 'codex-compacted')
-        records.at(-1)!.payload.info.last_token_usage = { input_tokens: 0, output_tokens: 0, total_tokens: 10_100 };
+    if (shot.contextDetail === 'codex-compacted') {
+      const records = codexContextRecords('s1', true);
+      records.at(-1)!.payload.info.last_token_usage = { input_tokens: 0, output_tokens: 0, total_tokens: used };
       raw = estimateCodexContext(records, 's1');
-    } else
+    } else if (provider === 'codex')
       raw = {
-        totalTokens: 10_100,
-        rawMaxTokens: 20_000,
-        model: 'claude-opus-5-5',
+        kind: 'codex-retained-context',
+        session: 's1',
+        model: 'gpt-6.2-sol',
+        used,
+        capacity,
+        basis: 'request',
+        autoCompact: { limit: null },
         categories: [
-          { name: 'Messages', kind: 'used', tokens: 7_000 },
-          { name: 'System tools', kind: 'used', tokens: 2_000 },
-          { name: 'System prompt', kind: 'used', tokens: 1_100 },
-          { name: 'Free space', kind: 'free', tokens: 7_000 },
-          { name: 'Compaction reserve', kind: 'buffer', tokens: 2_900 },
+          { key: 'unattributed', name: 'Unattributed context', tokens: 90_712, relationship: 'used' },
+          { key: 'messages', name: 'Messages', tokens: 15_900, relationship: 'used' },
+          { key: 'instructions', name: 'Instructions', tokens: 3_300, relationship: 'used' },
+          { key: 'tool-calls', name: 'Tool calls', tokens: 88, relationship: 'used' },
         ],
+      };
+    else
+      raw = {
+        totalTokens: used,
+        rawMaxTokens: 400_000,
+        modelWindow: capacity,
+        isAutoCompactEnabled: true,
+        model: 'claude-opus-5-6',
+        categories: [
+          { name: 'Messages', kind: 'used', tokens: used - 27_000 },
+          { name: 'System tools', kind: 'used', tokens: 14_500 },
+          { name: 'System prompt', kind: 'used', tokens: 6_400 },
+          { name: 'Memory files', kind: 'used', tokens: 3_600 },
+          { name: 'Skills', kind: 'used', tokens: 2_500 },
+          { name: 'Free space', kind: 'free', tokens: 367_000 - used },
+          { name: 'Autocompact buffer', kind: 'buffer', tokens: 33_000 },
+        ],
+        ...(shot.contextDetail === 'claude-messages'
+          ? {
+              messageBreakdown: {
+                toolCallTokens: 6_100,
+                toolResultTokens: 21_400,
+                attachmentTokens: 1_200,
+                assistantMessageTokens: 7_900,
+                userMessageTokens: 3_100,
+                redirectedContextTokens: 0,
+                unattributedTokens: 1_300,
+              },
+            }
+          : {}),
       };
     const identity: ContextIdentity = { session: 's1', provider, model: '', source: 'capture', ...request };
     const detail =
       shot.contextDetail === 'claude-unavailable'
         ? { ...unavailableContext({ ...identity, source: '' }), reason: 'claude-no-live-session' as const }
         : normalizeContext(raw, identity);
+    if (shot.contextDetail === 'claude-last-known') Object.assign(detail, { lastKnown: true });
     await page.evaluate((message) => window.postMessage(message, '*'), { type: 'contextDetail', detail });
     await page.evaluate(SETTLED);
+    if (shot.contextDetail === 'claude-messages') {
+      await page.locator('.context-messages summary').click();
+      await page.evaluate(SETTLED);
+      await page.locator('.cctx').focus();
+    }
   }
   await page.waitForTimeout(100);
   await page.evaluate(SETTLED);

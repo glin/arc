@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readTailLines } from './apierrorresume';
 import { canonicalServiceTier, isServiceTier, type RequestedServiceTier, type ServiceTier } from './launchpolicy';
 import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
+import { contextNumber, type CodexAutoCompact } from './domain/context-detail';
 import type { ListedModel } from './domain/model-catalog';
 import { SessionNameUncertain } from './sessionrename';
 import { promptToken } from './domain/composer-editing';
@@ -3764,6 +3765,11 @@ export function readDefaultConfiguration(configuration: unknown): { config: Json
     safe[key] = value;
   }
   if ('service_tier' in config) safe.service_tier = safeTierValue(config.service_tier);
+  for (const key of ['model_auto_compact_token_limit', 'model_auto_compact_token_limit_scope']) {
+    const value = config[key];
+    // A value of another type stays visibly malformed.
+    if (key in config) safe[key] = ['string', 'number'].includes(typeof value) || value === null ? value : false;
+  }
   return { config: safe };
 }
 
@@ -3789,6 +3795,15 @@ function tierEvidence(value: unknown): ServiceTierEvidence {
   if (value === undefined || value === null) return { status: 'absent' };
   if (typeof value !== 'string') return { status: 'malformed' };
   return isServiceTier(value) ? { status: 'known', tier: canonicalServiceTier(value) } : { status: 'unsupported' };
+}
+
+// Reads the settings that lower Codex's own auto-compact limit. Undefined when they do not establish the limit. With the
+// `body_after_prefix` scope, the limit counts only part of the context.
+export function readAutoCompact(configuration: unknown): CodexAutoCompact | undefined {
+  const config = obj(obj(configuration)?.config);
+  if (!config || (config.model_auto_compact_token_limit_scope ?? 'total') !== 'total') return undefined;
+  const limit = config.model_auto_compact_token_limit ?? null;
+  return limit === null || (contextNumber(limit) && limit > 0) ? { limit } : undefined;
 }
 
 // Combines the configured speed with the managed default for new threads. Two different named speeds conflict.
@@ -3856,6 +3871,7 @@ export function readAppliedDefaults(
   if (!model) {
     return unavailableDefaults('Codex did not report supported model and effort defaults.');
   }
+  const autoCompact = readAutoCompact(configuration);
   const effortKnown = choice
     ? effort
       ? choice.efforts.some((item) => item.value === effort)
@@ -3866,6 +3882,7 @@ export function readAppliedDefaults(
     model: choice?.resolvedModel || choice?.value || model,
     effort: effortKnown ? (effort ?? null) : null,
     ...(effortKnown ? {} : { effortStatus: 'unavailable' as const }),
+    ...(autoCompact ? { autoCompact } : {}),
     reason: effortKnown ? '' : 'Codex did not report an effort for this model.',
   };
 }

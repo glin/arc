@@ -191,6 +191,7 @@ import * as esbuild from 'esbuild';
 import { MCP_RECONNECT, failedServers, mcpToggleWanted } from './mcpview';
 import { callSources, declarationSource, statementFrom, sourceMatch } from '../test/source-contract.ts';
 import { commandConfiguration } from './commandcatalog';
+import { ClaudeContextReads, ClaudeContextSource, SavedClaudeContext } from './claudecontext';
 
 const CLAUDE = { command: 'C:\\claude.exe', leadingArgs: [], env: {} };
 const CODEX = { command: 'node', leadingArgs: ['C:\\codex.js'], env: {} };
@@ -3097,6 +3098,95 @@ test('a prompt that joins a running Claude turn ends when Claude reports idle', 
   child.say(sessionState('idle'));
   assert.equal(session.state().busy, false);
 });
+
+const contextAsks = (child: FakeChild) =>
+  child.sent().filter((line) => (line.request as { subtype?: string } | undefined)?.subtype === 'get_context_usage');
+
+// Runs the extension's order at a turn's end and at an idle report. A waiting prompt goes before the context reading.
+async function claudeContextAfterTurns() {
+  const saved = new SavedClaudeContext(path.join(tempDir('turn-context'), 'saved'));
+  const queue: { text: string; slow?: boolean }[] = [];
+  const delivered: Promise<number>[] = [];
+  const timer = new FakeAgentHostTimer();
+  const fake: ReturnType<typeof fakeHost> = fakeHost(undefined, undefined, {
+    timer,
+    onEvent: ({ key, event }) => {
+      const session = fake.host.get(key);
+      const idle = event.kind === 'sessionState' && event.state === 'idle';
+      if (!session || (event.kind !== 'turnEnd' && !idle)) return;
+      if (event.kind === 'turnEnd') settle(fake.host, key);
+      if (!session.state().busy && queue[0] && !queue[0].slow) delivered.push(session.prompt(queue.shift()!.text));
+      if (idle) source.idle(session);
+      else source.turnEnded(session);
+    },
+  });
+  const source = new ClaudeContextSource<AgentSession>(
+    new ClaudeContextReads(saved),
+    fake.host,
+    () => 0,
+    () => queue.length > 0,
+  );
+  const starting = fake.host.session('one', claudePlan(CLAUDE, { cwd: WS, sessionId: 'sess-1' }));
+  const child = fake.children[0];
+  child.answerHandshake();
+  return { ...fake, child, timer, saved, queue, delivered, session: await starting };
+}
+
+const CONTEXT_REPLY = {
+  totalTokens: 68_000,
+  rawMaxTokens: 1_000_000,
+  model: 'claude-opus-5-6',
+  isAutoCompactEnabled: true,
+  categories: [
+    { name: 'Messages', kind: 'used', tokens: 68_000 },
+    { name: 'Free space', kind: 'free', tokens: 299_000 },
+  ],
+};
+
+test('a Claude turn saves one context reading at its idle report and holds the process until the reply', async () => {
+  const { host, child, timer, saved, session } = await claudeContextAfterTurns();
+  await session.prompt('first');
+  child.say(sessionState('running'));
+  child.say(COMPLETED_RESULT);
+  assert.equal(contextAsks(child).length, 0, 'a process that still runs was asked');
+  child.say(sessionState('idle'));
+  assert.equal(contextAsks(child).length, 1, 'the idle report did not take the reading of the ended turn');
+  assert.equal(timer.activeCount(), 0, 'the process can retire while the request is open');
+  host.setArchived(['sess-1']);
+  assert.strictEqual(host.get('one'), session, 'the process retired during the request');
+  child.answerControl('get_context_usage', CONTEXT_REPLY);
+  await vi.waitFor(() => assert.equal(saved.read('sess-1')?.autoCompactLimit, 367_000));
+  await vi.waitFor(() => assert.equal(host.get('one'), null, 'the saved reply did not release the process'));
+  child.say(sessionState('idle'));
+  assert.equal(contextAsks(child).length, 1, 'a repeated idle report asked again');
+});
+
+test('a Claude process that is idle at the turn end is asked at once', async () => {
+  const { child, session } = await claudeContextAfterTurns();
+  await session.prompt('first');
+  child.say(COMPLETED_RESULT);
+  assert.equal(contextAsks(child).length, 1);
+});
+
+test.each([{ slow: false }, { slow: true }])(
+  'a queued Claude prompt gets no context reading in front of it, slow delivery $slow',
+  async ({ slow }) => {
+    const { child, session, queue, delivered } = await claudeContextAfterTurns();
+    await session.prompt('first');
+    child.say(sessionState('running'));
+    child.say(COMPLETED_RESULT);
+    queue.push({ text: 'second', slow });
+    child.say(sessionState('idle'));
+    if (slow) await session.prompt(queue.shift()!.text);
+    await Promise.all(delivered);
+    assert.equal(sentTexts(child).at(-1), 'second');
+    assert.equal(contextAsks(child).length, 0, 'the queued prompt waited behind a context reading');
+    child.say(sessionState('running'));
+    child.say(COMPLETED_RESULT);
+    child.say(sessionState('idle'));
+    assert.equal(contextAsks(child).length, 1, 'the end of the queued prompt brought no reading');
+  },
+);
 
 const FAILED_RESULT =
   JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'failed' }) + '\n';

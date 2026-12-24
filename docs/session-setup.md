@@ -68,7 +68,13 @@ Claude persists some MCP changes only during orderly shutdown. Close child input
 
 The Context popover opens after a short hover. Focusing or pressing the context figure opens a closed popover immediately.
 
-Arc draws category meters when the category totals equal the occupied tokens. Otherwise it shows only the percentage table. Free space supplies Remaining, separately from compaction reserve. Claude counts free space against the auto-compact window when one applies, so Remaining is the room before Claude compacts.
+The main bar shows used context as a share of the context window. A mark on it shows the auto-compact limit when Arc knows one. Arc draws a short bar for each category when the category totals equal the occupied tokens. Otherwise it shows only the percentage table.
+
+For Claude, free space supplies Remaining, separately from compaction reserve. Claude counts free space against the auto-compact window when one applies, so Remaining is the room before Claude compacts. The limit is the occupied tokens plus free space while auto-compact is on.
+
+For Codex, the limit is 90% of the whole context window, or the reader's `model_auto_compact_token_limit` when that is lower. Codex records 95% of the whole window as its usable window, so Arc derives the limit and marks it with `about`. Remaining counts to the limit. The limit does not need the category breakdown, so the mark stays when the breakdown is unavailable. Arc takes the settings only from a completed read for the session's folder after the last settings change. Without that read, or when `model_auto_compact_token_limit_scope` is `body_after_prefix`, Arc knows no limit and Remaining counts to the usable window. When a completed read changes the settings, Arc refreshes the context of that folder's Codex sessions.
+
+[`claudecontext.ts`](../extension/src/claudecontext.ts) saves the last Claude reply of each session. Arc also asks for one after a turn, when Claude reports idle and no prompt waits or runs. The process stays open until that reply is saved. When no live process holds the session, the popover shows the saved breakdown and limit with the used context from the record. It does not show a saved reply after a later compaction, after `/clear`, or for another model. It also does not show one when every turn that Arc holds started after the reply, because an unread compaction can lie between them.
 
 Inspection starts no child or model turn. Invalidation affects only that session and rejects obsolete replies. An open Context popover keeps its last measured detail until a reply replaces it. A Codex reply that waits on pending tool calls or a new measurement never replaces a measured detail. [Context evidence](accounting.md#context-evidence) owns provider estimates and unavailable states.
 

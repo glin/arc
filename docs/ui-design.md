@@ -32,7 +32,11 @@ A reader skims a breakdown before reading it. Each figure must be findable at a 
 - Show the hierarchy. A section heading uses a stronger text role than its rows. A divider or spacing separates sections that describe different subjects.
 - Place a fact line inside the section it describes. A line under a shared chart reads as a fact about every part of that chart.
 - Omit a chart that has one part. A split bar at 100 percent shows nothing.
-- Pick the mark by the reader's question. A meter shows the share one part takes of one whole. Rows with bars compare parts of real size. Aligned rows without bars list parts whose digits already carry the comparison. One popover carries one kind of mark.
+- Pick the mark by the reader's question. A meter shows the share one part takes of one whole. Rows with bars compare parts of real size. Aligned rows without bars list parts whose digits already carry the comparison. One popover carries one kind of mark, except that a main bar can stand over short bars.
+- Open a popover about one whole with one main bar in its heading. Its parts follow as rows with a name, a short bar, and a share, each in its own column. The main bar is longer and thicker, so the reader sees the whole first. The Context popover is the reference.
+- Show a limit as a mark on the main bar, with its name and figure under the mark. The track past the limit is fainter.
+- A short bar shows relative size. The share beside it gives the figure.
+- Show the figures a reader acts on. Put the meaning of a term, the method of an estimate, and a caveat in the hover of the words they explain and in the accessible text. Do not collect them under a fold. A popover that has the About these figures fold keeps it.
 - Keep every visible figure in a row of one kind. A cost row shows dollars and its share, and its hover gives the token count.
 - Show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`. A file list popover shows every row and scrolls instead.
 

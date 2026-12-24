@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { codexContextRecords } from '../turnfixtures';
 import { estimateCodexContext } from '../codexcontext';
 import {
+  type ContextDetail,
   ContextDemand,
   normalizeContext,
   validContextDetail,
@@ -509,4 +510,72 @@ test('failed context demand settles unavailable and permits a fresh opening', as
     );
     demand.invalidate();
   }
+});
+
+test('the auto-compact limit follows each agent and stays unknown without evidence', () => {
+  const claude = { session: 's1', provider: 'claude' as const, model: '', source: '', generation: 0, request: 0 };
+  const reply = (free: number | null, extra: Record<string, unknown> = {}) =>
+    normalizeContext(
+      {
+        totalTokens: 68_000,
+        rawMaxTokens: 400_000,
+        modelWindow: 1_000_000,
+        isAutoCompactEnabled: true,
+        model: 'claude-opus-5-6',
+        categories: [
+          { name: 'Messages', kind: 'used', tokens: 68_000 },
+          ...(free === null ? [] : [{ name: 'Free space', kind: 'free', tokens: free }]),
+        ],
+        ...extra,
+      },
+      claude,
+      1,
+    );
+  const figures = (detail: ContextDetail) => {
+    assert.equal(validContextDetail(detail), true);
+    return [detail.autoCompactLimit, detail.remaining];
+  };
+  assert.deepEqual(figures(reply(299_000)), [367_000, 299_000]);
+  assert.deepEqual(figures(reply(899_000)), [967_000, 899_000]);
+  assert.deepEqual(figures(reply(932_000, { isAutoCompactEnabled: false })), [null, 932_000]);
+  assert.deepEqual(figures(reply(932_000, { isAutoCompactEnabled: undefined })), [null, 932_000]);
+  assert.deepEqual(figures(reply(null)), [null, null]);
+  assert.deepEqual(figures(reply(932_001)), [null, 932_001]);
+
+  const codex = (used: number, capacity: number, autoCompact?: unknown) =>
+    figures(
+      normalizeContext(
+        {
+          kind: 'codex-retained-context',
+          session: 's1',
+          model: 'gpt-6.2-sol',
+          used,
+          capacity,
+          basis: 'request',
+          autoCompact,
+          categories: [{ key: 'messages', name: 'Messages', tokens: used, relationship: 'used' }],
+        },
+        { ...claude, provider: 'codex' },
+        1,
+      ),
+    );
+  assert.deepEqual(codex(110_000, 258_400, { limit: null }), [244_800, 134_800]);
+  assert.deepEqual(codex(110_000, 475_000, { limit: null }), [450_000, 340_000]);
+  assert.deepEqual(codex(110_000, 258_400, { limit: 150_000 }), [150_000, 40_000]);
+  assert.deepEqual(codex(110_000, 258_400, { limit: 260_000 }), [244_800, 134_800]);
+  assert.deepEqual(codex(160_000, 258_400, { limit: 150_000 }), [150_000, 0]);
+  for (const unknown of [undefined, {}, { limit: 0 }, { limit: '150000' }])
+    assert.deepEqual(codex(110_000, 258_400, unknown), [null, 148_400]);
+
+  const detail = reply(299_000);
+  assert.equal(validContextDetail({ ...detail, autoCompactLimit: 1_000_001 }), false);
+  assert.equal(validContextDetail({ ...detail, autoCompactLimit: undefined }), false);
+  assert.equal(validContextDetail({ ...detail, lastKnown: true }), true);
+  assert.equal(validContextDetail({ ...detail, lastKnown: false }), false);
+  assert.equal(validContextDetail({ ...unavailableContext(claude), lastKnown: true }), false);
+  const pending = { ...unavailableContext({ ...claude, provider: 'codex' }), reason: 'pending-tools' as const };
+  assert.equal(validContextDetail({ ...pending, autoCompactLimit: 244_800 }), true);
+  assert.equal(validContextDetail({ ...pending, autoCompactLimit: -1 }), false);
+  assert.equal(validContextDetail({ ...pending, status: 'loading', reason: undefined, autoCompactLimit: 1 }), false);
+  assert.equal(validContextDetail({ ...unavailableContext(claude), autoCompactLimit: 1 }), false);
 });

@@ -47513,6 +47513,8 @@ function hostedChildEvent(
     get: (name: string) =>
       name === f.child.key ? f.child : { state: () => ({ sessionId: 'target', exited: false, busy }) },
   };
+  // The context reading after a turn has its own tests and takes no part in the queue.
+  const contextSource = { turnEnded: () => {}, idle: () => {} };
   new Function(
     'host',
     'panel',
@@ -47522,8 +47524,9 @@ function hostedChildEvent(
     'agent',
     'turnId',
     'turnEndCompletesEveryPrompt',
+    'contextSource',
     compiled,
-  )(host, f.host, compaction, key, event, f.child.agent, turnId, turnEndCompletesEveryPrompt);
+  )(host, f.host, compaction, key, event, f.child.agent, turnId, turnEndCompletesEveryPrompt, contextSource);
 }
 
 function hostedChildIdle(f: ReturnType<typeof agentMessageHost>, key: string) {

@@ -9,6 +9,7 @@ import { readCodexSession } from '../codex.ts';
 import { revisionOf } from '../transcript.ts';
 import { composerRuntimeBySession } from '../turncard.ts';
 import { codexContextRecords } from '../turnfixtures.ts';
+import { formatTokens } from '../view/tokens.ts';
 import { tempDir } from '../temproot.ts';
 import { ARC_IDENTITY } from '../identity.ts';
 import * as vscode from 'vscode';
@@ -146,10 +147,12 @@ test(
       const spoken = await disclosure.ariaSnapshot();
       for (const text of ['Redirected context', '5.0%', '3,000 tokens', 'of used context'])
         assert.ok(spoken.includes(text), text);
-      assert.ok(await disclosure.getByText('Unattributed', { exact: true }).getAttribute('title'));
+      assert.ok(
+        await disclosure.locator('.context-category-label', { hasText: /^Unattributed/ }).getAttribute('title'),
+      );
       await page.keyboard.press('Tab');
       assert.equal(
-        await pop.locator('.context-measurement summary').evaluate((node) => node === document.activeElement),
+        await pop.locator('.context-bound button').evaluate((node) => node === document.activeElement),
         true,
       );
       await page.keyboard.press('Shift+Tab');
@@ -176,6 +179,37 @@ test(
       assert.equal(await anchor.evaluate((node) => node === document.activeElement), true);
       await page.keyboard.press('Tab');
       await anchor.focus();
+      const heading = pop.locator('.chippophead .chippopvalue');
+      const lastKnown = normalizeContext(
+        {
+          ...raw,
+          rawMaxTokens: 20_000,
+          isAutoCompactEnabled: true,
+          categories: [...raw.categories, { name: 'Free space', kind: 'free', tokens: 8_000 }],
+        },
+        { session: 's1', provider: 'claude', model: '', source: '', ...request },
+        1,
+      );
+      const recorded = (payload.usage as { composer: { context: { used: number; capacity: number } } }).composer
+        .context;
+      Object.assign(recorded, { used: 12_000, capacity: 20_000 });
+      await refresh({ ...lastKnown, lastKnown: true });
+      assert.match((await heading.textContent())!, /^60% of 20k \(12k\)/, 'the heading left the recorded figure');
+      assert.match((await heading.getAttribute('title'))!, /last known figures/);
+      assert.match((await pop.locator('.popmainlabel').textContent())!, /^Auto-compacts at 18k/);
+      assert.match((await pop.locator('.context-remaining .chippopvalue').textContent())!, /^6k/);
+      assert.match((await pop.locator('.context-share').first().textContent())!, /^80\.0%/);
+      assert.equal(await pop.locator('.popmainmark').count(), 1);
+      await refresh({ ...lastKnown, autoCompactLimit: null });
+      assert.equal(await pop.locator('.popmainmark, .popmainlabel').count(), 0, 'an unknown limit drew a mark');
+      Object.assign(recorded, { used: 3_000, capacity: 16_000 });
+      await refresh({ ...lastKnown, lastKnown: true });
+      assert.equal(await pop.locator('.popmainmark').count(), 0, 'a limit past the window drew a mark');
+      assert.match(
+        (await pop.locator('.context-remaining .chippopvalue').textContent())!,
+        /^13k/,
+        'Remaining counts to a limit past the window',
+      );
       const nextRequest = await page.evaluate<any>('window.__posted.filter(m => m.type === "contextDetail").at(-1)');
       await post(page, { type: 'contextDetail', detail: { ...detail, ...nextRequest, capturedAt: 5 } });
       assert.equal(await disclosure.evaluate((node) => (node as HTMLDetailsElement).open), false);
@@ -452,6 +486,9 @@ test(
         contextGenerations: new Map(),
         contextDemands: new WeakMap(),
         contextRequests: new WeakMap(),
+        newDrafts: {},
+        awaitingSessionRecords: {},
+        folders: () => [],
         catalog: { sessions: [{ sessionId: 's1', agent: 'codex', file }] },
         stateFor: (session: string) => (session === 's1' ? state : null),
         sendToHost: (_host: unknown, message: unknown) => post(page, message),
@@ -514,19 +551,8 @@ test(
         const spoken = await detail.ariaSnapshot();
         for (const label of ['Messages', 'Instructions', 'Tool calls', 'Unattributed context'])
           assert.ok(spoken.includes(label), label);
-        const notes = detail.locator('.context-measurement .context-notes');
-        assert.equal(await detail.locator('details.context-measurement').count(), 1);
-        assert.equal(await notes.isHidden(), true, 'measurement explanations start expanded');
-        assert.ok(!spoken.includes('Local estimate'), 'collapsed explanations remain in the accessible tree');
-        await page.keyboard.press('Tab');
-        const summary = detail.locator('.context-measurement summary');
-        assert.equal(await summary.evaluate((node) => node === document.activeElement), true);
-        await page.keyboard.press('Enter');
-        await notes.waitFor({ state: 'visible' });
-        const expanded = await detail.ariaSnapshot();
-        for (const label of ['Local estimate', 'text size in bytes by four'])
-          assert.ok(expanded.includes(label), label);
-        assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "compact").length'), 0);
+        assert.equal(await detail.locator('details').count(), 0, 'Codex detail folds something');
+        assert.ok(spoken.includes('Context that Arc cannot assign to a category'), 'the name lost its explanation');
         await page.keyboard.press('Tab');
         assert.equal(
           await detail
@@ -534,9 +560,7 @@ test(
             .evaluate((node) => node === document.activeElement),
           true,
         );
-        await page.keyboard.press('Shift+Tab');
-        await page.keyboard.press('Space');
-        await notes.waitFor({ state: 'hidden' });
+        assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "compact").length'), 0);
         assert.equal(await detail.locator('.context-categories li').count(), mode === 'ordinary' ? 4 : 5);
         assert.equal(await detail.locator('.context-remaining').isVisible(), true);
         await page.keyboard.press('Escape');
@@ -708,6 +732,7 @@ test(
         used: 100_000,
         capacity: 200_000,
         remaining: 66_868,
+        autoCompactLimit: null,
         reserve: 33_132,
         categories: [
           { key: 'Messages', name: 'Messages', tokens: 80_000, relationship: 'used' },
@@ -747,7 +772,7 @@ test(
         'native Remaining count is absent from accessible text',
       );
       assert.ok(
-        (await detail.locator('.context-notes').last().ariaSnapshot()).includes('33,132 tokens'),
+        (await detail.locator('.context-reserve').ariaSnapshot()).includes('33,132 tokens'),
         'native reserve count is absent from accessible text',
       );
       assert.deepEqual(
@@ -796,7 +821,7 @@ test(
           assert.equal(await detail.locator('.context-meter').count(), 0);
           assert.ok((await detail.ariaSnapshot()).includes('No context used.'));
           assert.ok(
-            (await detail.locator('.context-notes').ariaSnapshot()).includes('0 tokens reserved for compaction'),
+            (await detail.locator('.context-reserve').ariaSnapshot()).includes('0 tokens reserved for compaction'),
             'recorded zero reserve disappears',
           );
         } else if (state === 'missing-remaining') {
@@ -823,26 +848,21 @@ test(
           reserve: null,
         },
       });
-      const measurement = detail.locator('.context-measurement');
-      const summary = measurement.locator('summary');
-      await summary.focus();
-      await page.keyboard.press('Enter');
-      await page.waitForFunction(
-        () => document.querySelector<HTMLDetailsElement>('#composer-context-detail .context-measurement')?.open,
-      );
+      const breakdown = detail.locator('.context-breakdown');
+      const compactButton = detail.locator('.context-bound button');
       await detail.locator('.context-bound button').click({ trial: true, timeout: 5_000 });
-      await summary.focus();
+      await compactButton.focus();
       const refreshed = statePayload;
       const composer = (refreshed.usage as { composer: { context: { used: number; generation: number } } }).composer;
       composer.context.used += 1;
       composer.context.generation += 1;
       await post(page, refreshed);
       assert.equal(await detail.isVisible(), true, 'same-session refresh closed detail');
-      assert.equal(await measurement.count(), 1, 'same-session loading dropped the measurement details');
+      assert.equal(await breakdown.count(), 1, 'same-session loading dropped the breakdown');
       assert.equal(
-        await summary.evaluate((node) => node === document.activeElement),
+        await compactButton.evaluate((node) => node === document.activeElement),
         true,
-        'same-session loading lost the measurement summary focus',
+        'same-session loading lost the focus of Compact',
       );
       const refreshRequest = await page.evaluate<{ request: number; generation: number }>(
         'window.__posted.filter(m => m.type === "contextDetail").at(-1)',
@@ -860,14 +880,9 @@ test(
         },
       });
       assert.equal(
-        await measurement.evaluate((node) => (node as HTMLDetailsElement).open),
+        await compactButton.evaluate((node) => node === document.activeElement),
         true,
-        'same-session reply collapsed measurement details',
-      );
-      assert.equal(
-        await summary.evaluate((node) => node === document.activeElement),
-        true,
-        'same-session reply lost the measurement summary focus',
+        'same-session reply lost the focus of Compact',
       );
       composer.context.generation += 1;
       await post(page, refreshed);
@@ -886,10 +901,13 @@ test(
           capacity: null,
           remaining: null,
           reserve: null,
+          autoCompactLimit: 150_000,
           categories: [],
         },
       });
       assert.equal(await detail.locator('.context-breakdown').count(), 1, 'pending tool reply dropped the breakdown');
+      const remaining = detail.locator('.context-remaining .chippopvalue');
+      assert.match((await remaining.textContent())!, /^about 50k/, 'the kept breakdown stayed at the old limit');
       await page.keyboard.press('Escape');
       assert.equal(await detail.isHidden(), true);
       await anchor.focus();
@@ -911,6 +929,7 @@ test(
           capacity: null,
           remaining: null,
           reserve: null,
+          autoCompactLimit: 150_000,
           categories: [],
         },
       });
@@ -918,6 +937,12 @@ test(
         await detail.locator('.context-breakdown').count(),
         reopened,
         'reopened detail drew a breakdown that the next reply removed',
+      );
+      assert.equal(await detail.locator('.context-note').count(), 1, 'the status message is missing');
+      assert.equal(await detail.locator('.popmainmark').count(), 1, 'a missing breakdown lost the mark');
+      assert.ok(
+        (await remaining.textContent())!.startsWith(`about ${formatTokens(150_000 - composer.context.used)}`),
+        'a missing breakdown counts Remaining to the window',
       );
       composer.context.generation += 1;
       await post(page, refreshed);
@@ -935,16 +960,6 @@ test(
           reserve: null,
         },
       });
-      await summary.focus();
-      await page.keyboard.press('Enter');
-      await page.waitForFunction(
-        () => document.querySelector<HTMLDetailsElement>('#composer-context-detail .context-measurement')?.open,
-      );
-      await summary.focus();
-      await page.keyboard.press('Space');
-      await page.waitForFunction(
-        () => !document.querySelector<HTMLDetailsElement>('#composer-context-detail .context-measurement')?.open,
-      );
       await detail.locator('.context-bound button').focus();
       composer.context.generation += 1;
       await post(page, refreshed);

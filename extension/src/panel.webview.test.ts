@@ -19199,6 +19199,11 @@ test('archive and turn-end wiring reaches the process lifecycle owner', () => {
   );
   sourceMatch(
     extensionSource,
+    /panel\.flushQueue\(ended, !state\.exited && !state\.busy\);\s*void compaction\?\.drain\(ended\);[\s\S]{0,120}contextSource\.turnEnded\(child\);[\s\S]*event\.state === 'idle'[\s\S]*panel\.flushQueue\(state\.sessionId, !state\.busy\);\s*void compaction\?\.drain\(state\.sessionId\);[\s\S]{0,120}contextSource\.idle\(child\);/,
+    'a Claude turn end and its idle report do not take the context reading after the queued prompts',
+  );
+  sourceMatch(
+    extensionSource,
     /panel\.onArchivedSessionsChange = \(sessions\) => \{\s*compaction\?\.archived\(sessions\);[\s\S]{0,350}host\.setArchived\(archived\);\s*\};\s*host\.setArchived\(panel\.archivedSessions\(\)\)/,
     'AgentHost does not receive both restored and later archive sets',
   );
@@ -35118,6 +35123,154 @@ test('Claude context read failures retain generic unavailable detail', async () 
     assert.equal(detail.reason, undefined, failure);
     assert.equal(detail.source, 'child', failure);
   }
+});
+
+test('last known Claude figures answer only without a live process, a later compaction, or another model', async () => {
+  const fixture = liveProviderFixture(livePress());
+  const provider = fixture.provider as unknown as Record<string, any>;
+  const session = provider.showing;
+  const state = provider.stateFor(session);
+  state.agent = 'claude';
+  state.context = { used: 90_000, max: 1_000_000 };
+  state.models = [{ value: 'opus', label: 'Opus', resolvedModel: 'claude-opus-5-6[1m]' }];
+  state.settings = { ...state.settings, selectedModel: 'opus', confirmedModel: 'claude-opus-5-6' };
+  provider.stateFor = (id: string) => (id === session ? state : null);
+  provider.contextDemands = new WeakMap();
+  provider.contextRequests = new WeakMap();
+  provider.newestCompactionBySession = new Map();
+  provider.catalog = { sessions: [{ agent: 'claude', sessionId: session, file: 'saved.jsonl' }] };
+  const heldTurns = (...starts: number[]) =>
+    (provider.cache = new Map([
+      ['saved.jsonl', { read: { turns: starts.map((startedAt) => ({ sessionId: session, startedAt })) } }],
+    ]));
+  heldTurns(500, 2_000);
+  const raw = {
+    totalTokens: 68_000,
+    rawMaxTokens: 1_000_000,
+    model: 'claude-opus-5-6',
+    isAutoCompactEnabled: true,
+    categories: [
+      { name: 'Messages', kind: 'used', tokens: 68_000 },
+      { name: 'Free space', kind: 'free', tokens: 299_000 },
+    ],
+  };
+  const identity = { session, provider: 'claude' as const, model: '', source: '', generation: 0, request: 0 };
+  provider.savedClaudeContext = {
+    read: (id: string) =>
+      id === session ? { ...normalizeContext(raw, identity, 1_000), lastKnown: true as const } : null,
+  };
+  let id = 0;
+  const ask = async () => {
+    await provider.requestContext(fixture.host, session, ++id, 0);
+    const detail = fixture.posted.at(-1)!.detail as any;
+    assert.equal(detail.request, id);
+    return detail;
+  };
+  const shown = async () => (await ask()).lastKnown === true;
+  provider.contextSource = () => null;
+  const detail = await ask();
+  assert.deepEqual([detail.lastKnown, detail.autoCompactLimit, detail.used], [true, 367_000, 68_000]);
+  provider.newestCompactionBySession.set(session, { at: 999 });
+  assert.equal(await shown(), true, 'an earlier compaction hid the figures');
+  provider.newestCompactionBySession.set(session, { at: 1_001 });
+  assert.equal((await ask()).reason, 'claude-no-live-session', 'a later compaction kept the figures');
+  provider.newestCompactionBySession.clear();
+  heldTurns(1_500, 2_000);
+  assert.equal(await shown(), false, 'turns that start after the reply can hide a compaction');
+  heldTurns(500);
+  state.settings.selectedModel = 'claude-sonnet-5-6';
+  assert.equal(await shown(), false, 'another picked model kept the figures');
+  state.settings.selectedModel = '';
+  assert.equal(await shown(), true);
+  state.settings.confirmedModel = 'claude-sonnet-5-6';
+  assert.equal(await shown(), false, 'another recorded model kept the figures');
+  state.settings.confirmedModel = 'claude-opus-5-6';
+  provider.contextSource = () => ({ id: 'child', current: () => true, read: () => Promise.reject(new Error('busy')) });
+  assert.equal((await ask()).status, 'unavailable', 'saved figures stood in for a live process');
+});
+
+test('Codex context uses only a completed settings read, and a changed limit refreshes the sessions of its folder', async () => {
+  const fixture = liveProviderFixture(livePress());
+  const provider = fixture.provider as unknown as Record<string, any>;
+  const session = provider.showing;
+  const cwd = path.resolve('Codex-Folder');
+  const state = provider.stateFor(session);
+  state.agent = 'codex';
+  state.context = { used: 110_000, max: 258_400 };
+  state.settings = { ...state.settings, selectedModel: '', confirmedModel: 'gpt-6.2-sol' };
+  provider.stateFor = (id: string) => (id === session ? state : null);
+  provider.catalog = {
+    sessions: [
+      { agent: 'codex', sessionId: session, cwd, file: 'a.jsonl' },
+      { agent: 'codex', sessionId: 'elsewhere', cwd: path.resolve('Other-Folder'), file: 'b.jsonl' },
+    ],
+  };
+  provider.appliedDefaults = new Map();
+  provider.appliedDefaultsRevision = 0;
+  provider.contextGenerations = new Map();
+  provider.contextAutoCompacts = new Map([['elsewhere', new Set(['{"limit":1}'])]]);
+  provider.contextDemands = new WeakMap();
+  provider.contextRequests = new WeakMap();
+  provider.usagePayload = () => ({});
+  provider.onReadDefaults = () => {};
+  const reading = (limit: number | null) =>
+    ({ status: 'ready', model: null, effort: null, reason: '', autoCompact: { limit } }) as const;
+  provider.savedDefaults = { get: () => reading(100_000) };
+  let recorded: unknown = {
+    kind: 'codex-retained-context',
+    session,
+    model: 'gpt-6.2-sol',
+    used: 110_000,
+    capacity: 258_400,
+    basis: 'request',
+    categories: [{ key: 'messages', name: 'Messages', tokens: 110_000, relationship: 'used' }],
+  };
+  provider.contextSource = () => ({ id: 'record', current: () => true, read: async () => recorded });
+  let id = 0;
+  const generation = () => provider.contextGenerations.get(session) ?? 0;
+  const ask = async () => {
+    await provider.requestContext(fixture.host, session, ++id, generation());
+    const detail = fixture.posted.filter((message) => message.type === 'contextDetail').at(-1)!.detail as any;
+    assert.equal(detail.request, id);
+    return detail;
+  };
+  const figures = async () => {
+    const detail = await ask();
+    return [detail.autoCompactLimit, detail.remaining];
+  };
+
+  provider.defaultContext('codex', cwd);
+  assert.deepEqual(await figures(), [null, 148_400], 'a saved reading of an earlier run set the limit');
+  provider.setAppliedDefaults('codex', cwd, '', reading(null));
+  assert.equal(generation(), 1, 'the first completed reading did not refresh a context without a limit');
+  assert.deepEqual(await figures(), [244_800, 134_800]);
+
+  provider.clearAppliedDefaults();
+  provider.defaultContext('codex', cwd);
+  assert.equal(generation(), 1, 'an unanswered reading refreshed the context');
+  provider.setAppliedDefaults('codex', cwd, '', reading(null));
+  assert.equal(generation(), 1, 'an unchanged limit refreshed the context');
+  provider.setAppliedDefaults('codex', cwd, 'gpt-6.2-sol', reading(1));
+  assert.equal(generation(), 1, 'a reading for one model refreshed the context');
+
+  provider.clearAppliedDefaults();
+  provider.defaultContext('codex', cwd);
+  assert.deepEqual(await figures(), [null, 148_400], 'a carried reading set the limit');
+  provider.setAppliedDefaults('codex', cwd, '', reading(150_000));
+  assert.equal(generation(), 2, 'a changed limit kept the old context');
+  assert.equal(provider.contextGenerations.has('elsewhere'), false, 'another folder refreshed');
+  assert.deepEqual(await figures(), [150_000, 40_000]);
+
+  recorded = { kind: 'codex-context-unavailable', session, model: 'gpt-6.2-sol', reason: 'pending-tools' };
+  provider.contextDemands = new WeakMap();
+  const pending = await ask();
+  assert.deepEqual([pending.reason, pending.autoCompactLimit, pending.used], ['pending-tools', 150_000, null]);
+  recorded = null;
+  provider.contextDemands = new WeakMap();
+  assert.equal((await ask()).autoCompactLimit, 150_000, 'a record without a breakdown lost the limit');
+  provider.setAppliedDefaults('codex', cwd, '', unavailableDefaults('The agent could not report its settings.'));
+  assert.equal(generation(), 3, 'a limit that Arc no longer knows stayed');
+  assert.equal((await ask()).autoCompactLimit, null);
 });
 
 test('context lifecycle changes invalidate only their session through production prompt, compact, clear and selection paths', () => {
