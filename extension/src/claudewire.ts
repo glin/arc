@@ -77,6 +77,9 @@ import {
   isSlashPrompt,
   replayedPromptMatches,
 } from './transcript';
+import { contextWindowFor } from './pricing';
+import { costModelIdentity } from './domain/model-identity';
+import { contextNumber } from './domain/context-detail';
 
 type ClaudePromptBlock = Record<string, unknown>;
 
@@ -615,6 +618,8 @@ export class ClaudeWire {
   private readonly waiting = new Map<string, Waiting>();
   private readonly asks = new Map<string, Ask>();
   private readonly textOrdinals = new Map<string, number>();
+  // Model ID to the context window that a result frame's `modelUsage` gave for it.
+  private readonly modelWindows = new Map<string, number>();
   private pendingText: { base: string; blocks: string[] } | null = null;
   private streamingMessageId: string | null = null;
   private counter = 0;
@@ -1341,7 +1346,29 @@ export class ClaudeWire {
   // Reads context through `get_context_usage`, the source for `/context`.
   async contextUsage(): Promise<Json> {
     if (this.contextRequests.size >= CONTEXT_PENDING_LIMIT) throw new Error('context responses remain undrained');
-    return await this.request({ subtype: 'get_context_usage', detail: 'summary' }, CONTEXT_DEADLINE_MS, true);
+    const reply = await this.request({ subtype: 'get_context_usage', detail: 'summary' }, CONTEXT_DEADLINE_MS, true);
+    return this.withModelWindow(reply);
+  }
+
+  // While auto-compact is on, an auto-compact window caps the reply's `rawMaxTokens`, and no reply field then holds
+  // the model's window.
+  private withModelWindow(reply: Json): Json {
+    const model = str(reply.model);
+    const reported = reply.rawMaxTokens;
+    if (!model || !contextNumber(reported) || !(reported > 0)) return reply;
+    // The table lists 1M for models that can run with 200K. Current Claude windows are 200K or 1M, and with
+    // compaction on, a reported size above 200K can only come from the 1M one.
+    const window =
+      this.modelWindows.get(model) ??
+      (reported > 200_000 && reply.isAutoCompactEnabled === true ? contextWindowFor(costModelIdentity(model)) : null);
+    return window === null ? reply : { ...reply, modelWindow: window };
+  }
+
+  private keepModelWindows(modelUsage: unknown): void {
+    for (const [model, usage] of Object.entries(obj(modelUsage) ?? {})) {
+      const window = obj(usage)?.contextWindow;
+      if (contextNumber(window) && window > 0) this.modelWindows.set(model, window);
+    }
   }
 
   // Reads applied settings through `get_settings`. A failed request returns unavailable defaults.
@@ -1485,6 +1512,7 @@ export class ClaudeWire {
         if (!nested) this.partial(obj(m.event));
         return;
       case 'result':
+        this.keepModelWindows(m.modelUsage);
         {
           const localCommand = compaction ? 'compact' : str(m.local_command);
           if (!localCommand && !inputGenerations) {

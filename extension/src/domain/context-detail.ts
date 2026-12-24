@@ -158,6 +158,9 @@ export function normalizeContext(payload: unknown, identity: ContextIdentity, ca
   let messageBreakdown: ContextMessage[] | undefined;
   if (messages && breakdown && typeof breakdown === 'object')
     messageBreakdown = claudeMessages(breakdown as Record<string, unknown>, messages.tokens, categories);
+  // While auto-compact is on, an auto-compact window caps `rawMaxTokens`. `ClaudeWire` adds `modelWindow`, the model's own window.
+  let capacity = raw.rawMaxTokens;
+  if (contextNumber(raw.modelWindow) && raw.modelWindow > capacity) capacity = raw.modelWindow;
   return {
     ...identity,
     model: raw.model,
@@ -165,7 +168,7 @@ export function normalizeContext(payload: unknown, identity: ContextIdentity, ca
     measurement: 'provider-estimate',
     status: sum === raw.totalTokens ? 'available' : 'mismatch',
     used: raw.totalTokens,
-    capacity: raw.rawMaxTokens,
+    capacity,
     remaining,
     reserve,
     categories,

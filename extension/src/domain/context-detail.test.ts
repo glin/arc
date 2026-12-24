@@ -55,6 +55,33 @@ const messages = () => ({
   unattributedTokens: 1000,
 });
 
+const capped = () => ({
+  totalTokens: 68000,
+  rawMaxTokens: 400000,
+  model: 'claude-opus-5-6',
+  categories: [
+    { name: 'Messages', kind: 'used', tokens: 68000 },
+    { name: 'Free space', kind: 'free', tokens: 299000 },
+    { name: 'Autocompact buffer', kind: 'buffer', tokens: 33000 },
+  ],
+});
+
+test('a larger model window supplies capacity and leaves Remaining', () => {
+  const detail = normalizeContext({ ...capped(), modelWindow: 1_000_000 }, identity);
+  assert.equal(detail.capacity, 1_000_000);
+  assert.equal(detail.remaining, 299_000);
+  assert.equal(detail.reserve, 33_000);
+  assert.equal(validContextDetail(detail), true);
+});
+
+test('a model window at or below the reported size, or unusable, changes nothing', () => {
+  const plain = normalizeContext(capped(), identity, 1);
+  for (const modelWindow of [400_000, 200_000, 0, 1_000_000.5, '1000000', null])
+    assert.deepEqual(normalizeContext({ ...capped(), modelWindow }, identity, 1), plain);
+  assert.equal(plain.capacity, 400_000);
+  assert.equal(plain.remaining, 299_000);
+});
+
 test('native summary records zero message fields without inventing an absent Messages parent', () => {
   const raw = JSON.parse(
     fs.readFileSync(path.join(__dirname, '../../test/fixtures/claude-context-summary.json'), 'utf8'),

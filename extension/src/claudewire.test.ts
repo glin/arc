@@ -958,6 +958,71 @@ test('context-only reads select summary and have a separate five-second deadline
   }
 });
 
+async function contextReply(h: ReturnType<typeof harness>, reply: unknown): Promise<unknown> {
+  const pending = h.wire.contextUsage();
+  const request_id = h.parsed().at(-1).request_id;
+  h.wire.receive(
+    JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response: reply } }),
+  );
+  return await pending;
+}
+
+const contextOf = (model: string, rawMaxTokens: number, isAutoCompactEnabled = true) => ({
+  model,
+  rawMaxTokens,
+  isAutoCompactEnabled,
+});
+
+const resultWindows = (modelUsage: unknown) => JSON.stringify({ ...JSON.parse(OK_RESULT), modelUsage });
+
+test('a context reply names the window that a result frame gave for its model', async () => {
+  const h = harness();
+  h.wire.receive(resultWindows({ 'claude-unlisted-9': { contextWindow: 1_000_000 } }));
+  const reply = contextOf('claude-unlisted-9', 400_000);
+  assert.deepEqual(await contextReply(h, reply), { ...reply, modelWindow: 1_000_000 });
+  h.wire.close('closed');
+});
+
+test('a context reply with no result window uses the model table only above 200,000 with compaction on', async () => {
+  const h = harness();
+  for (const model of ['claude-opus-5-6', 'us.anthropic.claude-opus-5-6']) {
+    const reply = contextOf(model, 400_000);
+    assert.deepEqual(await contextReply(h, reply), { ...reply, modelWindow: 1_000_000 });
+  }
+  for (const reply of [
+    contextOf('claude-opus-4-6', 200_000),
+    contextOf('claude-unlisted-9', 400_000),
+    contextOf('claude-opus-5-6', 300_000, false),
+  ])
+    assert.deepEqual(await contextReply(h, reply), reply);
+  h.wire.close('closed');
+});
+
+test('result windows are kept per model and a result without a usable window leaves the table rule', async () => {
+  const h = harness();
+  h.wire.receive(resultWindows({ 'claude-opus-4-6': { contextWindow: 200_000 } }));
+  const small = contextOf('claude-opus-4-6', 150_000);
+  assert.deepEqual(await contextReply(h, small), { ...small, modelWindow: 200_000 });
+  const listed = contextOf('claude-opus-5-6', 400_000);
+  for (const modelUsage of [
+    { 'claude-other-9': { contextWindow: 500_000 } },
+    { 'claude-opus-5-6': { contextWindow: '500000' } },
+    { 'claude-opus-5-6': { contextWindow: 0 } },
+    { 'claude-opus-5-6': null },
+    'none',
+  ]) {
+    h.wire.receive(resultWindows(modelUsage));
+    assert.deepEqual(await contextReply(h, listed), { ...listed, modelWindow: 1_000_000 });
+  }
+  for (const reply of [
+    { model: 'claude-opus-4-6' },
+    { model: 'claude-opus-4-6', rawMaxTokens: 0 },
+    { rawMaxTokens: 400_000, isAutoCompactEnabled: true },
+  ])
+    assert.deepEqual(await contextReply(h, reply), reply);
+  h.wire.close('closed');
+});
+
 test('oversized reordered and late context replies are refused before JSON parsing', async () => {
   const h = harness();
   const pending = h.wire.contextUsage();

@@ -68,7 +68,7 @@ Claude persists some MCP changes only during orderly shutdown. Close child input
 
 The Context popover opens after a short hover. Focusing or pressing the context figure opens a closed popover immediately.
 
-Arc draws category meters when the category totals equal the occupied tokens. Otherwise it shows only the percentage table. Free space supplies Remaining, separately from compaction reserve.
+Arc draws category meters when the category totals equal the occupied tokens. Otherwise it shows only the percentage table. Free space supplies Remaining, separately from compaction reserve. Claude counts free space against the auto-compact window when one applies, so Remaining is the room before Claude compacts.
 
 Inspection starts no child or model turn. Invalidation affects only that session and rejects obsolete replies. An open Context popover keeps its last measured detail until a reply replaces it. A Codex reply that waits on pending tool calls or a new measurement never replaces a measured detail. [Context evidence](accounting.md#context-evidence) owns provider estimates and unavailable states.
 
