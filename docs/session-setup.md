@@ -102,7 +102,7 @@ The first visible ready panel requests catalogs independently of history loading
 
 Profile changes retire distinct provisional children unless a child accepted its first prompt. Acceptance uses the agent and draft key and survives later save or adoption failures.
 
-Key defaults by agent, working directory, and committed model value. Requests also carry the configuration revision. Windows folder comparisons ignore case. Saved readings remain visible while one fresh read runs per key. Fresh answers replace displayed and saved values, including unavailable answers.
+Key defaults by agent, working directory, and committed model value. Requests also carry the configuration revision. Windows folder comparisons ignore case. Saved readings remain visible while one fresh read runs per key. Fresh answers replace displayed and saved values, including unavailable answers. A reading answers without waiting for its process to exit. When a New Session launcher lookup is the first to hold its key and finds a saved value for it, the panel gets that value at once.
 
 Unobserved configuration changes, including environment changes, can leave saved readings stale. Selecting the displayed default omits the override, so the CLI applies its actual default. [Configuration watches](development.md#configuration-watches) owns invalidation.
 

@@ -4,7 +4,7 @@
 
 ## Checks before startup and input
 
-Arc checks optional skills and hooks before starting a process for live sessions, recovery, or replacement. Claude idle discovery receives the same checks. Processes started only to rename a session and Codex control-only discovery processes receive neither. Arc fixes the environment before launch and the bundled release before launching input-capable children. Windows configuration-home selection remains case-insensitive through launch. Running processes keep their release across extension updates.
+Arc checks optional skills and hooks before starting a process for live sessions, recovery, or replacement. Claude idle discovery receives the same checks. Processes started only to rename a session, to read applied defaults or to check Claude fast mode, and Codex control-only discovery processes receive neither. Arc fixes the environment before launch and the bundled release before launching input-capable children. Windows configuration-home selection remains case-insensitive through launch. Running processes keep their release across extension updates.
 
 Claude loads the skill plugin and snapshot plugin separately through repeated `--plugin-dir` arguments. Both plugins come from the same immutable release. Arc reads settings once before choosing them. The running Claude process must report version `>=2.1.310 <3.0.0` in its initialize response.
 

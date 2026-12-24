@@ -8127,6 +8127,27 @@ test('all idle helper entry points replace foreign window targets with the curre
   }
 });
 
+test('an idle defaults read answers before its process exits and still ends it', async () => {
+  vi.useFakeTimers();
+  try {
+    const child = new FakeChild();
+    const plan = claudeIdlePlan(CLAUDE, WS, 'haiku');
+    const driver = plan.driver;
+    const ready = { status: 'ready', model: 'claude-haiku-5-5', effort: 'medium', reason: '' } as const;
+    plan.driver = (send, emit) => ({ ...driver(send, emit), open: async () => [], appliedDefaults: async () => ready });
+    let answer: unknown = 'none';
+    void askIdleDefaults(plan, () => child).then((value) => (answer = value));
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(answer, ready, 'the answer waited for the process to exit');
+    assert.equal(child.ended, true, 'the input stayed open');
+    assert.equal(child.killed, false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    assert.ok(child.killed, 'the process kept running');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('idle defaults contain constructor failure for both providers without disposing an absent session', async () => {
   const dispose = vi.spyOn(AgentSession.prototype, 'dispose');
   try {
