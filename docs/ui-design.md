@@ -78,6 +78,8 @@ Make every new or changed control that a reader can press one of six kinds. Pick
 | Quiet | A small choice among peers: a prompt box picker, a label, a request tab, a period | A border in `--edge`, or none | The foreground ink. A missing border appears in `--edge`. A border in `--edge` takes `--vscode-focusBorder` |
 | Link | Words with no ground and no border: a heading that folds, a fold line, an underlined action | The description or foreground ink | `--vscode-textLink-foreground`. Words that rest in that color gain an underline, or a thicker one when they rest underlined |
 
+A small group of choice buttons, such as tabs, period headings or the View menu's option buttons, offers one choice among peers. Each draws a border in `--edge` with no ground at rest. The chosen one takes the list selection ground and foreground, a `--vscode-focusBorder` border and semibold words. Tabs and headings that choose what the content below shows have 3px corners. Buttons that set an option in a menu have pill corners.
+
 Stop is a secondary button with the shape of Send. Its ground is the foreground color mixed at 16 percent, and at 24 percent under the pointer.
 
 Give a filled or secondary button the pointer cursor. Draw a disabled button at reduced opacity with the default cursor. In a [starting draft](session-setup.md#session-controls), setup controls with choices keep full opacity.

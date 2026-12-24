@@ -24,7 +24,6 @@ export const CHIP_MIX: Readonly<Partial<Record<string, number>>> = {
   full: 26,
   notice: 12,
   mod: 18,
-  ok: 9,
 };
 
 /* Non-status tones that do not require the 4.5 text contrast ratio.

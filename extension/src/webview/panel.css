@@ -562,11 +562,10 @@ button.railtermmore:hover {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
-/* A count reads pressed while the query holds its words. The View menu's checked Sort by and
-   Match values share this rule, so a checked value reads with the same ground the pressed
-   count wears instead of a second tint the reader has to learn separately. */
-.railcount[aria-pressed='true'],
-.railfiltermatch .railfilterlabel[aria-checked='true'] {
+/* A count reads pressed while the query holds its words. Its ground and edge are the ones a
+   chosen pick-one button wears, so the reader learns one tint. */
+.railcount[aria-pressed='true'] {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
   border-color: var(--vscode-focusBorder);
 }
@@ -623,6 +622,10 @@ button.railtermmore:hover {
 .railcount:disabled:hover,
 .railactivewindow:disabled:hover {
   background: none;
+}
+/* The pressed ground is gone here, so the ink for that ground goes with it. */
+.railcount:disabled:hover {
+  color: var(--vscode-foreground);
 }
 /* The same hover chip `.railact:hover` and `.sessionmenu:hover` wear, so the tools read as
    buttons under the pointer instead of just changing ink. */
@@ -3265,8 +3268,7 @@ button.railtermremove:hover {
   outline-offset: 2px;
 }
 /* The tab strip, under the head row. One button per question, wearing the agent's own short
-   label for it. No colour of its own: the chosen tab takes the theme's foreground and the
-   focus border, the way an open picker does, and an answered tab reports its value in --ok. */
+   label for it. It takes the pick-one look, and an answered tab reports its value in --ok. */
 .casktabs {
   display: flex;
   flex-wrap: wrap;
@@ -3281,20 +3283,6 @@ button.railtermremove:hover {
   padding: 0.25em 0.8em;
   font: inherit;
   font-size: var(--t-small);
-  cursor: pointer;
-  color: var(--idle);
-  background: var(--chipbg);
-  border: 1px solid transparent;
-  border-radius: 10px;
-}
-.casktab:hover:not([disabled]) {
-  color: var(--vscode-foreground);
-  border-color: var(--edge);
-}
-.casktab[aria-selected='true'] {
-  color: var(--vscode-foreground);
-  border-color: var(--vscode-focusBorder);
-  font-weight: 600;
 }
 .casktab[disabled] {
   cursor: default;
@@ -6013,23 +6001,56 @@ body {
 .projectspendperiod {
   width: 100%;
   margin: 0;
-  padding: 4px 6px;
+  font: inherit;
+  font-size: var(--t-small);
+}
+/* The pick-one buttons: Project cost periods, the cost popover and question card tabs, and
+   the View menu's Filter, Group by, Sort by and Rows values. These rules follow each
+   control's own `font` shorthand, which would otherwise reset the weight, and come before the
+   narrow panel's padding. A tab or a column heading has 3px corners, and a View menu
+   option is a pill. */
+.projectspendperiod,
+.casktab,
+.railfiltermatch .railfilterlabel {
+  padding: 4px 0.8em;
   border: 1px solid var(--edge);
   border-radius: 3px;
   background: none;
   color: var(--idle);
-  font: inherit;
-  font-size: var(--t-small);
+  font-weight: 400;
   cursor: pointer;
 }
-.projectspendperiod:hover {
+.railfiltermatch .railfilterlabel {
+  border-radius: 10px;
+}
+.projectspendperiod:hover:not(:disabled),
+.casktab:hover:not(:disabled),
+.railfiltermatch .railfilterlabel:hover:not(:disabled) {
   color: var(--vscode-foreground);
   border-color: var(--vscode-focusBorder);
 }
-.projectspendperiod[aria-pressed='true'] {
-  color: var(--vscode-foreground);
+/* A chosen button keeps its ink under the pointer. */
+.projectspendperiod[aria-pressed='true'],
+.projectspendperiod[aria-pressed='true']:hover,
+.casktab[aria-selected='true'],
+.casktab[aria-selected='true']:hover:not(:disabled),
+.railfiltermatch .railfilterlabel[aria-checked='true'],
+.railfiltermatch .railfilterlabel[aria-checked='true']:hover:not(:disabled) {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   border-color: var(--vscode-focusBorder);
-  background: var(--vscode-list-activeSelectionBackground, transparent);
+  background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
+  font-weight: 600;
+}
+/* The answer of a chosen question tab sits on the selection ground, so it takes that ink. */
+.casktab[aria-selected='true'] .casktabpick,
+.casktab[aria-selected='true'] .casktabtick {
+  color: inherit;
+}
+.projectspendperiod:focus-visible,
+.casktab:focus-visible,
+.railfiltermatch .railfilterlabel:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: 1px;
 }
 /* The narrowest panel cannot hold the table's own words. A column of cells reading Unknown
    asks for more than the box has, and every cell refuses to wrap, so the table would be drawn
@@ -6060,6 +6081,10 @@ body {
   .projectspendperiod {
     padding-left: 3px;
     padding-right: 3px;
+  }
+  .railfiltermatch .railfilterlabel {
+    padding-left: 6px;
+    padding-right: 6px;
   }
 }
 /* The words under the table and inside Pricing details read at the panel's own size. They

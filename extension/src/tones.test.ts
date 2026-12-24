@@ -5,7 +5,6 @@ import * as path from 'node:path';
 
 import {
   BACKGROUNDS,
-  CHIP_MIX,
   chipWorstOf,
   colourDistance,
   contrastOn,
@@ -739,37 +738,39 @@ test('a skipped tone is not measured', () => {
   assert.deepEqual([...new Set(readings.map((r) => r.tone))], ['plain', 'warn']);
 });
 
-test("the request tab's answered value is measured on the chip ground it draws on", () => {
-  // Answered request values use ok over the tinted chip background.
-
-  const mix = CHIP_MIX.ok;
-  assert.ok(mix !== undefined, 'panel.css draws --ok inside .casktab, whose ground is --chipbg');
+test('the chosen pick-one button and the answer in a chosen tab read on the selection ground', () => {
   const panel = fs.readFileSync(path.join(__dirname, 'webview', 'panel.css'), 'utf8');
-  for (const [kind, table] of [
-    ['dark', DARK_MODERN_THEME],
-    ['light', LIGHT_MODERN_THEME],
-  ] as const) {
-    const value = toneValue(panel, table, 'ok', kind);
-    const grounds = BACKGROUNDS[kind];
-    const chip = chipWorstOf(value, grounds, mix, grounds[0]);
-    assert.ok(
-      chip < worstOf(value, grounds, grounds[0]),
-      `--ok reads no worse inside the tab chip than on the plain ${kind} panel, so the mix is wrong`,
-    );
-    assert.ok(chip >= 4.5, `--ok reads at ${chip.toFixed(2)} to 1 inside the tab chip on a ${kind} panel`);
-  }
-});
-
-test('the checked Sort by and Match values reuse the rule the pressed rail count wears', () => {
-  // Checked Sort by and Match values share the pressed count rule to keep their tint declarations together.
-
-  const panel = fs.readFileSync(path.join(__dirname, 'webview', 'panel.css'), 'utf8');
-  const shared = ruleBody(
-    panel,
-    ".railcount[aria-pressed='true'], .railfiltermatch .railfilterlabel[aria-checked='true']",
+  const chosen = [
+    ".projectspendperiod[aria-pressed='true']",
+    ".casktab[aria-selected='true']",
+    ".railfiltermatch .railfilterlabel[aria-checked='true']",
+  ];
+  const rule = cssContract(panel).find((r) => chosen.every((s) => r.selector.split(', ').includes(s)));
+  assert.ok(rule, 'the pick-one buttons no longer share one chosen rule');
+  const declarations = rule.declarations.join('; ');
+  const ink = /(?:^|; )color: var\((--[\w-]+)/.exec(declarations)?.[1];
+  const ground = /background: var\((--[\w-]+)/.exec(declarations)?.[1];
+  assert.ok(ink && ground, 'the chosen rule declares no ink or ground');
+  assert.match(
+    ruleBody(panel, ".casktab[aria-selected='true'] .casktabpick, .casktab[aria-selected='true'] .casktabtick"),
+    /color:\s*inherit/,
   );
-  assert.match(shared, /background:\s*var\(--vscode-list-activeSelectionBackground/);
-  assert.match(shared, /border-color:\s*var\(--vscode-focusBorder\)/);
+  for (const table of [
+    DARK_MODERN_THEME,
+    LIGHT_MODERN_THEME,
+    ONE_DARK_PRO_DARKER_THEME,
+    HIGH_CONTRAST_DARK_THEME,
+    HIGH_CONTRAST_LIGHT_THEME,
+  ]) {
+    const read = (name: string) => [...table.matchAll(new RegExp(`${name}:(#[0-9a-f]{3,6})\\b`, 'gi'))].at(-1)?.[1];
+    const fg = read(ink);
+    const bg = read(ground);
+    assert.ok(fg && bg, `a theme table sets no ${ink} or ${ground}`);
+    // The high contrast tables write three digits, which the measurement does not read.
+    const long = (hex: string) => hex.replace(/^#(.)(.)(.)$/, '#$1$1$2$2$3$3');
+    const ratio = contrastOn(long(fg), long(bg));
+    assert.ok(ratio >= 4.5, `the chosen button reads at ${ratio.toFixed(2)} to 1 on ${bg}`);
+  }
 });
 
 test('the running count in a chip popover head wears the busy tone', () => {
@@ -819,8 +820,11 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.agentrow .namelink:focus-visible { color: var(--vscode-textLink-foreground) }',
   '.agentrow .namelink:hover { color: var(--vscode-textLink-foreground) }',
   '.casktab { color: var(--idle) }',
-  '.casktab:hover:not([disabled]) { color: var(--vscode-foreground) }',
-  ".casktab[aria-selected='true'] { color: var(--vscode-foreground) }",
+  '.casktab:hover:not(:disabled) { color: var(--vscode-foreground) }',
+  ".casktab[aria-selected='true'] .casktabpick { color: inherit }",
+  ".casktab[aria-selected='true'] .casktabtick { color: inherit }",
+  ".casktab[aria-selected='true'] { color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) }",
+  ".casktab[aria-selected='true']:hover:not(:disabled) { color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) }",
   '.chippop .chippopitem.is-group .chippoplabel { color: var(--idle) }',
   '.chippop .costsection > .costempty { color: var(--idle) }',
   '.chippop .costsection > .costfacts { color: var(--idle) }',
