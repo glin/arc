@@ -10309,6 +10309,64 @@ test('readSessionCwd reads the cwd out of a transcript head', () => {
   assert.equal(readSessionCwd(empty), null);
 });
 
+// Writes the bytes as a transcript and returns the working directory that Arc reads from it and the bytes that read took.
+// Zero bytes fill the file up to `offset`, where the content starts, so a far offset writes only the content.
+function meteredCwd(content: string | Buffer, offset = 0): { cwd: string | null; bytes: number } {
+  const file = path.join(tempDir('cwd-far-'), 's.jsonl');
+  fs.writeFileSync(file, '');
+  fs.truncateSync(file, offset);
+  fs.appendFileSync(file, content);
+  const meter = openReadWindow();
+  const cwd = readSessionCwd(file);
+  return { cwd, bytes: closeReadWindow(meter).bytes };
+}
+
+test('readSessionCwd finds a cwd that a large first prompt pushes past the first read', () => {
+  const image = { type: 'image', source: { type: 'base64', data: 'A'.repeat(600_000) } };
+  const queued = JSON.stringify({ type: 'queue-operation', content: [image] });
+  const prompt = (cwd: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: [image] }, cwd });
+  const small = (cwd: string) => JSON.stringify({ type: 'user', cwd });
+  const rest = JSON.stringify({ type: 'ignored', payload: 'z'.repeat(2_000_000) });
+
+  const after = meteredCwd([queued, small('/repo/first'), small('/repo/second'), rest, ''].join('\n'));
+  assert.equal(after.cwd, '/repo/first', 'the first record with a cwd did not answer');
+  assert.ok(after.bytes <= 1024 * 1024, `the read went on after the cwd, to ${after.bytes} bytes`);
+
+  const inside = meteredCwd([prompt('/repo/first'), prompt('/repo/second'), rest, ''].join('\n'));
+  assert.equal(inside.cwd, '/repo/first', 'the record that holds the image did not answer');
+  assert.ok(inside.bytes <= 1024 * 1024, `the read went on after the cwd, to ${inside.bytes} bytes`);
+
+  assert.equal(meteredCwd(prompt('/repo/last')).cwd, '/repo/last', 'a last record without a newline did not answer');
+
+  // Every read ends at a multiple of 64 KiB. Three-byte characters start at multiples of three here, so each end that is
+  // not such a multiple cuts one.
+  const lead = '{"type":"user","cwd":"/repo/';
+  const wide = `/repo/${'語'.repeat(200_000)}`;
+  const bytes = Buffer.from(' '.repeat((3 - (lead.length % 3)) % 3) + JSON.stringify({ type: 'user', cwd: wide }));
+  const cut = [65536, 5 * 65536].map((end) => bytes[end] & 0xc0);
+  assert.deepEqual(cut, [0x80, 0x80], 'the fixture cuts no character');
+  assert.ok(meteredCwd(bytes).cwd === wide, 'a character across two reads did not decode');
+});
+
+test('readSessionCwd reads once when the first 64 KiB name a cwd', () => {
+  const record = JSON.stringify({ type: 'user', cwd: '/repo/here' });
+  const rest = `\n${JSON.stringify({ type: 'user', cwd: '/repo/later', payload: 'z'.repeat(500_000) })}\n`;
+  assert.deepEqual(meteredCwd(record + rest), { cwd: '/repo/here', bytes: 65536 });
+  // The newline of this record is the first byte after the read.
+  assert.deepEqual(meteredCwd(record.padStart(65536) + rest), { cwd: '/repo/here', bytes: 65536 });
+});
+
+test('readSessionCwd stops at the end of the file or at 32 MiB', () => {
+  const none = `${JSON.stringify({ type: 'ignored', payload: 'z'.repeat(500_000) })}\n`;
+  assert.deepEqual(meteredCwd(none), { cwd: null, bytes: none.length });
+
+  const limit = 32 * 1024 * 1024;
+  const record = `\n${JSON.stringify({ type: 'user', cwd: '/repo/far' })}`;
+  const upTo = (end: number) => meteredCwd(`${record}\n`, end - record.length);
+  assert.deepEqual(upTo(limit), { cwd: '/repo/far', bytes: limit });
+  assert.deepEqual(upTo(limit + 1), { cwd: null, bytes: limit });
+});
+
 test('a background subagent reports its figures through the task notification', () => {
   // Notification tags supply aggregate token, tool, and duration figures. Child transcripts supply model usage.
 

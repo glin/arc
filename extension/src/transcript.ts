@@ -1450,8 +1450,9 @@ function projectDirectoryMatches(name: string, slug: string): boolean {
   return name === slug || name.startsWith(slug.endsWith('-') ? slug : `${slug}-`);
 }
 
-// Recorded working directory from the first 64 KiB of the transcript.
-// Saved child reference rows keep this result, so a change to it needs a `CLAUDE_CHILD_REFERENCE_PARSER_VERSION` bump.
+// Recorded working directory from the first record that names one, within `CWD_READ_LIMIT`.
+// A saved child reference row keeps the directory that this found. Bump `CLAUDE_CHILD_REFERENCE_PARSER_VERSION` when a
+// change here can alter a directory that it already finds. A child without one gets no row.
 export function readSessionCwd(file: string): string | null {
   return scanSessionCwd(file);
 }
@@ -1477,10 +1478,40 @@ export function scanSessionCwd(file: string, onUnreadable?: () => void, onRead?:
   return null;
 }
 
+// Most transcripts name the working directory within the first read. An image in the first prompt can put it past that.
+const CWD_FIRST_READ = 64 * 1024;
+const CWD_NEXT_READ = 256 * 1024;
+const CWD_READ_LIMIT = 32 * 1024 * 1024;
+
 function cwdFromDescriptor(file: string, fd: number): string | null {
-  const buf = Buffer.allocUnsafe(64 * 1024);
-  const read = meterRead(file, fs.readSync(fd, buf, 0, buf.length, 0));
-  for (const line of buf.subarray(0, read).toString('utf8').split('\n')) {
+  const next = (at: number, length: number) => {
+    const buf = Buffer.allocUnsafe(length);
+    return buf.subarray(0, meterRead(file, fs.readSync(fd, buf, 0, length, at)));
+  };
+  const first = next(0, CWD_FIRST_READ);
+  const near = cwdInRecords(first);
+  if (near) return near;
+  // The pieces of the record that the last read left unfinished. They join once, when the record ends.
+  let pieces = [first.subarray(first.lastIndexOf(10) + 1)];
+  for (let at = first.length; at < CWD_READ_LIMIT;) {
+    const read = next(at, Math.min(CWD_NEXT_READ, CWD_READ_LIMIT - at));
+    if (read.length === 0) break;
+    at += read.length;
+    const end = read.lastIndexOf(10);
+    if (end < 0) {
+      pieces.push(read);
+      continue;
+    }
+    const cwd = cwdInRecords(Buffer.concat([...pieces, read.subarray(0, end)]));
+    if (cwd) return cwd;
+    pieces = [read.subarray(end + 1)];
+  }
+  return cwdInRecords(Buffer.concat(pieces));
+}
+
+function cwdInRecords(bytes: Buffer): string | null {
+  if (!bytes.includes('"cwd"')) return null;
+  for (const line of bytes.toString('utf8').split('\n')) {
     if (line.indexOf('"cwd"') < 0) continue;
     try {
       const o = JSON.parse(line) as { cwd?: unknown };
@@ -4153,8 +4184,8 @@ export interface WalkPacing {
   sliced?: (ms: number) => void;
 }
 
-// Runs the steps and yields to the event loop once a slice of `WALK_SLICE_MS` has passed. One synchronous filesystem call
-// cannot be interrupted. A canceled walk answers null, which callers must treat as no result.
+// Runs the steps and yields to the event loop once a slice of `WALK_SLICE_MS` has passed. One synchronous filesystem call,
+// or the read of one opening, cannot be interrupted. A canceled walk answers null, which callers must treat as no result.
 export async function walkInSlices<T>(
   steps: WalkSteps<T>,
   signal?: AbortSignal,
