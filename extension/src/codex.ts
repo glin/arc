@@ -6226,13 +6226,19 @@ function carriesDelegation(line: string): boolean {
   return line.indexOf('"type":"agent_message"') >= 0 && line.indexOf('Message Type: NEW_TASK') >= 0;
 }
 
+function carriesNeedle(text: string): boolean {
+  return NEEDLES.some((needle) => text.indexOf(needle) >= 0);
+}
+
+// A search that misses reads the whole line. A long line is searched at its start first, where most hold a marker.
+const LONG_LINE_CHARS = 4096;
+const LINE_START_CHARS = 512;
+
 function carriesRecord(line: string): boolean {
-  return (
-    carriesUserMessage(line) ||
-    carriesAssistantUpdate(line) ||
-    carriesDelegation(line) ||
-    NEEDLES.some((needle) => line.indexOf(needle) >= 0)
-  );
+  if (line.length > LONG_LINE_CHARS && carriesNeedle(line.slice(0, LINE_START_CHARS))) {
+    return true;
+  }
+  return carriesUserMessage(line) || carriesAssistantUpdate(line) || carriesDelegation(line) || carriesNeedle(line);
 }
 
 export function codexSessionLineMayAffectRead(line: string): boolean {

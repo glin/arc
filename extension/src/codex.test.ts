@@ -277,6 +277,7 @@ import {
   reduceCodexUsageRecord,
   createCodexUsageLineReducer,
   createCodexSessionReducer,
+  codexSessionLineMayAffectRead,
   codexOutcomeIn,
   codexTurnStartsIn,
   discoverCodexNewestTurn,
@@ -9422,6 +9423,72 @@ const answeredTurn = () => [
   tokens(4, { input_tokens: 36000, cached_input_tokens: 30000, output_tokens: 200 }),
   event('task_complete', 5, { turn_id: TURN, last_agent_message: 'done' }),
 ];
+
+test('a record marker admits a long line wherever it stands, as it admits a short one', () => {
+  const markers = [
+    'session_meta',
+    'task_started',
+    'task_complete',
+    'turn_aborted',
+    'user_message',
+    'token_count',
+    'token_usage_record',
+    'patch_apply_end',
+    'turn_context',
+    'custom_tool_call',
+    'function_call',
+    'sub_agent_activity',
+    'compacted',
+    'web_search_call',
+    'CommandExecution',
+    'thread_settings_applied',
+    'AgentMessage',
+    'Reasoning',
+    'item_completed',
+    'FINAL_ANSWER',
+    '<skills_instructions>',
+  ].map((marker) => [marker]);
+  // Each of these conditions needs every one of its parts.
+  const combined = [
+    ['"type":"message"', '"role":"user"', '"input_text"'],
+    ['"type":"message"', '"phase":"commentary"'],
+    ['"type":"agent_message"', '"phase":"final_answer"'],
+    ['"type":"reasoning"', '"summary"'],
+    ['"type":"reasoning"', '"summary_text"'],
+    ['"type":"agent_message"', 'Message Type: NEW_TASK'],
+  ];
+  const lineOf = (length: number, at: number, text: string) =>
+    'x'.repeat(at) + text + 'x'.repeat(length - at - text.length);
+  const answers = (parts: string[]) => {
+    const text = parts.join(',');
+    const rest = parts.slice(1).join(',');
+    const long = 100_000;
+    return {
+      short: codexSessionLineMayAffectRead(lineOf(1_000, 0, text)),
+      longestShort: codexSessionLineMayAffectRead(lineOf(4_096, 4_096 - text.length, text)),
+      shortestLong: codexSessionLineMayAffectRead(lineOf(4_097, 4_097 - text.length, text)),
+      start: codexSessionLineMayAffectRead(lineOf(long, 0, text)),
+      across: codexSessionLineMayAffectRead(lineOf(long, 512 - Math.floor(text.length / 2), text)),
+      after: codexSessionLineMayAffectRead(lineOf(long, 512, text)),
+      end: codexSessionLineMayAffectRead(lineOf(long, long - text.length, text)),
+      apart: codexSessionLineMayAffectRead(parts[0] + lineOf(long, long - rest.length, rest)),
+    };
+  };
+  const every = (answer: boolean) => ({
+    short: answer,
+    longestShort: answer,
+    shortestLong: answer,
+    start: answer,
+    across: answer,
+    after: answer,
+    end: answer,
+    apart: answer,
+  });
+  for (const parts of [...markers, ...combined]) assert.deepEqual(answers(parts), every(true), parts.join(' '));
+  assert.deepEqual(answers(['no marker']), every(false));
+  for (const parts of combined)
+    for (const part of parts) assert.deepEqual(answers([part]), every(false), `${part} alone`);
+});
 
 test('a canceled compaction keeps the context meter and adds no turn', async () => {
   const before = answeredTurn();
