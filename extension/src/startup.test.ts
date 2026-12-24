@@ -1,4 +1,4 @@
-import { statementFrom } from '../test/source-contract';
+import { declarationSource, statementFrom } from '../test/source-contract';
 import { sentence } from './sessionwrites';
 import type { PanelProvider } from './panelhost';
 import { scopedLaunchCwd } from './repositoryscope';
@@ -3695,6 +3695,8 @@ test('the counters that name why walks and passes ran reach the measures as repo
         'discoveryRequest:walked': 5,
         'poll:quiet': 30,
         'poll:quietMiss:basis': 2,
+        'selectionScope:kept': 9,
+        'selectionScope:miss:saved': 3,
         'catalogBuild:orderedRows': 40,
         catalogWalk: 12,
       },
@@ -3714,6 +3716,8 @@ test('the counters that name why walks and passes ran reach the measures as repo
     ['discoveryRequest:walked', 5],
     ['poll:quiet', 30],
     ['poll:quietMiss:basis', 2],
+    ['selectionScope:kept', 9],
+    ['selectionScope:miss:saved', 3],
     ['catalogBuild:orderedRows', 40],
   ] as const) {
     const row = report.find((measure) => measure.name === name);
@@ -7111,6 +7115,7 @@ function completeDiscoveryHarness(
     .replaceAll('} catch {', SCOPE_MISS_CATCH);
   const compiled = transformSync(
     `
+    ${names.includes('agentRunFor') ? `const ${declarationSource(file.text, 'savedSessionIdSets')};\n${declarationSource(file.text, 'savedSessionIdSet')}` : ''}
     const isInside = ${scope.scopeInside ? 'scopeInside' : '() => true'};
     const pickShowing = (sessions, wanted) => wanted && sessions.includes(wanted) ? wanted : sessions[0] ?? null;
     const sessionLauncherView = (_state, recent) => ({ recent, primary: recent?.[0] ? { key: 'recent:0', profile: recent[0] } : null });
@@ -31658,6 +31663,44 @@ test('a title entry stored outside a refresh draws at the next poll', async () =
       'Stored outside',
       'the poll left the title from before the store drawn',
     );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('each selection scope counts a kept answer or the first miss', async () => {
+  const now = new Date(2026, 0, 15, 18, 0).getTime();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const provider = switchHarness(3);
+    openSwitchPanel(provider);
+    await provider.refresh(true);
+    const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+    const basisInputMoved = vi.spyOn(provider, 'basisInputMoved');
+    const switched = new Set(['switch-1']);
+
+    assert.ok(provider.selectionScope(switched, now)?.has('switch-1'));
+    assert.deepEqual(recordWork.mock.calls, [['selectionScope:kept']]);
+    assert.equal(basisInputMoved.mock.calls.length, 1);
+    recordWork.mockClear();
+    basisInputMoved.mockClear();
+
+    provider.saved = { ...provider.saved };
+    assert.equal(provider.selectionScope(switched, now), null);
+    assert.deepEqual(recordWork.mock.calls, [['selectionScope:miss:saved']]);
+    assert.equal(basisInputMoved.mock.calls.length, 1);
+    recordWork.mockClear();
+    basisInputMoved.mockClear();
+
+    provider.railOrder = [...provider.railOrder];
+    assert.equal(provider.selectionScope(switched, now), null);
+    assert.deepEqual(recordWork.mock.calls, [['selectionScope:miss:order']]);
+    assert.equal(basisInputMoved.mock.calls.length, 0);
+    recordWork.mockClear();
+
+    provider.selectionBasis = undefined;
+    assert.equal(provider.selectionScope(switched, now), null);
+    assert.deepEqual(recordWork.mock.calls, [['selectionScope:miss:noBasis']]);
   } finally {
     clock.mockRestore();
   }

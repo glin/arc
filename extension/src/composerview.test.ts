@@ -3853,6 +3853,21 @@ test('when each running session started is joined on the same key as the set its
   assert.deepEqual([...runningSessionsSince(rows, byName)], []);
 });
 
+test('listed sessions with no recorded starts get a fresh empty map without a scan', () => {
+  const rows = [{ id: 'session-a', agentKey: 'claude' }];
+  Object.defineProperty(rows, 0, {
+    get() {
+      throw new Error('An empty map still scanned the listed sessions.');
+    },
+  });
+  const since = new Map<string, number>();
+  const first = runningSessionsSince(rows, since);
+  const second = runningSessionsSince(rows, since);
+  assert.equal(first.size, 0);
+  assert.notEqual(first, since, 'the result reused the input map');
+  assert.notEqual(first, second, 'two calls shared the same result map');
+});
+
 test('a session is reached by the session it is in, not by the key it was started under', () => {
   // Child lookup uses session identity independently of its launch key.
 

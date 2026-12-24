@@ -45609,6 +45609,25 @@ function promptedRunProvider(agentRun: boolean | null = true, agent: 'claude' | 
   return { ...fixture, rails, reached, answered, submit };
 }
 
+test('a reader prompt changes the agent run answers for the prompted and evicted sessions', async () => {
+  const { provider, session, submit } = promptedRunProvider();
+  const source = provider.catalog.sessions[0];
+  const evicted = { ...source, sessionId: 'oldest' };
+  provider.saved.prompted = [
+    evicted.sessionId,
+    ...Array.from({ length: turnviewModule.SESSION_LIMIT - 1 }, (_, index) => `prompted-${index}`),
+  ];
+  provider.saved.agentRuns = [evicted.sessionId, session];
+  const answer = (entry: typeof source) => provider.agentRunFor(entry, new Map());
+  assert.equal(answer(source), true);
+  assert.equal(answer(evicted), false);
+
+  await submit('Follow up', 'prompt-at-limit');
+  await vi.waitFor(() => assert.ok(provider.saved.prompted?.includes(session)));
+  assert.equal(answer(source), false, 'the prompted session still files as an agent run');
+  assert.equal(answer(evicted), true, 'the evicted prompt still overrides the launch');
+});
+
 test('a prompted agent run stays outside Run by agents after the reader removes its pin and label', async () => {
   const { provider, session, rails, submit } = promptedRunProvider();
   provider.pinnedTop = new Set([session]);
@@ -45834,6 +45853,27 @@ function publishMovedRows(provider: ReturnType<typeof promptedRunProvider>['prov
     },
   });
 }
+
+test('a moved agent run changes the answers for its successor and the evicted launch', () => {
+  const { provider, session } = promptedRunProvider();
+  publishMovedRows(provider);
+  provider.metaFor = () => ({ size: -1 });
+  const source = provider.catalog.sessions[0];
+  const evicted = { ...source, sessionId: 'oldest' };
+  const successor = { ...source, sessionId: 'successor' };
+  provider.saved.agentRuns = [
+    evicted.sessionId,
+    ...Array.from({ length: turnviewModule.SESSION_LIMIT - 2 }, (_, index) => `launch-${index}`),
+    session,
+  ];
+  const answer = (entry: typeof source) => provider.agentRunFor(entry, new Map());
+  assert.equal(answer(successor), null);
+  assert.equal(answer(evicted), true);
+
+  provider.noteSessionMoved(session, successor.sessionId, 'claude', source.cwd);
+  assert.equal(answer(successor), true, 'the successor has no agent run answer');
+  assert.equal(answer(evicted), null, 'the evicted launch still files as an agent run');
+});
 
 // The session moves and the refresh after each move reach the panel before the agent accepts the typed /clear.
 test.each([

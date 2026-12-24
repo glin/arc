@@ -5245,6 +5245,7 @@ export function runningSessionsSince(
   since: ReadonlyMap<string, number>,
 ): Map<string, number> {
   const out = new Map<string, number>();
+  if (since.size === 0) return out;
   for (const row of rows) {
     const at = since.get(runningKey(row.agentKey, row.id));
     if (at !== undefined) {

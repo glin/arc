@@ -1765,6 +1765,18 @@ interface SelectionWork {
 // Rail statuses that report work still running in a session, including background children and commands.
 const ACTIVE_RAIL_STATUSES: ReadonlySet<string> = new Set(['running', 'waiting', 'subagents', 'background']);
 
+const savedSessionIdSets = new WeakMap<readonly string[], Set<string>>();
+
+// Writers replace the saved arrays when their membership changes.
+function savedSessionIdSet(ids: readonly string[]): Set<string> {
+  let set = savedSessionIdSets.get(ids);
+  if (!set) {
+    set = new Set(ids);
+    savedSessionIdSets.set(ids, set);
+  }
+  return set;
+}
+
 // Reader messages that carry an instruction or setting for a session. Draft text is not one.
 // An `answerAsk` message is reported separately because it can approve the requesting command.
 const READER_INSTRUCTIONS: ReadonlySet<string> = new Set([
@@ -15662,22 +15674,41 @@ export class PanelProvider implements vscode.Disposable {
     const catalog = this.authoritativeCatalog;
     const groups = this.railOrderGroups;
     const clock = this.railClock;
-    if (!basis || !catalog || !groups || !clock || this.showing === null) return null;
+    if (!basis || !catalog || !groups || !clock || this.showing === null) {
+      this.performanceCounters?.recordWork('selectionScope:miss:noBasis');
+      return null;
+    }
     this.indexSessionRows();
     const rows = this.sessionRowIndex!.byId;
-    if (
-      rows.size !== this.sessionRows.length ||
-      groups.order !== this.railOrder ||
-      this.basisInputMoved(basis, catalog, now) ||
-      basis.day !== railWordingDay(now)
-    )
+    if (rows.size !== this.sessionRows.length) {
+      this.performanceCounters?.recordWork('selectionScope:miss:duplicateRows');
       return null;
+    }
+    if (groups.order !== this.railOrder) {
+      this.performanceCounters?.recordWork('selectionScope:miss:order');
+      return null;
+    }
+    const moved = this.basisInputMoved(basis, catalog, now);
+    if (moved) {
+      this.performanceCounters?.recordWork(`selectionScope:miss:${moved}`);
+      return null;
+    }
+    if (basis.day !== railWordingDay(now)) {
+      this.performanceCounters?.recordWork('selectionScope:miss:day');
+      return null;
+    }
     this.sourcesForSelection(catalog, new Set());
     const index = this.selectionSources!;
     const scope = new Set<string>();
     for (const id of switched) {
-      if (!rows.has(id)) return null;
-      if (!this.newDrafts[id] && !this.awaitingSessionRecords[id] && !index.byId.has(id)) return null;
+      if (!rows.has(id)) {
+        this.performanceCounters?.recordWork('selectionScope:miss:switchedMissing');
+        return null;
+      }
+      if (!this.newDrafts[id] && !this.awaitingSessionRecords[id] && !index.byId.has(id)) {
+        this.performanceCounters?.recordWork('selectionScope:miss:switchedSourceMissing');
+        return null;
+      }
       scope.add(id);
     }
     for (const id of [...(this.railOrder ?? []).slice(0, groups.running), ...basis.shown])
@@ -15705,6 +15736,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     for (const id of this.changedSessionIds ?? []) if (index.byId.has(id)) scope.add(id);
     for (const id of railClockDue(clock, now)) if (rows.has(id)) scope.add(id);
+    this.performanceCounters?.recordWork('selectionScope:kept');
     return scope;
   }
 
@@ -21957,8 +21989,10 @@ export class PanelProvider implements vscode.Disposable {
     edges: ReadonlyMap<string, SessionParentEdge>,
     display?: 'row' | 'search',
   ): boolean | null {
-    if (session.childTranscript !== true && this.saved.prompted?.includes(session.sessionId)) return false;
-    if (this.saved.agentRuns?.includes(session.sessionId)) return true;
+    const { prompted, agentRuns } = this.saved;
+    if (session.childTranscript !== true && prompted && savedSessionIdSet(prompted).has(session.sessionId))
+      return false;
+    if (agentRuns && savedSessionIdSet(agentRuns).has(session.sessionId)) return true;
     const edge = edges.get(session.sessionId);
     const dispatched = edge?.relation === 'dispatched';
     const meta = this.metaFor(session);
