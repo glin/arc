@@ -24,7 +24,7 @@ For normal file opening, Arc prefers the active text-editor group outside the pa
 
 A click event with Ctrl or Meta requests a side group. Use Ctrl-click on Windows or Linux and Cmd-click on macOS. For response links and literal file citations that open in the text editor, these clicks keep the current focus. The same applies to live file rows that open the file itself. These file opens use regular tabs even with editor previews enabled. VS Code chooses the side group from the active editor group when the file opens.
 
-`openLink` in `panelhost.ts` owns local response-link routing. `domain/link-path.ts` owns HTML matching and explicit browser destination classification. `linkTargetIsMarkdown` and `linkTargetIsVideo` in `transcript.ts` own Markdown and video matching.
+`openLink` in `panelhost.ts` owns local response-link routing. `domain/link-path.ts` owns local link location parsing, HTML and Markdown matching, and explicit browser destination classification. `linkTargetIsVideo` in `transcript.ts` owns video matching.
 
 Video extensions match regardless of case on Windows, macOS, and Linux. Video opening needs a default application and uses no editor group. Successful opening does not establish playback or codec support. Integrated-browser placement follows `workbench.browser.newTabPlacement`, and VS Code applies workspace trust to local HTML. HTTP and HTTPS links open in the configured external browser.
 

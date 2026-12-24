@@ -5,6 +5,7 @@ import { createHints, HINT_BODY_DELAY_MAC_MS, HINT_BODY_DELAY_MS, HINT_DELAY_MS,
 // Implements the element members the hint service uses. Disconnected anchors skip placement, leaving only hint contents under test.
 class FakeElement {
   className = '';
+  tagName = 'DIV';
   id = '';
   hidden = false;
   isConnected = false;
@@ -219,6 +220,31 @@ test('only the hover box of a focused row stays through the first scroll', () =>
   assert.equal(popover.hidden, false);
   scroll(filters);
   assert.equal(popover.hidden, true, 'a sticky control kept its hint through a scroll');
+});
+
+test('the hint of a focused link stays through every scroll that leaves it in place', () => {
+  const { popover, focus, scroll } = service();
+  const link = anchor({ hint: 'docs/guide.md' });
+  link.tagName = 'A';
+  focus(link);
+  scroll(link);
+  assert.equal(popover.hidden, false, 'the scroll to the focused link closed its hint');
+  scroll(link);
+  assert.equal(popover.hidden, false, 'a second scroll that left the link in place closed its hint');
+  for (const edge of ['top', 'left']) {
+    const still = link.getBoundingClientRect();
+    link.getBoundingClientRect = () => still;
+    focus(anchor({ hint: 'Other' }));
+    focus(link);
+    link.getBoundingClientRect = () => ({ ...still, [edge]: 8 });
+    scroll(link);
+    assert.equal(popover.hidden, true, `a change of ${edge} left the hint open`);
+  }
+  const button = anchor({ hint: 'Filters' });
+  button.tagName = 'BUTTON';
+  focus(button);
+  scroll(button);
+  assert.equal(popover.hidden, true, 'a focused button kept its hint through a scroll');
 });
 
 // A row with nothing to add, which draws no body.

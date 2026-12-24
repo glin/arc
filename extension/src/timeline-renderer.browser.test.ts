@@ -12,6 +12,7 @@ import {
 } from './turncard.ts';
 import { createCodexSessionReducer } from './codex.ts';
 import { renderRichMarkdown } from './richtext.ts';
+import { formatSessionLink } from './domain/session-link.ts';
 import { MARKDOWN_LINK_RESPONSE, SESSION_LINK_RESPONSE, turn } from './turnfixtures.ts';
 
 test('timeline copy retains selected text after prompt focus through native copy routing', async (t) => {
@@ -377,6 +378,102 @@ function interruptedActivityPayload() {
   payload.cards = [original, peer];
   return { payload, original, changed, peer };
 }
+
+test('a file link names its path in the panel hint on hover and focus', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 800, height: 400 });
+    await page.setContent(themed(pageHtml()));
+    const payload = renderPayload() as Payload;
+    const card = payload.cards.find((card) => card.kind !== 'compaction')!;
+    const root = process.platform === 'win32' ? 'C:/' : '/';
+    const cited = `${root}work/cited.csv`;
+    const same = [`${root}one/same.csv`, `${root}two/same.csv`];
+    card.summaryHtml = renderRichMarkdown(
+      [
+        '[worded](src/two%20words.ts:42)',
+        '[titled](src/titled.ts "Retry rules")',
+        `:codex-file-citation{path='${cited}'}`,
+        ...same.map((file) => `:codex-file-citation{path='${file}' purpose=source}`),
+        '[src/plain.ts](src/plain.ts)',
+        `[session](${formatSessionLink('11111111-1111-4111-8111-111111111111')})`,
+        '[web](https://example.com/a.ts)',
+        ...Array.from({ length: 40 }, (_, index) => `Filler ${index}.`),
+        '[below](src/below.ts)',
+      ].join('\n\n'),
+    );
+    payload.cards = [card];
+    await post(page, payload);
+    await page.locator(`[data-control=${JSON.stringify(`card:${card.key}`)}]`).click();
+    const link = (words: string) => page.locator('.summary a[data-link]', { hasText: words });
+    const hint = () =>
+      page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>('#hintpop')!;
+        return box.hidden
+          ? null
+          : [...box.querySelectorAll<HTMLElement>('.hinttitle, .hintdetail')]
+              .filter((part) => !part.hidden)
+              .map((part) => part.textContent);
+      });
+    const spoken = (words: string) =>
+      link(words).evaluate((node) => {
+        const id = node.getAttribute('aria-describedby');
+        return id ? document.getElementById(id)!.textContent : null;
+      });
+    const hover = async (words: string, expected: string[]) => {
+      await page.mouse.move(0, 0);
+      await page.locator('#hintpop').waitFor({ state: 'hidden' });
+      // A scroll closes a pending hint, so the link is in view before the pointer reaches it.
+      await link(words).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await page.evaluate(SETTLED);
+      await link(words).hover();
+      await page.locator('#hintpop').waitFor();
+      assert.deepEqual(await hint(), expected, words);
+    };
+
+    await hover('worded', ['src/two words.ts:42']);
+    assert.equal(await spoken('worded'), 'src/two words.ts:42');
+    await hover('titled', ['src/titled.ts', 'Retry rules']);
+    assert.equal(await spoken('titled'), 'src/titled.ts Retry rules');
+    assert.equal(await link('titled').getAttribute('title'), null);
+    await hover('cited.csv', [cited]);
+    assert.equal(await spoken('cited.csv'), null);
+    assert.equal(await link('cited.csv').getAttribute('title'), null);
+    for (const words of [...same, 'src/plain.ts', 'session', 'web']) {
+      assert.equal(await link(words).getAttribute('data-hint'), null, words);
+    }
+
+    await page.mouse.move(0, 0);
+    // Focus scrolls the link into view, and the hint is read after that scroll event arrives.
+    await link('below').evaluate((node) => {
+      (window as any).__scrolled = new Promise<void>((resolve) => {
+        document.addEventListener(
+          'scroll',
+          (event) => {
+            if ((event.target as Node).contains(node)) resolve();
+          },
+          { capture: true },
+        );
+      });
+    });
+    await link('below').focus();
+    await page.evaluate('window.__scrolled');
+    assert.deepEqual(await hint(), ['src/below.ts']);
+
+    await page.evaluate('window.__posted.length=0');
+    await link('worded').click();
+    assert.deepEqual(await page.evaluate('window.__posted'), [
+      { type: 'openLink', href: 'src/two%20words.ts:42', beside: false },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('a failed activity run separates its failure from the tool mix', async (t) => {
   const browser = await browserOrNone();

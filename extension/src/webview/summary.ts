@@ -1,7 +1,13 @@
 import { summaryMark } from './icons.ts';
 import { opensBeside } from '../domain/keys.ts';
 import type { PanelToHost } from './protocol.ts';
-import { isLocalLinkPath, webLinkUrl, linkBrowserKind, type LinkDestination } from '../domain/link-path.ts';
+import {
+  isLocalLinkPath,
+  webLinkUrl,
+  linkBrowserKind,
+  linkPathText,
+  type LinkDestination,
+} from '../domain/link-path.ts';
 import { parseSessionLink, sessionLinkContext } from '../domain/session-link.ts';
 
 export interface SummaryWords {
@@ -88,6 +94,25 @@ function closestWithin<T extends Element>(root: HTMLElement, target: EventTarget
   return element && root.contains(element) ? element : null;
 }
 
+// Gives a file link a panel hint that names its file, unless its words already do.
+function showLinkPath(link: HTMLAnchorElement, href: string, destination: LinkDestination): void {
+  const text = linkPathText(destination);
+  if (!text) return;
+  const citation = destination.kind === 'fileCitation';
+  const title = link.getAttribute('title');
+  // An element with a panel hint has no native title.
+  link.removeAttribute('title');
+  // A literal citation's title is its path, and its accessible name already holds the path.
+  const written = !citation && title && title !== text && title !== href ? title : '';
+  const words = (link.textContent || '').trim();
+  const repeated = words === text || words === href || (citation && words === link.getAttribute('aria-label'));
+  if (repeated && !written) return;
+  link.dataset.hint = text;
+  link.dataset.hintKind = 'name';
+  if (written) link.dataset.hintDetail = written;
+  link.dataset.hintDescription = citation ? '' : written ? `${text} ${written}` : text;
+}
+
 export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () => void {
   const timers = new Set<ReturnType<typeof setTimeout>>();
   for (const pre of Array.from(root.querySelectorAll('pre'))) {
@@ -136,6 +161,7 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
       ...source,
       preventDefaultContextMenuItems: true,
     });
+    showLinkPath(link, href, destination);
   }
 
   const armMenu = (event: MouseEvent) => {

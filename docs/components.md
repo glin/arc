@@ -38,7 +38,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/composer.ts` | Preact Prompt box owner for the stable shell, live prompt text field, native-menu selection highlight, inline skill and Claude-command detail controls, host-activation focus recovery, drafts, submitted-prompt recall, editing history, completion, the page-level send chord, and later-owner slots | no |
 | `webview/attachments.ts` | Preact owner for Prompt box attachment chips, browser file reads, staging tokens, paste and drop handling including editor URI drags posted to the host, attachment and submission-refusal notices, and both removable Prompt box chips and non-removable transient-card chips | no |
 | `webview/dom.ts` | Authoritative browser DOM lookups, shared editable-target checks, float placement, accessibility wiring, and selected DOM conversion to Markdown | no |
-| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of a session name hint, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
+| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of session name and file path hints, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
 | `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests, and viewport prefetch | no |
 | `webview/host.ts` | Private VS Code API closure, host posting, and browser state ports | no |
 | `webview/layout-dialog.ts` | Page-lifetime Timeline layout dialog, gear anchoring, keyboard and focus handling, and host setting requests | no |
@@ -58,7 +58,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/read-state.ts` | Page-lifetime read keys, session watermarks, subscriptions, bulk read notifications and saves, and host state updates | no |
 | `webview/stat-detail.ts` | Page-lifetime chip popovers, nested instances, pinning, keyboard access, shared notes disclosure state, and selection-deferred updates | no |
 | `webview/stat-chip.ts` | Browser-safe interactive card and session chips, static session list and subagent-row figures with the popover a figure's record opens, the figure line `RailStats` that a session list row and its hover box both draw, and diff-pair rendering | no |
-| `webview/summary.ts` | Shared Markdown actions with effect cleanup, plus mounted response disclosure identity, open state, and focus restoration | no |
+| `webview/summary.ts` | Shared Markdown actions with effect cleanup, the path hint of a file link, plus mounted response disclosure identity, open state, and focus restoration | no |
 | `webview/search.ts` | Preact owner for the pending content-search query, the reply it accepts, and the results list with its scoped wording | no |
 | `webview/session-state.ts` | Saved open, selected, archived, pinned, read, session list, and comment state assembly plus native session-menu context | no |
 | `webview/rail-hover.ts` | Measures the lines a session list row cuts and builds the row's hover box. Uses `railHoverBox` in `view/rail.ts` for its contents, and `webview/rail-lines.ts` and `RailStats` to draw them | no |
@@ -89,7 +89,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `store.ts` | Snapshot manifests, path matching, current-file comparison, expiry, lazy cache partition ownership, and conservative folderless retention | no |
 | `agentpaths.ts` | Resolves the Claude Code and Codex homes from their process environment and home-directory fallbacks | no |
 | `claudeskillpath.ts` | Finds a Claude skill's `SKILL.md` in the session's project skills folder, then the reader's Claude skills folder | no |
-| `transcript.ts` | Shared transcript byte windows, Claude records, consumed-prefix evidence and read accounting, resumable parent-owned relationship reduction, subagent sidecar parsing by file stamp, shell receipt validation, local link candidates for opening and copying paths, the tool-result kinds each Claude request read, and local HTML, Markdown, and video classification | no |
+| `transcript.ts` | Shared transcript byte windows, Claude records, consumed-prefix evidence and read accounting, resumable parent-owned relationship reduction, subagent sidecar parsing by file stamp, shell receipt validation, local link candidates for opening and copying paths, the tool-result kinds each Claude request read, and local video classification | no |
 | `filerevision.ts` | Converts filesystem stats into file revisions, preserves bigint physical identities, and validates identity values | no |
 | `readmeter.ts` | Counts the bytes and distinct files that synchronous transcript reads return while one measurement window is open | no |
 | `codex.ts` | Watches exact accepted-session metadata independently of panel visibility, reads Codex rollouts into shared values, indexes descendant ownership by semantic catalog revision for turn cost and revision keys, scans shell launches with a resumable cursor, reads dispatched figures with native descendants through resumable source quanta and one retained aggregate fold, keeps retained-context estimates separate from billed usage, and marks each usage event with the kinds of the tool results it read and any wait return among them | no |
@@ -211,7 +211,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/labels.ts` | Browser-safe label identity, name ceiling, typed-name warning, label-count wording rules, and the choice of the row Tab applies | no |
 | `domain/model-identity.ts` | Model id comparison shared by transcript turns and the Prompt box: window suffix, snapshot date, Bedrock prefix, and deployment suffix | no |
 | `domain/version.ts` | Release version parsing and semantic-version ordering for the Claude snapshot setup floor and the Codex applied-defaults floor | no |
-| `domain/link-path.ts` | Browser-safe local-path and URI-scheme classification, HTML matching, and explicit browser destination contracts | no |
+| `domain/link-path.ts` | Browser-safe local-path and URI-scheme classification, local link location parsing and display text, HTML and Markdown matching, and explicit browser destination contracts | no |
 | `domain/file-citation.ts` | Bounded assistant-directive grammar, source masking, and native literal file destination admission | no |
 | `domain/prompt-assets.ts` | Browser-safe prompt attachment count and byte limits and the shared drag type list | no |
 | `domain/prompt-text.ts` | Browser-safe individual text limit shared by drafts, queued submissions, and submitted prompt recovery | no |

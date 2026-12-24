@@ -220,9 +220,9 @@
     "matricesSha256": "7b791b039599324c620c810b586922d381efd9b58c7e24facb36e7dab4e2e2f0"
   },
   "extension/src/timeline-renderer.browser.test.ts": {
-    "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership. A pinned popover's View more expander must keep its Tab stop. New comment drafts and saved-comment edits must survive session switches and reopen when their anchors return. Draft highlights must follow selections across table rows, from table headers, and within words when copies compete. Interrupted presses must preserve typed text. A dismissed saved edit must stay closed while another draft reopens.",
-    "cases": 91,
-    "matricesSha256": "c0af0aea95edfd1fe5f97e70f6985ad3c7ba898ad3b48bb14c3d2d934d8c69c6"
+    "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership. A pinned popover's View more expander must keep its Tab stop. New comment drafts and saved-comment edits must survive session switches and reopen when their anchors return. Draft highlights must follow selections across table rows, from table headers, and within words when copies compete. Interrupted presses must preserve typed text. A dismissed saved edit must stay closed while another draft reopens. A file link must show and speak its path in the panel hint on hover, keep that hint through the scroll that focus causes, and still post its written address.",
+    "cases": 92,
+    "matricesSha256": "a179667b26737b6db199e5dcc44c665e8e0e6d7f68a442cba99a7a067e365f3c"
   },
   "extension/src/timelinecheck.test.ts": {
     "reason": "Npm and extension-directory invocations must inspect the caller project through the real command environment.",

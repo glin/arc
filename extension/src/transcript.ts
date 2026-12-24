@@ -1,4 +1,5 @@
 import { toolKind } from './domain/tool-kinds';
+import { linkLocation, linkTargetIsMarkdown } from './domain/link-path';
 import {
   fileIdentityValue,
   revisionOf,
@@ -3990,43 +3991,8 @@ export function linkTarget(href: string): string | null {
   return linkLocation(href).target || null;
 }
 
-export function linkLocation(href: string): { target: string; from: number; to: number; fragment: string | null } {
-  const decodePath = (value: string): string => {
-    try {
-      return decodeURIComponent(value);
-    } catch {
-      return value;
-    }
-  };
-  const hash = href.indexOf('#');
-  const beforeHash = hash >= 0 ? decodePath(href.slice(0, hash)) : '';
-  if (hash >= 0 && linkTargetIsMarkdown(beforeHash)) {
-    let fragment = href.slice(hash + 1);
-    if (!/^L\d+(?:-L?\d+)?$/.test(fragment)) {
-      try {
-        fragment = decodeURIComponent(fragment);
-      } catch {
-        // A malformed escape remains part of the requested heading.
-      }
-      return { target: beforeHash, from: -1, to: -1, fragment };
-    }
-  }
-  // Keep line suffixes aligned with linkBrowserKind in domain/link-path.ts.
-  const anchor = /#L(\d+)(?:-L?(\d+))?$/.exec(href) || /:(\d+)(?::\d+)?$/.exec(href);
-  const from = anchor ? Number(anchor[1]) - 1 : -1;
-  return {
-    target: decodePath(anchor ? href.slice(0, anchor.index) : href),
-    from,
-    to: anchor && anchor[2] ? Number(anchor[2]) - 1 : from,
-    fragment: null,
-  };
-}
-
 export { linkTargetIsHtml } from './domain/link-path';
-
-export function linkTargetIsMarkdown(target: string): boolean {
-  return /\.(?:md|markdown)$/i.test(target);
-}
+export { linkLocation, linkTargetIsMarkdown };
 
 export function linkTargetIsVideo(target: string): boolean {
   return /\.(?:mp4|m4v|mov|webm|avi|mkv)$/i.test(target);

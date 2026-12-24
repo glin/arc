@@ -73,8 +73,9 @@ export function createHints(options: {
   let pendingFor: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pressedFor: HTMLElement | null = null;
-  // The top of a focused session list row when its hover box opened, until the first scroll after that.
-  let focusedTop: number | null = null;
+  // The place of a focused session list row or link when its hint opened. A row forgets it at the first scroll after
+  // that, and a link at the first scroll that finds it moved.
+  let focusedPlace: { top: number; left: number } | null = null;
 
   const clearPending = (): void => {
     if (timer !== null) {
@@ -97,7 +98,7 @@ export function createHints(options: {
     visibleFor?.removeAttribute('aria-describedby');
     visibleFor?.classList.remove('detail-pinned');
     visibleFor = null;
-    focusedTop = null;
+    focusedPlace = null;
     description.textContent = '';
     clearBody();
     popover.hidden = true;
@@ -163,7 +164,7 @@ export function createHints(options: {
     if (visibleFor && visibleFor !== node) {
       visibleFor.removeAttribute('aria-describedby');
       visibleFor.classList.remove('detail-pinned');
-      focusedTop = null;
+      focusedPlace = null;
     }
     // Detail anchors retain their active styling while the hint is open. Other anchors keep their normal hover styling.
     if (node.classList.contains('has-detail')) {
@@ -284,8 +285,10 @@ export function createHints(options: {
     const node = anchor(event.target);
     if (node && node !== pressedFor) {
       schedule(node, true);
-      // Only session list rows draw a body. A plain hint can stand on a sticky control, whose top no scroll changes.
-      focusedTop = visibleFor === node && node.dataset.hintBody ? node.getBoundingClientRect().top : null;
+      // Session list rows draw a body, and focus scrolls them or a link into view. A button's plain hint can stand on a
+      // sticky control, whose top no scroll changes.
+      const scrolls = node.dataset.hintBody !== undefined || node.tagName === 'A';
+      focusedPlace = visibleFor === node && scrolls ? node.getBoundingClientRect() : null;
     }
   });
   options.events.document('focusout', (event) => {
@@ -336,17 +339,19 @@ export function createHints(options: {
     hide();
   });
   // Hide hints when their containing scroller moves. Capture receives scroll events because they do not bubble.
-  // Focus scrolls a session list row into view before its hover box opens, and that scroll event arrives after it.
-  // The box stays through that event, because the row has not moved since.
+  // Focus scrolls a session list row or a link into view before its hint opens, and those scroll events arrive after
+  // it. The hint stays through them while the anchor has not moved. A link in a table can take two, one for each
+  // scroller.
   options.events.document(
     'scroll',
     (event) => {
       const anchorNode = visibleFor ?? pendingFor;
       if (anchorNode && event.target instanceof Node && event.target.contains(anchorNode)) {
-        const top = focusedTop;
-        focusedTop = null;
-        if (top === null || anchorNode.getBoundingClientRect().top !== top) {
+        const box = focusedPlace && anchorNode.getBoundingClientRect();
+        if (!box || box.top !== focusedPlace?.top || box.left !== focusedPlace.left) {
           hide();
+        } else if (anchorNode.dataset.hintBody !== undefined) {
+          focusedPlace = null;
         }
       }
     },

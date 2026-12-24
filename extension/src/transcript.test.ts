@@ -1,4 +1,4 @@
-import { webLinkUrl, linkBrowserKind, parseLinkDestination } from './domain/link-path';
+import { webLinkUrl, linkBrowserKind, linkPathText, parseLinkDestination } from './domain/link-path';
 import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfixtures.ts';
 import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
@@ -13758,6 +13758,34 @@ test('a link names its file with the anchor stripped, and a URL names nothing', 
     assert.deepEqual(linkLocation(href), { target, from, to, fragment }, href);
     assert.equal(linkTarget(href), target, href);
   }
+});
+
+test('a file link shows the path and the location that opening it names', () => {
+  for (const [path, text] of [
+    ['/Users/reader/notes/guide.md', '/Users/reader/notes/guide.md'],
+    ['docs/guide.md', 'docs/guide.md'],
+    ['Two%20words.txt', 'Two words.txt'],
+    ['notes%20here.txt#bad%ZZ', 'notes%20here.txt#bad%ZZ'],
+    ['a.ts#L42-L51', 'a.ts:42-51'],
+    ['README.md:42', 'README.md:42'],
+    ['a.ts:42:7', 'a.ts:42'],
+    ['guide.md#section%20name', 'guide.md#section name'],
+    ['%23draft.txt', '#draft.txt'],
+    ['C:%5CReader%5Cnotes.txt:3', 'C:/Reader/notes.txt:3'],
+    ['/reader/odd%5Cname.txt', '/reader/odd\\name.txt'],
+    ['', ''],
+    ['#part', ''],
+    ['mailto:reader@example.com', ''],
+    ['https:example', ''],
+  ] as const) {
+    assert.equal(linkPathText({ kind: 'path', path }), text, path);
+  }
+  assert.equal(
+    linkPathText({ kind: 'fileCitation', path: '/Downloads/file%20.csv#L10' }),
+    '/Downloads/file%20.csv#L10',
+  );
+  assert.equal(linkPathText({ kind: 'fileCitation', path: 'C:\\Downloads\\a.csv' }), 'C:/Downloads/a.csv');
+  assert.equal(linkPathText({ kind: 'url', url: 'https://example.com/a.ts' }), '');
 });
 
 test('a linked HTML file is recognized by its resolved suffix', () => {
