@@ -7,7 +7,7 @@ export const DARK_MODERN_THEME = `:root{
 --vscode-list-hoverBackground:#2a2d2e;--vscode-list-activeSelectionBackground:#04395e;--vscode-list-activeSelectionForeground:#ffffff;
 --vscode-list-inactiveSelectionBackground:#37373d;
 --vscode-button-background:#0078d4;--vscode-button-foreground:#ffffff;--vscode-button-hoverBackground:#026ec1;
---vscode-button-secondaryBackground:#313131;--vscode-button-secondaryForeground:#cccccc;
+--vscode-button-secondaryBackground:#00000000;--vscode-button-secondaryForeground:#cccccc;--vscode-button-secondaryHoverBackground:#2b2b2b;
 --vscode-input-background:#313131;--vscode-input-foreground:#cccccc;--vscode-input-border:#3c3c3c;--vscode-input-placeholderForeground:#989898;
 --vscode-dropdown-background:#313131;--vscode-dropdown-foreground:#cccccc;--vscode-dropdown-border:#3c3c3c;
 --vscode-toolbar-hoverBackground:rgba(90,93,94,0.31);--vscode-textCodeBlock-background:#2b2b2b;--vscode-textBlockQuote-border:#616161;
@@ -32,7 +32,7 @@ export const LIGHT_MODERN_THEME = `:root{
 --vscode-list-hoverBackground:#f2f2f2;--vscode-list-activeSelectionBackground:#e8e8e8;--vscode-list-activeSelectionForeground:#000000;
 --vscode-list-inactiveSelectionBackground:#e4e6f1;
 --vscode-button-background:#005fb8;--vscode-button-foreground:#ffffff;--vscode-button-hoverBackground:#0258a8;
---vscode-button-secondaryBackground:#e5e5e5;--vscode-button-secondaryForeground:#3b3b3b;
+--vscode-button-secondaryBackground:#e5e5e5;--vscode-button-secondaryForeground:#3b3b3b;--vscode-button-secondaryHoverBackground:#cccccc;
 --vscode-input-background:#ffffff;--vscode-input-foreground:#3b3b3b;--vscode-input-border:#cecece;--vscode-input-placeholderForeground:#767676;
 --vscode-dropdown-background:#ffffff;--vscode-dropdown-foreground:#3b3b3b;--vscode-dropdown-border:#cecece;
 --vscode-toolbar-hoverBackground:rgba(184,184,184,0.31);--vscode-textCodeBlock-background:#f8f8f8;--vscode-textBlockQuote-border:#e5e5e5;
@@ -58,7 +58,7 @@ export const ONE_DARK_PRO_DARKER_THEME = `:root{
 --vscode-list-hoverBackground:#2c313a;--vscode-list-activeSelectionBackground:#2c313a;--vscode-list-activeSelectionForeground:#d7dae0;
 --vscode-list-inactiveSelectionBackground:#323842;--vscode-list-focusBackground:#323842;--vscode-menu-foreground:#abb2bf;
 --vscode-button-background:#404754;--vscode-button-foreground:#ffffff;--vscode-button-hoverBackground:#4d5565;
---vscode-button-secondaryBackground:#30333d;--vscode-button-secondaryForeground:#c0bdbd;
+--vscode-button-secondaryBackground:#30333d;--vscode-button-secondaryForeground:#c0bdbd;--vscode-button-secondaryHoverBackground:#353b46;
 --vscode-input-background:#1d1f23;--vscode-input-foreground:#abb2bf;--vscode-input-border:#80808059;--vscode-input-placeholderForeground:#cccccc80;
 --vscode-dropdown-background:#1e2227;--vscode-dropdown-foreground:#f0f0f0;--vscode-dropdown-border:#1e2227;
 --vscode-toolbar-hoverBackground:rgba(90,93,94,0.31);--vscode-textCodeBlock-background:#0a0a0a66;--vscode-textBlockQuote-border:#4b5362;

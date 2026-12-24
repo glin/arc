@@ -41,14 +41,14 @@ Follow the [project UI rules](../extension/AGENTS.md#ui-work) for text ownership
 
 | Reader job | Pattern and production reference |
 | --- | --- |
-| Run an action | Use the existing button treatment for that region. See [composer.ts](../extension/src/webview/composer.ts). |
+| Run an action | Use a filled or secondary button. See [Button kinds](#button-kinds) and [composer.ts](../extension/src/webview/composer.ts). |
 | Open or close a section | Use that region's disclosure. See the section rendering in [card.ts](../extension/src/webview/card.ts). |
 | Read a figure, with detail when available | Use `StatChip` for turn-card chips and session-heading figures. Use `StaticStatChip` for session list figures and inline figures in record rows. Both live in [stat-chip.ts](../extension/src/webview/stat-chip.ts). |
 | Inspect detail near its source | Use [stat-detail.ts](../extension/src/webview/stat-detail.ts). Preserve its distinction between read-only detail and actionable content. |
 | Filter or select a view | Follow the session list patterns in [rail.ts](../extension/src/webview/rail.ts) and [Session list](rail-and-navigation.md). |
 | Change related settings | Follow the grouped controls in [layout-dialog.ts](../extension/src/webview/layout-dialog.ts). |
 
-Links serve navigation.
+A link element serves navigation. The [link kind](#button-kinds) is a look for a button.
 
 A read-only session list figure must not acquire an independent press target inside its row's button. A figure with available detail must retain its keyboard behavior and accessible state. [Panel accessibility](panel-accessibility.md#keyboard-and-screen-reader-contract) owns those contracts.
 
@@ -58,11 +58,32 @@ Chevrons are the VS Code icons `chevron-down`, `chevron-up`, and `chevron-right`
 
 In a new or changed fold, put a fold mark before the words of the fold. It is `chevron-right` while closed and `chevron-down` while open. Group headings, request cards, queued prompts, tool call rows, and `details` lines in cards and popovers, including `View N more`, use it. A running or interrupted tool call group shows its status mark in place of the fold mark. Take the chevron from the value that sets `aria-expanded` or `open`. Turn card section headings, `Show more` under clamped text, and a link-colored `Show more` button under a list in a card or the session list are words only.
 
-Give every new or changed control that a reader can press a change under the pointer. Use the hover that its region has. A row in a menu or list takes the list hover ground. An icon button, and a field that opens a list, take the toolbar hover ground. A prompt box picker takes the foreground ink and an `--edge` border. A control keeps its hover treatment while its menu is open. A disabled control does not change. Keep hover different from the focus outline, because both can show on one control. VS Code registers no toolbar hover ground for its high-contrast themes, so the gray fallback shows there. Add a `--vscode-contrastActiveBorder` border with the ground. The high-contrast themes set that color, and a custom theme can too.
+Give every new or changed control that a reader can press a change under the pointer. Use the hover of its kind. A control keeps its hover treatment while its menu is open. A disabled control does not change. Keep hover different from the focus outline, because both can show on one control. VS Code registers no toolbar hover ground for its high-contrast themes, so the gray fallback shows there. Add a `--vscode-contrastActiveBorder` border with the ground. The high-contrast themes set that color, and a custom theme can too. The high-contrast themes set the filled button hover ground to its rest ground and set no secondary button hover ground, so the gray fallback shows on a secondary button there. A filled or secondary button also takes a `--vscode-contrastActiveBorder` edge under the pointer.
 
 A hover ground or border stays inside the surface that holds the control, including at a rounded corner.
 
 Start a new or changed menu with a visible heading that names the setting when its trigger shows only the current value and no visible label names it. The Model, Effort, and Permissions menus of the prompt box are examples.
+
+### Button kinds
+
+Make every new or changed control that a reader can press one of six kinds. Pick the kind by the job, and give a kind the same look in every region.
+
+| Kind | Job | At rest | Under the pointer |
+| --- | --- | --- | --- |
+| Filled | The one main action of a surface, such as Send, Create draft, Allow, and Save | `--vscode-button-background` and `--vscode-button-foreground` | `--vscode-button-hoverBackground` |
+| Secondary | An action beside a filled button, or a lesser action that stands alone, such as Cancel, Deny, and Copy | `--vscode-button-secondaryBackground` and `--vscode-button-secondaryForeground` | `--vscode-button-secondaryHoverBackground` |
+| Icon | A button that shows only an icon. A field that opens a list takes the same hover | No ground | `--vscode-toolbar-hoverBackground` and the foreground ink. An icon that rests in the link color keeps it |
+| Row | An item in a menu or a list, and a button with words in the session list head | No ground | `--vscode-list-hoverBackground` |
+| Quiet | A small choice among peers: a prompt box picker, a label, a request tab, a period | A border in `--edge`, or none | The foreground ink. A missing border appears in `--edge`. A border in `--edge` takes `--vscode-focusBorder` |
+| Link | Words with no ground and no border: a heading that folds, a fold line, an underlined action | The description or foreground ink | `--vscode-textLink-foreground`. Words that rest in that color gain an underline, or a thicker one when they rest underlined |
+
+Stop is a secondary button with the shape of Send. Its ground is the foreground color mixed at 16 percent, and at 24 percent under the pointer.
+
+Give a filled or secondary button the pointer cursor. Draw a disabled button at reduced opacity with the default cursor.
+
+Do not use an ink change from the description color to the foreground color as the only hover. Light Modern sets both to one color.
+
+A figure with detail is not a button. Its hover opens its detail.
 
 ## Transient popovers
 
